@@ -7,8 +7,9 @@ Specifications in this directory define **what** **dvoix** does—user workflows
 | ID | Title | Status | Related ADRs |
 | --- | --- | --- | --- |
 | [0000](0000-template.md) | Feature Specification Template | Template | — |
+| [0001](0001-core-note-app-and-plugin-platform.md) | Core Note-Taking Application & Plugin Platform | Approved | [ADR-0001](../adr/0001-repository-structure-and-governance.md), [ADR-0002](../adr/0002-desktop-gui-framework-selection.md), [ADR-0003](../adr/0003-plugin-architecture-and-runtime.md) |
 
-*Phase 1 specifications will be registered here as they are drafted.*
+*Additional Phase 1+ specifications (such as first-party Graph View and Canvas plugins) will be registered here as they are drafted.*
 
 ## Specification Lifecycle
 

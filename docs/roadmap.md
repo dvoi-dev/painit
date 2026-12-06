@@ -6,15 +6,15 @@ This roadmap tracks **dvoix** from initial repository governance through a packa
 
 | Phase | Name | Status | Primary Gate to Exit |
 | --- | --- | --- | --- |
-| Phase 0 | Repository & Governance Setup | **In Progress** | All hygiene checks pass (`./scripts/check-repo.sh`); governance, rules, and templates merged on `main` |
-| Phase 1 | Product Specs & Core ADRs | Planned | Core feature specs approved; [ADR-0002](adr/0002-desktop-gui-framework-selection.md) accepted |
-| Phase 2 | Rust Workspace Bootstrap | Planned | Workspace `Cargo.toml` and crate skeletons build cleanly with CI `rust-checks` passing |
+| Phase 0 | Repository & Governance Setup | **Completed** | All hygiene checks pass (`./scripts/check-repo.sh`); governance, rules, and templates merged on `main` |
+| Phase 1 | Product Specs & Core ADRs | **Completed** | [SPEC-0001](specs/0001-core-note-app-and-plugin-platform.md) approved; [ADR-0002](adr/0002-desktop-gui-framework-selection.md) (**GPUI**) and [ADR-0003](adr/0003-plugin-architecture-and-runtime.md) (**Hybrid plugins**) accepted |
+| Phase 2 | Rust Workspace Bootstrap | **In Progress** | Workspace `Cargo.toml` and 5 crate skeletons build cleanly with CI `rust-checks` and `cargo deny check` passing |
 | Phase 3 | Desktop MVP | Planned | MVP specs implemented, tested, and verified against [Definition of Done](rules/definition-of-done.md) |
 | Phase 4 | Packaging & Distribution | Planned | Cross-platform desktop artifacts, supply-chain audits, and tagged release |
 
 ---
 
-## Phase 0 — Repository & Governance Setup (Current)
+## Phase 0 — Repository & Governance Setup (Completed)
 
 **Goal:** Establish a clean, deterministic, pure-Rust-ready repository before writing any application code or selecting a GUI crate.
 
@@ -31,36 +31,36 @@ This roadmap tracks **dvoix** from initial repository governance through a packa
 
 ---
 
-## Phase 1 — Product Specs & Core ADRs
+## Phase 1 — Product Specs & Core ADRs (Completed)
 
 **Goal:** Define *what* `dvoix` does and *which* foundational Rust libraries/architecture support it before bootstrapping crates.
 
 **Deliverables:**
-- Core product vision and MVP feature specifications under [docs/specs/](specs/README.md) using [specs/0000-template.md](specs/0000-template.md)
-- Decision on pure-Rust desktop GUI framework in [ADR-0002](adr/0002-desktop-gui-framework-selection.md)
-- Follow-up foundational ADRs as needed (e.g., async runtime strategy, local storage/config persistence, logging/telemetry, accessibility & theming)
-- Refined crate interfaces in [architecture/overview.md](architecture/overview.md)
+- Core product specification ([SPEC-0001](specs/0001-core-note-app-and-plugin-platform.md)) approved for the local-first Markdown vault, editor/navigation MVP, Linux-first cross-platform targets, and plugin platform contracts
+- Accepted desktop GUI decision (**GPUI**) in [ADR-0002](adr/0002-desktop-gui-framework-selection.md)
+- Accepted plugin architecture decision (**Hybrid: WebAssembly Component Model `wasmtime` + WIT + declarative `TOML`/`JSON` manifests**) in [ADR-0003](adr/0003-plugin-architecture-and-runtime.md)
+- Refined 5-crate workspace architecture in [architecture/overview.md](architecture/overview.md) (adding `dvoix-plugin-host`)
 
 **Exit Criteria:**
-- [ADR-0002](adr/0002-desktop-gui-framework-selection.md) status is **Accepted**.
-- Initial MVP specifications are **Approved** with clear acceptance criteria and non-goals.
+- [ADR-0002](adr/0002-desktop-gui-framework-selection.md) and [ADR-0003](adr/0003-plugin-architecture-and-runtime.md) statuses are **Accepted**.
+- [SPEC-0001](specs/0001-core-note-app-and-plugin-platform.md) is **Approved** with clear acceptance criteria and non-goals.
 
 ---
 
-## Phase 2 — Rust Workspace Bootstrap
+## Phase 2 — Rust Workspace Bootstrap (Current / Unblocked)
 
-**Goal:** Initialize the multi-crate Rust workspace conforming strictly to [ADR-0001](adr/0001-repository-structure-and-governance.md) and [docs/rules/engineering-standards.md](rules/engineering-standards.md).
+**Goal:** Initialize the multi-crate Rust workspace conforming strictly to [ADR-0001](adr/0001-repository-structure-and-governance.md), [ADR-0002](adr/0002-desktop-gui-framework-selection.md), [ADR-0003](adr/0003-plugin-architecture-and-runtime.md), and [docs/rules/engineering-standards.md](rules/engineering-standards.md).
 
 **Deliverables:**
 - Root `Cargo.toml` with `[workspace]`, `[workspace.package]`, `[workspace.dependencies]`, and `[workspace.lints]` matching [clippy.toml](../clippy.toml)
-- Initial crate skeletons under [crates/](../crates/README.md): `dvoix-core`, `dvoix-platform`, `dvoix-ui`, and `dvoix-app`
+- Initial 5 crate skeletons under [crates/](../crates/README.md): `dvoix-core`, `dvoix-platform`, `dvoix-plugin-host` (`wasmtime` + declarative manifests), `dvoix-ui` (`gpui`), and `dvoix-app`
 - Committed `Cargo.lock` (binary desktop application policy)
 - Enable `cargo` ecosystem updates in `.github/dependabot.yml`
-- Verify `.github/workflows/ci.yml` `rust-checks` job (`cargo fmt`, `cargo clippy`, `cargo test`) activates and passes
+- Verify `.github/workflows/ci.yml` `rust-checks` job (`cargo fmt`, `cargo clippy`, `cargo test`) activates and passes, plus `cargo deny check`
 
 **Exit Criteria:**
-- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, and `cargo test --workspace` pass cleanly in CI.
-- `dvoix-core` compiles with zero UI or OS-GUI crate dependencies.
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace`, and `cargo deny check` pass cleanly.
+- `dvoix-core` compiles with zero `gpui`, OS-GUI, or `wasmtime` dependencies.
 
 ---
 

@@ -1,7 +1,7 @@
 # Architecture Overview
 
-> **Status: Draft / Pre-Bootstrap (Phase 0).**
-> No `Cargo.toml` or Rust source files exist yet. This document defines the planned workspace architecture and dependency rules to guide Phase 1 specifications and ADRs. Implementation begins in Phase 2 after [ADR-0002](../adr/0002-desktop-gui-framework-selection.md) and initial specs in [docs/specs/](../specs/README.md) are accepted.
+> **Status: Accepted Blueprint — Ready for Phase 2 Bootstrap.**
+> [ADR-0001](../adr/0001-repository-structure-and-governance.md), [ADR-0002](../adr/0002-desktop-gui-framework-selection.md) (**GPUI**), [ADR-0003](../adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**), and [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md) are approved. Implementation begins in Phase 2 (`Cargo.toml` workspace bootstrap).
 
 ## Architectural Goals
 
@@ -16,48 +16,55 @@ All workspace crates will live under [`crates/`](../../crates/README.md) once Ph
 
 | Crate | Path (Planned) | Responsibility | Allowed Internal Dependencies |
 | --- | --- | --- | --- |
-| `dvoix-core` | `crates/dvoix-core` | Domain models, application state transitions, business rules, validation, domain errors, and platform/service port traits | *None* (zero UI or OS-GUI dependencies) |
-| `dvoix-platform` | `crates/dvoix-platform` | OS-specific desktop integration (standard directories, clipboard/notifications/tray/file dialogs where non-GUI, OS adapters) | `dvoix-core` |
-| `dvoix-ui` | `crates/dvoix-ui` | Pure-Rust GUI views, styling/theming, input handling, and presentation-model mapping using the framework selected in ADR-0002 | `dvoix-core` |
-| `dvoix-app` | `crates/dvoix-app` | Thin binary crate (`main`), startup configuration, tracing/logging setup, dependency injection / composition root | `dvoix-core`, `dvoix-platform`, `dvoix-ui` |
+| `dvoix-core` | `crates/dvoix-core` | Vault & note domain models, Markdown/frontmatter/`[[wikilink]]`/`#tag` parser, incremental search & backlink index, workspace pane/tab state, plugin host trait ports & capability policy | *None* (zero UI, OS-GUI, or `wasmtime` dependencies) |
+| `dvoix-platform` | `crates/dvoix-platform` | OS-specific desktop integration (XDG/Windows/macOS standard paths, filesystem watcher, atomic persistence adapters, clipboard/file dialogs where non-GUI) | `dvoix-core` |
+| `dvoix-plugin-host` | `crates/dvoix-plugin-host` | Hybrid plugin runtime: declarative `TOML`/`JSON` theme/keymap/snippet loaders plus sandboxed WebAssembly Component Model (`wasmtime` + WIT) host enforcing `dvoix-core` capabilities ([ADR-0003](../adr/0003-plugin-architecture-and-runtime.md)) | `dvoix-core` |
+| `dvoix-ui` | `crates/dvoix-ui` | Pure-Rust GPUI views (editor, live preview, explorer, split panes, command palette, backlinks), declarative plugin UI primitive renderer, styling/theming ([ADR-0002](../adr/0002-desktop-gui-framework-selection.md)) | `dvoix-core` |
+| `dvoix-app` | `crates/dvoix-app` | Thin binary crate (`main`), startup configuration, tracing/logging setup, concrete platform + `dvoix-plugin-host` + GPUI composition root | `dvoix-core`, `dvoix-platform`, `dvoix-plugin-host`, `dvoix-ui` |
 
 ### Dependency Direction Diagram
 
 ```text
-          +-------------------+
-          |     dvoix-app     |  (binary entrypoint & composition root)
-          +---------+---------+
-           /        |        \
-          v         v         v
-+--------------+  +---+  +----------------+
-|   dvoix-ui   |  |   |  | dvoix-platform |
-+------+-------+  |   |  +-------+--------+
-       |          |   |          |
-       +--------->|   |<---------+
-                  v   v
-          +-------------------+
-          |    dvoix-core     |  (pure domain; zero UI/OS-GUI deps)
-          +-------------------+
+                +-------------------+
+                |     dvoix-app     |  (binary entrypoint & composition root)
+                +----+----+----+----+
+                    /     |     \
+                   v      v      v
+    +--------------+ +---------+ +----------------+
+    |   dvoix-ui   | | dvoix-  | | dvoix-platform |
+    |    (GPUI)    | | plugin- | +-------+--------+
+    +------+-------+ |  host   |         |
+           |         +----+----+         |
+           |              |              |
+           +------------->|<-------------+
+                          v
+                +-------------------+
+                |    dvoix-core     |  (pure domain; zero UI/OS-GUI/VM deps)
+                +-------------------+
 ```
 
 ## Layer Boundaries & Rules
 
-### 1. `dvoix-core` Must Remain UI-Free
-- `dvoix-core` must **never** depend on any windowing, rendering, graphics, or GUI framework crate (e.g., `winit`, `wgpu`, `iced`, `egui`, `slint`, `gtk`, etc.).
+### 1. `dvoix-core` Must Remain UI-Free & Runtime-Agnostic
+- `dvoix-core` must **never** depend on `gpui`, `wasmtime`, or any windowing, rendering, graphics, or OS-GUI crate.
 - Domain commands, events, and errors are expressed as strongly typed Rust structs and enums (using `thiserror` for typed library errors, per [engineering-standards.md](../rules/engineering-standards.md)).
 - All core behavior must be verifiable via standard `cargo test` in headless CI environments.
 
 ### 2. `dvoix-platform` Isolates OS Specifics
-- Platform-specific conditional compilation (`#[cfg(target_os = "...")]`) belongs in `dvoix-platform` (and thin window/bundle hooks in `dvoix-app` if mandated by the chosen GUI framework), never scattered across `dvoix-core` or `dvoix-ui`.
+- Platform-specific conditional compilation (`#[cfg(target_os = "...")]`) belongs in `dvoix-platform` (and thin window/bundle hooks in `dvoix-app` if mandated by GPUI), never scattered across `dvoix-core`, `dvoix-plugin-host`, or `dvoix-ui`.
 - Any `unsafe` code required for OS FFI must be minimal, encapsulated behind safe abstractions, and accompanied by a mandatory `// SAFETY:` comment explaining every invariant.
 
-### 3. `dvoix-ui` Owns Presentation Only
-- `dvoix-ui` renders state exposed by `dvoix-core` and translates user interactions into domain commands/intents.
+### 3. `dvoix-plugin-host` Isolates the Hybrid Plugin Runtime
+- `dvoix-plugin-host` owns `wasmtime`, WIT host bindings, Wasm sandbox lifecycle, and declarative `TOML`/`JSON` theme/keymap/snippet loaders per [ADR-0003](../adr/0003-plugin-architecture-and-runtime.md).
+- It must never depend on `dvoix-ui` or `gpui`; plugin UI panels are returned as `dvoix-core` declarative primitives.
+
+### 4. `dvoix-ui` Owns Presentation Only (GPUI)
+- `dvoix-ui` builds on **GPUI** ([ADR-0002](../adr/0002-desktop-gui-framework-selection.md)), renders state exposed by `dvoix-core` (including declarative plugin UI primitives), and translates user interactions into domain commands/intents.
 - Long-running I/O or business computations must not execute directly inside UI render/layout callbacks; keep the UI thread responsive.
 - Assets such as icons and fonts are loaded from [`assets/`](../../assets/README.md).
 
-### 4. `dvoix-app` Is the Composition Root
-- `dvoix-app` instantiates concrete platform implementations, initializes the UI runtime, wires channels/handles, and maps top-level failures cleanly to user-facing diagnostics or exit codes without `panic!` or `.unwrap()`.
+### 5. `dvoix-app` Is the Composition Root
+- `dvoix-app` instantiates concrete platform and plugin-host implementations, initializes the GPUI runtime, wires channels/handles, and maps top-level failures cleanly to user-facing diagnostics or exit codes without `panic!` or `.unwrap()`.
 
 ## Cross-Cutting Standards
 

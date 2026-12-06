@@ -1,13 +1,13 @@
 # AGENTS.md — dvoix Master Agent & Contributor Guide
 
-**Project:** `dvoix` (`dvoi-dev/dvoix`) — a pure-Rust Desktop Application.
+**Project:** `dvoix` (`dvoi-dev/dvoix`) — a local-first, plugin-based, pure-Rust Markdown note-taking Desktop Application (Linux Wayland/X11 primary focus, cross-platform Windows & macOS).
 
-**Current Phase:** **Phase 0 — Repository & Governance Setup (Pre-Code)**.
+**Current Phase:** **Phase 2 — Rust Workspace Bootstrap (Ready to Start)**.
 
 **Language Standard:** All repository documentation, code comments, commit messages, issues, and PRs MUST be written in clear English.
 
 > [!IMPORTANT]
-> **Pre-Code Gate:** No `Cargo.toml`, Rust workspace crates, or application code exist yet, and **no GUI framework has been selected**. GUI framework selection is tracked in [docs/adr/0002-desktop-gui-framework-selection.md](docs/adr/0002-desktop-gui-framework-selection.md). Do NOT create `Cargo.toml`, pick a GUI crate, or write application code until `ADR-0002` and the governing specs are `Accepted`.
+> **Architecture Decisions Locked:** [SPEC-0001](docs/specs/0001-core-note-app-and-plugin-platform.md) is **Approved**, [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md) (**GPUI**) is **Accepted**, and [ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**) is **Accepted**. Phase 2 workspace bootstrapping (`Cargo.toml` + the 5 crates in [docs/architecture/overview.md](docs/architecture/overview.md)) is now unblocked. Do NOT introduce alternative GUI or plugin frameworks without an accepted superseding ADR.
 
 ---
 
@@ -90,8 +90,8 @@ Before finishing any task or opening a PR:
 
 ## 7. Explicit Forbidden Actions
 
-- **Do NOT** create `Cargo.toml`, `crates/**/*.rs`, or add dependencies during Phase 0 / Phase 1 before the governing ADRs and specs are `Accepted`.
-- **Do NOT** choose, recommend as decided, or lock in a desktop GUI framework outside the formal [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md) review process.
+- **Do NOT** introduce alternative GUI or plugin runtimes outside the accepted [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md) (**GPUI**) and [ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md) (**Hybrid Wasm + Declarative**) decisions without a new accepted ADR.
+- **Do NOT** leak `gpui`, OS-GUI, or `wasmtime` dependencies into `crates/dvoix-core`.
 - **Do NOT** commit or push directly to `main`, force-push shared history, or bypass CI/review gates.
 - **Do NOT** run `git commit` or `git push` as an automated agent unless explicitly instructed by the human user/coordinator.
 - **Do NOT** introduce `.unwrap()`, `.expect()`, `panic!`, `dbg!()`, boolean parameters, undocumented `unsafe`, unreasoned `#[allow(...)]`, or stacked `RUSTC_WRAPPER`s.

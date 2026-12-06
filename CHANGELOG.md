@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Phase 1 product specification ([SPEC-0001](docs/specs/0001-core-note-app-and-plugin-platform.md), **Approved**) defining the local-first, plugin-based Markdown note-taking desktop application (Linux Wayland/X11 primary focus, cross-platform Windows and macOS).
+- Accepted desktop GUI framework decision (**GPUI**) in [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md).
+- Accepted hybrid plugin architecture decision (declarative `TOML`/`JSON` manifests + WebAssembly Component Model via `wasmtime` + WIT) in [ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md), introducing the `dvoix-plugin-host` crate in [docs/architecture/overview.md](docs/architecture/overview.md).
 - Initial Phase 0 repository structure and directory layout (`crates/`, `assets/`, `tests/`, `scripts/`, `docs/`).
 - Project entrypoints and governance documentation (`README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`).
 - Engineering, workflow, Definition of Done, and AI agent rules under `docs/rules/`.

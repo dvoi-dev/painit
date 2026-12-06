@@ -8,7 +8,8 @@ Architecture Decision Records document significant architectural, tooling, and s
 | --- | --- | --- | --- |
 | [0000](0000-template.md) | ADR Template | Template | — |
 | [0001](0001-repository-structure-and-governance.md) | Repository Structure and Engineering Governance | Accepted | 2026-12-06 |
-| [0002](0002-desktop-gui-framework-selection.md) | Pure-Rust Desktop GUI Framework Selection | Proposed (Pending Decision) | 2026-12-06 |
+| [0002](0002-desktop-gui-framework-selection.md) | Pure-Rust Desktop GUI Framework Selection | Accepted | 2026-12-06 |
+| [0003](0003-plugin-architecture-and-runtime.md) | Plugin Architecture and Runtime Model | Accepted | 2026-12-06 |
 
 ## ADR Lifecycle
 

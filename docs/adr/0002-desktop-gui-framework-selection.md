@@ -1,79 +1,94 @@
 # ADR-0002: Pure-Rust Desktop GUI Framework Selection
 
-- **Status:** Proposed (Pending Decision)
+- **Status:** Accepted
 - **Date:** 2026-12-06
 - **Deciders:** `@dvoi-dev`
-- **Related Issues / Specs:** Phase 1 Product Specs (TBD); [ADR-0001](0001-repository-structure-and-governance.md)
+- **Related Issues / Specs:** [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md); [ADR-0001](0001-repository-structure-and-governance.md); [ADR-0003](0003-plugin-architecture-and-runtime.md)
 
 ## Context
 
-**dvoix** is a pure-Rust desktop application. Per [ADR-0001](0001-repository-structure-and-governance.md) and [docs/roadmap.md](../roadmap.md), the repository is currently in **Phase 0 (Pre-Code)** and no GUI framework has been selected yet.
+**dvoix** is a local-first, plugin-based, pure-Rust desktop Markdown note-taking application ([SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md)). Per [ADR-0001](0001-repository-structure-and-governance.md) and [docs/roadmap.md](../roadmap.md), the desktop GUI stack shapes `crates/dvoix-ui`, `crates/dvoix-app`, Markdown editor rendering, split-pane layout, plugin-contributed views, asset bundling, accessibility, and cross-platform packaging.
 
-Because the desktop GUI stack directly shapes `crates/dvoix-ui`, `crates/dvoix-app`, asset bundling, accessibility, rendering dependencies, and cross-platform packaging, the selection must be driven by concrete Phase 1 product requirements rather than ad-hoc preference.
-
-> **Governance Guardrail:** No `Cargo.toml`, GUI crate dependency, or application UI code may be committed until this ADR is evaluated, updated with evidence, and moved to **Accepted**.
+> **Decision Recorded:** **GPUI** (`Apache-2.0`) is accepted as the desktop GUI framework for **dvoix**, unblocking Phase 2 workspace bootstrapping. All GPUI types remain isolated inside `crates/dvoix-ui` and `crates/dvoix-app` so `crates/dvoix-core` stays 100% UI-free.
 
 ## Decision Drivers
 
 1. **Pure-Rust stack:** No embedded browser engines (Electron/Chromium/WebView2/WebKitGTK) and no required JS/TS runtime bridges.
-2. **Cross-platform desktop fidelity:** First-class support on Linux (Wayland and X11), macOS, and Windows, including HiDPI scaling, keyboard navigation, and clipboard/drag-and-drop basics.
-3. **Architecture isolation:** Must integrate cleanly inside `dvoix-ui` and `dvoix-app` while keeping `dvoix-core` 100% free of GUI/windowing dependencies ([docs/architecture/overview.md](../architecture/overview.md)).
-4. **Engineering floor & license compliance:** Compatible with `rustfmt.toml`, `clippy.toml` (`max-fn-params-bools = 0`, zero prod `.unwrap()`), and allowed licenses in [deny.toml](../../deny.toml).
-5. **Accessibility & text rendering:** Screen-reader / accessibility tree support (e.g., AccessKit integration) and reliable Unicode/international text shaping.
-6. **Maintainability & ecosystem health:** Active maintenance, clear upgrade path, reasonable compile times, and predictable binary size / GPU-or-software rendering behavior.
-7. **Testability:** Ability to test presentation state and view logic deterministically in CI.
+2. **Linux-first fidelity + cross-platform desktop reach:** Primary development and runtime quality on **Linux (Wayland and X11)**—including HiDPI/fractional scaling, clipboard, and international IME/Unicode input—while cleanly supporting **Windows** and **macOS**.
+3. **Rich Markdown & text-editing ergonomics:** Smooth scrolling on large notes, precise multi-line cursor/selection behavior, inline live-preview formatting, custom styling, and reliable Unicode/font fallback.
+4. **Workspace & plugin UI composability:** Clean support for file trees, multi-tab split panes, a fuzzy Command Palette, custom future canvases (e.g., post-MVP Graph View / Canvas plugins), and runtime rendering of host-controlled declarative plugin UI primitives ([ADR-0003](0003-plugin-architecture-and-runtime.md)).
+5. **Architecture isolation:** Must integrate cleanly inside `dvoix-ui` and `dvoix-app` while keeping `dvoix-core` 100% free of GUI/windowing dependencies ([docs/architecture/overview.md](../architecture/overview.md)).
+6. **Engineering floor & license compliance:** Compatible with `rustfmt.toml`, `clippy.toml` (`max-fn-params-bools = 0`, zero prod `.unwrap()`), and allowed licenses in [deny.toml](../../deny.toml).
+7. **Accessibility & testability:** Screen-reader / accessibility tree support (e.g., AccessKit integration), full keyboard navigation, and deterministic headless testing of presentation state in CI.
 
-## Evaluation Criteria Matrix (To Be Completed in Phase 1)
+## Evaluation Criteria Matrix
 
-Each candidate selected for prototyping in Phase 1 must be scored against the criteria below using an isolated spike or benchmark—never committed to `main` as production code before acceptance.
+Each candidate selected for prototyping in Phase 1 is scored against the criteria below before moving this ADR to **Accepted**:
 
 | Criterion | Weight | Requirement / Measurement Method |
 | --- | --- | --- |
 | Pure-Rust & No WebView | Mandatory | Zero browser/JS runtime dependencies; clean `cargo-deny` tree |
-| Platform Support (Linux/macOS/Win) | High | Verified launch, HiDPI scaling, and input handling on target OSes |
-| Accessibility (a11y) | High | Native or AccessKit integration status and keyboard focus traversal |
-| State & Core Decoupling | High | Ease of driving UI from `dvoix-core` commands/events without leaking widgets |
-| Rendering & Fallback | Medium | GPU backend stability and software fallback behavior on headless/VM setups |
-| Text, Layout & Theming | Medium | Complex layout ergonomics, custom styling, font loading from `assets/` |
-| Ecosystem & Stability | Medium | Release cadence, breaking-change frequency, community/maintainer bus factor |
-| Compile Time & Binary Size | Medium | Clean/incremental build times and stripped release binary size |
+| License Compliance (`deny.toml`) | Mandatory | Compatible with permissive allowlist in [deny.toml](../../deny.toml) (or explicit ADR exception) |
+| Linux Wayland & X11 Quality | High | Native Wayland + X11 launch, fractional HiDPI scaling, IME/clipboard stability |
+| Cross-Platform (Windows & macOS) | High | Verified build/render parity across Linux, Windows, and macOS |
+| Text Editor & Markdown Live Preview | High | Multi-line selection, IME composition, custom font shaping, smooth large-file scroll |
+| Split Panes, Palette & Plugin Views | High | Ergonomics for dynamic split panes, tabs, and host-driven plugin UI nodes |
+| Accessibility (a11y) | High | Native or AccessKit tree integration and predictable keyboard focus traversal |
+| State & Core Decoupling | High | Clean separation from `dvoix-core` commands/events without leaking widget types |
+| Rendering & Fallback | Medium | GPU backend stability plus software/headless fallback behavior on VMs/CI |
+| Ecosystem, Maintenance & Crate Packaging | Medium | Crates.io availability, release stability, API churn risk, compile times |
 | UI Testing Story | Medium | Headless state/snapshot/widget testing support in CI |
 
-## Candidate Matrix Slots (Pending Phase 1 Evaluation)
+## Candidate Evaluation Matrix (Phase 1 Assessment)
 
-No candidate is selected or ranked yet. Phase 1 evaluation will populate concrete findings for pure-Rust desktop GUI candidates (and any additional candidates proposed via [ADR Proposal issues](../../.github/ISSUE_TEMPLATE/adr_proposal.yml)):
+No candidate is selected or locked in yet. The matrix below summarizes the current architectural trade-offs for **dvoix** ([SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md)):
 
-| Candidate | Architecture Model | Pure-Rust Status | License Check (`deny.toml`) | Evaluation Status | Findings Summary |
-| --- | --- | --- | --- | --- | --- |
-| **iced** | Elm-inspired retained/reactive (`wgpu` / `tiny-skia`) | Pure Rust | To verify against `deny.toml` | Pending Phase 1 | *TBD — Phase 1 evaluation* |
-| **egui (`eframe`)** | Immediate-mode GUI (`glow` / `wgpu`) | Pure Rust | To verify against `deny.toml` | Pending Phase 1 | *TBD — Phase 1 evaluation* |
-| **Slint** | Declarative `.slint` DSL + Rust backend | Rust core (DSL compiler) | Verify GPLv3 vs Royalty-Free / MIT-Apache terms | Pending Phase 1 | *TBD — Phase 1 evaluation* |
-| **Floem** | Fine-grained reactive signals (`vello`/`wgpu`/`tiny-skia`) | Pure Rust | To verify against `deny.toml` | Pending Phase 1 | *TBD — Phase 1 evaluation* |
-| **Xilem** | Reactive view tree + Masonry/Vello | Pure Rust | To verify against `deny.toml` | Pending Phase 1 | *TBD — Phase 1 evaluation* |
-| **GPUI** | GPU-accelerated retained/immediate hybrid | Pure Rust | To verify against `deny.toml` | Pending Phase 1 | *TBD — Phase 1 evaluation* |
-
-*Note: Candidate list is non-exhaustive; candidates may be added or eliminated once Phase 1 product specs clarify exact UI complexity (e.g., custom canvas vs. form-heavy desktop chrome, native menus, accessibility mandates).*
+| Candidate | Architecture Model | Pure-Rust & Packaging | License Check (`deny.toml`) | Linux (Wayland/X11) & Win/macOS | Text Editing, Markdown & Plugin UI Fit | Key Risks / Trade-Offs |
+| --- | --- | --- | --- | --- | --- | --- |
+| **iced** | Retained mode (Elm-inspired message passing; `wgpu` / `tiny-skia`, `cosmic-text`) | Pure Rust on crates.io | MIT (`deny.toml` compatible) | Strong Linux Wayland & X11 backing (used by System76 COSMIC); solid Windows & macOS | Mature retained layouts, low idle CPU, good for tabs/trees/command palette and dynamic host-driven plugin widgets | Custom live-preview Markdown editor and heavy text buffer widgets require notable custom work and message-passing boilerplate |
+| **GPUI** | GPU-accelerated retained/immediate hybrid (Vulkan / Metal / DirectX) | Pure Rust; verify standalone crate path (`gpui` / `gpui-ce` / GPUI Kit) vs. git/fork pinning | Upstream Zed uses Apache-2.0 for `gpui` (editor crates vary; `gpui-ce` targets MIT/Apache-2.0) — must verify exact dependency tree | Native Linux Wayland & X11 (Vulkan), mature macOS (Metal), actively maturing Windows (DirectX) | Purpose-built for code/text editors, split panes, tabs, command palettes, and high-FPS custom views | Standalone crates.io stability/API churn outside Zed; Vulkan driver requirement; Windows parity needs spike verification |
+| **Floem** | Fine-grained reactive signals, retained mode (`vello` / `wgpu` / `tiny-skia`) | Pure Rust on crates.io | MIT / Apache-2.0 (`deny.toml` compatible) | Built for Linux Wayland/X11 (powers Lapce); supports Windows & macOS | Specifically built for fast text editing and complex editor chrome with fine-grained signal updates | Smaller community and sparser documentation; advanced patterns often require inspecting Lapce source |
+| **egui (`eframe`)** | Immediate mode (`glow` / `wgpu`, `winit`) | Pure Rust on crates.io | MIT / Apache-2.0 (`deny.toml` compatible) | Solid Wayland/X11, Windows, and macOS via `winit` | Very fast to prototype panels, settings, and custom 2D canvases (e.g., future Graph View) | Continuous/on-demand immediate redraws, weaker rich-text/IME/a11y ergonomics for a primary Obsidian-class Markdown editor |
+| **Xilem** | Reactive composable view tree + Masonry + Parley + Vello + AccessKit | Pure Rust (Linebender ecosystem) | Apache-2.0 / MIT (`deny.toml` compatible) | Active `winit`/Linux Wayland, Windows, and macOS development | Best-in-class foundational text shaping (`parley`) and `accesskit` integration by design | Pre-1.0 / experimental API churn; fewer off-the-shelf high-level desktop widgets today |
+| **Slint** | Retained declarative `.slint` DSL + Rust backend | Rust core + `.slint` DSL compiler | **Dual GPLv3 / Commercial** (conflicts with permissive `deny.toml` allowlist unless GPLv3 or commercial license is explicitly chosen) | Excellent Wayland/X11, Windows, and macOS integration + strong a11y | Great for structured desktop chrome, settings, and toolbars | GPLv3/commercial license constraint; DSL separation makes custom rich Markdown canvases and dynamic runtime plugin UIs harder |
 
 ## Decision
 
-**Pending.** This ADR remains in **Proposed (Pending Decision)** status throughout Phase 0.
+**Accepted: GPUI** (`gpui` on crates.io, `Apache-2.0`, GPU-accelerated pure-Rust UI framework using Vulkan on Linux Wayland/X11, Metal on macOS, and DirectX on Windows).
 
-To transition this ADR to **Accepted** in Phase 1:
-1. Approve core MVP specifications in [docs/specs/](../specs/README.md) so UI requirements are concrete.
-2. Run time-boxed prototype evaluations against the criteria matrix above.
-3. Verify license and advisory compatibility with [deny.toml](../../deny.toml).
-4. Record the chosen framework, rejected alternatives with concrete pros/cons, and follow-up actions in this document via PR.
+### Rationale
+
+1. **Purpose-built for text-heavy editor workspaces:** Originating in the Zed editor, GPUI is engineered around high-FPS text rendering, smooth scrolling on large files, split panes, tabs, and keyboard-driven Command Palettes—matching [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md) directly.
+2. **Linux Wayland & X11 primary focus + cross-platform reach:** GPUI targets native Linux Wayland and X11 via Vulkan alongside Metal on macOS and DirectX on Windows without any browser/WebView runtime.
+3. **Clean license compatibility:** Upstream `gpui` (`0.2.2` on crates.io) is `Apache-2.0`, matching the permissive allowlist in [deny.toml](../../deny.toml).
+4. **Architecture isolation:** GPUI integrates cleanly within `crates/dvoix-ui` and `crates/dvoix-app`, while `crates/dvoix-core` remains 100% free of windowing, graphics, and widget dependencies.
+
+### Phase 2 Packaging Guardrail
+
+When bootstrapping `crates/dvoix-ui` in Phase 2:
+- Use a single, coherent GPUI crate line (evaluate upstream `gpui` directly vs. `gpui-component` `0.12.0` [`Apache-2.0`], never mixing incompatible GPUI forks or versions in the workspace).
+- Verify the full transitive dependency tree with `cargo deny check` against [deny.toml](../../deny.toml) and smoke-test Linux Wayland + X11 window creation, fractional HiDPI, IME input, and Windows/macOS compilation early in Phase 2/3.
+
+### Rejected Alternatives Summary
+
+- **`iced` (MIT):** Strong runner-up with mature Linux Wayland/X11 COSMIC backing and strict Elm state isolation, but building a custom live-preview Markdown editor and dynamic split-pane/plugin workspace requires substantially more custom widget plumbing.
+- **`Floem` (MIT/Apache-2.0):** Well-suited for editors (Lapce), but has a smaller ecosystem and sparser documentation than GPUI or `iced`.
+- **`egui` / `eframe` (MIT/Apache-2.0):** Immediate-mode paradigm excels at quick dev tools and 2D canvases, but is less ergonomic for a primary rich-text/IME Markdown editor and low-idle-CPU desktop workspace.
+- **`Xilem` (Apache-2.0/MIT):** Strong long-term text (`parley`) and accessibility (`accesskit`) architecture, but pre-1.0 API churn makes it too unstable as an MVP foundation right now.
+- **`Slint` (GPLv3 / Commercial):** Dual license conflicts with the permissive allowlist in [deny.toml](../../deny.toml), and the external `.slint` DSL constrains dynamic runtime plugin UI rendering and custom Markdown editor views.
 
 ## Consequences
 
-### Positive (While Pending)
-- Prevents premature coupling to a GUI crate before product requirements exist.
-- Ensures `dvoix-core` design stays genuinely GUI-agnostic.
+### Positive
+- Aligns `dvoix-ui` with a pure-Rust, GPU-accelerated UI engine proven in high-throughput text editing on Linux Wayland/X11, macOS, and Windows.
+- Unblocks **Phase 2 (Rust Workspace Bootstrap)** in [docs/roadmap.md](../roadmap.md).
 
 ### Negative / Trade-offs
-- Phase 2 (`Cargo.toml` workspace bootstrap) cannot begin until this decision is finalized.
+- Requires Vulkan drivers/headers on Linux build and runtime environments and careful attention to Windows DirectX edge cases and standalone crate version upgrades.
+- Declarative host UI primitives from [ADR-0003](0003-plugin-architecture-and-runtime.md) must be mapped cleanly to GPUI views inside `dvoix-ui` so plugins never couple to GPUI internals.
 
 ### Follow-Up Actions
-- [ ] Complete Phase 1 MVP product specifications in [docs/specs/](../specs/README.md).
-- [ ] Populate the Candidate Matrix with verified spike results and license checks.
-- [ ] Update status to **Accepted** (or **Superseded** if split) and unblock Phase 2 in [docs/roadmap.md](../roadmap.md).
+- [x] Review and approve [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md).
+- [x] Align this decision with [ADR-0003](0003-plugin-architecture-and-runtime.md) (declarative plugin UI primitive rendering).
+- [ ] Bootstrap `crates/dvoix-ui` and `crates/dvoix-app` with `gpui` in Phase 2, select single GPUI crate line (`gpui` vs. `gpui-component`), and verify `cargo deny check` against [deny.toml](../../deny.toml).
+- [ ] Run Linux Wayland + X11 launch, HiDPI, and IME smoke checks during Phase 2/3 and track Windows/macOS parity in CI.
