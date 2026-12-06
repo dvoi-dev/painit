@@ -29,6 +29,7 @@
 | `assets/` | Icons, fonts, and desktop application media resources | [assets/README.md](assets/README.md) |
 | `tests/` | Workspace-level end-to-end and cross-crate integration tests | [tests/README.md](tests/README.md) |
 | `scripts/` | Repository hygiene and automation scripts | [scripts/README.md](scripts/README.md) |
+| `.plans/` | Tracked Wave 2 execution plans for cross-device agent handoffs | [.plans/README.md](.plans/README.md) |
 | `.github/` | Issue forms, PR template, CODEOWNERS, Dependabot, and CI workflows | [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) |
 
 ## Quick-Start Repository Check

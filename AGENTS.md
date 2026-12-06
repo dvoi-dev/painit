@@ -36,6 +36,7 @@ Read these documents in order before making changes:
 | `assets/` | Application icons, fonts, and static resources | [assets/README.md](assets/README.md) |
 | `tests/` | Workspace integration and E2E tests (Phase 3+) | [tests/README.md](tests/README.md) |
 | `scripts/` | Repository hygiene and developer automation | [scripts/README.md](scripts/README.md), [scripts/check-repo.sh](scripts/check-repo.sh) |
+| `.plans/` | Tracked Wave 2 agent handoff execution plans | [.plans/README.md](.plans/README.md) |
 | `.github/` | Ownership, templates, Dependabot, and CI workflows | [CODEOWNERS](.github/CODEOWNERS), [PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md), [dependabot.yml](.github/dependabot.yml), [ci.yml](.github/workflows/ci.yml), [pr-hygiene.yml](.github/workflows/pr-hygiene.yml) |
 
 ---
@@ -64,6 +65,7 @@ Full details live in [docs/rules/workflow-and-git.md](docs/rules/workflow-and-gi
 - **Branch naming:** `<type>/<short-kebab-description>` (e.g., `feat/audio-capture`, `docs/adr-gui-stack`, `chore/repo-setup`).
 - **Conventional Commits (exact 11 allowed types):** `feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `ci`, `build`, `perf`, `style`, `revert`.
 - **PR titles & merges:** PR titles must match Conventional Commits (enforced by [.github/workflows/pr-hygiene.yml](.github/workflows/pr-hygiene.yml)) and are squash-merged into `main`.
+- **Versioning & releases:** Lockstep workspace SemVer (`[workspace.package].version`) with an independent plugin `api_version` contract; releases require a dedicated `chore/release-vX.Y.Z` PR and post-merge annotated tag per [docs/rules/workflow-and-git.md](docs/rules/workflow-and-git.md) §7.
 
 ---
 

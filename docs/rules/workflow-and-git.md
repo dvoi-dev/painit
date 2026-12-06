@@ -89,3 +89,30 @@ This exact 11-type list is enforced on PR titles by [.github/workflows/pr-hygien
 - **When an update IS required:** Add a concise bullet under `[Unreleased]` in the same PR for any user-visible feature, bugfix, breaking change, security fix, or significant governance/tooling change.
 - **When an update may be omitted:** Purely internal `test`, `style`, or minor `chore` PRs that do not alter user behavior, contributor workflows, or repository governance (note `"N/A — internal maintenance"` in the PR description).
 - **Formatting:** Write user-centric entries in past/present-clear English, referencing the PR or ADR ID where helpful.
+
+---
+
+## 7. Versioning and Release Policy
+
+**dvoix** follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) with the following binding rules:
+
+1. **Lockstep Workspace Version:**
+   - All core workspace crates share a single version via `[workspace.package].version` in the root [Cargo.toml](../../Cargo.toml) (`MAJOR.MINOR.PATCH`, optional `-rc.N` prerelease suffix). Independent version drift across core workspace crates is not allowed.
+2. **Pre-`1.0.0` (`0.x.y`) Bump Rules:**
+   - **`0.MINOR.0`:** New feature milestone, new approved `SPEC`, or breaking workspace/config change (`feat` milestone or `feat!:`).
+   - **`0.MINOR.PATCH`:** Bugfixes, UX polish, performance improvements, and security/dependency fixes (`fix`, `perf`, `security`).
+3. **Post-`1.0.0` (`1.x.y`) Strict SemVer Rules:**
+   - **`MAJOR.0.0`:** Breaking change to vault metadata semantics, configuration schemas, or public contracts (`!:` / `BREAKING CHANGE:`).
+   - **`MAJOR.MINOR.0`:** Backward-compatible new features (`feat`).
+   - **`MAJOR.MINOR.PATCH`:** Backward-compatible bugfixes and security patches (`fix`).
+4. **Decoupled Plugin API Version (`api_version`):**
+   - The hybrid plugin host contract ([wit/dvoix-plugin.wit](../../crates/dvoix-plugin-host/wit/dvoix-plugin.wit) and `api_version` in `plugin.toml`) carries its own independent SemVer contract version (for example `0.1`, `0.2`, `1.0`).
+   - Application patch releases (`0.1.0` -> `0.1.1`) MUST NOT break compatible plugins. Breaking changes to the WIT interface require an accepted ADR update and an explicit `api_version` bump.
+5. **Wave 2 Release Targets:**
+   - **`v0.1.0` (Daily-Driver Release):** Phase 3 MVP + multi-OS CI & `cargo-audit` + persistent index cache (`ADR-0004`) + daily-driver UX polish + Phase 4 desktop packaging.
+   - **`v0.2.0` (Plugin SDK & Graph View):** `dvoix-plugin-sdk` + declarative 2D canvas primitives + first-party Graph View plugin (`SPEC-0002`).
+   - **`v0.3.0` (Infinite Canvas):** First-party Infinite Canvas plugin (`SPEC-0003`).
+6. **Mandatory Release Procedure (Never Skip):**
+   - Open a dedicated release PR (`chore/release-vX.Y.Z`) that updates `[workspace.package].version` in [Cargo.toml](../../Cargo.toml), refreshes `Cargo.lock`, and promotes `[Unreleased]` in [CHANGELOG.md](../../CHANGELOG.md) to `## [X.Y.Z] - YYYY-MM-DD` (plus a fresh `## [Unreleased]` heading).
+   - Verify all gates pass (`./scripts/check-repo.sh`, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace --all-targets`, `cargo test --workspace --doc`, `cargo deny check`, `cargo audit`, and multi-OS CI).
+   - Only **after** the release PR lands on `main`, create and push an annotated tag (`git tag -a vX.Y.Z -m "Release vX.Y.Z" && git push origin vX.Y.Z`) to trigger automated release artifact builds and SHA-256 checksum generation.
