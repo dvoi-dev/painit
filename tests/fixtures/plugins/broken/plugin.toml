@@ -1,0 +1,7 @@
+id = "com.example.broken"
+name = "Broken Plugin"
+version = "1.0.0"
+api_version = 1
+tier = "wasm"
+entry_point = "../outside.wasm"
+capabilities = []

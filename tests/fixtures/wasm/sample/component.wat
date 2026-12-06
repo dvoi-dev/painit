@@ -1,0 +1,192 @@
+;; Deterministic sample plugin used by the plugin-host integration tests.
+;;
+;; The component is intentionally written by hand so the test suite can compile
+;; it with the `wat` dev-dependency instead of requiring `cargo-component`.
+;; It demonstrates command registration, declarative panel rendering, Markdown
+;; transformation, lifecycle delivery, capability denial, panic isolation, and
+;; fuel exhaustion.
+
+(component
+  (type $host-ty
+    (instance
+      (export "log"
+        (func (param "level" u32) (param "message" string)))
+      (export "register-command"
+        (func (param "command-id" string) (param "title" string) (result u32)))
+      (export "write-note"
+        (func (param "path" string) (param "content" string) (result u32)))
+    )
+  )
+  (import "dvoix:plugin/host@1.0.0" (instance $host (type $host-ty)))
+
+  ;; The environment module owns the linear memory and the canonical ABI
+  ;; allocator so the host imports can be lowered before the guest is
+  ;; instantiated.
+  (core module $env
+    (memory (export "memory") 1)
+    (global $bump (mut i32) (i32.const 1024))
+    (func (export "cabi_realloc")
+      (param $old i32) (param $old-size i32) (param $align i32) (param $new-size i32)
+      (result i32)
+      (local $ptr i32)
+      (local.set $ptr
+        (i32.and
+          (i32.add (global.get $bump) (i32.sub (local.get $align) (i32.const 1)))
+          (i32.sub (i32.const 0) (local.get $align))))
+      (global.set $bump (i32.add (local.get $ptr) (local.get $new-size)))
+      (local.get $ptr)
+    )
+  )
+  (core instance $env-inst (instantiate $env))
+  (alias core export $env-inst "memory" (core memory $memory))
+  (alias core export $env-inst "cabi_realloc" (core func $realloc))
+
+  (alias export $host "log" (func $host-log))
+  (core func $lower-log
+    (canon lower (func $host-log) (memory $memory) string-encoding=utf8))
+  (alias export $host "register-command" (func $host-register))
+  (core func $lower-register
+    (canon lower (func $host-register) (memory $memory) string-encoding=utf8))
+  (alias export $host "write-note" (func $host-write))
+  (core func $lower-write
+    (canon lower (func $host-write) (memory $memory) string-encoding=utf8))
+  (core instance $host-core
+    (export "log" (func $lower-log))
+    (export "register-command" (func $lower-register))
+    (export "write-note" (func $lower-write))
+  )
+
+  (core module $guest
+    (import "env" "memory" (memory 1))
+    (import "env" "cabi_realloc"
+      (func $realloc (param i32 i32 i32 i32) (result i32)))
+    (import "dvoix:plugin/host@1.0.0" "log"
+      (func $log (param i32 i32 i32)))
+    (import "dvoix:plugin/host@1.0.0" "register-command"
+      (func $register (param i32 i32 i32 i32) (result i32)))
+    (import "dvoix:plugin/host@1.0.0" "write-note"
+      (func $write-note (param i32 i32 i32 i32) (result i32)))
+
+    (data (i32.const 0) "ready")
+    (data (i32.const 8) "greet")
+    (data (i32.const 16) "Greeting")
+    (data (i32.const 32) "hello.md")
+    (data (i32.const 48) "hi")
+    (data (i32.const 64) "panel")
+    (data (i32.const 72) "Sample")
+    (data (i32.const 80) "Hello")
+    (data (i32.const 96) "transformed")
+    (data (i32.const 160) "{\"id\":\"panel\",\"title\":\"Sample\",\"root\":{\"type\":\"stack\",\"direction\":\"vertical\",\"children\":[{\"type\":\"text\",\"text\":\"Hello\",\"role\":\"body\"},{\"type\":\"button\",\"label\":\"Run\",\"action\":\"com.example.sample:greet\"}]}}")
+
+    (func (export "init") (result i32)
+      (call $log (i32.const 1) (i32.const 0) (i32.const 5))
+      (drop
+        (call $register
+          (i32.const 8) (i32.const 5)
+          (i32.const 16) (i32.const 8)))
+      (call $write-note
+        (i32.const 32) (i32.const 8)
+        (i32.const 48) (i32.const 2))
+    )
+
+    (func (export "run-command") (param i32 i32) (result i32)
+      (i32.const 0)
+    )
+
+    (func (export "render-panel") (result i32)
+      (i32.store (i32.const 560) (i32.const 160))
+      (i32.store (i32.const 564) (i32.const 204))
+      (i32.const 560)
+    )
+
+    (func (export "transform-markdown") (param i32 i32) (result i32)
+      (i32.store (i32.const 544) (i32.const 96))
+      (i32.store (i32.const 548) (i32.const 11))
+      (i32.const 544)
+    )
+
+    (func (export "on-lifecycle") (param i32 i32) (result i32)
+      (i32.const 0)
+    )
+
+    (func (export "dispatch-ui-event") (param i32 i32) (result i32)
+      (i32.const 0)
+    )
+
+    (func (export "crash")
+      unreachable
+    )
+
+    (func (export "spin") (result i32)
+      (loop $spin
+        (br $spin))
+      (i32.const 0)
+    )
+  )
+
+  (core instance $guest-inst
+    (instantiate $guest
+      (with "env" (instance $env-inst))
+      (with "dvoix:plugin/host@1.0.0" (instance $host-core))
+    )
+  )
+
+  (alias core export $guest-inst "init" (core func $init-core))
+  (type $init-ty (func (result u32)))
+  (func $init (type $init-ty) (canon lift (core func $init-core)))
+  (export "init" (func $init))
+
+  (alias core export $guest-inst "run-command" (core func $run-core))
+  (type $run-ty (func (param "command-id" string) (result u32)))
+  (func $run (type $run-ty)
+    (canon lift (core func $run-core)
+      (memory $memory)
+      (realloc $realloc)
+      string-encoding=utf8))
+  (export "run-command" (func $run))
+
+  (alias core export $guest-inst "render-panel" (core func $render-core))
+  (type $render-ty (func (result string)))
+  (func $render (type $render-ty)
+    (canon lift (core func $render-core)
+      (memory $memory)
+      string-encoding=utf8))
+  (export "render-panel" (func $render))
+
+  (alias core export $guest-inst "dispatch-ui-event" (core func $ui-event-core))
+  (type $ui-event-ty (func (param "event" string) (result u32)))
+  (func $ui-event (type $ui-event-ty)
+    (canon lift (core func $ui-event-core)
+      (memory $memory)
+      (realloc $realloc)
+      string-encoding=utf8))
+  (export "dispatch-ui-event" (func $ui-event))
+
+  (alias core export $guest-inst "transform-markdown" (core func $transform-core))
+  (type $transform-ty (func (param "source" string) (result string)))
+  (func $transform (type $transform-ty)
+    (canon lift (core func $transform-core)
+      (memory $memory)
+      (realloc $realloc)
+      string-encoding=utf8))
+  (export "transform-markdown" (func $transform))
+
+  (alias core export $guest-inst "on-lifecycle" (core func $lifecycle-core))
+  (type $lifecycle-ty (func (param "event" string) (result u32)))
+  (func $lifecycle (type $lifecycle-ty)
+    (canon lift (core func $lifecycle-core)
+      (memory $memory)
+      (realloc $realloc)
+      string-encoding=utf8))
+  (export "on-lifecycle" (func $lifecycle))
+
+  (alias core export $guest-inst "crash" (core func $crash-core))
+  (type $crash-ty (func))
+  (func $crash (type $crash-ty) (canon lift (core func $crash-core)))
+  (export "crash" (func $crash))
+
+  (alias core export $guest-inst "spin" (core func $spin-core))
+  (type $spin-ty (func (result u32)))
+  (func $spin (type $spin-ty) (canon lift (core func $spin-core)))
+  (export "spin" (func $spin))
+)

@@ -1,64 +1,43 @@
-//! Sandboxed WebAssembly plugin host for `dvoix`.
+//! Sandboxed hybrid plugin host for `dvoix`.
+//!
+//! The host implements the two tiers fixed by
+//! [ADR-0003](../../docs/adr/0003-plugin-architecture-and-runtime.md):
+//!
+//! * **Tier 1 — declarative extensions:** typed `TOML`/`JSON` themes, keymaps,
+//!   and snippets loaded without executing plugin code.
+//! * **Tier 2 — WebAssembly components:** capability-gated `wasmtime` +
+//!   Component Model instances defined by [`wit::contract_file`].
+//!
+//! `dvoix-plugin-host` depends only on `dvoix-core` and never links `gpui` or
+//! `dvoix-ui`. Plugin UI is emitted as `dvoix_core::DeclarativeUiNode` trees.
 
-use dvoix_core::AppMetadata;
-use thiserror::Error;
-use wasmtime::{Config, Engine};
+mod declarative;
+mod error;
+mod host;
+mod manifest;
+#[allow(
+    unreachable_pub,
+    clippy::redundant_pub_crate,
+    reason = "Wasm runtime helpers are crate-internal but shared by sibling modules"
+)]
+mod wasm;
 
-/// Errors raised while configuring the plugin runtime.
-#[derive(Debug, Error)]
-pub enum PluginHostError {
-    /// The WebAssembly engine rejected its configuration.
-    #[error("failed to initialize the WebAssembly engine")]
-    Engine(#[from] wasmtime::Error),
-}
+pub use declarative::{
+    DeclarativeExtension, KeyBinding, Keymap, Snippet, SnippetPack, ThemeTokens,
+};
+pub use error::PluginHostError;
+pub use host::PluginHost;
+pub use manifest::{
+    DeclarativeKind, DiscoveryReport, PluginDescriptor, PluginDiagnostic, PluginTier, discover,
+    load_descriptor,
+};
+pub use wasm::{LogLevel, PluginLimits, PluginLog, PluginStatus, WasmPlugin};
 
-/// Owns the `wasmtime` engine that will execute sandboxed plugin components.
-#[derive(Debug)]
-pub struct PluginHost {
-    engine: Engine,
-    host_metadata: AppMetadata,
-}
-
-impl PluginHost {
-    /// Creates a plugin host with the WebAssembly component model enabled.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PluginHostError::Engine`] when `wasmtime` rejects the engine
-    /// configuration.
-    pub fn new() -> Result<Self, PluginHostError> {
-        let mut config = Config::new();
-        config.wasm_component_model(true);
-        let engine = Engine::new(&config)?;
-
-        Ok(Self {
-            engine,
-            host_metadata: AppMetadata::current(),
-        })
-    }
-
-    /// Returns the shared engine used to compile plugin components.
+/// Bundled WIT contract file name.
+pub mod wit {
+    /// Returns the canonical WIT contract file name relative to the crate root.
     #[must_use]
-    pub const fn engine(&self) -> &Engine {
-        &self.engine
-    }
-
-    /// Returns the host application metadata recorded at startup.
-    #[must_use]
-    pub const fn host_metadata(&self) -> AppMetadata {
-        self.host_metadata
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::PluginHost;
-
-    #[test]
-    fn plugin_host_initializes_component_engine() {
-        let host = PluginHost::new().expect("component engine should initialize");
-
-        assert!(std::mem::size_of_val(host.engine()) > 0);
-        assert_eq!(host.host_metadata().name(), dvoix_core::APP_NAME);
+    pub const fn contract_file() -> &'static str {
+        "wit/dvoix-plugin.wit"
     }
 }

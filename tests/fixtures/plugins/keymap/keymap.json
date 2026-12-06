@@ -1,0 +1,12 @@
+{
+  "bindings": [
+    {
+      "command": "editor:save",
+      "keys": ["<C-s>"]
+    },
+    {
+      "command": "workspace:new-tab",
+      "keys": ["<C-t>", "<C-n>"]
+    }
+  ]
+}

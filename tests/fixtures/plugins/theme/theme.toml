@@ -1,0 +1,6 @@
+name = "Nord"
+[colors]
+background = "#2e3440"
+foreground = "#d8dee9"
+accent = "#88c0d0"
+muted = "#4c566a"
