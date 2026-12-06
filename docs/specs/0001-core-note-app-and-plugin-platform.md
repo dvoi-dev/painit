@@ -1,6 +1,7 @@
 # SPEC-0001: Core Note-Taking Application & Plugin Platform
 
 - **Status:** Approved
+- **Implementation Status:** Phase 3 automated criteria verified; manual Linux IME/HiDPI/clean-shutdown smoke checks pending
 - **Owner:** `@dvoi-dev`
 - **Date:** 2026-12-06
 - **Related Issues:** None
@@ -83,8 +84,14 @@ Responsibilities map cleanly to the layered workspace defined in [docs/architect
 All items below must be verified before marking **SPEC-0001** as **Implemented** per [docs/rules/definition-of-done.md](../rules/definition-of-done.md):
 
 - [x] [ADR-0002](../adr/0002-desktop-gui-framework-selection.md) (**GPUI**) and [ADR-0003](../adr/0003-plugin-architecture-and-runtime.md) (**Hybrid Wasm + Declarative**) are **Accepted** before Phase 2 workspace bootstrapping begins.
-- [ ] Unit tests in `dvoix-core` verify Markdown frontmatter/wikilink/tag parsing, backlink indexing, atomic conflict detection, and plugin capability enforcement in headless CI.
-- [ ] Integration tests in `tests/` verify end-to-end vault loading, external file watching, note rename link-updating, and sample plugin command/UI registration.
+- [x] Unit tests in `dvoix-core` verify Markdown frontmatter/wikilink/tag parsing, backlink indexing, atomic conflict detection, and plugin capability enforcement in headless CI.
+- [x] Integration tests in `tests/` verify end-to-end vault loading, external file watching, note rename link-updating, and sample plugin command/UI registration.
 - [ ] Linux (Wayland and X11) smoke verification confirms launch, HiDPI rendering, IME/Unicode text entry, keyboard-only navigation, and clean shutdown; Windows and macOS targets build and pass CI/smoke checks per Phase 3/4 criteria.
-- [ ] Zero production `.unwrap()`, `.expect()`, `panic!`, `dbg!()`, boolean function parameters (`max-fn-params-bools = 0`), or undocumented `unsafe` blocks.
+- [x] Zero production `.unwrap()`, `.expect()`, `panic!`, `dbg!()`, boolean function parameters (`max-fn-params-bools = 0`), or undocumented `unsafe` blocks.
 - [ ] `./scripts/check-repo.sh`, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace --all-targets`, and `cargo deny check` pass with zero skipped assertions.
+
+### Phase 3 Verification Evidence
+
+- **Automated (2026-12-06):** `./scripts/check-repo.sh`, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace --all-targets`, and `cargo test --workspace --doc` pass. `cargo deny check` was not run locally because `cargo-deny` is not installed; CI owns that gate.
+- **Desktop smoke (2026-12-06, X11 under XWayland and native Wayland launch):** The app launches and renders the vault shell; a note opens from the file tree; source editing and `Ctrl+S` save mutate the Markdown file; preview renders headings and clickable `[[wikilinks]]`; command palette, quick switcher, wikilink autocomplete, split panes, plugin manager, plugin enable/disable, and the external-modification conflict dialog (including save-conflict-copy) were exercised.
+- **Still manual:** HiDPI visual inspection, real input-method (IME) composition, clean window-manager shutdown on both Wayland and X11, and the Windows/macOS CI smoke matrix.

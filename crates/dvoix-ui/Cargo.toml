@@ -12,6 +12,8 @@ description = "GPUI presentation layer for dvoix."
 dvoix-core.workspace = true
 gpui.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
+unicode-segmentation = "1.13"
 
 [lints]
 workspace = true

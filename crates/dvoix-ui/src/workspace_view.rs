@@ -1,0 +1,3162 @@
+//! GPUI workspace shell: vault flow, sidebars, tabs, split panes, editor,
+//! Command Palette, plugin manager, and conflict resolution.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use dvoix_core::{
+    Backlink, CommandId, DeclarativeUiNode, NoteId, NotePath, Pane, PaneNode, PluginId,
+    SearchQuery, SplitAxis, Tab, TabId, UiEvent, UiPanel, ViewMode,
+};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable, IntoElement, ParentElement,
+    SharedString, Styled, Subscription, Timer, Window, actions, div, prelude::*, px, rgba,
+};
+
+use crate::backend::{PluginTier, PluginToggle, UiBackend};
+use crate::declarative::{DeclarativeCallbacks, render_node};
+use crate::preview::{LinkHandler, render_markdown};
+use crate::session::{
+    ConflictNotice, ConflictResolution, SaveMode, SaveOutcome, Session, SessionError,
+    VaultSnapshot, load_vault,
+};
+use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
+use crate::theme::Theme;
+
+actions!(
+    dvoix_workspace,
+    [
+        CommandPalette,
+        QuickSwitch,
+        SaveNote,
+        TogglePreview,
+        ToggleLeftSidebar,
+        ToggleRightSidebar,
+        NewNote,
+        SplitRight,
+        SplitDown,
+        CloseTab,
+        OpenSettings,
+        FindInNote,
+        ReplaceInNote,
+        CloseOverlay,
+        OpenVault,
+        NextTab,
+        PreviousTab,
+        PaletteUp,
+        PaletteDown,
+        AcceptLink,
+        RenameActiveNote,
+        TogglePlugins,
+    ]
+);
+
+/// Window startup options owned by the composition root.
+#[derive(Debug, Clone, Default)]
+pub struct AppOptions {
+    /// Vault opened automatically after the window appears.
+    pub initial_vault: Option<PathBuf>,
+}
+
+/// Sidebar pane currently displayed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SidebarTab {
+    Files,
+    Search,
+    Tags,
+}
+
+/// Palette query mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaletteMode {
+    Commands,
+    Notes,
+}
+
+/// Modal overlay currently displayed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Overlay {
+    None,
+    Welcome,
+    Palette(PaletteMode),
+    Settings,
+    Conflict,
+    Dialog(DialogMode),
+    CreateLink(String),
+}
+
+/// Input dialog purpose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DialogMode {
+    NewNote,
+    Rename(NoteId),
+}
+
+/// Where keyboard focus should move after the next render.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusTarget {
+    Editor,
+    Welcome,
+    Palette,
+    Dialog,
+    Search,
+    Find,
+    Replace,
+}
+
+/// Direction of tab cycling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabStep {
+    Next,
+    Previous,
+}
+
+/// Which find/replace input should receive focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FindFocus {
+    Find,
+    Replace,
+}
+
+/// Visual state of a sidebar tab button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabState {
+    Active,
+    Inactive,
+}
+
+/// Built-in workspace commands exposed in the Command Palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CoreCommand {
+    OpenVault,
+    NewNote,
+    SaveNote,
+    TogglePreview,
+    Find,
+    Replace,
+    ToggleLeftSidebar,
+    ToggleRightSidebar,
+    SplitRight,
+    SplitDown,
+    CloseTab,
+    NextTab,
+    PreviousTab,
+    Settings,
+    RenameActiveNote,
+}
+
+impl CoreCommand {
+    const ALL: [Self; 15] = [
+        Self::OpenVault,
+        Self::NewNote,
+        Self::SaveNote,
+        Self::TogglePreview,
+        Self::Find,
+        Self::Replace,
+        Self::ToggleLeftSidebar,
+        Self::ToggleRightSidebar,
+        Self::SplitRight,
+        Self::SplitDown,
+        Self::CloseTab,
+        Self::NextTab,
+        Self::PreviousTab,
+        Self::Settings,
+        Self::RenameActiveNote,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::OpenVault => "Vault: Open or create",
+            Self::NewNote => "Note: New",
+            Self::SaveNote => "Note: Save",
+            Self::TogglePreview => "View: Toggle preview",
+            Self::Find => "Find in note",
+            Self::Replace => "Find and replace",
+            Self::ToggleLeftSidebar => "View: Toggle left sidebar",
+            Self::ToggleRightSidebar => "View: Toggle right sidebar",
+            Self::SplitRight => "Pane: Split right",
+            Self::SplitDown => "Pane: Split down",
+            Self::CloseTab => "Tab: Close",
+            Self::NextTab => "Tab: Next",
+            Self::PreviousTab => "Tab: Previous",
+            Self::Settings => "Settings: Plugins",
+            Self::RenameActiveNote => "Note: Rename",
+        }
+    }
+
+    const fn detail(self) -> &'static str {
+        match self {
+            Self::OpenVault => "Ctrl+Shift+O",
+            Self::NewNote => "Ctrl+N",
+            Self::SaveNote => "Ctrl+S",
+            Self::TogglePreview => "Ctrl+E",
+            Self::Find => "Ctrl+F",
+            Self::Replace => "Ctrl+H",
+            Self::ToggleLeftSidebar => "Ctrl+B",
+            Self::ToggleRightSidebar => "Ctrl+Alt+B",
+            Self::SplitRight => "Ctrl+\\",
+            Self::SplitDown => "Ctrl+Shift+\\",
+            Self::CloseTab => "Ctrl+W",
+            Self::NextTab => "Ctrl+Tab",
+            Self::PreviousTab => "Ctrl+Shift+Tab",
+            Self::Settings => "Ctrl+,",
+            Self::RenameActiveNote => "F2",
+        }
+    }
+}
+
+/// Command Palette entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PaletteEntry {
+    title: String,
+    detail: String,
+    action: PaletteAction,
+}
+
+/// Action selected in the Command Palette.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PaletteAction {
+    Core(CoreCommand),
+    OpenNote(NoteId),
+    Plugin {
+        plugin: PluginId,
+        command: CommandId,
+    },
+}
+
+/// One rendered declarative plugin panel.
+#[derive(Debug, Clone)]
+struct PanelState {
+    plugin: PluginId,
+    panel: UiPanel,
+}
+
+/// Root GPUI view for the dvoix desktop application.
+pub struct WorkspaceView {
+    backend: Arc<dyn UiBackend>,
+    session: Session,
+    theme: Theme,
+    editor: Entity<TextArea>,
+    welcome_input: Entity<TextArea>,
+    search_input: Entity<TextArea>,
+    palette_input: Entity<TextArea>,
+    dialog_input: Entity<TextArea>,
+    find_input: Entity<TextArea>,
+    replace_input: Entity<TextArea>,
+    plugin_inputs: BTreeMap<String, Entity<TextArea>>,
+    subscriptions: Vec<Subscription>,
+    overlay: Overlay,
+    pending_focus: Option<FocusTarget>,
+    left_visible: bool,
+    right_visible: bool,
+    sidebar_tab: SidebarTab,
+    search_query: String,
+    tag_filter: Option<String>,
+    palette_selection: usize,
+    link_index: usize,
+    find_visible: bool,
+    loading: bool,
+    status: String,
+    conflict: Option<ConflictNotice>,
+    plugin_panels: Vec<PanelState>,
+    plugin_diagnostics: Vec<String>,
+    watcher_generation: u64,
+}
+
+impl std::fmt::Debug for WorkspaceView {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WorkspaceView")
+            .field("vault", &self.session.vault().map(dvoix_core::Vault::name))
+            .field("overlay", &self.overlay)
+            .field("tabs", &self.session.workspace().tab_count())
+            .finish_non_exhaustive()
+    }
+}
+
+impl WorkspaceView {
+    /// Creates the workspace root view.
+    pub fn new(cx: &mut Context<Self>, backend: Arc<dyn UiBackend>) -> Self {
+        let session = Session::new(Arc::clone(&backend));
+        let theme = Theme::from_definition(session.theme());
+        let colors = TextAreaColors::from_theme(&theme);
+        let editor = cx.new(|cx| {
+            let mut area =
+                TextArea::new(cx, InputMode::MultiLine, "Start writing Markdown…", colors);
+            area.set_key_context("Editor");
+            area
+        });
+        let welcome_input = cx.new(|cx| {
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "/path/to/vault", colors);
+            area.set_key_context("DialogInput");
+            area
+        });
+        let search_input = cx.new(|cx| {
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "Search notes…", colors);
+            area.set_key_context("SearchInput");
+            area
+        });
+        let palette_input = cx.new(|cx| {
+            let mut area =
+                TextArea::new(cx, InputMode::SingleLine, "Type a command or note…", colors);
+            area.set_key_context("PaletteInput");
+            area
+        });
+        let dialog_input = cx.new(|cx| {
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "Name", colors);
+            area.set_key_context("DialogInput");
+            area
+        });
+        let find_input = cx.new(|cx| {
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "Find", colors);
+            area.set_key_context("FindInput");
+            area
+        });
+        let replace_input = cx.new(|cx| {
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "Replace", colors);
+            area.set_key_context("FindInput");
+            area
+        });
+
+        let mut subscriptions = Vec::new();
+        subscriptions.push(cx.subscribe(
+            &editor,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| this.on_editor_event(event, cx),
+        ));
+        subscriptions.push(cx.subscribe(
+            &welcome_input,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
+                if let TextAreaEvent::Submitted { content } = event {
+                    this.begin_open_vault(PathBuf::from(content), cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &search_input,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
+                if let TextAreaEvent::Changed { content } = event {
+                    this.search_query = content.clone();
+                    cx.notify();
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &palette_input,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| this.on_palette_event(event, cx),
+        ));
+        subscriptions.push(cx.subscribe(
+            &dialog_input,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
+                if let TextAreaEvent::Submitted { content } = event {
+                    this.submit_dialog(content.clone(), cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &find_input,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
+                if let TextAreaEvent::Submitted { .. } = event {
+                    this.find_next(cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &replace_input,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
+                if let TextAreaEvent::Submitted { .. } = event {
+                    this.replace_current(cx);
+                }
+            },
+        ));
+
+        Self {
+            backend,
+            session,
+            theme,
+            editor,
+            welcome_input,
+            search_input,
+            palette_input,
+            dialog_input,
+            find_input,
+            replace_input,
+            plugin_inputs: BTreeMap::new(),
+            subscriptions,
+            overlay: Overlay::Welcome,
+            pending_focus: Some(FocusTarget::Welcome),
+            left_visible: true,
+            right_visible: true,
+            sidebar_tab: SidebarTab::Files,
+            search_query: String::new(),
+            tag_filter: None,
+            palette_selection: 0,
+            link_index: 0,
+            find_visible: false,
+            loading: false,
+            status: "Ready".to_owned(),
+            conflict: None,
+            plugin_panels: Vec::new(),
+            plugin_diagnostics: Vec::new(),
+            watcher_generation: 0,
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Session and vault flow
+    // ------------------------------------------------------------------
+
+    /// Opens a vault supplied by the composition root at startup.
+    pub fn open_initial_vault(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.begin_open_vault(path, cx);
+    }
+
+    fn begin_open_vault(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if path.as_os_str().is_empty() {
+            self.status = "Enter a vault directory".to_owned();
+            cx.notify();
+            return;
+        }
+        if self
+            .session
+            .workspace()
+            .tabs()
+            .any(|tab| self.session.is_dirty(tab.note()))
+        {
+            self.status = "Save or close unsaved notes before switching vaults".to_owned();
+            cx.notify();
+            return;
+        }
+        if !path.exists()
+            && let Err(error) = self.backend.create_vault(&path)
+        {
+            self.status = format!("Could not create vault: {error}");
+            self.overlay = Overlay::Welcome;
+            self.pending_focus = Some(FocusTarget::Welcome);
+            cx.notify();
+            return;
+        }
+        self.loading = true;
+        self.status = format!("Opening {}…", path.display());
+        self.overlay = Overlay::None;
+        let backend = Arc::clone(&self.backend);
+        let task = cx.background_spawn(async move { load_vault(backend.as_ref(), path) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| this.finish_open_vault(result, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_open_vault(
+        &mut self,
+        result: Result<VaultSnapshot, SessionError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.loading = false;
+        match result {
+            Ok(snapshot) => {
+                if let Err(error) = self.session.apply_snapshot(snapshot) {
+                    self.status = format!("Could not initialize vault: {error}");
+                    self.overlay = Overlay::Welcome;
+                    self.pending_focus = Some(FocusTarget::Welcome);
+                    cx.notify();
+                    return;
+                }
+                self.theme = Theme::from_definition(self.session.theme());
+                self.apply_theme_to_inputs(cx);
+                self.left_visible = true;
+                self.right_visible = true;
+                self.sidebar_tab = SidebarTab::Files;
+                self.status = self.session.status().to_owned();
+                self.refresh_plugin_panels(cx);
+                self.sync_editor(cx);
+                self.pending_focus = Some(FocusTarget::Editor);
+                self.start_watcher(cx);
+            }
+            Err(error) => {
+                self.status = format!("Could not open vault: {error}");
+                self.overlay = Overlay::Welcome;
+                self.pending_focus = Some(FocusTarget::Welcome);
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_watcher(&mut self, cx: &mut Context<Self>) {
+        let Some(feed) = self.session.change_feed() else {
+            return;
+        };
+        self.watcher_generation = self.watcher_generation.wrapping_add(1);
+        let generation = self.watcher_generation;
+        cx.spawn(async move |this, cx| {
+            loop {
+                Timer::after(Duration::from_millis(750)).await;
+                let drained = feed.drain();
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        if this.watcher_generation != generation {
+                            return false;
+                        }
+                        match drained {
+                            Ok(changes) if !changes.is_empty() => {
+                                this.handle_external_changes(changes, cx);
+                            }
+                            Ok(_changes) => {}
+                            Err(error) => {
+                                this.status = format!("Watcher error: {error}");
+                                cx.notify();
+                            }
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn handle_external_changes(
+        &mut self,
+        changes: Vec<dvoix_core::VaultChange>,
+        cx: &mut Context<Self>,
+    ) {
+        let update = self.session.apply_external_changes(changes);
+        if update.is_empty() {
+            return;
+        }
+        for diagnostic in update.diagnostics {
+            self.plugin_diagnostics.push(diagnostic);
+        }
+        if let Some(conflict) = update.conflicts.first().cloned() {
+            self.status = format!("External edit detected in {}", conflict.path.as_str());
+            self.conflict = Some(conflict);
+            self.overlay = Overlay::Conflict;
+        } else {
+            self.status = self.session.status().to_owned();
+            let active = self.session.active_note().cloned();
+            if active.is_some_and(|note| {
+                update.reloaded.contains(&note) || update.removed.contains(&note)
+            }) {
+                self.sync_editor(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_editor_event(&mut self, event: &TextAreaEvent, cx: &mut Context<Self>) {
+        if let TextAreaEvent::Changed { content } = event {
+            if let Some(note) = self.session.active_note().cloned() {
+                self.session.set_note_content(&note, content.clone());
+                self.status = if self.session.is_dirty(&note) {
+                    "Unsaved changes".to_owned()
+                } else {
+                    self.session.status().to_owned()
+                };
+            }
+            self.link_index = 0;
+            cx.notify();
+        }
+    }
+
+    fn sync_editor(&mut self, cx: &mut Context<Self>) {
+        let content = self
+            .session
+            .active_note()
+            .and_then(|note| self.session.note_content(note).map(ToOwned::to_owned))
+            .unwrap_or_default();
+        let colors = TextAreaColors::from_theme(&self.theme);
+        self.editor.update(cx, |editor, cx| {
+            editor.set_colors(colors, cx);
+            editor.load_content(content, cx);
+        });
+    }
+
+    fn apply_theme_to_inputs(&mut self, cx: &mut Context<Self>) {
+        let colors = TextAreaColors::from_theme(&self.theme);
+        for input in [
+            self.editor.clone(),
+            self.welcome_input.clone(),
+            self.search_input.clone(),
+            self.palette_input.clone(),
+            self.dialog_input.clone(),
+            self.find_input.clone(),
+            self.replace_input.clone(),
+        ] {
+            input.update(cx, |area, cx| area.set_colors(colors, cx));
+        }
+        for input in self.plugin_inputs.values() {
+            input.update(cx, |area, cx| area.set_colors(colors, cx));
+        }
+    }
+
+    fn open_note(&mut self, note: NoteId, cx: &mut Context<Self>) {
+        match self.session.open_note(note) {
+            Ok(_tab) => {
+                self.overlay = Overlay::None;
+                self.sync_editor(cx);
+                self.pending_focus = Some(FocusTarget::Editor);
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn activate_tab(&mut self, tab: TabId, note: NoteId, cx: &mut Context<Self>) {
+        if let Err(error) = self.session.workspace_mut().activate_tab(tab) {
+            self.status = error.to_string();
+            cx.notify();
+            return;
+        }
+        self.open_note(note, cx);
+    }
+
+    fn close_tab(&mut self, tab: TabId, note: &NoteId, cx: &mut Context<Self>) {
+        if self.session.is_dirty(note) {
+            self.status = "Save the note before closing its tab".to_owned();
+            cx.notify();
+            return;
+        }
+        if let Err(error) = self.session.close_tab(tab) {
+            self.status = error.to_string();
+        } else {
+            self.sync_editor(cx);
+            self.pending_focus = Some(FocusTarget::Editor);
+            self.status = "Tab closed".to_owned();
+        }
+        cx.notify();
+    }
+
+    fn save_active(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        match self.session.save_note(&note, SaveMode::CheckConflict) {
+            Ok(SaveOutcome::Saved(_digest)) => {
+                self.status = self.session.status().to_owned();
+            }
+            Ok(SaveOutcome::Conflict { expected, observed }) => {
+                let path = self
+                    .session
+                    .index()
+                    .and_then(|index| index.note(&note))
+                    .map_or_else(
+                        || NotePath::parse("note.md").ok(),
+                        |indexed| Some(indexed.path().clone()),
+                    );
+                if let Some(path) = path {
+                    self.conflict = Some(ConflictNotice {
+                        note,
+                        path,
+                        expected,
+                        observed,
+                    });
+                    self.overlay = Overlay::Conflict;
+                }
+                self.status = "The note changed on disk".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn resolve_conflict(&mut self, resolution: ConflictResolution, cx: &mut Context<Self>) {
+        let Some(conflict) = self.conflict.take() else {
+            self.overlay = Overlay::None;
+            cx.notify();
+            return;
+        };
+        match self.session.resolve_conflict(&conflict.note, resolution) {
+            Ok(copy) => {
+                self.status = self.session.status().to_owned();
+                if let Some(copy) = copy {
+                    self.status = format!("Preserved conflict copy at {}", copy.as_str());
+                }
+                self.sync_editor(cx);
+                self.overlay = Overlay::None;
+                self.pending_focus = Some(FocusTarget::Editor);
+            }
+            Err(error) => {
+                self.status = error.to_string();
+                self.conflict = Some(conflict);
+            }
+        }
+        cx.notify();
+    }
+
+    fn toggle_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.session.workspace().focused_tab().map(Tab::id) else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        let Some(tab) = self.session.workspace_mut().tab_mut(tab) else {
+            return;
+        };
+        let next = match tab.view() {
+            ViewMode::Source => ViewMode::Preview,
+            ViewMode::Preview => ViewMode::Source,
+        };
+        tab.set_view(next);
+        cx.notify();
+    }
+
+    fn create_note(&mut self, path: NotePath, cx: &mut Context<Self>) {
+        match self.session.create_note(path) {
+            Ok(_note) => {
+                self.overlay = Overlay::None;
+                self.sync_editor(cx);
+                self.pending_focus = Some(FocusTarget::Editor);
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn rename_note(&mut self, note: &NoteId, path: NotePath, cx: &mut Context<Self>) {
+        match self.session.rename_note(note, path) {
+            Ok(_new_id) => {
+                self.overlay = Overlay::None;
+                self.sync_editor(cx);
+                self.pending_focus = Some(FocusTarget::Editor);
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn open_link(&mut self, target: String, cx: &mut Context<Self>) {
+        let target = target.split('#').next().unwrap_or_default().trim();
+        if target.is_empty() {
+            return;
+        }
+        let resolved = self
+            .session
+            .index()
+            .and_then(|index| index.resolve_link(target));
+        match resolved {
+            Some(note) => self.open_note(note, cx),
+            None => {
+                self.overlay = Overlay::CreateLink(target.to_owned());
+                self.status = format!("No note matches [[{target}]]");
+                cx.notify();
+            }
+        }
+    }
+
+    fn split_pane(&mut self, axis: SplitAxis, cx: &mut Context<Self>) {
+        let note = self.session.active_note().and_then(|note| {
+            self.session
+                .note_title(note)
+                .map(|title| (note.clone(), title.to_owned()))
+        });
+        match self.session.workspace_mut().split(axis, note) {
+            Ok(_pane) => {
+                self.sync_editor(cx);
+                self.pending_focus = Some(FocusTarget::Editor);
+                self.status = "Pane split".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn close_focused_tab(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.session.workspace().focused_tab().cloned() else {
+            self.status = "No tab is focused".to_owned();
+            cx.notify();
+            return;
+        };
+        self.close_tab(tab.id(), tab.note(), cx);
+    }
+
+    fn cycle_tab(&mut self, step: TabStep, cx: &mut Context<Self>) {
+        let tabs: Vec<(TabId, NoteId)> = self
+            .session
+            .workspace()
+            .tabs()
+            .map(|tab| (tab.id(), tab.note().clone()))
+            .collect();
+        if tabs.len() < 2 {
+            return;
+        }
+        let current = self.session.workspace().focused_tab().map(Tab::id);
+        let index = current
+            .and_then(|id| tabs.iter().position(|(tab, _)| *tab == id))
+            .unwrap_or(0);
+        let next = if step == TabStep::Next {
+            index.saturating_add(1) % tabs.len()
+        } else {
+            index.saturating_sub(1) % tabs.len()
+        };
+        if let Some((tab, note)) = tabs.get(next).cloned() {
+            self.activate_tab(tab, note, cx);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Palette and dialogs
+    // ------------------------------------------------------------------
+
+    fn open_palette(&mut self, mode: PaletteMode, cx: &mut Context<Self>) {
+        self.palette_selection = 0;
+        self.palette_input
+            .update(cx, |input, cx| input.load_content(String::new(), cx));
+        self.overlay = Overlay::Palette(mode);
+        self.pending_focus = Some(FocusTarget::Palette);
+        cx.notify();
+    }
+
+    fn on_palette_event(&mut self, event: &TextAreaEvent, cx: &mut Context<Self>) {
+        match event {
+            TextAreaEvent::Changed { .. } => {
+                self.palette_selection = 0;
+                cx.notify();
+            }
+            TextAreaEvent::Submitted { .. } => self.execute_palette_selection(cx),
+        }
+    }
+
+    fn palette_entries(&self, cx: &mut Context<Self>) -> Vec<PaletteEntry> {
+        let query = self.palette_input.read(cx).content().trim().to_owned();
+        match self.overlay {
+            Overlay::Palette(PaletteMode::Notes) => self
+                .session
+                .quick_switch(&query, 40)
+                .into_iter()
+                .filter_map(|note| {
+                    let indexed = self.session.index()?.note(&note)?;
+                    Some(PaletteEntry {
+                        title: indexed.title().to_owned(),
+                        detail: indexed.path().as_str().to_owned(),
+                        action: PaletteAction::OpenNote(note),
+                    })
+                })
+                .collect(),
+            Overlay::Palette(PaletteMode::Commands) => {
+                let mut entries: Vec<PaletteEntry> = Vec::new();
+                for command in CoreCommand::ALL {
+                    entries.push(PaletteEntry {
+                        title: command.label().to_owned(),
+                        detail: command.detail().to_owned(),
+                        action: PaletteAction::Core(command),
+                    });
+                }
+                for plugin in self
+                    .session
+                    .plugins()
+                    .plugins
+                    .iter()
+                    .filter(|plugin| plugin.enabled)
+                {
+                    for command in &plugin.commands {
+                        entries.push(PaletteEntry {
+                            title: command.title.clone(),
+                            detail: format!("{} · {}", plugin.name, command.id.as_str()),
+                            action: PaletteAction::Plugin {
+                                plugin: plugin.id.clone(),
+                                command: command.id.clone(),
+                            },
+                        });
+                    }
+                }
+                if !query.is_empty() {
+                    entries.retain(|entry| {
+                        fuzzy_score(&query, &entry.title).is_some()
+                            || fuzzy_score(&query, &entry.detail).is_some()
+                    });
+                    entries.sort_by(|left, right| {
+                        let left_score = fuzzy_score(&query, &left.title).unwrap_or(0);
+                        let right_score = fuzzy_score(&query, &right.title).unwrap_or(0);
+                        right_score
+                            .cmp(&left_score)
+                            .then_with(|| left.title.cmp(&right.title))
+                    });
+                }
+                entries
+            }
+            Overlay::None
+            | Overlay::Welcome
+            | Overlay::Settings
+            | Overlay::Conflict
+            | Overlay::Dialog(_)
+            | Overlay::CreateLink(_) => Vec::new(),
+        }
+    }
+
+    fn execute_palette_selection(&mut self, cx: &mut Context<Self>) {
+        let entries = self.palette_entries(cx);
+        if entries.is_empty() {
+            return;
+        }
+        let index = self.palette_selection.min(entries.len().saturating_sub(1));
+        if let Some(entry) = entries.get(index).cloned() {
+            self.overlay = Overlay::None;
+            self.execute_action(entry.action, cx);
+        }
+    }
+
+    fn execute_palette_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        let entries = self.palette_entries(cx);
+        if let Some(entry) = entries.get(index).cloned() {
+            self.overlay = Overlay::None;
+            self.execute_action(entry.action, cx);
+        }
+    }
+
+    fn execute_action(&mut self, action: PaletteAction, cx: &mut Context<Self>) {
+        match action {
+            PaletteAction::Core(command) => self.execute_core(command, cx),
+            PaletteAction::OpenNote(note) => self.open_note(note, cx),
+            PaletteAction::Plugin { plugin, command } => {
+                match self.session.run_plugin_command(&plugin, &command) {
+                    Ok(()) => {
+                        self.status = format!("Ran {}", command.as_str());
+                        self.refresh_plugin_panels(cx);
+                    }
+                    Err(error) => self.status = error.to_string(),
+                }
+                self.pending_focus = Some(FocusTarget::Editor);
+                cx.notify();
+            }
+        }
+    }
+
+    fn execute_core(&mut self, command: CoreCommand, cx: &mut Context<Self>) {
+        match command {
+            CoreCommand::OpenVault => self.open_welcome(cx),
+            CoreCommand::NewNote => self.open_dialog(DialogMode::NewNote, cx),
+            CoreCommand::SaveNote => self.save_active(cx),
+            CoreCommand::TogglePreview => self.toggle_preview(cx),
+            CoreCommand::Find => self.open_find(FindFocus::Find, cx),
+            CoreCommand::Replace => self.open_find(FindFocus::Replace, cx),
+            CoreCommand::ToggleLeftSidebar => {
+                self.left_visible = !self.left_visible;
+                cx.notify();
+            }
+            CoreCommand::ToggleRightSidebar => {
+                self.right_visible = !self.right_visible;
+                cx.notify();
+            }
+            CoreCommand::SplitRight => self.split_pane(SplitAxis::Horizontal, cx),
+            CoreCommand::SplitDown => self.split_pane(SplitAxis::Vertical, cx),
+            CoreCommand::CloseTab => self.close_focused_tab(cx),
+            CoreCommand::NextTab => self.cycle_tab(TabStep::Next, cx),
+            CoreCommand::PreviousTab => self.cycle_tab(TabStep::Previous, cx),
+            CoreCommand::Settings => self.open_settings(cx),
+            CoreCommand::RenameActiveNote => self.open_rename_dialog(cx),
+        }
+    }
+
+    fn open_welcome(&mut self, cx: &mut Context<Self>) {
+        let current = self
+            .session
+            .vault_root()
+            .map(|root| root.display().to_string())
+            .unwrap_or_default();
+        self.welcome_input
+            .update(cx, |input, cx| input.load_content(current, cx));
+        self.overlay = Overlay::Welcome;
+        self.pending_focus = Some(FocusTarget::Welcome);
+        cx.notify();
+    }
+
+    fn open_dialog(&mut self, mode: DialogMode, cx: &mut Context<Self>) {
+        let initial = match &mode {
+            DialogMode::NewNote => "Untitled.md".to_owned(),
+            DialogMode::Rename(note) => self
+                .session
+                .index()
+                .and_then(|index| index.note(note))
+                .map_or_else(String::new, |indexed| indexed.path().file_stem().to_owned()),
+        };
+        self.dialog_input
+            .update(cx, |input, cx| input.load_content(initial, cx));
+        self.overlay = Overlay::Dialog(mode);
+        self.pending_focus = Some(FocusTarget::Dialog);
+        cx.notify();
+    }
+
+    fn open_rename_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        self.open_dialog(DialogMode::Rename(note), cx);
+    }
+
+    fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.session.refresh_plugins();
+        self.refresh_plugin_panels(cx);
+        self.overlay = Overlay::Settings;
+        cx.notify();
+    }
+
+    fn submit_dialog(&mut self, content: String, cx: &mut Context<Self>) {
+        let value = content.trim().to_owned();
+        if value.is_empty() {
+            self.status = "Enter a name".to_owned();
+            cx.notify();
+            return;
+        }
+        match self.overlay.clone() {
+            Overlay::Dialog(DialogMode::NewNote) | Overlay::CreateLink(_) => {
+                let candidate = if value.ends_with(".md") {
+                    value
+                } else {
+                    format!("{value}.md")
+                };
+                match NotePath::parse(&candidate) {
+                    Ok(path) => self.create_note(path, cx),
+                    Err(error) => {
+                        self.status = error.to_string();
+                        cx.notify();
+                    }
+                }
+            }
+            Overlay::Dialog(DialogMode::Rename(note)) => {
+                let path = self
+                    .session
+                    .index()
+                    .and_then(|index| index.note(&note))
+                    .and_then(|indexed| indexed.path().with_file_stem(&value).ok());
+                match path {
+                    Some(path) => self.rename_note(&note, path, cx),
+                    None => {
+                        self.status = "Invalid note name".to_owned();
+                        cx.notify();
+                    }
+                }
+            }
+            Overlay::None
+            | Overlay::Welcome
+            | Overlay::Palette(_)
+            | Overlay::Settings
+            | Overlay::Conflict => {}
+        }
+    }
+
+    fn open_find(&mut self, focus: FindFocus, cx: &mut Context<Self>) {
+        self.find_visible = true;
+        self.pending_focus = Some(match focus {
+            FindFocus::Find => FocusTarget::Find,
+            FindFocus::Replace => FocusTarget::Replace,
+        });
+        cx.notify();
+    }
+
+    fn find_next(&mut self, cx: &mut Context<Self>) {
+        let query = self.find_input.read(cx).content().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        self.editor
+            .update(cx, |editor, cx| editor.select_next_match(&query, cx));
+        cx.notify();
+    }
+
+    fn replace_current(&mut self, cx: &mut Context<Self>) {
+        let replacement = self.replace_input.read(cx).content().to_owned();
+        self.editor
+            .update(cx, |editor, cx| editor.replace_selection(&replacement, cx));
+        cx.notify();
+    }
+
+    fn replace_all(&mut self, cx: &mut Context<Self>) {
+        let query = self.find_input.read(cx).content().to_owned();
+        let replacement = self.replace_input.read(cx).content().to_owned();
+        let count = self.editor.update(cx, |editor, cx| {
+            editor.replace_all(&query, &replacement, cx)
+        });
+        self.status = format!("Replaced {count} occurrences");
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------
+    // Plugin panels
+    // ------------------------------------------------------------------
+
+    fn refresh_plugin_panels(&mut self, cx: &mut Context<Self>) {
+        self.plugin_panels.clear();
+        self.plugin_diagnostics.clear();
+        let plugins: Vec<_> = self.session.plugins().plugins.clone();
+        let theme = self.theme;
+        for plugin in plugins {
+            if !plugin.enabled || plugin.tier != PluginTier::Wasm {
+                continue;
+            }
+            match self.session.render_plugin_panel(&plugin.id) {
+                Ok(panel) => {
+                    self.ensure_plugin_inputs(&plugin.id, &panel.root, theme, cx);
+                    self.plugin_panels.push(PanelState {
+                        plugin: plugin.id,
+                        panel,
+                    });
+                }
+                Err(error) => self.plugin_diagnostics.push(error.to_string()),
+            }
+        }
+        cx.notify();
+    }
+
+    fn ensure_plugin_inputs(
+        &mut self,
+        plugin: &PluginId,
+        node: &DeclarativeUiNode,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) {
+        let mut inputs = Vec::new();
+        collect_text_inputs(node, &mut inputs);
+        for (input_id, value, placeholder) in inputs {
+            let key = format!("{}:{input_id}", plugin.as_str());
+            if self.plugin_inputs.contains_key(&key) {
+                continue;
+            }
+            let colors = TextAreaColors::from_theme(&theme);
+            let entity = cx.new(|cx| {
+                let mut area = TextArea::new(
+                    cx,
+                    InputMode::SingleLine,
+                    placeholder.unwrap_or_default(),
+                    colors,
+                );
+                area.set_key_context("PluginInput");
+                area.load_content(value, cx);
+                area
+            });
+            let plugin_id = plugin.clone();
+            let subscription = cx.subscribe(
+                &entity,
+                move |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
+                    if let TextAreaEvent::Changed { content } = event {
+                        this.dispatch_plugin_input(
+                            plugin_id.clone(),
+                            input_id.clone(),
+                            content.clone(),
+                            cx,
+                        );
+                    }
+                },
+            );
+            self.subscriptions.push(subscription);
+            self.plugin_inputs.insert(key, entity);
+        }
+    }
+
+    fn dispatch_plugin_input(
+        &mut self,
+        plugin: PluginId,
+        input_id: String,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        let event = UiEvent::TextInputChanged {
+            id: input_id,
+            value,
+        };
+        match self.session.dispatch_plugin_event(&plugin, &event) {
+            Ok(()) => self.refresh_plugin_panels(cx),
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+            }
+        }
+    }
+
+    fn handle_plugin_event(&mut self, plugin: PluginId, event: UiEvent, cx: &mut Context<Self>) {
+        match self.session.dispatch_plugin_event(&plugin, &event) {
+            Ok(()) => {
+                self.status = format!("Plugin {} handled an interaction", plugin.as_str());
+                self.refresh_plugin_panels(cx);
+            }
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+            }
+        }
+    }
+
+    fn toggle_plugin(&mut self, plugin: PluginId, toggle: PluginToggle, cx: &mut Context<Self>) {
+        match self.session.set_plugin_enabled(&plugin, toggle) {
+            Ok(()) => {
+                self.status = self.session.status().to_owned();
+                self.theme = Theme::from_definition(self.session.theme());
+                self.apply_theme_to_inputs(cx);
+                self.refresh_plugin_panels(cx);
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------
+    // Focus and key actions
+    // ------------------------------------------------------------------
+
+    fn flush_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.pending_focus.take() else {
+            return;
+        };
+        let handle = match target {
+            FocusTarget::Editor => self.editor.read(cx).focus_handle(cx),
+            FocusTarget::Welcome => self.welcome_input.read(cx).focus_handle(cx),
+            FocusTarget::Palette => self.palette_input.read(cx).focus_handle(cx),
+            FocusTarget::Dialog => self.dialog_input.read(cx).focus_handle(cx),
+            FocusTarget::Search => self.search_input.read(cx).focus_handle(cx),
+            FocusTarget::Find => self.find_input.read(cx).focus_handle(cx),
+            FocusTarget::Replace => self.replace_input.read(cx).focus_handle(cx),
+        };
+        window.focus(&handle);
+    }
+
+    fn command_palette(
+        &mut self,
+        _: &CommandPalette,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_palette(PaletteMode::Commands, cx);
+    }
+
+    fn quick_switch(&mut self, _: &QuickSwitch, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(PaletteMode::Notes, cx);
+    }
+
+    fn save_note_action(&mut self, _: &SaveNote, _window: &mut Window, cx: &mut Context<Self>) {
+        self.save_active(cx);
+    }
+
+    fn toggle_preview_action(
+        &mut self,
+        _: &TogglePreview,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_preview(cx);
+    }
+
+    fn toggle_left(&mut self, _: &ToggleLeftSidebar, _window: &mut Window, cx: &mut Context<Self>) {
+        self.left_visible = !self.left_visible;
+        cx.notify();
+    }
+
+    fn toggle_right(
+        &mut self,
+        _: &ToggleRightSidebar,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.right_visible = !self.right_visible;
+        cx.notify();
+    }
+
+    fn new_note_action(&mut self, _: &NewNote, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_dialog(DialogMode::NewNote, cx);
+    }
+
+    fn split_right(&mut self, _: &SplitRight, _window: &mut Window, cx: &mut Context<Self>) {
+        self.split_pane(SplitAxis::Horizontal, cx);
+    }
+
+    fn split_down(&mut self, _: &SplitDown, _window: &mut Window, cx: &mut Context<Self>) {
+        self.split_pane(SplitAxis::Vertical, cx);
+    }
+
+    fn close_tab_action(&mut self, _: &CloseTab, _window: &mut Window, cx: &mut Context<Self>) {
+        self.close_focused_tab(cx);
+    }
+
+    fn open_settings_action(
+        &mut self,
+        _: &OpenSettings,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings(cx);
+    }
+
+    fn find_action(&mut self, _: &FindInNote, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find(FindFocus::Find, cx);
+    }
+
+    fn replace_action(&mut self, _: &ReplaceInNote, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find(FindFocus::Replace, cx);
+    }
+
+    fn close_overlay_action(
+        &mut self,
+        _: &CloseOverlay,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.overlay, Overlay::None) {
+            self.overlay = Overlay::None;
+            self.pending_focus = Some(FocusTarget::Editor);
+            cx.notify();
+        }
+    }
+
+    fn open_vault_action(&mut self, _: &OpenVault, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_welcome(cx);
+    }
+
+    fn next_tab_action(&mut self, _: &NextTab, _window: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_tab(TabStep::Next, cx);
+    }
+
+    fn previous_tab_action(
+        &mut self,
+        _: &PreviousTab,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cycle_tab(TabStep::Previous, cx);
+    }
+
+    fn palette_up(&mut self, _: &PaletteUp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.palette_selection = self.palette_selection.saturating_sub(1);
+        cx.notify();
+    }
+
+    fn palette_down(&mut self, _: &PaletteDown, _window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.palette_entries(cx).len();
+        if count > 0 {
+            self.palette_selection = (self.palette_selection + 1).min(count.saturating_sub(1));
+        }
+        cx.notify();
+    }
+
+    fn rename_active_note(
+        &mut self,
+        _: &RenameActiveNote,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_rename_dialog(cx);
+    }
+
+    fn toggle_plugins(&mut self, _: &TogglePlugins, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(cx);
+    }
+
+    fn accept_link(&mut self, _: &AcceptLink, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some((query, start)) = self.pending_link_query(cx) else {
+            self.editor
+                .update(cx, |editor, cx| editor.insert_text("    ", cx));
+            return;
+        };
+        let completions = self.link_completions(&query);
+        let Some(note) = completions.get(self.link_index).cloned() else {
+            self.editor
+                .update(cx, |editor, cx| editor.insert_text("    ", cx));
+            return;
+        };
+        let Some(target) = self
+            .session
+            .index()
+            .and_then(|index| index.note(&note))
+            .map(|indexed| indexed.path().link_target().to_owned())
+        else {
+            return;
+        };
+        let cursor = self.editor.read(cx).cursor_offset();
+        let replacement = format!("[[{target}]]");
+        self.editor.update(cx, |editor, cx| {
+            editor.replace_text_at(start..cursor, &replacement, cx);
+        });
+        self.link_index = 0;
+        cx.notify();
+    }
+
+    fn accept_link_at(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some((query, start)) = self.pending_link_query(cx) else {
+            return;
+        };
+        let completions = self.link_completions(&query);
+        let Some(note) = completions.get(index).cloned() else {
+            return;
+        };
+        let Some(target) = self
+            .session
+            .index()
+            .and_then(|index| index.note(&note))
+            .map(|indexed| indexed.path().link_target().to_owned())
+        else {
+            return;
+        };
+        let cursor = self.editor.read(cx).cursor_offset();
+        let replacement = format!("[[{target}]]");
+        self.editor.update(cx, |editor, cx| {
+            editor.replace_text_at(start..cursor, &replacement, cx);
+        });
+        self.link_index = 0;
+        cx.notify();
+    }
+
+    fn pending_link_query(&self, cx: &mut Context<Self>) -> Option<(String, usize)> {
+        let content = self
+            .session
+            .active_note()
+            .and_then(|note| self.session.note_content(note))?;
+        let cursor = self.editor.read(cx).cursor_offset();
+        let before = content.get(..cursor)?;
+        let start = before.rfind("[[")?;
+        let between = before.get(start.saturating_add(2)..)?;
+        if between.contains(']') || between.contains('\n') {
+            return None;
+        }
+        Some((between.to_owned(), start))
+    }
+
+    fn link_completions(&self, query: &str) -> Vec<NoteId> {
+        self.session.quick_switch(query, 8)
+    }
+
+    // ------------------------------------------------------------------
+    // Click handlers
+    // ------------------------------------------------------------------
+
+    fn open_vault_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.welcome_input.read(cx).content().to_owned();
+        self.begin_open_vault(PathBuf::from(path), cx);
+    }
+
+    fn save_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.save_active(cx);
+    }
+
+    fn preview_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_preview(cx);
+    }
+
+    fn palette_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(PaletteMode::Commands, cx);
+    }
+
+    fn quick_switch_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_palette(PaletteMode::Notes, cx);
+    }
+
+    fn settings_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(cx);
+    }
+
+    fn new_note_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_dialog(DialogMode::NewNote, cx);
+    }
+
+    fn find_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find(FindFocus::Find, cx);
+    }
+
+    fn replace_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find(FindFocus::Replace, cx);
+    }
+
+    fn sidebar_files_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_tab = SidebarTab::Files;
+        cx.notify();
+    }
+
+    fn sidebar_search_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_tab = SidebarTab::Search;
+        self.pending_focus = Some(FocusTarget::Search);
+        cx.notify();
+    }
+
+    fn sidebar_tags_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_tab = SidebarTab::Tags;
+        cx.notify();
+    }
+
+    fn close_settings_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlay = Overlay::None;
+        self.pending_focus = Some(FocusTarget::Editor);
+        cx.notify();
+    }
+
+    fn cancel_dialog_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlay = Overlay::None;
+        self.pending_focus = Some(FocusTarget::Editor);
+        cx.notify();
+    }
+
+    fn confirm_dialog_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let content = self.dialog_input.read(cx).content().to_owned();
+        self.submit_dialog(content, cx);
+    }
+
+    fn confirm_create_link_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = match self.overlay.clone() {
+            Overlay::CreateLink(target) => target,
+            _ => return,
+        };
+        let candidate = if target.ends_with(".md") {
+            target
+        } else {
+            format!("{target}.md")
+        };
+        match NotePath::parse(&candidate) {
+            Ok(path) => self.create_note(path, cx),
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+            }
+        }
+    }
+
+    fn close_find_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.find_visible = false;
+        self.pending_focus = Some(FocusTarget::Editor);
+        cx.notify();
+    }
+
+    fn find_next_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.find_next(cx);
+    }
+
+    fn replace_one_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_current(cx);
+    }
+
+    fn replace_all_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_all(cx);
+    }
+
+    // ------------------------------------------------------------------
+    // Rendering helpers
+    // ------------------------------------------------------------------
+
+    fn action_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .id(id)
+            .px(px(8.0))
+            .py(px(3.0))
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .text_sm()
+            .text_color(theme.foreground)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.selection))
+            .on_click(handler)
+            .child(label.into())
+            .into_any_element()
+    }
+
+    fn sidebar_tab_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        state: TabState,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let active = state == TabState::Active;
+        div()
+            .id(id)
+            .px(px(6.0))
+            .py(px(2.0))
+            .rounded_sm()
+            .text_xs()
+            .text_color(if active { theme.accent } else { theme.muted })
+            .bg(if active {
+                theme.panel
+            } else {
+                theme.background
+            })
+            .cursor_pointer()
+            .on_click(handler)
+            .child(label)
+            .into_any_element()
+    }
+
+    fn note_row(&self, path: &NotePath, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let note = NoteId::from_path(path);
+        let title = self
+            .session
+            .index()
+            .and_then(|index| index.note(&note))
+            .map_or_else(
+                || path.file_stem().to_owned(),
+                |indexed| indexed.title().to_owned(),
+            );
+        let target = note.clone();
+        div()
+            .id(SharedString::from(format!("file-{}", path.as_str())))
+            .px(px(8.0))
+            .py(px(3.0))
+            .pl(px(14.0))
+            .rounded_sm()
+            .text_sm()
+            .text_color(theme.foreground)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.selection))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.open_note(target.clone(), cx);
+            }))
+            .child(title)
+            .into_any_element()
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let vault = self
+            .session
+            .vault()
+            .map_or_else(|| "No vault".to_owned(), |vault| vault.name().to_owned());
+        let note = self
+            .session
+            .active_note()
+            .and_then(|note| self.session.index().and_then(|index| index.note(note)))
+            .map_or_else(String::new, |note| note.path().as_str().to_owned());
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .bg(theme.panel)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.accent)
+                    .child("dvoix"),
+            )
+            .child(div().text_sm().text_color(theme.muted).child(vault))
+            .child(div().flex_1())
+            .child(div().text_xs().text_color(theme.muted).child(note))
+            .child(self.action_button("tool-open", "Open", cx.listener(Self::open_vault_clicked)))
+            .child(self.action_button("tool-new", "New", cx.listener(Self::new_note_clicked)))
+            .child(self.action_button("tool-save", "Save", cx.listener(Self::save_clicked)))
+            .child(self.action_button(
+                "tool-preview",
+                "Preview",
+                cx.listener(Self::preview_clicked),
+            ))
+            .child(self.action_button(
+                "tool-palette",
+                "Palette",
+                cx.listener(Self::palette_clicked),
+            ))
+            .child(self.action_button(
+                "tool-switch",
+                "Switch",
+                cx.listener(Self::quick_switch_clicked),
+            ))
+            .child(self.action_button("tool-find", "Find", cx.listener(Self::find_clicked)))
+            .child(self.action_button(
+                "tool-replace",
+                "Replace",
+                cx.listener(Self::replace_clicked),
+            ))
+            .child(self.action_button(
+                "tool-settings",
+                "Settings",
+                cx.listener(Self::settings_clicked),
+            ))
+            .into_any_element()
+    }
+
+    fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let mut body = div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .bg(theme.background);
+        if self.left_visible {
+            body = body.child(self.render_left_sidebar(cx));
+        }
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(200.0))
+                .min_h(px(0.0))
+                .child(self.render_pane_tree(cx)),
+        );
+        if self.right_visible {
+            body = body.child(self.render_right_sidebar(cx));
+        }
+        body.into_any_element()
+    }
+
+    fn render_left_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let mut sidebar = div()
+            .flex()
+            .flex_col()
+            .w(px(250.0))
+            .min_w(px(200.0))
+            .h_full()
+            .bg(theme.panel)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(4.0))
+                    .p(px(6.0))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(self.sidebar_tab_button(
+                        "sidebar-files",
+                        "Files",
+                        if self.sidebar_tab == SidebarTab::Files {
+                            TabState::Active
+                        } else {
+                            TabState::Inactive
+                        },
+                        cx.listener(Self::sidebar_files_clicked),
+                    ))
+                    .child(self.sidebar_tab_button(
+                        "sidebar-search",
+                        "Search",
+                        if self.sidebar_tab == SidebarTab::Search {
+                            TabState::Active
+                        } else {
+                            TabState::Inactive
+                        },
+                        cx.listener(Self::sidebar_search_clicked),
+                    ))
+                    .child(self.sidebar_tab_button(
+                        "sidebar-tags",
+                        "Tags",
+                        if self.sidebar_tab == SidebarTab::Tags {
+                            TabState::Active
+                        } else {
+                            TabState::Inactive
+                        },
+                        cx.listener(Self::sidebar_tags_clicked),
+                    )),
+            );
+        let content = match self.sidebar_tab {
+            SidebarTab::Files => self.render_file_tree(cx),
+            SidebarTab::Search => self.render_search(cx),
+            SidebarTab::Tags => self.render_tags(cx),
+        };
+        sidebar = sidebar.child(content);
+        sidebar.into_any_element()
+    }
+
+    fn render_file_tree(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let mut groups: BTreeMap<String, Vec<NotePath>> = BTreeMap::new();
+        for path in self.session.note_paths() {
+            let parent = path.parent().unwrap_or_default().to_owned();
+            groups.entry(parent).or_default().push(path);
+        }
+        let mut tree = div()
+            .id("file-tree")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .overflow_y_scroll()
+            .p(px(4.0));
+        if groups.is_empty() {
+            tree = tree.child(
+                div()
+                    .p(px(8.0))
+                    .text_sm()
+                    .text_color(theme.muted)
+                    .child("No Markdown notes"),
+            );
+        }
+        for (directory, paths) in groups {
+            if !directory.is_empty() {
+                tree = tree.child(
+                    div()
+                        .px(px(6.0))
+                        .py(px(3.0))
+                        .text_xs()
+                        .text_color(theme.muted)
+                        .child(directory),
+                );
+            }
+            for path in paths {
+                tree = tree.child(self.note_row(&path, cx));
+            }
+        }
+        tree.into_any_element()
+    }
+
+    fn render_search(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let mut query = SearchQuery::new(self.search_query.clone()).with_limit(50);
+        if let Some(tag) = &self.tag_filter {
+            query = query.with_tag(tag);
+        }
+        let hits = self.session.search(&query);
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .p(px(6.0))
+            .gap(px(4.0))
+            .child(self.search_input.clone());
+        if let Some(tag) = &self.tag_filter {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.accent)
+                            .child(format!("#{tag}")),
+                    )
+                    .child(
+                        div()
+                            .id("clear-tag")
+                            .text_xs()
+                            .text_color(theme.muted)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.tag_filter = None;
+                                cx.notify();
+                            }))
+                            .child("clear"),
+                    ),
+            );
+        }
+        let mut results = div()
+            .id("search-results")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .gap(px(2.0));
+        if hits.is_empty() {
+            results = results.child(div().text_sm().text_color(theme.muted).child(
+                if self.search_query.is_empty() && self.tag_filter.is_none() {
+                    "Type to search the vault"
+                } else {
+                    "No matches"
+                },
+            ));
+        }
+        for hit in hits {
+            let note = hit.note.clone();
+            let title = hit.title.clone();
+            let detail = hit
+                .snippet
+                .clone()
+                .unwrap_or_else(|| format!("{:?}", hit.matched_field));
+            results = results.child(
+                div()
+                    .id(SharedString::from(format!("search-{}", note.as_str())))
+                    .flex()
+                    .flex_col()
+                    .p(px(5.0))
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.selection))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.open_note(note.clone(), cx);
+                    }))
+                    .child(div().text_sm().text_color(theme.foreground).child(title))
+                    .child(div().text_xs().text_color(theme.muted).child(detail)),
+            );
+        }
+        panel = panel.child(results);
+        panel.into_any_element()
+    }
+
+    fn render_tags(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let tags = self.session.tags();
+        let mut list = div()
+            .id("tag-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .overflow_y_scroll()
+            .p(px(6.0))
+            .gap(px(2.0));
+        if tags.is_empty() {
+            list = list.child(div().text_sm().text_color(theme.muted).child("No tags yet"));
+        }
+        for (tag, count) in tags {
+            let filter = tag.clone();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("tag-{tag}")))
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .px(px(6.0))
+                    .py(px(3.0))
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.selection))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.tag_filter = Some(filter.clone());
+                        this.sidebar_tab = SidebarTab::Search;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.accent)
+                            .child(format!("#{tag}")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted)
+                            .child(count.to_string()),
+                    ),
+            );
+        }
+        list.into_any_element()
+    }
+
+    fn render_right_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let mut sidebar = div()
+            .id("right-sidebar")
+            .flex()
+            .flex_col()
+            .w(px(280.0))
+            .min_w(px(220.0))
+            .h_full()
+            .bg(theme.panel)
+            .border_l_1()
+            .border_color(theme.border)
+            .overflow_y_scroll()
+            .p(px(8.0))
+            .gap(px(8.0));
+
+        let active = self.session.active_note().cloned();
+        if let Some(note) = &active {
+            let backlinks = self.session.backlinks(note);
+            sidebar = sidebar.child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.muted)
+                    .child(format!("Backlinks ({})", backlinks.len())),
+            );
+            if backlinks.is_empty() {
+                sidebar = sidebar.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted)
+                        .child("No incoming links"),
+                );
+            }
+            for backlink in backlinks {
+                sidebar = sidebar.child(self.backlink_row(&backlink, cx));
+            }
+            if let Some(indexed) = self.session.index().and_then(|index| index.note(note)) {
+                if !indexed.tags().is_empty() {
+                    sidebar = sidebar.child(
+                        div()
+                            .mt(px(6.0))
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.muted)
+                            .child("Tags"),
+                    );
+                    sidebar =
+                        sidebar.child(div().flex().flex_row().flex_wrap().gap(px(4.0)).children(
+                            indexed.tags().iter().map(|tag| {
+                                div()
+                                    .px(px(4.0))
+                                    .rounded_sm()
+                                    .bg(theme.background)
+                                    .text_xs()
+                                    .text_color(theme.accent)
+                                    .child(format!("#{tag}"))
+                            }),
+                        ));
+                }
+            }
+        }
+
+        for panel in &self.plugin_panels {
+            sidebar = sidebar.child(self.render_plugin_panel(panel, cx));
+        }
+        if !self.plugin_diagnostics.is_empty() {
+            sidebar = sidebar.child(div().flex().flex_col().gap(px(2.0)).children(
+                self.plugin_diagnostics.iter().map(|diagnostic| {
+                    div()
+                        .text_xs()
+                        .text_color(theme.danger)
+                        .child(diagnostic.clone())
+                }),
+            ));
+        }
+        sidebar.into_any_element()
+    }
+
+    fn backlink_row(&self, backlink: &Backlink, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let note = backlink.source.clone();
+        div()
+            .id(SharedString::from(format!(
+                "backlink-{}",
+                backlink.source.as_str()
+            )))
+            .flex()
+            .flex_col()
+            .p(px(4.0))
+            .rounded_sm()
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.selection))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.open_note(note.clone(), cx);
+            }))
+            .child(div().text_xs().text_color(theme.accent).child(format!(
+                "{}:{}",
+                backlink.source_path.as_str(),
+                backlink.line
+            )))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted)
+                    .child(backlink.snippet.clone()),
+            )
+            .into_any_element()
+    }
+
+    fn render_plugin_panel(&self, panel: &PanelState, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let weak = cx.weak_entity();
+        let plugin = panel.plugin.clone();
+        let on_event: Rc<dyn Fn(UiEvent, &mut App)> = Rc::new(move |event, app| {
+            let plugin = plugin.clone();
+            let _ = weak.update(app, move |this: &mut Self, cx| {
+                this.handle_plugin_event(plugin.clone(), event.clone(), cx);
+            });
+        });
+        let inputs = self.plugin_inputs.clone();
+        let prefix = format!("{}:", panel.plugin.as_str());
+        let render_input: Rc<dyn Fn(&str, &str, Option<&str>) -> AnyElement> =
+            Rc::new(move |id, value, _placeholder| {
+                let key = format!("{prefix}{id}");
+                inputs.get(&key).map_or_else(
+                    || {
+                        div()
+                            .child(SharedString::from(value.to_owned()))
+                            .into_any_element()
+                    },
+                    |entity| entity.clone().into_any_element(),
+                )
+            });
+        let callbacks = DeclarativeCallbacks {
+            on_event,
+            render_input,
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .border_t_1()
+            .border_color(theme.border)
+            .pt(px(6.0))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.muted)
+                    .child(panel.panel.title.clone()),
+            )
+            .child(render_node(&panel.panel.root, &theme, &callbacks))
+            .into_any_element()
+    }
+
+    // ------------------------------------------------------------------
+    // Panes, tabs, and editor
+    // ------------------------------------------------------------------
+
+    fn render_pane_tree(&self, cx: &mut Context<Self>) -> AnyElement {
+        self.render_pane_node(self.session.workspace().root(), cx)
+    }
+
+    fn render_pane_node(&self, node: &PaneNode, cx: &mut Context<Self>) -> AnyElement {
+        match node {
+            PaneNode::Leaf(pane) => self.render_leaf_pane(pane, cx),
+            PaneNode::Split(split) => {
+                let theme = self.theme;
+                let first = self.render_pane_node(&split.first, cx);
+                let second = self.render_pane_node(&split.second, cx);
+                let container = div()
+                    .flex()
+                    .flex_1()
+                    .size_full()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .gap(px(1.0))
+                    .bg(theme.border);
+                match split.direction {
+                    SplitAxis::Horizontal => container
+                        .flex_row()
+                        .child(first)
+                        .child(second)
+                        .into_any_element(),
+                    SplitAxis::Vertical => container
+                        .flex_col()
+                        .child(first)
+                        .child(second)
+                        .into_any_element(),
+                }
+            }
+        }
+    }
+
+    fn render_leaf_pane(&self, pane: &Pane, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let focused = pane.id() == self.session.workspace().focused_pane_id();
+        let pane_id = pane.id();
+        let tabs = self.render_tabs(pane, cx);
+        let content = if focused {
+            self.render_editor_area(cx)
+        } else {
+            self.render_static_pane(pane, cx)
+        };
+        div()
+            .id(SharedString::from(format!("pane-{}", pane.id().value())))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(160.0))
+            .min_h(px(0.0))
+            .bg(theme.background)
+            .border_1()
+            .border_color(if focused { theme.accent } else { theme.border })
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
+                    let _ = this.session.workspace_mut().focus_pane(pane_id);
+                    cx.notify();
+                }),
+            )
+            .child(tabs)
+            .child(content)
+            .into_any_element()
+    }
+
+    fn render_tabs(&self, pane: &Pane, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let mut bar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .px(px(4.0))
+            .py(px(3.0))
+            .bg(theme.panel)
+            .border_b_1()
+            .border_color(theme.border);
+        for tab in pane.tabs() {
+            let active = pane.active_tab_id() == Some(tab.id());
+            let tab_id = tab.id();
+            let note = tab.note().clone();
+            let close_note = note.clone();
+            let title = if tab.is_dirty() {
+                format!("● {}", tab.title())
+            } else {
+                tab.title().to_owned()
+            };
+            bar = bar.child(
+                div()
+                    .id(SharedString::from(format!("tab-{}", tab_id.value())))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded_t_sm()
+                    .bg(if active {
+                        theme.background
+                    } else {
+                        theme.panel
+                    })
+                    .text_sm()
+                    .text_color(if active {
+                        theme.foreground
+                    } else {
+                        theme.muted
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.activate_tab(tab_id, note.clone(), cx);
+                    }))
+                    .child(title)
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("close-{}", tab_id.value())))
+                            .px(px(2.0))
+                            .text_xs()
+                            .text_color(theme.muted)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                                this.close_tab(tab_id, &close_note, cx);
+                            }))
+                            .child("×"),
+                    ),
+            );
+        }
+        bar = bar.child(
+            div()
+                .id("new-tab")
+                .px(px(6.0))
+                .text_sm()
+                .text_color(theme.muted)
+                .cursor_pointer()
+                .on_click(cx.listener(Self::new_note_clicked))
+                .child("+"),
+        );
+        bar.into_any_element()
+    }
+
+    fn render_editor_area(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let Some(note) = self.session.active_note().cloned() else {
+            return div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_color(theme.muted)
+                .child("Select a note or create a new one")
+                .into_any_element();
+        };
+        let view = self
+            .session
+            .workspace()
+            .focused_tab()
+            .map_or(ViewMode::Source, Tab::view);
+        let mut area = div().flex().flex_col().flex_1().min_h(px(0.0));
+        if self.find_visible {
+            area = area.child(self.render_find_bar(cx));
+        }
+        let content = match view {
+            ViewMode::Source => {
+                let scroll = self.editor.read(cx).scroll_handle().clone();
+                div()
+                    .id("editor-scroll")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .p(px(16.0))
+                    .child(self.editor.clone())
+                    .into_any_element()
+            }
+            ViewMode::Preview => {
+                let source = self
+                    .session
+                    .note_content(&note)
+                    .map_or_else(String::new, ToOwned::to_owned);
+                let weak = cx.weak_entity();
+                let on_link: LinkHandler = Rc::new(move |target, app| {
+                    let _ = weak.update(app, |this: &mut Self, cx| this.open_link(target, cx));
+                });
+                div()
+                    .id("preview-scroll")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .child(render_markdown(&source, &theme, &on_link))
+                    .into_any_element()
+            }
+        };
+        let mut content = content;
+        if let Some((query, _start)) = self.pending_link_query(cx) {
+            let completions = self.link_completions(&query);
+            if !completions.is_empty() {
+                content = div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(content)
+                    .child(self.render_link_completions(&completions, cx))
+                    .into_any_element();
+            }
+        }
+        area.child(content).into_any_element()
+    }
+
+    fn render_static_pane(&self, pane: &Pane, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let Some(tab) = pane.active_tab() else {
+            return div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_color(theme.muted)
+                .child("Empty pane")
+                .into_any_element();
+        };
+        let source = self
+            .session
+            .note_content(tab.note())
+            .map_or_else(String::new, ToOwned::to_owned);
+        let weak = cx.weak_entity();
+        let on_link: LinkHandler = Rc::new(move |target, app| {
+            let _ = weak.update(app, |this: &mut Self, cx| this.open_link(target, cx));
+        });
+        div()
+            .id("static-pane")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .p(px(8.0))
+            .child(render_markdown(&source, &theme, &on_link))
+            .into_any_element()
+    }
+
+    fn render_link_completions(
+        &self,
+        completions: &[NoteId],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let mut list = div()
+            .id("link-completions")
+            .flex()
+            .flex_col()
+            .max_h(px(180.0))
+            .overflow_y_scroll()
+            .bg(theme.panel)
+            .border_1()
+            .border_color(theme.border)
+            .p(px(4.0))
+            .gap(px(1.0));
+        for (index, note) in completions.iter().enumerate() {
+            let selected = index == self.link_index;
+            let title = self
+                .session
+                .index()
+                .and_then(|by_id| by_id.note(note))
+                .map_or_else(
+                    || note.as_str().to_owned(),
+                    |indexed| indexed.title().to_owned(),
+                );
+            let detail = self
+                .session
+                .index()
+                .and_then(|by_id| by_id.note(note))
+                .map_or_else(String::new, |indexed| indexed.path().as_str().to_owned());
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("link-completion-{index}")))
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .px(px(6.0))
+                    .py(px(3.0))
+                    .rounded_sm()
+                    .bg(if selected {
+                        theme.selection
+                    } else {
+                        theme.panel
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.accept_link_at(index, cx);
+                    }))
+                    .child(div().text_sm().text_color(theme.foreground).child(title))
+                    .child(div().text_xs().text_color(theme.muted).child(detail)),
+            );
+        }
+        list.into_any_element()
+    }
+
+    fn render_find_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .p(px(6.0))
+            .bg(theme.panel)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().w(px(200.0)).child(self.find_input.clone()))
+            .child(div().w(px(200.0)).child(self.replace_input.clone()))
+            .child(self.action_button("find-next", "Next", cx.listener(Self::find_next_clicked)))
+            .child(self.action_button(
+                "replace-one",
+                "Replace",
+                cx.listener(Self::replace_one_clicked),
+            ))
+            .child(self.action_button("replace-all", "All", cx.listener(Self::replace_all_clicked)))
+            .child(div().flex_1())
+            .child(self.action_button("find-close", "Close", cx.listener(Self::close_find_clicked)))
+            .into_any_element()
+    }
+
+    fn render_status_bar(&self, _cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let vault = self
+            .session
+            .vault()
+            .map_or_else(|| "No vault".to_owned(), |vault| vault.name().to_owned());
+        let note_count = self.session.index().map_or(0, dvoix_core::VaultIndex::len);
+        let view = self
+            .session
+            .workspace()
+            .focused_tab()
+            .map_or("—", |tab| match tab.view() {
+                ViewMode::Source => "source",
+                ViewMode::Preview => "preview",
+            });
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .px(px(10.0))
+            .py(px(3.0))
+            .bg(theme.panel)
+            .border_t_1()
+            .border_color(theme.border)
+            .text_xs()
+            .text_color(theme.muted)
+            .child(self.status.clone())
+            .child(div().flex_1())
+            .child(format!("{note_count} notes"))
+            .child(format!("view: {view}"))
+            .child(vault)
+            .into_any_element()
+    }
+
+    // ------------------------------------------------------------------
+    // Overlays
+    // ------------------------------------------------------------------
+
+    fn render_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+        let overlay = self.overlay.clone();
+        let content = match overlay {
+            Overlay::None => return div().into_any_element(),
+            Overlay::Welcome if self.session.vault().is_none() => return div().into_any_element(),
+            Overlay::Welcome => self.render_welcome(cx),
+            Overlay::Palette(mode) => self.render_palette(mode, cx),
+            Overlay::Settings => self.render_settings(cx),
+            Overlay::Conflict => self.render_conflict(cx),
+            Overlay::Dialog(mode) => self.render_dialog(&mode, cx),
+            Overlay::CreateLink(target) => self.render_create_link(&target, cx),
+        };
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(70.0))
+            .bg(rgba(0x0000_0080))
+            .child(content)
+            .into_any_element()
+    }
+
+    fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let current = self
+            .session
+            .vault()
+            .map_or_else(String::new, |vault| vault.name().to_owned());
+        div()
+            .id("welcome-card")
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .w(px(560.0))
+            .p(px(24.0))
+            .rounded_lg()
+            .bg(theme.panel)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
+            .child(
+                div()
+                    .text_2xl()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.accent)
+                    .child("dvoix"),
+            )
+            .child(div().text_sm().text_color(theme.muted).child(
+                "Local-first Markdown notes. Open an existing vault folder or create a new one.",
+            ))
+            .child(div().h(px(4.0)))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted)
+                    .child(if current.is_empty() {
+                        "Vault directory".to_owned()
+                    } else {
+                        format!("Current vault: {current}")
+                    }),
+            )
+            .child(self.welcome_input.clone())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(self.action_button(
+                        "welcome-open",
+                        "Open or Create Vault",
+                        cx.listener(Self::open_vault_clicked),
+                    ))
+                    .child(self.action_button(
+                        "welcome-settings",
+                        "Plugins",
+                        cx.listener(Self::settings_clicked),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_palette(&self, mode: PaletteMode, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let entries = self.palette_entries(cx);
+        let selected = self.palette_selection.min(entries.len().saturating_sub(1));
+        let mut list = div()
+            .id("palette-list")
+            .flex()
+            .flex_col()
+            .max_h(px(360.0))
+            .overflow_y_scroll()
+            .gap(px(1.0));
+        if entries.is_empty() {
+            list = list.child(
+                div()
+                    .p(px(10.0))
+                    .text_sm()
+                    .text_color(theme.muted)
+                    .child("No matches"),
+            );
+        }
+        for (index, entry) in entries.iter().enumerate() {
+            let active = index == selected;
+            let action_index = index;
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("palette-entry-{index}")))
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded_sm()
+                    .bg(if active { theme.selection } else { theme.panel })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.execute_palette_index(action_index, cx);
+                    }))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.foreground)
+                            .child(entry.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted)
+                            .child(entry.detail.clone()),
+                    ),
+            );
+        }
+        div()
+            .id("palette-card")
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .w(px(640.0))
+            .p(px(10.0))
+            .rounded_lg()
+            .bg(theme.panel)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
+            .child(div().text_xs().text_color(theme.muted).child(match mode {
+                PaletteMode::Commands => "Command Palette",
+                PaletteMode::Notes => "Quick Note Switcher",
+            }))
+            .child(self.palette_input.clone())
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let mut list = div()
+            .id("plugin-list")
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .max_h(px(440.0))
+            .overflow_y_scroll()
+            .p(px(4.0));
+        if self.session.plugins().plugins.is_empty() {
+            list = list.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted)
+                    .child("No plugins discovered in the vault or user plugin directory."),
+            );
+        }
+        for plugin in &self.session.plugins().plugins {
+            let id = plugin.id.clone();
+            let enabled = plugin.enabled;
+            let toggle = if enabled {
+                PluginToggle::Disable
+            } else {
+                PluginToggle::Enable
+            };
+            let mut row = div()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .p(px(8.0))
+                .rounded_md()
+                .bg(theme.background)
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child(format!("{} {}", plugin.name, plugin.version)),
+                        )
+                        .child(
+                            div()
+                                .px(px(4.0))
+                                .rounded_sm()
+                                .bg(theme.panel)
+                                .text_xs()
+                                .text_color(theme.muted)
+                                .child(plugin.tier.label()),
+                        )
+                        .child(div().flex_1())
+                        .child(self.action_button(
+                            SharedString::from(format!("plugin-toggle-{}", id.as_str())),
+                            if enabled { "Disable" } else { "Enable" },
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.toggle_plugin(id.clone(), toggle, cx);
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted)
+                        .child(plugin.id.as_str().to_owned()),
+                );
+            if let Some(description) = &plugin.description {
+                row = row.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted)
+                        .child(description.clone()),
+                );
+            }
+            if !plugin.capabilities.is_empty() {
+                let caps = plugin
+                    .capabilities
+                    .iter()
+                    .map(dvoix_core::Capability::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                row = row.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.accent)
+                        .child(format!("capabilities: {caps}")),
+                );
+            }
+            for detail in &plugin.details {
+                row = row.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted)
+                        .child(detail.clone()),
+                );
+            }
+            for diagnostic in &plugin.diagnostics {
+                row = row.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.danger)
+                        .child(diagnostic.clone()),
+                );
+            }
+            list = list.child(row);
+        }
+        let mut diagnostics = div().flex().flex_col().gap(px(2.0));
+        for diagnostic in &self.session.plugins().diagnostics {
+            diagnostics = diagnostics.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .child(diagnostic.clone()),
+            );
+        }
+        for diagnostic in &self.plugin_diagnostics {
+            diagnostics = diagnostics.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .child(diagnostic.clone()),
+            );
+        }
+        div()
+            .id("settings-card")
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .w(px(720.0))
+            .p(px(16.0))
+            .rounded_lg()
+            .bg(theme.panel)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(theme.foreground)
+                            .child("Plugins & Settings"),
+                    )
+                    .child(self.action_button(
+                        "settings-close",
+                        "Close",
+                        cx.listener(Self::close_settings_clicked),
+                    )),
+            )
+            .child(
+                div().text_xs().text_color(theme.muted).child(
+                    "Declarative themes, keymaps, snippets, and sandboxed WebAssembly plugins.",
+                ),
+            )
+            .child(list)
+            .child(diagnostics)
+            .into_any_element()
+    }
+
+    fn render_conflict(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let Some(conflict) = self.conflict.clone() else {
+            return div().into_any_element();
+        };
+        div()
+            .id("conflict-card")
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .w(px(560.0))
+            .p(px(18.0))
+            .rounded_lg()
+            .bg(theme.panel)
+            .border_1()
+            .border_color(theme.danger)
+            .shadow_lg()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.danger)
+                    .child("External modification detected"),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.foreground)
+                    .child(format!(
+                        "{} changed on disk while local edits were unsaved. Choose how to preserve both versions.",
+                        conflict.path.as_str()
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(self.action_button(
+                        "conflict-reload",
+                        "Reload disk version",
+                        cx.listener(|this, _event, _window, cx| {
+                            this.resolve_conflict(ConflictResolution::ReloadDisk, cx);
+                        }),
+                    ))
+                    .child(self.action_button(
+                        "conflict-keep",
+                        "Keep local and overwrite",
+                        cx.listener(|this, _event, _window, cx| {
+                            this.resolve_conflict(ConflictResolution::KeepLocal, cx);
+                        }),
+                    ))
+                    .child(self.action_button(
+                        "conflict-copy",
+                        "Save conflict copy",
+                        cx.listener(|this, _event, _window, cx| {
+                            this.resolve_conflict(ConflictResolution::SaveCopy, cx);
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_dialog(&self, mode: &DialogMode, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let (title, prompt) = match mode {
+            DialogMode::NewNote => (
+                "New note",
+                "Path relative to the vault (for example notes/idea.md)",
+            ),
+            DialogMode::Rename(_) => ("Rename note", "New file stem for the active note"),
+        };
+        div()
+            .id("dialog-card")
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .w(px(480.0))
+            .p(px(18.0))
+            .rounded_lg()
+            .bg(theme.panel)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.foreground)
+                    .child(title),
+            )
+            .child(div().text_xs().text_color(theme.muted).child(prompt))
+            .child(self.dialog_input.clone())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(self.action_button(
+                        "dialog-cancel",
+                        "Cancel",
+                        cx.listener(Self::cancel_dialog_clicked),
+                    ))
+                    .child(self.action_button(
+                        "dialog-confirm",
+                        match mode {
+                            DialogMode::NewNote => "Create",
+                            DialogMode::Rename(_) => "Rename",
+                        },
+                        cx.listener(Self::confirm_dialog_clicked),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_create_link(&self, target: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .id("create-link-card")
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .w(px(480.0))
+            .p(px(18.0))
+            .rounded_lg()
+            .bg(theme.panel)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.foreground)
+                    .child("Create missing note?"),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted)
+                    .child(format!("No note matches [[{target}]]. Create it now?")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(self.action_button(
+                        "create-link-cancel",
+                        "Cancel",
+                        cx.listener(Self::cancel_dialog_clicked),
+                    ))
+                    .child(self.action_button(
+                        "create-link-confirm",
+                        "Create note",
+                        cx.listener(Self::confirm_create_link_clicked),
+                    )),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for WorkspaceView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.flush_focus(window, cx);
+        let theme = self.theme;
+        let mut root = div()
+            .id("dvoix-root")
+            .key_context("Workspace")
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .on_action(cx.listener(Self::command_palette))
+            .on_action(cx.listener(Self::quick_switch))
+            .on_action(cx.listener(Self::save_note_action))
+            .on_action(cx.listener(Self::toggle_preview_action))
+            .on_action(cx.listener(Self::toggle_left))
+            .on_action(cx.listener(Self::toggle_right))
+            .on_action(cx.listener(Self::new_note_action))
+            .on_action(cx.listener(Self::split_right))
+            .on_action(cx.listener(Self::split_down))
+            .on_action(cx.listener(Self::close_tab_action))
+            .on_action(cx.listener(Self::open_settings_action))
+            .on_action(cx.listener(Self::find_action))
+            .on_action(cx.listener(Self::replace_action))
+            .on_action(cx.listener(Self::close_overlay_action))
+            .on_action(cx.listener(Self::open_vault_action))
+            .on_action(cx.listener(Self::next_tab_action))
+            .on_action(cx.listener(Self::previous_tab_action))
+            .on_action(cx.listener(Self::palette_up))
+            .on_action(cx.listener(Self::palette_down))
+            .on_action(cx.listener(Self::accept_link))
+            .on_action(cx.listener(Self::rename_active_note))
+            .on_action(cx.listener(Self::toggle_plugins));
+
+        if self.session.vault().is_none() {
+            root = root
+                .items_center()
+                .justify_center()
+                .child(self.render_welcome(cx));
+        } else {
+            root = root
+                .child(self.render_toolbar(cx))
+                .child(self.render_body(cx))
+                .child(self.render_status_bar(cx));
+        }
+
+        if self.loading {
+            root = root.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .bg(rgba(0x0000_00b0))
+                    .child(div().text_color(theme.foreground).child("Opening vault…")),
+            );
+        }
+
+        root.child(self.render_overlay(cx))
+    }
+}
+
+/// Collects every declarative text input in a plugin panel tree.
+fn collect_text_inputs(node: &DeclarativeUiNode, out: &mut Vec<(String, String, Option<String>)>) {
+    match node {
+        DeclarativeUiNode::TextInput {
+            id,
+            value,
+            placeholder,
+            ..
+        } => out.push((id.clone(), value.clone(), placeholder.clone())),
+        DeclarativeUiNode::List { items, .. } => {
+            for item in items {
+                collect_text_inputs(item, out);
+            }
+        }
+        DeclarativeUiNode::Stack { children, .. } => {
+            for child in children {
+                collect_text_inputs(child, out);
+            }
+        }
+        DeclarativeUiNode::Text { .. }
+        | DeclarativeUiNode::Button { .. }
+        | DeclarativeUiNode::Table { .. } => {}
+    }
+}
+
+/// Scores a fuzzy subsequence match; higher is better and `None` means no match.
+fn fuzzy_score(needle: &str, haystack: &str) -> Option<u32> {
+    let needle = needle.trim().to_lowercase();
+    if needle.is_empty() {
+        return Some(0);
+    }
+    let haystack = haystack.to_lowercase();
+    let mut score = 0_u32;
+    let mut haystack_chars = haystack.char_indices();
+    let mut last_match: Option<usize> = None;
+    let mut matched = 0_usize;
+    for needle_char in needle.chars() {
+        let mut found: Option<usize> = None;
+        for (index, haystack_char) in haystack_chars.by_ref() {
+            if haystack_char == needle_char {
+                found = Some(index);
+                break;
+            }
+        }
+        let index = found?;
+        score = score.saturating_add(10);
+        if last_match.is_some_and(|last| last.saturating_add(1) == index) {
+            score = score.saturating_add(8);
+        }
+        if index == 0 {
+            score = score.saturating_add(20);
+        }
+        last_match = Some(index);
+        matched = matched.saturating_add(1);
+    }
+    Some(score.saturating_add(u32::try_from(matched).unwrap_or(0)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CoreCommand, fuzzy_score};
+
+    #[test]
+    fn fuzzy_matching_prefers_prefix_and_consecutive_runs() {
+        assert!(fuzzy_score("sv", "Save Note").is_some());
+        let prefix = fuzzy_score("save", "Save Note").unwrap_or(0);
+        let scattered = fuzzy_score("save", "Something about a very exciting note").unwrap_or(0);
+        assert!(prefix > scattered);
+        assert!(fuzzy_score("zzz", "Save Note").is_none());
+        assert!(fuzzy_score("", "anything").is_some());
+    }
+
+    #[test]
+    fn core_commands_expose_labels_and_shortcuts() {
+        for command in CoreCommand::ALL {
+            assert_ne!(command.label(), "");
+            assert_ne!(command.detail(), "");
+        }
+    }
+}

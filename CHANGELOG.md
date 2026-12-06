@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Phase 3 GPUI desktop workspace in `dvoix-ui`: vault open/create/switch flow with background indexing, collapsible Files/Search/Tags sidebar, backlinks and plugin sidebar, multi-tab split panes, keyboard-first Markdown source editor with IME composition, selection, find/replace, and bounded undo/redo, rendered live preview for headings/lists/task checkboxes/fenced code/blockquotes/clickable `[[wikilinks]]`, fuzzy Command Palette (`Ctrl+P`) and Quick Note Switcher (`Ctrl+K`), plugin manager with capability display and enable/disable toggles, declarative plugin panel renderer routing UI events back to the plugin host, and external-modification conflict banners with reload/keep-local/save-copy choices.
+- Phase 3 `dvoix-app` composition root: concrete `DesktopBackend` over `dvoix-platform` (`FsVault` persistence/scanning and debounced watcher feed), `dvoix-plugin-host` discovery and capability-gated Wasm lifecycle, tracing initialization, XDG plugin-directory resolution, optional startup vault from the CLI or `DVOIX_VAULT`, and GPUI window lifecycle with typed error propagation.
+- End-to-end `app_e2e_session` integration tests covering vault indexing, search, quick switch, backlinks, tags, save, external-edit conflicts, conflict copies, and rename-driven `[[wikilink]]` rewrites.
+- Unit tests for the GPUI theme token parser, Markdown preview block parsing, declarative plugin panel validation, fuzzy Command Palette scoring, and text editing helpers.
+
 - Phase 3 `dvoix-plugin-host` hybrid runtime: `plugin.toml` discovery with canonicalized entry-point confinement and bounded identifiers, Tier 1 `TOML`/`JSON` theme/keymap/snippet loaders, a `wasmtime` Component Model host defined by `wit/dvoix-plugin.wit`, full `DeclarativeUiNode` panel trees with UI-event dispatch, typed/filtered lifecycle delivery, default-deny capability grants, bounded guest-string/diagnostic/output retention, per-instance fuel/epoch/memory/table limits, and typed trap/fuel/capability quarantine that keeps misbehaving plugins from crashing the host.
 - Plugin-host integration fixtures and tests for declarative themes/keymaps/snippets, manifest escape and duplicate detection, a sample Wasm component that registers a command and renders a declarative panel, capability-denied writes, fuel exhaustion, and panic/trap isolation.
 - Phase 3 `dvoix-platform` adapters: XDG/Windows/macOS config, cache, data, and plugin directory resolution; validated `.dvoix` vault metadata layout with symlink-escape rejection; crash-safe atomic note writes reporting SHA-256 digests and mtime metadata; atomic no-replace renames with filesystem fallback; recursive scanning with `.git`/`.dvoix` exclusions and typed symlink-loop, permission, and non-UTF-8 diagnostics; a debounced `notify` vault watcher with tracker-based rename pairing, directory-prefix rewrites, split-directory rescan fallback, moved-out directory cleanup, and typed create/modify/rename/remove changes; and Linux Wayland/X11 session detection with non-GUI folder-picker and clipboard ports.
@@ -31,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub governance and CI workflows (`.github/CODEOWNERS`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/`, `.github/dependabot.yml`, `.github/workflows/ci.yml`, `.github/workflows/pr-hygiene.yml`).
 
 ### Changed
+
+- `dvoix-ui::launch_app` now takes a `UiBackend` implementation plus `AppOptions` instead of opening an empty placeholder window, keeping operating-system and plugin-runtime access inside `dvoix-app` while `dvoix-ui` remains presentation-only.
+- `dvoix-ui` now depends on `tracing` for diagnostics and `unicode-segmentation` for grapheme-aware cursor movement; it still has no dependency on `dvoix-platform`, `dvoix-plugin-host`, or `wasmtime`.
 
 - Added `CC0-1.0` and `NCSA` to the [deny.toml](deny.toml) allowlist and scoped `MPL-2.0` exceptions for the unmodified GPUI transitive crates `option-ext`, `dwrote`, and build-only `cbindgen`.
 - Updated the CI `rust-checks` job to install the Linux font, Wayland, X11/XCB, `xkbcommon`, Vulkan, and `nasm` development packages required to build GPUI.
