@@ -1,0 +1,51 @@
+name: Feature Request
+description: Propose a new capability or product enhancement for dvoix
+title: "feat: "
+labels: ["enhancement", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form to propose a new feature or user-facing capability.
+        Significant features require an accepted specification (see `docs/specs/README.md`) and, if they introduce architectural trade-offs, an ADR (see `docs/adr/README.md`).
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement / User Need
+      description: What problem does this solve, and for whom?
+      placeholder: Describe the workflow gap or user need...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed_behavior
+    attributes:
+      label: Proposed Behavior & Scope
+      description: Describe the desired behavior, UX expectations, and what is explicitly out of scope.
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Acceptance Criteria
+      description: Measurable conditions that define when this feature is complete.
+      placeholder: |
+        - [ ] Criterion 1
+        - [ ] Criterion 2
+    validations:
+      required: true
+
+  - type: input
+    id: related_docs
+    attributes:
+      label: Related Spec, ADR, or Issues
+      description: Reference any existing specification, ADR, or roadmap phase.
+      placeholder: "e.g., Phase 3 MVP, docs/specs/0001-..."
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives & Constraints
+      description: Mention any alternative approaches or platform constraints (Linux/macOS/Windows, pure-Rust requirement).

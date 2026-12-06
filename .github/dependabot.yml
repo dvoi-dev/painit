@@ -1,0 +1,21 @@
+version: 2
+updates:
+  # Keep GitHub Actions workflows up to date during Phase 0+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci"
+
+  # Phase 2 (Post-Workspace Bootstrap):
+  # Uncomment this block once Cargo.toml exists at the repository root so
+  # Dependabot tracks Rust crate updates without failing pre-Cargo checks.
+  # - package-ecosystem: "cargo"
+  #   directory: "/"
+  #   schedule:
+  #     interval: "weekly"
+  #   open-pull-requests-limit: 10
+  #   commit-message:
+  #     prefix: "build"

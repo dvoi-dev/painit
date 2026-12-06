@@ -1,0 +1,16 @@
+# Default repository owner for all files not matched by a more specific rule.
+* @dvoi-dev
+
+# Governance, agent instructions, and rules
+/AGENTS.md @dvoi-dev
+/docs/rules/ @dvoi-dev
+/docs/adr/ @dvoi-dev
+
+# GitHub automation, templates, and CI workflows
+/.github/ @dvoi-dev
+
+# Repository scripts and verification tooling
+/scripts/ @dvoi-dev
+
+# Rust workspace crates (populated in Phase 2+)
+/crates/ @dvoi-dev

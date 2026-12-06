@@ -1,0 +1,85 @@
+name: Bug Report
+description: Report a defect, crash, or unexpected behavior in dvoix
+title: "fix: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug in **dvoix**. Please fill out all relevant sections so maintainers can reproduce and diagnose the issue.
+        For security vulnerabilities, do **not** open a public issue—use [GitHub Security Advisories](https://github.com/dvoi-dev/dvoix/security/advisories/new) instead.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Bug Summary
+      description: A clear and concise description of what went wrong.
+      placeholder: Describe the unexpected behavior...
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      description: Minimal, deterministic steps to trigger the issue.
+      placeholder: |
+        1. Launch dvoix...
+        2. Trigger action...
+        3. Observe behavior...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: Explain what you expected to happen and what actually happened.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Linux
+        - macOS
+        - Windows
+    validations:
+      required: true
+
+  - type: input
+    id: desktop_environment
+    attributes:
+      label: Desktop Environment / Display Server
+      description: Specify your display server and desktop environment/WM (for example, Linux Wayland / GNOME 47, Linux X11 / i3, macOS 15, Windows 11).
+      placeholder: "e.g., Linux (Wayland / KDE Plasma 6) or macOS 15.2"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: dvoix Version / Commit SHA & Rust Toolchain
+      description: Provide the release tag or git commit SHA, and `rustc --version` if building from source.
+      placeholder: "e.g., main@abc1234 / rustc 1.xx.x"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, Crash Output, or Screenshots
+      description: Paste relevant terminal output, `RUST_BACKTRACE=1` traces, or attach screenshots. Redact any sensitive data.
+      render: shell
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-Submission Checklist
+      options:
+        - label: I searched existing issues to confirm this is not a duplicate.
+          required: true
+        - label: I confirmed this is not a security vulnerability (otherwise reported privately via Security Advisories).
+          required: true

@@ -1,0 +1,19 @@
+# Normalize line endings across platforms
+* text=auto eol=lf
+
+# Explicit LF line endings for source, config, script, and documentation files
+*.sh text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.ico binary
+*.icns binary
+*.woff2 binary
+*.ttf binary
+*.otf binary

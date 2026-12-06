@@ -1,0 +1,36 @@
+# Rust build artifacts and compiler backups
+/target/
+**/*.rs.bk
+*.pdb
+
+# Coverage and profiling artifacts
+*.profraw
+*.profdata
+lcov.info
+coverage/
+
+# Transient ohmyrust / build-cache artifacts
+.ohmyrust/
+.ohmyrust-cache/
+
+# Note: Cargo.lock is intentionally tracked (dvoix is a desktop binary application).
+
+# Operating system files
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+Thumbs.db
+Desktop.ini
+
+# Editors and IDEs
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo
+*~
+
+# Environment files
+.env*
+!.env.example

@@ -1,0 +1,56 @@
+name: ADR Proposal
+description: Propose an Architecture Decision Record (ADR) for dvoix
+title: "docs(adr): "
+labels: ["adr", "architecture"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form to propose an Architecture Decision Record before opening an ADR pull request under `docs/adr/`.
+        Follow the template in `docs/adr/0000-template.md` and lifecycle rules in `docs/adr/README.md`.
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Context & Problem Statement
+      description: What architectural question, constraint, or trade-off needs a formal decision?
+    validations:
+      required: true
+
+  - type: textarea
+    id: criteria
+    attributes:
+      label: Decision Drivers & Evaluation Criteria
+      description: List the technical, UX, maintainability, licensing, and cross-platform criteria the decision must satisfy.
+      placeholder: |
+        - Pure-Rust toolchain compatibility and license compliance
+        - Cross-platform desktop support (Linux, macOS, Windows)
+        - Crate boundary isolation (UI-free core)
+    validations:
+      required: true
+
+  - type: textarea
+    id: options
+    attributes:
+      label: Candidate Options Considered
+      description: List at least two viable options with their pros, cons, and risks.
+      placeholder: |
+        1. Option A — Pros / Cons
+        2. Option B — Pros / Cons
+    validations:
+      required: true
+
+  - type: input
+    id: affected_scope
+    attributes:
+      label: Affected Crates, Docs, or ADRs
+      description: Which crates, specs, or existing ADRs (e.g., ADR-0001, ADR-0002) are impacted?
+      placeholder: "e.g., docs/adr/0002-desktop-gui-framework-selection.md, crates/dvoix-ui"
+    validations:
+      required: true
+
+  - type: textarea
+    id: consequences
+    attributes:
+      label: Expected Consequences & Follow-Up Work
+      description: Positive/negative consequences, migration steps, and follow-up specs or issues if accepted.

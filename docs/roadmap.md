@@ -1,0 +1,96 @@
+# dvoix Roadmap
+
+This roadmap tracks **dvoix** from initial repository governance through a packaged pure-Rust desktop release. Dates and scope beyond the active phase are intentionally milestone-driven rather than calendar-bound.
+
+## Phase Overview
+
+| Phase | Name | Status | Primary Gate to Exit |
+| --- | --- | --- | --- |
+| Phase 0 | Repository & Governance Setup | **In Progress** | All hygiene checks pass (`./scripts/check-repo.sh`); governance, rules, and templates merged on `main` |
+| Phase 1 | Product Specs & Core ADRs | Planned | Core feature specs approved; [ADR-0002](adr/0002-desktop-gui-framework-selection.md) accepted |
+| Phase 2 | Rust Workspace Bootstrap | Planned | Workspace `Cargo.toml` and crate skeletons build cleanly with CI `rust-checks` passing |
+| Phase 3 | Desktop MVP | Planned | MVP specs implemented, tested, and verified against [Definition of Done](rules/definition-of-done.md) |
+| Phase 4 | Packaging & Distribution | Planned | Cross-platform desktop artifacts, supply-chain audits, and tagged release |
+
+---
+
+## Phase 0 — Repository & Governance Setup (Current)
+
+**Goal:** Establish a clean, deterministic, pure-Rust-ready repository before writing any application code or selecting a GUI crate.
+
+**Deliverables:**
+- Repository entry points and governance ([AGENTS.md](../AGENTS.md), [README.md](../README.md), [CONTRIBUTING.md](../CONTRIBUTING.md), [SECURITY.md](../SECURITY.md), [CHANGELOG.md](../CHANGELOG.md))
+- Engineering, Git, DoD, and agent rules ([docs/rules/](rules/engineering-standards.md))
+- Architecture blueprint draft ([architecture/overview.md](architecture/overview.md)), ADR process & initial ADRs ([adr/README.md](adr/README.md)), and Spec process ([specs/README.md](specs/README.md))
+- Tooling & hygiene configuration ([rustfmt.toml](../rustfmt.toml), [clippy.toml](../clippy.toml), [deny.toml](../deny.toml), `.editorconfig`, `.gitattributes`, `.gitignore`)
+- GitHub templates, `CODEOWNERS`, Dependabot, CI workflows, and [`./scripts/check-repo.sh`](../scripts/check-repo.sh)
+
+**Exit Criteria:**
+- `./scripts/check-repo.sh` exits `0` with zero link, TOML, YAML, or formatting errors.
+- No premature `Cargo.toml` or application code exists on `main`.
+
+---
+
+## Phase 1 — Product Specs & Core ADRs
+
+**Goal:** Define *what* `dvoix` does and *which* foundational Rust libraries/architecture support it before bootstrapping crates.
+
+**Deliverables:**
+- Core product vision and MVP feature specifications under [docs/specs/](specs/README.md) using [specs/0000-template.md](specs/0000-template.md)
+- Decision on pure-Rust desktop GUI framework in [ADR-0002](adr/0002-desktop-gui-framework-selection.md)
+- Follow-up foundational ADRs as needed (e.g., async runtime strategy, local storage/config persistence, logging/telemetry, accessibility & theming)
+- Refined crate interfaces in [architecture/overview.md](architecture/overview.md)
+
+**Exit Criteria:**
+- [ADR-0002](adr/0002-desktop-gui-framework-selection.md) status is **Accepted**.
+- Initial MVP specifications are **Approved** with clear acceptance criteria and non-goals.
+
+---
+
+## Phase 2 — Rust Workspace Bootstrap
+
+**Goal:** Initialize the multi-crate Rust workspace conforming strictly to [ADR-0001](adr/0001-repository-structure-and-governance.md) and [docs/rules/engineering-standards.md](rules/engineering-standards.md).
+
+**Deliverables:**
+- Root `Cargo.toml` with `[workspace]`, `[workspace.package]`, `[workspace.dependencies]`, and `[workspace.lints]` matching [clippy.toml](../clippy.toml)
+- Initial crate skeletons under [crates/](../crates/README.md): `dvoix-core`, `dvoix-platform`, `dvoix-ui`, and `dvoix-app`
+- Committed `Cargo.lock` (binary desktop application policy)
+- Enable `cargo` ecosystem updates in `.github/dependabot.yml`
+- Verify `.github/workflows/ci.yml` `rust-checks` job (`cargo fmt`, `cargo clippy`, `cargo test`) activates and passes
+
+**Exit Criteria:**
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, and `cargo test --workspace` pass cleanly in CI.
+- `dvoix-core` compiles with zero UI or OS-GUI crate dependencies.
+
+---
+
+## Phase 3 — Desktop MVP
+
+**Goal:** Deliver core desktop functionality specified in Phase 1 while upholding the full Rust engineering floor.
+
+**Deliverables:**
+- Domain logic and state management implemented and unit-tested in `dvoix-core`
+- Platform adapters implemented in `dvoix-platform`
+- Desktop UI views and interaction flows implemented in `dvoix-ui` and wired in `dvoix-app`
+- Workspace integration tests in [tests/](../tests/README.md) and desktop assets in [assets/](../assets/README.md)
+- Continuous supply-chain checks (`cargo-deny` using [deny.toml](../deny.toml), `cargo-audit`)
+
+**Exit Criteria:**
+- All MVP feature specs reach **Implemented** status and satisfy [definition-of-done.md](rules/definition-of-done.md).
+- Zero production `.unwrap()`, `.expect()`, `panic!`, undocumented `unsafe`, or unreasoned `#[allow(...)]`.
+
+---
+
+## Phase 4 — Packaging & Distribution
+
+**Goal:** Produce reliable, repeatable desktop builds and user-ready distribution packages.
+
+**Deliverables:**
+- Target-platform packaging pipelines (e.g., Linux AppImage/Flatpak/deb, macOS `.app`/`.dmg`, Windows installer/MSI—exact targets governed by ADR/Spec)
+- Application metadata, icons, and desktop entries in [assets/](../assets/README.md)
+- Release checklist, artifact checksums/signing, and automated changelog updates
+- First tagged pre-release / `v0.1.0` desktop release
+
+**Exit Criteria:**
+- Clean install, launch, and smoke verification across supported desktop targets.
+- Supply-chain and license compliance checks pass on release artifacts.
