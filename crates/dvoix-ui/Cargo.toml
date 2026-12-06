@@ -1,0 +1,17 @@
+[package]
+name = "dvoix-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "GPUI presentation layer for dvoix."
+
+[dependencies]
+dvoix-core.workspace = true
+gpui.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
