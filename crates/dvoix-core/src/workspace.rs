@@ -1,0 +1,977 @@
+//! Workspace tabs, split panes, focus state, and snapshot undo/redo.
+//!
+//! The workspace model is pure data: it knows how notes are arranged but performs
+//! no rendering or I/O. Every mutating operation records a snapshot so the UI can
+//! offer undo/redo without duplicating layout logic.
+
+use std::fmt;
+
+use crate::error::WorkspaceError;
+use crate::note::NoteId;
+
+/// Identifier assigned to a workspace pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PaneId(u64);
+
+impl PaneId {
+    /// Returns the numeric pane identifier.
+    #[must_use]
+    pub const fn value(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for PaneId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.0)
+    }
+}
+
+/// Identifier assigned to a workspace tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TabId(u64);
+
+impl TabId {
+    /// Returns the numeric tab identifier.
+    #[must_use]
+    pub const fn value(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for TabId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.0)
+    }
+}
+
+/// Whether a tab has unsaved in-memory edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DirtyState {
+    /// The tab matches the last saved content.
+    #[default]
+    Clean,
+    /// The tab has unsaved edits.
+    Modified,
+}
+
+/// Editor presentation mode for a tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ViewMode {
+    /// Raw Markdown source editing.
+    #[default]
+    Source,
+    /// Rendered or live preview.
+    Preview,
+}
+
+/// Direction in which a pane is divided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitAxis {
+    /// Panes sit side by side (a vertical divider).
+    Horizontal,
+    /// Panes stack top to bottom (a horizontal divider).
+    Vertical,
+}
+
+/// One-based cursor position inside a note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CursorPosition {
+    /// One-based line number.
+    pub line: u32,
+    /// One-based column number.
+    pub column: u32,
+}
+
+/// An open note tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tab {
+    id: TabId,
+    note: NoteId,
+    title: String,
+    dirty: DirtyState,
+    view: ViewMode,
+    cursor: Option<CursorPosition>,
+}
+
+impl Tab {
+    /// Returns the tab identifier.
+    #[must_use]
+    pub const fn id(&self) -> TabId {
+        self.id
+    }
+
+    /// Returns the note displayed by the tab.
+    #[must_use]
+    pub const fn note(&self) -> &NoteId {
+        &self.note
+    }
+
+    /// Returns the tab title.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// Returns whether the tab has unsaved edits.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.dirty == DirtyState::Modified
+    }
+
+    /// Returns the current presentation mode.
+    #[must_use]
+    pub const fn view(&self) -> ViewMode {
+        self.view
+    }
+
+    /// Returns the last known cursor position.
+    #[must_use]
+    pub const fn cursor(&self) -> Option<CursorPosition> {
+        self.cursor
+    }
+
+    /// Updates the display title.
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        self.title = title.into();
+    }
+
+    /// Updates the presentation mode.
+    pub const fn set_view(&mut self, view: ViewMode) {
+        self.view = view;
+    }
+
+    /// Marks the tab as having unsaved edits.
+    pub const fn mark_modified(&mut self) {
+        self.dirty = DirtyState::Modified;
+    }
+
+    /// Marks the tab as saved.
+    pub const fn mark_clean(&mut self) {
+        self.dirty = DirtyState::Clean;
+    }
+
+    /// Records the cursor position.
+    pub const fn set_cursor(&mut self, cursor: Option<CursorPosition>) {
+        self.cursor = cursor;
+    }
+}
+
+/// A leaf pane containing tabs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pane {
+    id: PaneId,
+    tabs: Vec<Tab>,
+    active: Option<TabId>,
+}
+
+impl Pane {
+    /// Returns the pane identifier.
+    #[must_use]
+    pub const fn id(&self) -> PaneId {
+        self.id
+    }
+
+    /// Returns the tabs hosted by this pane in display order.
+    #[must_use]
+    pub fn tabs(&self) -> &[Tab] {
+        &self.tabs
+    }
+
+    /// Returns the active tab identifier.
+    #[must_use]
+    pub const fn active_tab_id(&self) -> Option<TabId> {
+        self.active
+    }
+
+    /// Returns the active tab.
+    #[must_use]
+    pub fn active_tab(&self) -> Option<&Tab> {
+        let active = self.active?;
+        self.tabs.iter().find(|tab| tab.id == active)
+    }
+
+    /// Returns a tab by identifier.
+    #[must_use]
+    pub fn tab(&self, id: TabId) -> Option<&Tab> {
+        self.tabs.iter().find(|tab| tab.id == id)
+    }
+
+    /// Creates an empty placeholder pane used during tree rewrites.
+    const fn placeholder() -> Self {
+        Self {
+            id: PaneId(u64::MAX),
+            tabs: Vec::new(),
+            active: None,
+        }
+    }
+}
+
+/// A node in the split-pane tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaneNode {
+    /// A leaf pane.
+    Leaf(Pane),
+    /// A split containing two child subtrees.
+    Split(SplitContainer),
+}
+
+impl PaneNode {
+    /// Returns the leaf pane when this node is a leaf.
+    #[must_use]
+    pub const fn as_leaf(&self) -> Option<&Pane> {
+        match self {
+            Self::Leaf(pane) => Some(pane),
+            Self::Split(_) => None,
+        }
+    }
+}
+
+/// A split between two pane subtrees.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SplitContainer {
+    /// Split direction.
+    pub direction: SplitAxis,
+    /// First pane size in basis points (1/100 of a percent); defaults to 5000.
+    pub ratio_basis_points: u16,
+    /// Top or left subtree.
+    pub first: Box<PaneNode>,
+    /// Bottom or right subtree.
+    pub second: Box<PaneNode>,
+}
+
+/// Snapshot of the layout state tracked by undo/redo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorkspaceState {
+    root: PaneNode,
+    focused: PaneId,
+}
+
+/// Bounded snapshot history with undo and redo stacks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditHistory<T> {
+    past: Vec<T>,
+    future: Vec<T>,
+    limit: usize,
+}
+
+impl<T> EditHistory<T> {
+    /// Creates a history that retains at most `limit` snapshots.
+    ///
+    /// A limit of zero disables history entirely.
+    #[must_use]
+    pub const fn new(limit: usize) -> Self {
+        Self {
+            past: Vec::new(),
+            future: Vec::new(),
+            limit,
+        }
+    }
+
+    /// Records the state that preceded a mutation.
+    ///
+    /// Any redo stack is discarded because the timeline has branched.
+    pub fn record(&mut self, state: T) {
+        if self.limit == 0 {
+            return;
+        }
+        if self.past.len() >= self.limit {
+            self.past.remove(0);
+        }
+        self.past.push(state);
+        self.future.clear();
+    }
+
+    /// Restores the previous state, pushing `current` onto the redo stack.
+    pub fn undo(&mut self, current: T) -> Option<T> {
+        let previous = self.past.pop()?;
+        self.future.push(current);
+        Some(previous)
+    }
+
+    /// Restores the next state, pushing `current` back onto the undo stack.
+    pub fn redo(&mut self, current: T) -> Option<T> {
+        let next = self.future.pop()?;
+        self.past.push(current);
+        Some(next)
+    }
+
+    /// Returns whether an undo snapshot is available.
+    #[must_use]
+    pub const fn can_undo(&self) -> bool {
+        !self.past.is_empty()
+    }
+
+    /// Returns whether a redo snapshot is available.
+    #[must_use]
+    pub const fn can_redo(&self) -> bool {
+        !self.future.is_empty()
+    }
+
+    /// Returns the number of undo snapshots retained.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.past.len()
+    }
+
+    /// Returns whether no undo snapshots are retained.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.past.is_empty()
+    }
+
+    /// Discards all undo and redo snapshots.
+    pub fn clear(&mut self) {
+        self.past.clear();
+        self.future.clear();
+    }
+}
+
+impl<T> Default for EditHistory<T> {
+    fn default() -> Self {
+        Self::new(100)
+    }
+}
+
+/// Tabs and split panes for one vault window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Workspace {
+    root: PaneNode,
+    focused: PaneId,
+    next_pane: u64,
+    next_tab: u64,
+    history: EditHistory<WorkspaceState>,
+}
+
+impl Workspace {
+    /// Creates an empty workspace with one focused pane and default history.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self::with_history_limit(100)
+    }
+
+    /// Creates an empty workspace retaining at most `history_limit` undo states.
+    #[must_use]
+    pub const fn with_history_limit(history_limit: usize) -> Self {
+        let root = PaneNode::Leaf(Pane {
+            id: PaneId(1),
+            tabs: Vec::new(),
+            active: None,
+        });
+        Self {
+            root,
+            focused: PaneId(1),
+            next_pane: 2,
+            next_tab: 1,
+            history: EditHistory::new(history_limit),
+        }
+    }
+
+    /// Returns the root of the pane tree.
+    #[must_use]
+    pub const fn root(&self) -> &PaneNode {
+        &self.root
+    }
+
+    /// Returns the focused pane identifier.
+    #[must_use]
+    pub const fn focused_pane_id(&self) -> PaneId {
+        self.focused
+    }
+
+    /// Returns the focused pane.
+    #[must_use]
+    pub fn focused_pane(&self) -> Option<&Pane> {
+        self.pane(self.focused)
+    }
+
+    /// Returns the active tab in the focused pane.
+    #[must_use]
+    pub fn focused_tab(&self) -> Option<&Tab> {
+        self.focused_pane().and_then(Pane::active_tab)
+    }
+
+    /// Returns a pane by identifier.
+    #[must_use]
+    pub fn pane(&self, id: PaneId) -> Option<&Pane> {
+        find_pane(&self.root, id)
+    }
+
+    /// Collects every leaf pane in tree order.
+    #[must_use]
+    pub fn panes(&self) -> Vec<&Pane> {
+        let mut panes = Vec::new();
+        collect_panes(&self.root, &mut panes);
+        panes
+    }
+
+    /// Iterates over every open tab in tree order.
+    pub fn tabs(&self) -> impl Iterator<Item = &Tab> {
+        self.panes().into_iter().flat_map(|pane| pane.tabs.iter())
+    }
+
+    /// Returns a tab by identifier.
+    #[must_use]
+    pub fn tab(&self, id: TabId) -> Option<&Tab> {
+        self.tabs().find(|tab| tab.id == id)
+    }
+
+    /// Returns a mutable tab by identifier.
+    ///
+    /// Callers are responsible for recording history when mutating presentation
+    /// state that should be undoable.
+    pub fn tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
+        find_tab_mut(&mut self.root, id)
+    }
+
+    /// Returns the number of open tabs across all panes.
+    #[must_use]
+    pub fn tab_count(&self) -> usize {
+        self.tabs().count()
+    }
+
+    /// Returns the tab already showing `note`, if any.
+    #[must_use]
+    pub fn find_tab_by_note(&self, note: &NoteId) -> Option<TabId> {
+        self.tabs().find(|tab| tab.note() == note).map(Tab::id)
+    }
+
+    /// Opens a note in the focused pane.
+    ///
+    /// If the note is already open, its existing tab is activated instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::PaneNotFound`] when the focused pane vanished.
+    pub fn open_note(
+        &mut self,
+        note: NoteId,
+        title: impl Into<String>,
+    ) -> Result<TabId, WorkspaceError> {
+        self.open_note_in_pane(self.focused, note, title)
+    }
+
+    /// Opens a note in a specific pane.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::PaneNotFound`] when `pane` does not exist.
+    pub fn open_note_in_pane(
+        &mut self,
+        pane_id: PaneId,
+        note: NoteId,
+        title: impl Into<String>,
+    ) -> Result<TabId, WorkspaceError> {
+        if let Some(existing) = self.find_tab_by_note(&note) {
+            self.activate_tab(existing)?;
+            return Ok(existing);
+        }
+        if self.pane(pane_id).is_none() {
+            return Err(WorkspaceError::PaneNotFound(pane_id));
+        }
+
+        self.checkpoint();
+        let tab_id = TabId(self.next_tab);
+        self.next_tab = self.next_tab.saturating_add(1);
+        let tab = Tab {
+            id: tab_id,
+            note,
+            title: title.into(),
+            dirty: DirtyState::Clean,
+            view: ViewMode::Source,
+            cursor: None,
+        };
+
+        let Some(pane) = find_pane_mut(&mut self.root, pane_id) else {
+            return Err(WorkspaceError::PaneNotFound(pane_id));
+        };
+        pane.tabs.push(tab);
+        pane.active = Some(tab_id);
+        self.focused = pane_id;
+        Ok(tab_id)
+    }
+
+    /// Activates a tab and focuses its pane.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::TabNotFound`] when `tab` does not exist.
+    pub fn activate_tab(&mut self, tab: TabId) -> Result<(), WorkspaceError> {
+        let Some((pane_id, _)) = self.tab_location(tab) else {
+            return Err(WorkspaceError::TabNotFound(tab));
+        };
+        self.checkpoint();
+        let Some(pane) = find_pane_mut(&mut self.root, pane_id) else {
+            return Err(WorkspaceError::PaneNotFound(pane_id));
+        };
+        pane.active = Some(tab);
+        self.focused = pane_id;
+        Ok(())
+    }
+
+    /// Closes a tab and returns it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::TabNotFound`] when `tab` does not exist.
+    pub fn close_tab(&mut self, tab: TabId) -> Result<Tab, WorkspaceError> {
+        let Some((pane_id, index)) = self.tab_location(tab) else {
+            return Err(WorkspaceError::TabNotFound(tab));
+        };
+        self.checkpoint();
+        let Some(pane) = find_pane_mut(&mut self.root, pane_id) else {
+            return Err(WorkspaceError::PaneNotFound(pane_id));
+        };
+
+        let removed = pane
+            .tabs
+            .iter()
+            .find(|candidate| candidate.id == tab)
+            .cloned()
+            .ok_or(WorkspaceError::TabNotFound(tab))?;
+
+        if pane.active == Some(tab) {
+            let neighbour = if index == 0 {
+                pane.tabs.get(1)
+            } else {
+                pane.tabs.get(index.saturating_sub(1))
+            };
+            pane.active = neighbour.map(Tab::id);
+        }
+        pane.tabs.retain(|candidate| candidate.id != tab);
+        Ok(removed)
+    }
+
+    /// Splits the focused pane and optionally opens a note in the new pane.
+    ///
+    /// The newly created pane becomes focused.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::PaneNotFound`] when the focused pane vanished.
+    pub fn split(
+        &mut self,
+        direction: SplitAxis,
+        note: Option<(NoteId, String)>,
+    ) -> Result<PaneId, WorkspaceError> {
+        let target = self.focused;
+        if self.pane(target).is_none() {
+            return Err(WorkspaceError::PaneNotFound(target));
+        }
+        let new_id = PaneId(self.next_pane);
+        self.next_pane = self.next_pane.saturating_add(1);
+
+        let mut new_pane = Pane {
+            id: new_id,
+            tabs: Vec::new(),
+            active: None,
+        };
+        if let Some((note, title)) = note {
+            let tab_id = TabId(self.next_tab);
+            self.next_tab = self.next_tab.saturating_add(1);
+            new_pane.tabs.push(Tab {
+                id: tab_id,
+                note,
+                title,
+                dirty: DirtyState::Clean,
+                view: ViewMode::Source,
+                cursor: None,
+            });
+            new_pane.active = Some(tab_id);
+        }
+
+        self.checkpoint();
+        if !replace_leaf_with_split(&mut self.root, target, direction, new_pane) {
+            return Err(WorkspaceError::PaneNotFound(target));
+        }
+        self.focused = new_id;
+        Ok(new_id)
+    }
+
+    /// Focuses a pane.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::PaneNotFound`] when `pane` does not exist.
+    pub fn focus_pane(&mut self, pane: PaneId) -> Result<(), WorkspaceError> {
+        if self.pane(pane).is_none() {
+            return Err(WorkspaceError::PaneNotFound(pane));
+        }
+        if self.focused != pane {
+            self.checkpoint();
+            self.focused = pane;
+        }
+        Ok(())
+    }
+
+    /// Closes a pane and collapses its parent split.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::LastPane`] when only one pane remains and
+    /// [`WorkspaceError::PaneNotFound`] when `pane` does not exist.
+    pub fn close_pane(&mut self, pane: PaneId) -> Result<(), WorkspaceError> {
+        if self.root.as_leaf().is_some() {
+            return Err(WorkspaceError::LastPane);
+        }
+
+        let mut path = Vec::new();
+        if !find_pane_path(&self.root, pane, &mut path) {
+            return Err(WorkspaceError::PaneNotFound(pane));
+        }
+        if path.is_empty() {
+            return Err(WorkspaceError::LastPane);
+        }
+
+        self.checkpoint();
+        if !collapse_path(&mut self.root, &path) {
+            return Err(WorkspaceError::PaneNotFound(pane));
+        }
+        if self.pane(self.focused).is_none() {
+            self.focused = first_pane_id(&self.root).unwrap_or(self.focused);
+        }
+        Ok(())
+    }
+
+    /// Restores the previous workspace snapshot.
+    ///
+    /// Returns `true` when a snapshot was restored.
+    pub fn undo(&mut self) -> bool {
+        let current = self.snapshot();
+        let previous = self.history.undo(current);
+        previous.is_some_and(|state| {
+            self.restore(state);
+            true
+        })
+    }
+
+    /// Restores the next workspace snapshot.
+    ///
+    /// Returns `true` when a snapshot was restored.
+    pub fn redo(&mut self) -> bool {
+        let current = self.snapshot();
+        let next = self.history.redo(current);
+        next.is_some_and(|state| {
+            self.restore(state);
+            true
+        })
+    }
+
+    /// Returns whether an undo snapshot is available.
+    #[must_use]
+    pub const fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    /// Returns whether a redo snapshot is available.
+    #[must_use]
+    pub const fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    /// Records the layout state before a mutation.
+    fn checkpoint(&mut self) {
+        self.history.record(self.snapshot());
+    }
+
+    /// Captures the current layout state.
+    fn snapshot(&self) -> WorkspaceState {
+        WorkspaceState {
+            root: self.root.clone(),
+            focused: self.focused,
+        }
+    }
+
+    /// Restores a captured layout state.
+    fn restore(&mut self, state: WorkspaceState) {
+        self.root = state.root;
+        self.focused = state.focused;
+    }
+
+    /// Finds the pane hosting a tab and the tab's display index.
+    fn tab_location(&self, tab: TabId) -> Option<(PaneId, usize)> {
+        for pane in self.panes() {
+            if let Some(index) = pane.tabs.iter().position(|candidate| candidate.id == tab) {
+                return Some((pane.id, index));
+            }
+        }
+        None
+    }
+}
+
+impl Default for Workspace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Finds a leaf pane by identifier.
+fn find_pane(node: &PaneNode, id: PaneId) -> Option<&Pane> {
+    match node {
+        PaneNode::Leaf(pane) => (pane.id == id).then_some(pane),
+        PaneNode::Split(split) => {
+            find_pane(&split.first, id).or_else(|| find_pane(&split.second, id))
+        }
+    }
+}
+
+/// Finds a mutable leaf pane by identifier.
+fn find_pane_mut(node: &mut PaneNode, id: PaneId) -> Option<&mut Pane> {
+    match node {
+        PaneNode::Leaf(pane) => (pane.id == id).then_some(pane),
+        PaneNode::Split(split) => {
+            if let Some(pane) = find_pane_mut(&mut split.first, id) {
+                return Some(pane);
+            }
+            find_pane_mut(&mut split.second, id)
+        }
+    }
+}
+
+/// Finds a mutable tab by identifier.
+fn find_tab_mut(node: &mut PaneNode, id: TabId) -> Option<&mut Tab> {
+    match node {
+        PaneNode::Leaf(pane) => pane.tabs.iter_mut().find(|tab| tab.id == id),
+        PaneNode::Split(split) => {
+            if let Some(tab) = find_tab_mut(&mut split.first, id) {
+                return Some(tab);
+            }
+            find_tab_mut(&mut split.second, id)
+        }
+    }
+}
+
+/// Collects leaf panes in tree order.
+fn collect_panes<'a>(node: &'a PaneNode, panes: &mut Vec<&'a Pane>) {
+    match node {
+        PaneNode::Leaf(pane) => panes.push(pane),
+        PaneNode::Split(split) => {
+            collect_panes(&split.first, panes);
+            collect_panes(&split.second, panes);
+        }
+    }
+}
+
+/// Returns the first leaf pane identifier in the tree.
+fn first_pane_id(node: &PaneNode) -> Option<PaneId> {
+    match node {
+        PaneNode::Leaf(pane) => Some(pane.id),
+        PaneNode::Split(split) => {
+            first_pane_id(&split.first).or_else(|| first_pane_id(&split.second))
+        }
+    }
+}
+
+/// Records the path of left/right choices to a leaf pane.
+fn find_pane_path(node: &PaneNode, target: PaneId, path: &mut Vec<bool>) -> bool {
+    match node {
+        PaneNode::Leaf(pane) => pane.id == target,
+        PaneNode::Split(split) => {
+            path.push(true);
+            if find_pane_path(&split.first, target, path) {
+                return true;
+            }
+            path.pop();
+            path.push(false);
+            if find_pane_path(&split.second, target, path) {
+                return true;
+            }
+            path.pop();
+            false
+        }
+    }
+}
+
+/// Finds a mutable leaf node by pane identifier.
+fn find_leaf_node_mut(node: &mut PaneNode, target: PaneId) -> Option<&mut PaneNode> {
+    match node {
+        PaneNode::Leaf(pane) if pane.id == target => Some(node),
+        PaneNode::Leaf(_) => None,
+        PaneNode::Split(split) => {
+            if let Some(found) = find_leaf_node_mut(&mut split.first, target) {
+                return Some(found);
+            }
+            find_leaf_node_mut(&mut split.second, target)
+        }
+    }
+}
+
+/// Replaces a leaf pane with a split containing the old leaf and a new pane.
+fn replace_leaf_with_split(
+    node: &mut PaneNode,
+    target: PaneId,
+    direction: SplitAxis,
+    new_pane: Pane,
+) -> bool {
+    let Some(leaf_node) = find_leaf_node_mut(node, target) else {
+        return false;
+    };
+    let PaneNode::Leaf(old) = std::mem::replace(leaf_node, PaneNode::Leaf(Pane::placeholder()))
+    else {
+        return false;
+    };
+    *leaf_node = PaneNode::Split(SplitContainer {
+        direction,
+        ratio_basis_points: 5000,
+        first: Box::new(PaneNode::Leaf(old)),
+        second: Box::new(PaneNode::Leaf(new_pane)),
+    });
+    true
+}
+
+/// Collapses the parent split at `path`, keeping the sibling subtree.
+fn collapse_path(node: &mut PaneNode, path: &[bool]) -> bool {
+    let Some((side, rest)) = path.split_first() else {
+        return false;
+    };
+
+    if rest.is_empty() {
+        let container = match std::mem::replace(node, PaneNode::Leaf(Pane::placeholder())) {
+            PaneNode::Split(container) => container,
+            PaneNode::Leaf(_) => return false,
+        };
+        let sibling = if *side {
+            *container.second
+        } else {
+            *container.first
+        };
+        *node = sibling;
+        return true;
+    }
+
+    let PaneNode::Split(split) = node else {
+        return false;
+    };
+    if *side {
+        collapse_path(&mut split.first, rest)
+    } else {
+        collapse_path(&mut split.second, rest)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CursorPosition, EditHistory, PaneId, SplitAxis, Tab, ViewMode, Workspace};
+    use crate::error::WorkspaceError;
+    use crate::note::NoteId;
+
+    fn note(path: &str) -> NoteId {
+        NoteId::new(path).expect("test note id")
+    }
+
+    #[test]
+    fn opening_notes_reuses_existing_tabs() {
+        let mut workspace = Workspace::new();
+        let alpha = note("alpha.md");
+        let first = workspace
+            .open_note(alpha.clone(), "Alpha")
+            .expect("open alpha");
+        let second = workspace
+            .open_note(alpha, "Alpha Again")
+            .expect("open alpha again");
+
+        assert_eq!(first, second);
+        assert_eq!(workspace.tab_count(), 1);
+        assert_eq!(workspace.focused_tab().map(Tab::title), Some("Alpha"));
+    }
+
+    #[test]
+    fn tabs_can_be_activated_and_closed() {
+        let mut workspace = Workspace::new();
+        let alpha = workspace
+            .open_note(note("alpha.md"), "Alpha")
+            .expect("open alpha");
+        let beta = workspace
+            .open_note(note("beta.md"), "Beta")
+            .expect("open beta");
+
+        assert_eq!(workspace.focused_tab().map(Tab::id), Some(beta));
+        workspace.activate_tab(alpha).expect("activate alpha");
+        assert_eq!(workspace.focused_tab().map(Tab::id), Some(alpha));
+
+        let removed = workspace.close_tab(beta).expect("close beta");
+        assert_eq!(removed.title(), "Beta");
+        assert_eq!(workspace.tab_count(), 1);
+    }
+
+    #[test]
+    fn closing_a_pane_collapses_the_split() {
+        let mut workspace = Workspace::new();
+        let first = workspace
+            .open_note(note("alpha.md"), "Alpha")
+            .expect("open alpha");
+        let second_pane = workspace
+            .split(
+                SplitAxis::Horizontal,
+                Some((note("beta.md"), "Beta".to_owned())),
+            )
+            .expect("split");
+
+        assert_eq!(workspace.focused_pane_id(), second_pane);
+        assert_eq!(workspace.panes().len(), 2);
+        workspace.close_pane(second_pane).expect("close pane");
+        assert_eq!(workspace.panes().len(), 1);
+        assert_eq!(workspace.focused_tab().map(Tab::id), Some(first));
+        assert!(matches!(
+            workspace.close_pane(PaneId(1)),
+            Err(WorkspaceError::LastPane)
+        ));
+    }
+
+    #[test]
+    fn undo_and_redo_restore_layout() {
+        let mut workspace = Workspace::new();
+        let alpha = workspace
+            .open_note(note("alpha.md"), "Alpha")
+            .expect("open alpha");
+        assert_eq!(workspace.tab_count(), 1);
+
+        assert!(workspace.undo());
+        assert_eq!(workspace.tab_count(), 0);
+        assert!(workspace.redo());
+        assert_eq!(workspace.tab_count(), 1);
+        assert_eq!(workspace.focused_tab().map(Tab::id), Some(alpha));
+    }
+
+    #[test]
+    fn history_is_bounded_and_branching_clears_redo() {
+        let mut history = EditHistory::new(2);
+        history.record(1);
+        history.record(2);
+        history.record(3);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history.undo(4), Some(3));
+        assert_eq!(history.undo(3), Some(2));
+        assert_eq!(history.undo(2), None);
+
+        history.record(5);
+        assert!(!history.can_redo());
+        assert!(history.can_undo());
+    }
+
+    #[test]
+    fn tab_state_is_mutable() {
+        let mut workspace = Workspace::new();
+        let alpha = workspace
+            .open_note(note("alpha.md"), "Alpha")
+            .expect("open alpha");
+        let tab = workspace.tab_mut(alpha).expect("tab should exist");
+        tab.mark_modified();
+        tab.set_view(ViewMode::Preview);
+        tab.set_cursor(Some(CursorPosition { line: 3, column: 7 }));
+
+        let tab = workspace.tab(alpha).expect("tab should exist");
+        assert!(tab.is_dirty());
+        assert_eq!(tab.view(), ViewMode::Preview);
+        assert_eq!(tab.cursor(), Some(CursorPosition { line: 3, column: 7 }));
+    }
+
+    #[test]
+    fn focusing_an_unknown_pane_is_a_typed_error() {
+        let mut workspace = Workspace::new();
+        assert!(matches!(
+            workspace.focus_pane(PaneId(99)),
+            Err(WorkspaceError::PaneNotFound(_))
+        ));
+    }
+}
