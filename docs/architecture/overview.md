@@ -1,7 +1,7 @@
 # Architecture Overview
 
-> **Status: Accepted Blueprint — Phase 2 Bootstrapped.**
-> [ADR-0001](../adr/0001-repository-structure-and-governance.md), [ADR-0002](../adr/0002-desktop-gui-framework-selection.md) (**GPUI**), [ADR-0003](../adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**), and [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md) are approved. The Phase 2 workspace is bootstrapped, and Phase 3 implementation is in progress.
+> **Status: Accepted Blueprint — Phase 3 UI Implemented.**
+> [ADR-0001](../adr/0001-repository-structure-and-governance.md), [ADR-0002](../adr/0002-desktop-gui-framework-selection.md) (**GPUI**), [ADR-0003](../adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**), and [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md) are approved. The Phase 2 workspace is bootstrapped, and the Phase 3 GPUI workspace and composition root are implemented with manual Linux smoke verification pending.
 
 ## Architectural Goals
 
@@ -60,6 +60,7 @@ All workspace crates live under [`crates/`](../../crates/README.md):
 
 ### 4. `dvoix-ui` Owns Presentation Only (GPUI)
 - `dvoix-ui` builds on **GPUI** ([ADR-0002](../adr/0002-desktop-gui-framework-selection.md)), renders state exposed by `dvoix-core` (including declarative plugin UI primitives), and translates user interactions into domain commands/intents.
+- Privileged services (filesystem writes, watchers, plugin execution) are reached through the `UiBackend` trait implemented by `dvoix-app`; `dvoix-ui` never links `dvoix-platform`, `dvoix-plugin-host`, or `wasmtime`.
 - Long-running I/O or business computations must not execute directly inside UI render/layout callbacks; keep the UI thread responsive.
 - Assets such as icons and fonts are loaded from [`assets/`](../../assets/README.md).
 

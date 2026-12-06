@@ -23,3 +23,11 @@ tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tempfile = "3.27"
+
+# Workspace-level integration test owned by Plan 05.
+[[test]]
+name = "app_e2e_session"
+path = "../../tests/app_e2e_session.rs"

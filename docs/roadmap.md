@@ -76,6 +76,8 @@ This roadmap tracks **dvoix** from initial repository governance through a packa
 - Workspace integration tests in [tests/](../tests/README.md) and desktop assets in [assets/](../assets/README.md)
 - Continuous supply-chain checks (`cargo-deny` using [deny.toml](../deny.toml), `cargo-audit`)
 
+**Progress:** The GPUI workspace shell, Markdown source editor with IME and live preview, Command Palette, plugin manager, declarative plugin panel renderer, conflict flow, and the `dvoix-app` composition root are implemented and covered by automated tests. The remaining Phase 3 exit work is the manual Linux Wayland/X11 smoke checklist in [SPEC-0001](specs/0001-core-note-app-and-plugin-platform.md).
+
 **Exit Criteria:**
 - All MVP feature specs reach **Implemented** status and satisfy [definition-of-done.md](rules/definition-of-done.md).
 - Zero production `.unwrap()`, `.expect()`, `panic!`, undocumented `unsafe`, or unreasoned `#[allow(...)]`.
