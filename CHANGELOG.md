@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Phase 3 `dvoix-core` implementation: validated vault/note models with SHA-256 content digests, YAML frontmatter and Markdown heading/`[[wikilink]]`/`#tag` parsing, an incremental search and backlink index, workspace tabs/split panes with snapshot undo/redo, external-modification conflict tracking, vault-wide rename link planning, storage/scanner/change-event ports, and runtime-agnostic plugin manifests, capability policy, command registry, lifecycle payloads, and declarative UI primitives.
+- Core parser and indexing dependencies: `serde`, `serde_yaml_ng`, and `sha2`, with `serde_json` for headless contract tests; `dvoix-core` still has zero GUI, OS-GUI, or WebAssembly runtime dependencies.
 - Phase 2 Rust workspace bootstrap: root `Cargo.toml`, committed `Cargo.lock`, shared `[workspace.package]`/`[workspace.dependencies]`, and strict `[workspace.lints]` inherited by every crate.
 - Initial five-crate skeletons: `dvoix-core` (domain types and service ports), `dvoix-platform` (OS-standard paths), `dvoix-plugin-host` (`wasmtime` component-model engine), `dvoix-ui` (GPUI presentation shell), and `dvoix-app` (binary composition root).
 - Minimal GPUI desktop window that launches on Linux Wayland/X11 through Vulkan and exits cleanly without production panics.
