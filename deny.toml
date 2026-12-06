@@ -13,8 +13,28 @@ allow = [
     "ISC",
     "Unicode-3.0",
     "Zlib",
+    # Transitive GPUI dependencies: CC0-1.0 (hexf-parse, tiny-keccak) and NCSA
+    # (libfuzzer-sys in rav1e's AVIF path) are permissive/public-domain licenses.
+    # MPL-2.0 is permitted only through the scoped exceptions below.
+    "CC0-1.0",
+    "NCSA",
 ]
 confidence-threshold = 0.8
+
+[[licenses.exceptions]]
+# Build-only code generator used by GPUI; not linked into dvoix binaries.
+name = "cbindgen"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+# Windows font backend pulled in by GPUI's font-kit dependency; consumed unmodified.
+name = "dwrote"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+# Path-extension helper used by dirs-sys/directories; consumed unmodified.
+name = "option-ext"
+allow = ["MPL-2.0"]
 
 [bans]
 multiple-versions = "warn"
