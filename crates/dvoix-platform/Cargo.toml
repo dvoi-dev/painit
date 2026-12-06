@@ -11,7 +11,11 @@ description = "Operating-system and desktop adapters for dvoix."
 [dependencies]
 dvoix-core.workspace = true
 directories.workspace = true
+notify = "9.0"
+rustix = { version = "1.1", features = ["fs"] }
+tempfile = "3.27"
 thiserror.workspace = true
+tracing = "0.1"
 
 [lints]
 workspace = true
