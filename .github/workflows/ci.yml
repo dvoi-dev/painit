@@ -69,3 +69,8 @@ jobs:
 
       - name: Run doc tests
         run: cargo test --workspace --doc
+
+      - name: Run cargo-deny check
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
