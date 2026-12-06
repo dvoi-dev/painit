@@ -211,12 +211,16 @@ impl Session {
     pub fn new(backend: Arc<dyn UiBackend>) -> Self {
         let roots = backend.plugin_roots(None);
         let plugins = backend.discover_plugins(&roots);
+        let theme = plugins
+            .active_theme()
+            .and_then(|plugin| backend.theme_for(&plugin.id).ok())
+            .unwrap_or_default();
         Self {
             backend,
             vault: None,
             workspace: Workspace::new(),
             plugins,
-            theme: ThemeDefinition::default(),
+            theme,
             status: "Ready".to_owned(),
         }
     }
@@ -367,12 +371,16 @@ impl Session {
         self.refresh_plugins();
         let note_count = self.vault.as_ref().map_or(0, |context| context.index.len());
         self.status = format!("Opened vault with {note_count} notes");
-        if let Some(theme) = self.plugins.active_theme().map(|plugin| plugin.id.clone())
-            && let Ok(theme) = self.backend.theme_for(&theme)
-        {
-            self.theme = theme;
-        }
+        self.refresh_theme();
         Ok(())
+    }
+
+    fn refresh_theme(&mut self) {
+        self.theme = self
+            .plugins
+            .active_theme()
+            .and_then(|plugin| self.backend.theme_for(&plugin.id).ok())
+            .unwrap_or_default();
     }
 
     /// Discovers plugins for the active vault and global plugin roots.
@@ -399,11 +407,16 @@ impl Session {
         };
         let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
         let digest = content.digest();
-        context
-            .drafts
-            .entry(note.clone())
-            .or_insert_with(|| Draft::new(content));
-        context.conflicts.record_loaded(&note, digest);
+        let newly_opened = match context.drafts.entry(note.clone()) {
+            std::collections::btree_map::Entry::Occupied(_) => false,
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(Draft::new(content));
+                true
+            }
+        };
+        if newly_opened {
+            context.conflicts.record_loaded(&note, digest);
+        }
         let tab = self.workspace.open_note(note, title)?;
         self.status = "Note opened".to_owned();
         Ok(tab)
@@ -742,8 +755,14 @@ impl Session {
             }
         }
 
+        self.backend
+            .rename_note(&root, &from_path, &new_path)
+            .map_err(SessionError::Backend)?;
+
         for update in &plan.updates {
-            let path = {
+            let path = if update.note == *from {
+                new_path.clone()
+            } else {
                 let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
                 context
                     .index
@@ -757,16 +776,18 @@ impl Session {
                 .map_err(SessionError::Backend)?;
         }
 
-        self.backend
-            .rename_note(&root, &from_path, &new_path)
-            .map_err(SessionError::Backend)?;
-
         let (new_id, title, renamed_content) = {
             let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
-            let content = context.index.content(from).map_or_else(
-                || NoteContent::new("# Renamed\n"),
-                |source| NoteContent::new(source.to_owned()),
-            );
+            let content = plan
+                .update_for(from)
+                .map(|update| update.rewritten.clone())
+                .or_else(|| {
+                    context
+                        .index
+                        .content(from)
+                        .map(|source| NoteContent::new(source.to_owned()))
+                })
+                .unwrap_or_else(|| NoteContent::new("# Renamed\n"));
             let note = Note::new(new_path.clone(), content.clone());
             let document = Document::parse(content.as_str(), new_path.title());
             (note.id().clone(), document.title.clone(), (note, document))
@@ -779,6 +800,9 @@ impl Session {
                 .index
                 .upsert_note(&renamed_content.0, &renamed_content.1)?;
             for update in &plan.updates {
+                if update.note == *from {
+                    continue;
+                }
                 if let Some(indexed) = context.index.note(&update.note) {
                     let path = indexed.path().clone();
                     let note = Note::new(path, update.rewritten.clone());
@@ -968,6 +992,17 @@ impl Session {
         let Some(context) = self.vault.as_mut() else {
             return;
         };
+        if let Some(draft) = context.drafts.get(&note_id)
+            && draft.is_modified()
+        {
+            update.conflicts.push(ConflictNotice {
+                note: note_id,
+                path: path.clone(),
+                expected: draft.digest,
+                observed: ContentDigest::of(b""),
+            });
+            return;
+        }
         let _removed = context.index.remove_note(&note_id);
         let _draft = context.drafts.remove(&note_id);
         let _forgotten = context.conflicts.forget(&note_id);
@@ -1007,17 +1042,27 @@ impl Session {
         if let Err(error) = upsert {
             update.diagnostics.push(error.to_string());
         }
+        let mut conflict = None;
         if let Some(mut draft) = context.drafts.remove(&old_id) {
             if draft.is_modified() {
-                draft.saved = content.clone();
-                draft.digest = note.digest();
+                conflict = Some((draft.digest, note.digest()));
             } else {
                 draft.reload(content);
             }
             context.drafts.insert(new_id.clone(), draft);
         }
         context.conflicts.forget(&old_id);
-        context.conflicts.record_loaded(&new_id, note.digest());
+        if let Some((expected, observed)) = conflict {
+            context.conflicts.record_loaded(&new_id, expected);
+            update.conflicts.push(ConflictNotice {
+                note: new_id.clone(),
+                path: to.clone(),
+                expected,
+                observed,
+            });
+        } else {
+            context.conflicts.record_loaded(&new_id, note.digest());
+        }
 
         let tab_ids: Vec<TabId> = self
             .workspace
@@ -1029,7 +1074,9 @@ impl Session {
             let _removed = self.workspace.close_tab(tab);
         }
         let _opened = self.workspace.open_note(new_id.clone(), document.title);
-        update.reloaded.push(new_id);
+        if conflict.is_none() {
+            update.reloaded.push(new_id);
+        }
     }
 
     /// Enables or disables a plugin and refreshes command registrations.
@@ -1046,6 +1093,7 @@ impl Session {
             .set_plugin_enabled(id, toggle)
             .map_err(SessionError::Backend)?;
         self.refresh_plugins();
+        self.refresh_theme();
         self.status = match toggle {
             PluginToggle::Enable => format!("Enabled plugin {id}"),
             PluginToggle::Disable => format!("Disabled plugin {id}"),

@@ -1,7 +1,7 @@
 //! GPUI workspace shell: vault flow, sidebars, tabs, split panes, editor,
 //! Command Palette, plugin manager, and conflict resolution.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -12,8 +12,9 @@ use dvoix_core::{
     SearchQuery, SplitAxis, Tab, TabId, UiEvent, UiPanel, ViewMode,
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable, IntoElement, ParentElement,
-    SharedString, Styled, Subscription, Timer, Window, actions, div, prelude::*, px, rgba,
+    AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable, IntoElement,
+    ParentElement, SharedString, Styled, Subscription, Timer, Window, actions, div, prelude::*, px,
+    rgba,
 };
 
 use crate::backend::{PluginTier, PluginToggle, UiBackend};
@@ -51,6 +52,12 @@ actions!(
         AcceptLink,
         RenameActiveNote,
         TogglePlugins,
+        ConflictReload,
+        ConflictKeepLocal,
+        ConflictSaveCopy,
+        SettingsUp,
+        SettingsDown,
+        ToggleSelectedPlugin,
     ]
 );
 
@@ -105,6 +112,7 @@ enum FocusTarget {
     Search,
     Find,
     Replace,
+    Settings,
 }
 
 /// Direction of tab cycling.
@@ -261,6 +269,9 @@ pub struct WorkspaceView {
     loading: bool,
     status: String,
     conflict: Option<ConflictNotice>,
+    pending_conflicts: VecDeque<ConflictNotice>,
+    settings_focus: FocusHandle,
+    plugin_selection: usize,
     plugin_panels: Vec<PanelState>,
     plugin_diagnostics: Vec<String>,
     watcher_generation: u64,
@@ -398,6 +409,9 @@ impl WorkspaceView {
             loading: false,
             status: "Ready".to_owned(),
             conflict: None,
+            pending_conflicts: VecDeque::new(),
+            settings_focus: cx.focus_handle(),
+            plugin_selection: 0,
             plugin_panels: Vec::new(),
             plugin_diagnostics: Vec::new(),
             watcher_generation: 0,
@@ -534,20 +548,36 @@ impl WorkspaceView {
         for diagnostic in update.diagnostics {
             self.plugin_diagnostics.push(diagnostic);
         }
-        if let Some(conflict) = update.conflicts.first().cloned() {
-            self.status = format!("External edit detected in {}", conflict.path.as_str());
-            self.conflict = Some(conflict);
-            self.overlay = Overlay::Conflict;
-        } else {
-            self.status = self.session.status().to_owned();
-            let active = self.session.active_note().cloned();
-            if active.is_some_and(|note| {
-                update.reloaded.contains(&note) || update.removed.contains(&note)
-            }) {
-                self.sync_editor(cx);
-            }
+        self.status = self.session.status().to_owned();
+        let active = self.session.active_note().cloned();
+        if active
+            .is_some_and(|note| update.reloaded.contains(&note) || update.removed.contains(&note))
+        {
+            self.sync_editor(cx);
+        }
+        for conflict in update.conflicts {
+            self.queue_conflict(conflict);
         }
         cx.notify();
+    }
+
+    fn queue_conflict(&mut self, conflict: ConflictNotice) {
+        self.pending_conflicts.push_back(conflict);
+        self.show_next_conflict();
+    }
+
+    fn show_next_conflict(&mut self) {
+        if self.conflict.is_some() {
+            return;
+        }
+        if let Some(next) = self.pending_conflicts.pop_front() {
+            self.status = format!("External edit detected in {}", next.path.as_str());
+            self.conflict = Some(next);
+            self.overlay = Overlay::Conflict;
+        } else {
+            self.overlay = Overlay::None;
+            self.pending_focus = Some(FocusTarget::Editor);
+        }
     }
 
     fn on_editor_event(&mut self, event: &TextAreaEvent, cx: &mut Context<Self>) {
@@ -654,13 +684,12 @@ impl WorkspaceView {
                         |indexed| Some(indexed.path().clone()),
                     );
                 if let Some(path) = path {
-                    self.conflict = Some(ConflictNotice {
+                    self.queue_conflict(ConflictNotice {
                         note,
                         path,
                         expected,
                         observed,
                     });
-                    self.overlay = Overlay::Conflict;
                 }
                 self.status = "The note changed on disk".to_owned();
             }
@@ -682,8 +711,7 @@ impl WorkspaceView {
                     self.status = format!("Preserved conflict copy at {}", copy.as_str());
                 }
                 self.sync_editor(cx);
-                self.overlay = Overlay::None;
-                self.pending_focus = Some(FocusTarget::Editor);
+                self.show_next_conflict();
             }
             Err(error) => {
                 self.status = error.to_string();
@@ -798,7 +826,7 @@ impl WorkspaceView {
         let next = if step == TabStep::Next {
             index.saturating_add(1) % tabs.len()
         } else {
-            index.saturating_sub(1) % tabs.len()
+            index.saturating_add(tabs.len()).saturating_sub(1) % tabs.len()
         };
         if let Some((tab, note)) = tabs.get(next).cloned() {
             self.activate_tab(tab, note, cx);
@@ -1000,7 +1028,10 @@ impl WorkspaceView {
     fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.session.refresh_plugins();
         self.refresh_plugin_panels(cx);
+        let plugin_count = self.session.plugins().plugins.len();
+        self.plugin_selection = self.plugin_selection.min(plugin_count.saturating_sub(1));
         self.overlay = Overlay::Settings;
+        self.pending_focus = Some(FocusTarget::Settings);
         cx.notify();
     }
 
@@ -1218,6 +1249,7 @@ impl WorkspaceView {
             FocusTarget::Search => self.search_input.read(cx).focus_handle(cx),
             FocusTarget::Find => self.find_input.read(cx).focus_handle(cx),
             FocusTarget::Replace => self.replace_input.read(cx).focus_handle(cx),
+            FocusTarget::Settings => self.settings_focus.clone(),
         };
         window.focus(&handle);
     }
@@ -1302,11 +1334,82 @@ impl WorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(self.overlay, Overlay::Conflict) {
+            self.status = "Choose how to resolve the external edit".to_owned();
+            cx.notify();
+            return;
+        }
         if !matches!(self.overlay, Overlay::None) {
             self.overlay = Overlay::None;
             self.pending_focus = Some(FocusTarget::Editor);
             cx.notify();
         }
+    }
+
+    fn conflict_reload_action(
+        &mut self,
+        _: &ConflictReload,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.overlay, Overlay::Conflict) {
+            self.resolve_conflict(ConflictResolution::ReloadDisk, cx);
+        }
+    }
+
+    fn conflict_keep_local_action(
+        &mut self,
+        _: &ConflictKeepLocal,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.overlay, Overlay::Conflict) {
+            self.resolve_conflict(ConflictResolution::KeepLocal, cx);
+        }
+    }
+
+    fn conflict_save_copy_action(
+        &mut self,
+        _: &ConflictSaveCopy,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.overlay, Overlay::Conflict) {
+            self.resolve_conflict(ConflictResolution::SaveCopy, cx);
+        }
+    }
+
+    fn settings_up(&mut self, _: &SettingsUp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.plugin_selection = self.plugin_selection.saturating_sub(1);
+        cx.notify();
+    }
+
+    fn settings_down(&mut self, _: &SettingsDown, _window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.session.plugins().plugins.len();
+        if count > 0 {
+            self.plugin_selection = (self.plugin_selection + 1).min(count.saturating_sub(1));
+        }
+        cx.notify();
+    }
+
+    fn toggle_selected_plugin(
+        &mut self,
+        _: &ToggleSelectedPlugin,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(plugin) = self.session.plugins().plugins.get(self.plugin_selection) else {
+            self.status = "No plugin is selected".to_owned();
+            cx.notify();
+            return;
+        };
+        let id = plugin.id.clone();
+        let toggle = if plugin.enabled {
+            PluginToggle::Disable
+        } else {
+            PluginToggle::Enable
+        };
+        self.toggle_plugin(id, toggle, cx);
     }
 
     fn open_vault_action(&mut self, _: &OpenVault, _window: &mut Window, cx: &mut Context<Self>) {
@@ -2698,7 +2801,7 @@ impl WorkspaceView {
                     .child("No plugins discovered in the vault or user plugin directory."),
             );
         }
-        for plugin in &self.session.plugins().plugins {
+        for (index, plugin) in self.session.plugins().plugins.iter().enumerate() {
             let id = plugin.id.clone();
             let enabled = plugin.enabled;
             let toggle = if enabled {
@@ -2712,7 +2815,11 @@ impl WorkspaceView {
                 .gap(px(3.0))
                 .p(px(8.0))
                 .rounded_md()
-                .bg(theme.background)
+                .bg(if index == self.plugin_selection {
+                    theme.selection
+                } else {
+                    theme.background
+                })
                 .border_1()
                 .border_color(theme.border)
                 .child(
@@ -2811,6 +2918,8 @@ impl WorkspaceView {
         }
         div()
             .id("settings-card")
+            .track_focus(&self.settings_focus)
+            .key_context("Settings")
             .flex()
             .flex_col()
             .gap(px(8.0))
@@ -2840,11 +2949,10 @@ impl WorkspaceView {
                         cx.listener(Self::close_settings_clicked),
                     )),
             )
-            .child(
-                div().text_xs().text_color(theme.muted).child(
-                    "Declarative themes, keymaps, snippets, and sandboxed WebAssembly plugins.",
-                ),
-            )
+            .child(div().text_xs().text_color(theme.muted).child(
+                "Declarative themes, keymaps, snippets, and sandboxed WebAssembly plugins. \
+                     Enabling a plugin grants the capabilities listed on its card.",
+            ))
             .child(list)
             .child(diagnostics)
             .into_any_element()
@@ -2890,21 +2998,21 @@ impl WorkspaceView {
                     .gap(px(8.0))
                     .child(self.action_button(
                         "conflict-reload",
-                        "Reload disk version",
+                        "Reload disk version (Ctrl+1)",
                         cx.listener(|this, _event, _window, cx| {
                             this.resolve_conflict(ConflictResolution::ReloadDisk, cx);
                         }),
                     ))
                     .child(self.action_button(
                         "conflict-keep",
-                        "Keep local and overwrite",
+                        "Keep local and overwrite (Ctrl+2)",
                         cx.listener(|this, _event, _window, cx| {
                             this.resolve_conflict(ConflictResolution::KeepLocal, cx);
                         }),
                     ))
                     .child(self.action_button(
                         "conflict-copy",
-                        "Save conflict copy",
+                        "Save conflict copy (Ctrl+3)",
                         cx.listener(|this, _event, _window, cx| {
                             this.resolve_conflict(ConflictResolution::SaveCopy, cx);
                         }),
@@ -3047,7 +3155,13 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::palette_down))
             .on_action(cx.listener(Self::accept_link))
             .on_action(cx.listener(Self::rename_active_note))
-            .on_action(cx.listener(Self::toggle_plugins));
+            .on_action(cx.listener(Self::toggle_plugins))
+            .on_action(cx.listener(Self::conflict_reload_action))
+            .on_action(cx.listener(Self::conflict_keep_local_action))
+            .on_action(cx.listener(Self::conflict_save_copy_action))
+            .on_action(cx.listener(Self::settings_up))
+            .on_action(cx.listener(Self::settings_down))
+            .on_action(cx.listener(Self::toggle_selected_plugin));
 
         if self.session.vault().is_none() {
             root = root

@@ -147,10 +147,11 @@ fn bind_keys(cx: &mut App) {
         Undo,
     };
     use workspace_view::{
-        AcceptLink, CloseOverlay, CloseTab, CommandPalette, FindInNote, NewNote, NextTab,
-        OpenSettings, OpenVault, PaletteDown, PaletteUp, PreviousTab, QuickSwitch,
-        RenameActiveNote, ReplaceInNote, SaveNote, SplitDown, SplitRight, ToggleLeftSidebar,
-        TogglePlugins, TogglePreview, ToggleRightSidebar,
+        AcceptLink, CloseOverlay, CloseTab, CommandPalette, ConflictKeepLocal, ConflictReload,
+        ConflictSaveCopy, FindInNote, NewNote, NextTab, OpenSettings, OpenVault, PaletteDown,
+        PaletteUp, PreviousTab, QuickSwitch, RenameActiveNote, ReplaceInNote, SaveNote,
+        SettingsDown, SettingsUp, SplitDown, SplitRight, ToggleLeftSidebar, TogglePlugins,
+        TogglePreview, ToggleRightSidebar, ToggleSelectedPlugin,
     };
 
     cx.bind_keys([
@@ -211,6 +212,16 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-tab", NextTab, Some("Workspace")),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some("Workspace")),
         KeyBinding::new("f2", RenameActiveNote, Some("Workspace")),
+        KeyBinding::new("ctrl-1", ConflictReload, Some("Workspace")),
+        KeyBinding::new("cmd-1", ConflictReload, Some("Workspace")),
+        KeyBinding::new("ctrl-2", ConflictKeepLocal, Some("Workspace")),
+        KeyBinding::new("cmd-2", ConflictKeepLocal, Some("Workspace")),
+        KeyBinding::new("ctrl-3", ConflictSaveCopy, Some("Workspace")),
+        KeyBinding::new("cmd-3", ConflictSaveCopy, Some("Workspace")),
+        // Settings and plugin manager keyboard navigation.
+        KeyBinding::new("up", SettingsUp, Some("Settings")),
+        KeyBinding::new("down", SettingsDown, Some("Settings")),
+        KeyBinding::new("enter", ToggleSelectedPlugin, Some("Settings")),
         // Palette navigation.
         KeyBinding::new("up", PaletteUp, Some("PaletteInput")),
         KeyBinding::new("down", PaletteDown, Some("PaletteInput")),

@@ -269,6 +269,8 @@ impl UiBackend for DesktopBackend {
                 }
                 HostTier::Wasm => {
                     if !runtime.wasm.contains_key(id) {
+                        // Explicit user enable is the consent step: grant exactly the
+                        // manifest-requested capabilities, never a broader set.
                         let grant = CapabilityGrant::new(
                             id.clone(),
                             descriptor.manifest().capabilities.clone(),

@@ -231,3 +231,87 @@ fn external_edits_produce_conflicts_and_preserve_both_versions() {
         .expect("keep local version");
     assert_eq!(read(directory.path(), "alpha.md"), "local wins\n");
 }
+
+#[test]
+fn reopening_a_conflicted_note_does_not_reset_the_conflict_baseline() {
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+    let path = NotePath::parse("alpha.md").expect("note path");
+    let _tab = session.open_note(alpha.clone()).expect("open alpha");
+
+    session.set_note_content(&alpha, "local draft\n".to_owned());
+    fs::write(directory.path().join("alpha.md"), "external version\n").expect("external edit");
+    let update = session.apply_external_changes(vec![VaultChange::Modified { path }]);
+    assert_eq!(
+        update.conflicts.len(),
+        1,
+        "watcher must report the conflict"
+    );
+
+    let _tab = session.open_note(alpha.clone()).expect("reopen alpha");
+    let outcome = session
+        .save_note(&alpha, SaveMode::CheckConflict)
+        .expect("save should still detect the conflict");
+    assert!(matches!(outcome, SaveOutcome::Conflict { .. }));
+}
+
+#[test]
+fn dirty_deletion_keeps_the_local_draft_until_resolved() {
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+    let path = NotePath::parse("alpha.md").expect("note path");
+    let _tab = session.open_note(alpha.clone()).expect("open alpha");
+
+    session.set_note_content(&alpha, "local draft\n".to_owned());
+    fs::remove_file(directory.path().join("alpha.md")).expect("remove alpha");
+    let update = session.apply_external_changes(vec![VaultChange::Removed { path }]);
+    assert_eq!(update.conflicts.len(), 1, "deletion must be a conflict");
+    assert!(update.removed.is_empty(), "the draft must stay open");
+    assert!(
+        session.is_dirty(&alpha),
+        "the local draft must be preserved"
+    );
+
+    session
+        .resolve_conflict(&alpha, ConflictResolution::KeepLocal)
+        .expect("keep the local draft");
+    assert_eq!(read(directory.path(), "alpha.md"), "local draft\n");
+}
+
+#[test]
+fn dirty_external_rename_keeps_the_local_draft_until_resolved() {
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+    let from = NotePath::parse("alpha.md").expect("note path");
+    let to = NotePath::parse("renamed.md").expect("renamed path");
+    let _tab = session.open_note(alpha.clone()).expect("open alpha");
+
+    session.set_note_content(&alpha, "local draft\n".to_owned());
+    fs::rename(
+        directory.path().join("alpha.md"),
+        directory.path().join("renamed.md"),
+    )
+    .expect("external rename");
+    fs::write(
+        directory.path().join("renamed.md"),
+        "external after rename\n",
+    )
+    .expect("external edit after rename");
+    let update = session.apply_external_changes(vec![VaultChange::Renamed { from, to }]);
+    let renamed = NoteId::new("renamed.md").expect("renamed id");
+    assert_eq!(update.conflicts.len(), 1, "rename must be a conflict");
+    assert!(session.is_dirty(&renamed), "the local draft must move");
+
+    let outcome = session
+        .save_note(&renamed, SaveMode::CheckConflict)
+        .expect("save should report the rename conflict");
+    assert!(matches!(outcome, SaveOutcome::Conflict { .. }));
+
+    session
+        .resolve_conflict(&renamed, ConflictResolution::KeepLocal)
+        .expect("keep the local draft");
+    assert_eq!(read(directory.path(), "renamed.md"), "local draft\n");
+}
