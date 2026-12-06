@@ -5,19 +5,39 @@
 //!
 //! * **Tier 1 — declarative extensions:** typed `TOML`/`JSON` themes, keymaps,
 //!   and snippets loaded without executing plugin code.
+//! * **Tier 2 — WebAssembly components:** capability-gated `wasmtime` +
+//!   Component Model instances defined by [`wit::contract_file`].
 //!
 //! `dvoix-plugin-host` depends only on `dvoix-core` and never links `gpui` or
-//! `dvoix-ui`.
+//! `dvoix-ui`. Plugin UI is emitted as `dvoix_core::DeclarativeUiNode` trees.
 
 mod declarative;
 mod error;
+mod host;
 mod manifest;
+#[allow(
+    unreachable_pub,
+    clippy::redundant_pub_crate,
+    reason = "Wasm runtime helpers are crate-internal but shared by sibling modules"
+)]
+mod wasm;
 
 pub use declarative::{
     DeclarativeExtension, KeyBinding, Keymap, Snippet, SnippetPack, ThemeTokens,
 };
 pub use error::PluginHostError;
+pub use host::PluginHost;
 pub use manifest::{
     DeclarativeKind, DiscoveryReport, PluginDescriptor, PluginDiagnostic, PluginTier, discover,
     load_descriptor,
 };
+pub use wasm::{LogLevel, PluginLimits, PluginLog, PluginStatus, WasmPlugin};
+
+/// Bundled WIT contract file name.
+pub mod wit {
+    /// Returns the canonical WIT contract file name relative to the crate root.
+    #[must_use]
+    pub const fn contract_file() -> &'static str {
+        "wit/dvoix-plugin.wit"
+    }
+}
