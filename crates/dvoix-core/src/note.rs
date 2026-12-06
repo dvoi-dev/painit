@@ -1,0 +1,659 @@
+//! Note identity, vault-relative paths, content, and change-detection digests.
+//!
+//! The types in this module enforce the invariants the rest of `dvoix` relies on:
+//! note paths are always vault-relative, normalized, and free of `..` traversal,
+//! and content digests are stable SHA-256 values of the exact UTF-8 bytes.
+
+use std::fmt;
+use std::path::PathBuf;
+
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sha2::{Digest as _, Sha256};
+
+use crate::error::VaultError;
+
+/// Length of a SHA-256 digest in bytes.
+const DIGEST_LEN: usize = 32;
+
+/// Number of hexadecimal characters in a rendered digest.
+const DIGEST_HEX_LEN: usize = DIGEST_LEN * 2;
+
+/// Identifier for a vault opened by the application.
+///
+/// The identifier is an opaque, non-empty string chosen by the caller. It is
+/// intentionally not derived from an OS path so vaults can be compared and
+/// serialized without leaking platform details into the domain layer.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct VaultId(String);
+
+impl VaultId {
+    /// Creates a vault identifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::InvalidVaultId`] when `value` is empty or contains
+    /// control characters.
+    pub fn new(value: impl Into<String>) -> Result<Self, VaultError> {
+        let value = value.into();
+        if value.trim().is_empty() || value.chars().any(char::is_control) {
+            return Err(VaultError::InvalidVaultId(value));
+        }
+        Ok(Self(value))
+    }
+
+    /// Returns the identifier as a string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for VaultId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for VaultId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::new(value).map_err(D::Error::custom)
+    }
+}
+
+/// Stable identifier for a note inside a single vault.
+///
+/// The identifier is derived from the note's normalized vault-relative path.
+/// Renaming a note therefore changes its [`NoteId`], which is why rename flows
+/// must update both the index and incoming `[[wikilinks]]`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct NoteId(String);
+
+impl NoteId {
+    /// Creates a note identifier from an already-normalized value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::InvalidNoteId`] when `value` is empty or contains
+    /// control characters.
+    pub fn new(value: impl Into<String>) -> Result<Self, VaultError> {
+        let value = value.into();
+        if value.trim().is_empty() || value.chars().any(char::is_control) {
+            return Err(VaultError::InvalidNoteId(value));
+        }
+        Ok(Self(value))
+    }
+
+    /// Derives the identifier from a validated note path.
+    #[must_use]
+    pub fn from_path(path: &NotePath) -> Self {
+        Self(path.as_str().to_owned())
+    }
+
+    /// Returns the identifier as a string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for NoteId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for NoteId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::new(value).map_err(D::Error::custom)
+    }
+}
+
+/// A validated, normalized, vault-relative path to a Markdown note.
+///
+/// Paths use `/` separators on every platform and always end in `.md`
+/// (case-insensitive). Absolute paths, empty components, `.`/`..` traversal,
+/// and control characters are rejected at construction time.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NotePath(String);
+
+impl NotePath {
+    /// Parses and validates a vault-relative note path.
+    ///
+    /// Backslash separators are normalized to `/` so paths emitted by Windows
+    /// watchers can be accepted without leaking platform conventions upstream.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::InvalidNotePath`] when the path is empty, absolute,
+    /// contains a `.` or `..` component, contains an empty component, contains
+    /// control characters, or does not end in `.md`.
+    pub fn parse(path: &str) -> Result<Self, VaultError> {
+        let normalized = path.replace('\\', "/");
+        validate_note_path(path, &normalized)?;
+        Ok(Self(normalized))
+    }
+
+    /// Returns the path as a string slice using `/` separators.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Converts the note path into an OS path buffer.
+    ///
+    /// Platform adapters join this relative path onto the vault root.
+    #[must_use]
+    pub fn to_path_buf(&self) -> PathBuf {
+        PathBuf::from(&self.0)
+    }
+
+    /// Returns the file name stem without the `.md` extension.
+    #[must_use]
+    pub fn file_stem(&self) -> &str {
+        let file_name = self
+            .0
+            .rsplit_once('/')
+            .map_or(self.0.as_str(), |(_, name)| name);
+        file_name
+            .rsplit_once('.')
+            .map_or(file_name, |(stem, _)| stem)
+    }
+
+    /// Returns the default display title for the note.
+    ///
+    /// Frontmatter titles and first-level headings take precedence over this
+    /// fallback when a document is parsed.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        self.file_stem()
+    }
+
+    /// Returns the parent directory inside the vault, if any.
+    #[must_use]
+    pub fn parent(&self) -> Option<&str> {
+        self.0.rsplit_once('/').map(|(parent, _)| parent)
+    }
+
+    /// Returns the canonical `[[wikilink]]` target for this note.
+    ///
+    /// The target is the full vault-relative path without the `.md` extension,
+    /// which keeps links unambiguous when notes share a file stem.
+    #[must_use]
+    pub fn link_target(&self) -> &str {
+        self.0
+            .rsplit_once('.')
+            .map_or(self.0.as_str(), |(stem, _)| stem)
+    }
+
+    /// Replaces the file stem while preserving the parent directory and `.md`
+    /// extension.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::InvalidNotePath`] when `stem` is empty, contains a
+    /// path separator or control characters, or when the resulting path is not
+    /// valid.
+    pub fn with_file_stem(&self, stem: &str) -> Result<Self, VaultError> {
+        if stem.trim().is_empty()
+            || stem.contains('/')
+            || stem.contains('\\')
+            || stem == "."
+            || stem == ".."
+            || stem.chars().any(char::is_control)
+        {
+            return Err(VaultError::InvalidNotePath {
+                path: stem.to_owned(),
+                reason: "file stem must not be empty or contain path separators",
+            });
+        }
+        let candidate = self.0.rsplit_once('/').map_or_else(
+            || format!("{stem}.md"),
+            |(parent, _)| format!("{parent}/{stem}.md"),
+        );
+        Self::parse(&candidate)
+    }
+}
+
+impl fmt::Display for NotePath {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl Serialize for NotePath {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for NotePath {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::parse(&value).map_err(D::Error::custom)
+    }
+}
+
+/// Validates the normalized form of a candidate note path.
+fn validate_note_path(original: &str, normalized: &str) -> Result<(), VaultError> {
+    let fail = |reason: &'static str| VaultError::InvalidNotePath {
+        path: original.to_owned(),
+        reason,
+    };
+
+    if normalized.trim().is_empty() {
+        return Err(fail("path must not be empty"));
+    }
+    if normalized.starts_with('/') {
+        return Err(fail("path must be vault-relative"));
+    }
+    if normalized
+        .split('/')
+        .next()
+        .is_some_and(|first| first.len() == 2 && first.ends_with(':'))
+    {
+        return Err(fail("path must be vault-relative"));
+    }
+    if normalized.ends_with('/') {
+        return Err(fail("path must name a file, not a directory"));
+    }
+    if normalized.chars().any(char::is_control) {
+        return Err(fail("path must not contain control characters"));
+    }
+
+    for component in normalized.split('/') {
+        if component.is_empty() {
+            return Err(fail("path must not contain empty components"));
+        }
+        if component == "." || component == ".." {
+            return Err(fail("path must not contain `.` or `..` components"));
+        }
+    }
+
+    let file_name = normalized
+        .rsplit_once('/')
+        .map_or(normalized, |(_, name)| name);
+    let Some((stem, extension)) = file_name.rsplit_once('.') else {
+        return Err(fail("note path must end in `.md`"));
+    };
+    if stem.is_empty() {
+        return Err(fail("note file name must not be empty"));
+    }
+    if !extension.eq_ignore_ascii_case("md") {
+        return Err(fail("note path must end in `.md`"));
+    }
+
+    Ok(())
+}
+
+/// UTF-8 Markdown source for a single note.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NoteContent(String);
+
+impl NoteContent {
+    /// Creates note content from any UTF-8 string.
+    #[must_use]
+    pub fn new(source: impl Into<String>) -> Self {
+        Self(source.into())
+    }
+
+    /// Returns the raw Markdown source.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Converts the content into its owned string.
+    #[must_use]
+    pub fn into_string(self) -> String {
+        self.0
+    }
+
+    /// Returns whether the note is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Returns the number of lines in the note.
+    #[must_use]
+    pub fn line_count(&self) -> usize {
+        self.0.lines().count()
+    }
+
+    /// Computes the stable content digest used for conflict detection.
+    #[must_use]
+    pub fn digest(&self) -> ContentDigest {
+        ContentDigest::of(self.0.as_bytes())
+    }
+
+    /// Returns a one-based line by number.
+    #[must_use]
+    pub fn line(&self, line: u32) -> Option<&str> {
+        let index = usize::try_from(line.checked_sub(1)?).ok()?;
+        self.0.lines().nth(index)
+    }
+
+    /// Returns a trimmed, single-line snippet of at most `max_chars` characters.
+    ///
+    /// Snippets longer than the limit are truncated and suffixed with `…`. The
+    /// result is used by backlink panels and full-text search previews.
+    #[must_use]
+    pub fn snippet(&self, line: u32, max_chars: usize) -> Option<String> {
+        let trimmed = self.line(line)?.trim();
+        if trimmed.chars().count() <= max_chars {
+            return Some(trimmed.to_owned());
+        }
+        let keep = max_chars.saturating_sub(1);
+        let mut snippet: String = trimmed.chars().take(keep).collect();
+        snippet.push('…');
+        Some(snippet)
+    }
+}
+
+impl fmt::Display for NoteContent {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl From<String> for NoteContent {
+    fn from(source: String) -> Self {
+        Self(source)
+    }
+}
+
+impl From<&str> for NoteContent {
+    fn from(source: &str) -> Self {
+        Self(source.to_owned())
+    }
+}
+
+impl AsRef<str> for NoteContent {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A fully loaded note: identity, path, Markdown source, and content digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    id: NoteId,
+    path: NotePath,
+    content: NoteContent,
+    digest: ContentDigest,
+}
+
+impl Note {
+    /// Creates a note and computes its digest.
+    #[must_use]
+    pub fn new(path: NotePath, content: NoteContent) -> Self {
+        let id = NoteId::from_path(&path);
+        let digest = content.digest();
+        Self {
+            id,
+            path,
+            content,
+            digest,
+        }
+    }
+
+    /// Creates a note directly from Markdown source.
+    #[must_use]
+    pub fn from_source(path: NotePath, source: impl Into<NoteContent>) -> Self {
+        Self::new(path, source.into())
+    }
+
+    /// Returns the note identifier derived from its path.
+    #[must_use]
+    pub const fn id(&self) -> &NoteId {
+        &self.id
+    }
+
+    /// Returns the vault-relative note path.
+    #[must_use]
+    pub const fn path(&self) -> &NotePath {
+        &self.path
+    }
+
+    /// Returns the Markdown source.
+    #[must_use]
+    pub const fn content(&self) -> &NoteContent {
+        &self.content
+    }
+
+    /// Returns the digest recorded for the loaded content.
+    #[must_use]
+    pub const fn digest(&self) -> ContentDigest {
+        self.digest
+    }
+
+    /// Returns the fallback title derived from the file stem.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        self.path.title()
+    }
+
+    /// Returns the note path as a string slice.
+    #[must_use]
+    pub fn path_str(&self) -> &str {
+        self.path.as_str()
+    }
+}
+
+/// SHA-256 digest of a note's exact UTF-8 bytes.
+///
+/// Digests detect external edits between load and save. They are values, not
+/// security credentials: serialization renders the digest as lowercase hex.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ContentDigest([u8; DIGEST_LEN]);
+
+impl ContentDigest {
+    /// Computes the SHA-256 digest of `bytes`.
+    #[must_use]
+    pub fn of(bytes: &[u8]) -> Self {
+        let digest = Sha256::digest(bytes);
+        Self(digest.into())
+    }
+
+    /// Creates a digest from its raw 32-byte representation.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; DIGEST_LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// Returns the raw digest bytes.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; DIGEST_LEN] {
+        &self.0
+    }
+
+    /// Parses a 64-character hexadecimal digest.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::InvalidDigest`] when `value` is not exactly 64
+    /// hexadecimal characters.
+    pub fn from_hex(value: &str) -> Result<Self, VaultError> {
+        if value.len() != DIGEST_HEX_LEN {
+            return Err(VaultError::InvalidDigest(value.to_owned()));
+        }
+        let mut bytes = [0_u8; DIGEST_LEN];
+        let (pairs, _remainder) = value.as_bytes().as_chunks::<2>();
+        for (slot, pair) in bytes.iter_mut().zip(pairs) {
+            let invalid = || VaultError::InvalidDigest(value.to_owned());
+            let high = pair
+                .first()
+                .and_then(|byte| hex_nibble(*byte))
+                .ok_or_else(invalid)?;
+            let low = pair
+                .get(1)
+                .and_then(|byte| hex_nibble(*byte))
+                .ok_or_else(invalid)?;
+            *slot = (high << 4) | low;
+        }
+        Ok(Self(bytes))
+    }
+
+    /// Renders the digest as lowercase hexadecimal.
+    #[must_use]
+    pub fn to_hex(self) -> String {
+        let mut rendered = String::with_capacity(DIGEST_HEX_LEN);
+        for byte in self.0 {
+            let high = char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0');
+            let low = char::from_digit(u32::from(byte & 0x0f), 16).unwrap_or('0');
+            rendered.push(high);
+            rendered.push(low);
+        }
+        rendered
+    }
+}
+
+impl fmt::Debug for ContentDigest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_tuple("ContentDigest")
+            .field(&self.to_hex())
+            .finish()
+    }
+}
+
+impl fmt::Display for ContentDigest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.to_hex())
+    }
+}
+
+impl Serialize for ContentDigest {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(&self.to_hex())
+    }
+}
+
+impl<'de> Deserialize<'de> for ContentDigest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::from_hex(&value).map_err(D::Error::custom)
+    }
+}
+
+/// Converts a single ASCII hexadecimal character into its nibble value.
+const fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ContentDigest, Note, NoteContent, NoteId, NotePath};
+    use crate::error::VaultError;
+
+    #[test]
+    fn valid_note_paths_are_normalized() {
+        let path = NotePath::parse(r"daily\2026-12-06.md").expect("path should parse");
+        assert_eq!(path.as_str(), "daily/2026-12-06.md");
+        assert_eq!(path.file_stem(), "2026-12-06");
+        assert_eq!(path.link_target(), "daily/2026-12-06");
+        assert_eq!(path.parent(), Some("daily"));
+    }
+
+    #[test]
+    fn note_paths_reject_traversal_and_absolute_paths() {
+        for invalid in [
+            "",
+            "/etc/note.md",
+            "../escape.md",
+            "folder/../escape.md",
+            "./note.md",
+            "folder//note.md",
+            "folder/",
+            "note.txt",
+            ".md",
+            "C:/note.md",
+        ] {
+            assert!(
+                NotePath::parse(invalid).is_err(),
+                "`{invalid}` should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn with_file_stem_preserves_directories() {
+        let path = NotePath::parse("projects/alpha.md").expect("path should parse");
+        let renamed = path.with_file_stem("beta").expect("rename should parse");
+        assert_eq!(renamed.as_str(), "projects/beta.md");
+        assert!(path.with_file_stem("../beta").is_err());
+    }
+
+    #[test]
+    fn note_identity_is_derived_from_the_path() {
+        let path = NotePath::parse("inbox/hello.md").expect("path should parse");
+        assert_eq!(NoteId::from_path(&path).as_str(), "inbox/hello.md");
+
+        let note = Note::from_source(path.clone(), "# Hello\n");
+        assert_eq!(note.id(), &NoteId::from_path(&path));
+        assert_eq!(note.title(), "hello");
+        assert_eq!(note.digest(), NoteContent::new("# Hello\n").digest());
+    }
+
+    #[test]
+    fn digests_are_stable_and_round_trip_through_hex() {
+        let digest = ContentDigest::of(b"dvoix");
+        let hex = digest.to_hex();
+        assert_eq!(hex.len(), 64);
+        assert_eq!(
+            ContentDigest::from_hex(&hex).expect("hex should parse"),
+            digest
+        );
+        assert_eq!(hex, ContentDigest::of(b"dvoix").to_hex());
+        assert_ne!(digest, ContentDigest::of(b"dvoix "));
+    }
+
+    #[test]
+    fn invalid_digest_strings_are_rejected() {
+        let non_hex = "z".repeat(64);
+        for invalid in ["", "abc", non_hex.as_str()] {
+            assert!(matches!(
+                ContentDigest::from_hex(invalid),
+                Err(VaultError::InvalidDigest(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn content_snippets_are_trimmed_and_bounded() {
+        let content = NoteContent::new("first line\n  second line with more text  \nthird\n");
+        assert_eq!(content.line_count(), 3);
+        assert_eq!(content.line(2), Some("  second line with more text  "));
+        assert_eq!(content.snippet(2, 10).as_deref(), Some("second li…"));
+        assert_eq!(content.line(0), None);
+        assert_eq!(content.line(99), None);
+    }
+}

@@ -1,12 +1,49 @@
 //! Pure domain types, errors, and service ports for `dvoix`.
 //!
-//! This crate stays free of GUI, OS-GUI, and WebAssembly runtime dependencies so
-//! the domain layer can be tested headlessly.
+//! This crate stays free of GUI, OS-GUI, WebAssembly runtime, and filesystem
+//! dependencies so the domain can be tested headlessly. Platform adapters
+//! implement the traits in [`ports`], while the UI consumes the state models in
+//! [`workspace`], [`index`], and [`markdown`].
 
-use std::fmt::Debug;
-use std::path::PathBuf;
+pub mod conflict;
+pub mod error;
+pub mod frontmatter;
+pub mod index;
+pub mod markdown;
+pub mod note;
+pub mod plugin_contract;
+pub mod ports;
+pub mod vault;
+pub mod workspace;
 
-use thiserror::Error;
+pub use conflict::{ConflictTracker, LinkReplacement, NoteUpdate, RenamePlan, plan_rename};
+pub use error::{
+    ConflictError, IndexError, ParseError, PluginContractError, VaultError, WorkspaceError,
+};
+pub use frontmatter::{Frontmatter, MetadataValue, SplitDocument, parse_yaml, split_document};
+pub use index::{
+    Backlink, CaseSensitivity, IndexedNote, MatchField, NoteSummary, SearchHit, SearchQuery,
+    VaultIndex,
+};
+pub use markdown::{
+    Document, Heading, HeadingLevel, ParseWarning, Tag, TagSource, WarningKind, WikiLink,
+};
+pub use note::{ContentDigest, Note, NoteContent, NoteId, NotePath, VaultId};
+pub use plugin_contract::{
+    ButtonState, Capability, CapabilityGrant, CapabilitySet, CommandId, CommandRegistration,
+    CommandRegistry, DeclarativeUiNode, LifecycleEvent, LifecyclePayload, ListStyle,
+    MarkdownTransformHook, PLUGIN_API_VERSION, PluginId, PluginManifest, StackDirection, TextRole,
+    UiEvent, UiPanel,
+};
+pub use ports::{
+    NoteFileMetadata, PathError, PlatformPaths, VaultChange, VaultChangeSource, VaultScanner,
+    VaultStorage,
+};
+pub use vault::Vault;
+pub use workspace::{
+    CursorPosition, DirtyState, EditHistory, Pane, PaneId, PaneNode, SplitAxis, SplitContainer,
+    Tab, TabId, ViewMode, Workspace,
+};
 
 /// Human-readable application name shared by every crate.
 pub const APP_NAME: &str = "dvoix";
@@ -48,56 +85,6 @@ impl Default for AppMetadata {
     fn default() -> Self {
         Self::current()
     }
-}
-
-/// Errors raised while resolving or loading a Markdown vault.
-#[derive(Debug, Error)]
-pub enum VaultError {
-    /// The requested vault path was empty.
-    #[error("vault path must not be empty")]
-    EmptyPath,
-    /// No directory exists at the requested vault path.
-    #[error("vault directory `{path}` does not exist")]
-    NotFound {
-        /// Path that could not be found.
-        path: PathBuf,
-    },
-    /// An operating-system I/O operation failed.
-    #[error("vault I/O error: {0}")]
-    Io(#[from] std::io::Error),
-}
-
-/// Errors raised while resolving OS-standard directories.
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum PathError {
-    /// The operating system did not expose a directory of the requested kind.
-    #[error("the operating system did not expose a {kind} directory")]
-    Unavailable {
-        /// Directory kind that could not be resolved.
-        kind: &'static str,
-    },
-}
-
-/// Resolves OS-standard directories used by the application.
-///
-/// Implementations live in `dvoix-platform`; `dvoix-core` only defines the port
-/// so domain logic can stay platform-agnostic.
-pub trait PlatformPaths: Debug + Send + Sync {
-    /// Returns the directory that stores user configuration.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PathError::Unavailable`] when the operating system does not
-    /// expose a configuration directory.
-    fn config_dir(&self) -> Result<PathBuf, PathError>;
-
-    /// Returns the directory that stores application data.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PathError::Unavailable`] when the operating system does not
-    /// expose a data directory.
-    fn data_dir(&self) -> Result<PathBuf, PathError>;
 }
 
 #[cfg(test)]
