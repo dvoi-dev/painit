@@ -127,7 +127,9 @@ impl ChangeFeed for NoopFeed {
 }
 
 #[derive(Debug)]
-struct FailingWriteBackend;
+struct FailingWriteBackend {
+    fail_path: &'static str,
+}
 
 impl UiBackend for FailingWriteBackend {
     fn create_vault(&self, root: &Path) -> Result<(), String> {
@@ -148,7 +150,7 @@ impl UiBackend for FailingWriteBackend {
         path: &NotePath,
         content: &NoteContent,
     ) -> Result<ContentDigest, String> {
-        if path.as_str() == "alpha.md" {
+        if path.as_str() == self.fail_path {
             return Err("simulated link-rewrite failure".to_owned());
         }
         TestBackend.write_note(root, path, content)
@@ -278,7 +280,9 @@ fn vault_session_covers_edit_save_search_backlinks_and_rename() {
 #[test]
 fn failed_link_rewrite_rolls_back_the_file_rename() {
     let (directory, _) = fixture_vault();
-    let backend: Arc<dyn UiBackend> = Arc::new(FailingWriteBackend);
+    let backend: Arc<dyn UiBackend> = Arc::new(FailingWriteBackend {
+        fail_path: "alpha.md",
+    });
     let mut session = open_session(&directory, &backend);
     let alpha = NoteId::new("alpha.md").expect("note id");
     let beta = NoteId::new("beta.md").expect("note id");
@@ -289,6 +293,33 @@ fn failed_link_rewrite_rolls_back_the_file_rename() {
     assert!(directory.path().join("beta.md").exists());
     assert!(!directory.path().join("gamma.md").exists());
     assert_eq!(read(directory.path(), "alpha.md"), original_alpha);
+    assert!(session.index().expect("index").contains(&alpha));
+    assert!(session.index().expect("index").contains(&beta));
+}
+
+#[test]
+fn partial_link_rewrites_are_rolled_back_when_a_later_write_fails() {
+    let (directory, _) = fixture_vault();
+    fs::write(
+        directory.path().join("zeta.md"),
+        "# Zeta\n\nAlso links to [[beta]].\n",
+    )
+    .expect("write zeta");
+    let backend: Arc<dyn UiBackend> = Arc::new(FailingWriteBackend {
+        fail_path: "zeta.md",
+    });
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+    let beta = NoteId::new("beta.md").expect("note id");
+    let original_alpha = read(directory.path(), "alpha.md");
+    let original_zeta = read(directory.path(), "zeta.md");
+
+    let result = session.rename_note(&beta, NotePath::parse("delta.md").expect("delta path"));
+    assert!(result.is_err(), "the later link rewrite must fail");
+    assert!(directory.path().join("beta.md").exists());
+    assert!(!directory.path().join("delta.md").exists());
+    assert_eq!(read(directory.path(), "alpha.md"), original_alpha);
+    assert_eq!(read(directory.path(), "zeta.md"), original_zeta);
     assert!(session.index().expect("index").contains(&alpha));
     assert!(session.index().expect("index").contains(&beta));
 }

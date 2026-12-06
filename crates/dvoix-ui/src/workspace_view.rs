@@ -58,6 +58,10 @@ actions!(
         SettingsUp,
         SettingsDown,
         ToggleSelectedPlugin,
+        FocusFileTree,
+        FileTreeUp,
+        FileTreeDown,
+        FileTreeOpen,
     ]
 );
 
@@ -114,11 +118,19 @@ enum FocusTarget {
     Replace,
     Settings,
     Conflict,
+    FileTree,
 }
 
 /// Direction of tab cycling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TabStep {
+    Next,
+    Previous,
+}
+
+/// Direction of file-tree selection movement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileTreeStep {
     Next,
     Previous,
 }
@@ -155,10 +167,11 @@ enum CoreCommand {
     PreviousTab,
     Settings,
     RenameActiveNote,
+    FocusFileTree,
 }
 
 impl CoreCommand {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::OpenVault,
         Self::NewNote,
         Self::SaveNote,
@@ -174,6 +187,7 @@ impl CoreCommand {
         Self::PreviousTab,
         Self::Settings,
         Self::RenameActiveNote,
+        Self::FocusFileTree,
     ];
 
     const fn label(self) -> &'static str {
@@ -193,6 +207,7 @@ impl CoreCommand {
             Self::PreviousTab => "Tab: Previous",
             Self::Settings => "Settings: Plugins",
             Self::RenameActiveNote => "Note: Rename",
+            Self::FocusFileTree => "Focus: Files",
         }
     }
 
@@ -213,6 +228,7 @@ impl CoreCommand {
             Self::PreviousTab => "Ctrl+Shift+Tab",
             Self::Settings => "Ctrl+,",
             Self::RenameActiveNote => "F2",
+            Self::FocusFileTree => "Ctrl+G",
         }
     }
 }
@@ -273,6 +289,8 @@ pub struct WorkspaceView {
     pending_conflicts: VecDeque<ConflictNotice>,
     settings_focus: FocusHandle,
     conflict_focus: FocusHandle,
+    file_tree_focus: FocusHandle,
+    file_selection: Option<NoteId>,
     plugin_selection: usize,
     plugin_panels: Vec<PanelState>,
     plugin_diagnostics: Vec<String>,
@@ -414,6 +432,8 @@ impl WorkspaceView {
             pending_conflicts: VecDeque::new(),
             settings_focus: cx.focus_handle(),
             conflict_focus: cx.focus_handle(),
+            file_tree_focus: cx.focus_handle(),
+            file_selection: None,
             plugin_selection: 0,
             plugin_panels: Vec::new(),
             plugin_diagnostics: Vec::new(),
@@ -491,7 +511,12 @@ impl WorkspaceView {
                 self.status = self.session.status().to_owned();
                 self.refresh_plugin_panels(cx);
                 self.sync_editor(cx);
-                self.pending_focus = Some(FocusTarget::Editor);
+                if self.session.active_note().is_some() {
+                    self.pending_focus = Some(FocusTarget::Editor);
+                } else {
+                    self.file_selection = self.ordered_note_ids().first().cloned();
+                    self.pending_focus = Some(FocusTarget::FileTree);
+                }
                 self.start_watcher(cx);
             }
             Err(error) => {
@@ -592,7 +617,11 @@ impl WorkspaceView {
             self.pending_focus = Some(FocusTarget::Conflict);
         } else {
             self.overlay = Overlay::None;
-            self.pending_focus = Some(FocusTarget::Editor);
+            self.pending_focus = Some(if self.session.active_note().is_some() {
+                FocusTarget::Editor
+            } else {
+                FocusTarget::FileTree
+            });
         }
     }
 
@@ -671,6 +700,9 @@ impl WorkspaceView {
     }
 
     fn close_tab(&mut self, tab: TabId, note: &NoteId, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
         if self.session.is_dirty(note) {
             self.status = "Save the note before closing its tab".to_owned();
             cx.notify();
@@ -680,7 +712,11 @@ impl WorkspaceView {
             self.status = error.to_string();
         } else {
             self.sync_editor(cx);
-            self.pending_focus = Some(FocusTarget::Editor);
+            self.pending_focus = Some(if self.session.active_note().is_some() {
+                FocusTarget::Editor
+            } else {
+                FocusTarget::FileTree
+            });
             self.status = "Tab closed".to_owned();
         }
         cx.notify();
@@ -751,6 +787,9 @@ impl WorkspaceView {
     }
 
     fn toggle_preview(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
         let Some(tab) = self.session.workspace().focused_tab().map(Tab::id) else {
             self.status = "No note is open".to_owned();
             cx.notify();
@@ -816,6 +855,9 @@ impl WorkspaceView {
     }
 
     fn split_pane(&mut self, axis: SplitAxis, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
         let note = self.session.active_note().and_then(|note| {
             self.session
                 .note_title(note)
@@ -1019,6 +1061,7 @@ impl WorkspaceView {
             CoreCommand::PreviousTab => self.cycle_tab(TabStep::Previous, cx),
             CoreCommand::Settings => self.open_settings(cx),
             CoreCommand::RenameActiveNote => self.open_rename_dialog(cx),
+            CoreCommand::FocusFileTree => self.prepare_file_tree_focus(cx),
         }
     }
 
@@ -1298,6 +1341,7 @@ impl WorkspaceView {
             FocusTarget::Replace => self.replace_input.read(cx).focus_handle(cx),
             FocusTarget::Settings => self.settings_focus.clone(),
             FocusTarget::Conflict => self.conflict_focus.clone(),
+            FocusTarget::FileTree => self.file_tree_focus.clone(),
         };
         window.focus(&handle);
     }
@@ -1329,6 +1373,9 @@ impl WorkspaceView {
     }
 
     fn toggle_left(&mut self, _: &ToggleLeftSidebar, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
         self.left_visible = !self.left_visible;
         cx.notify();
     }
@@ -1339,6 +1386,9 @@ impl WorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
         self.right_visible = !self.right_visible;
         cx.notify();
     }
@@ -1461,6 +1511,77 @@ impl WorkspaceView {
         self.toggle_plugin(id, toggle, cx);
     }
 
+    fn focus_file_tree(&mut self, _: &FocusFileTree, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
+        self.prepare_file_tree_focus(cx);
+    }
+
+    fn prepare_file_tree_focus(&mut self, cx: &mut Context<Self>) {
+        let notes = self.ordered_note_ids();
+        if self.file_selection.is_none() {
+            self.file_selection = self
+                .session
+                .active_note()
+                .cloned()
+                .or_else(|| notes.first().cloned());
+        }
+        self.pending_focus = Some(FocusTarget::FileTree);
+        cx.notify();
+    }
+
+    fn file_tree_up(&mut self, _: &FileTreeUp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_file_selection(FileTreeStep::Previous);
+        cx.notify();
+    }
+
+    fn file_tree_down(&mut self, _: &FileTreeDown, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_file_selection(FileTreeStep::Next);
+        cx.notify();
+    }
+
+    fn file_tree_open(&mut self, _: &FileTreeOpen, _window: &mut Window, cx: &mut Context<Self>) {
+        let note = self
+            .file_selection
+            .clone()
+            .or_else(|| self.session.active_note().cloned());
+        if let Some(note) = note {
+            self.open_note(note, cx);
+        }
+    }
+
+    fn ordered_note_ids(&self) -> Vec<NoteId> {
+        self.session
+            .note_paths()
+            .iter()
+            .map(NoteId::from_path)
+            .collect()
+    }
+
+    fn move_file_selection(&mut self, step: FileTreeStep) {
+        let notes = self.ordered_note_ids();
+        if notes.is_empty() {
+            self.file_selection = None;
+            return;
+        }
+        let current = self
+            .file_selection
+            .as_ref()
+            .and_then(|selected| notes.iter().position(|note| note == selected))
+            .or_else(|| {
+                self.session
+                    .active_note()
+                    .and_then(|active| notes.iter().position(|note| note == active))
+            })
+            .unwrap_or(0);
+        let next = match step {
+            FileTreeStep::Next => (current + 1) % notes.len(),
+            FileTreeStep::Previous => (current + notes.len() - 1) % notes.len(),
+        };
+        self.file_selection = notes.get(next).cloned();
+    }
+
     fn open_vault_action(&mut self, _: &OpenVault, _window: &mut Window, cx: &mut Context<Self>) {
         self.open_welcome(cx);
     }
@@ -1505,6 +1626,9 @@ impl WorkspaceView {
     }
 
     fn accept_link(&mut self, _: &AcceptLink, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
         let Some((query, start)) = self.pending_link_query(cx) else {
             self.editor
                 .update(cx, |editor, cx| editor.insert_text("    ", cx));
@@ -1804,6 +1928,7 @@ impl WorkspaceView {
                 |indexed| indexed.title().to_owned(),
             );
         let target = note.clone();
+        let selected = self.file_selection.as_ref() == Some(&note);
         div()
             .id(SharedString::from(format!("file-{}", path.as_str())))
             .px(px(8.0))
@@ -1812,9 +1937,16 @@ impl WorkspaceView {
             .rounded_sm()
             .text_sm()
             .text_color(theme.foreground)
+            .bg(if selected {
+                theme.selection
+            } else {
+                theme.panel
+            })
             .cursor_pointer()
             .hover(|style| style.bg(theme.selection))
-            .on_click(cx.listener(move |this, _event, _window, cx| {
+            .on_click(cx.listener(move |this, _event, window, cx| {
+                this.file_selection = Some(target.clone());
+                window.focus(&this.file_tree_focus);
                 this.open_note(target.clone(), cx);
             }))
             .child(title)
@@ -1979,6 +2111,8 @@ impl WorkspaceView {
         }
         let mut tree = div()
             .id("file-tree")
+            .track_focus(&self.file_tree_focus)
+            .key_context("FileTree")
             .flex()
             .flex_col()
             .flex_1()
@@ -3229,7 +3363,11 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::conflict_save_copy_action))
             .on_action(cx.listener(Self::settings_up))
             .on_action(cx.listener(Self::settings_down))
-            .on_action(cx.listener(Self::toggle_selected_plugin));
+            .on_action(cx.listener(Self::toggle_selected_plugin))
+            .on_action(cx.listener(Self::focus_file_tree))
+            .on_action(cx.listener(Self::file_tree_up))
+            .on_action(cx.listener(Self::file_tree_down))
+            .on_action(cx.listener(Self::file_tree_open));
 
         if self.session.vault().is_none() {
             root = root

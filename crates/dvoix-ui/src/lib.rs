@@ -148,10 +148,11 @@ fn bind_keys(cx: &mut App) {
     };
     use workspace_view::{
         AcceptLink, CloseOverlay, CloseTab, CommandPalette, ConflictKeepLocal, ConflictReload,
-        ConflictSaveCopy, FindInNote, NewNote, NextTab, OpenSettings, OpenVault, PaletteDown,
-        PaletteUp, PreviousTab, QuickSwitch, RenameActiveNote, ReplaceInNote, SaveNote,
-        SettingsDown, SettingsUp, SplitDown, SplitRight, ToggleLeftSidebar, TogglePlugins,
-        TogglePreview, ToggleRightSidebar, ToggleSelectedPlugin,
+        ConflictSaveCopy, FileTreeDown, FileTreeOpen, FileTreeUp, FindInNote, FocusFileTree,
+        NewNote, NextTab, OpenSettings, OpenVault, PaletteDown, PaletteUp, PreviousTab,
+        QuickSwitch, RenameActiveNote, ReplaceInNote, SaveNote, SettingsDown, SettingsUp,
+        SplitDown, SplitRight, ToggleLeftSidebar, TogglePlugins, TogglePreview, ToggleRightSidebar,
+        ToggleSelectedPlugin,
     };
 
     cx.bind_keys([
@@ -200,6 +201,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-n", NewNote, Some("Workspace")),
         KeyBinding::new("ctrl-\\", SplitRight, Some("Workspace")),
         KeyBinding::new("ctrl-shift-\\", SplitDown, Some("Workspace")),
+        KeyBinding::new("ctrl-g", FocusFileTree, Some("Workspace")),
         KeyBinding::new("ctrl-w", CloseTab, Some("Workspace")),
         KeyBinding::new("cmd-w", CloseTab, Some("Workspace")),
         KeyBinding::new("ctrl-,", OpenSettings, Some("Workspace")),
@@ -229,6 +231,10 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", SettingsUp, Some("Settings")),
         KeyBinding::new("down", SettingsDown, Some("Settings")),
         KeyBinding::new("enter", ToggleSelectedPlugin, Some("Settings")),
+        // File tree and tab-strip navigation.
+        KeyBinding::new("up", FileTreeUp, Some("FileTree")),
+        KeyBinding::new("down", FileTreeDown, Some("FileTree")),
+        KeyBinding::new("enter", FileTreeOpen, Some("FileTree")),
         // Palette navigation.
         KeyBinding::new("up", PaletteUp, Some("PaletteInput")),
         KeyBinding::new("down", PaletteDown, Some("PaletteInput")),

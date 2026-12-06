@@ -640,6 +640,11 @@ impl Session {
     }
 
     fn discard_deleted(&mut self, note: &NoteId) -> Result<(), SessionError> {
+        let path = self
+            .vault
+            .as_ref()
+            .and_then(|context| context.index.note(note))
+            .map(|indexed| indexed.path().as_str().to_owned());
         {
             let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
             let _removed = context.index.remove_note(note);
@@ -655,6 +660,10 @@ impl Session {
         for tab in tab_ids {
             let _removed = self.workspace.close_tab(tab);
         }
+        self.status = path.map_or_else(
+            || "Discarded local draft".to_owned(),
+            |path| format!("Discarded local draft for {path}"),
+        );
         Ok(())
     }
 
@@ -904,10 +913,15 @@ impl Session {
             let path = if update.note == *from {
                 new_path.clone()
             } else {
-                self.vault
+                let path = self
+                    .vault
                     .as_ref()
                     .and_then(|context| context.index.note(&update.note))
-                    .map_or_else(|| from_path.clone(), |indexed| indexed.path().clone())
+                    .map(|indexed| indexed.path().clone());
+                let Some(path) = path else {
+                    continue;
+                };
+                path
             };
             let _ = self.backend.write_note(root, &path, &update.original);
         }
