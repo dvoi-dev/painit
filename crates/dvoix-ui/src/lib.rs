@@ -53,8 +53,8 @@ pub use crate::backend::{
     ThemeDefinition, UiBackend as UiBackendTrait,
 };
 pub use crate::session::{
-    ConflictNotice, ConflictResolution, ExternalUpdate, SaveMode, SaveOutcome, Session,
-    SessionError, VaultSnapshot,
+    ConflictKind, ConflictNotice, ConflictResolution, ExternalUpdate, SaveMode, SaveOutcome,
+    Session, SessionError, VaultSnapshot,
 };
 pub use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
 pub use crate::theme::Theme;
@@ -218,6 +218,13 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-2", ConflictKeepLocal, Some("Workspace")),
         KeyBinding::new("ctrl-3", ConflictSaveCopy, Some("Workspace")),
         KeyBinding::new("cmd-3", ConflictSaveCopy, Some("Workspace")),
+        KeyBinding::new("ctrl-1", ConflictReload, Some("Conflict")),
+        KeyBinding::new("cmd-1", ConflictReload, Some("Conflict")),
+        KeyBinding::new("ctrl-2", ConflictKeepLocal, Some("Conflict")),
+        KeyBinding::new("cmd-2", ConflictKeepLocal, Some("Conflict")),
+        KeyBinding::new("ctrl-3", ConflictSaveCopy, Some("Conflict")),
+        KeyBinding::new("cmd-3", ConflictSaveCopy, Some("Conflict")),
+        KeyBinding::new("escape", CloseOverlay, Some("Conflict")),
         // Settings and plugin manager keyboard navigation.
         KeyBinding::new("up", SettingsUp, Some("Settings")),
         KeyBinding::new("down", SettingsDown, Some("Settings")),

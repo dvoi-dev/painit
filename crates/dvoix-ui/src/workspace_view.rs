@@ -21,7 +21,7 @@ use crate::backend::{PluginTier, PluginToggle, UiBackend};
 use crate::declarative::{DeclarativeCallbacks, render_node};
 use crate::preview::{LinkHandler, render_markdown};
 use crate::session::{
-    ConflictNotice, ConflictResolution, SaveMode, SaveOutcome, Session, SessionError,
+    ConflictKind, ConflictNotice, ConflictResolution, SaveMode, SaveOutcome, Session, SessionError,
     VaultSnapshot, load_vault,
 };
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
@@ -113,6 +113,7 @@ enum FocusTarget {
     Find,
     Replace,
     Settings,
+    Conflict,
 }
 
 /// Direction of tab cycling.
@@ -271,6 +272,7 @@ pub struct WorkspaceView {
     conflict: Option<ConflictNotice>,
     pending_conflicts: VecDeque<ConflictNotice>,
     settings_focus: FocusHandle,
+    conflict_focus: FocusHandle,
     plugin_selection: usize,
     plugin_panels: Vec<PanelState>,
     plugin_diagnostics: Vec<String>,
@@ -411,6 +413,7 @@ impl WorkspaceView {
             conflict: None,
             pending_conflicts: VecDeque::new(),
             settings_focus: cx.focus_handle(),
+            conflict_focus: cx.focus_handle(),
             plugin_selection: 0,
             plugin_panels: Vec::new(),
             plugin_diagnostics: Vec::new(),
@@ -566,6 +569,18 @@ impl WorkspaceView {
         self.show_next_conflict();
     }
 
+    fn block_for_conflict(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.conflict.is_some() {
+            self.overlay = Overlay::Conflict;
+            self.pending_focus = Some(FocusTarget::Conflict);
+            self.status = "Resolve the external edit first".to_owned();
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
     fn show_next_conflict(&mut self) {
         if self.conflict.is_some() {
             return;
@@ -574,6 +589,7 @@ impl WorkspaceView {
             self.status = format!("External edit detected in {}", next.path.as_str());
             self.conflict = Some(next);
             self.overlay = Overlay::Conflict;
+            self.pending_focus = Some(FocusTarget::Conflict);
         } else {
             self.overlay = Overlay::None;
             self.pending_focus = Some(FocusTarget::Editor);
@@ -627,6 +643,9 @@ impl WorkspaceView {
     }
 
     fn open_note(&mut self, note: NoteId, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
         match self.session.open_note(note) {
             Ok(_tab) => {
                 self.overlay = Overlay::None;
@@ -640,6 +659,9 @@ impl WorkspaceView {
     }
 
     fn activate_tab(&mut self, tab: TabId, note: NoteId, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
         if let Err(error) = self.session.workspace_mut().activate_tab(tab) {
             self.status = error.to_string();
             cx.notify();
@@ -665,6 +687,9 @@ impl WorkspaceView {
     }
 
     fn save_active(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
         let Some(note) = self.session.active_note().cloned() else {
             self.status = "No note is open".to_owned();
             cx.notify();
@@ -687,6 +712,7 @@ impl WorkspaceView {
                     self.queue_conflict(ConflictNotice {
                         note,
                         path,
+                        kind: ConflictKind::Modified,
                         expected,
                         observed,
                     });
@@ -704,7 +730,10 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        match self.session.resolve_conflict(&conflict.note, resolution) {
+        match self
+            .session
+            .resolve_conflict(&conflict.note, resolution, conflict.kind)
+        {
             Ok(copy) => {
                 self.status = self.session.status().to_owned();
                 if let Some(copy) = copy {
@@ -765,6 +794,9 @@ impl WorkspaceView {
     }
 
     fn open_link(&mut self, target: String, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
         let target = target.split('#').next().unwrap_or_default().trim();
         if target.is_empty() {
             return;
@@ -838,6 +870,9 @@ impl WorkspaceView {
     // ------------------------------------------------------------------
 
     fn open_palette(&mut self, mode: PaletteMode, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
         self.palette_selection = 0;
         self.palette_input
             .update(cx, |input, cx| input.load_content(String::new(), cx));
@@ -988,6 +1023,9 @@ impl WorkspaceView {
     }
 
     fn open_welcome(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
         let current = self
             .session
             .vault_root()
@@ -1001,6 +1039,9 @@ impl WorkspaceView {
     }
 
     fn open_dialog(&mut self, mode: DialogMode, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
         let initial = match &mode {
             DialogMode::NewNote => "Untitled.md".to_owned(),
             DialogMode::Rename(note) => self
@@ -1026,6 +1067,9 @@ impl WorkspaceView {
     }
 
     fn open_settings(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
         self.session.refresh_plugins();
         self.refresh_plugin_panels(cx);
         let plugin_count = self.session.plugins().plugins.len();
@@ -1080,6 +1124,9 @@ impl WorkspaceView {
     }
 
     fn open_find(&mut self, focus: FindFocus, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
         self.find_visible = true;
         self.pending_focus = Some(match focus {
             FindFocus::Find => FocusTarget::Find,
@@ -1250,6 +1297,7 @@ impl WorkspaceView {
             FocusTarget::Find => self.find_input.read(cx).focus_handle(cx),
             FocusTarget::Replace => self.replace_input.read(cx).focus_handle(cx),
             FocusTarget::Settings => self.settings_focus.clone(),
+            FocusTarget::Conflict => self.conflict_focus.clone(),
         };
         window.focus(&handle);
     }
@@ -1335,6 +1383,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if matches!(self.overlay, Overlay::Conflict) {
+            self.pending_focus = Some(FocusTarget::Conflict);
             self.status = "Choose how to resolve the external edit".to_owned();
             cx.notify();
             return;
@@ -2963,8 +3012,30 @@ impl WorkspaceView {
         let Some(conflict) = self.conflict.clone() else {
             return div().into_any_element();
         };
+        let (title, description, reload_label, keep_label) = match conflict.kind {
+            ConflictKind::Modified => (
+                "External modification detected",
+                format!(
+                    "{} changed on disk while local edits were unsaved. Choose how to preserve both versions.",
+                    conflict.path.as_str()
+                ),
+                "Reload disk version (Ctrl+1)",
+                "Keep local and overwrite (Ctrl+2)",
+            ),
+            ConflictKind::Deleted => (
+                "External deletion detected",
+                format!(
+                    "{} was deleted on disk while local edits were unsaved. Choose how to preserve the local draft.",
+                    conflict.path.as_str()
+                ),
+                "Discard local draft (Ctrl+1)",
+                "Recreate local version (Ctrl+2)",
+            ),
+        };
         div()
             .id("conflict-card")
+            .track_focus(&self.conflict_focus)
+            .key_context("Conflict")
             .flex()
             .flex_col()
             .gap(px(10.0))
@@ -2980,16 +3051,13 @@ impl WorkspaceView {
                     .text_lg()
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(theme.danger)
-                    .child("External modification detected"),
+                    .child(title),
             )
             .child(
                 div()
                     .text_sm()
                     .text_color(theme.foreground)
-                    .child(format!(
-                        "{} changed on disk while local edits were unsaved. Choose how to preserve both versions.",
-                        conflict.path.as_str()
-                    )),
+                    .child(description),
             )
             .child(
                 div()
@@ -2998,14 +3066,14 @@ impl WorkspaceView {
                     .gap(px(8.0))
                     .child(self.action_button(
                         "conflict-reload",
-                        "Reload disk version (Ctrl+1)",
+                        reload_label,
                         cx.listener(|this, _event, _window, cx| {
                             this.resolve_conflict(ConflictResolution::ReloadDisk, cx);
                         }),
                     ))
                     .child(self.action_button(
                         "conflict-keep",
-                        "Keep local and overwrite (Ctrl+2)",
+                        keep_label,
                         cx.listener(|this, _event, _window, cx| {
                             this.resolve_conflict(ConflictResolution::KeepLocal, cx);
                         }),

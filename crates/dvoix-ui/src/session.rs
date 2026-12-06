@@ -11,8 +11,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dvoix_core::{
     Backlink, ConflictError, ConflictTracker, ContentDigest, Document, IndexError, Note,
-    NoteContent, NoteId, NotePath, PluginId, SearchHit, SearchQuery, Tab, TabId, UiEvent, UiPanel,
-    Vault, VaultChange, VaultError, VaultId, VaultIndex, Workspace, WorkspaceError, plan_rename,
+    NoteContent, NoteId, NotePath, NoteUpdate, PluginId, SearchHit, SearchQuery, Tab, TabId,
+    UiEvent, UiPanel, Vault, VaultChange, VaultError, VaultId, VaultIndex, Workspace,
+    WorkspaceError, plan_rename,
 };
 use thiserror::Error;
 
@@ -94,10 +95,21 @@ pub struct ConflictNotice {
     pub note: NoteId,
     /// Vault-relative path.
     pub path: NotePath,
+    /// Whether the disk copy changed or was deleted.
+    pub kind: ConflictKind,
     /// Digest recorded when the note was loaded.
     pub expected: ContentDigest,
     /// Digest currently observed on disk.
     pub observed: ContentDigest,
+}
+
+/// Kind of external change that produced a conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictKind {
+    /// The note content changed on disk.
+    Modified,
+    /// The note file was removed on disk.
+    Deleted,
 }
 
 /// Notes affected by a batch of external filesystem changes.
@@ -507,12 +519,21 @@ impl Session {
 
         if mode == SaveMode::CheckConflict
             && let Ok(metadata) = self.backend.note_metadata(&root, &path)
-            && metadata.digest != digest
         {
-            return Ok(SaveOutcome::Conflict {
-                expected: digest,
-                observed: metadata.digest,
+            let conflict = self.vault.as_ref().and_then(|context| {
+                match context.conflicts.check(note, metadata.digest) {
+                    Err(ConflictError::ExternalModification {
+                        expected, observed, ..
+                    }) => Some((expected, observed)),
+                    Err(ConflictError::Untracked(_)) if metadata.digest != digest => {
+                        Some((digest, metadata.digest))
+                    }
+                    Ok(()) | Err(_) => None,
+                }
             });
+            if let Some((expected, observed)) = conflict {
+                return Ok(SaveOutcome::Conflict { expected, observed });
+            }
         }
 
         let new_digest = self
@@ -579,6 +600,9 @@ impl Session {
     ///
     /// `SaveCopy` writes the local version next to the original note and then
     /// reloads the externally modified file, so neither version is lost.
+    /// Deletion conflicts discard the draft on `ReloadDisk`, recreate the file
+    /// on `KeepLocal`, and preserve the draft as a copy before discarding on
+    /// `SaveCopy`.
     ///
     /// # Errors
     ///
@@ -587,22 +611,51 @@ impl Session {
         &mut self,
         note: &NoteId,
         resolution: ConflictResolution,
+        kind: ConflictKind,
     ) -> Result<Option<NoteId>, SessionError> {
-        match resolution {
-            ConflictResolution::ReloadDisk => {
-                self.reload_note(note)?;
+        match (kind, resolution) {
+            (ConflictKind::Deleted, ConflictResolution::ReloadDisk) => {
+                self.discard_deleted(note)?;
                 Ok(None)
             }
-            ConflictResolution::KeepLocal => {
+            (ConflictKind::Deleted | ConflictKind::Modified, ConflictResolution::KeepLocal) => {
                 let _outcome = self.save_note(note, SaveMode::Force)?;
                 Ok(None)
             }
-            ConflictResolution::SaveCopy => {
+            (ConflictKind::Deleted, ConflictResolution::SaveCopy) => {
+                let copy = self.save_conflict_copy(note)?;
+                self.discard_deleted(note)?;
+                Ok(Some(copy))
+            }
+            (ConflictKind::Modified, ConflictResolution::ReloadDisk) => {
+                self.reload_note(note)?;
+                Ok(None)
+            }
+            (ConflictKind::Modified, ConflictResolution::SaveCopy) => {
                 let copy = self.save_conflict_copy(note)?;
                 self.reload_note(note)?;
                 Ok(Some(copy))
             }
         }
+    }
+
+    fn discard_deleted(&mut self, note: &NoteId) -> Result<(), SessionError> {
+        {
+            let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
+            let _removed = context.index.remove_note(note);
+            let _draft = context.drafts.remove(note);
+            let _forgotten = context.conflicts.forget(note);
+        }
+        let tab_ids: Vec<TabId> = self
+            .workspace
+            .tabs()
+            .filter(|tab| tab.note() == note)
+            .map(Tab::id)
+            .collect();
+        for tab in tab_ids {
+            let _removed = self.workspace.close_tab(tab);
+        }
+        Ok(())
     }
 
     /// Writes the local draft to a unique `*.conflict-*.md` path.
@@ -759,6 +812,7 @@ impl Session {
             .rename_note(&root, &from_path, &new_path)
             .map_err(SessionError::Backend)?;
 
+        let mut applied: Vec<&NoteUpdate> = Vec::new();
         for update in &plan.updates {
             let path = if update.note == *from {
                 new_path.clone()
@@ -771,9 +825,11 @@ impl Session {
                     .path()
                     .clone()
             };
-            self.backend
-                .write_note(&root, &path, &update.rewritten)
-                .map_err(SessionError::Backend)?;
+            if let Err(error) = self.backend.write_note(&root, &path, &update.rewritten) {
+                self.rollback_rename(&root, from, &from_path, &new_path, &applied);
+                return Err(SessionError::Backend(error));
+            }
+            applied.push(update);
         }
 
         let (new_id, title, renamed_content) = {
@@ -834,6 +890,28 @@ impl Session {
         self.workspace.open_note(new_id.clone(), title)?;
         self.status = format!("Renamed note to {}", new_path.as_str());
         Ok(new_id)
+    }
+
+    fn rollback_rename(
+        &self,
+        root: &Path,
+        from: &NoteId,
+        from_path: &NotePath,
+        new_path: &NotePath,
+        applied: &[&NoteUpdate],
+    ) {
+        for update in applied.iter().rev() {
+            let path = if update.note == *from {
+                new_path.clone()
+            } else {
+                self.vault
+                    .as_ref()
+                    .and_then(|context| context.index.note(&update.note))
+                    .map_or_else(|| from_path.clone(), |indexed| indexed.path().clone())
+            };
+            let _ = self.backend.write_note(root, &path, &update.original);
+        }
+        let _ = self.backend.rename_note(root, new_path, from_path);
     }
 
     /// Closes a tab.
@@ -977,6 +1055,7 @@ impl Session {
             update.conflicts.push(ConflictNotice {
                 note: note_id,
                 path: path.clone(),
+                kind: ConflictKind::Modified,
                 expected,
                 observed,
             });
@@ -998,6 +1077,7 @@ impl Session {
             update.conflicts.push(ConflictNotice {
                 note: note_id,
                 path: path.clone(),
+                kind: ConflictKind::Deleted,
                 expected: draft.digest,
                 observed: ContentDigest::of(b""),
             });
@@ -1057,6 +1137,7 @@ impl Session {
             update.conflicts.push(ConflictNotice {
                 note: new_id.clone(),
                 path: to.clone(),
+                kind: ConflictKind::Modified,
                 expected,
                 observed,
             });

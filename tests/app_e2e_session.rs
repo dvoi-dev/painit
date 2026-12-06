@@ -19,7 +19,9 @@ use dvoix_core::{
 };
 use dvoix_platform::FsVault;
 use dvoix_ui::backend::{ChangeFeed, PluginCatalog, PluginToggle, ThemeDefinition, UiBackend};
-use dvoix_ui::session::{ConflictResolution, SaveMode, SaveOutcome, Session, load_vault};
+use dvoix_ui::session::{
+    ConflictKind, ConflictResolution, SaveMode, SaveOutcome, Session, load_vault,
+};
 use tempfile::TempDir;
 
 #[derive(Debug)]
@@ -124,6 +126,83 @@ impl ChangeFeed for NoopFeed {
     }
 }
 
+#[derive(Debug)]
+struct FailingWriteBackend;
+
+impl UiBackend for FailingWriteBackend {
+    fn create_vault(&self, root: &Path) -> Result<(), String> {
+        TestBackend.create_vault(root)
+    }
+
+    fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, String> {
+        TestBackend.scan_vault(root)
+    }
+
+    fn read_note(&self, root: &Path, path: &NotePath) -> Result<NoteContent, String> {
+        TestBackend.read_note(root, path)
+    }
+
+    fn write_note(
+        &self,
+        root: &Path,
+        path: &NotePath,
+        content: &NoteContent,
+    ) -> Result<ContentDigest, String> {
+        if path.as_str() == "alpha.md" {
+            return Err("simulated link-rewrite failure".to_owned());
+        }
+        TestBackend.write_note(root, path, content)
+    }
+
+    fn rename_note(&self, root: &Path, from: &NotePath, to: &NotePath) -> Result<(), String> {
+        TestBackend.rename_note(root, from, to)
+    }
+
+    fn remove_note(&self, root: &Path, path: &NotePath) -> Result<(), String> {
+        TestBackend.remove_note(root, path)
+    }
+
+    fn note_metadata(&self, root: &Path, path: &NotePath) -> Result<NoteFileMetadata, String> {
+        TestBackend.note_metadata(root, path)
+    }
+
+    fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, String> {
+        Ok(Arc::new(NoopFeed))
+    }
+
+    fn plugin_roots(&self, vault_root: Option<&Path>) -> Vec<PathBuf> {
+        TestBackend.plugin_roots(vault_root)
+    }
+
+    fn discover_plugins(&self, roots: &[PathBuf]) -> PluginCatalog {
+        TestBackend.discover_plugins(roots)
+    }
+
+    fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), String> {
+        TestBackend.set_plugin_enabled(id, toggle)
+    }
+
+    fn run_plugin_command(
+        &self,
+        id: &PluginId,
+        command: &dvoix_core::CommandId,
+    ) -> Result<(), String> {
+        TestBackend.run_plugin_command(id, command)
+    }
+
+    fn render_plugin_panel(&self, id: &PluginId) -> Result<UiPanel, String> {
+        TestBackend.render_plugin_panel(id)
+    }
+
+    fn dispatch_plugin_event(&self, id: &PluginId, event: &UiEvent) -> Result<(), String> {
+        TestBackend.dispatch_plugin_event(id, event)
+    }
+
+    fn theme_for(&self, id: &PluginId) -> Result<ThemeDefinition, String> {
+        TestBackend.theme_for(id)
+    }
+}
+
 fn fixture_vault() -> (TempDir, Arc<dyn UiBackend>) {
     let directory = TempDir::new().expect("temporary vault");
     fs::create_dir_all(directory.path().join(".dvoix")).expect("metadata directory");
@@ -197,6 +276,24 @@ fn vault_session_covers_edit_save_search_backlinks_and_rename() {
 }
 
 #[test]
+fn failed_link_rewrite_rolls_back_the_file_rename() {
+    let (directory, _) = fixture_vault();
+    let backend: Arc<dyn UiBackend> = Arc::new(FailingWriteBackend);
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+    let beta = NoteId::new("beta.md").expect("note id");
+    let original_alpha = read(directory.path(), "alpha.md");
+
+    let result = session.rename_note(&beta, NotePath::parse("gamma.md").expect("gamma path"));
+    assert!(result.is_err(), "the failing link rewrite must fail");
+    assert!(directory.path().join("beta.md").exists());
+    assert!(!directory.path().join("gamma.md").exists());
+    assert_eq!(read(directory.path(), "alpha.md"), original_alpha);
+    assert!(session.index().expect("index").contains(&alpha));
+    assert!(session.index().expect("index").contains(&beta));
+}
+
+#[test]
 fn external_edits_produce_conflicts_and_preserve_both_versions() {
     let (directory, backend) = fixture_vault();
     let mut session = open_session(&directory, &backend);
@@ -212,7 +309,7 @@ fn external_edits_produce_conflicts_and_preserve_both_versions() {
     assert!(matches!(outcome, SaveOutcome::Conflict { .. }));
 
     session
-        .resolve_conflict(&alpha, ConflictResolution::SaveCopy)
+        .resolve_conflict(&alpha, ConflictResolution::SaveCopy, ConflictKind::Modified)
         .expect("save conflict copy");
     assert_eq!(read(directory.path(), "alpha.md"), "external version\n");
     assert!(
@@ -227,7 +324,11 @@ fn external_edits_produce_conflicts_and_preserve_both_versions() {
     session.set_note_content(&alpha, "local wins\n".to_owned());
     fs::write(directory.path().join("alpha.md"), "external again\n").expect("external edit");
     session
-        .resolve_conflict(&alpha, ConflictResolution::KeepLocal)
+        .resolve_conflict(
+            &alpha,
+            ConflictResolution::KeepLocal,
+            ConflictKind::Modified,
+        )
         .expect("keep local version");
     assert_eq!(read(directory.path(), "alpha.md"), "local wins\n");
 }
@@ -275,9 +376,48 @@ fn dirty_deletion_keeps_the_local_draft_until_resolved() {
     );
 
     session
-        .resolve_conflict(&alpha, ConflictResolution::KeepLocal)
+        .resolve_conflict(&alpha, ConflictResolution::KeepLocal, ConflictKind::Deleted)
         .expect("keep the local draft");
     assert_eq!(read(directory.path(), "alpha.md"), "local draft\n");
+}
+
+#[test]
+fn deleted_conflict_can_discard_or_preserve_the_local_draft() {
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+    let path = NotePath::parse("alpha.md").expect("note path");
+    let _tab = session.open_note(alpha.clone()).expect("open alpha");
+    session.set_note_content(&alpha, "local draft\n".to_owned());
+    fs::remove_file(directory.path().join("alpha.md")).expect("remove alpha");
+    let _update = session.apply_external_changes(vec![VaultChange::Removed { path }]);
+
+    session
+        .resolve_conflict(
+            &alpha,
+            ConflictResolution::ReloadDisk,
+            ConflictKind::Deleted,
+        )
+        .expect("discard the local draft");
+    assert!(!session.index().expect("index").contains(&alpha));
+    assert_eq!(session.active_note(), None);
+
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+    let path = NotePath::parse("alpha.md").expect("note path");
+    let _tab = session.open_note(alpha.clone()).expect("open alpha");
+    session.set_note_content(&alpha, "local draft\n".to_owned());
+    fs::remove_file(directory.path().join("alpha.md")).expect("remove alpha");
+    let _update = session.apply_external_changes(vec![VaultChange::Removed { path }]);
+
+    let copy = session
+        .resolve_conflict(&alpha, ConflictResolution::SaveCopy, ConflictKind::Deleted)
+        .expect("preserve the local draft")
+        .expect("a copy should be written");
+    assert!(copy.as_str().starts_with("alpha.conflict-"));
+    assert!(!session.index().expect("index").contains(&alpha));
+    assert_eq!(read(directory.path(), copy.as_str()), "local draft\n");
 }
 
 #[test]
@@ -311,7 +451,11 @@ fn dirty_external_rename_keeps_the_local_draft_until_resolved() {
     assert!(matches!(outcome, SaveOutcome::Conflict { .. }));
 
     session
-        .resolve_conflict(&renamed, ConflictResolution::KeepLocal)
+        .resolve_conflict(
+            &renamed,
+            ConflictResolution::KeepLocal,
+            ConflictKind::Modified,
+        )
         .expect("keep the local draft");
     assert_eq!(read(directory.path(), "renamed.md"), "local draft\n");
 }

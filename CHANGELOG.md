@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Conflict handling now preserves real work: reopening a conflicted note no longer resets its load-time digest, every watcher conflict is queued instead of only the first, dirty drafts survive external deletion or rename until the user resolves them, and note renames happen before `[[wikilink]]` rewrites so links never point at a note that failed to rename.
+- Deletion conflicts now offer discard, recreate-local, and save-copy resolutions; failed link rewrites roll back the file rename; and an unresolved conflict blocks competing overlays while holding keyboard focus for `Ctrl+1`/`Ctrl+2`/`Ctrl+3`.
 - Plugin theme enable/disable now recomputes the active theme immediately, conflict choices are reachable with `Ctrl+1`/`Ctrl+2`/`Ctrl+3`, plugin settings support arrow-key selection and `Enter` toggling, and previous-tab cycling wraps from the first tab to the last.
 
 - Fixed the GPUI transitive `xattr 0.2.3` build failure on Linux after `libc` 0.2.190 removed `ENOATTR` by adding a small `vendor/xattr` compatibility shim forwarding to `xattr` 1.x.
