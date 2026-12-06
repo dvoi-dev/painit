@@ -13,9 +13,11 @@ allow = [
     "ISC",
     "Unicode-3.0",
     "Zlib",
-    # Transitive GPUI dependencies: CC0-1.0 (hexf-parse, tiny-keccak) and NCSA
-    # (libfuzzer-sys in rav1e's AVIF path) are permissive/public-domain licenses.
+    # Transitive dependencies: CC0-1.0 (hexf-parse, tiny-keccak), NCSA
+    # (libfuzzer-sys in rav1e's AVIF path), and BSL-1.0 (xxhash-rust via notify)
+    # are permissive/public-domain/OSI-approved licenses.
     # MPL-2.0 is permitted only through the scoped exceptions below.
+    "BSL-1.0",
     "CC0-1.0",
     "NCSA",
 ]
