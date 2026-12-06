@@ -515,7 +515,7 @@ impl WorkspaceView {
                 self.refresh_plugin_panels(cx);
                 self.sync_editor(cx);
                 if self.session.active_note().is_some() {
-                    self.pending_focus = Some(FocusTarget::Editor);
+                    self.pending_focus = Some(self.note_focus_target());
                 } else {
                     self.prepare_file_tree_focus(cx);
                 }
@@ -622,7 +622,7 @@ impl WorkspaceView {
             self.overlay = Overlay::None;
             self.sync_file_selection();
             if self.session.active_note().is_some() {
-                self.pending_focus = Some(FocusTarget::Editor);
+                self.pending_focus = Some(self.note_focus_target());
             } else {
                 self.prepare_file_tree_focus(cx);
             }
@@ -685,7 +685,7 @@ impl WorkspaceView {
                 self.file_selection = Some(selection);
                 self.overlay = Overlay::None;
                 self.sync_editor(cx);
-                self.pending_focus = Some(FocusTarget::Editor);
+                self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
             }
             Err(error) => self.status = error.to_string(),
@@ -720,7 +720,7 @@ impl WorkspaceView {
             self.sync_editor(cx);
             self.sync_file_selection();
             if self.session.active_note().is_some() {
-                self.pending_focus = Some(FocusTarget::Editor);
+                self.pending_focus = Some(self.note_focus_target());
             } else {
                 self.prepare_file_tree_focus(cx);
             }
@@ -813,6 +813,12 @@ impl WorkspaceView {
             ViewMode::Preview => ViewMode::Source,
         };
         tab.set_view(next);
+        if matches!(self.overlay, Overlay::None) {
+            self.pending_focus = Some(match next {
+                ViewMode::Source => FocusTarget::Editor,
+                ViewMode::Preview => FocusTarget::Workspace,
+            });
+        }
         cx.notify();
     }
 
@@ -822,7 +828,7 @@ impl WorkspaceView {
                 self.file_selection = Some(note);
                 self.overlay = Overlay::None;
                 self.sync_editor(cx);
-                self.pending_focus = Some(FocusTarget::Editor);
+                self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
             }
             Err(error) => self.status = error.to_string(),
@@ -836,7 +842,7 @@ impl WorkspaceView {
                 self.file_selection = Some(new_id);
                 self.overlay = Overlay::None;
                 self.sync_editor(cx);
-                self.pending_focus = Some(FocusTarget::Editor);
+                self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
             }
             Err(error) => self.status = error.to_string(),
@@ -878,7 +884,7 @@ impl WorkspaceView {
         match self.session.workspace_mut().split(axis, note) {
             Ok(_pane) => {
                 self.sync_editor(cx);
-                self.pending_focus = Some(FocusTarget::Editor);
+                self.pending_focus = Some(self.note_focus_target());
                 self.status = "Pane split".to_owned();
             }
             Err(error) => self.status = error.to_string(),
@@ -1044,7 +1050,7 @@ impl WorkspaceView {
                     }
                     Err(error) => self.status = error.to_string(),
                 }
-                self.pending_focus = Some(FocusTarget::Editor);
+                self.pending_focus = Some(self.note_focus_target());
                 cx.notify();
             }
         }
@@ -1060,10 +1066,12 @@ impl WorkspaceView {
             CoreCommand::Replace => self.open_find(FindFocus::Replace, cx),
             CoreCommand::ToggleLeftSidebar => {
                 self.left_visible = !self.left_visible;
+                self.pending_focus = Some(self.note_focus_target());
                 cx.notify();
             }
             CoreCommand::ToggleRightSidebar => {
                 self.right_visible = !self.right_visible;
+                self.pending_focus = Some(self.note_focus_target());
                 cx.notify();
             }
             CoreCommand::SplitRight => self.split_pane(SplitAxis::Horizontal, cx),
@@ -1398,7 +1406,7 @@ impl WorkspaceView {
     /// workspace shortcuts keep dispatching.
     fn redirect_sidebar_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(focused) = window.focused(cx) else {
-            self.pending_focus = Some(self.fallback_focus_target());
+            self.pending_focus = Some(self.note_focus_target());
             return;
         };
         let file_tree_hidden = !self.left_visible || self.sidebar_tab != SidebarTab::Files;
@@ -1408,29 +1416,47 @@ impl WorkspaceView {
             || (search_hidden && focused == search_focus)
         {
             self.sync_file_selection();
-            self.pending_focus = Some(self.fallback_focus_target());
+            self.pending_focus = Some(self.note_focus_target());
         }
     }
 
-    fn fallback_focus_target(&self) -> FocusTarget {
-        if self.session.active_note().is_some() {
-            FocusTarget::Editor
-        } else {
-            FocusTarget::Workspace
-        }
+    /// Focus target for the active note: the source editor, or the workspace
+    /// root when the focused tab renders a non-editable preview.
+    fn note_focus_target(&self) -> FocusTarget {
+        focus_target_for_view(self.session.workspace().focused_tab().map(Tab::view))
     }
 
     fn toggle_right(
         &mut self,
         _: &ToggleRightSidebar,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.block_for_conflict(cx) {
             return;
         }
         self.right_visible = !self.right_visible;
+        self.redirect_right_sidebar_focus(window, cx);
         cx.notify();
+    }
+
+    /// Moves focus out of plugin controls that stop rendering with the right
+    /// sidebar.
+    fn redirect_right_sidebar_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.right_visible {
+            return;
+        }
+        let Some(focused) = window.focused(cx) else {
+            self.pending_focus = Some(self.note_focus_target());
+            return;
+        };
+        let plugin_focused = self
+            .plugin_inputs
+            .values()
+            .any(|input| input.read(cx).focus_handle(cx) == focused);
+        if plugin_focused {
+            self.pending_focus = Some(self.note_focus_target());
+        }
     }
 
     fn new_note_action(&mut self, _: &NewNote, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1480,7 +1506,7 @@ impl WorkspaceView {
         }
         if !matches!(self.overlay, Overlay::None) {
             self.overlay = Overlay::None;
-            self.pending_focus = Some(FocusTarget::Editor);
+            self.pending_focus = Some(self.note_focus_target());
             cx.notify();
         }
     }
@@ -1829,7 +1855,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.overlay = Overlay::None;
-        self.pending_focus = Some(FocusTarget::Editor);
+        self.pending_focus = Some(self.note_focus_target());
         cx.notify();
     }
 
@@ -1840,7 +1866,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.overlay = Overlay::None;
-        self.pending_focus = Some(FocusTarget::Editor);
+        self.pending_focus = Some(self.note_focus_target());
         cx.notify();
     }
 
@@ -1880,7 +1906,7 @@ impl WorkspaceView {
 
     fn close_find_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.find_visible = false;
-        self.pending_focus = Some(FocusTarget::Editor);
+        self.pending_focus = Some(self.note_focus_target());
         cx.notify();
     }
 
@@ -3517,9 +3543,20 @@ fn resolve_file_selection(
         .cloned()
 }
 
+/// Picks a focus target that corresponds to a rendered surface.
+fn focus_target_for_view(view: Option<ViewMode>) -> FocusTarget {
+    match view {
+        Some(ViewMode::Source) => FocusTarget::Editor,
+        Some(ViewMode::Preview) | None => FocusTarget::Workspace,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CoreCommand, NoteId, fuzzy_score, resolve_file_selection};
+    use super::{
+        CoreCommand, FocusTarget, NoteId, ViewMode, focus_target_for_view, fuzzy_score,
+        resolve_file_selection,
+    };
 
     #[test]
     fn fuzzy_matching_prefers_prefix_and_consecutive_runs() {
@@ -3562,5 +3599,18 @@ mod tests {
             notes.first().cloned()
         );
         assert_eq!(resolve_file_selection(None, None, &[]), None);
+    }
+
+    #[test]
+    fn focus_target_avoids_unrendered_editors() {
+        assert_eq!(
+            focus_target_for_view(Some(ViewMode::Source)),
+            FocusTarget::Editor
+        );
+        assert_eq!(
+            focus_target_for_view(Some(ViewMode::Preview)),
+            FocusTarget::Workspace
+        );
+        assert_eq!(focus_target_for_view(None), FocusTarget::Workspace);
     }
 }
