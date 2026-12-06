@@ -3,6 +3,7 @@
 //! The crate isolates every platform-specific concern from the domain:
 //!
 //! - [`PlatformPaths`] resolves XDG, Windows, and macOS application directories.
+//! - [`FsVault`] implements crash-safe note persistence and recursive scanning.
 //! - [`DesktopEnvironment`] reports Linux Wayland/X11 session details and
 //!   exposes non-GUI folder-picker and clipboard ports.
 //!
@@ -11,6 +12,7 @@
 
 pub mod desktop_env;
 pub mod error;
+pub mod fs_vault;
 pub mod paths;
 
 pub use desktop_env::{
@@ -18,4 +20,5 @@ pub use desktop_env::{
     UnavailableClipboard, UnavailableFolderPicker,
 };
 pub use error::PlatformError;
+pub use fs_vault::{FileDiagnostic, FileDiagnosticKind, FsVault, ScanReport, VaultLayout};
 pub use paths::PlatformPaths;
