@@ -2,7 +2,7 @@
 
 This document defines the mandatory Rust and repository engineering standards for `dvoix`.
 
-In **Phase 0 (Pre-Code)**, these standards govern toolchain configuration ([rustfmt.toml](../../rustfmt.toml), [clippy.toml](../../clippy.toml), [deny.toml](../../deny.toml)) and architectural boundaries. From **Phase 2 (Workspace Bootstrap)** onward, they apply to every line of Rust code in the repository.
+These standards govern toolchain configuration ([rustfmt.toml](../../rustfmt.toml), [clippy.toml](../../clippy.toml), [deny.toml](../../deny.toml)), architectural boundaries, and every line of Rust code across the active workspace.
 
 ---
 
@@ -82,11 +82,12 @@ dvoix-app  ──▶  dvoix-ui            ──▶  dvoix-core
 ## 5. Formatting, Supply-Chain, Security & UB Gates
 
 - **Formatting ([rustfmt.toml](../../rustfmt.toml)):** Stable-only options (`edition = "2024"`, `max_width = 100`, `newline_style = "Unix"`, `use_small_heuristics = "Default"`). Enforced with `cargo fmt --all -- --check`.
-- **Dependency & License Policy ([deny.toml](../../deny.toml)):** `cargo deny check` verifies:
+- **Dependency & License Policy ([deny.toml](../../deny.toml)):** `cargo deny check` (also enforced in [ci.yml](../../.github/workflows/ci.yml)) verifies:
   - Advisories (`yanked = "warn"`).
   - Allowed licenses (`MIT`, `Apache-2.0`, `Apache-2.0 WITH LLVM-exception`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Unicode-3.0`, `Zlib`, plus `CC0-1.0` and `NCSA`; `MPL-2.0` is permitted only through scoped `[[licenses.exceptions]]` for `option-ext`, `dwrote`, and build-only `cbindgen`, documented in [deny.toml](../../deny.toml)).
   - Banned patterns (`multiple-versions = "warn"`, `wildcards = "deny"`).
   - Trusted sources (`unknown-registry = "deny"`, `unknown-git = "warn"`, `crates.io` index allowed).
+- **Temporary `vendor/` `[patch.crates-io]` Shims:** Local patch shims under `vendor/` (for example [vendor/xattr/README.md](../../vendor/xattr/README.md)) are allowed **only** to resolve verified upstream build breakages without downgrading core dependencies. Every shim MUST document the upstream issue, forward cleanly to a maintained release where possible, and state the exact condition for removal.
 - **Vulnerability Audits:** Run `cargo audit` against the RustSec advisory database regularly and in release prep (see [SECURITY.md](../../SECURITY.md)).
 - **Undefined Behavior Verification (`miri`):** Any module containing `unsafe` code MUST pass `cargo +nightly miri test` on its unit tests (or document explicitly why a given OS FFI boundary cannot execute under Miri and verify it with sanitizers/bounds tests).
 

@@ -32,6 +32,7 @@ Read these documents in order before making changes:
 | `docs/rules/` | Binding engineering, git, DoD, and agent rules | [engineering-standards.md](docs/rules/engineering-standards.md), [workflow-and-git.md](docs/rules/workflow-and-git.md), [definition-of-done.md](docs/rules/definition-of-done.md), [agent-workflow.md](docs/rules/agent-workflow.md) |
 | `docs/` | Roadmap, architecture, ADRs, and specs | [docs/README.md](docs/README.md), [docs/roadmap.md](docs/roadmap.md), [docs/architecture/overview.md](docs/architecture/overview.md), [docs/adr/README.md](docs/adr/README.md), [docs/specs/README.md](docs/specs/README.md) |
 | `crates/` | Rust workspace crates | [crates/README.md](crates/README.md) |
+| `vendor/` | Temporary compatibility shims for upstream crate breakages | [vendor/xattr/README.md](vendor/xattr/README.md) |
 | `assets/` | Application icons, fonts, and static resources | [assets/README.md](assets/README.md) |
 | `tests/` | Workspace integration and E2E tests (Phase 3+) | [tests/README.md](tests/README.md) |
 | `scripts/` | Repository hygiene and developer automation | [scripts/README.md](scripts/README.md), [scripts/check-repo.sh](scripts/check-repo.sh) |
@@ -84,7 +85,7 @@ Before finishing any task or opening a PR:
    ```
 2. Validate config syntax when touching `.toml` or `.yml` files, and validate [rustfmt.toml](rustfmt.toml) when modified (`printf 'fn main() {}\n' | rustfmt --config-path rustfmt.toml --check`).
 3. Run the full Rust CI suite after every Rust change (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace --all-targets`, `cargo test --workspace --doc`, and `cargo deny check`).
-4. Report **only** commands you actually executed and observed after your final edit. Clearly mark any skipped or blocked check (such as `rust-checks` during Phase 0 while `Cargo.toml` is absent).
+4. Report **only** commands you actually executed and observed after your final edit. Clearly mark any skipped or blocked check (such as local `cargo deny check` when `cargo-deny` is not installed locally and covered by CI).
 
 ---
 

@@ -3,8 +3,8 @@
 Thank you for your interest in contributing to **dvoix**, a pure-Rust desktop application.
 
 > [!NOTE]
-> **Current Status — Phase 0 (Pre-Code Governance Setup)**
-> `dvoix` is currently in repository and governance setup. No `Cargo.toml`, crates, or GUI framework have been chosen yet; GUI framework selection is tracked in [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md). Do not introduce application code or select a GUI crate before the corresponding ADR and specs are accepted.
+> **Current Status — Phase 3 (Desktop MVP, Active Rust Workspace)**
+> The 5-crate Rust workspace under `crates/` is live, governed by [ADR-0001](docs/adr/0001-repository-structure-and-governance.md), [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md) (**GPUI**), [ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**), and [SPEC-0001](docs/specs/0001-core-note-app-and-plugin-platform.md). Keep `dvoix-core` free of GUI and `wasmtime` dependencies and follow the Rust engineering floor in [Engineering Standards](docs/rules/engineering-standards.md).
 
 ## Required Reading
 
@@ -32,13 +32,17 @@ Significant changes follow an **ADR-first and Spec-first** process:
 
 ## Local Verification
 
-Run the repository hygiene check ([scripts/check-repo.sh](scripts/check-repo.sh)) before pushing or marking a PR ready for review:
+Run the repository hygiene check ([scripts/check-repo.sh](scripts/check-repo.sh)) and full Rust checks before pushing or marking a PR ready for review:
 
 ```bash
 ./scripts/check-repo.sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-targets
+cargo test --workspace --doc
 ```
 
-Once Phase 2 introduces `Cargo.toml`, PRs must also pass `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, and `cargo test --workspace --all-targets` as detailed in [Definition of Done](docs/rules/definition-of-done.md). Never report a check as passing unless you ran it and observed it pass.
+Also run `cargo deny check` whenever `Cargo.toml`, `Cargo.lock`, or [deny.toml](deny.toml) changes (or verify it via CI), as detailed in [Definition of Done](docs/rules/definition-of-done.md). Never report a check as passing unless you ran it and observed it pass.
 
 ## Reporting Security Issues
 

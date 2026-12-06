@@ -30,7 +30,8 @@ Select the primary [Conventional Commit](https://www.conventionalcommits.org/) t
 <!-- List only checks you actually ran after your final edit and their observed results. -->
 
 - `./scripts/check-repo.sh`: <!-- pass / fail / not run -->
-- Rust checks (once `Cargo.toml` exists: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace --all-targets`): <!-- pass / N/A (pre-Cargo) -->
+- Rust checks (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace --all-targets`, `cargo test --workspace --doc`): <!-- pass / fail / not run -->
+- `cargo deny check`: <!-- pass / skipped locally (verified in CI) / N/A (docs-only) -->
 
 ## Definition of Done
 

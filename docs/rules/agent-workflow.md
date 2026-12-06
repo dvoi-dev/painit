@@ -9,8 +9,8 @@ This Standard Operating Procedure (SOP) governs all AI coding agents operating i
 Before editing any file or running generators:
 
 1. **Read the core governance docs:** Review [AGENTS.md](../../AGENTS.md), [docs/rules/engineering-standards.md](engineering-standards.md), [docs/rules/workflow-and-git.md](workflow-and-git.md), and [docs/rules/definition-of-done.md](definition-of-done.md).
-2. **Verify current project phase:** Check [docs/roadmap.md](../roadmap.md) and confirm whether `Cargo.toml` exists.
-   - During **Phase 0 / Phase 1**, `Cargo.toml` and Rust crates DO NOT exist. Do not scaffold crates or choose a GUI framework prematurely.
+2. **Verify current project phase & boundaries:** Check [docs/roadmap.md](../roadmap.md), [docs/architecture/overview.md](../architecture/overview.md), and the active [Cargo.toml](../../Cargo.toml) workspace layout.
+   - Do not introduce GUI frameworks outside [ADR-0002](../adr/0002-desktop-gui-framework-selection.md) (**GPUI**), plugin runtimes outside [ADR-0003](../adr/0003-plugin-architecture-and-runtime.md) (**Hybrid Wasm + Declarative**), or `gpui`/`wasmtime` dependencies into `dvoix-core`.
 3. **Confirm exact file scope:** Identify the exact list of files you are authorized to create or modify. Do not touch files outside your assignment.
 4. **Inspect existing state:** Run read-only checks (`git status --short`, list target directories, read sibling files) so your terminology, paths, and conventions match existing repository files verbatim.
 
@@ -20,7 +20,7 @@ Before editing any file or running generators:
 
 - **Strict ownership:** Modify only files required for the assigned task or explicitly delegated to you.
 - **No unrequested commits or pushes:** Never run `git commit` or `git push` unless explicitly instructed by the user or coordinator.
-- **No speculative code or dependencies:** Do not create `Cargo.toml`, placeholder Rust files, or dependency entries before the governing ADR and Spec are `Accepted`.
+- **No speculative dependencies or unapproved shims:** Do not add crates, `[patch.crates-io]` overrides, or `vendor/` shims unless justified by a real build/spec requirement and documented with explicit removal criteria per [engineering-standards.md](engineering-standards.md).
 - **Preserve unrelated documentation:** Keep existing comments, docstrings, and formatting unrelated to your change intact.
 - **Canonical consistency:** Reuse the exact 11 Conventional Commit types (`feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `ci`, `build`, `perf`, `style`, `revert`), branch format (`<type>/<short-kebab-description>`), and engineering floor rules everywhere.
 
@@ -31,7 +31,7 @@ Before editing any file or running generators:
 ### Proceed Autonomously
 - Implementing unambiguous documentation, configuration, or code changes strictly within an `Accepted` ADR/Spec and assigned file scope.
 - Fixing broken relative Markdown links, formatting, or lint violations inside files you own.
-- Running read-only verification scripts (`./scripts/check-repo.sh`, `rustfmt --check`, `tomllib` / YAML checks, `cargo test` once Phase 2 exists).
+- Running read-only verification scripts (`./scripts/check-repo.sh`, `cargo fmt --check`, `cargo clippy`, `cargo test`, `tomllib` / YAML checks).
 
 ### Stop and Ask / Escalate
 - **Unresolved architectural decisions:** Any choice requiring an ADR (especially GUI framework selection in [ADR-0002](../adr/0002-desktop-gui-framework-selection.md), storage format, or IPC protocol) that is not yet `Accepted`.
@@ -79,7 +79,7 @@ Every completion report MUST follow this exact factual structure:
 
 ### Verification Results
 - `<exact command>` -> `PASS` (exit 0; observed summary)
-- `<exact command>` -> `SKIPPED` (reason: e.g., `Cargo.toml` does not exist in Phase 0)
+- `<exact command>` -> `SKIPPED` (reason: e.g., `cargo-deny` is not installed locally; verified via CI)
 - `<exact command>` -> `FAIL` (exit code and exact error output)
 ```
 

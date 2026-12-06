@@ -25,6 +25,7 @@
 | `docs/adr/` | Architecture Decision Records (ADRs) and templates | [docs/adr/README.md](docs/adr/README.md) |
 | `docs/specs/` | Product and feature specifications | [docs/specs/README.md](docs/specs/README.md) |
 | `crates/` | Rust workspace crates (`dvoix-core`, `dvoix-platform`, `dvoix-plugin-host`, `dvoix-ui`, `dvoix-app`) | [crates/README.md](crates/README.md) |
+| `vendor/` | Temporary compatibility shims for upstream crate breakages | [vendor/xattr/README.md](vendor/xattr/README.md) |
 | `assets/` | Icons, fonts, and desktop application media resources | [assets/README.md](assets/README.md) |
 | `tests/` | Workspace-level end-to-end and cross-crate integration tests | [tests/README.md](tests/README.md) |
 | `scripts/` | Repository hygiene and automation scripts | [scripts/README.md](scripts/README.md) |

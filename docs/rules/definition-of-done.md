@@ -20,7 +20,7 @@ A Pull Request is **Done** only when it satisfies the Universal Baseline and eve
 - [ ] **Relative links valid:** Every internal Markdown link resolves to an existing file or directory from the file's location.
 - [ ] **Cross-file consistency:** Commit types, branch rules, lint rules, and phase status match [AGENTS.md](../../AGENTS.md), [docs/rules/engineering-standards.md](engineering-standards.md), [docs/rules/workflow-and-git.md](workflow-and-git.md), [clippy.toml](../../clippy.toml), [rustfmt.toml](../../rustfmt.toml), [deny.toml](../../deny.toml), and `.github/workflows/*`.
 - [ ] **Indexes updated:** [docs/README.md](../README.md), [docs/adr/README.md](../adr/README.md), or [docs/specs/README.md](../specs/README.md) reflects any newly added or status-changed documents.
-- [ ] **Phase discipline respected:** In Phase 0 / Phase 1, no `Cargo.toml`, application Rust code, or unapproved GUI framework lock-in is introduced.
+- [ ] **Architecture & shim discipline respected:** Accepted ADR decisions ([ADR-0002](../adr/0002-desktop-gui-framework-selection.md), [ADR-0003](../adr/0003-plugin-architecture-and-runtime.md)) and crate boundaries are honored, and any temporary `vendor/` compatibility shim documents its exact removal trigger.
 - [ ] **Config syntax checked:** Any touched `.toml` or `.yml`/`.yaml` file is validated cleanly (and `rustfmt.toml` passes `rustfmt --config-path rustfmt.toml --check`).
 
 ---
@@ -28,7 +28,7 @@ A Pull Request is **Done** only when it satisfies the Universal Baseline and eve
 ## 3. Feature PRs (Phase 2+)
 
 - [ ] **ADR & Spec linked:** Governing `Accepted` ADR(s) and approved Spec in [docs/specs/](../specs/README.md) are linked and all acceptance criteria are met.
-- [ ] **Crate boundaries intact:** `dvoix-core` remains strictly UI-free and OS-GUI-free per [docs/architecture/overview.md](../architecture/overview.md).
+- [ ] **Crate boundaries intact:** `dvoix-core` remains strictly UI-free, OS-GUI-free, and `wasmtime`-free per [docs/architecture/overview.md](../architecture/overview.md), and `dvoix-plugin-host` has zero `gpui` dependencies.
 - [ ] **Rust engineering floor satisfied:**
   - Zero production `.unwrap()`, `.expect()`, `panic!`, or `dbg!()`.
   - Zero boolean function parameters (`max-fn-params-bools = 0`).
@@ -74,5 +74,5 @@ A Pull Request is **Done** only when it satisfies the Universal Baseline and eve
 **Never report a check as passing unless you executed it after your final edit and directly observed a clean exit.**
 
 - State the **exact command**, **scope**, and **observed result** (including warnings or counts).
-- If a check was skipped (for example, `rust-checks` in Phase 0 because `Cargo.toml` does not exist, or YAML parsing skipped because `PyYAML` is absent in the local environment), label it explicitly as **`SKIPPED`** with the exact reason.
+- If a check was skipped (for example, local `cargo deny check` skipped because `cargo-deny` is not installed locally, or YAML parsing skipped because `PyYAML` is absent), label it explicitly as **`SKIPPED`** with the exact reason.
 - Never extrapolate, infer, or round unprinted results as observed tool output.
