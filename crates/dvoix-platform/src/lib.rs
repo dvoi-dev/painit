@@ -4,6 +4,8 @@
 //!
 //! - [`PlatformPaths`] resolves XDG, Windows, and macOS application directories.
 //! - [`FsVault`] implements crash-safe note persistence and recursive scanning.
+//! - [`VaultWatcher`] turns external filesystem changes into debounced,
+//!   domain-typed [`dvoix_core::VaultChange`] events.
 //! - [`DesktopEnvironment`] reports Linux Wayland/X11 session details and
 //!   exposes non-GUI folder-picker and clipboard ports.
 //!
@@ -14,6 +16,7 @@ pub mod desktop_env;
 pub mod error;
 pub mod fs_vault;
 pub mod paths;
+pub mod watcher;
 
 pub use desktop_env::{
     Clipboard, DesktopEnvironment, DesktopServices, FolderPicker, SessionType,
@@ -22,3 +25,4 @@ pub use desktop_env::{
 pub use error::PlatformError;
 pub use fs_vault::{FileDiagnostic, FileDiagnosticKind, FsVault, ScanReport, VaultLayout};
 pub use paths::PlatformPaths;
+pub use watcher::{VaultWatcher, WatcherOptions};

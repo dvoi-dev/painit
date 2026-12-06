@@ -1,0 +1,196 @@
+//! Integration tests for crash-safe vault persistence and scanning.
+
+#![allow(
+    clippy::expect_used,
+    reason = "integration test helpers panic on invalid fixtures by design"
+)]
+
+use std::fs;
+
+use dvoix_core::{ContentDigest, NoteContent, NotePath, VaultScanner, VaultStorage};
+use dvoix_platform::{FileDiagnosticKind, FsVault, PlatformError, VaultLayout};
+use tempfile::TempDir;
+
+fn note(path: &str) -> NotePath {
+    NotePath::parse(path).expect("test note path should parse")
+}
+
+#[test]
+fn atomic_write_read_rename_and_remove_round_trip() {
+    let directory = TempDir::new().expect("temporary vault");
+    let vault = FsVault::new(directory.path()).expect("vault should open");
+    let source = note("journal/day-one.md");
+    let target = note("archive/day-one.md");
+    let content = NoteContent::new("# Day one\n\nFirst entry.\n");
+
+    let digest = vault
+        .write_atomically(&source, &content)
+        .expect("atomic write should succeed");
+    assert_eq!(digest, ContentDigest::of(content.as_str().as_bytes()));
+    assert_eq!(vault.read(&source).expect("read should succeed"), content);
+
+    let metadata = vault.metadata(&source).expect("metadata should succeed");
+    assert_eq!(metadata.digest, digest);
+    assert_eq!(
+        metadata.len,
+        u64::try_from(content.as_str().len()).expect("content length fits in u64")
+    );
+
+    vault
+        .rename(&source, &target)
+        .expect("rename should succeed");
+    assert!(vault.read(&source).is_err());
+    assert_eq!(vault.read(&target).expect("target should exist"), content);
+
+    vault.remove(&target).expect("remove should succeed");
+    assert!(matches!(
+        vault.read(&target),
+        Err(dvoix_core::VaultError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn scanner_skips_internal_directories_and_reports_notes() {
+    let directory = TempDir::new().expect("temporary vault");
+    fs::create_dir_all(directory.path().join(".git")).expect(".git");
+    fs::create_dir_all(directory.path().join(".dvoix/plugins")).expect(".dvoix");
+    fs::create_dir_all(directory.path().join("notes")).expect("notes");
+    fs::write(directory.path().join(".git/private.md"), "private").expect("git note");
+    fs::write(directory.path().join(".dvoix/plugins/plugin.md"), "plugin").expect("plugin note");
+    fs::write(directory.path().join("notes/alpha.md"), "alpha").expect("alpha");
+    fs::write(directory.path().join("notes/beta.MD"), "beta").expect("beta");
+    fs::write(directory.path().join("notes/readme.txt"), "text").expect("text file");
+
+    let vault = FsVault::new(directory.path()).expect("vault should open");
+    let report = vault.scan_report().expect("scan should succeed");
+    assert!(report.is_clean());
+    assert_eq!(
+        report.notes(),
+        &[note("notes/alpha.md"), note("notes/beta.MD")]
+    );
+    assert_eq!(
+        VaultScanner::scan(&vault).expect("trait scan"),
+        vec![note("notes/alpha.md"), note("notes/beta.MD")]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn scanner_detects_symlink_cycles_and_non_utf8_names() {
+    use std::os::unix::ffi::OsStringExt as _;
+    use std::os::unix::fs::symlink;
+
+    let directory = TempDir::new().expect("temporary vault");
+    fs::create_dir_all(directory.path().join("loop")).expect("loop directory");
+    fs::write(directory.path().join("loop/note.md"), "note").expect("note");
+    symlink(
+        directory.path().join("loop"),
+        directory.path().join("loop/again"),
+    )
+    .expect("symlink cycle");
+
+    let invalid_name = std::ffi::OsString::from_vec(b"bad-\xff.md".to_vec());
+    fs::write(directory.path().join(invalid_name), "invalid").expect("invalid name");
+
+    let vault = FsVault::new(directory.path()).expect("vault should open");
+    let report = vault.scan_report().expect("scan should succeed");
+    assert_eq!(report.notes(), &[note("loop/note.md")]);
+    assert!(
+        report
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| { diagnostic.kind() == FileDiagnosticKind::SymlinkLoop })
+    );
+    assert!(
+        report
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| { diagnostic.kind() == FileDiagnosticKind::NonUtf8Path })
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn scanner_reports_permission_denied_entries_without_failing() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = TempDir::new().expect("temporary vault");
+    let locked = directory.path().join("locked");
+    fs::create_dir(&locked).expect("locked directory");
+    fs::write(locked.join("hidden.md"), "hidden").expect("hidden note");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))
+        .expect("remove directory permissions");
+
+    let vault = FsVault::new(directory.path()).expect("vault should open");
+    let report = vault.scan_report();
+    let trait_scan = VaultScanner::scan(&vault);
+
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))
+        .expect("restore directory permissions");
+    let report = report.expect("scan should succeed despite an unreadable entry");
+
+    if running_as_root() {
+        return;
+    }
+    assert!(report.diagnostics().iter().any(|diagnostic| {
+        diagnostic.kind() == FileDiagnosticKind::PermissionDenied && diagnostic.path() == locked
+    }));
+    assert!(matches!(trait_scan, Err(dvoix_core::VaultError::Io(_))));
+}
+
+#[cfg(target_os = "linux")]
+fn running_as_root() -> bool {
+    std::fs::read_to_string("/proc/self/status").is_ok_and(|status| {
+        status
+            .lines()
+            .find(|line| line.starts_with("Uid:"))
+            .is_some_and(|line| line.split_whitespace().nth(1) == Some("0"))
+    })
+}
+
+#[test]
+fn layout_creates_metadata_directories_inside_the_vault() {
+    let directory = TempDir::new().expect("temporary vault");
+    let layout = VaultLayout::new(directory.path()).expect("layout should validate");
+    layout
+        .ensure_directories()
+        .expect("metadata directories should be created");
+
+    assert!(layout.metadata_dir().is_dir());
+    assert!(layout.plugins_dir().is_dir());
+    layout
+        .ensure_directories()
+        .expect("creating metadata directories should be idempotent");
+
+    assert!(layout.ensure_inside(&layout.plugins_dir()).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn layout_rejects_symlinked_metadata_escape() {
+    use std::os::unix::fs::symlink;
+
+    let directory = TempDir::new().expect("temporary vault");
+    let outside = TempDir::new().expect("outside directory");
+    let layout = VaultLayout::new(directory.path()).expect("layout should validate");
+    symlink(outside.path(), directory.path().join(".dvoix")).expect("escape symlink");
+
+    assert!(matches!(
+        layout.ensure_directories(),
+        Err(PlatformError::VaultPathEscape { .. })
+    ));
+}
+
+#[test]
+fn non_utf8_note_content_is_reported_as_an_io_error() {
+    let directory = TempDir::new().expect("temporary vault");
+    let vault = FsVault::new(directory.path()).expect("vault should open");
+    let path = note("binary.md");
+    fs::write(directory.path().join("binary.md"), [0xff_u8, 0xfe]).expect("binary note");
+
+    assert!(matches!(
+        vault.read(&path),
+        Err(dvoix_core::VaultError::Io(error))
+            if error.kind() == std::io::ErrorKind::InvalidData
+    ));
+}
