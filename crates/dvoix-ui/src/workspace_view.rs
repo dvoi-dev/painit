@@ -109,6 +109,7 @@ enum DialogMode {
 /// Where keyboard focus should move after the next render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FocusTarget {
+    Workspace,
     Editor,
     Welcome,
     Palette,
@@ -290,6 +291,7 @@ pub struct WorkspaceView {
     settings_focus: FocusHandle,
     conflict_focus: FocusHandle,
     file_tree_focus: FocusHandle,
+    workspace_focus: FocusHandle,
     file_selection: Option<NoteId>,
     plugin_selection: usize,
     plugin_panels: Vec<PanelState>,
@@ -433,6 +435,7 @@ impl WorkspaceView {
             settings_focus: cx.focus_handle(),
             conflict_focus: cx.focus_handle(),
             file_tree_focus: cx.focus_handle(),
+            workspace_focus: cx.focus_handle(),
             file_selection: None,
             plugin_selection: 0,
             plugin_panels: Vec::new(),
@@ -514,8 +517,7 @@ impl WorkspaceView {
                 if self.session.active_note().is_some() {
                     self.pending_focus = Some(FocusTarget::Editor);
                 } else {
-                    self.file_selection = self.ordered_note_ids().first().cloned();
-                    self.pending_focus = Some(FocusTarget::FileTree);
+                    self.prepare_file_tree_focus(cx);
                 }
                 self.start_watcher(cx);
             }
@@ -583,15 +585,16 @@ impl WorkspaceView {
         {
             self.sync_editor(cx);
         }
+        self.sync_file_selection();
         for conflict in update.conflicts {
-            self.queue_conflict(conflict);
+            self.queue_conflict(conflict, cx);
         }
         cx.notify();
     }
 
-    fn queue_conflict(&mut self, conflict: ConflictNotice) {
+    fn queue_conflict(&mut self, conflict: ConflictNotice, cx: &mut Context<Self>) {
         self.pending_conflicts.push_back(conflict);
-        self.show_next_conflict();
+        self.show_next_conflict(cx);
     }
 
     fn block_for_conflict(&mut self, cx: &mut Context<Self>) -> bool {
@@ -606,7 +609,7 @@ impl WorkspaceView {
         }
     }
 
-    fn show_next_conflict(&mut self) {
+    fn show_next_conflict(&mut self, cx: &mut Context<Self>) {
         if self.conflict.is_some() {
             return;
         }
@@ -617,11 +620,12 @@ impl WorkspaceView {
             self.pending_focus = Some(FocusTarget::Conflict);
         } else {
             self.overlay = Overlay::None;
-            self.pending_focus = Some(if self.session.active_note().is_some() {
-                FocusTarget::Editor
+            self.sync_file_selection();
+            if self.session.active_note().is_some() {
+                self.pending_focus = Some(FocusTarget::Editor);
             } else {
-                FocusTarget::FileTree
-            });
+                self.prepare_file_tree_focus(cx);
+            }
         }
     }
 
@@ -675,8 +679,10 @@ impl WorkspaceView {
         if self.block_for_conflict(cx) {
             return;
         }
+        let selection = note.clone();
         match self.session.open_note(note) {
             Ok(_tab) => {
+                self.file_selection = Some(selection);
                 self.overlay = Overlay::None;
                 self.sync_editor(cx);
                 self.pending_focus = Some(FocusTarget::Editor);
@@ -712,11 +718,12 @@ impl WorkspaceView {
             self.status = error.to_string();
         } else {
             self.sync_editor(cx);
-            self.pending_focus = Some(if self.session.active_note().is_some() {
-                FocusTarget::Editor
+            self.sync_file_selection();
+            if self.session.active_note().is_some() {
+                self.pending_focus = Some(FocusTarget::Editor);
             } else {
-                FocusTarget::FileTree
-            });
+                self.prepare_file_tree_focus(cx);
+            }
             self.status = "Tab closed".to_owned();
         }
         cx.notify();
@@ -745,13 +752,16 @@ impl WorkspaceView {
                         |indexed| Some(indexed.path().clone()),
                     );
                 if let Some(path) = path {
-                    self.queue_conflict(ConflictNotice {
-                        note,
-                        path,
-                        kind: ConflictKind::Modified,
-                        expected,
-                        observed,
-                    });
+                    self.queue_conflict(
+                        ConflictNotice {
+                            note,
+                            path,
+                            kind: ConflictKind::Modified,
+                            expected,
+                            observed,
+                        },
+                        cx,
+                    );
                 }
                 self.status = "The note changed on disk".to_owned();
             }
@@ -776,7 +786,7 @@ impl WorkspaceView {
                     self.status = format!("Preserved conflict copy at {}", copy.as_str());
                 }
                 self.sync_editor(cx);
-                self.show_next_conflict();
+                self.show_next_conflict(cx);
             }
             Err(error) => {
                 self.status = error.to_string();
@@ -808,7 +818,8 @@ impl WorkspaceView {
 
     fn create_note(&mut self, path: NotePath, cx: &mut Context<Self>) {
         match self.session.create_note(path) {
-            Ok(_note) => {
+            Ok(note) => {
+                self.file_selection = Some(note);
                 self.overlay = Overlay::None;
                 self.sync_editor(cx);
                 self.pending_focus = Some(FocusTarget::Editor);
@@ -821,7 +832,8 @@ impl WorkspaceView {
 
     fn rename_note(&mut self, note: &NoteId, path: NotePath, cx: &mut Context<Self>) {
         match self.session.rename_note(note, path) {
-            Ok(_new_id) => {
+            Ok(new_id) => {
+                self.file_selection = Some(new_id);
                 self.overlay = Overlay::None;
                 self.sync_editor(cx);
                 self.pending_focus = Some(FocusTarget::Editor);
@@ -1332,6 +1344,7 @@ impl WorkspaceView {
             return;
         };
         let handle = match target {
+            FocusTarget::Workspace => self.workspace_focus.clone(),
             FocusTarget::Editor => self.editor.read(cx).focus_handle(cx),
             FocusTarget::Welcome => self.welcome_input.read(cx).focus_handle(cx),
             FocusTarget::Palette => self.palette_input.read(cx).focus_handle(cx),
@@ -1372,12 +1385,39 @@ impl WorkspaceView {
         self.toggle_preview(cx);
     }
 
-    fn toggle_left(&mut self, _: &ToggleLeftSidebar, _window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_left(&mut self, _: &ToggleLeftSidebar, window: &mut Window, cx: &mut Context<Self>) {
         if self.block_for_conflict(cx) {
             return;
         }
         self.left_visible = !self.left_visible;
+        self.redirect_sidebar_focus(window, cx);
         cx.notify();
+    }
+
+    /// Moves focus out of a sidebar pane that stopped rendering so that
+    /// workspace shortcuts keep dispatching.
+    fn redirect_sidebar_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(focused) = window.focused(cx) else {
+            self.pending_focus = Some(self.fallback_focus_target());
+            return;
+        };
+        let file_tree_hidden = !self.left_visible || self.sidebar_tab != SidebarTab::Files;
+        let search_hidden = !self.left_visible || self.sidebar_tab != SidebarTab::Search;
+        let search_focus = self.search_input.read(cx).focus_handle(cx);
+        if (file_tree_hidden && focused == self.file_tree_focus)
+            || (search_hidden && focused == search_focus)
+        {
+            self.sync_file_selection();
+            self.pending_focus = Some(self.fallback_focus_target());
+        }
+    }
+
+    fn fallback_focus_target(&self) -> FocusTarget {
+        if self.session.active_note().is_some() {
+            FocusTarget::Editor
+        } else {
+            FocusTarget::Workspace
+        }
     }
 
     fn toggle_right(
@@ -1519,14 +1559,9 @@ impl WorkspaceView {
     }
 
     fn prepare_file_tree_focus(&mut self, cx: &mut Context<Self>) {
-        let notes = self.ordered_note_ids();
-        if self.file_selection.is_none() {
-            self.file_selection = self
-                .session
-                .active_note()
-                .cloned()
-                .or_else(|| notes.first().cloned());
-        }
+        self.left_visible = true;
+        self.sidebar_tab = SidebarTab::Files;
+        self.sync_file_selection();
         self.pending_focus = Some(FocusTarget::FileTree);
         cx.notify();
     }
@@ -1557,6 +1592,13 @@ impl WorkspaceView {
             .iter()
             .map(NoteId::from_path)
             .collect()
+    }
+
+    fn sync_file_selection(&mut self) {
+        let notes = self.ordered_note_ids();
+        let selected = self.file_selection.clone();
+        self.file_selection =
+            resolve_file_selection(selected.as_ref(), self.session.active_note(), &notes);
     }
 
     fn move_file_selection(&mut self, step: FileTreeStep) {
@@ -1750,10 +1792,11 @@ impl WorkspaceView {
     fn sidebar_files_clicked(
         &mut self,
         _: &ClickEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.sidebar_tab = SidebarTab::Files;
+        self.redirect_sidebar_focus(window, cx);
         cx.notify();
     }
 
@@ -1771,10 +1814,11 @@ impl WorkspaceView {
     fn sidebar_tags_clicked(
         &mut self,
         _: &ClickEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.sidebar_tab = SidebarTab::Tags;
+        self.redirect_sidebar_focus(window, cx);
         cx.notify();
     }
 
@@ -3330,6 +3374,7 @@ impl Render for WorkspaceView {
         let theme = self.theme;
         let mut root = div()
             .id("dvoix-root")
+            .track_focus(&self.workspace_focus)
             .key_context("Workspace")
             .flex()
             .flex_col()
@@ -3458,9 +3503,23 @@ fn fuzzy_score(needle: &str, haystack: &str) -> Option<u32> {
     Some(score.saturating_add(u32::try_from(matched).unwrap_or(0)))
 }
 
+/// Keeps the file selection on a note that still exists, preferring the active
+/// note and then the first note when the previous selection disappeared.
+fn resolve_file_selection(
+    selected: Option<&NoteId>,
+    active: Option<&NoteId>,
+    notes: &[NoteId],
+) -> Option<NoteId> {
+    selected
+        .filter(|note| notes.contains(note))
+        .or_else(|| active.filter(|note| notes.contains(note)))
+        .or_else(|| notes.first())
+        .cloned()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CoreCommand, fuzzy_score};
+    use super::{CoreCommand, NoteId, fuzzy_score, resolve_file_selection};
 
     #[test]
     fn fuzzy_matching_prefers_prefix_and_consecutive_runs() {
@@ -3478,5 +3537,30 @@ mod tests {
             assert_ne!(command.label(), "");
             assert_ne!(command.detail(), "");
         }
+    }
+
+    #[test]
+    fn file_selection_prefers_existing_notes_then_active_then_first() {
+        let notes = vec![
+            NoteId::new("alpha.md").unwrap(),
+            NoteId::new("beta.md").unwrap(),
+        ];
+        let selected = NoteId::new("beta.md").unwrap();
+        let active = NoteId::new("alpha.md").unwrap();
+        assert_eq!(
+            resolve_file_selection(Some(&selected), Some(&active), &notes),
+            Some(selected)
+        );
+
+        let removed = NoteId::new("removed.md").unwrap();
+        assert_eq!(
+            resolve_file_selection(Some(&removed), Some(&active), &notes),
+            Some(active)
+        );
+        assert_eq!(
+            resolve_file_selection(Some(&removed), None, &notes),
+            notes.first().cloned()
+        );
+        assert_eq!(resolve_file_selection(None, None, &[]), None);
     }
 }

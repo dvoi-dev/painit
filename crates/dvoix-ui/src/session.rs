@@ -782,6 +782,11 @@ impl Session {
     /// Returns [`SessionError::DirtyRename`] when an affected note has unsaved
     /// changes, [`SessionError::Conflict`] when the rename cannot be planned, or
     /// [`SessionError::Backend`] when a write or rename fails.
+    ///
+    /// The file rename happens before link rewrites, and a failed link write
+    /// triggers a best-effort rollback. If the backend also fails during that
+    /// rollback, the watcher reconciles the remaining disk state on its next
+    /// pass.
     pub fn rename_note(
         &mut self,
         from: &NoteId,
