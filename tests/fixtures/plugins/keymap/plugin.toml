@@ -1,0 +1,9 @@
+id = "com.example.keymap"
+name = "Vim Keymap"
+version = "1.0.0"
+api_version = 1
+description = "Keybinding overrides stored as JSON."
+tier = "declarative"
+kind = "keymap"
+entry_point = "keymap.json"
+capabilities = ["commands:register"]

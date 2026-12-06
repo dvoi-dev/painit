@@ -1,0 +1,8 @@
+id = "com.example.snippets"
+name = "Journal Snippets"
+version = "1.0.0"
+api_version = 1
+tier = "declarative"
+kind = "snippets"
+entry_point = "snippets.toml"
+capabilities = []

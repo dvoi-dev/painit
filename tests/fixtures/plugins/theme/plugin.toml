@@ -1,0 +1,9 @@
+id = "com.example.nord"
+name = "Nord Theme"
+version = "1.0.0"
+api_version = 1
+description = "A muted arctic color palette."
+tier = "declarative"
+kind = "theme"
+entry_point = "theme.toml"
+capabilities = []

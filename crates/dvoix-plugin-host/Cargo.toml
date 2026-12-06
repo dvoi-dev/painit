@@ -23,3 +23,17 @@ wat = "=1.263.0"
 [lints]
 workspace = true
 
+# Workspace-level integration tests live in the repository `tests/` directory
+# per `tests/README.md`. Cargo requires each external test target to be declared
+# explicitly when it lives outside the crate root.
+[[test]]
+name = "plugin_host_declarative"
+path = "../../tests/plugin_host_declarative.rs"
+
+[[test]]
+name = "plugin_host_discovery"
+path = "../../tests/plugin_host_discovery.rs"
+
+[[test]]
+name = "plugin_host_wasm"
+path = "../../tests/plugin_host_wasm.rs"

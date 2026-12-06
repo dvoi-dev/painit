@@ -1,0 +1,9 @@
+[[snippets]]
+trigger = ";todo"
+body = "- [ ] "
+description = "Insert an open task"
+
+[[snippets]]
+trigger = ";date"
+body = "{{date}}"
+description = "Insert the current date"

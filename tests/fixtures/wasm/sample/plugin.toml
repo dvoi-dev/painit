@@ -1,0 +1,15 @@
+id = "com.example.sample"
+name = "Sample Plugin"
+version = "1.0.0"
+api_version = 1
+description = "Deterministic integration-test component."
+tier = "wasm"
+entry_point = "component.wasm"
+capabilities = [
+  "vault:read",
+  "vault:write",
+  "index:query",
+  "commands:register",
+  "ui:panel",
+  "markdown:transform",
+]
