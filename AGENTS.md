@@ -2,12 +2,12 @@
 
 **Project:** `dvoix` (`dvoi-dev/dvoix`) — a local-first, plugin-based, pure-Rust Markdown note-taking Desktop Application (Linux Wayland/X11 primary focus, cross-platform Windows & macOS).
 
-**Current Phase:** **Phase 2 — Rust Workspace Bootstrap (Ready to Start)**.
+**Current Phase:** **Phase 3 — Desktop MVP (In Progress)**.
 
 **Language Standard:** All repository documentation, code comments, commit messages, issues, and PRs MUST be written in clear English.
 
 > [!IMPORTANT]
-> **Architecture Decisions Locked:** [SPEC-0001](docs/specs/0001-core-note-app-and-plugin-platform.md) is **Approved**, [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md) (**GPUI**) is **Accepted**, and [ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**) is **Accepted**. Phase 2 workspace bootstrapping (`Cargo.toml` + the 5 crates in [docs/architecture/overview.md](docs/architecture/overview.md)) is now unblocked. Do NOT introduce alternative GUI or plugin frameworks without an accepted superseding ADR.
+> **Architecture Decisions Locked:** [SPEC-0001](docs/specs/0001-core-note-app-and-plugin-platform.md) is **Approved**, [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md) (**GPUI**) is **Accepted**, and [ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**) is **Accepted**. The Phase 2 workspace bootstrap (`Cargo.toml` + the 5 crates in [docs/architecture/overview.md](docs/architecture/overview.md)) is complete, and Phase 3 implementation is in progress. Do NOT introduce alternative GUI or plugin frameworks without an accepted superseding ADR.
 
 ---
 
@@ -31,9 +31,9 @@ Read these documents in order before making changes:
 | `/` | Root governance, metadata, and toolchain configs | [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md), [rustfmt.toml](rustfmt.toml), [clippy.toml](clippy.toml), [deny.toml](deny.toml), [.editorconfig](.editorconfig), [.gitattributes](.gitattributes), [.gitignore](.gitignore) |
 | `docs/rules/` | Binding engineering, git, DoD, and agent rules | [engineering-standards.md](docs/rules/engineering-standards.md), [workflow-and-git.md](docs/rules/workflow-and-git.md), [definition-of-done.md](docs/rules/definition-of-done.md), [agent-workflow.md](docs/rules/agent-workflow.md) |
 | `docs/` | Roadmap, architecture, ADRs, and specs | [docs/README.md](docs/README.md), [docs/roadmap.md](docs/roadmap.md), [docs/architecture/overview.md](docs/architecture/overview.md), [docs/adr/README.md](docs/adr/README.md), [docs/specs/README.md](docs/specs/README.md) |
-| `crates/` | Future Rust workspace crates (Phase 2+) | [crates/README.md](crates/README.md) |
+| `crates/` | Rust workspace crates | [crates/README.md](crates/README.md) |
 | `assets/` | Application icons, fonts, and static resources | [assets/README.md](assets/README.md) |
-| `tests/` | Workspace integration and E2E tests (Phase 2+) | [tests/README.md](tests/README.md) |
+| `tests/` | Workspace integration and E2E tests (Phase 3+) | [tests/README.md](tests/README.md) |
 | `scripts/` | Repository hygiene and developer automation | [scripts/README.md](scripts/README.md), [scripts/check-repo.sh](scripts/check-repo.sh) |
 | `.github/` | Ownership, templates, Dependabot, and CI workflows | [CODEOWNERS](.github/CODEOWNERS), [PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md), [dependabot.yml](.github/dependabot.yml), [ci.yml](.github/workflows/ci.yml), [pr-hygiene.yml](.github/workflows/pr-hygiene.yml) |
 
@@ -83,7 +83,7 @@ Before finishing any task or opening a PR:
    ./scripts/check-repo.sh
    ```
 2. Validate config syntax when touching `.toml` or `.yml` files, and validate [rustfmt.toml](rustfmt.toml) when modified (`printf 'fn main() {}\n' | rustfmt --config-path rustfmt.toml --check`).
-3. Once `Cargo.toml` exists in Phase 2+, run the full Rust CI suite (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace --all-targets`, `cargo test --workspace --doc`, and `cargo deny check`).
+3. Run the full Rust CI suite after every Rust change (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace --all-targets`, `cargo test --workspace --doc`, and `cargo deny check`).
 4. Report **only** commands you actually executed and observed after your final edit. Clearly mark any skipped or blocked check (such as `rust-checks` during Phase 0 while `Cargo.toml` is absent).
 
 ---

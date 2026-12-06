@@ -2,9 +2,9 @@
 
 This directory holds all Rust workspace crates for **dvoix** starting in **Phase 2 (Rust Workspace Bootstrap)**.
 
-> **Phase 2 Ready Notice:** [ADR-0001](../docs/adr/0001-repository-structure-and-governance.md), [ADR-0002](../docs/adr/0002-desktop-gui-framework-selection.md) (**GPUI**), [ADR-0003](../docs/adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**), and [SPEC-0001](../docs/specs/0001-core-note-app-and-plugin-platform.md) are approved. Follow [docs/architecture/overview.md](../docs/architecture/overview.md) strictly when bootstrapping the crates below.
+> **Phase 2 Complete:** [ADR-0001](../docs/adr/0001-repository-structure-and-governance.md), [ADR-0002](../docs/adr/0002-desktop-gui-framework-selection.md) (**GPUI**), [ADR-0003](../docs/adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**), and [SPEC-0001](../docs/specs/0001-core-note-app-and-plugin-platform.md) are approved, and the crates below are bootstrapped per [docs/architecture/overview.md](../docs/architecture/overview.md).
 
-## Planned Crate Layout
+## Crate Layout
 
 Per [docs/architecture/overview.md](../docs/architecture/overview.md) and [ADR-0001](../docs/adr/0001-repository-structure-and-governance.md):
 

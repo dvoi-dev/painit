@@ -41,17 +41,19 @@ All Rust crates in `dvoix` enforce the following nine rules:
 
 ## 2. Crate Boundary & Architecture Principles
 
-As outlined in [docs/architecture/overview.md](../architecture/overview.md) and [ADR-0001](../adr/0001-repository-structure-and-governance.md), the workspace will follow a strict layered dependency graph once bootstrapped in Phase 2:
+As outlined in [docs/architecture/overview.md](../architecture/overview.md) and [ADR-0001](../adr/0001-repository-structure-and-governance.md), the workspace follows this strict layered dependency graph:
 
 ```text
-dvoix-app  ──▶  dvoix-ui       ──▶  dvoix-core
-     │                                 ▲
-     └───────▶  dvoix-platform ────────┘
+dvoix-app  ──▶  dvoix-ui            ──▶  dvoix-core
+     │                                    ▲
+     ├───────▶  dvoix-platform  ──────────┤
+     └───────▶  dvoix-plugin-host  ───────┘
 ```
 
 - **`dvoix-core` MUST remain strictly UI-free and OS-GUI-free:** Zero dependencies on any windowing, rendering, toolkit, or desktop-specific crate. It owns domain types, business logic, state machines, and pure-Rust traits for persistence/platform services.
 - **`dvoix-platform` isolates OS integrations:** Implements platform capabilities (filesystem paths, OS notifications, native integrations, system dialogs) behind traits consumed by core or composed by `dvoix-app`.
-- **`dvoix-ui` owns presentation only:** Views, widgets, layout, and UI state binding. Dependent on [ADR-0002](../adr/0002-desktop-gui-framework-selection.md) acceptance before any framework dependency is introduced.
+- **`dvoix-plugin-host` isolates the hybrid plugin runtime:** Owns `wasmtime` + WIT component execution and declarative `TOML`/`JSON` loaders; it never depends on `dvoix-ui` or `gpui`, and plugin UI is expressed as `dvoix-core` declarative primitives.
+- **`dvoix-ui` owns presentation only:** Views, widgets, layout, and UI state binding built on GPUI ([ADR-0002](../adr/0002-desktop-gui-framework-selection.md)) with domain types from `dvoix-core`.
 - **`dvoix-app` is the thin composition root:** Binary entrypoint, CLI/startup wiring, configuration loading, logging setup, and dependency wiring.
 - **No cyclic dependencies:** Dependencies flow strictly downward toward `dvoix-core`. Shared test helpers stay scoped to test targets and never leak into production dependencies.
 
@@ -82,7 +84,7 @@ dvoix-app  ──▶  dvoix-ui       ──▶  dvoix-core
 - **Formatting ([rustfmt.toml](../../rustfmt.toml)):** Stable-only options (`edition = "2024"`, `max_width = 100`, `newline_style = "Unix"`, `use_small_heuristics = "Default"`). Enforced with `cargo fmt --all -- --check`.
 - **Dependency & License Policy ([deny.toml](../../deny.toml)):** `cargo deny check` verifies:
   - Advisories (`yanked = "warn"`).
-  - Allowed licenses (`MIT`, `Apache-2.0`, `Apache-2.0 WITH LLVM-exception`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Unicode-3.0`, `Zlib`).
+  - Allowed licenses (`MIT`, `Apache-2.0`, `Apache-2.0 WITH LLVM-exception`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Unicode-3.0`, `Zlib`, plus `CC0-1.0` and `NCSA`; `MPL-2.0` is permitted only through scoped `[[licenses.exceptions]]` for `option-ext`, `dwrote`, and build-only `cbindgen`, documented in [deny.toml](../../deny.toml)).
   - Banned patterns (`multiple-versions = "warn"`, `wildcards = "deny"`).
   - Trusted sources (`unknown-registry = "deny"`, `unknown-git = "warn"`, `crates.io` index allowed).
 - **Vulnerability Audits:** Run `cargo audit` against the RustSec advisory database regularly and in release prep (see [SECURITY.md](../../SECURITY.md)).
@@ -100,7 +102,7 @@ dvoix-app  ──▶  dvoix-ui       ──▶  dvoix-core
 
 ## 7. Copy-Ready `[workspace.lints]` Block (Phase 2 Bootstrap)
 
-When `Cargo.toml` is created in **Phase 2**, copy this exact `[workspace.lints]` configuration into the root workspace `Cargo.toml` and enable `[lints] workspace = true` in every member crate's `Cargo.toml`. This configuration aligns directly with [clippy.toml](../../clippy.toml) and the engineering floor above:
+The root `Cargo.toml` copies this exact `[workspace.lints]` configuration and every member crate enables `[lints] workspace = true`. This configuration aligns directly with [clippy.toml](../../clippy.toml) and the engineering floor above:
 
 ```toml
 [workspace.lints.rust]

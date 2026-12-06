@@ -68,5 +68,5 @@ Regardless of the execution runtime chosen below, `dvoix-core` will define a sta
 ### Follow-Up Actions
 - [x] Review trade-offs of Options A–D alongside [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md) and [ADR-0002](0002-desktop-gui-framework-selection.md).
 - [x] Add `crates/dvoix-plugin-host` to [docs/architecture/overview.md](../architecture/overview.md) and [crates/README.md](../../crates/README.md).
-- [ ] Verify transitive license compatibility of `wasmtime` against [deny.toml](../../deny.toml) via `cargo deny check` during Phase 2 bootstrap.
+- [x] Verify transitive license compatibility of `wasmtime` against [deny.toml](../../deny.toml) via `cargo deny check` during Phase 2 bootstrap.
 - [ ] Define initial WIT interface files and capability permission schema during Phase 2/3.
