@@ -8,8 +8,8 @@ This roadmap tracks **dvoix** from initial repository governance through a packa
 | --- | --- | --- | --- |
 | Phase 0 | Repository & Governance Setup | **Completed** | All hygiene checks pass (`./scripts/check-repo.sh`); governance, rules, and templates merged on `main` |
 | Phase 1 | Product Specs & Core ADRs | **Completed** | [SPEC-0001](specs/0001-core-note-app-and-plugin-platform.md) approved; [ADR-0002](adr/0002-desktop-gui-framework-selection.md) (**GPUI**) and [ADR-0003](adr/0003-plugin-architecture-and-runtime.md) (**Hybrid plugins**) accepted |
-| Phase 2 | Rust Workspace Bootstrap | **In Progress** | Workspace `Cargo.toml` and 5 crate skeletons build cleanly with CI `rust-checks` and `cargo deny check` passing |
-| Phase 3 | Desktop MVP | Planned | MVP specs implemented, tested, and verified against [Definition of Done](rules/definition-of-done.md) |
+| Phase 2 | Rust Workspace Bootstrap | **Completed** | Workspace `Cargo.toml` and 5 crate skeletons build cleanly with CI `rust-checks` and `cargo deny check` passing |
+| Phase 3 | Desktop MVP | **In Progress** | MVP specs implemented, tested, and verified against [Definition of Done](rules/definition-of-done.md) |
 | Phase 4 | Packaging & Distribution | Planned | Cross-platform desktop artifacts, supply-chain audits, and tagged release |
 
 ---
@@ -47,7 +47,7 @@ This roadmap tracks **dvoix** from initial repository governance through a packa
 
 ---
 
-## Phase 2 — Rust Workspace Bootstrap (Current / Unblocked)
+## Phase 2 — Rust Workspace Bootstrap (Completed)
 
 **Goal:** Initialize the multi-crate Rust workspace conforming strictly to [ADR-0001](adr/0001-repository-structure-and-governance.md), [ADR-0002](adr/0002-desktop-gui-framework-selection.md), [ADR-0003](adr/0003-plugin-architecture-and-runtime.md), and [docs/rules/engineering-standards.md](rules/engineering-standards.md).
 
@@ -57,6 +57,7 @@ This roadmap tracks **dvoix** from initial repository governance through a packa
 - Committed `Cargo.lock` (binary desktop application policy)
 - Enable `cargo` ecosystem updates in `.github/dependabot.yml`
 - Verify `.github/workflows/ci.yml` `rust-checks` job (`cargo fmt`, `cargo clippy`, `cargo test`) activates and passes, plus `cargo deny check`
+- Smoke-test the minimal GPUI window on Linux Wayland and X11 (open, close, exit `0`)
 
 **Exit Criteria:**
 - `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace`, and `cargo deny check` pass cleanly.
@@ -64,7 +65,7 @@ This roadmap tracks **dvoix** from initial repository governance through a packa
 
 ---
 
-## Phase 3 — Desktop MVP
+## Phase 3 — Desktop MVP (Current)
 
 **Goal:** Deliver core desktop functionality specified in Phase 1 while upholding the full Rust engineering floor.
 

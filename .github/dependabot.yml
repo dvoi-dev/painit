@@ -9,13 +9,11 @@ updates:
     commit-message:
       prefix: "ci"
 
-  # Phase 2 (Post-Workspace Bootstrap):
-  # Uncomment this block once Cargo.toml exists at the repository root so
-  # Dependabot tracks Rust crate updates without failing pre-Cargo checks.
-  # - package-ecosystem: "cargo"
-  #   directory: "/"
-  #   schedule:
-  #     interval: "weekly"
-  #   open-pull-requests-limit: 10
-  #   commit-message:
-  #     prefix: "build"
+  # Keep Rust crate dependencies up to date once the Phase 2 workspace exists.
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: "build"

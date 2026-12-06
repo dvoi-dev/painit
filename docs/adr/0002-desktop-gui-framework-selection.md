@@ -65,9 +65,13 @@ No candidate is selected or locked in yet. The matrix below summarizes the curre
 
 ### Phase 2 Packaging Guardrail
 
-When bootstrapping `crates/dvoix-ui` in Phase 2:
-- Use a single, coherent GPUI crate line (evaluate upstream `gpui` directly vs. `gpui-component` `0.12.0` [`Apache-2.0`], never mixing incompatible GPUI forks or versions in the workspace).
-- Verify the full transitive dependency tree with `cargo deny check` against [deny.toml](../../deny.toml) and smoke-test Linux Wayland + X11 window creation, fractional HiDPI, IME input, and Windows/macOS compilation early in Phase 2/3.
+The Phase 2 bootstrap resolved this guardrail as follows:
+- The workspace uses the single upstream `gpui` `0.2.2` crate line; no `gpui-component` or fork is mixed in.
+- The full transitive tree was verified with `cargo deny check` against [deny.toml](../../deny.toml), and Linux Wayland and X11 window creation were smoke-tested (open, close, exit `0`). Fractional HiDPI, IME input, and Windows/macOS parity remain Phase 3 checks.
+
+### License Exception (Phase 2)
+
+GPUI `0.2.2` pulls three unmodified `MPL-2.0` crates that cannot be replaced without abandoning the accepted GUI stack: `option-ext` (path helper used by `directories`), `dwrote` (Windows font backend), and `cbindgen` (build-only code generator). [deny.toml](../../deny.toml) grants scoped `[[licenses.exceptions]]` for exactly these crates instead of allowing `MPL-2.0` globally. `CC0-1.0` and `NCSA` crates in the same tree are permissive/public-domain and are globally allowed. This is the explicit ADR exception required by the license-compliance criterion above.
 
 ### Rejected Alternatives Summary
 
@@ -90,5 +94,6 @@ When bootstrapping `crates/dvoix-ui` in Phase 2:
 ### Follow-Up Actions
 - [x] Review and approve [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md).
 - [x] Align this decision with [ADR-0003](0003-plugin-architecture-and-runtime.md) (declarative plugin UI primitive rendering).
-- [ ] Bootstrap `crates/dvoix-ui` and `crates/dvoix-app` with `gpui` in Phase 2, select single GPUI crate line (`gpui` vs. `gpui-component`), and verify `cargo deny check` against [deny.toml](../../deny.toml).
-- [ ] Run Linux Wayland + X11 launch, HiDPI, and IME smoke checks during Phase 2/3 and track Windows/macOS parity in CI.
+- [x] Bootstrap `crates/dvoix-ui` and `crates/dvoix-app` with `gpui` in Phase 2, select single GPUI crate line (`gpui` vs. `gpui-component`), and verify `cargo deny check` against [deny.toml](../../deny.toml).
+- [x] Run Linux Wayland and X11 launch smoke checks during Phase 2 (window opens, closes, exit `0`).
+- [ ] Verify fractional HiDPI, IME input, and Windows/macOS parity during Phase 3.

@@ -2,15 +2,15 @@
 
 **dvoix** (`dvoi-dev/dvoix`) is a local-first, plugin-based, pure-Rust desktop Markdown note-taking application inspired by Obsidian, with a primary focus on **Linux (Wayland and X11)** and clean cross-platform support for **Windows** and **macOS**.
 
-> **Project Status:** **Phase 2 — Rust Workspace Bootstrap (Ready to Start).**
-> [SPEC-0001](docs/specs/0001-core-note-app-and-plugin-platform.md) is **Approved**, [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md) (**GPUI**) is **Accepted**, and [ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**) is **Accepted**. Workspace crates under `crates/` are ready to be bootstrapped per [docs/architecture/overview.md](docs/architecture/overview.md).
+> **Project Status:** **Phase 3 — Desktop MVP (In Progress).**
+> [SPEC-0001](docs/specs/0001-core-note-app-and-plugin-platform.md) is **Approved**, [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md) (**GPUI**) is **Accepted**, and [ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**) is **Accepted**. The Phase 2 workspace under `crates/` is bootstrapped per [docs/architecture/overview.md](docs/architecture/overview.md).
 
 ## Key Entry Points
 
 - **AI Agents & Contributors Start Here:** [AGENTS.md](AGENTS.md)
 - **Documentation Hub:** [docs/README.md](docs/README.md)
 - **Project Roadmap:** [docs/roadmap.md](docs/roadmap.md)
-- **Architecture Overview (Draft):** [docs/architecture/overview.md](docs/architecture/overview.md)
+- **Architecture Overview:** [docs/architecture/overview.md](docs/architecture/overview.md)
 - **Contributing Guide:** [CONTRIBUTING.md](CONTRIBUTING.md)
 - **Security Policy:** [SECURITY.md](SECURITY.md)
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
@@ -21,10 +21,11 @@
 | --- | --- | --- |
 | `AGENTS.md` | Master entry point, reading order, and non-negotiable rules | [AGENTS.md](AGENTS.md) |
 | `docs/rules/` | Normative engineering, Git/PR, DoD, and agent SOPs | [docs/rules/engineering-standards.md](docs/rules/engineering-standards.md) |
-| `docs/architecture/` | Layered Rust workspace architecture blueprint (pre-bootstrap draft) | [docs/architecture/overview.md](docs/architecture/overview.md) |
+| `docs/architecture/` | Layered Rust workspace architecture blueprint | [docs/architecture/overview.md](docs/architecture/overview.md) |
 | `docs/adr/` | Architecture Decision Records (ADRs) and templates | [docs/adr/README.md](docs/adr/README.md) |
 | `docs/specs/` | Product and feature specifications | [docs/specs/README.md](docs/specs/README.md) |
-| `crates/` | Future Rust workspace crates (`dvoix-core`, `dvoix-platform`, `dvoix-plugin-host`, `dvoix-ui`, `dvoix-app`) | [crates/README.md](crates/README.md) |
+| `crates/` | Rust workspace crates (`dvoix-core`, `dvoix-platform`, `dvoix-plugin-host`, `dvoix-ui`, `dvoix-app`) | [crates/README.md](crates/README.md) |
+| `vendor/` | Temporary compatibility shims for upstream crate breakages | [vendor/xattr/README.md](vendor/xattr/README.md) |
 | `assets/` | Icons, fonts, and desktop application media resources | [assets/README.md](assets/README.md) |
 | `tests/` | Workspace-level end-to-end and cross-crate integration tests | [tests/README.md](tests/README.md) |
 | `scripts/` | Repository hygiene and automation scripts | [scripts/README.md](scripts/README.md) |

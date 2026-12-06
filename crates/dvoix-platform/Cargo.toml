@@ -1,0 +1,17 @@
+[package]
+name = "dvoix-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Operating-system and desktop adapters for dvoix."
+
+[dependencies]
+dvoix-core.workspace = true
+directories.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

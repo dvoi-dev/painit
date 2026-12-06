@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Phase 2 Rust workspace bootstrap: root `Cargo.toml`, committed `Cargo.lock`, shared `[workspace.package]`/`[workspace.dependencies]`, and strict `[workspace.lints]` inherited by every crate.
+- Initial five-crate skeletons: `dvoix-core` (domain types and service ports), `dvoix-platform` (OS-standard paths), `dvoix-plugin-host` (`wasmtime` component-model engine), `dvoix-ui` (GPUI presentation shell), and `dvoix-app` (binary composition root).
+- Minimal GPUI desktop window that launches on Linux Wayland/X11 through Vulkan and exits cleanly without production panics.
+- Dependabot `cargo` ecosystem updates for the new Rust workspace.
 - Phase 1 product specification ([SPEC-0001](docs/specs/0001-core-note-app-and-plugin-platform.md), **Approved**) defining the local-first, plugin-based Markdown note-taking desktop application (Linux Wayland/X11 primary focus, cross-platform Windows and macOS).
 - Accepted desktop GUI framework decision (**GPUI**) in [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md).
 - Accepted hybrid plugin architecture decision (declarative `TOML`/`JSON` manifests + WebAssembly Component Model via `wasmtime` + WIT) in [ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md), introducing the `dvoix-plugin-host` crate in [docs/architecture/overview.md](docs/architecture/overview.md).
@@ -19,3 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tooling and hygiene configurations (`.gitignore`, `.editorconfig`, `.gitattributes`, `rustfmt.toml`, `clippy.toml`, `deny.toml`).
 - Repository verification script (`scripts/check-repo.sh`) and scripting documentation (`scripts/README.md`).
 - GitHub governance and CI workflows (`.github/CODEOWNERS`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/`, `.github/dependabot.yml`, `.github/workflows/ci.yml`, `.github/workflows/pr-hygiene.yml`).
+
+### Changed
+
+- Added `CC0-1.0` and `NCSA` to the [deny.toml](deny.toml) allowlist and scoped `MPL-2.0` exceptions for the unmodified GPUI transitive crates `option-ext`, `dwrote`, and build-only `cbindgen`.
+- Updated the CI `rust-checks` job to install the Linux font, Wayland, X11/XCB, `xkbcommon`, Vulkan, and `nasm` development packages required to build GPUI.
+- Synchronized Phase 2 completion status across `AGENTS.md`, `README.md`, `crates/README.md`, [docs/README.md](docs/README.md), [docs/architecture/overview.md](docs/architecture/overview.md), and the [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md)/[ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md) follow-ups.
+
+### Fixed
+
+- Fixed the GPUI transitive `xattr 0.2.3` build failure on Linux after `libc` 0.2.190 removed `ENOATTR` by adding a small `vendor/xattr` compatibility shim forwarding to `xattr` 1.x.
+- Fixed an X11 window-close panic (`RefCell already borrowed` inside GPUI 0.2.2) by scheduling application quit after the X11 event-dispatch borrow is released; both Wayland and X11 now open, close, and exit `0`.

@@ -34,3 +34,6 @@ Desktop.ini
 # Environment files
 .env*
 !.env.example
+
+# Local temporary agent handoff plans (not committed to git)
+/.plans/

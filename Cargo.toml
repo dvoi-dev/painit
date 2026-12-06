@@ -1,0 +1,75 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+authors = ["dvoix contributors"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/dvoi-dev/dvoix"
+
+[workspace.dependencies]
+dvoix-core = { version = "0.1.0", path = "crates/dvoix-core" }
+dvoix-platform = { version = "0.1.0", path = "crates/dvoix-platform" }
+dvoix-plugin-host = { version = "0.1.0", path = "crates/dvoix-plugin-host" }
+dvoix-ui = { version = "0.1.0", path = "crates/dvoix-ui" }
+
+anyhow = "1.0"
+directories = "6.0"
+gpui = "0.2.2"
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+wasmtime = { version = "51.0", default-features = false, features = [
+    "component-model",
+    "cranelift",
+    "runtime",
+    "std",
+] }
+
+# `xattr 0.2.3` (pulled in transitively by GPUI's HTTP client) references
+# `libc::ENOATTR`, which libc removed for Linux in 0.2.190. The local shim in
+# `vendor/xattr` forwards the 0.2 API to the maintained `xattr` 1.x release.
+[patch.crates-io]
+xattr = { path = "vendor/xattr" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+unreachable_pub = "warn"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+
+# Error & panic discipline (tests exempted via clippy.toml)
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+panic_in_result_fn = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+# Readability, safety & attribute hygiene
+fn_params_excessive_bools = "deny"
+struct_excessive_bools = "deny"
+undocumented_unsafe_blocks = "deny"
+allow_attributes_without_reason = "deny"
+
+# Async, casting & debug hygiene
+await_holding_lock = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_lossless = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+
+# Complexity & robustness guardrails
+cognitive_complexity = "warn"
+indexing_slicing = "warn"
+large_futures = "warn"

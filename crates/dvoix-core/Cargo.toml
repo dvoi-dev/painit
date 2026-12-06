@@ -1,0 +1,15 @@
+[package]
+name = "dvoix-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure domain models, errors, and service ports for dvoix."
+
+[dependencies]
+thiserror.workspace = true
+
+[lints]
+workspace = true

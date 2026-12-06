@@ -1,7 +1,7 @@
 # Architecture Overview
 
-> **Status: Accepted Blueprint — Ready for Phase 2 Bootstrap.**
-> [ADR-0001](../adr/0001-repository-structure-and-governance.md), [ADR-0002](../adr/0002-desktop-gui-framework-selection.md) (**GPUI**), [ADR-0003](../adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**), and [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md) are approved. Implementation begins in Phase 2 (`Cargo.toml` workspace bootstrap).
+> **Status: Accepted Blueprint — Phase 2 Bootstrapped.**
+> [ADR-0001](../adr/0001-repository-structure-and-governance.md), [ADR-0002](../adr/0002-desktop-gui-framework-selection.md) (**GPUI**), [ADR-0003](../adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**), and [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md) are approved. The Phase 2 workspace is bootstrapped, and Phase 3 implementation is in progress.
 
 ## Architectural Goals
 
@@ -10,11 +10,11 @@
 3. **Explicit dependency direction:** Dependencies flow strictly inward toward `dvoix-core`. Cyclic dependencies between workspace crates are forbidden.
 4. **Replaceable UI & platform adapters:** GUI framework selection ([ADR-0002](../adr/0002-desktop-gui-framework-selection.md)) is isolated to `dvoix-ui` and `dvoix-app` so domain invariants never leak into widget code.
 
-## Planned Workspace Crates
+## Workspace Crates
 
-All workspace crates will live under [`crates/`](../../crates/README.md) once Phase 2 begins:
+All workspace crates live under [`crates/`](../../crates/README.md):
 
-| Crate | Path (Planned) | Responsibility | Allowed Internal Dependencies |
+| Crate | Path | Responsibility | Allowed Internal Dependencies |
 | --- | --- | --- | --- |
 | `dvoix-core` | `crates/dvoix-core` | Vault & note domain models, Markdown/frontmatter/`[[wikilink]]`/`#tag` parser, incremental search & backlink index, workspace pane/tab state, plugin host trait ports & capability policy | *None* (zero UI, OS-GUI, or `wasmtime` dependencies) |
 | `dvoix-platform` | `crates/dvoix-platform` | OS-specific desktop integration (XDG/Windows/macOS standard paths, filesystem watcher, atomic persistence adapters, clipboard/file dialogs where non-GUI) | `dvoix-core` |
@@ -68,6 +68,6 @@ All workspace crates will live under [`crates/`](../../crates/README.md) once Ph
 
 ## Cross-Cutting Standards
 
-- **Lint & safety floor:** Governed by [docs/rules/engineering-standards.md](../rules/engineering-standards.md), enforced via `[workspace.lints]` and `clippy.toml` in Phase 2.
+- **Lint & safety floor:** Governed by [docs/rules/engineering-standards.md](../rules/engineering-standards.md), enforced via `[workspace.lints]` and `clippy.toml`.
 - **Cross-crate testing:** End-to-end and cross-crate integration suites live in [`tests/`](../../tests/README.md).
-- **Roadmap alignment:** See [docs/roadmap.md](../roadmap.md) for the transition from Phase 0 (Pre-Bootstrap) to Phase 2 (Workspace Bootstrap).
+- **Roadmap alignment:** See [docs/roadmap.md](../roadmap.md) for the transition from Phase 2 (Workspace Bootstrap, complete) to Phase 3 (Desktop MVP, in progress).
