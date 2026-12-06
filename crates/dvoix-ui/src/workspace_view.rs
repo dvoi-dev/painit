@@ -609,6 +609,20 @@ impl WorkspaceView {
         }
     }
 
+    /// Blocks workspace-level shortcuts while an overlay owns the window,
+    /// restoring focus to the overlay's input so the key cannot act behind it.
+    fn block_for_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.conflict.is_some() {
+            return self.block_for_conflict(cx);
+        }
+        let Some(target) = overlay_focus_target(&self.overlay) else {
+            return false;
+        };
+        self.pending_focus = Some(target);
+        cx.notify();
+        true
+    }
+
     fn show_next_conflict(&mut self, cx: &mut Context<Self>) {
         if self.conflict.is_some() {
             return;
@@ -676,7 +690,7 @@ impl WorkspaceView {
     }
 
     fn open_note(&mut self, note: NoteId, cx: &mut Context<Self>) {
-        if self.block_for_conflict(cx) {
+        if self.block_for_overlay(cx) {
             return;
         }
         let selection = note.clone();
@@ -694,7 +708,7 @@ impl WorkspaceView {
     }
 
     fn activate_tab(&mut self, tab: TabId, note: NoteId, cx: &mut Context<Self>) {
-        if self.block_for_conflict(cx) {
+        if self.block_for_overlay(cx) {
             return;
         }
         if let Err(error) = self.session.workspace_mut().activate_tab(tab) {
@@ -706,7 +720,7 @@ impl WorkspaceView {
     }
 
     fn close_tab(&mut self, tab: TabId, note: &NoteId, cx: &mut Context<Self>) {
-        if self.block_for_conflict(cx) {
+        if self.block_for_overlay(cx) {
             return;
         }
         if self.session.is_dirty(note) {
@@ -730,7 +744,7 @@ impl WorkspaceView {
     }
 
     fn save_active(&mut self, cx: &mut Context<Self>) {
-        if self.block_for_conflict(cx) {
+        if self.block_for_overlay(cx) {
             return;
         }
         let Some(note) = self.session.active_note().cloned() else {
@@ -797,7 +811,7 @@ impl WorkspaceView {
     }
 
     fn toggle_preview(&mut self, cx: &mut Context<Self>) {
-        if self.block_for_conflict(cx) {
+        if self.block_for_overlay(cx) {
             return;
         }
         let Some(tab) = self.session.workspace().focused_tab().map(Tab::id) else {
@@ -851,7 +865,7 @@ impl WorkspaceView {
     }
 
     fn open_link(&mut self, target: String, cx: &mut Context<Self>) {
-        if self.block_for_conflict(cx) {
+        if self.block_for_overlay(cx) {
             return;
         }
         let target = target.split('#').next().unwrap_or_default().trim();
@@ -866,6 +880,7 @@ impl WorkspaceView {
             Some(note) => self.open_note(note, cx),
             None => {
                 self.overlay = Overlay::CreateLink(target.to_owned());
+                self.pending_focus = Some(FocusTarget::Workspace);
                 self.status = format!("No note matches [[{target}]]");
                 cx.notify();
             }
@@ -873,7 +888,7 @@ impl WorkspaceView {
     }
 
     fn split_pane(&mut self, axis: SplitAxis, cx: &mut Context<Self>) {
-        if self.block_for_conflict(cx) {
+        if self.block_for_overlay(cx) {
             return;
         }
         let note = self.session.active_note().and_then(|note| {
@@ -930,7 +945,7 @@ impl WorkspaceView {
     // ------------------------------------------------------------------
 
     fn open_palette(&mut self, mode: PaletteMode, cx: &mut Context<Self>) {
-        if self.block_for_conflict(cx) {
+        if self.block_for_overlay(cx) {
             return;
         }
         self.palette_selection = 0;
@@ -1086,7 +1101,7 @@ impl WorkspaceView {
     }
 
     fn open_welcome(&mut self, cx: &mut Context<Self>) {
-        if self.block_for_conflict(cx) {
+        if self.block_for_overlay(cx) {
             return;
         }
         let current = self
@@ -1102,7 +1117,7 @@ impl WorkspaceView {
     }
 
     fn open_dialog(&mut self, mode: DialogMode, cx: &mut Context<Self>) {
-        if self.block_for_conflict(cx) {
+        if self.block_for_overlay(cx) {
             return;
         }
         let initial = match &mode {
@@ -1187,7 +1202,7 @@ impl WorkspaceView {
     }
 
     fn open_find(&mut self, focus: FindFocus, cx: &mut Context<Self>) {
-        if self.block_for_conflict(cx) {
+        if self.block_for_overlay(cx) {
             return;
         }
         self.find_visible = true;
@@ -1394,7 +1409,7 @@ impl WorkspaceView {
     }
 
     fn toggle_left(&mut self, _: &ToggleLeftSidebar, window: &mut Window, cx: &mut Context<Self>) {
-        if self.block_for_conflict(cx) {
+        if self.block_for_overlay(cx) {
             return;
         }
         self.left_visible = !self.left_visible;
@@ -1432,7 +1447,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.block_for_conflict(cx) {
+        if self.block_for_overlay(cx) {
             return;
         }
         self.right_visible = !self.right_visible;
@@ -1481,6 +1496,9 @@ impl WorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
         self.open_settings(cx);
     }
 
@@ -1578,7 +1596,7 @@ impl WorkspaceView {
     }
 
     fn focus_file_tree(&mut self, _: &FocusFileTree, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.block_for_conflict(cx) {
+        if self.block_for_overlay(cx) {
             return;
         }
         self.prepare_file_tree_focus(cx);
@@ -1593,16 +1611,25 @@ impl WorkspaceView {
     }
 
     fn file_tree_up(&mut self, _: &FileTreeUp, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
         self.move_file_selection(FileTreeStep::Previous);
         cx.notify();
     }
 
     fn file_tree_down(&mut self, _: &FileTreeDown, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
         self.move_file_selection(FileTreeStep::Next);
         cx.notify();
     }
 
     fn file_tree_open(&mut self, _: &FileTreeOpen, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
         let note = self
             .file_selection
             .clone()
@@ -1690,11 +1717,14 @@ impl WorkspaceView {
     }
 
     fn toggle_plugins(&mut self, _: &TogglePlugins, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
         self.open_settings(cx);
     }
 
     fn accept_link(&mut self, _: &AcceptLink, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.block_for_conflict(cx) {
+        if self.block_for_overlay(cx) {
             return;
         }
         let Some((query, start)) = self.pending_link_query(cx) else {
@@ -3552,11 +3582,24 @@ fn focus_target_for_view(view: Option<ViewMode>) -> FocusTarget {
     }
 }
 
+/// Returns the focus target that keeps an open overlay keyboard-modal.
+fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
+    match overlay {
+        Overlay::None => None,
+        Overlay::Welcome => Some(FocusTarget::Welcome),
+        Overlay::Palette(_) => Some(FocusTarget::Palette),
+        Overlay::Settings => Some(FocusTarget::Settings),
+        Overlay::Conflict => Some(FocusTarget::Conflict),
+        Overlay::Dialog(_) => Some(FocusTarget::Dialog),
+        Overlay::CreateLink(_) => Some(FocusTarget::Workspace),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        CoreCommand, FocusTarget, NoteId, ViewMode, focus_target_for_view, fuzzy_score,
-        resolve_file_selection,
+        CoreCommand, DialogMode, FocusTarget, NoteId, Overlay, PaletteMode, ViewMode,
+        focus_target_for_view, fuzzy_score, overlay_focus_target, resolve_file_selection,
     };
 
     #[test]
@@ -3613,5 +3656,26 @@ mod tests {
             FocusTarget::Workspace
         );
         assert_eq!(focus_target_for_view(None), FocusTarget::Workspace);
+    }
+
+    #[test]
+    fn overlays_restore_focus_to_a_rendered_surface() {
+        assert_eq!(overlay_focus_target(&Overlay::None), None);
+        assert_eq!(
+            overlay_focus_target(&Overlay::Palette(PaletteMode::Commands)),
+            Some(FocusTarget::Palette)
+        );
+        assert_eq!(
+            overlay_focus_target(&Overlay::Dialog(DialogMode::NewNote)),
+            Some(FocusTarget::Dialog)
+        );
+        assert_eq!(
+            overlay_focus_target(&Overlay::CreateLink("note".to_owned())),
+            Some(FocusTarget::Workspace)
+        );
+        assert_eq!(
+            overlay_focus_target(&Overlay::Settings),
+            Some(FocusTarget::Settings)
+        );
     }
 }
