@@ -14,7 +14,7 @@ jobs:
       has_cargo: ${{ steps.check-cargo.outputs.has_cargo }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Run repository hygiene checks
         run: ./scripts/check-repo.sh
@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Linux GUI build dependencies
         run: |
