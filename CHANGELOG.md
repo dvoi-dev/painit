@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- CI GitHub Actions bumped: `actions/checkout` v4 → v7 and `amannn/action-semantic-pull-request` v5 → v6 (Node.js 24 runtimes; both workflows use `pull_request`, so the v7 fork-checkout restriction for `pull_request_target`/`workflow_run` does not apply). Supersedes Dependabot PRs #1 and #2.
 - `dvoix-ui::launch_app` now takes a `UiBackend` implementation plus `AppOptions` instead of opening an empty placeholder window, keeping operating-system and plugin-runtime access inside `dvoix-app` while `dvoix-ui` remains presentation-only.
 - `dvoix-ui` now depends on `tracing` for diagnostics and `unicode-segmentation` for grapheme-aware cursor movement; it still has no dependency on `dvoix-platform`, `dvoix-plugin-host`, or `wasmtime`.
 
