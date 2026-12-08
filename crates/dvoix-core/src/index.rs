@@ -805,9 +805,12 @@ impl VaultIndex {
             }
             resolved.push(target);
         }
-        for target in resolved.iter().flatten() {
+        let mut targets: Vec<&NoteId> = resolved.iter().flatten().collect();
+        targets.sort_unstable();
+        targets.dedup();
+        for target in targets {
             if let Some(backlinks) = self.backlinks.get_mut(target) {
-                backlinks.sort();
+                backlinks.sort_unstable();
             }
         }
         entry.resolved = resolved;

@@ -393,20 +393,19 @@ impl FsVault {
 
         let mut report = ScanReport::default();
         let mut visited = HashSet::new();
-        match fs::canonicalize(root) {
-            Ok(canonical) => {
-                visited.insert(canonical);
-            }
+        let root_canonical = match fs::canonicalize(root) {
+            Ok(canonical) => canonical,
             Err(error) => {
                 report
                     .diagnostics
                     .push(FileDiagnostic::from_io(root.to_path_buf(), &error));
                 return Ok(report);
             }
-        }
+        };
+        visited.insert(root_canonical.clone());
 
-        let mut pending = vec![(root.to_path_buf(), 0_usize)];
-        while let Some((directory, depth)) = pending.pop() {
+        let mut pending = vec![(root.to_path_buf(), root_canonical, 0_usize)];
+        while let Some((directory, canonical_parent, depth)) = pending.pop() {
             if depth > MAX_SCAN_DEPTH {
                 report.diagnostics.push(FileDiagnostic::new(
                     directory,
@@ -436,7 +435,14 @@ impl FsVault {
                         continue;
                     }
                 };
-                self.collect_entry(&entry, depth, &mut visited, &mut report, &mut pending);
+                self.collect_entry(
+                    &entry,
+                    &canonical_parent,
+                    depth,
+                    &mut visited,
+                    &mut report,
+                    &mut pending,
+                );
             }
         }
 
@@ -451,13 +457,21 @@ impl FsVault {
         clippy::too_many_lines,
         reason = "one directory entry's metadata, symlink, and note-path handling stays together"
     )]
+    #[cfg_attr(
+        not(unix),
+        allow(
+            unused_variables,
+            reason = "Windows re-canonicalizes each directory instead of deriving the child path"
+        )
+    )]
     fn collect_entry(
         &self,
         entry: &fs::DirEntry,
+        canonical_parent: &Path,
         depth: usize,
         visited: &mut HashSet<PathBuf>,
         report: &mut ScanReport,
-        pending: &mut Vec<(PathBuf, usize)>,
+        pending: &mut Vec<(PathBuf, PathBuf, usize)>,
     ) {
         let path = entry.path();
         let file_name = entry.file_name();
@@ -480,9 +494,13 @@ impl FsVault {
             }
         };
 
-        let metadata = if file_type.is_symlink() {
+        // A non-symlink entry's type is already known from the directory read,
+        // so avoid an extra `stat` per file. Symlinks must be followed to learn
+        // what they point at.
+        let is_symlink = file_type.is_symlink();
+        let is_dir = if is_symlink {
             match fs::metadata(&path) {
-                Ok(metadata) => metadata,
+                Ok(metadata) => metadata.is_dir(),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     report.diagnostics.push(FileDiagnostic::new(
                         path,
@@ -499,51 +517,64 @@ impl FsVault {
                 }
             }
         } else {
-            match fs::symlink_metadata(&path) {
-                Ok(metadata) => metadata,
-                Err(error) => {
-                    report
-                        .diagnostics
-                        .push(FileDiagnostic::from_io(path, &error));
-                    return;
-                }
-            }
+            file_type.is_dir()
         };
 
-        if metadata.is_dir() {
+        if is_dir {
             if INTERNAL_DIRECTORIES
                 .iter()
                 .any(|internal| name.eq_ignore_ascii_case(internal))
             {
                 return;
             }
-            match fs::canonicalize(&path) {
-                Ok(canonical) => {
-                    if !canonical.starts_with(self.root()) {
-                        report.diagnostics.push(FileDiagnostic::new(
-                            path,
-                            FileDiagnosticKind::EscapedSymlink,
-                            "symlink target resolves outside the vault root",
-                        ));
-                        return;
-                    }
-                    if !visited.insert(canonical) {
-                        report.diagnostics.push(FileDiagnostic::new(
-                            path,
-                            FileDiagnosticKind::SymlinkLoop,
-                            "directory was already visited through another path",
-                        ));
+            // Only symlinked directories can alias another subtree, so a plain
+            // directory's canonical path can be derived from its parent without
+            // a `canonicalize` syscall.
+            let canonical = if is_symlink {
+                match fs::canonicalize(&path) {
+                    Ok(canonical) => canonical,
+                    Err(error) => {
+                        report
+                            .diagnostics
+                            .push(FileDiagnostic::from_io(path, &error));
                         return;
                     }
                 }
-                Err(error) => {
-                    report
-                        .diagnostics
-                        .push(FileDiagnostic::from_io(path, &error));
-                    return;
+            } else {
+                #[cfg(unix)]
+                {
+                    canonical_parent.join(&file_name)
                 }
+                #[cfg(not(unix))]
+                {
+                    match fs::canonicalize(&path) {
+                        Ok(canonical) => canonical,
+                        Err(error) => {
+                            report
+                                .diagnostics
+                                .push(FileDiagnostic::from_io(path, &error));
+                            return;
+                        }
+                    }
+                }
+            };
+            if !canonical.starts_with(self.root()) {
+                report.diagnostics.push(FileDiagnostic::new(
+                    path,
+                    FileDiagnosticKind::EscapedSymlink,
+                    "symlink target resolves outside the vault root",
+                ));
+                return;
             }
-            pending.push((path, depth.saturating_add(1)));
+            if !visited.insert(canonical.clone()) {
+                report.diagnostics.push(FileDiagnostic::new(
+                    path,
+                    FileDiagnosticKind::SymlinkLoop,
+                    "directory was already visited through another path",
+                ));
+                return;
+            }
+            pending.push((path, canonical, depth.saturating_add(1)));
             return;
         }
 
@@ -551,7 +582,7 @@ impl FsVault {
             return;
         }
 
-        if file_type.is_symlink() {
+        if is_symlink {
             match fs::canonicalize(&path) {
                 Ok(canonical) if !canonical.starts_with(self.root()) => {
                     report.diagnostics.push(FileDiagnostic::new(
