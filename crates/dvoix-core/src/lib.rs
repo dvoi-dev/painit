@@ -36,8 +36,8 @@ pub use plugin_contract::{
     UiEvent, UiPanel,
 };
 pub use ports::{
-    NoteFileMetadata, PathError, PlatformPaths, VaultChange, VaultChangeSource, VaultScanner,
-    VaultStorage,
+    NoteFileMetadata, PathError, PlatformPaths, ResyncRequirement, VaultChange, VaultChangeBatch,
+    VaultChangeSource, VaultScanner, VaultStorage,
 };
 pub use vault::Vault;
 pub use workspace::{

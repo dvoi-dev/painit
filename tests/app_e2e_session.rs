@@ -15,7 +15,7 @@ use std::sync::Arc;
 use dvoix_core::VaultStorage as _;
 use dvoix_core::{
     ContentDigest, NoteContent, NoteFileMetadata, NoteId, NotePath, PluginId, SplitAxis, Tab,
-    UiEvent, UiPanel, VaultChange,
+    UiEvent, UiPanel, VaultChange, VaultChangeBatch,
 };
 use dvoix_platform::{FsVault, VaultLayout};
 use dvoix_ui::backend::{ChangeFeed, PluginCatalog, PluginToggle, ThemeDefinition, UiBackend};
@@ -130,9 +130,15 @@ impl UiBackend for TestBackend {
 struct NoopFeed;
 
 impl ChangeFeed for NoopFeed {
-    fn drain(&self) -> Result<Vec<VaultChange>, String> {
-        Ok(Vec::new())
+    fn drain(&self) -> Result<VaultChangeBatch, String> {
+        Ok(VaultChangeBatch::default())
     }
+
+    fn wait_changed(&self, _timeout: std::time::Duration) -> Result<VaultChangeBatch, String> {
+        Ok(VaultChangeBatch::default())
+    }
+
+    fn reseed_known_notes(&self, _notes: &[NotePath]) {}
 }
 
 #[derive(Debug)]
@@ -502,6 +508,30 @@ fn save_reports_external_deletion_with_the_real_path() {
         }
         SaveOutcome::Saved(_) => panic!("external deletion must be a conflict"),
     }
+}
+
+#[test]
+fn resync_adds_new_external_notes_and_preserves_dirty_drafts() {
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+    let gamma = NoteId::new("gamma.md").expect("gamma id");
+
+    session.open_note(alpha.clone()).expect("open alpha");
+    session.set_note_content(&alpha, "local draft\n".to_owned());
+    fs::write(directory.path().join("alpha.md"), "external version\n").expect("external edit");
+    fs::write(directory.path().join("gamma.md"), "# Gamma\n").expect("external note");
+
+    let snapshot = load_vault(backend.as_ref(), directory.path().to_path_buf())
+        .expect("rescan should load the vault");
+    let update = session
+        .apply_resync_snapshot(snapshot)
+        .expect("resync should merge");
+
+    assert!(session.index().expect("index").contains(&gamma));
+    assert_eq!(update.conflicts.len(), 1, "dirty draft must conflict");
+    assert!(session.is_dirty(&alpha));
+    assert_eq!(session.note_content(&alpha), Some("local draft\n"));
 }
 
 #[test]

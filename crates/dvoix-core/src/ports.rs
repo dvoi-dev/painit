@@ -160,6 +160,36 @@ pub enum VaultChange {
     },
 }
 
+/// Whether drained changes are complete enough to apply incrementally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResyncRequirement {
+    /// The drained batch is complete.
+    #[default]
+    None,
+    /// Events were dropped or a rescan signal was observed; callers must
+    /// rescan the vault instead of trusting the incremental batch.
+    Required,
+}
+
+/// One drained batch of filesystem changes and diagnostics.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VaultChangeBatch {
+    /// Coalesced changes observed since the previous drain.
+    pub changes: Vec<VaultChange>,
+    /// Non-fatal watcher diagnostics retained for the UI.
+    pub errors: Vec<String>,
+    /// Whether the incremental result must be replaced by a full rescan.
+    pub resync: ResyncRequirement,
+}
+
+impl VaultChangeBatch {
+    /// Returns whether the batch carries neither changes nor diagnostics.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.errors.is_empty()
+    }
+}
+
 /// Buffered source of filesystem change events.
 ///
 /// Platform watchers may push events from a background thread and buffer them
@@ -172,7 +202,7 @@ pub trait VaultChangeSource: std::fmt::Debug + Send + Sync {
     ///
     /// Returns [`VaultError::Io`] when the underlying watcher reports a terminal
     /// failure.
-    fn drain_changes(&self) -> Result<Vec<VaultChange>, VaultError>;
+    fn drain_changes(&self) -> Result<VaultChangeBatch, VaultError>;
 }
 
 #[cfg(test)]

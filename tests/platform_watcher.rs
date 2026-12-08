@@ -71,9 +71,8 @@ fn watcher_trait_drain_returns_buffered_events() {
     fs::write(directory.path().join("inbox.md"), "# Inbox\n").expect("write note");
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let changes =
-            VaultChangeSource::drain_changes(&watcher).expect("trait drain should succeed");
-        if changes.iter().any(
+        let batch = VaultChangeSource::drain_changes(&watcher).expect("trait drain should succeed");
+        if batch.changes.iter().any(
             |change| matches!(change, VaultChange::Created { path } if path.as_str() == "inbox.md"),
         ) {
             break;
@@ -115,7 +114,7 @@ fn wait_until(
         let batch = watcher
             .wait_for_change(Duration::from_millis(250))
             .expect("watcher should not fail");
-        observed.extend(batch);
+        observed.extend(batch.changes);
         if predicate(&observed) {
             return observed;
         }

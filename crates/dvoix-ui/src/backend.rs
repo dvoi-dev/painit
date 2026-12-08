@@ -8,10 +8,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use dvoix_core::{
     CapabilitySet, CommandId, ContentDigest, NoteContent, NoteFileMetadata, NotePath, PluginId,
-    UiEvent, UiPanel, VaultChange,
+    UiEvent, UiPanel, VaultChangeBatch,
 };
 
 /// Tier of an installed plugin.
@@ -167,7 +168,17 @@ pub trait ChangeFeed: Send + Sync {
     /// # Errors
     ///
     /// Returns a human-readable diagnostic when the watcher failed terminally.
-    fn drain(&self) -> Result<Vec<VaultChange>, String>;
+    fn drain(&self) -> Result<VaultChangeBatch, String>;
+
+    /// Waits up to `timeout` for the next batch, then drains it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable diagnostic when the watcher failed terminally.
+    fn wait_changed(&self, timeout: Duration) -> Result<VaultChangeBatch, String>;
+
+    /// Replaces the watcher's known-note set after a full rescan.
+    fn reseed_known_notes(&self, notes: &[NotePath]);
 }
 
 /// Filesystem, watcher, and plugin services used by the desktop UI.

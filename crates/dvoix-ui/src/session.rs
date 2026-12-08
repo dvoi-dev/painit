@@ -391,6 +391,94 @@ impl Session {
         Ok(())
     }
 
+    /// Replaces the index with a fresh scan while preserving unsaved drafts.
+    ///
+    /// New external notes are added, clean drafts reload from disk, and dirty
+    /// drafts survive with a `Modified` conflict when their disk digest moved.
+    /// The watcher's known-note set is reseeded with the resulting index.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] when no vault is open and propagates
+    /// index errors from the merge.
+    pub fn apply_resync_snapshot(
+        &mut self,
+        snapshot: VaultSnapshot,
+    ) -> Result<ExternalUpdate, SessionError> {
+        let mut update = ExternalUpdate::default();
+        update
+            .diagnostics
+            .extend(snapshot.diagnostics.iter().cloned());
+
+        let incoming: Vec<(NoteId, Note, Document)> = snapshot
+            .index
+            .notes()
+            .map(|indexed| {
+                let note = Note::new(indexed.path().clone(), indexed.content().clone());
+                let document = Document::parse(note.content().as_str(), note.title());
+                (indexed.id().clone(), note, document)
+            })
+            .collect();
+        let incoming_ids: BTreeSet<NoteId> = incoming.iter().map(|(id, _, _)| id.clone()).collect();
+
+        let removed: Vec<(NotePath, NoteId)> = {
+            let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+            context
+                .index
+                .notes()
+                .filter(|indexed| !incoming_ids.contains(indexed.id()))
+                .map(|indexed| (indexed.path().clone(), indexed.id().clone()))
+                .collect()
+        };
+
+        for (id, note, document) in incoming {
+            let digest = note.digest();
+            let path = note.path().clone();
+            let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
+            let dirty = context.drafts.get(&id).is_some_and(Draft::is_modified);
+            let draft_digest = context.drafts.get(&id).map(|draft| draft.digest);
+            context.index.upsert_note(&note, &document)?;
+            if dirty {
+                if let Some(expected) = draft_digest
+                    && expected != digest
+                {
+                    update.conflicts.push(ConflictNotice {
+                        note: id,
+                        path,
+                        kind: ConflictKind::Modified,
+                        expected,
+                        observed: digest,
+                    });
+                }
+            } else {
+                if let Some(draft) = context.drafts.get_mut(&id) {
+                    draft.reload(note.content().clone());
+                    update.reloaded.push(id.clone());
+                }
+                context.conflicts.record_loaded(&id, digest);
+            }
+        }
+
+        for (path, _id) in removed {
+            self.apply_removed(&path, &mut update);
+        }
+
+        if let Some(context) = self.vault.as_ref()
+            && let Some(feed) = context.feed.as_ref()
+        {
+            let paths: Vec<NotePath> = context
+                .index
+                .notes()
+                .map(|indexed| indexed.path().clone())
+                .collect();
+            feed.reseed_known_notes(&paths);
+        }
+        if !update.is_empty() {
+            self.status = "Resynced vault from disk".to_owned();
+        }
+        Ok(update)
+    }
+
     fn refresh_theme(&mut self) {
         self.theme = self
             .plugins

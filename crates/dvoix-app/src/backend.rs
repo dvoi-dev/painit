@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use dvoix_core::{
     CapabilityGrant, CommandId, ContentDigest, NoteContent, NoteFileMetadata, NotePath, PluginId,
-    UiEvent, UiPanel, VaultChange, VaultError,
+    UiEvent, UiPanel, VaultChange, VaultChangeBatch, VaultError,
 };
 use dvoix_platform::{FsVault, VaultLayout, VaultWatcher, WatcherOptions};
 use dvoix_plugin_host::{
@@ -360,10 +360,20 @@ impl std::fmt::Debug for WatcherFeed {
 }
 
 impl ChangeFeed for WatcherFeed {
-    fn drain(&self) -> Result<Vec<VaultChange>, String> {
+    fn drain(&self) -> Result<VaultChangeBatch, String> {
         self.watcher
             .drain_changes()
             .map_err(|error| error.to_string())
+    }
+
+    fn wait_changed(&self, timeout: Duration) -> Result<VaultChangeBatch, String> {
+        self.watcher
+            .wait_for_change(timeout)
+            .map_err(|error| error.to_string())
+    }
+
+    fn reseed_known_notes(&self, notes: &[NotePath]) {
+        self.watcher.reseed_known_notes(notes.iter().cloned());
     }
 }
 

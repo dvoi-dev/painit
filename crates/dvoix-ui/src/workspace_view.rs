@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use dvoix_core::{
     Backlink, CommandId, DeclarativeUiNode, NoteId, NotePath, Pane, PaneNode, PluginId,
-    SearchQuery, SplitAxis, Tab, TabDirection, TabId, UiEvent, UiPanel, ViewMode,
+    ResyncRequirement, SearchQuery, SplitAxis, Tab, TabDirection, TabId, UiEvent, UiPanel,
+    VaultChangeBatch, ViewMode,
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable, IntoElement,
@@ -120,6 +121,14 @@ enum FocusTarget {
     Settings,
     Conflict,
     FileTree,
+}
+
+/// State of the resync state machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResyncState {
+    Idle,
+    Running,
+    PendingFollowup,
 }
 
 /// Direction of file-tree selection movement.
@@ -291,6 +300,7 @@ pub struct WorkspaceView {
     plugin_diagnostics: Vec<String>,
     watcher_diagnostics: VecDeque<SharedString>,
     watcher_generation: u64,
+    resync_state: ResyncState,
 }
 
 impl std::fmt::Debug for WorkspaceView {
@@ -436,6 +446,7 @@ impl WorkspaceView {
             plugin_diagnostics: Vec::new(),
             watcher_diagnostics: VecDeque::new(),
             watcher_generation: 0,
+            resync_state: ResyncState::Idle,
         }
     }
 
@@ -536,18 +547,17 @@ impl WorkspaceView {
         };
         cx.spawn(async move |this, cx| {
             loop {
-                Timer::after(Duration::from_millis(750)).await;
-                let drained = feed.drain();
+                let feed = Arc::clone(&feed);
+                let drained = cx
+                    .background_spawn(async move { feed.wait_changed(Duration::from_secs(30)) })
+                    .await;
                 let keep_going = this
                     .update(cx, |this, cx| {
                         if this.watcher_generation != generation {
                             return false;
                         }
                         match drained {
-                            Ok(changes) if !changes.is_empty() => {
-                                this.handle_external_changes(changes, cx);
-                            }
-                            Ok(_changes) => {}
+                            Ok(batch) => this.handle_change_batch(batch, cx),
                             Err(error) => {
                                 this.record_watcher_diagnostic(format!("Watcher error: {error}"));
                                 this.status = format!("Watcher error: {error}");
@@ -565,13 +575,21 @@ impl WorkspaceView {
         .detach();
     }
 
-    fn handle_external_changes(
-        &mut self,
-        changes: Vec<dvoix_core::VaultChange>,
-        cx: &mut Context<Self>,
-    ) {
-        let update = self.session.apply_external_changes(changes);
+    fn handle_change_batch(&mut self, batch: VaultChangeBatch, cx: &mut Context<Self>) {
+        let resync = batch.resync == ResyncRequirement::Required;
+        let had_errors = !batch.errors.is_empty();
+        for diagnostic in batch.errors {
+            self.record_watcher_diagnostic(diagnostic);
+        }
+        let update = self.session.apply_external_changes(batch.changes);
         if update.is_empty() {
+            if had_errors {
+                self.status = "Vault watcher reported an issue".to_owned();
+                cx.notify();
+            }
+            if resync {
+                self.request_resync(cx);
+            }
             return;
         }
         for diagnostic in update.diagnostics {
@@ -587,6 +605,63 @@ impl WorkspaceView {
         self.sync_file_selection();
         for conflict in update.conflicts {
             self.queue_conflict(conflict, cx);
+        }
+        if resync {
+            self.request_resync(cx);
+        }
+        cx.notify();
+    }
+
+    fn request_resync(&mut self, cx: &mut Context<Self>) {
+        if self.resync_state == ResyncState::Running {
+            self.resync_state = ResyncState::PendingFollowup;
+            return;
+        }
+        let Some(root) = self.session.vault().map(|vault| vault.root().to_path_buf()) else {
+            self.resync_state = ResyncState::Idle;
+            return;
+        };
+        self.resync_state = ResyncState::Running;
+        let backend = Arc::clone(&self.backend);
+        let task = cx.background_spawn(async move { load_vault(backend.as_ref(), root) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| this.finish_resync(result, cx));
+        })
+        .detach();
+    }
+
+    fn finish_resync(
+        &mut self,
+        result: Result<VaultSnapshot, SessionError>,
+        cx: &mut Context<Self>,
+    ) {
+        let followup = self.resync_state == ResyncState::PendingFollowup;
+        self.resync_state = ResyncState::Idle;
+        match result {
+            Ok(snapshot) => match self.session.apply_resync_snapshot(snapshot) {
+                Ok(update) => {
+                    for diagnostic in update.diagnostics {
+                        self.record_watcher_diagnostic(diagnostic);
+                    }
+                    self.status = self.session.status().to_owned();
+                    let active = self.session.active_note().cloned();
+                    if active.is_some_and(|note| {
+                        update.reloaded.contains(&note) || update.removed.contains(&note)
+                    }) {
+                        self.sync_editor(cx);
+                    }
+                    self.sync_file_selection();
+                    for conflict in update.conflicts {
+                        self.queue_conflict(conflict, cx);
+                    }
+                }
+                Err(error) => self.record_watcher_diagnostic(format!("Resync failed: {error}")),
+            },
+            Err(error) => self.record_watcher_diagnostic(format!("Resync failed: {error}")),
+        }
+        if followup {
+            self.request_resync(cx);
         }
         cx.notify();
     }
