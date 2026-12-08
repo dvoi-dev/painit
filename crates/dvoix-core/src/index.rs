@@ -1548,8 +1548,42 @@ mod tests {
         assert_eq!(index.generation(), 1);
         insert(&mut index, "alpha.md", "changed\n");
         assert_eq!(index.generation(), 2);
-        index.remove_note(&alpha).expect("remove");
+
+        let beta = insert(&mut index, "beta.md", "other\n");
         assert_eq!(index.generation(), 3);
+
+        // Failed operations must not bump the generation.
+        let missing_id = NoteId::new("missing.md").unwrap();
+        assert!(matches!(
+            index.remove_note(&missing_id),
+            Err(IndexError::NoteNotFound(_))
+        ));
+        assert_eq!(index.generation(), 3);
+
+        let target = NotePath::parse("gamma.md").unwrap();
+        let beta_path = NotePath::parse("beta.md").unwrap();
+        let renamed_doc = Document::parse("changed\n", "gamma");
+        assert!(matches!(
+            index.rename_note(&missing_id, &target, &renamed_doc),
+            Err(IndexError::NoteNotFound(_))
+        ));
+        assert_eq!(index.generation(), 3);
+
+        assert!(matches!(
+            index.rename_note(&alpha, &beta_path, &renamed_doc),
+            Err(IndexError::PathConflict { .. })
+        ));
+        assert_eq!(index.generation(), 3);
+
+        let renamed = index
+            .rename_note(&alpha, &target, &renamed_doc)
+            .expect("rename");
+        assert_eq!(index.generation(), 4);
+
+        index.remove_note(&renamed).expect("remove renamed");
+        assert_eq!(index.generation(), 5);
+        index.remove_note(&beta).expect("remove beta");
+        assert_eq!(index.generation(), 6);
     }
 
     #[test]

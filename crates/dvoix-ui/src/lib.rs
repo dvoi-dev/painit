@@ -118,7 +118,11 @@ pub fn launch_app(
             let view = cx.new(|cx| WorkspaceView::new(cx, Arc::clone(&backend)));
             let close_view = view.clone();
             window.on_window_should_close(cx, move |_window, cx| {
-                if close_view.read(cx).has_unsaved_changes() {
+                let should_intercept = {
+                    let view = close_view.read(cx);
+                    view.has_unsaved_changes() || view.has_active_conflict()
+                };
+                if should_intercept {
                     close_view.update(cx, WorkspaceView::request_close_window);
                     false
                 } else {

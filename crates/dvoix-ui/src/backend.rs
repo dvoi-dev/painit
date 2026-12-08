@@ -268,6 +268,21 @@ pub trait UiBackend: Send + Sync + 'static {
     /// Returns a diagnostic when the plugin cannot be loaded or stopped.
     fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), String>;
 
+    /// Toggles a plugin and returns the refreshed catalog from `roots`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic when the plugin cannot be loaded or stopped.
+    fn toggle_plugin_and_discover(
+        &self,
+        id: &PluginId,
+        toggle: PluginToggle,
+        roots: &[PathBuf],
+    ) -> Result<PluginCatalog, String> {
+        self.set_plugin_enabled(id, toggle)?;
+        Ok(self.discover_plugins(roots))
+    }
+
     /// Dispatches a command registered by an enabled Wasm plugin.
     ///
     /// # Errors

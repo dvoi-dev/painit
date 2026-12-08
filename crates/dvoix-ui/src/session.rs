@@ -140,12 +140,25 @@ impl ExternalUpdate {
     }
 }
 
+/// Cache key identifying the active vault, index, and plugin catalog state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VaultCacheKey {
+    /// Monotonic epoch incremented on every [`Session::apply_snapshot`].
+    pub vault_epoch: u64,
+    /// Active vault index generation, or `0` when no vault is open.
+    pub index_generation: u64,
+    /// Monotonic generation incremented whenever the plugin catalog changes.
+    pub plugin_generation: u64,
+}
+
 /// Loaded vault snapshot produced on a background worker.
 pub struct VaultSnapshot {
     /// Vault descriptor.
     pub vault: Vault,
     /// Fully populated index.
     pub index: VaultIndex,
+    /// Discovered plugin catalog for the vault and global plugin roots.
+    pub plugins: PluginCatalog,
     /// Non-fatal notes that could not be read.
     pub diagnostics: Vec<String>,
 }
@@ -156,6 +169,7 @@ impl std::fmt::Debug for VaultSnapshot {
             .debug_struct("VaultSnapshot")
             .field("vault", &self.vault)
             .field("note_count", &self.index.len())
+            .field("plugin_count", &self.plugins.plugins.len())
             .field("diagnostics", &self.diagnostics)
             .finish()
     }
@@ -167,6 +181,7 @@ struct Draft {
     saved: NoteContent,
     content: String,
     digest: ContentDigest,
+    revision: u64,
 }
 
 impl Draft {
@@ -176,6 +191,7 @@ impl Draft {
             saved: content.clone(),
             content: content.into_string(),
             digest,
+            revision: 1,
         }
     }
 
@@ -183,11 +199,26 @@ impl Draft {
         self.content.as_str() != self.saved.as_str()
     }
 
+    fn set_content(&mut self, content: String) {
+        if self.content != content {
+            self.content = content;
+            self.revision = next_revision(self.revision);
+        }
+    }
+
     fn reload(&mut self, content: NoteContent) {
+        if self.content != content.as_str() {
+            self.revision = next_revision(self.revision);
+        }
         self.digest = content.digest();
         self.content = content.as_str().to_owned();
         self.saved = content;
     }
+}
+
+const fn next_revision(current: u64) -> u64 {
+    let next = current.wrapping_add(1);
+    if next == 0 { 1 } else { next }
 }
 
 /// One open vault and its index, drafts, and watcher.
@@ -208,6 +239,8 @@ pub struct Session {
     plugins: PluginCatalog,
     theme: ThemeDefinition,
     status: String,
+    vault_epoch: u64,
+    plugin_generation: u64,
 }
 
 impl std::fmt::Debug for Session {
@@ -238,6 +271,8 @@ impl Session {
             plugins,
             theme,
             status: "Ready".to_owned(),
+            vault_epoch: 0,
+            plugin_generation: 1,
         }
     }
 
@@ -280,6 +315,25 @@ impl Session {
     #[must_use]
     pub fn vault_generation(&self) -> u64 {
         self.index().map_or(0, VaultIndex::generation)
+    }
+
+    /// Returns a cache key covering the vault epoch, index generation, and plugin generation.
+    #[must_use]
+    pub fn cache_key(&self) -> VaultCacheKey {
+        VaultCacheKey {
+            vault_epoch: self.vault_epoch,
+            index_generation: self.vault_generation(),
+            plugin_generation: self.plugin_generation,
+        }
+    }
+
+    /// Returns the content revision for an open draft, or `0` when none is loaded.
+    #[must_use]
+    pub fn note_revision(&self, id: &NoteId) -> u64 {
+        self.vault
+            .as_ref()
+            .and_then(|context| context.drafts.get(id))
+            .map_or(0, |draft| draft.revision)
     }
 
     /// Returns the discovered plugin catalog.
@@ -430,10 +484,10 @@ impl Session {
             feed,
             diagnostics,
         });
-        self.refresh_plugins();
+        self.vault_epoch = self.vault_epoch.wrapping_add(1);
+        self.apply_plugin_catalog(snapshot.plugins);
         let note_count = self.vault.as_ref().map_or(0, |context| context.index.len());
         self.status = format!("Opened vault with {note_count} notes");
-        self.refresh_theme();
         Ok(())
     }
 
@@ -533,12 +587,38 @@ impl Session {
             .unwrap_or_default();
     }
 
+    /// Returns the plugin search roots for the active vault (if any) and global root.
+    #[must_use]
+    pub fn plugin_roots(&self) -> Vec<PathBuf> {
+        self.backend.plugin_roots(self.vault_root())
+    }
+
+    /// Applies a discovered plugin catalog and refreshes the active theme.
+    pub fn apply_plugin_catalog(&mut self, catalog: PluginCatalog) {
+        self.plugins = catalog;
+        self.plugin_generation = self.plugin_generation.wrapping_add(1);
+        self.refresh_theme();
+    }
+
+    /// Applies a refreshed plugin catalog after an asynchronous plugin toggle.
+    pub fn finish_plugin_toggle(
+        &mut self,
+        id: &PluginId,
+        toggle: PluginToggle,
+        catalog: PluginCatalog,
+    ) {
+        self.apply_plugin_catalog(catalog);
+        self.status = match toggle {
+            PluginToggle::Enable => format!("Enabled plugin {id}"),
+            PluginToggle::Disable => format!("Disabled plugin {id}"),
+        };
+    }
+
     /// Discovers plugins for the active vault and global plugin roots.
     pub fn refresh_plugins(&mut self) {
-        let roots = self
-            .backend
-            .plugin_roots(self.vault.as_ref().map(|context| context.vault.root()));
-        self.plugins = self.backend.discover_plugins(&roots);
+        let roots = self.plugin_roots();
+        let catalog = self.backend.discover_plugins(&roots);
+        self.apply_plugin_catalog(catalog);
     }
 
     /// Opens a note in the focused pane, loading its draft if necessary.
@@ -600,7 +680,7 @@ impl Session {
             let Some(draft) = context.drafts.get_mut(note) else {
                 return;
             };
-            draft.content = content;
+            draft.set_content(content);
             draft.is_modified()
         };
         let tab_ids: Vec<TabId> = self
@@ -1393,15 +1473,12 @@ impl Session {
         id: &PluginId,
         toggle: PluginToggle,
     ) -> Result<(), SessionError> {
-        self.backend
-            .set_plugin_enabled(id, toggle)
+        let roots = self.plugin_roots();
+        let catalog = self
+            .backend
+            .toggle_plugin_and_discover(id, toggle, &roots)
             .map_err(SessionError::Backend)?;
-        self.refresh_plugins();
-        self.refresh_theme();
-        self.status = match toggle {
-            PluginToggle::Enable => format!("Enabled plugin {id}"),
-            PluginToggle::Disable => format!("Disabled plugin {id}"),
-        };
+        self.finish_plugin_toggle(id, toggle, catalog);
         Ok(())
     }
 
@@ -1499,9 +1576,12 @@ pub fn load_vault(backend: &dyn UiBackend, root: PathBuf) -> Result<VaultSnapsho
             Err(error) => diagnostics.push(format!("{}: {error}", path.as_str())),
         }
     }
+    let roots = backend.plugin_roots(Some(&root));
+    let plugins = backend.discover_plugins(&roots);
     Ok(VaultSnapshot {
         vault,
         index,
+        plugins,
         diagnostics,
     })
 }

@@ -36,7 +36,9 @@
 
 ### 3.2 Note Authoring, Linking & Navigation
 3. **Create, open, edit, and save notes:** Users create notes from the file tree or Command Palette, edit Markdown with full UTF-8 / IME / Unicode support, and persist changes atomically (write temp file + flush + rename) so sudden crashes never leave half-written notes.
-4. **Source & live-preview Markdown modes:** Users toggle cleanly between plain Markdown source editing and live/rendered preview with support for headings, lists, task checkboxes (`- [ ]`), code blocks, blockquotes, links, and inline formatting.
+4. **Source & live-preview Markdown modes:** Users toggle cleanly between plain Markdown source editing and live/rendered preview.
+   - **MVP preview supported subset:** YAML frontmatter & leading UTF-8 BOM stripped, ATX headings (`#`–`######`), paragraphs, horizontal rules (`---`/`***`/`___`), blockquotes (`>`), fenced code blocks (`` ``` ``/`~~~` with optional language label), unordered (`-`/`*`/`+`) and ordered (`1.` to start/interrupt, `N.` to continue) lists with nested indentation, read-only task checkboxes (`- [ ]`, `- [x]`), inline code (`` `...` ``), bold (`**...**`), italic (`*...*`), and clickable `[[wikilinks]]` / `[[target|label]]`.
+   - **Deferred beyond MVP preview:** setext headings, standard inline Markdown links (`[text](url)`), images, strikethrough (`~~...~~`), backslash escapes, tables, nested inline formatting, and interactive checkbox toggling.
 5. **Wikilinks, backlinks & tags:**
    - Typing `[[` triggers fast fuzzy autocomplete across vault note titles, relative paths, and frontmatter aliases.
    - Following a `[[note]]` or `[[note#heading]]` link opens the target note (or creates it if missing when confirmed).
