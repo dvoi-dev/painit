@@ -123,7 +123,9 @@ impl<'de> Deserialize<'de> for NoteId {
 ///
 /// Paths use `/` separators on every platform and always end in `.md`
 /// (case-insensitive). Absolute paths, empty components, `.`/`..` traversal,
-/// and control characters are rejected at construction time.
+/// control characters, Windows drive prefixes and alternate data stream
+/// separators (`:`), reserved filename characters, trailing dots or spaces, and
+/// Windows reserved device names are rejected at construction time.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NotePath(String);
 
@@ -137,7 +139,9 @@ impl NotePath {
     ///
     /// Returns [`VaultError::InvalidNotePath`] when the path is empty, absolute,
     /// contains a `.` or `..` component, contains an empty component, contains
-    /// control characters, or does not end in `.md`.
+    /// control characters or Windows-reserved characters, uses a drive prefix
+    /// or alternate data stream separator, ends a component with a dot or
+    /// space, uses a reserved device name, or does not end in `.md`.
     pub fn parse(path: &str) -> Result<Self, VaultError> {
         let normalized = path.replace('\\', "/");
         validate_note_path(path, &normalized)?;
@@ -202,19 +206,26 @@ impl NotePath {
     /// # Errors
     ///
     /// Returns [`VaultError::InvalidNotePath`] when `stem` is empty, contains a
-    /// path separator or control characters, or when the resulting path is not
+    /// path separator, control characters, `:`, or a Windows reserved
+    /// character, ends with a dot or space, or when the resulting path is not
     /// valid.
     pub fn with_file_stem(&self, stem: &str) -> Result<Self, VaultError> {
         if stem.trim().is_empty()
             || stem.contains('/')
             || stem.contains('\\')
+            || stem.contains(':')
             || stem == "."
             || stem == ".."
+            || stem.ends_with('.')
+            || stem.ends_with(' ')
+            || stem
+                .chars()
+                .any(|character| matches!(character, '<' | '>' | '"' | '|' | '?' | '*'))
             || stem.chars().any(char::is_control)
         {
             return Err(VaultError::InvalidNotePath {
                 path: stem.to_owned(),
-                reason: "file stem must not be empty or contain path separators",
+                reason: "file stem must not be empty or contain invalid characters",
             });
         }
         let candidate = self.0.rsplit_once('/').map_or_else(
@@ -263,13 +274,6 @@ fn validate_note_path(original: &str, normalized: &str) -> Result<(), VaultError
     if normalized.starts_with('/') {
         return Err(fail("path must be vault-relative"));
     }
-    if normalized
-        .split('/')
-        .next()
-        .is_some_and(|first| first.len() == 2 && first.ends_with(':'))
-    {
-        return Err(fail("path must be vault-relative"));
-    }
     if normalized.ends_with('/') {
         return Err(fail("path must name a file, not a directory"));
     }
@@ -284,6 +288,21 @@ fn validate_note_path(original: &str, normalized: &str) -> Result<(), VaultError
         if component == "." || component == ".." {
             return Err(fail("path must not contain `.` or `..` components"));
         }
+        if component.contains(':') {
+            return Err(fail("path must not contain `:` or drive prefixes"));
+        }
+        if component
+            .chars()
+            .any(|character| matches!(character, '<' | '>' | '"' | '|' | '?' | '*'))
+        {
+            return Err(fail("path contains reserved filename characters"));
+        }
+        if component.ends_with('.') || component.ends_with(' ') {
+            return Err(fail("path components must not end with a dot or space"));
+        }
+        if is_windows_reserved_device_name(component) {
+            return Err(fail("path must not use a reserved device name"));
+        }
     }
 
     let file_name = normalized
@@ -292,14 +311,37 @@ fn validate_note_path(original: &str, normalized: &str) -> Result<(), VaultError
     let Some((stem, extension)) = file_name.rsplit_once('.') else {
         return Err(fail("note path must end in `.md`"));
     };
-    if stem.is_empty() {
+    if stem.trim().is_empty() {
         return Err(fail("note file name must not be empty"));
+    }
+    if stem.ends_with('.') || stem.ends_with(' ') {
+        return Err(fail("note file name must not end with a dot or space"));
     }
     if !extension.eq_ignore_ascii_case("md") {
         return Err(fail("note path must end in `.md`"));
     }
 
     Ok(())
+}
+
+/// Returns whether `component` names a reserved Windows device.
+///
+/// Windows resolves these names case-insensitively and ignores any suffix after
+/// the first dot, so `NUL.md` and `com1.draft.md` are just as reserved as
+/// `NUL`. Trailing spaces are already rejected separately, but trimming here
+/// keeps the check correct in isolation.
+fn is_windows_reserved_device_name(component: &str) -> bool {
+    const RESERVED: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    let Some(stem) = component.split('.').next() else {
+        return false;
+    };
+    let stem = stem.trim_end();
+    RESERVED
+        .iter()
+        .any(|reserved| stem.eq_ignore_ascii_case(reserved))
 }
 
 /// UTF-8 Markdown source for a single note.
@@ -596,6 +638,25 @@ mod tests {
             "note.txt",
             ".md",
             "C:/note.md",
+            "C:note.md",
+            "c:dir/note.md",
+            "dir/C:note.md",
+            "note:stream.md",
+            "NUL.md",
+            "con.md",
+            "sub/LPT1.md",
+            "COM9.foo.md",
+            "dir./note.md",
+            "dir /note.md",
+            "note .md",
+            "note..md",
+            " .md",
+            "bad<name>.md",
+            "bad>name.md",
+            "bad\"name.md",
+            "bad|name.md",
+            "bad?name.md",
+            "bad*name.md",
         ] {
             assert!(
                 NotePath::parse(invalid).is_err(),
@@ -610,6 +671,18 @@ mod tests {
         let renamed = path.with_file_stem("beta").expect("rename should parse");
         assert_eq!(renamed.as_str(), "projects/beta.md");
         assert!(path.with_file_stem("../beta").is_err());
+
+        let root = NotePath::parse("alpha.md").expect("path should parse");
+        for invalid in ["C:x", "NUL", "name ", "name.", "bad<name>", "bad:name"] {
+            assert!(
+                path.with_file_stem(invalid).is_err(),
+                "`{invalid}` should be rejected as a file stem"
+            );
+            assert!(
+                root.with_file_stem(invalid).is_err(),
+                "`{invalid}` should be rejected as a root file stem"
+            );
+        }
     }
 
     #[test]

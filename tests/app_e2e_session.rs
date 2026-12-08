@@ -17,7 +17,7 @@ use dvoix_core::{
     ContentDigest, NoteContent, NoteFileMetadata, NoteId, NotePath, PluginId, UiEvent, UiPanel,
     VaultChange,
 };
-use dvoix_platform::FsVault;
+use dvoix_platform::{FsVault, VaultLayout};
 use dvoix_ui::backend::{ChangeFeed, PluginCatalog, PluginToggle, ThemeDefinition, UiBackend};
 use dvoix_ui::session::{
     ConflictKind, ConflictResolution, SaveMode, SaveOutcome, Session, load_vault,
@@ -29,8 +29,9 @@ struct TestBackend;
 
 impl UiBackend for TestBackend {
     fn create_vault(&self, root: &Path) -> Result<(), String> {
-        fs::create_dir_all(root).map_err(|error| error.to_string())?;
-        fs::create_dir_all(root.join(".dvoix")).map_err(|error| error.to_string())
+        VaultLayout::create(root)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
     }
 
     fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, String> {
@@ -207,7 +208,10 @@ impl UiBackend for FailingWriteBackend {
 
 fn fixture_vault() -> (TempDir, Arc<dyn UiBackend>) {
     let directory = TempDir::new().expect("temporary vault");
-    fs::create_dir_all(directory.path().join(".dvoix")).expect("metadata directory");
+    VaultLayout::new(directory.path())
+        .expect("layout")
+        .ensure_directories()
+        .expect("metadata directories");
     fs::write(
         directory.path().join("alpha.md"),
         "# Alpha\n\nA note with #tag and a [[beta]] link.\n",
@@ -489,4 +493,24 @@ fn dirty_external_rename_keeps_the_local_draft_until_resolved() {
         )
         .expect("keep the local draft");
     assert_eq!(read(directory.path(), "renamed.md"), "local draft\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn create_vault_rejects_escaped_metadata_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let directory = TempDir::new().expect("temporary parent");
+    let outside = TempDir::new().expect("outside directory");
+    let root = directory.path().join("vault");
+    fs::create_dir(&root).expect("vault root");
+    symlink(outside.path(), root.join(".dvoix")).expect("escape symlink");
+
+    assert!(TestBackend.create_vault(&root).is_err());
+    assert_eq!(
+        fs::read_dir(outside.path())
+            .expect("outside directory")
+            .count(),
+        0
+    );
 }

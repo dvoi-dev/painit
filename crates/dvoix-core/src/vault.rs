@@ -69,8 +69,12 @@ impl Vault {
 
     /// Resolves a validated note path against the vault root.
     ///
-    /// [`crate::note::NotePath`] guarantees that the input is relative and free
-    /// of traversal, so joining cannot escape the vault root.
+    /// [`crate::note::NotePath`] guarantees that the input is a logical
+    /// relative path without traversal components, drive prefixes, or Windows
+    /// alternate data stream separators, so joining cannot lexically escape the
+    /// vault root. Operating-system indirection through symlinks is not part of
+    /// this domain guarantee; `dvoix-platform` (`VaultLayout` and `FsVault`)
+    /// enforces symlink containment at the filesystem boundary.
     #[must_use]
     pub fn resolve(&self, path: &crate::note::NotePath) -> PathBuf {
         self.root.join(path.to_path_buf())

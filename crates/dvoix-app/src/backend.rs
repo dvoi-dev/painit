@@ -15,7 +15,7 @@ use dvoix_core::{
     CapabilityGrant, CommandId, ContentDigest, NoteContent, NoteFileMetadata, NotePath, PluginId,
     UiEvent, UiPanel, VaultChange,
 };
-use dvoix_platform::{FsVault, VaultWatcher, WatcherOptions};
+use dvoix_platform::{FsVault, VaultLayout, VaultWatcher, WatcherOptions};
 use dvoix_plugin_host::{
     DeclarativeExtension, PluginDescriptor, PluginHost, PluginLimits, PluginTier as HostTier,
     WasmPlugin,
@@ -79,13 +79,17 @@ impl DesktopBackend {
     fn vault(root: &Path) -> Result<FsVault, String> {
         FsVault::new(root).map_err(|error| error.to_string())
     }
+
+    fn initialize_vault(root: &Path) -> Result<(), String> {
+        VaultLayout::create(root)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
 }
 
 impl UiBackend for DesktopBackend {
     fn create_vault(&self, root: &Path) -> Result<(), String> {
-        std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
-        std::fs::create_dir_all(root.join(".dvoix")).map_err(|error| error.to_string())?;
-        Ok(())
+        Self::initialize_vault(root)
     }
 
     fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, String> {
@@ -387,4 +391,45 @@ fn declarative_details(extension: &DeclarativeExtension) -> Vec<String> {
 #[must_use]
 pub(crate) fn global_plugin_root(data_dir: &Path) -> PathBuf {
     data_dir.join("plugins")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::DesktopBackend;
+
+    #[test]
+    fn create_vault_initializes_new_root_and_metadata_directories() {
+        let directory = TempDir::new().expect("temporary parent");
+        let root = directory.path().join("nested/vault");
+
+        DesktopBackend::initialize_vault(&root).expect("create vault");
+
+        assert!(root.is_dir());
+        assert!(root.join(".dvoix").is_dir());
+        assert!(root.join(".dvoix/plugins").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_vault_rejects_escaped_metadata_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let directory = TempDir::new().expect("temporary parent");
+        let outside = TempDir::new().expect("outside directory");
+        let root = directory.path().join("vault");
+        fs::create_dir(&root).expect("vault root");
+        symlink(outside.path(), root.join(".dvoix")).expect("escape symlink");
+
+        assert!(DesktopBackend::initialize_vault(&root).is_err());
+        assert_eq!(
+            fs::read_dir(outside.path())
+                .expect("outside directory")
+                .count(),
+            0
+        );
+    }
 }
