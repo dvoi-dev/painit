@@ -19,10 +19,22 @@ pub enum VaultError {
     /// The requested vault path was empty.
     #[error("vault path must not be empty")]
     EmptyPath,
-    /// No directory exists at the requested vault path.
-    #[error("vault directory `{path}` does not exist")]
+    /// No directory or note exists at the requested path.
+    #[error("vault path `{path}` does not exist")]
     NotFound {
         /// Path that could not be found.
+        path: PathBuf,
+    },
+    /// A note file did not contain valid UTF-8 text.
+    #[error("note `{path}` is not valid UTF-8")]
+    NotUtf8 {
+        /// Path to the non-UTF-8 note file.
+        path: PathBuf,
+    },
+    /// A destination path already exists where overwriting is forbidden.
+    #[error("path `{path}` already exists")]
+    AlreadyExists {
+        /// Path that already exists.
         path: PathBuf,
     },
     /// A vault identifier was empty or contained control characters.
