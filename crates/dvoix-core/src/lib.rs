@@ -42,7 +42,7 @@ pub use ports::{
 pub use vault::Vault;
 pub use workspace::{
     CursorPosition, DirtyState, EditHistory, Pane, PaneId, PaneNode, SplitAxis, SplitContainer,
-    Tab, TabId, ViewMode, Workspace,
+    Tab, TabDirection, TabId, ViewMode, Workspace,
 };
 
 /// Human-readable application name shared by every crate.

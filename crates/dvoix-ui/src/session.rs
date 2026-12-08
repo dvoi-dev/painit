@@ -972,16 +972,9 @@ impl Session {
                 .record_loaded(&new_id, renamed_content.0.digest());
         }
 
-        let tab_ids: Vec<TabId> = self
-            .workspace
-            .tabs()
-            .filter(|tab| tab.note() == from)
-            .map(Tab::id)
-            .collect();
-        for tab in tab_ids {
-            let _removed = self.workspace.close_tab(tab);
+        if self.workspace.retarget_tabs(from, &new_id, &title) == 0 {
+            self.workspace.open_note(new_id.clone(), title)?;
         }
-        self.workspace.open_note(new_id.clone(), title)?;
         self.status = format!("Renamed note to {}", new_path.as_str());
         Ok(new_id)
     }
@@ -1244,16 +1237,13 @@ impl Session {
             context.conflicts.record_loaded(&new_id, note.digest());
         }
 
-        let tab_ids: Vec<TabId> = self
+        if self
             .workspace
-            .tabs()
-            .filter(|tab| tab.note() == &old_id)
-            .map(Tab::id)
-            .collect();
-        for tab in tab_ids {
-            let _removed = self.workspace.close_tab(tab);
+            .retarget_tabs(&old_id, &new_id, &document.title)
+            == 0
+        {
+            let _opened = self.workspace.open_note(new_id.clone(), document.title);
         }
-        let _opened = self.workspace.open_note(new_id.clone(), document.title);
         if conflict.is_none() {
             update.reloaded.push(new_id);
         }

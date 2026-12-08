@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use dvoix_core::VaultStorage as _;
 use dvoix_core::{
-    ContentDigest, NoteContent, NoteFileMetadata, NoteId, NotePath, PluginId, UiEvent, UiPanel,
-    VaultChange,
+    ContentDigest, NoteContent, NoteFileMetadata, NoteId, NotePath, PluginId, SplitAxis, Tab,
+    UiEvent, UiPanel, VaultChange,
 };
 use dvoix_platform::{FsVault, VaultLayout};
 use dvoix_ui::backend::{ChangeFeed, PluginCatalog, PluginToggle, ThemeDefinition, UiBackend};
@@ -374,6 +374,38 @@ fn rename_keeps_open_backlink_drafts_in_sync_with_the_conflict_tracker() {
     assert!(
         matches!(outcome, SaveOutcome::Saved(_)),
         "the rewritten draft must not report a stale conflict"
+    );
+}
+
+#[test]
+fn rename_retargets_tabs_in_every_pane() {
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+    let gamma = NoteId::new("gamma.md").expect("gamma id");
+
+    session.open_note(alpha.clone()).expect("open alpha");
+    let pane = session
+        .workspace_mut()
+        .split(
+            SplitAxis::Horizontal,
+            Some((alpha.clone(), "Alpha".to_owned())),
+        )
+        .expect("split pane");
+    let split_tab = session
+        .workspace()
+        .find_tab_in_pane(pane, &alpha)
+        .expect("alpha tab in the split pane");
+
+    session
+        .rename_note(&alpha, NotePath::parse("gamma.md").expect("gamma path"))
+        .expect("rename should succeed");
+
+    assert_eq!(session.workspace().find_tabs_by_note(&gamma).len(), 2);
+    assert!(session.workspace().find_tabs_by_note(&alpha).is_empty());
+    assert_eq!(
+        session.workspace().tab(split_tab).map(Tab::note),
+        Some(&gamma)
     );
 }
 

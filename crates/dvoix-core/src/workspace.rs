@@ -74,6 +74,15 @@ pub enum SplitAxis {
     Vertical,
 }
 
+/// Direction for moving focus across workspace tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabDirection {
+    /// Move forward in pane-tree tab order, wrapping around.
+    Next,
+    /// Move backward in pane-tree tab order, wrapping around.
+    Previous,
+}
+
 /// One-based cursor position inside a note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CursorPosition {
@@ -133,6 +142,12 @@ impl Tab {
 
     /// Updates the display title.
     pub fn set_title(&mut self, title: impl Into<String>) {
+        self.title = title.into();
+    }
+
+    /// Retargets the tab to a different note while keeping its presentation.
+    pub fn retarget(&mut self, note: NoteId, title: impl Into<String>) {
+        self.note = note;
         self.title = title.into();
     }
 
@@ -430,10 +445,32 @@ impl Workspace {
         self.tabs().count()
     }
 
-    /// Returns the tab already showing `note`, if any.
+    /// Returns the first tab showing `note` in pane-tree order, if any.
     #[must_use]
     pub fn find_tab_by_note(&self, note: &NoteId) -> Option<TabId> {
         self.tabs().find(|tab| tab.note() == note).map(Tab::id)
+    }
+
+    /// Returns the tab showing `note` inside `pane`, if any.
+    ///
+    /// Each pane hosts at most one tab per note; the same note may appear in
+    /// multiple panes.
+    #[must_use]
+    pub fn find_tab_in_pane(&self, pane: PaneId, note: &NoteId) -> Option<TabId> {
+        self.pane(pane)?
+            .tabs
+            .iter()
+            .find(|tab| tab.note() == note)
+            .map(Tab::id)
+    }
+
+    /// Returns every tab showing `note` across all panes in tree order.
+    #[must_use]
+    pub fn find_tabs_by_note(&self, note: &NoteId) -> Vec<TabId> {
+        self.tabs()
+            .filter(|tab| tab.note() == note)
+            .map(Tab::id)
+            .collect()
     }
 
     /// Opens a note in the focused pane.
@@ -465,7 +502,7 @@ impl Workspace {
         if self.pane(pane_id).is_none() {
             return Err(WorkspaceError::PaneNotFound(pane_id));
         }
-        if let Some(existing) = self.find_tab_by_note(&note) {
+        if let Some(existing) = self.find_tab_in_pane(pane_id, &note) {
             self.activate_tab(existing)?;
             return Ok(existing);
         }
@@ -586,6 +623,70 @@ impl Workspace {
         }
         self.focused = new_id;
         Ok(new_id)
+    }
+
+    /// Retargets every tab showing `from` to `to` in place.
+    ///
+    /// Tab order, active state, view mode, and cursor are preserved. When a
+    /// pane already shows `to`, the duplicate `from` tab is removed from that
+    /// pane instead so the one-tab-per-note-per-pane invariant holds.
+    ///
+    /// Returns the number of `from` tabs that were handled (retargeted or
+    /// removed), so callers can open a fresh tab only when none existed.
+    pub fn retarget_tabs(&mut self, from: &NoteId, to: &NoteId, title: &str) -> usize {
+        if from == to {
+            return 0;
+        }
+        let pane_ids: Vec<PaneId> = self.panes().iter().map(|pane| pane.id()).collect();
+        let mut handled: usize = 0;
+        for pane_id in pane_ids {
+            let has_from = self
+                .pane(pane_id)
+                .is_some_and(|pane| pane.tabs.iter().any(|tab| tab.note() == from));
+            if !has_from {
+                continue;
+            }
+            self.checkpoint();
+            let Some(pane) = find_pane_mut(&mut self.root, pane_id) else {
+                continue;
+            };
+            if pane.tabs.iter().any(|tab| tab.note() == to) {
+                handled = handled
+                    .saturating_add(pane.tabs.iter().filter(|tab| tab.note() == from).count());
+                pane.tabs.retain(|tab| tab.note() != from);
+                if pane
+                    .active
+                    .is_some_and(|active| !pane.tabs.iter().any(|tab| tab.id == active))
+                {
+                    pane.active = pane.tabs.first().map(Tab::id);
+                }
+            } else {
+                for tab in &mut pane.tabs {
+                    if tab.note() == from {
+                        tab.retarget(to.clone(), title);
+                        handled = handled.saturating_add(1);
+                    }
+                }
+            }
+        }
+        handled
+    }
+
+    /// Returns the tab adjacent to the focused tab in pane-tree order.
+    ///
+    /// Wraps around and returns `None` when fewer than two tabs are open.
+    #[must_use]
+    pub fn adjacent_tab(&self, direction: TabDirection) -> Option<TabId> {
+        let focused = self.focused_tab().map(Tab::id)?;
+        let mut stats = TabOrderStats::default();
+        walk_tab_order(&self.root, focused, &mut stats);
+        if stats.count < 2 || !stats.seen {
+            return None;
+        }
+        match direction {
+            TabDirection::Next => stats.after.or(stats.first),
+            TabDirection::Previous => stats.prev.or(stats.last),
+        }
     }
 
     /// Focuses a pane.
@@ -752,6 +853,45 @@ fn collect_panes<'a>(node: &'a PaneNode, panes: &mut Vec<&'a Pane>) {
     }
 }
 
+/// Running tab-order statistics used by [`Workspace::adjacent_tab`].
+#[derive(Debug, Default)]
+struct TabOrderStats {
+    count: usize,
+    first: Option<TabId>,
+    last: Option<TabId>,
+    prev: Option<TabId>,
+    after: Option<TabId>,
+    seen: bool,
+}
+
+/// Walks tabs in pane-tree order without allocating.
+fn walk_tab_order(node: &PaneNode, focused: TabId, stats: &mut TabOrderStats) {
+    match node {
+        PaneNode::Leaf(pane) => {
+            for tab in &pane.tabs {
+                stats.count = stats.count.saturating_add(1);
+                if stats.first.is_none() {
+                    stats.first = Some(tab.id);
+                }
+                if stats.seen {
+                    if stats.after.is_none() {
+                        stats.after = Some(tab.id);
+                    }
+                } else if tab.id == focused {
+                    stats.seen = true;
+                } else {
+                    stats.prev = Some(tab.id);
+                }
+                stats.last = Some(tab.id);
+            }
+        }
+        PaneNode::Split(split) => {
+            walk_tab_order(&split.first, focused, stats);
+            walk_tab_order(&split.second, focused, stats);
+        }
+    }
+}
+
 /// Returns the first leaf pane identifier in the tree.
 fn first_pane_id(node: &PaneNode) -> Option<PaneId> {
     match node {
@@ -851,7 +991,9 @@ fn collapse_path(node: &mut PaneNode, path: &[bool]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{CursorPosition, EditHistory, PaneId, SplitAxis, Tab, ViewMode, Workspace};
+    use super::{
+        CursorPosition, EditHistory, PaneId, SplitAxis, Tab, TabDirection, ViewMode, Workspace,
+    };
     use crate::error::WorkspaceError;
     use crate::note::NoteId;
 
@@ -976,15 +1118,88 @@ mod tests {
     }
 
     #[test]
-    fn opening_in_an_unknown_pane_does_not_activate_a_foreign_tab() {
+    fn opening_in_a_pane_is_pane_local_and_validates_the_pane() {
+        let mut workspace = Workspace::new();
+        let alpha = note("alpha.md");
+        let first = workspace
+            .open_note(alpha.clone(), "Alpha")
+            .expect("open alpha");
+        let pane = workspace
+            .split(
+                SplitAxis::Horizontal,
+                Some((note("beta.md"), "Beta".to_owned())),
+            )
+            .expect("split");
+
+        let second = workspace
+            .open_note_in_pane(pane, alpha.clone(), "Alpha")
+            .expect("open alpha in the second pane");
+        assert_ne!(first, second, "split panes may show the same note");
+        assert_eq!(workspace.tab_count(), 3);
+        assert_eq!(workspace.find_tab_in_pane(PaneId(1), &alpha), Some(first));
+        assert_eq!(workspace.find_tab_in_pane(pane, &alpha), Some(second));
+        assert_eq!(workspace.find_tabs_by_note(&alpha).len(), 2);
+
+        assert!(matches!(
+            workspace.open_note_in_pane(PaneId(99), note("gamma.md"), "Gamma"),
+            Err(WorkspaceError::PaneNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn adjacent_tab_wraps_and_needs_two_tabs() {
         let mut workspace = Workspace::new();
         let alpha = workspace
             .open_note(note("alpha.md"), "Alpha")
             .expect("open alpha");
-        assert!(matches!(
-            workspace.open_note_in_pane(PaneId(99), note("alpha.md"), "Alpha"),
-            Err(WorkspaceError::PaneNotFound(_))
-        ));
-        assert_eq!(workspace.focused_tab().map(Tab::id), Some(alpha));
+        assert_eq!(workspace.adjacent_tab(TabDirection::Next), None);
+
+        let beta = workspace
+            .open_note(note("beta.md"), "Beta")
+            .expect("open beta");
+        assert_eq!(workspace.adjacent_tab(TabDirection::Next), Some(alpha));
+        assert_eq!(workspace.adjacent_tab(TabDirection::Previous), Some(alpha));
+
+        let gamma = workspace
+            .open_note(note("gamma.md"), "Gamma")
+            .expect("open gamma");
+        assert_eq!(workspace.focused_tab().map(Tab::id), Some(gamma));
+        assert_eq!(workspace.adjacent_tab(TabDirection::Next), Some(alpha));
+        assert_eq!(workspace.adjacent_tab(TabDirection::Previous), Some(beta));
+    }
+
+    #[test]
+    fn retarget_tabs_preserves_every_pane_and_resolves_collisions() {
+        let mut workspace = Workspace::new();
+        let alpha = note("alpha.md");
+        let gamma = note("gamma.md");
+        let first = workspace
+            .open_note(alpha.clone(), "Alpha")
+            .expect("open alpha");
+        let pane = workspace
+            .split(
+                SplitAxis::Horizontal,
+                Some((alpha.clone(), "Alpha".to_owned())),
+            )
+            .expect("split");
+        let second = workspace.find_tab_in_pane(pane, &alpha).expect("alpha tab");
+
+        assert_eq!(workspace.retarget_tabs(&alpha, &gamma, "Gamma"), 2);
+        assert_eq!(workspace.tab(first).map(Tab::note), Some(&gamma));
+        assert_eq!(workspace.tab(second).map(Tab::note), Some(&gamma));
+        assert_eq!(workspace.tab(first).map(Tab::title), Some("Gamma"));
+        assert_eq!(workspace.find_tabs_by_note(&gamma).len(), 2);
+
+        let delta = note("delta.md");
+        let _extra = workspace
+            .open_note_in_pane(pane, delta.clone(), "Delta")
+            .expect("open delta");
+        assert_eq!(
+            workspace.retarget_tabs(&gamma, &delta, "Delta"),
+            2,
+            "the pane that already showed delta drops its duplicate"
+        );
+        assert_eq!(workspace.find_tabs_by_note(&delta).len(), 2);
+        assert!(workspace.find_tabs_by_note(&gamma).is_empty());
     }
 }

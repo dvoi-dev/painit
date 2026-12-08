@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use dvoix_core::{
     Backlink, CommandId, DeclarativeUiNode, NoteId, NotePath, Pane, PaneNode, PluginId,
-    SearchQuery, SplitAxis, Tab, TabId, UiEvent, UiPanel, ViewMode,
+    SearchQuery, SplitAxis, Tab, TabDirection, TabId, UiEvent, UiPanel, ViewMode,
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable, IntoElement,
@@ -120,13 +120,6 @@ enum FocusTarget {
     Settings,
     Conflict,
     FileTree,
-}
-
-/// Direction of tab cycling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TabStep {
-    Next,
-    Previous,
 }
 
 /// Direction of file-tree selection movement.
@@ -716,7 +709,13 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        self.open_note(note, cx);
+        self.session.ensure_draft(&note);
+        self.file_selection = Some(note);
+        self.overlay = Overlay::None;
+        self.sync_editor(cx);
+        self.pending_focus = Some(self.note_focus_target());
+        self.status = self.session.status().to_owned();
+        cx.notify();
     }
 
     fn close_tab(&mut self, tab: TabId, note: &NoteId, cx: &mut Context<Self>) {
@@ -914,26 +913,17 @@ impl WorkspaceView {
         self.close_tab(tab.id(), tab.note(), cx);
     }
 
-    fn cycle_tab(&mut self, step: TabStep, cx: &mut Context<Self>) {
-        let tabs: Vec<(TabId, NoteId)> = self
-            .session
-            .workspace()
-            .tabs()
-            .map(|tab| (tab.id(), tab.note().clone()))
-            .collect();
-        if tabs.len() < 2 {
+    fn cycle_tab(&mut self, direction: TabDirection, cx: &mut Context<Self>) {
+        if self.session.workspace().tab_count() == 0 {
+            self.status = "No tab is open".to_owned();
+            cx.notify();
             return;
         }
-        let current = self.session.workspace().focused_tab().map(Tab::id);
-        let index = current
-            .and_then(|id| tabs.iter().position(|(tab, _)| *tab == id))
-            .unwrap_or(0);
-        let next = if step == TabStep::Next {
-            index.saturating_add(1) % tabs.len()
-        } else {
-            index.saturating_add(tabs.len()).saturating_sub(1) % tabs.len()
+        let workspace = self.session.workspace();
+        let Some(tab) = workspace.adjacent_tab(direction) else {
+            return;
         };
-        if let Some((tab, note)) = tabs.get(next).cloned() {
+        if let Some(note) = workspace.tab(tab).map(|tab| tab.note().clone()) {
             self.activate_tab(tab, note, cx);
         }
     }
@@ -1090,8 +1080,8 @@ impl WorkspaceView {
             CoreCommand::SplitRight => self.split_pane(SplitAxis::Horizontal, cx),
             CoreCommand::SplitDown => self.split_pane(SplitAxis::Vertical, cx),
             CoreCommand::CloseTab => self.close_focused_tab(cx),
-            CoreCommand::NextTab => self.cycle_tab(TabStep::Next, cx),
-            CoreCommand::PreviousTab => self.cycle_tab(TabStep::Previous, cx),
+            CoreCommand::NextTab => self.cycle_tab(TabDirection::Next, cx),
+            CoreCommand::PreviousTab => self.cycle_tab(TabDirection::Previous, cx),
             CoreCommand::Settings => self.open_settings(cx),
             CoreCommand::RenameActiveNote => self.open_rename_dialog(cx),
             CoreCommand::FocusFileTree => self.prepare_file_tree_focus(cx),
@@ -1680,7 +1670,7 @@ impl WorkspaceView {
     }
 
     fn next_tab_action(&mut self, _: &NextTab, _window: &mut Window, cx: &mut Context<Self>) {
-        self.cycle_tab(TabStep::Next, cx);
+        self.cycle_tab(TabDirection::Next, cx);
     }
 
     fn previous_tab_action(
@@ -1689,7 +1679,7 @@ impl WorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.cycle_tab(TabStep::Previous, cx);
+        self.cycle_tab(TabDirection::Previous, cx);
     }
 
     fn palette_up(&mut self, _: &PaletteUp, _window: &mut Window, cx: &mut Context<Self>) {
