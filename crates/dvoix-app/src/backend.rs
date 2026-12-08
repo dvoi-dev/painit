@@ -32,7 +32,15 @@ pub(crate) struct DesktopBackend {
     plugin_host: PluginHost,
     global_plugin_root: PathBuf,
     runtime: Mutex<PluginRuntime>,
+    vaults: Mutex<BTreeMap<PathBuf, FsVault>>,
 }
+
+/// Maximum number of opened vaults whose validated layout stays cached.
+///
+/// The desktop UI normally works with one vault at a time, but vault switching
+/// should not repeatedly canonicalize the same roots; a small bound keeps the
+/// cache from growing with every directory the user ever opens.
+const MAX_CACHED_VAULTS: usize = 4;
 
 impl std::fmt::Debug for DesktopBackend {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -56,11 +64,23 @@ struct PluginRuntime {
 impl DesktopBackend {
     /// Creates a backend around an initialized plugin host.
     #[must_use]
-    pub(crate) fn new(plugin_host: PluginHost, global_plugin_root: PathBuf) -> Self {
+    pub(crate) fn new(mut plugin_host: PluginHost, global_plugin_root: PathBuf) -> Self {
+        // Persisted Wasm component artifacts live next to the plugin data
+        // directory so the first launch after installation pays compilation
+        // once and later launches deserialize the cached component.
+        let component_cache = global_plugin_root
+            .parent()
+            .map_or_else(
+                || global_plugin_root.join("cache"),
+                |parent| parent.join("cache"),
+            )
+            .join("components");
+        plugin_host.set_component_cache_dir(component_cache);
         Self {
             plugin_host,
             global_plugin_root,
             runtime: Mutex::new(PluginRuntime::default()),
+            vaults: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -88,8 +108,35 @@ impl DesktopBackend {
             .map_err(|_| "plugin runtime lock was poisoned".to_owned())
     }
 
-    fn vault(root: &Path) -> Result<FsVault, String> {
-        FsVault::new(root).map_err(|error| error.to_string())
+    fn vault(&self, root: &Path) -> Result<FsVault, String> {
+        if let Some(vault) = self.cached_vault(root) {
+            return Ok(vault);
+        }
+        let vault = FsVault::new(root).map_err(|error| error.to_string())?;
+        let mut vaults = match self.vaults.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        // Another thread may have validated the same root while this call was
+        // canonicalizing it; keep the first cached instance.
+        if let Some(existing) = vaults.get(root) {
+            return Ok(existing.clone());
+        }
+        if vaults.len() >= MAX_CACHED_VAULTS
+            && let Some(evicted) = vaults.keys().next().cloned()
+        {
+            vaults.remove(&evicted);
+        }
+        vaults.insert(root.to_path_buf(), vault.clone());
+        Ok(vault)
+    }
+
+    fn cached_vault(&self, root: &Path) -> Option<FsVault> {
+        let vaults = match self.vaults.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        vaults.get(root).cloned()
     }
 
     fn initialize_vault(root: &Path) -> Result<(), String> {
@@ -105,12 +152,12 @@ impl UiBackend for DesktopBackend {
     }
 
     fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, String> {
-        let vault = Self::vault(root)?;
+        let vault = self.vault(root)?;
         vault.scan().map_err(|error| error.to_string())
     }
 
     fn read_note(&self, root: &Path, path: &NotePath) -> Result<NoteContent, String> {
-        Self::vault(root)?
+        self.vault(root)?
             .read(path)
             .map_err(|error| error.to_string())
     }
@@ -121,19 +168,19 @@ impl UiBackend for DesktopBackend {
         path: &NotePath,
         content: &NoteContent,
     ) -> Result<ContentDigest, String> {
-        Self::vault(root)?
+        self.vault(root)?
             .write_atomically(path, content)
             .map_err(|error| error.to_string())
     }
 
     fn rename_note(&self, root: &Path, from: &NotePath, to: &NotePath) -> Result<(), String> {
-        Self::vault(root)?
+        self.vault(root)?
             .rename(from, to)
             .map_err(|error| error.to_string())
     }
 
     fn remove_note(&self, root: &Path, path: &NotePath) -> Result<(), String> {
-        Self::vault(root)?
+        self.vault(root)?
             .remove(path)
             .map_err(|error| error.to_string())
     }
@@ -143,7 +190,7 @@ impl UiBackend for DesktopBackend {
         root: &Path,
         path: &NotePath,
     ) -> Result<Option<NoteFileMetadata>, String> {
-        match Self::vault(root)?.metadata(path) {
+        match self.vault(root)?.metadata(path) {
             Ok(metadata) => Ok(Some(metadata)),
             Err(VaultError::NotFound { .. }) => Ok(None),
             Err(error) => Err(error.to_string()),
