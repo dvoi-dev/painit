@@ -257,6 +257,7 @@ pub struct VaultIndex {
     tag_index: BTreeMap<String, BTreeSet<NoteId>>,
     backlinks: BTreeMap<NoteId, Vec<Backlink>>,
     pending: BTreeMap<String, BTreeSet<NoteId>>,
+    resolved_by_key: BTreeMap<String, BTreeSet<NoteId>>,
 }
 
 impl VaultIndex {
@@ -582,16 +583,46 @@ impl VaultIndex {
             .insert(entry.path.as_str().to_owned(), entry.id.clone());
 
         self.resolve_outgoing(&mut entry);
-        let keys = match_keys(&entry);
+        let added_keys = match_keys(&entry);
+        let id = entry.id.clone();
         self.notes.insert(entry.id.clone(), entry);
+        self.re_resolve_for_added_keys(&id, &added_keys);
+    }
 
-        let mut pending_sources = BTreeSet::new();
-        for key in keys {
-            if let Some(sources) = self.pending.remove(&key) {
-                pending_sources.extend(sources);
+    /// Re-resolves pending and previously-resolved sources for newly added keys.
+    fn re_resolve_for_added_keys(&mut self, inserted_id: &NoteId, added_keys: &[String]) {
+        let mut sources = BTreeSet::new();
+        for key in added_keys {
+            if let Some(pending) = self.pending.remove(key) {
+                sources.extend(pending);
+            }
+            if self.resolve_link(key).as_ref() != Some(inserted_id) {
+                continue;
+            }
+            let Some(previous) = self.resolved_by_key.get(key) else {
+                continue;
+            };
+            for source_id in previous {
+                if source_id == inserted_id {
+                    continue;
+                }
+                let Some(source) = self.notes.get(source_id) else {
+                    continue;
+                };
+                if source
+                    .links
+                    .iter()
+                    .zip(&source.resolved)
+                    .any(|(link, resolved)| {
+                        normalize_name(&link.target) == *key
+                            && resolved.as_ref() != Some(inserted_id)
+                    })
+                {
+                    sources.insert(source_id.clone());
+                }
             }
         }
-        for source in pending_sources {
+        for source in sources {
             self.reindex_source(&source);
         }
     }
@@ -617,6 +648,15 @@ impl VaultIndex {
                 self.backlinks.remove(target);
             }
         }
+        for (link, target) in entry.links.iter().zip(&entry.resolved) {
+            if target.is_some() {
+                remove_key(
+                    &mut self.resolved_by_key,
+                    &normalize_name(&link.target),
+                    &entry.id,
+                );
+            }
+        }
         self.remove_pending_source(&entry.id);
     }
 
@@ -639,6 +679,13 @@ impl VaultIndex {
                     .entry(target_id.clone())
                     .or_default()
                     .push(make_backlink(entry, link));
+                let key = normalize_name(&link.target);
+                if !key.is_empty() {
+                    self.resolved_by_key
+                        .entry(key)
+                        .or_default()
+                        .insert(entry.id.clone());
+                }
             } else {
                 let key = normalize_name(&link.target);
                 if !key.is_empty() {
@@ -1228,5 +1275,46 @@ mod tests {
                 .and_then(|backlink| backlink.heading.as_deref()),
             Some("Details")
         );
+    }
+
+    #[test]
+    fn inserting_a_higher_priority_note_reranks_existing_links() {
+        let mut index = VaultIndex::new();
+        let stem_only = insert(&mut index, "notes/beta.md", "body\n");
+        let source = insert(&mut index, "source.md", "See [[beta]].\n");
+        assert_eq!(index.resolve_link("beta"), Some(stem_only.clone()));
+
+        let path_note = insert(&mut index, "beta.md", "body\n");
+        assert_eq!(index.resolve_link("beta"), Some(path_note.clone()));
+        assert_eq!(
+            index
+                .outgoing_links(&source)
+                .expect("source")
+                .first()
+                .and_then(|entry| entry.1),
+            Some(&path_note)
+        );
+        assert_eq!(index.backlinks(&path_note).expect("path note").len(), 1);
+        assert_eq!(index.backlinks(&stem_only).expect("stem note").len(), 0);
+    }
+
+    #[test]
+    fn same_tier_ties_rerank_to_the_smallest_note_id() {
+        let mut index = VaultIndex::new();
+        let late = insert(&mut index, "notes/z/beta.md", "body\n");
+        let source = insert(&mut index, "source.md", "See [[beta]].\n");
+        assert_eq!(index.resolve_link("beta"), Some(late.clone()));
+
+        let early = insert(&mut index, "notes/a/beta.md", "body\n");
+        assert_eq!(index.resolve_link("beta"), Some(early.clone()));
+        assert_eq!(
+            index
+                .outgoing_links(&source)
+                .expect("source")
+                .first()
+                .and_then(|entry| entry.1),
+            Some(&early)
+        );
+        assert_eq!(index.backlinks(&late).expect("late").len(), 0);
     }
 }
