@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use dvoix_core::CursorPosition;
 use gpui::{
     App, Bounds, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
@@ -95,6 +96,8 @@ pub enum TextAreaEvent {
     Changed {
         /// New content.
         content: String,
+        /// Generation assigned by the last `load_content_with_generation`.
+        generation: u64,
     },
     /// Enter was pressed in single-line mode.
     Submitted {
@@ -270,6 +273,7 @@ pub struct TextArea {
     last_lines: Vec<gpui::ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    generation: u64,
     shape_dirty: bool,
     reveal: RevealRequest,
     scroll_handle: gpui::ScrollHandle,
@@ -315,6 +319,7 @@ impl TextArea {
             last_lines: Vec::new(),
             last_bounds: None,
             is_selecting: false,
+            generation: 0,
             shape_dirty: true,
             reveal: RevealRequest::None,
             scroll_handle: gpui::ScrollHandle::new(),
@@ -339,6 +344,29 @@ impl TextArea {
         self.mode
     }
 
+    /// Returns the caret as a one-based line/column position.
+    #[must_use]
+    pub fn cursor_position(&self) -> CursorPosition {
+        let (line, column) = self.line_column(self.cursor);
+        CursorPosition {
+            line: u32::try_from(line).unwrap_or(u32::MAX).saturating_add(1),
+            column: u32::try_from(column).unwrap_or(u32::MAX).saturating_add(1),
+        }
+    }
+
+    /// Moves the caret to a one-based line/column position.
+    pub fn set_cursor_position(&mut self, position: CursorPosition, cx: &mut Context<Self>) {
+        let line = usize::try_from(position.line.saturating_sub(1)).unwrap_or(usize::MAX);
+        let column = usize::try_from(position.column.saturating_sub(1)).unwrap_or(usize::MAX);
+        let start = self.line_start_for(line);
+        let (_, end) = self.line_bounds(start);
+        let target = self.floor_boundary(start.saturating_add(column).min(end));
+        self.cursor = target;
+        self.anchor = target;
+        self.reveal = RevealRequest::EnsureCaretVisible;
+        cx.notify();
+    }
+
     /// Returns the selection range in byte offsets.
     #[must_use]
     pub fn selection_range(&self) -> Range<usize> {
@@ -356,6 +384,17 @@ impl TextArea {
     /// Used when a tab is loaded; user-driven edits go through the action or IME
     /// handlers and do emit [`TextAreaEvent::Changed`].
     pub fn load_content(&mut self, content: impl Into<String>, cx: &mut Context<Self>) {
+        self.load_content_with_generation(content, 0, cx);
+    }
+
+    /// Replaces content and tags subsequent change events with `generation`.
+    pub fn load_content_with_generation(
+        &mut self,
+        content: impl Into<String>,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.generation = generation;
         let normalized = normalize_for_mode(self.mode, &content.into()).into_owned();
         self.content = normalized;
         self.shape_dirty = true;
@@ -519,6 +558,7 @@ impl TextArea {
     fn emit_changed(&self, cx: &mut Context<Self>) {
         cx.emit(TextAreaEvent::Changed {
             content: self.content.clone(),
+            generation: self.generation,
         });
     }
 

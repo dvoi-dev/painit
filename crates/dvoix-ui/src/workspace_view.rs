@@ -97,6 +97,14 @@ enum Overlay {
     Conflict,
     Dialog(DialogMode),
     CreateLink(String),
+    ConfirmUnsaved(UnsavedAction),
+}
+
+/// Pending file action that required an unsaved-changes confirmation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UnsavedAction {
+    CloseTab { tab: TabId, note: NoteId },
+    CloseWindow,
 }
 
 /// Input dialog purpose.
@@ -119,6 +127,7 @@ enum FocusTarget {
     Replace,
     Settings,
     Conflict,
+    ConfirmUnsaved,
     FileTree,
 }
 
@@ -308,6 +317,9 @@ pub struct WorkspaceView {
     watcher_diagnostics: VecDeque<SharedString>,
     watcher_generation: u64,
     plugin_epoch: u64,
+    loaded_note: Option<NoteId>,
+    loaded_tab: Option<TabId>,
+    editor_generation: u64,
     resync_state: ResyncState,
 }
 
@@ -382,7 +394,7 @@ impl WorkspaceView {
         subscriptions.push(cx.subscribe(
             &search_input,
             |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
-                if let TextAreaEvent::Changed { content } = event {
+                if let TextAreaEvent::Changed { content, .. } = event {
                     this.search_query = content.clone();
                     cx.notify();
                 }
@@ -456,6 +468,9 @@ impl WorkspaceView {
             watcher_diagnostics: VecDeque::new(),
             watcher_generation: 0,
             plugin_epoch: 0,
+            loaded_note: None,
+            loaded_tab: None,
+            editor_generation: 0,
             resync_state: ResyncState::Idle,
         }
     }
@@ -741,31 +756,60 @@ impl WorkspaceView {
     }
 
     fn on_editor_event(&mut self, event: &TextAreaEvent, cx: &mut Context<Self>) {
-        if let TextAreaEvent::Changed { content } = event {
-            if let Some(note) = self.session.active_note().cloned() {
-                self.session.set_note_content(&note, content.clone());
-                self.status = if self.session.is_dirty(&note) {
-                    "Unsaved changes".to_owned()
-                } else {
-                    self.session.status().to_owned()
-                };
+        if let TextAreaEvent::Changed {
+            content,
+            generation,
+        } = event
+        {
+            if *generation != self.editor_generation {
+                return;
             }
+            let Some(loaded) = self.loaded_note.clone() else {
+                return;
+            };
+            if self.session.active_note() != Some(&loaded) {
+                return;
+            }
+            self.session.set_note_content(&loaded, content.clone());
+            self.status = if self.session.is_dirty(&loaded) {
+                "Unsaved changes".to_owned()
+            } else {
+                self.session.status().to_owned()
+            };
             self.link_index = 0;
             cx.notify();
         }
     }
 
     fn sync_editor(&mut self, cx: &mut Context<Self>) {
-        let content = self
+        if let Some(tab_id) = self.loaded_tab
+            && let Some(tab) = self.session.workspace_mut().tab_mut(tab_id)
+        {
+            let cursor = self.editor.read(cx).cursor_position();
+            tab.set_cursor(Some(cursor));
+        }
+        let next_tab = self
             .session
-            .active_note()
+            .workspace()
+            .focused_tab()
+            .map(|tab| (tab.id(), tab.cursor()));
+        let loaded = self.session.active_note().cloned();
+        let content = loaded
+            .as_ref()
             .and_then(|note| self.session.note_content(note).map(ToOwned::to_owned))
             .unwrap_or_default();
+        self.loaded_note = loaded;
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        let generation = self.editor_generation;
         let colors = TextAreaColors::from_theme(&self.theme);
         self.editor.update(cx, |editor, cx| {
             editor.set_colors(colors, cx);
-            editor.load_content(content, cx);
+            editor.load_content_with_generation(content, generation, cx);
+            if let Some((_, Some(cursor))) = next_tab {
+                editor.set_cursor_position(cursor, cx);
+            }
         });
+        self.loaded_tab = next_tab.map(|(tab, _)| tab);
     }
 
     fn apply_theme_to_inputs(&mut self, cx: &mut Context<Self>) {
@@ -826,8 +870,15 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
-        if self.session.is_dirty(note) {
-            self.status = "Save the note before closing its tab".to_owned();
+        if self.session.is_dirty(note)
+            && self.session.workspace().find_tabs_by_note(note).len() <= 1
+        {
+            self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::CloseTab {
+                tab,
+                note: note.clone(),
+            });
+            self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
+            self.status = "Save changes before closing?".to_owned();
             cx.notify();
             return;
         }
@@ -1124,7 +1175,8 @@ impl WorkspaceView {
             | Overlay::Settings
             | Overlay::Conflict
             | Overlay::Dialog(_)
-            | Overlay::CreateLink(_) => Vec::new(),
+            | Overlay::CreateLink(_)
+            | Overlay::ConfirmUnsaved(_) => Vec::new(),
         }
     }
 
@@ -1292,7 +1344,8 @@ impl WorkspaceView {
             | Overlay::Welcome
             | Overlay::Palette(_)
             | Overlay::Settings
-            | Overlay::Conflict => {}
+            | Overlay::Conflict
+            | Overlay::ConfirmUnsaved(_) => {}
         }
     }
 
@@ -1443,7 +1496,7 @@ impl WorkspaceView {
             let subscription = cx.subscribe(
                 &entity,
                 move |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
-                    if let TextAreaEvent::Changed { content } = event {
+                    if let TextAreaEvent::Changed { content, .. } = event {
                         this.dispatch_plugin_input(
                             plugin_id.clone(),
                             input_id.clone(),
@@ -1523,6 +1576,7 @@ impl WorkspaceView {
             FocusTarget::Replace => self.replace_input.read(cx).focus_handle(cx),
             FocusTarget::Settings => self.settings_focus.clone(),
             FocusTarget::Conflict => self.conflict_focus.clone(),
+            FocusTarget::ConfirmUnsaved => self.workspace_focus.clone(),
             FocusTarget::FileTree => self.file_tree_focus.clone(),
         };
         window.focus(&handle);
@@ -1927,11 +1981,11 @@ impl WorkspaceView {
     }
 
     fn pending_link_query(&self, cx: &mut Context<Self>) -> Option<(String, usize)> {
-        let content = self
-            .session
-            .active_note()
-            .and_then(|note| self.session.note_content(note))?;
+        if self.session.workspace().focused_tab().map(Tab::view) != Some(ViewMode::Source) {
+            return None;
+        }
         let cursor = self.editor.read(cx).cursor_offset();
+        let content = self.editor.read(cx).content().to_owned();
         let before = content.get(..cursor)?;
         let start = before.rfind("[[")?;
         let between = before.get(start.saturating_add(2)..)?;
@@ -2043,6 +2097,148 @@ impl WorkspaceView {
     ) {
         self.overlay = Overlay::None;
         self.pending_focus = Some(self.note_focus_target());
+        cx.notify();
+    }
+
+    fn confirm_unsaved_save(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(action) = self.pending_unsaved_action() else {
+            return;
+        };
+        self.overlay = Overlay::None;
+        match action {
+            UnsavedAction::CloseTab { tab, note } => {
+                match self.session.save_note(&note, SaveMode::CheckConflict) {
+                    Ok(SaveOutcome::Saved(_)) => {
+                        let _removed = self.session.close_tab(tab);
+                        self.sync_editor(cx);
+                        self.sync_file_selection();
+                        self.status = "Saved and closed tab".to_owned();
+                    }
+                    Ok(SaveOutcome::Conflict {
+                        path,
+                        kind,
+                        expected,
+                        observed,
+                    }) => {
+                        self.queue_conflict(
+                            ConflictNotice {
+                                note,
+                                path,
+                                kind,
+                                expected,
+                                observed,
+                            },
+                            cx,
+                        );
+                    }
+                    Err(error) => self.status = error.to_string(),
+                }
+            }
+            UnsavedAction::CloseWindow => {
+                let mut saved_all = true;
+                for note in self.session.dirty_notes() {
+                    match self.session.save_note(&note, SaveMode::CheckConflict) {
+                        Ok(SaveOutcome::Saved(_)) => {}
+                        Ok(SaveOutcome::Conflict {
+                            path,
+                            kind,
+                            expected,
+                            observed,
+                        }) => {
+                            saved_all = false;
+                            self.queue_conflict(
+                                ConflictNotice {
+                                    note,
+                                    path,
+                                    kind,
+                                    expected,
+                                    observed,
+                                },
+                                cx,
+                            );
+                            break;
+                        }
+                        Err(error) => {
+                            saved_all = false;
+                            self.status = error.to_string();
+                            break;
+                        }
+                    }
+                }
+                if saved_all && !self.session.has_dirty_notes() {
+                    window.remove_window();
+                }
+            }
+        }
+        self.pending_focus = Some(self.note_focus_target());
+        cx.notify();
+    }
+
+    fn confirm_unsaved_discard(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(action) = self.pending_unsaved_action() else {
+            return;
+        };
+        self.overlay = Overlay::None;
+        match action {
+            UnsavedAction::CloseTab { tab, note } => {
+                self.session.discard_draft(&note);
+                let _removed = self.session.close_tab(tab);
+                self.sync_editor(cx);
+                self.sync_file_selection();
+                self.status = "Discarded changes and closed tab".to_owned();
+            }
+            UnsavedAction::CloseWindow => {
+                self.session.discard_all_drafts();
+                window.remove_window();
+            }
+        }
+        self.pending_focus = Some(self.note_focus_target());
+        cx.notify();
+    }
+
+    fn confirm_unsaved_cancel(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlay = Overlay::None;
+        self.pending_focus = Some(self.note_focus_target());
+        self.status = self.session.status().to_owned();
+        cx.notify();
+    }
+
+    fn pending_unsaved_action(&self) -> Option<UnsavedAction> {
+        match self.overlay.clone() {
+            Overlay::ConfirmUnsaved(action) => Some(action),
+            _ => None,
+        }
+    }
+
+    /// Returns whether any open draft has unsaved edits.
+    #[must_use]
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.session.has_dirty_notes()
+    }
+
+    /// Shows the confirmation dialog before the window is closed.
+    pub fn request_close_window(&mut self, cx: &mut Context<Self>) {
+        if !self.session.has_dirty_notes() {
+            return;
+        }
+        self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::CloseWindow);
+        self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
+        self.status = "Save changes before closing?".to_owned();
         cx.notify();
     }
 
@@ -3080,6 +3276,7 @@ impl WorkspaceView {
             Overlay::Palette(mode) => self.render_palette(mode, cx),
             Overlay::Settings => self.render_settings(cx),
             Overlay::Conflict => self.render_conflict(cx),
+            Overlay::ConfirmUnsaved(action) => self.render_confirm_unsaved(&action, cx),
             Overlay::Dialog(mode) => self.render_dialog(&mode, cx),
             Overlay::CreateLink(target) => self.render_create_link(&target, cx),
         };
@@ -3495,6 +3692,69 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    fn render_confirm_unsaved(&self, action: &UnsavedAction, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let description = match action {
+            UnsavedAction::CloseTab { note, .. } => format!(
+                "{} has unsaved changes. Save before closing this tab?",
+                self.session
+                    .note_title(note)
+                    .unwrap_or_else(|| note.as_str())
+            ),
+            UnsavedAction::CloseWindow => {
+                "The window has unsaved notes. Save them before closing?".to_owned()
+            }
+        };
+        div()
+            .id("confirm-unsaved-card")
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .w(px(520.0))
+            .p(px(18.0))
+            .rounded_lg()
+            .bg(theme.panel)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.foreground)
+                    .child("Unsaved changes"),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.foreground)
+                    .child(description),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(self.action_button(
+                        "unsaved-cancel",
+                        "Cancel",
+                        cx.listener(Self::confirm_unsaved_cancel),
+                    ))
+                    .child(self.action_button(
+                        "unsaved-discard",
+                        "Discard",
+                        cx.listener(Self::confirm_unsaved_discard),
+                    ))
+                    .child(self.action_button(
+                        "unsaved-save",
+                        "Save",
+                        cx.listener(Self::confirm_unsaved_save),
+                    )),
+            )
+            .into_any_element()
+    }
+
     fn render_dialog(&self, mode: &DialogMode, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let (title, prompt) = match mode {
@@ -3761,6 +4021,7 @@ fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         Overlay::Palette(_) => Some(FocusTarget::Palette),
         Overlay::Settings => Some(FocusTarget::Settings),
         Overlay::Conflict => Some(FocusTarget::Conflict),
+        Overlay::ConfirmUnsaved(_) => Some(FocusTarget::ConfirmUnsaved),
         Overlay::Dialog(_) => Some(FocusTarget::Dialog),
         Overlay::CreateLink(_) => Some(FocusTarget::Workspace),
     }

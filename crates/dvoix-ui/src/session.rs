@@ -348,6 +348,46 @@ impl Session {
             .is_some_and(Draft::is_modified)
     }
 
+    /// Returns every note with unsaved local edits.
+    #[must_use]
+    pub fn dirty_notes(&self) -> Vec<NoteId> {
+        self.vault.as_ref().map_or_else(Vec::new, |context| {
+            context
+                .drafts
+                .iter()
+                .filter(|(_, draft)| draft.is_modified())
+                .map(|(note, _)| note.clone())
+                .collect()
+        })
+    }
+
+    /// Returns whether any open draft has unsaved edits.
+    #[must_use]
+    pub fn has_dirty_notes(&self) -> bool {
+        !self.dirty_notes().is_empty()
+    }
+
+    /// Drops the local draft for `note`, restoring the indexed content.
+    pub fn discard_draft(&mut self, note: &NoteId) {
+        let Some(context) = self.vault.as_mut() else {
+            return;
+        };
+        if let Some(indexed) = context.index.note(note) {
+            let content = indexed.content().clone();
+            if let Some(draft) = context.drafts.get_mut(note) {
+                draft.reload(content);
+            }
+        }
+        self.mark_tabs_clean(note);
+    }
+
+    /// Drops every unsaved draft.
+    pub fn discard_all_drafts(&mut self) {
+        for note in self.dirty_notes() {
+            self.discard_draft(&note);
+        }
+    }
+
     /// Returns the display title for a note.
     #[must_use]
     pub fn note_title(&self, note: &NoteId) -> Option<&str> {

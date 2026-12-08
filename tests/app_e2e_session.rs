@@ -535,6 +535,25 @@ fn resync_adds_new_external_notes_and_preserves_dirty_drafts() {
 }
 
 #[test]
+fn dirty_notes_can_be_listed_and_discarded() {
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+    session.open_note(alpha.clone()).expect("open alpha");
+    let original = session.note_content(&alpha).map(ToOwned::to_owned);
+    session.set_note_content(&alpha, "local draft\n".to_owned());
+    assert_eq!(session.dirty_notes(), vec![alpha.clone()]);
+    assert!(session.has_dirty_notes());
+
+    session.discard_draft(&alpha);
+    assert!(!session.has_dirty_notes());
+    assert_eq!(
+        session.note_content(&alpha).map(ToOwned::to_owned),
+        original
+    );
+}
+
+#[test]
 fn reopening_a_conflicted_note_does_not_reset_the_conflict_baseline() {
     let (directory, backend) = fixture_vault();
     let mut session = open_session(&directory, &backend);
