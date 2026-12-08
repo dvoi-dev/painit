@@ -29,15 +29,20 @@ jobs:
           fi
 
   rust-checks:
-    name: Rust Checks
+    name: Rust Checks (${{ matrix.os }})
     needs: repo-hygiene
     if: needs.repo-hygiene.outputs.has_cargo == 'true'
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
       - name: Install Linux GUI build dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -74,3 +79,17 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check
+
+  security-audit:
+    name: Security Audit
+    needs: repo-hygiene
+    if: needs.repo-hygiene.outputs.has_cargo == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Audit RustSec advisories
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
