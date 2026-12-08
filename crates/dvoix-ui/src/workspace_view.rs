@@ -131,6 +131,9 @@ enum FocusTarget {
     FileTree,
 }
 
+/// Maximum retained watcher diagnostics.
+const MAX_WATCHER_DIAGNOSTICS: usize = 32;
+
 /// Which plugin panels a refresh should rebuild.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PanelRefreshScope {
@@ -697,7 +700,6 @@ impl WorkspaceView {
         if self.watcher_diagnostics.contains(&message) {
             return;
         }
-        const MAX_WATCHER_DIAGNOSTICS: usize = 32;
         if self.watcher_diagnostics.len() >= MAX_WATCHER_DIAGNOSTICS {
             let _dropped = self.watcher_diagnostics.pop_front();
         }
@@ -907,8 +909,7 @@ impl WorkspaceView {
             return;
         };
         // Commit any open IME composition before the draft is written.
-        self.editor
-            .update(cx, |editor, cx| editor.commit_preedit(cx));
+        self.editor.update(cx, TextArea::commit_preedit);
         match self.session.save_note(&note, SaveMode::CheckConflict) {
             Ok(SaveOutcome::Saved(_digest)) => {
                 self.status = self.session.status().to_owned();
@@ -1435,7 +1436,7 @@ impl WorkspaceView {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.apply_plugin_panel(plugin, epoch, result, cx)
+                this.apply_plugin_panel(plugin, epoch, result, cx);
             });
         })
         .detach();
@@ -1566,7 +1567,7 @@ impl WorkspaceView {
             return;
         };
         let handle = match target {
-            FocusTarget::Workspace => self.workspace_focus.clone(),
+            FocusTarget::Workspace | FocusTarget::ConfirmUnsaved => self.workspace_focus.clone(),
             FocusTarget::Editor => self.editor.read(cx).focus_handle(cx),
             FocusTarget::Welcome => self.welcome_input.read(cx).focus_handle(cx),
             FocusTarget::Palette => self.palette_input.read(cx).focus_handle(cx),
@@ -1576,7 +1577,6 @@ impl WorkspaceView {
             FocusTarget::Replace => self.replace_input.read(cx).focus_handle(cx),
             FocusTarget::Settings => self.settings_focus.clone(),
             FocusTarget::Conflict => self.conflict_focus.clone(),
-            FocusTarget::ConfirmUnsaved => self.workspace_focus.clone(),
             FocusTarget::FileTree => self.file_tree_focus.clone(),
         };
         window.focus(&handle);

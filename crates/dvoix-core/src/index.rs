@@ -277,7 +277,7 @@ impl VaultIndex {
         self.generation
     }
 
-    fn bump_generation(&mut self) {
+    const fn bump_generation(&mut self) {
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -344,7 +344,7 @@ impl VaultIndex {
 
         let entry = IndexedNote::from_note(note, document);
         if let Some(old) = self.notes.remove(note.id()) {
-            self.update_existing_entry(old, entry);
+            self.update_existing_entry(&old, entry);
         } else {
             self.insert_entry(entry);
         }
@@ -612,9 +612,9 @@ impl VaultIndex {
     /// Only name tiers whose keys actually changed trigger re-resolution of
     /// incoming links, so saving a hub note's body performs no re-indexing at
     /// all while `title`/`aliases` swaps are still detected.
-    fn update_existing_entry(&mut self, old: IndexedNote, mut new: IndexedNote) {
-        self.clear_outgoing_backlinks(&old);
-        self.remove_tags(&old);
+    fn update_existing_entry(&mut self, old: &IndexedNote, mut new: IndexedNote) {
+        self.clear_outgoing_backlinks(old);
+        self.remove_tags(old);
         self.add_tags(&new);
 
         if old.path != new.path {
@@ -623,7 +623,7 @@ impl VaultIndex {
                 .insert(new.path.as_str().to_owned(), new.id.clone());
         }
 
-        let old_keys = TierKeys::from_entry(&old);
+        let old_keys = TierKeys::from_entry(old);
         let new_keys = TierKeys::from_entry(&new);
         let mut removed = BTreeSet::new();
         let mut added = BTreeSet::new();
@@ -1524,7 +1524,7 @@ mod tests {
         );
         let beta = insert(&mut index, "b.md", "---\ntitle: Beta\n---\nbody\n");
         let source = insert(&mut index, "source.md", "See [[beta]].\n");
-        assert_eq!(index.resolve_link("beta"), Some(alpha.clone()));
+        assert_eq!(index.resolve_link("beta"), Some(alpha));
 
         let (note, document) = parse("a.md", "---\ntitle: Foo\naliases: [Beta]\n---\nbody\n");
         index.upsert_note(&note, &document).expect("alpha upsert");
@@ -1562,7 +1562,10 @@ mod tests {
         );
         assert_eq!(index.pending.len(), 2);
         assert_eq!(
-            index.pending_by_source.get(&source).map(|keys| keys.len()),
+            index
+                .pending_by_source
+                .get(&source)
+                .map(std::collections::BTreeSet::len),
             Some(2)
         );
 

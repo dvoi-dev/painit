@@ -185,7 +185,7 @@ pub struct VaultChangeBatch {
 impl VaultChangeBatch {
     /// Returns whether the batch carries neither changes nor diagnostics.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.changes.is_empty() && self.errors.is_empty()
     }
 }

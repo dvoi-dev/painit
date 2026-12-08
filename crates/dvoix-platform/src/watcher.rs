@@ -166,12 +166,14 @@ impl WatcherBuffer {
         }
     }
 
-    fn drain(&self) -> Result<VaultChangeBatch, VaultError> {
+    fn drain(&self) -> VaultChangeBatch {
         let mut state = self.lock();
-        Ok(Self::take_batch(&mut state))
+        let batch = Self::take_batch(&mut state);
+        drop(state);
+        batch
     }
 
-    fn wait(&self, timeout: Duration) -> Result<VaultChangeBatch, VaultError> {
+    fn wait(&self, timeout: Duration) -> VaultChangeBatch {
         let mut state = self.lock();
         loop {
             if state.resync == ResyncRequirement::Required
@@ -183,13 +185,15 @@ impl WatcherBuffer {
             let (next, outcome) = self
                 .changed
                 .wait_timeout(state, timeout)
-                .map_err(|_| vault_io("vault watcher buffer lock was poisoned".to_owned()))?;
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state = next;
             if outcome.timed_out() {
                 break;
             }
         }
-        Ok(Self::take_batch(&mut state))
+        let batch = Self::take_batch(&mut state);
+        drop(state);
+        batch
     }
 }
 
@@ -227,12 +231,14 @@ enum PendingEntryKind {
 }
 
 impl PendingEntryKind {
-    fn matches(self, target_is_dir: bool, target_is_note: bool) -> bool {
-        match self {
-            Self::File => !target_is_dir && target_is_note,
-            Self::Directory => target_is_dir,
-            Self::Unknown => true,
-        }
+    const fn matches(self, target: Self) -> bool {
+        matches!(
+            (self, target),
+            (Self::File, Self::File)
+                | (Self::Directory, Self::Directory)
+                | (Self::Unknown, _)
+                | (_, Self::Unknown)
+        )
     }
 }
 
@@ -344,10 +350,14 @@ impl BatchAccumulator {
                     return;
                 };
                 let to_note = note_path_from_event(root, to_path);
-                let target_is_dir = is_directory(to_path);
-                if let Some(pending) =
-                    self.take_pending_from(tracker, target_is_dir, to_note.is_some())
-                {
+                let target_kind = if is_directory(to_path) {
+                    PendingEntryKind::Directory
+                } else if to_note.is_some() {
+                    PendingEntryKind::File
+                } else {
+                    PendingEntryKind::Unknown
+                };
+                if let Some(pending) = self.take_pending_from(tracker, target_kind) {
                     if is_directory(to_path) {
                         self.rename_directory(root, known, &pending.path, to_path);
                         self.import_directory(root, known, to_path);
@@ -396,21 +406,20 @@ impl BatchAccumulator {
     fn take_pending_from(
         &mut self,
         tracker: Option<usize>,
-        target_is_dir: bool,
-        target_is_note: bool,
+        target_kind: PendingEntryKind,
     ) -> Option<PendingRenameFrom> {
-        if let Some(tracker) = tracker {
-            if let Some(pending) = self.tracked_rename_from.remove(&tracker) {
-                if pending.kind.matches(target_is_dir, target_is_note) {
-                    return Some(pending);
-                }
-                self.tracked_rename_from.insert(tracker, pending);
+        if let Some(tracker) = tracker
+            && let Some(pending) = self.tracked_rename_from.remove(&tracker)
+        {
+            if pending.kind.matches(target_kind) {
+                return Some(pending);
             }
+            self.tracked_rename_from.insert(tracker, pending);
         }
         let position = self
             .queued_rename_from
             .iter()
-            .position(|pending| pending.kind.matches(target_is_dir, target_is_note))?;
+            .position(|pending| pending.kind.matches(target_kind))?;
         self.queued_rename_from.remove(position)
     }
 
@@ -680,10 +689,12 @@ fn is_directory(path: &Path) -> bool {
 fn should_forward_event(root: &Path, event: &Event) -> bool {
     match event.kind {
         EventKind::Access(_) | EventKind::Modify(ModifyKind::Metadata(_)) => false,
-        // Renames and removals must pass so directory moves and note deletions
-        // are never inferred from incomplete extension checks.
-        EventKind::Modify(ModifyKind::Name(_)) | EventKind::Remove(_) => true,
-        EventKind::Any | EventKind::Other => true,
+        // Renames, removals, and unclassified events must pass so directory
+        // moves and note deletions are never inferred from extension checks.
+        EventKind::Modify(ModifyKind::Name(_))
+        | EventKind::Remove(_)
+        | EventKind::Any
+        | EventKind::Other => true,
         EventKind::Create(_)
         | EventKind::Modify(ModifyKind::Any | ModifyKind::Data(_) | ModifyKind::Other) => event
             .paths
@@ -901,7 +912,7 @@ impl VaultWatcher {
     ///
     /// Returns [`VaultError::Io`] when the internal buffer cannot be locked.
     pub fn drain_changes(&self) -> Result<VaultChangeBatch, VaultError> {
-        self.buffer.drain()
+        Ok(self.buffer.drain())
     }
 
     /// Replaces the set of known note paths without restarting the watcher.
@@ -925,7 +936,7 @@ impl VaultWatcher {
     /// Returns [`VaultError::Io`] when the backend reported a terminal failure
     /// or the internal buffer lock was poisoned.
     pub fn wait_for_change(&self, timeout: Duration) -> Result<VaultChangeBatch, VaultError> {
-        self.buffer.wait(timeout)
+        Ok(self.buffer.wait(timeout))
     }
 }
 
@@ -955,10 +966,6 @@ impl Drop for VaultWatcher {
             warn!("vault watcher worker panicked");
         }
     }
-}
-
-fn vault_io(message: String) -> VaultError {
-    VaultError::Io(std::io::Error::other(message))
 }
 
 #[cfg(test)]
@@ -1339,7 +1346,7 @@ mod tests {
         for index in 0..40 {
             buffer.record_error(format!("error {index}"));
         }
-        let batch = buffer.drain().expect("drain should succeed");
+        let batch = buffer.drain();
         assert_eq!(batch.changes.len(), 1);
         assert_eq!(batch.resync, dvoix_core::ResyncRequirement::Required);
         assert_eq!(batch.errors.len(), super::MAX_BUFFERED_ERRORS);

@@ -486,8 +486,8 @@ mod tests {
 
     #[test]
     fn rewrite_line_rejects_spans_that_split_a_character() {
-        let line = "\u{feff}\u{65e5} [[old]]";
-        let link = WikiLink {
+        let source_line = "\u{feff}\u{65e5} [[old]]";
+        let wiki = WikiLink {
             target: "old".to_owned(),
             heading: None,
             alias: None,
@@ -496,13 +496,13 @@ mod tests {
             span: LinkSpan { start: 4, end: 7 },
             embed: false,
         };
-        assert!(rewrite_line(line, &[&link], "new", 1).is_none());
+        assert!(rewrite_line(source_line, &[&wiki], "new", 1).is_none());
     }
 
     #[test]
     fn rewrite_line_rejects_out_of_bounds_spans() {
-        let line = "[[old]]";
-        let link = WikiLink {
+        let source_line = "[[old]]";
+        let wiki = WikiLink {
             target: "old".to_owned(),
             heading: None,
             alias: None,
@@ -511,6 +511,6 @@ mod tests {
             span: LinkSpan { start: 0, end: 99 },
             embed: false,
         };
-        assert!(rewrite_line(line, &[&link], "new", 1).is_none());
+        assert!(rewrite_line(source_line, &[&wiki], "new", 1).is_none());
     }
 }

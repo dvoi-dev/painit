@@ -1,4 +1,10 @@
 //! Privileged desktop backend used by the GPUI presentation layer.
+#![allow(
+    clippy::redundant_pub_crate,
+    clippy::significant_drop_tightening,
+    clippy::too_many_lines,
+    reason = "backend helpers are crate-internal to the desktop binary; disk I/O and Wasm calls run outside the runtime lock, and brief in-memory summary reads intentionally keep the catalog consistent"
+)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

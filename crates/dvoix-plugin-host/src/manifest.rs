@@ -176,12 +176,16 @@ struct ManifestFile {
 /// ignored so optional vault and user directories can be passed
 /// unconditionally. Invalid plugins are reported as diagnostics while valid
 /// plugins are still returned.
+/// Maximum directory entries inspected per plugin root.
+const MAX_ENTRIES_PER_ROOT: usize = 512;
+
+/// Maximum plugins returned by one discovery pass.
+const MAX_DISCOVERED_PLUGINS: usize = 256;
+
 #[must_use]
 pub fn discover(roots: &[PathBuf]) -> DiscoveryReport {
     let mut report = DiscoveryReport::default();
     let mut seen = BTreeSet::new();
-    const MAX_ENTRIES_PER_ROOT: usize = 512;
-    const MAX_DISCOVERED_PLUGINS: usize = 256;
 
     for root in roots {
         if root.join("plugin.toml").is_file() {

@@ -1,4 +1,8 @@
 //! Bounded, symlink-rejecting file reads for untrusted plugin assets.
+#![allow(
+    clippy::redundant_pub_crate,
+    reason = "helpers are crate-internal to the plugin host and shared by sibling modules"
+)]
 
 use std::fs::File;
 use std::io::{self, Read as _};

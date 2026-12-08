@@ -209,7 +209,7 @@ impl PluginState {
         }
     }
 
-    fn configure_budgets(&mut self, max_host_ops: u32, max_scan_bytes: usize) {
+    const fn configure_budgets(&mut self, max_host_ops: u32, max_scan_bytes: usize) {
         self.max_host_ops = max_host_ops;
         self.max_scan_bytes = max_scan_bytes;
     }
@@ -750,10 +750,10 @@ impl WasmPlugin {
             });
         }
         {
-            let state = self.store.data_mut();
-            state.denied = None;
-            state.call_host_ops = 0;
-            state.call_scan_bytes = 0;
+            let budget_state = self.store.data_mut();
+            budget_state.denied = None;
+            budget_state.call_host_ops = 0;
+            budget_state.call_scan_bytes = 0;
         }
         self.store.set_epoch_deadline(self.limits.epoch_deadline);
         self.store

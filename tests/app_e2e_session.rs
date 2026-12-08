@@ -408,7 +408,7 @@ fn rename_retargets_tabs_in_every_pane() {
         .expect("rename should succeed");
 
     assert_eq!(session.workspace().find_tabs_by_note(&gamma).len(), 2);
-    assert!(session.workspace().find_tabs_by_note(&alpha).is_empty());
+    assert_eq!(session.workspace().find_tabs_by_note(&alpha).len(), 0);
     assert_eq!(
         session.workspace().tab(split_tab).map(Tab::note),
         Some(&gamma)

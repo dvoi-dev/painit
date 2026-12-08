@@ -1200,6 +1200,6 @@ mod tests {
             "the pane that already showed delta drops its duplicate"
         );
         assert_eq!(workspace.find_tabs_by_note(&delta).len(), 2);
-        assert!(workspace.find_tabs_by_note(&gamma).is_empty());
+        assert_eq!(workspace.find_tabs_by_note(&gamma).len(), 0);
     }
 }

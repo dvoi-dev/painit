@@ -119,7 +119,7 @@ pub fn launch_app(
             let close_view = view.clone();
             window.on_window_should_close(cx, move |_window, cx| {
                 if close_view.read(cx).has_unsaved_changes() {
-                    let _ = close_view.update(cx, |view, cx| view.request_close_window(cx));
+                    close_view.update(cx, WorkspaceView::request_close_window);
                     false
                 } else {
                     true

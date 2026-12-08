@@ -881,7 +881,7 @@ impl Drop for DeclarativeUiNode {
     fn drop(&mut self) {
         // Move children into a flat worklist so dropping a deep tree never
         // recurses through the call stack.
-        let mut pending: Vec<DeclarativeUiNode> = Vec::new();
+        let mut pending: Vec<Self> = Vec::new();
         match self {
             Self::List { items, .. } => pending.append(items),
             Self::Stack { children, .. } => pending.append(children),
