@@ -756,28 +756,26 @@ impl WorkspaceView {
             Ok(SaveOutcome::Saved(_digest)) => {
                 self.status = self.session.status().to_owned();
             }
-            Ok(SaveOutcome::Conflict { expected, observed }) => {
-                let path = self
-                    .session
-                    .index()
-                    .and_then(|index| index.note(&note))
-                    .map_or_else(
-                        || NotePath::parse("note.md").ok(),
-                        |indexed| Some(indexed.path().clone()),
-                    );
-                if let Some(path) = path {
-                    self.queue_conflict(
-                        ConflictNotice {
-                            note,
-                            path,
-                            kind: ConflictKind::Modified,
-                            expected,
-                            observed,
-                        },
-                        cx,
-                    );
-                }
-                self.status = "The note changed on disk".to_owned();
+            Ok(SaveOutcome::Conflict {
+                path,
+                kind,
+                expected,
+                observed,
+            }) => {
+                self.queue_conflict(
+                    ConflictNotice {
+                        note,
+                        path,
+                        kind,
+                        expected,
+                        observed,
+                    },
+                    cx,
+                );
+                self.status = match kind {
+                    ConflictKind::Modified => "The note changed on disk".to_owned(),
+                    ConflictKind::Deleted => "The note was deleted on disk".to_owned(),
+                };
             }
             Err(error) => self.status = error.to_string(),
         }

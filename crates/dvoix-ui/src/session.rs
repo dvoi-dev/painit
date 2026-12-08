@@ -64,12 +64,16 @@ pub enum SaveMode {
 }
 
 /// Result of saving a note.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveOutcome {
     /// The draft was written and the digest was updated.
     Saved(ContentDigest),
-    /// The note changed on disk since it was loaded.
+    /// The note changed or was deleted on disk since it was loaded.
     Conflict {
+        /// Vault-relative path of the conflicting note.
+        path: NotePath,
+        /// Whether the disk copy changed or was deleted.
+        kind: ConflictKind,
         /// Digest recorded when the note was loaded or last saved.
         expected: ContentDigest,
         /// Digest currently observed on disk.
@@ -536,11 +540,18 @@ impl Session {
                         }
                     });
                     if let Some((expected, observed)) = conflict {
-                        return Ok(SaveOutcome::Conflict { expected, observed });
+                        return Ok(SaveOutcome::Conflict {
+                            path,
+                            kind: ConflictKind::Modified,
+                            expected,
+                            observed,
+                        });
                     }
                 }
                 None => {
                     return Ok(SaveOutcome::Conflict {
+                        path,
+                        kind: ConflictKind::Deleted,
                         expected: digest,
                         observed: ContentDigest::of(b""),
                     });

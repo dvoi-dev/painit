@@ -417,7 +417,13 @@ fn external_edits_produce_conflicts_and_preserve_both_versions() {
     let outcome = session
         .save_note(&alpha, SaveMode::CheckConflict)
         .expect("save should report a conflict");
-    assert!(matches!(outcome, SaveOutcome::Conflict { .. }));
+    match outcome {
+        SaveOutcome::Conflict { path, kind, .. } => {
+            assert_eq!(path.as_str(), "alpha.md");
+            assert_eq!(kind, ConflictKind::Modified);
+        }
+        SaveOutcome::Saved(_) => panic!("external edit must be a conflict"),
+    }
 
     session
         .resolve_conflict(&alpha, ConflictResolution::SaveCopy, ConflictKind::Modified)
@@ -442,6 +448,28 @@ fn external_edits_produce_conflicts_and_preserve_both_versions() {
         )
         .expect("keep local version");
     assert_eq!(read(directory.path(), "alpha.md"), "local wins\n");
+}
+
+#[test]
+fn save_reports_external_deletion_with_the_real_path() {
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+    let _tab = session.open_note(alpha.clone()).expect("open alpha");
+
+    session.set_note_content(&alpha, "local draft\n".to_owned());
+    fs::remove_file(directory.path().join("alpha.md")).expect("remove alpha");
+
+    let outcome = session
+        .save_note(&alpha, SaveMode::CheckConflict)
+        .expect("save should report a deletion conflict");
+    match outcome {
+        SaveOutcome::Conflict { path, kind, .. } => {
+            assert_eq!(path.as_str(), "alpha.md");
+            assert_eq!(kind, ConflictKind::Deleted);
+        }
+        SaveOutcome::Saved(_) => panic!("external deletion must be a conflict"),
+    }
 }
 
 #[test]
