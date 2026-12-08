@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Dependencies are now built with `opt-level = 3` in dev builds and release builds use thin LTO with a single codegen unit, so GPUI rendering and the wasmtime runtime are no longer sluggish in unoptimized builds.
 - Vault index link resolution now re-ranks previously resolved links when a note with higher tier priority or a smaller identifier is inserted, so backlinks stay deterministic regardless of insertion order.
 - Saving a note now updates its index entry in place and only re-indexes incoming sources when a path, stem, title, or alias tier actually changes; body-only edits trigger no re-indexing and `title <-> aliases` swaps are still detected per tier.
 - Pending unresolved links are now tracked per source, so removing or re-indexing a note cleans its pending keys in `O(own links)` instead of scanning every unresolved target in the vault, and no empty pending buckets are left behind.
