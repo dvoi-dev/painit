@@ -5,7 +5,6 @@
 //! them; no plugin code runs for Tier 1.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 
 use dvoix_core::CommandId;
@@ -217,10 +216,7 @@ pub(crate) fn load(descriptor: &PluginDescriptor) -> Result<DeclarativeExtension
             field: "entry_point",
             tier: "declarative",
         })?;
-    let text = fs::read_to_string(entry).map_err(|source| PluginHostError::Io {
-        path: entry.to_path_buf(),
-        source,
-    })?;
+    let text = crate::io::read_bounded_string(entry, crate::io::DECLARATIVE_MAX_BYTES)?;
 
     let extension = match kind {
         DeclarativeKind::Theme => {

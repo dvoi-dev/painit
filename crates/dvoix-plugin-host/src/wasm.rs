@@ -425,10 +425,7 @@ impl WasmPlugin {
                     field: "entry_point",
                     tier: "wasm",
                 })?;
-        let bytes = std::fs::read(entry).map_err(|source| PluginHostError::Io {
-            path: entry.to_path_buf(),
-            source,
-        })?;
+        let bytes = crate::io::read_bounded_bytes(entry, crate::io::WASM_MAX_BYTES)?;
         let component = Component::new(engine, &bytes).map_err(|source| PluginHostError::Wasm {
             plugin: plugin_id.clone(),
             stage: "compile",

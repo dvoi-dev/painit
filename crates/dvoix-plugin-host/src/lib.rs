@@ -14,6 +14,7 @@
 mod declarative;
 mod error;
 mod host;
+mod io;
 mod manifest;
 #[allow(
     unreachable_pub,

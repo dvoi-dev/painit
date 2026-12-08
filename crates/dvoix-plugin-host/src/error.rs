@@ -94,6 +94,15 @@ pub enum PluginHostError {
         entry: String,
     },
 
+    /// A plugin asset exceeded the host's size limit.
+    #[error("plugin asset `{path}` exceeds the {max_bytes}-byte limit")]
+    FileTooLarge {
+        /// Offending file.
+        path: PathBuf,
+        /// Maximum permitted size in bytes.
+        max_bytes: u64,
+    },
+
     /// A declarative extension used an unsupported file extension.
     #[error("declarative plugin `{plugin}` entry point `{entry}` must be `.toml` or `.json`")]
     UnsupportedDeclarativeFormat {
