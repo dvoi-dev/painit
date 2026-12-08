@@ -23,6 +23,9 @@ pub const MAX_UI_DEPTH: u32 = 32;
 /// Maximum supported number of children in a list or stack.
 pub const MAX_UI_CHILDREN: usize = 256;
 
+/// Maximum supported number of table columns.
+pub const MAX_UI_COLUMNS: usize = 64;
+
 /// Identifier of an installed plugin.
 ///
 /// Allowed characters are ASCII letters, digits, `-`, `_`, and `.`. The first
@@ -755,20 +758,28 @@ impl DeclarativeUiNode {
     }
 
     /// Returns the nesting depth of this node, where a leaf has depth 1.
+    ///
+    /// The walk is iterative so an adversarial tree can never overflow the
+    /// stack while the host inspects it.
     #[must_use]
     pub fn depth(&self) -> u32 {
-        match self {
-            Self::List { items, .. } => {
-                1_u32.saturating_add(items.iter().map(Self::depth).max().unwrap_or(0))
+        let mut maximum = 1_u32;
+        let mut stack = vec![(self, 1_u32)];
+        while let Some((node, depth)) = stack.pop() {
+            maximum = maximum.max(depth);
+            let next = depth.saturating_add(1);
+            match node {
+                Self::List { items, .. } => stack.extend(items.iter().map(|item| (item, next))),
+                Self::Stack { children, .. } => {
+                    stack.extend(children.iter().map(|child| (child, next)));
+                }
+                Self::Text { .. }
+                | Self::Button { .. }
+                | Self::TextInput { .. }
+                | Self::Table { .. } => {}
             }
-            Self::Stack { children, .. } => {
-                1_u32.saturating_add(children.iter().map(Self::depth).max().unwrap_or(0))
-            }
-            Self::Text { .. }
-            | Self::Button { .. }
-            | Self::TextInput { .. }
-            | Self::Table { .. } => 1,
         }
+        maximum
     }
 
     /// Validates this node and its descendants.
@@ -816,6 +827,12 @@ impl DeclarativeUiNode {
                         "table must declare at least one column".to_owned(),
                     ));
                 }
+                if columns.len() > MAX_UI_COLUMNS {
+                    return Err(PluginContractError::InvalidUiNode(format!(
+                        "table has {} columns; maximum is {MAX_UI_COLUMNS}",
+                        columns.len()
+                    )));
+                }
                 validate_child_count(rows.len())?;
                 for row in rows {
                     if row.len() != columns.len() {
@@ -827,6 +844,32 @@ impl DeclarativeUiNode {
             }
         }
         Ok(())
+    }
+}
+
+impl Drop for DeclarativeUiNode {
+    fn drop(&mut self) {
+        // Move children into a flat worklist so dropping a deep tree never
+        // recurses through the call stack.
+        let mut pending: Vec<DeclarativeUiNode> = Vec::new();
+        match self {
+            Self::List { items, .. } => pending.append(items),
+            Self::Stack { children, .. } => pending.append(children),
+            Self::Text { .. }
+            | Self::Button { .. }
+            | Self::TextInput { .. }
+            | Self::Table { .. } => return,
+        }
+        while let Some(mut node) = pending.pop() {
+            match &mut node {
+                Self::List { items, .. } => pending.append(items),
+                Self::Stack { children, .. } => pending.append(children),
+                Self::Text { .. }
+                | Self::Button { .. }
+                | Self::TextInput { .. }
+                | Self::Table { .. } => {}
+            }
+        }
     }
 }
 
@@ -1149,6 +1192,17 @@ mod tests {
             Err(PluginContractError::InvalidUiNode(_))
         ));
 
+        let wide_table = DeclarativeUiNode::Table {
+            columns: (0..=super::MAX_UI_COLUMNS)
+                .map(|index| format!("column-{index}"))
+                .collect(),
+            rows: Vec::new(),
+        };
+        assert!(matches!(
+            wide_table.validate(),
+            Err(PluginContractError::InvalidUiNode(_))
+        ));
+
         let empty_text = DeclarativeUiNode::Text {
             text: String::new(),
             role: TextRole::Body,
@@ -1172,6 +1226,22 @@ mod tests {
             deep.validate(),
             Err(PluginContractError::UiTreeTooDeep { .. })
         ));
+    }
+
+    #[test]
+    fn deeply_nested_trees_drop_without_recursing() {
+        let mut deep = DeclarativeUiNode::Text {
+            text: "leaf".to_owned(),
+            role: TextRole::Body,
+        };
+        for _ in 0..2000 {
+            deep = DeclarativeUiNode::List {
+                items: vec![deep],
+                style: ListStyle::Unordered,
+            };
+        }
+        assert_eq!(deep.depth(), 2001);
+        drop(deep);
     }
 
     #[test]

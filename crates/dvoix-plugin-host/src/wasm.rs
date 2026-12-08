@@ -807,6 +807,7 @@ fn ensure_output_size(
 
 /// Panel payload decoded from a plugin's `render-panel` export.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RenderedPanel {
     id: String,
     title: String,
