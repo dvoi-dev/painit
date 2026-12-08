@@ -79,6 +79,9 @@ large_futures = "warn"
 # fast to rebuild.
 [profile.dev.package."*"]
 opt-level = 3
+# Full debuginfo on optimized dependencies makes test binaries large enough
+# to crash the linker on CI runners; line tables keep backtraces useful.
+debug = "line-tables-only"
 
 [profile.dev]
 opt-level = 1
