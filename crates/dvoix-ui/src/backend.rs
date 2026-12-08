@@ -225,10 +225,17 @@ pub trait UiBackend: Send + Sync + 'static {
 
     /// Returns the current on-disk metadata for a note.
     ///
+    /// Returns `Ok(None)` when the note no longer exists on disk, so callers can
+    /// distinguish external deletion from a real I/O failure.
+    ///
     /// # Errors
     ///
     /// Returns a diagnostic when metadata cannot be read.
-    fn note_metadata(&self, root: &Path, path: &NotePath) -> Result<NoteFileMetadata, String>;
+    fn note_metadata(
+        &self,
+        root: &Path,
+        path: &NotePath,
+    ) -> Result<Option<NoteFileMetadata>, String>;
 
     /// Starts watching a vault for external changes.
     ///

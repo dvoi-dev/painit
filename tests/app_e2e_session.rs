@@ -20,7 +20,7 @@ use dvoix_core::{
 use dvoix_platform::{FsVault, VaultLayout};
 use dvoix_ui::backend::{ChangeFeed, PluginCatalog, PluginToggle, ThemeDefinition, UiBackend};
 use dvoix_ui::session::{
-    ConflictKind, ConflictResolution, SaveMode, SaveOutcome, Session, load_vault,
+    ConflictKind, ConflictResolution, SaveMode, SaveOutcome, Session, SessionError, load_vault,
 };
 use tempfile::TempDir;
 
@@ -72,11 +72,19 @@ impl UiBackend for TestBackend {
             .map_err(|error| error.to_string())
     }
 
-    fn note_metadata(&self, root: &Path, path: &NotePath) -> Result<NoteFileMetadata, String> {
-        FsVault::new(root)
+    fn note_metadata(
+        &self,
+        root: &Path,
+        path: &NotePath,
+    ) -> Result<Option<NoteFileMetadata>, String> {
+        match FsVault::new(root)
             .map_err(|error| error.to_string())?
             .metadata(path)
-            .map_err(|error| error.to_string())
+        {
+            Ok(metadata) => Ok(Some(metadata)),
+            Err(dvoix_core::VaultError::NotFound { .. }) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, String> {
@@ -165,7 +173,11 @@ impl UiBackend for FailingWriteBackend {
         TestBackend.remove_note(root, path)
     }
 
-    fn note_metadata(&self, root: &Path, path: &NotePath) -> Result<NoteFileMetadata, String> {
+    fn note_metadata(
+        &self,
+        root: &Path,
+        path: &NotePath,
+    ) -> Result<Option<NoteFileMetadata>, String> {
         TestBackend.note_metadata(root, path)
     }
 
@@ -299,6 +311,70 @@ fn failed_link_rewrite_rolls_back_the_file_rename() {
     assert_eq!(read(directory.path(), "alpha.md"), original_alpha);
     assert!(session.index().expect("index").contains(&alpha));
     assert!(session.index().expect("index").contains(&beta));
+}
+
+#[test]
+fn rename_refuses_to_overwrite_an_externally_edited_backlink() {
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+
+    fs::write(
+        directory.path().join("beta.md"),
+        "# Beta\n\nEdited externally, still links to [[alpha]].\n",
+    )
+    .expect("external edit");
+    let external_beta = read(directory.path(), "beta.md");
+
+    let result = session.rename_note(&alpha, NotePath::parse("gamma.md").expect("gamma path"));
+    assert!(
+        matches!(result, Err(SessionError::Conflict(_))),
+        "external backlink edit must block the rename"
+    );
+    assert!(directory.path().join("alpha.md").exists());
+    assert!(!directory.path().join("gamma.md").exists());
+    assert_eq!(read(directory.path(), "beta.md"), external_beta);
+}
+
+#[test]
+fn rename_refuses_to_overwrite_an_externally_edited_source() {
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+
+    fs::write(
+        directory.path().join("alpha.md"),
+        "# Alpha\n\nEdited externally.\n",
+    )
+    .expect("external edit");
+    let external_alpha = read(directory.path(), "alpha.md");
+
+    let result = session.rename_note(&alpha, NotePath::parse("gamma.md").expect("gamma path"));
+    assert!(matches!(result, Err(SessionError::Conflict(_))));
+    assert_eq!(read(directory.path(), "alpha.md"), external_alpha);
+    assert!(!directory.path().join("gamma.md").exists());
+}
+
+#[test]
+fn rename_keeps_open_backlink_drafts_in_sync_with_the_conflict_tracker() {
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+    let beta = NoteId::new("beta.md").expect("note id");
+
+    session.open_note(beta.clone()).expect("open beta");
+    session
+        .rename_note(&alpha, NotePath::parse("gamma.md").expect("gamma path"))
+        .expect("rename should succeed");
+
+    session.set_note_content(&beta, "# Beta\n\nEdited after rename.\n".to_owned());
+    let outcome = session
+        .save_note(&beta, SaveMode::CheckConflict)
+        .expect("save should succeed");
+    assert!(
+        matches!(outcome, SaveOutcome::Saved(_)),
+        "the rewritten draft must not report a stale conflict"
+    );
 }
 
 #[test]

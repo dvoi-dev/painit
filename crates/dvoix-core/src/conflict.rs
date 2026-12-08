@@ -107,12 +107,37 @@ pub struct LinkReplacement {
 pub struct NoteUpdate {
     /// Note that must be rewritten.
     pub note: NoteId,
+    /// Digest observed when the rename was planned.
+    ///
+    /// Callers must verify this against the latest on-disk metadata before
+    /// writing so an external edit is never silently overwritten.
+    pub expected_digest: ContentDigest,
     /// Content before the rename.
     pub original: NoteContent,
     /// Content after the rename.
     pub rewritten: NoteContent,
     /// Individual link replacements for diagnostics and undo.
     pub replacements: Vec<LinkReplacement>,
+}
+
+impl NoteUpdate {
+    /// Verifies that the note on disk still matches the planned state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConflictError::ExternalModification`] when the observed digest
+    /// differs from the digest recorded at planning time.
+    pub fn verify_disk_digest(&self, observed: ContentDigest) -> Result<(), ConflictError> {
+        if observed == self.expected_digest {
+            Ok(())
+        } else {
+            Err(ConflictError::ExternalModification {
+                note: self.note.clone(),
+                expected: self.expected_digest,
+                observed,
+            })
+        }
+    }
 }
 
 /// Complete set of link rewrites required to rename a note.
@@ -248,6 +273,7 @@ fn rewrite_note(
 
     Some(NoteUpdate {
         note: note.id().clone(),
+        expected_digest: note.content().digest(),
         original: note.content().clone(),
         rewritten: NoteContent::new(rewritten),
         replacements,

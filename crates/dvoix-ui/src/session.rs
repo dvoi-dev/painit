@@ -517,22 +517,34 @@ impl Session {
             )
         };
 
-        if mode == SaveMode::CheckConflict
-            && let Ok(metadata) = self.backend.note_metadata(&root, &path)
-        {
-            let conflict = self.vault.as_ref().and_then(|context| {
-                match context.conflicts.check(note, metadata.digest) {
-                    Err(ConflictError::ExternalModification {
-                        expected, observed, ..
-                    }) => Some((expected, observed)),
-                    Err(ConflictError::Untracked(_)) if metadata.digest != digest => {
-                        Some((digest, metadata.digest))
+        if mode == SaveMode::CheckConflict {
+            match self
+                .backend
+                .note_metadata(&root, &path)
+                .map_err(SessionError::Backend)?
+            {
+                Some(metadata) => {
+                    let conflict = self.vault.as_ref().and_then(|context| {
+                        match context.conflicts.check(note, metadata.digest) {
+                            Err(ConflictError::ExternalModification {
+                                expected, observed, ..
+                            }) => Some((expected, observed)),
+                            Err(ConflictError::Untracked(_)) if metadata.digest != digest => {
+                                Some((digest, metadata.digest))
+                            }
+                            Ok(()) | Err(_) => None,
+                        }
+                    });
+                    if let Some((expected, observed)) = conflict {
+                        return Ok(SaveOutcome::Conflict { expected, observed });
                     }
-                    Ok(()) | Err(_) => None,
                 }
-            });
-            if let Some((expected, observed)) = conflict {
-                return Ok(SaveOutcome::Conflict { expected, observed });
+                None => {
+                    return Ok(SaveOutcome::Conflict {
+                        expected: digest,
+                        observed: ContentDigest::of(b""),
+                    });
+                }
             }
         }
 
@@ -822,6 +834,58 @@ impl Session {
             }
         }
 
+        // Abort before touching the filesystem when any affected note was
+        // edited or deleted externally since it was indexed, so a rename can
+        // never silently overwrite someone else's work.
+        let preflight = {
+            let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+            let from_digest = context
+                .index
+                .note(from)
+                .map(|indexed| indexed.content().digest())
+                .ok_or_else(|| SessionError::NoteNotFound(from.clone()))?;
+            let mut checks = Vec::with_capacity(plan.updates.len().saturating_add(1));
+            checks.push((from.clone(), from_path.clone(), from_digest));
+            for update in &plan.updates {
+                if update.note == *from {
+                    continue;
+                }
+                let path = context
+                    .index
+                    .note(&update.note)
+                    .ok_or_else(|| SessionError::NoteNotFound(update.note.clone()))?
+                    .path()
+                    .clone();
+                checks.push((update.note.clone(), path, update.expected_digest));
+            }
+            checks
+        };
+        for (note, path, expected) in preflight {
+            match self
+                .backend
+                .note_metadata(&root, &path)
+                .map_err(SessionError::Backend)?
+            {
+                None => return Err(SessionError::NoteNotFound(note)),
+                Some(metadata) => {
+                    let check = if let Some(update) = plan.update_for(&note) {
+                        update.verify_disk_digest(metadata.digest)
+                    } else if metadata.digest == expected {
+                        Ok(())
+                    } else {
+                        Err(ConflictError::ExternalModification {
+                            note: note.clone(),
+                            expected,
+                            observed: metadata.digest,
+                        })
+                    };
+                    if let Err(error) = check {
+                        return Err(SessionError::Conflict(error));
+                    }
+                }
+            }
+        }
+
         self.backend
             .rename_note(&root, &from_path, &new_path)
             .map_err(SessionError::Backend)?;
@@ -880,6 +944,11 @@ impl Session {
                     context.index.upsert_note(&note, &document)?;
                     if let Some(draft) = context.drafts.get_mut(&update.note) {
                         draft.reload(update.rewritten.clone());
+                    }
+                    if context.conflicts.is_tracking(&update.note) {
+                        context
+                            .conflicts
+                            .acknowledge_save(&update.note, update.rewritten.digest());
                     }
                 }
             }

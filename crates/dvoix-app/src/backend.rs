@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use dvoix_core::{
     CapabilityGrant, CommandId, ContentDigest, NoteContent, NoteFileMetadata, NotePath, PluginId,
-    UiEvent, UiPanel, VaultChange,
+    UiEvent, UiPanel, VaultChange, VaultError,
 };
 use dvoix_platform::{FsVault, VaultLayout, VaultWatcher, WatcherOptions};
 use dvoix_plugin_host::{
@@ -126,10 +126,16 @@ impl UiBackend for DesktopBackend {
             .map_err(|error| error.to_string())
     }
 
-    fn note_metadata(&self, root: &Path, path: &NotePath) -> Result<NoteFileMetadata, String> {
-        Self::vault(root)?
-            .metadata(path)
-            .map_err(|error| error.to_string())
+    fn note_metadata(
+        &self,
+        root: &Path,
+        path: &NotePath,
+    ) -> Result<Option<NoteFileMetadata>, String> {
+        match Self::vault(root)?.metadata(path) {
+            Ok(metadata) => Ok(Some(metadata)),
+            Err(VaultError::NotFound { .. }) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     fn watch_vault(&self, root: &Path) -> Result<Arc<dyn ChangeFeed>, String> {
