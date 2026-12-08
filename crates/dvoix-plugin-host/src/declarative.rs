@@ -7,11 +7,58 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use dvoix_core::CommandId;
+use dvoix_core::{Capability, CapabilitySet, CommandId};
 use serde::{Deserialize, Serialize};
 
 use crate::error::PluginHostError;
 use crate::manifest::{DeclarativeKind, PluginDescriptor};
+
+/// Maximum number of keymap bindings in one pack.
+const MAX_KEYMAP_BINDINGS: usize = 256;
+
+/// Maximum number of chords attached to one binding.
+const MAX_KEYS_PER_BINDING: usize = 8;
+
+/// Maximum byte length of one key chord.
+const MAX_KEY_CHORD_BYTES: usize = 64;
+
+/// Maximum number of theme tokens.
+const MAX_THEME_TOKENS: usize = 256;
+
+/// Maximum number of snippets in one pack.
+const MAX_SNIPPETS: usize = 1024;
+
+/// Commands a keymap plugin may bind without owning the command namespace.
+const BINDABLE_CORE_COMMANDS: &[&str] = &[
+    "core:open-vault",
+    "core:new-note",
+    "core:save-note",
+    "core:toggle-preview",
+    "core:find",
+    "core:replace",
+    "core:toggle-left-sidebar",
+    "core:toggle-right-sidebar",
+    "core:split-right",
+    "core:split-down",
+    "core:close-tab",
+    "core:next-tab",
+    "core:previous-tab",
+    "core:settings",
+    "core:rename-note",
+    "core:focus-files",
+    "editor:save",
+    "editor:new-tab",
+    "editor:close-tab",
+    "editor:next-tab",
+    "editor:previous-tab",
+    "editor:find",
+    "editor:replace",
+    "editor:toggle-preview",
+    "workspace:new-tab",
+    "workspace:close-tab",
+    "workspace:next-tab",
+    "workspace:previous-tab",
+];
 
 /// A theme color palette.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,9 +88,24 @@ impl ThemeTokens {
                 "theme must define at least one color token",
             ));
         }
+        if self.colors.len() > MAX_THEME_TOKENS {
+            return Err(invalid(
+                plugin,
+                format!(
+                    "theme defines {} tokens; maximum is {MAX_THEME_TOKENS}",
+                    self.colors.len()
+                ),
+            ));
+        }
         for (token, color) in &self.colors {
             if token.trim().is_empty() {
                 return Err(invalid(plugin, "theme color token names must not be empty"));
+            }
+            if token.len() > MAX_KEY_CHORD_BYTES || color.len() > MAX_KEY_CHORD_BYTES {
+                return Err(invalid(
+                    plugin,
+                    "theme token names and colors must be short",
+                ));
             }
             if !is_hex_color(color) {
                 return Err(invalid(
@@ -75,6 +137,63 @@ pub struct Keymap {
 }
 
 impl Keymap {
+    /// Validates a keymap against the plugin's granted capabilities.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError::InvalidDeclarative`] when `keymap:override` is
+    /// not granted, a limit is exceeded, a chord is duplicated, or a command is
+    /// not one of [`BINDABLE_CORE_COMMANDS`].
+    pub fn validate_with_capabilities(
+        &self,
+        plugin: &dvoix_core::PluginId,
+        capabilities: &CapabilitySet,
+    ) -> Result<(), PluginHostError> {
+        if !capabilities.contains(Capability::KeymapOverride) {
+            return Err(invalid(
+                plugin,
+                "keymaps require the `keymap:override` capability",
+            ));
+        }
+        self.validate(plugin)?;
+        if self.bindings.len() > MAX_KEYMAP_BINDINGS {
+            return Err(invalid(
+                plugin,
+                format!(
+                    "keymap defines {} bindings; maximum is {MAX_KEYMAP_BINDINGS}",
+                    self.bindings.len()
+                ),
+            ));
+        }
+        let mut chords = BTreeSet::new();
+        for binding in &self.bindings {
+            if binding.keys.len() > MAX_KEYS_PER_BINDING {
+                return Err(invalid(
+                    plugin,
+                    format!("keymap binding has more than {MAX_KEYS_PER_BINDING} chords"),
+                ));
+            }
+            if !BINDABLE_CORE_COMMANDS.contains(&binding.command.as_str()) {
+                return Err(invalid(
+                    plugin,
+                    format!("keymap command `{}` is not bindable", binding.command),
+                ));
+            }
+            for key in &binding.keys {
+                if key.len() > MAX_KEY_CHORD_BYTES {
+                    return Err(invalid(
+                        plugin,
+                        format!("key chord exceeds {MAX_KEY_CHORD_BYTES} bytes"),
+                    ));
+                }
+                if !chords.insert(key.as_str()) {
+                    return Err(invalid(plugin, format!("duplicate key chord `{key}`")));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Validates that every binding names at least one non-empty key chord.
     ///
     /// # Errors
@@ -141,6 +260,12 @@ impl SnippetPack {
             return Err(invalid(
                 plugin,
                 "snippet pack must define at least one snippet",
+            ));
+        }
+        if self.snippets.len() > MAX_SNIPPETS {
+            return Err(invalid(
+                plugin,
+                format!("snippet pack has more than {MAX_SNIPPETS} entries"),
             ));
         }
         let mut triggers = BTreeSet::new();
@@ -226,7 +351,7 @@ pub(crate) fn load(descriptor: &PluginDescriptor) -> Result<DeclarativeExtension
         }
         DeclarativeKind::Keymap => {
             let keymap: Keymap = parse(entry, plugin, &text)?;
-            keymap.validate(plugin)?;
+            keymap.validate_with_capabilities(plugin, &descriptor.manifest().capabilities)?;
             DeclarativeExtension::Keymap(keymap)
         }
         DeclarativeKind::Snippets => {

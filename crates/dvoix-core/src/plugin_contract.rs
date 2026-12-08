@@ -122,6 +122,20 @@ impl CommandId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Returns the namespace before the first `:`.
+    ///
+    /// Core commands without a separator return their whole identifier.
+    #[must_use]
+    pub fn namespace(&self) -> &str {
+        self.0.split(':').next().unwrap_or(self.0.as_str())
+    }
+
+    /// Returns whether this command lives in the plugin's namespace.
+    #[must_use]
+    pub fn belongs_to(&self, plugin: &PluginId) -> bool {
+        self.namespace() == plugin.as_str()
+    }
 }
 
 impl fmt::Display for CommandId {
@@ -154,13 +168,18 @@ fn is_valid_plugin_id(value: &str) -> bool {
 
 /// Returns whether `value` is a valid command identifier.
 fn is_valid_command_id(value: &str) -> bool {
+    !value.is_empty() && value.split(':').all(is_valid_command_segment)
+}
+
+/// Returns whether one namespace or command segment is valid.
+fn is_valid_command_segment(value: &str) -> bool {
     let mut characters = value.chars();
     let Some(first) = characters.next() else {
         return false;
     };
     first.is_ascii_alphanumeric()
         && characters.all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.' | ':')
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
         })
 }
 
@@ -185,17 +204,21 @@ pub enum Capability {
     /// Transform Markdown before editing or rendering.
     #[serde(rename = "markdown:transform")]
     MarkdownTransform,
+    /// Contribute keybindings that override core shortcuts.
+    #[serde(rename = "keymap:override")]
+    KeymapOverride,
 }
 
 impl Capability {
     /// Every capability known to this host.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::VaultRead,
         Self::VaultWrite,
         Self::IndexQuery,
         Self::CommandsRegister,
         Self::UiPanel,
         Self::MarkdownTransform,
+        Self::KeymapOverride,
     ];
 
     /// Returns the manifest slug (`vault:read`, and so on).
@@ -208,6 +231,7 @@ impl Capability {
             Self::CommandsRegister => "commands:register",
             Self::UiPanel => "ui:panel",
             Self::MarkdownTransform => "markdown:transform",
+            Self::KeymapOverride => "keymap:override",
         }
     }
 
@@ -529,6 +553,12 @@ impl CommandRegistry {
         registration: CommandRegistration,
     ) -> Result<(), PluginContractError> {
         permissions.require(&registration.plugin, Capability::CommandsRegister)?;
+        if !registration.id.belongs_to(&registration.plugin) {
+            return Err(PluginContractError::CommandNamespaceMismatch {
+                plugin: registration.plugin.clone(),
+                command: registration.id.as_str().to_owned(),
+            });
+        }
         if registration.title.trim().is_empty() {
             return Err(PluginContractError::EmptyField {
                 field: "command title",
@@ -1097,6 +1127,40 @@ mod tests {
             registry.register(&CapabilitySet::default(), registration),
             Err(PluginContractError::CapabilityDenied { .. })
         ));
+    }
+
+    #[test]
+    fn commands_must_stay_inside_the_plugin_namespace() {
+        assert!(CommandId::new("demo:run").is_ok());
+        assert!(CommandId::new("demo::run").is_err());
+        assert!(CommandId::new("demo:").is_err());
+
+        let plugin = plugin_id("demo");
+        let foreign = CommandRegistration::new(
+            CommandId::new("other:run").expect("command id"),
+            plugin.clone(),
+            "Run",
+        );
+        let mut registry = CommandRegistry::new();
+        let permissions = CapabilitySet::new([Capability::CommandsRegister]);
+        assert!(matches!(
+            registry.register(&permissions, foreign),
+            Err(PluginContractError::CommandNamespaceMismatch { .. })
+        ));
+        assert!(
+            CommandId::scoped(&plugin, "run")
+                .expect("scoped id")
+                .belongs_to(&plugin)
+        );
+    }
+
+    #[test]
+    fn keymap_override_capability_is_known() {
+        assert_eq!(Capability::ALL.len(), 7);
+        assert_eq!(
+            Capability::from_slug("keymap:override"),
+            Some(Capability::KeymapOverride)
+        );
     }
 
     #[test]

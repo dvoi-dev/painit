@@ -156,6 +156,14 @@ pub enum PluginContractError {
     /// A command identifier was registered twice.
     #[error("command `{0}` is already registered")]
     DuplicateCommand(String),
+    /// A plugin tried to register or call a command in another namespace.
+    #[error("plugin `{plugin}` cannot own command `{command}` outside its namespace")]
+    CommandNamespaceMismatch {
+        /// Plugin attempting the registration.
+        plugin: PluginId,
+        /// Offending command identifier.
+        command: String,
+    },
     /// The manifest targets an API version this host does not implement.
     #[error("unsupported plugin API version {found}; this host implements {supported}")]
     UnsupportedApiVersion {

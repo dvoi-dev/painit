@@ -6,4 +6,4 @@ description = "Keybinding overrides stored as JSON."
 tier = "declarative"
 kind = "keymap"
 entry_point = "keymap.json"
-capabilities = ["commands:register"]
+capabilities = ["commands:register", "keymap:override"]

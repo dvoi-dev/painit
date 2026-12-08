@@ -17,7 +17,8 @@ use dvoix_core::{
     NoteId, TextRole, UiEvent,
 };
 use dvoix_plugin_host::{
-    LogLevel, PluginHost, PluginHostError, PluginLimits, PluginStatus, WasmPlugin, load_descriptor,
+    EpochWatchdog, LogLevel, PluginHost, PluginHostError, PluginLimits, PluginStatus, WasmPlugin,
+    load_descriptor,
 };
 use tempfile::TempDir;
 
@@ -41,8 +42,12 @@ fn sample_plugin() -> (TempDir, dvoix_plugin_host::PluginDescriptor) {
     (directory, descriptor)
 }
 
-fn all_capabilities() -> CapabilitySet {
-    CapabilitySet::new(Capability::ALL)
+fn sample_capabilities() -> CapabilitySet {
+    CapabilitySet::new(
+        Capability::ALL
+            .into_iter()
+            .filter(|capability| *capability != Capability::KeymapOverride),
+    )
 }
 
 fn grant(
@@ -69,7 +74,7 @@ fn sample_plugin_registers_commands_renders_panels_and_handles_hooks() {
     let mut plugin = load_plugin(
         &host,
         &descriptor,
-        all_capabilities(),
+        sample_capabilities(),
         PluginLimits::default(),
     );
 
@@ -196,7 +201,7 @@ fn plugin_trap_is_isolated_and_quarantined() {
     let mut plugin = load_plugin(
         &host,
         &descriptor,
-        all_capabilities(),
+        sample_capabilities(),
         PluginLimits::default(),
     );
 
@@ -217,7 +222,7 @@ fn fuel_exhaustion_is_isolated_and_quarantined() {
         fuel: 100_000,
         ..PluginLimits::default()
     };
-    let mut plugin = load_plugin(&host, &descriptor, all_capabilities(), limits);
+    let mut plugin = load_plugin(&host, &descriptor, sample_capabilities(), limits);
 
     let error = plugin.spin().expect_err("spin must exhaust its fuel");
     assert!(matches!(error, PluginHostError::FuelExhausted { .. }));
@@ -229,7 +234,7 @@ fn capability_grant_must_match_the_plugin() {
     let host = PluginHost::new().expect("plugin host should initialize");
     let (_directory, descriptor) = sample_plugin();
     let other_id = dvoix_core::PluginId::new("com.example.other").expect("valid id");
-    let grant = CapabilityGrant::new(other_id, all_capabilities());
+    let grant = CapabilityGrant::new(other_id, sample_capabilities());
 
     let error = host
         .load_wasm(&descriptor, grant, PluginLimits::default())
@@ -280,11 +285,12 @@ capabilities = ["vault:read"]
 fn note_lifecycle_events_require_vault_read() {
     let host = PluginHost::new().expect("plugin host should initialize");
     let (_directory, descriptor) = sample_plugin();
-    let capabilities = CapabilitySet::new(
-        Capability::ALL
-            .into_iter()
-            .filter(|capability| *capability != Capability::VaultRead),
-    );
+    let capabilities = CapabilitySet::new(Capability::ALL.into_iter().filter(|capability| {
+        !matches!(
+            capability,
+            Capability::VaultRead | Capability::KeymapOverride
+        )
+    }));
     let mut plugin = load_plugin(&host, &descriptor, capabilities, PluginLimits::default());
     let event = LifecycleEvent::NoteClosed {
         note: NoteId::new("note").expect("valid note id"),
@@ -313,7 +319,8 @@ fn epoch_deadline_interrupts_runaway_plugin() {
         }
     }
 
-    let host = PluginHost::new().expect("plugin host should initialize");
+    let host =
+        PluginHost::with_watchdog(EpochWatchdog::Manual).expect("plugin host should initialize");
     let (_directory, descriptor) = sample_plugin();
     let engine = host.engine().clone();
     let limits = PluginLimits {
@@ -321,7 +328,7 @@ fn epoch_deadline_interrupts_runaway_plugin() {
         epoch_deadline: 1,
         ..PluginLimits::default()
     };
-    let mut plugin = load_plugin(&host, &descriptor, all_capabilities(), limits);
+    let mut plugin = load_plugin(&host, &descriptor, sample_capabilities(), limits);
 
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stop_guard = StopOnDrop(std::sync::Arc::clone(&stop));
@@ -338,5 +345,27 @@ fn epoch_deadline_interrupts_runaway_plugin() {
     let error = result.expect_err("spin must be interrupted");
 
     assert!(matches!(error, PluginHostError::EpochTimeout { .. }));
+    assert!(!plugin.status().is_active());
+}
+
+#[test]
+fn default_epoch_watchdog_interrupts_runaway_plugin() {
+    let host = PluginHost::new().expect("plugin host should initialize");
+    let (_directory, descriptor) = sample_plugin();
+    let limits = PluginLimits {
+        fuel: 5_000_000_000,
+        epoch_deadline: 1,
+        ..PluginLimits::default()
+    };
+    let mut plugin = load_plugin(&host, &descriptor, sample_capabilities(), limits);
+
+    let error = plugin.spin().expect_err("spin must be interrupted");
+    assert!(
+        matches!(
+            error,
+            PluginHostError::EpochTimeout { .. } | PluginHostError::FuelExhausted { .. }
+        ),
+        "unexpected error: {error:?}"
+    );
     assert!(!plugin.status().is_active());
 }

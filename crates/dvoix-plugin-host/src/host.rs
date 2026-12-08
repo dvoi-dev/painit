@@ -4,6 +4,9 @@
 //! discovery helpers. Every loaded plugin gets its own sandboxed store.
 
 use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use dvoix_core::{AppMetadata, CapabilityGrant};
 use wasmtime::Engine;
@@ -14,11 +17,72 @@ use crate::error::PluginHostError;
 use crate::manifest::{self, DiscoveryReport, PluginDescriptor, PluginTier};
 use crate::wasm::{self, PluginLimits, PluginState, WasmPlugin};
 
+/// How a [`PluginHost`] advances the Wasm epoch for sandboxed plugins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EpochWatchdog {
+    /// Advance the epoch on a background thread at a fixed interval.
+    Interval(Duration),
+    /// Only advance when the caller invokes
+    /// [`PluginHost::increment_epoch`].
+    Manual,
+}
+
+/// Background epoch ticker that stops and joins on drop.
+struct WatchdogThread {
+    stop: Arc<(Mutex<bool>, Condvar)>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl WatchdogThread {
+    fn start(engine: Engine, interval: Duration) -> Option<Self> {
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let thread_stop = Arc::clone(&stop);
+        let handle = thread::Builder::new()
+            .name("dvoix-plugin-epoch".to_owned())
+            .spawn(move || {
+                let (lock, condvar) = &*thread_stop;
+                loop {
+                    let Ok(guard) = lock.lock() else {
+                        break;
+                    };
+                    let Ok((guard, _timeout)) = condvar.wait_timeout(guard, interval) else {
+                        break;
+                    };
+                    let stopped = *guard;
+                    drop(guard);
+                    if stopped {
+                        break;
+                    }
+                    engine.increment_epoch();
+                }
+            })
+            .ok()?;
+        Some(Self {
+            stop,
+            handle: Some(handle),
+        })
+    }
+}
+
+impl Drop for WatchdogThread {
+    fn drop(&mut self) {
+        let (lock, condvar) = &*self.stop;
+        if let Ok(mut stopped) = lock.lock() {
+            *stopped = true;
+        }
+        condvar.notify_all();
+        if let Some(handle) = self.handle.take() {
+            let _joined = handle.join();
+        }
+    }
+}
+
 /// Owns the `wasmtime` engine and plugin discovery policy.
 pub struct PluginHost {
     engine: Engine,
     linker: Linker<PluginState>,
     host_metadata: AppMetadata,
+    watchdog: Option<WatchdogThread>,
 }
 
 impl std::fmt::Debug for PluginHost {
@@ -39,11 +103,26 @@ impl PluginHost {
     /// Returns [`PluginHostError`] when `wasmtime` rejects the engine
     /// configuration or the capability-checked linker cannot be built.
     pub fn new() -> Result<Self, PluginHostError> {
+        Self::with_watchdog(EpochWatchdog::Interval(Duration::from_millis(50)))
+    }
+
+    /// Creates a plugin host with an explicit epoch watchdog policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] when `wasmtime` rejects the engine
+    /// configuration or the capability-checked linker cannot be built.
+    pub fn with_watchdog(watchdog: EpochWatchdog) -> Result<Self, PluginHostError> {
         let (engine, linker) = wasm::build_engine()?;
+        let watchdog = match watchdog {
+            EpochWatchdog::Interval(interval) => WatchdogThread::start(engine.clone(), interval),
+            EpochWatchdog::Manual => None,
+        };
         Ok(Self {
             engine,
             linker,
             host_metadata: AppMetadata::current(),
+            watchdog,
         })
     }
 

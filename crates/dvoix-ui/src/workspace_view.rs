@@ -14,8 +14,7 @@ use dvoix_core::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable, IntoElement,
-    ParentElement, SharedString, Styled, Subscription, Timer, Window, actions, div, prelude::*, px,
-    rgba,
+    ParentElement, SharedString, Styled, Subscription, Window, actions, div, prelude::*, px, rgba,
 };
 
 use crate::backend::{PluginTier, PluginToggle, UiBackend};

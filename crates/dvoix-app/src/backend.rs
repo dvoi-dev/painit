@@ -13,12 +13,12 @@ use std::time::Duration;
 
 use dvoix_core::{
     CapabilityGrant, CommandId, ContentDigest, NoteContent, NoteFileMetadata, NotePath, PluginId,
-    UiEvent, UiPanel, VaultChange, VaultChangeBatch, VaultError,
+    UiEvent, UiPanel, VaultChangeBatch, VaultError,
 };
 use dvoix_platform::{FsVault, VaultLayout, VaultWatcher, WatcherOptions};
 use dvoix_plugin_host::{
-    DeclarativeExtension, PluginDescriptor, PluginHost, PluginLimits, PluginTier as HostTier,
-    WasmPlugin,
+    DeclarativeExtension, DeclarativeKind, PluginDescriptor, PluginHost, PluginLimits,
+    PluginTier as HostTier, WasmPlugin,
 };
 use dvoix_ui::backend::{
     ChangeFeed, PluginCatalog, PluginCommand, PluginSummary, PluginTier, PluginToggle,
@@ -62,11 +62,6 @@ impl DesktopBackend {
             global_plugin_root,
             runtime: Mutex::new(PluginRuntime::default()),
         }
-    }
-
-    /// Advances the Wasm epoch so long-running plugins are interrupted.
-    pub(crate) fn increment_epoch(&self) {
-        self.plugin_host.increment_epoch();
     }
 
     fn runtime(&self) -> MutexGuard<'_, PluginRuntime> {
@@ -176,7 +171,11 @@ impl UiBackend for DesktopBackend {
                         match self.plugin_host.load_declarative(descriptor) {
                             Ok(extension) => {
                                 runtime.declarative.insert(id.clone(), extension);
-                                runtime.enabled.insert(id.clone());
+                                // Keymaps stay opt-in so a plugin can never
+                                // silently override core shortcuts.
+                                if descriptor.declarative_kind() != Some(DeclarativeKind::Keymap) {
+                                    runtime.enabled.insert(id.clone());
+                                }
                             }
                             Err(error) => {
                                 runtime
@@ -388,7 +387,13 @@ fn declarative_details(extension: &DeclarativeExtension) -> Vec<String> {
         DeclarativeExtension::Keymap(keymap) => keymap
             .bindings
             .iter()
-            .map(|binding| format!("{} → {}", binding.command, binding.keys.join(", ")))
+            .map(|binding| {
+                format!(
+                    "[override] {} → {}",
+                    binding.command,
+                    binding.keys.join(", ")
+                )
+            })
             .collect(),
         DeclarativeExtension::Snippets(snippets) => snippets
             .snippets
