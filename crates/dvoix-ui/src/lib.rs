@@ -116,6 +116,19 @@ pub fn launch_app(
         let result = cx.open_window(window_options, |window, cx| {
             window.set_window_title(title);
             let view = cx.new(|cx| WorkspaceView::new(cx, Arc::clone(&backend)));
+            let close_view = view.clone();
+            window.on_window_should_close(cx, move |_window, cx| {
+                let should_intercept = {
+                    let view = close_view.read(cx);
+                    view.has_unsaved_changes() || view.has_active_conflict()
+                };
+                if should_intercept {
+                    close_view.update(cx, WorkspaceView::request_close_window);
+                    false
+                } else {
+                    true
+                }
+            });
             if let Some(path) = initial_vault {
                 view.update(cx, |view, cx| view.open_initial_vault(path, cx));
             }

@@ -14,6 +14,7 @@
 mod declarative;
 mod error;
 mod host;
+mod io;
 mod manifest;
 #[allow(
     unreachable_pub,
@@ -26,7 +27,7 @@ pub use declarative::{
     DeclarativeExtension, KeyBinding, Keymap, Snippet, SnippetPack, ThemeTokens,
 };
 pub use error::PluginHostError;
-pub use host::PluginHost;
+pub use host::{EpochWatchdog, PluginHost};
 pub use manifest::{
     DeclarativeKind, DiscoveryReport, PluginDescriptor, PluginDiagnostic, PluginTier, discover,
     load_descriptor,

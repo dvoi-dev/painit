@@ -182,7 +182,7 @@ fn layout_rejects_symlinked_metadata_escape() {
 }
 
 #[test]
-fn non_utf8_note_content_is_reported_as_an_io_error() {
+fn non_utf8_note_content_is_reported_as_not_utf8() {
     let directory = TempDir::new().expect("temporary vault");
     let vault = FsVault::new(directory.path()).expect("vault should open");
     let path = note("binary.md");
@@ -190,8 +190,42 @@ fn non_utf8_note_content_is_reported_as_an_io_error() {
 
     assert!(matches!(
         vault.read(&path),
-        Err(dvoix_core::VaultError::Io(error))
-            if error.kind() == std::io::ErrorKind::InvalidData
+        Err(dvoix_core::VaultError::NotUtf8 { .. })
+    ));
+}
+
+#[test]
+fn rename_refuses_existing_target_and_reports_missing_source() {
+    let directory = TempDir::new().expect("temporary vault");
+    let vault = FsVault::new(directory.path()).expect("vault should open");
+    let source = note("source.md");
+    let target = note("target.md");
+    fs::write(directory.path().join("source.md"), "source").expect("source note");
+    fs::write(directory.path().join("target.md"), "target").expect("target note");
+
+    assert!(matches!(
+        VaultStorage::rename(&vault, &source, &target),
+        Err(dvoix_core::VaultError::AlreadyExists { .. })
+    ));
+    assert_eq!(
+        fs::read_to_string(directory.path().join("source.md")).expect("source stays"),
+        "source"
+    );
+
+    let missing = note("missing.md");
+    assert!(matches!(
+        VaultStorage::rename(&vault, &missing, &note("fresh.md")),
+        Err(dvoix_core::VaultError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn remove_reports_missing_notes() {
+    let directory = TempDir::new().expect("temporary vault");
+    let vault = FsVault::new(directory.path()).expect("vault should open");
+    assert!(matches!(
+        VaultStorage::remove(&vault, &note("missing.md")),
+        Err(dvoix_core::VaultError::NotFound { .. })
     ));
 }
 

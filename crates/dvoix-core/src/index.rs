@@ -248,6 +248,7 @@ struct ContentMatch {
 /// In-memory incremental index for one vault.
 #[derive(Debug, Default)]
 pub struct VaultIndex {
+    generation: u64,
     notes: BTreeMap<NoteId, IndexedNote>,
     path_to_id: BTreeMap<String, NoteId>,
     path_index: BTreeMap<String, BTreeSet<NoteId>>,
@@ -257,6 +258,10 @@ pub struct VaultIndex {
     tag_index: BTreeMap<String, BTreeSet<NoteId>>,
     backlinks: BTreeMap<NoteId, Vec<Backlink>>,
     pending: BTreeMap<String, BTreeSet<NoteId>>,
+    pending_by_source: BTreeMap<NoteId, BTreeSet<String>>,
+    resolved_by_key: BTreeMap<String, BTreeSet<NoteId>>,
+    #[cfg(test)]
+    reindex_calls: usize,
 }
 
 impl VaultIndex {
@@ -264,6 +269,16 @@ impl VaultIndex {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Returns a monotonic generation that changes on every index mutation.
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    const fn bump_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// Returns the number of indexed notes.
@@ -327,10 +342,13 @@ impl VaultIndex {
             });
         }
 
-        if self.notes.contains_key(note.id()) {
-            self.unindex(note.id());
+        let entry = IndexedNote::from_note(note, document);
+        if let Some(old) = self.notes.remove(note.id()) {
+            self.update_existing_entry(&old, entry);
+        } else {
+            self.insert_entry(entry);
         }
-        self.insert_entry(IndexedNote::from_note(note, document));
+        self.bump_generation();
         Ok(())
     }
 
@@ -341,6 +359,7 @@ impl VaultIndex {
     /// Returns [`IndexError::NoteNotFound`] when `id` is not indexed.
     pub fn remove_note(&mut self, id: &NoteId) -> Result<(), IndexError> {
         if self.unindex(id).is_some() {
+            self.bump_generation();
             Ok(())
         } else {
             Err(IndexError::NoteNotFound(id.clone()))
@@ -582,22 +601,138 @@ impl VaultIndex {
             .insert(entry.path.as_str().to_owned(), entry.id.clone());
 
         self.resolve_outgoing(&mut entry);
-        let keys = match_keys(&entry);
+        let added_keys = match_keys(&entry);
+        let id = entry.id.clone();
         self.notes.insert(entry.id.clone(), entry);
+        self.re_resolve_for_added_keys(&id, &added_keys);
+    }
 
-        let mut pending_sources = BTreeSet::new();
+    /// Updates an indexed note in place without re-indexing unaffected sources.
+    ///
+    /// Only name tiers whose keys actually changed trigger re-resolution of
+    /// incoming links, so saving a hub note's body performs no re-indexing at
+    /// all while `title`/`aliases` swaps are still detected.
+    fn update_existing_entry(&mut self, old: &IndexedNote, mut new: IndexedNote) {
+        self.clear_outgoing_backlinks(old);
+        self.remove_tags(old);
+        self.add_tags(&new);
+
+        if old.path != new.path {
+            self.path_to_id.remove(old.path.as_str());
+            self.path_to_id
+                .insert(new.path.as_str().to_owned(), new.id.clone());
+        }
+
+        let old_keys = TierKeys::from_entry(old);
+        let new_keys = TierKeys::from_entry(&new);
+        let mut removed = BTreeSet::new();
+        let mut added = BTreeSet::new();
+        sync_name_key(
+            &mut self.path_index,
+            &new.id,
+            &old_keys.path,
+            &new_keys.path,
+            &mut removed,
+            &mut added,
+        );
+        sync_name_key(
+            &mut self.stem_index,
+            &new.id,
+            &old_keys.stem,
+            &new_keys.stem,
+            &mut removed,
+            &mut added,
+        );
+        sync_name_key(
+            &mut self.title_index,
+            &new.id,
+            &old_keys.title,
+            &new_keys.title,
+            &mut removed,
+            &mut added,
+        );
+        sync_alias_keys(
+            &mut self.alias_index,
+            &new.id,
+            &old_keys.aliases,
+            &new_keys.aliases,
+            &mut removed,
+            &mut added,
+        );
+
+        self.resolve_outgoing(&mut new);
+        let id = new.id.clone();
+        self.notes.insert(id.clone(), new);
+
+        let mut sources = BTreeSet::new();
+        if !removed.is_empty()
+            && let Some(backlinks) = self.backlinks.get(&id)
+        {
+            sources.extend(backlinks.iter().map(|backlink| backlink.source.clone()));
+        }
+        self.collect_reresolve_sources(&id, &added, &mut sources);
+        self.reindex_sources(sources);
+    }
+
+    /// Re-resolves pending and previously-resolved sources for newly added keys.
+    fn re_resolve_for_added_keys(&mut self, inserted_id: &NoteId, added_keys: &BTreeSet<String>) {
+        let mut sources = BTreeSet::new();
+        self.collect_reresolve_sources(inserted_id, added_keys, &mut sources);
+        self.reindex_sources(sources);
+    }
+
+    /// Collects sources whose links may now resolve to `inserted_id`.
+    fn collect_reresolve_sources(
+        &mut self,
+        inserted_id: &NoteId,
+        keys: &BTreeSet<String>,
+        sources: &mut BTreeSet<NoteId>,
+    ) {
         for key in keys {
-            if let Some(sources) = self.pending.remove(&key) {
-                pending_sources.extend(sources);
+            if let Some(pending) = self.pending.remove(key) {
+                sources.extend(pending);
+            }
+            if self.resolve_link(key).as_ref() != Some(inserted_id) {
+                continue;
+            }
+            let Some(previous) = self.resolved_by_key.get(key) else {
+                continue;
+            };
+            for source_id in previous {
+                if source_id == inserted_id {
+                    continue;
+                }
+                let Some(source) = self.notes.get(source_id) else {
+                    continue;
+                };
+                if source
+                    .links
+                    .iter()
+                    .zip(&source.resolved)
+                    .any(|(link, resolved)| {
+                        normalize_name(&link.target) == *key
+                            && resolved.as_ref() != Some(inserted_id)
+                    })
+                {
+                    sources.insert(source_id.clone());
+                }
             }
         }
-        for source in pending_sources {
+    }
+
+    /// Re-resolves the given sources, deduplicated by the caller.
+    fn reindex_sources(&mut self, sources: BTreeSet<NoteId>) {
+        for source in sources {
             self.reindex_source(&source);
         }
     }
 
     /// Re-resolves every outgoing link of an indexed note.
     fn reindex_source(&mut self, id: &NoteId) {
+        #[cfg(test)]
+        {
+            self.reindex_calls = self.reindex_calls.saturating_add(1);
+        }
         let Some(mut entry) = self.notes.remove(id) else {
             return;
         };
@@ -615,6 +750,15 @@ impl VaultIndex {
             });
             if empty {
                 self.backlinks.remove(target);
+            }
+        }
+        for (link, target) in entry.links.iter().zip(&entry.resolved) {
+            if target.is_some() {
+                remove_key(
+                    &mut self.resolved_by_key,
+                    &normalize_name(&link.target),
+                    &entry.id,
+                );
             }
         }
         self.remove_pending_source(&entry.id);
@@ -639,13 +783,24 @@ impl VaultIndex {
                     .entry(target_id.clone())
                     .or_default()
                     .push(make_backlink(entry, link));
+                let key = normalize_name(&link.target);
+                if !key.is_empty() {
+                    self.resolved_by_key
+                        .entry(key)
+                        .or_default()
+                        .insert(entry.id.clone());
+                }
             } else {
                 let key = normalize_name(&link.target);
                 if !key.is_empty() {
                     self.pending
-                        .entry(key)
+                        .entry(key.clone())
                         .or_default()
                         .insert(entry.id.clone());
+                    self.pending_by_source
+                        .entry(entry.id.clone())
+                        .or_default()
+                        .insert(key);
                 }
             }
             resolved.push(target);
@@ -660,10 +815,12 @@ impl VaultIndex {
 
     /// Removes every pending reference emitted by `id`.
     fn remove_pending_source(&mut self, id: &NoteId) {
-        self.pending.retain(|_, sources| {
-            sources.remove(id);
-            !sources.is_empty()
-        });
+        let Some(keys) = self.pending_by_source.remove(id) else {
+            return;
+        };
+        for key in keys {
+            remove_key(&mut self.pending, &key, id);
+        }
     }
 
     /// Registers path, stem, title, and alias keys for a note.
@@ -754,7 +911,7 @@ fn remove_key(index: &mut BTreeMap<String, BTreeSet<NoteId>>, key: &str, id: &No
 }
 
 /// Returns every normalized name key a note can be resolved by.
-fn match_keys(entry: &IndexedNote) -> Vec<String> {
+fn match_keys(entry: &IndexedNote) -> BTreeSet<String> {
     let mut keys = vec![
         normalize_name(entry.path.as_str()),
         normalize_name(entry.path.file_stem()),
@@ -762,9 +919,73 @@ fn match_keys(entry: &IndexedNote) -> Vec<String> {
     ];
     keys.extend(entry.aliases.iter().map(|alias| normalize_name(alias)));
     keys.retain(|key| !key.is_empty());
-    keys.sort();
-    keys.dedup();
-    keys
+    keys.into_iter().collect()
+}
+
+/// Normalized name keys split by resolution tier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TierKeys {
+    path: String,
+    stem: String,
+    title: String,
+    aliases: BTreeSet<String>,
+}
+
+impl TierKeys {
+    fn from_entry(entry: &IndexedNote) -> Self {
+        Self {
+            path: normalize_name(entry.path.as_str()),
+            stem: normalize_name(entry.path.file_stem()),
+            title: normalize_name(&entry.title),
+            aliases: entry
+                .aliases
+                .iter()
+                .map(|alias| normalize_name(alias))
+                .filter(|key| !key.is_empty())
+                .collect(),
+        }
+    }
+}
+
+/// Moves one note between two keys in a single tier and records the change.
+fn sync_name_key(
+    index: &mut BTreeMap<String, BTreeSet<NoteId>>,
+    id: &NoteId,
+    old_key: &str,
+    new_key: &str,
+    removed: &mut BTreeSet<String>,
+    added: &mut BTreeSet<String>,
+) {
+    if old_key == new_key {
+        return;
+    }
+    if !old_key.is_empty() {
+        remove_key(index, old_key, id);
+        removed.insert(old_key.to_owned());
+    }
+    if !new_key.is_empty() {
+        insert_key(index, new_key, id);
+        added.insert(new_key.to_owned());
+    }
+}
+
+/// Diffs the alias tier so `title <-> aliases` swaps are detected.
+fn sync_alias_keys(
+    index: &mut BTreeMap<String, BTreeSet<NoteId>>,
+    id: &NoteId,
+    old_keys: &BTreeSet<String>,
+    new_keys: &BTreeSet<String>,
+    removed: &mut BTreeSet<String>,
+    added: &mut BTreeSet<String>,
+) {
+    for key in old_keys.difference(new_keys) {
+        remove_key(index, key, id);
+        removed.insert(key.clone());
+    }
+    for key in new_keys.difference(old_keys) {
+        insert_key(index, key, id);
+        added.insert(key.clone());
+    }
 }
 
 /// Normalizes a raw wikilink target or name key.
@@ -1227,6 +1448,166 @@ mod tests {
                 .first()
                 .and_then(|backlink| backlink.heading.as_deref()),
             Some("Details")
+        );
+    }
+
+    #[test]
+    fn inserting_a_higher_priority_note_reranks_existing_links() {
+        let mut index = VaultIndex::new();
+        let stem_only = insert(&mut index, "notes/beta.md", "body\n");
+        let source = insert(&mut index, "source.md", "See [[beta]].\n");
+        assert_eq!(index.resolve_link("beta"), Some(stem_only.clone()));
+
+        let path_note = insert(&mut index, "beta.md", "body\n");
+        assert_eq!(index.resolve_link("beta"), Some(path_note.clone()));
+        assert_eq!(
+            index
+                .outgoing_links(&source)
+                .expect("source")
+                .first()
+                .and_then(|entry| entry.1),
+            Some(&path_note)
+        );
+        assert_eq!(index.backlinks(&path_note).expect("path note").len(), 1);
+        assert_eq!(index.backlinks(&stem_only).expect("stem note").len(), 0);
+    }
+
+    #[test]
+    fn same_tier_ties_rerank_to_the_smallest_note_id() {
+        let mut index = VaultIndex::new();
+        let late = insert(&mut index, "notes/z/beta.md", "body\n");
+        let source = insert(&mut index, "source.md", "See [[beta]].\n");
+        assert_eq!(index.resolve_link("beta"), Some(late.clone()));
+
+        let early = insert(&mut index, "notes/a/beta.md", "body\n");
+        assert_eq!(index.resolve_link("beta"), Some(early.clone()));
+        assert_eq!(
+            index
+                .outgoing_links(&source)
+                .expect("source")
+                .first()
+                .and_then(|entry| entry.1),
+            Some(&early)
+        );
+        assert_eq!(index.backlinks(&late).expect("late").len(), 0);
+    }
+
+    #[test]
+    fn body_only_updates_do_not_reindex_incoming_sources() {
+        let mut index = VaultIndex::new();
+        let beta = insert(&mut index, "beta.md", "# Beta\nold body\n");
+        let source = insert(&mut index, "source.md", "See [[beta]].\n");
+        index.reindex_calls = 0;
+
+        let (note, document) = parse("beta.md", "# Beta\nnew body with more text\n");
+        index.upsert_note(&note, &document).expect("beta upsert");
+
+        assert_eq!(index.reindex_calls, 0, "body edits must not re-index");
+        assert_eq!(
+            index
+                .outgoing_links(&source)
+                .expect("source")
+                .first()
+                .and_then(|entry| entry.1),
+            Some(&beta)
+        );
+        assert_eq!(index.backlinks(&beta).expect("beta").len(), 1);
+    }
+
+    #[test]
+    fn title_alias_swaps_rerank_against_competing_titles() {
+        let mut index = VaultIndex::new();
+        let alpha = insert(
+            &mut index,
+            "a.md",
+            "---\ntitle: Beta\naliases: [Foo]\n---\nbody\n",
+        );
+        let beta = insert(&mut index, "b.md", "---\ntitle: Beta\n---\nbody\n");
+        let source = insert(&mut index, "source.md", "See [[beta]].\n");
+        assert_eq!(index.resolve_link("beta"), Some(alpha));
+
+        let (note, document) = parse("a.md", "---\ntitle: Foo\naliases: [Beta]\n---\nbody\n");
+        index.upsert_note(&note, &document).expect("alpha upsert");
+
+        assert_eq!(index.resolve_link("beta"), Some(beta.clone()));
+        assert_eq!(
+            index
+                .outgoing_links(&source)
+                .expect("source")
+                .first()
+                .and_then(|entry| entry.1),
+            Some(&beta)
+        );
+    }
+
+    #[test]
+    fn generation_tracks_every_index_mutation() {
+        let mut index = VaultIndex::new();
+        assert_eq!(index.generation(), 0);
+        let alpha = insert(&mut index, "alpha.md", "body\n");
+        assert_eq!(index.generation(), 1);
+        insert(&mut index, "alpha.md", "changed\n");
+        assert_eq!(index.generation(), 2);
+
+        let beta = insert(&mut index, "beta.md", "other\n");
+        assert_eq!(index.generation(), 3);
+
+        // Failed operations must not bump the generation.
+        let missing_id = NoteId::new("missing.md").unwrap();
+        assert!(matches!(
+            index.remove_note(&missing_id),
+            Err(IndexError::NoteNotFound(_))
+        ));
+        assert_eq!(index.generation(), 3);
+
+        let target = NotePath::parse("gamma.md").unwrap();
+        let beta_path = NotePath::parse("beta.md").unwrap();
+        let renamed_doc = Document::parse("changed\n", "gamma");
+        assert!(matches!(
+            index.rename_note(&missing_id, &target, &renamed_doc),
+            Err(IndexError::NoteNotFound(_))
+        ));
+        assert_eq!(index.generation(), 3);
+
+        assert!(matches!(
+            index.rename_note(&alpha, &beta_path, &renamed_doc),
+            Err(IndexError::PathConflict { .. })
+        ));
+        assert_eq!(index.generation(), 3);
+
+        let renamed = index
+            .rename_note(&alpha, &target, &renamed_doc)
+            .expect("rename");
+        assert_eq!(index.generation(), 4);
+
+        index.remove_note(&renamed).expect("remove renamed");
+        assert_eq!(index.generation(), 5);
+        index.remove_note(&beta).expect("remove beta");
+        assert_eq!(index.generation(), 6);
+    }
+
+    #[test]
+    fn pending_entries_are_pruned_by_source() {
+        let mut index = VaultIndex::new();
+        let source = insert(
+            &mut index,
+            "source.md",
+            "See [[missing]] and [[also-missing]].\n",
+        );
+        assert_eq!(index.pending.len(), 2);
+        assert_eq!(
+            index
+                .pending_by_source
+                .get(&source)
+                .map(std::collections::BTreeSet::len),
+            Some(2)
+        );
+
+        index.remove_note(&source).expect("source should remove");
+        assert!(index.pending.is_empty(), "no stale pending keys");
+        assert!(
+            index.pending_by_source.is_empty(),
+            "no stale per-source keys"
         );
     }
 }

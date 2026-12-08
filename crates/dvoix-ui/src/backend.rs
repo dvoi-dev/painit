@@ -8,10 +8,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use dvoix_core::{
     CapabilitySet, CommandId, ContentDigest, NoteContent, NoteFileMetadata, NotePath, PluginId,
-    UiEvent, UiPanel, VaultChange,
+    UiEvent, UiPanel, VaultChangeBatch,
 };
 
 /// Tier of an installed plugin.
@@ -167,7 +168,17 @@ pub trait ChangeFeed: Send + Sync {
     /// # Errors
     ///
     /// Returns a human-readable diagnostic when the watcher failed terminally.
-    fn drain(&self) -> Result<Vec<VaultChange>, String>;
+    fn drain(&self) -> Result<VaultChangeBatch, String>;
+
+    /// Waits up to `timeout` for the next batch, then drains it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable diagnostic when the watcher failed terminally.
+    fn wait_changed(&self, timeout: Duration) -> Result<VaultChangeBatch, String>;
+
+    /// Replaces the watcher's known-note set after a full rescan.
+    fn reseed_known_notes(&self, notes: &[NotePath]);
 }
 
 /// Filesystem, watcher, and plugin services used by the desktop UI.
@@ -225,10 +236,17 @@ pub trait UiBackend: Send + Sync + 'static {
 
     /// Returns the current on-disk metadata for a note.
     ///
+    /// Returns `Ok(None)` when the note no longer exists on disk, so callers can
+    /// distinguish external deletion from a real I/O failure.
+    ///
     /// # Errors
     ///
     /// Returns a diagnostic when metadata cannot be read.
-    fn note_metadata(&self, root: &Path, path: &NotePath) -> Result<NoteFileMetadata, String>;
+    fn note_metadata(
+        &self,
+        root: &Path,
+        path: &NotePath,
+    ) -> Result<Option<NoteFileMetadata>, String>;
 
     /// Starts watching a vault for external changes.
     ///
@@ -249,6 +267,21 @@ pub trait UiBackend: Send + Sync + 'static {
     ///
     /// Returns a diagnostic when the plugin cannot be loaded or stopped.
     fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), String>;
+
+    /// Toggles a plugin and returns the refreshed catalog from `roots`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic when the plugin cannot be loaded or stopped.
+    fn toggle_plugin_and_discover(
+        &self,
+        id: &PluginId,
+        toggle: PluginToggle,
+        roots: &[PathBuf],
+    ) -> Result<PluginCatalog, String> {
+        self.set_plugin_enabled(id, toggle)?;
+        Ok(self.discover_plugins(roots))
+    }
 
     /// Dispatches a command registered by an enabled Wasm plugin.
     ///

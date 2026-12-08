@@ -10,7 +10,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use dvoix_plugin_host::{PluginTier, discover, load_descriptor};
+use dvoix_plugin_host::{PluginHostError, PluginTier, discover, load_descriptor};
 use tempfile::TempDir;
 
 fn fixture_root() -> PathBuf {
@@ -58,6 +58,44 @@ fn missing_plugin_root_is_not_an_error() {
 
     assert!(report.is_empty());
     assert!(report.diagnostics().is_empty());
+}
+
+#[test]
+fn oversized_manifest_is_rejected_before_parsing() {
+    let directory = TempDir::new().expect("temporary directory");
+    let plugin = directory.path().join("huge");
+    fs::create_dir(&plugin).expect("plugin directory");
+    let manifest = plugin.join("plugin.toml");
+    fs::write(&manifest, "#".repeat(70 * 1024)).expect("oversized manifest");
+
+    assert!(matches!(
+        load_descriptor(&manifest),
+        Err(PluginHostError::FileTooLarge { .. })
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn discovery_does_not_follow_symlinked_plugin_directories() {
+    use std::os::unix::fs::symlink;
+
+    let root = TempDir::new().expect("temporary root");
+    let outside = TempDir::new().expect("outside directory");
+    let plugin = outside.path().join("linked");
+    fs::create_dir(&plugin).expect("outside plugin");
+    fs::write(
+        plugin.join("plugin.toml"),
+        "id = \"com.example.linked\"\nname = \"Linked\"\nversion = \"0.1.0\"\napi_version = 1\ntier = \"declarative\"\nkind = \"theme\"\nentry_point = \"theme.toml\"\n",
+    )
+    .expect("manifest");
+    fs::write(plugin.join("theme.toml"), "name = \"x\"\n[colors]\n").expect("theme");
+    symlink(&plugin, root.path().join("linked")).expect("plugin symlink");
+
+    let report = discover(&[root.path().to_path_buf()]);
+    assert!(
+        report.is_empty(),
+        "symlinked plugin directories are ignored"
+    );
 }
 
 #[test]

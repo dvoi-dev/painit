@@ -64,12 +64,16 @@ pub enum SaveMode {
 }
 
 /// Result of saving a note.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveOutcome {
     /// The draft was written and the digest was updated.
     Saved(ContentDigest),
-    /// The note changed on disk since it was loaded.
+    /// The note changed or was deleted on disk since it was loaded.
     Conflict {
+        /// Vault-relative path of the conflicting note.
+        path: NotePath,
+        /// Whether the disk copy changed or was deleted.
+        kind: ConflictKind,
         /// Digest recorded when the note was loaded or last saved.
         expected: ContentDigest,
         /// Digest currently observed on disk.
@@ -136,12 +140,25 @@ impl ExternalUpdate {
     }
 }
 
+/// Cache key identifying the active vault, index, and plugin catalog state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VaultCacheKey {
+    /// Monotonic epoch incremented on every [`Session::apply_snapshot`].
+    pub vault_epoch: u64,
+    /// Active vault index generation, or `0` when no vault is open.
+    pub index_generation: u64,
+    /// Monotonic generation incremented whenever the plugin catalog changes.
+    pub plugin_generation: u64,
+}
+
 /// Loaded vault snapshot produced on a background worker.
 pub struct VaultSnapshot {
     /// Vault descriptor.
     pub vault: Vault,
     /// Fully populated index.
     pub index: VaultIndex,
+    /// Discovered plugin catalog for the vault and global plugin roots.
+    pub plugins: PluginCatalog,
     /// Non-fatal notes that could not be read.
     pub diagnostics: Vec<String>,
 }
@@ -152,6 +169,7 @@ impl std::fmt::Debug for VaultSnapshot {
             .debug_struct("VaultSnapshot")
             .field("vault", &self.vault)
             .field("note_count", &self.index.len())
+            .field("plugin_count", &self.plugins.plugins.len())
             .field("diagnostics", &self.diagnostics)
             .finish()
     }
@@ -163,6 +181,7 @@ struct Draft {
     saved: NoteContent,
     content: String,
     digest: ContentDigest,
+    revision: u64,
 }
 
 impl Draft {
@@ -172,6 +191,7 @@ impl Draft {
             saved: content.clone(),
             content: content.into_string(),
             digest,
+            revision: 1,
         }
     }
 
@@ -179,11 +199,26 @@ impl Draft {
         self.content.as_str() != self.saved.as_str()
     }
 
+    fn set_content(&mut self, content: String) {
+        if self.content != content {
+            self.content = content;
+            self.revision = next_revision(self.revision);
+        }
+    }
+
     fn reload(&mut self, content: NoteContent) {
+        if self.content != content.as_str() {
+            self.revision = next_revision(self.revision);
+        }
         self.digest = content.digest();
         self.content = content.as_str().to_owned();
         self.saved = content;
     }
+}
+
+const fn next_revision(current: u64) -> u64 {
+    let next = current.wrapping_add(1);
+    if next == 0 { 1 } else { next }
 }
 
 /// One open vault and its index, drafts, and watcher.
@@ -204,6 +239,8 @@ pub struct Session {
     plugins: PluginCatalog,
     theme: ThemeDefinition,
     status: String,
+    vault_epoch: u64,
+    plugin_generation: u64,
 }
 
 impl std::fmt::Debug for Session {
@@ -234,6 +271,8 @@ impl Session {
             plugins,
             theme,
             status: "Ready".to_owned(),
+            vault_epoch: 0,
+            plugin_generation: 1,
         }
     }
 
@@ -270,6 +309,31 @@ impl Session {
     #[must_use]
     pub fn index(&self) -> Option<&VaultIndex> {
         self.vault.as_ref().map(|context| &context.index)
+    }
+
+    /// Returns the current index generation, or `0` without a vault.
+    #[must_use]
+    pub fn vault_generation(&self) -> u64 {
+        self.index().map_or(0, VaultIndex::generation)
+    }
+
+    /// Returns a cache key covering the vault epoch, index generation, and plugin generation.
+    #[must_use]
+    pub fn cache_key(&self) -> VaultCacheKey {
+        VaultCacheKey {
+            vault_epoch: self.vault_epoch,
+            index_generation: self.vault_generation(),
+            plugin_generation: self.plugin_generation,
+        }
+    }
+
+    /// Returns the content revision for an open draft, or `0` when none is loaded.
+    #[must_use]
+    pub fn note_revision(&self, id: &NoteId) -> u64 {
+        self.vault
+            .as_ref()
+            .and_then(|context| context.drafts.get(id))
+            .map_or(0, |draft| draft.revision)
     }
 
     /// Returns the discovered plugin catalog.
@@ -344,6 +408,46 @@ impl Session {
             .is_some_and(Draft::is_modified)
     }
 
+    /// Returns every note with unsaved local edits.
+    #[must_use]
+    pub fn dirty_notes(&self) -> Vec<NoteId> {
+        self.vault.as_ref().map_or_else(Vec::new, |context| {
+            context
+                .drafts
+                .iter()
+                .filter(|(_, draft)| draft.is_modified())
+                .map(|(note, _)| note.clone())
+                .collect()
+        })
+    }
+
+    /// Returns whether any open draft has unsaved edits.
+    #[must_use]
+    pub fn has_dirty_notes(&self) -> bool {
+        !self.dirty_notes().is_empty()
+    }
+
+    /// Drops the local draft for `note`, restoring the indexed content.
+    pub fn discard_draft(&mut self, note: &NoteId) {
+        let Some(context) = self.vault.as_mut() else {
+            return;
+        };
+        if let Some(indexed) = context.index.note(note) {
+            let content = indexed.content().clone();
+            if let Some(draft) = context.drafts.get_mut(note) {
+                draft.reload(content);
+            }
+        }
+        self.mark_tabs_clean(note);
+    }
+
+    /// Drops every unsaved draft.
+    pub fn discard_all_drafts(&mut self) {
+        for note in self.dirty_notes() {
+            self.discard_draft(&note);
+        }
+    }
+
     /// Returns the display title for a note.
     #[must_use]
     pub fn note_title(&self, note: &NoteId) -> Option<&str> {
@@ -380,11 +484,99 @@ impl Session {
             feed,
             diagnostics,
         });
-        self.refresh_plugins();
+        self.vault_epoch = self.vault_epoch.wrapping_add(1);
+        self.apply_plugin_catalog(snapshot.plugins);
         let note_count = self.vault.as_ref().map_or(0, |context| context.index.len());
         self.status = format!("Opened vault with {note_count} notes");
-        self.refresh_theme();
         Ok(())
+    }
+
+    /// Replaces the index with a fresh scan while preserving unsaved drafts.
+    ///
+    /// New external notes are added, clean drafts reload from disk, and dirty
+    /// drafts survive with a `Modified` conflict when their disk digest moved.
+    /// The watcher's known-note set is reseeded with the resulting index.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] when no vault is open and propagates
+    /// index errors from the merge.
+    pub fn apply_resync_snapshot(
+        &mut self,
+        snapshot: VaultSnapshot,
+    ) -> Result<ExternalUpdate, SessionError> {
+        let mut update = ExternalUpdate::default();
+        update
+            .diagnostics
+            .extend(snapshot.diagnostics.iter().cloned());
+
+        let incoming: Vec<(NoteId, Note, Document)> = snapshot
+            .index
+            .notes()
+            .map(|indexed| {
+                let note = Note::new(indexed.path().clone(), indexed.content().clone());
+                let document = Document::parse(note.content().as_str(), note.title());
+                (indexed.id().clone(), note, document)
+            })
+            .collect();
+        let incoming_ids: BTreeSet<NoteId> = incoming.iter().map(|(id, _, _)| id.clone()).collect();
+
+        let removed: Vec<(NotePath, NoteId)> = {
+            let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+            context
+                .index
+                .notes()
+                .filter(|indexed| !incoming_ids.contains(indexed.id()))
+                .map(|indexed| (indexed.path().clone(), indexed.id().clone()))
+                .collect()
+        };
+
+        for (id, note, document) in incoming {
+            let digest = note.digest();
+            let path = note.path().clone();
+            let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
+            let dirty = context.drafts.get(&id).is_some_and(Draft::is_modified);
+            let draft_digest = context.drafts.get(&id).map(|draft| draft.digest);
+            context.index.upsert_note(&note, &document)?;
+            if dirty {
+                if let Some(expected) = draft_digest
+                    && expected != digest
+                {
+                    update.conflicts.push(ConflictNotice {
+                        note: id,
+                        path,
+                        kind: ConflictKind::Modified,
+                        expected,
+                        observed: digest,
+                    });
+                }
+            } else {
+                if let Some(draft) = context.drafts.get_mut(&id) {
+                    draft.reload(note.content().clone());
+                    update.reloaded.push(id.clone());
+                }
+                context.conflicts.record_loaded(&id, digest);
+            }
+        }
+
+        for (path, _id) in removed {
+            self.apply_removed(&path, &mut update);
+        }
+
+        if let Some(context) = self.vault.as_ref()
+            && let Some(feed) = context.feed.as_ref()
+        {
+            let paths: Vec<NotePath> = context
+                .index
+                .notes()
+                .map(|indexed| indexed.path().clone())
+                .collect();
+            feed.reseed_known_notes(&paths);
+        }
+        if !update.is_empty() {
+            self.status = "Resynced vault from disk".to_owned();
+        }
+        Ok(update)
     }
 
     fn refresh_theme(&mut self) {
@@ -395,12 +587,38 @@ impl Session {
             .unwrap_or_default();
     }
 
+    /// Returns the plugin search roots for the active vault (if any) and global root.
+    #[must_use]
+    pub fn plugin_roots(&self) -> Vec<PathBuf> {
+        self.backend.plugin_roots(self.vault_root())
+    }
+
+    /// Applies a discovered plugin catalog and refreshes the active theme.
+    pub fn apply_plugin_catalog(&mut self, catalog: PluginCatalog) {
+        self.plugins = catalog;
+        self.plugin_generation = self.plugin_generation.wrapping_add(1);
+        self.refresh_theme();
+    }
+
+    /// Applies a refreshed plugin catalog after an asynchronous plugin toggle.
+    pub fn finish_plugin_toggle(
+        &mut self,
+        id: &PluginId,
+        toggle: PluginToggle,
+        catalog: PluginCatalog,
+    ) {
+        self.apply_plugin_catalog(catalog);
+        self.status = match toggle {
+            PluginToggle::Enable => format!("Enabled plugin {id}"),
+            PluginToggle::Disable => format!("Disabled plugin {id}"),
+        };
+    }
+
     /// Discovers plugins for the active vault and global plugin roots.
     pub fn refresh_plugins(&mut self) {
-        let roots = self
-            .backend
-            .plugin_roots(self.vault.as_ref().map(|context| context.vault.root()));
-        self.plugins = self.backend.discover_plugins(&roots);
+        let roots = self.plugin_roots();
+        let catalog = self.backend.discover_plugins(&roots);
+        self.apply_plugin_catalog(catalog);
     }
 
     /// Opens a note in the focused pane, loading its draft if necessary.
@@ -462,7 +680,7 @@ impl Session {
             let Some(draft) = context.drafts.get_mut(note) else {
                 return;
             };
-            draft.content = content;
+            draft.set_content(content);
             draft.is_modified()
         };
         let tab_ids: Vec<TabId> = self
@@ -517,22 +735,41 @@ impl Session {
             )
         };
 
-        if mode == SaveMode::CheckConflict
-            && let Ok(metadata) = self.backend.note_metadata(&root, &path)
-        {
-            let conflict = self.vault.as_ref().and_then(|context| {
-                match context.conflicts.check(note, metadata.digest) {
-                    Err(ConflictError::ExternalModification {
-                        expected, observed, ..
-                    }) => Some((expected, observed)),
-                    Err(ConflictError::Untracked(_)) if metadata.digest != digest => {
-                        Some((digest, metadata.digest))
+        if mode == SaveMode::CheckConflict {
+            match self
+                .backend
+                .note_metadata(&root, &path)
+                .map_err(SessionError::Backend)?
+            {
+                Some(metadata) => {
+                    let conflict = self.vault.as_ref().and_then(|context| {
+                        match context.conflicts.check(note, metadata.digest) {
+                            Err(ConflictError::ExternalModification {
+                                expected, observed, ..
+                            }) => Some((expected, observed)),
+                            Err(ConflictError::Untracked(_)) if metadata.digest != digest => {
+                                Some((digest, metadata.digest))
+                            }
+                            Ok(()) | Err(_) => None,
+                        }
+                    });
+                    if let Some((expected, observed)) = conflict {
+                        return Ok(SaveOutcome::Conflict {
+                            path,
+                            kind: ConflictKind::Modified,
+                            expected,
+                            observed,
+                        });
                     }
-                    Ok(()) | Err(_) => None,
                 }
-            });
-            if let Some((expected, observed)) = conflict {
-                return Ok(SaveOutcome::Conflict { expected, observed });
+                None => {
+                    return Ok(SaveOutcome::Conflict {
+                        path,
+                        kind: ConflictKind::Deleted,
+                        expected: digest,
+                        observed: ContentDigest::of(b""),
+                    });
+                }
             }
         }
 
@@ -822,6 +1059,58 @@ impl Session {
             }
         }
 
+        // Abort before touching the filesystem when any affected note was
+        // edited or deleted externally since it was indexed, so a rename can
+        // never silently overwrite someone else's work.
+        let preflight = {
+            let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+            let from_digest = context
+                .index
+                .note(from)
+                .map(|indexed| indexed.content().digest())
+                .ok_or_else(|| SessionError::NoteNotFound(from.clone()))?;
+            let mut checks = Vec::with_capacity(plan.updates.len().saturating_add(1));
+            checks.push((from.clone(), from_path.clone(), from_digest));
+            for update in &plan.updates {
+                if update.note == *from {
+                    continue;
+                }
+                let path = context
+                    .index
+                    .note(&update.note)
+                    .ok_or_else(|| SessionError::NoteNotFound(update.note.clone()))?
+                    .path()
+                    .clone();
+                checks.push((update.note.clone(), path, update.expected_digest));
+            }
+            checks
+        };
+        for (note, path, expected) in preflight {
+            match self
+                .backend
+                .note_metadata(&root, &path)
+                .map_err(SessionError::Backend)?
+            {
+                None => return Err(SessionError::NoteNotFound(note)),
+                Some(metadata) => {
+                    let check = if let Some(update) = plan.update_for(&note) {
+                        update.verify_disk_digest(metadata.digest)
+                    } else if metadata.digest == expected {
+                        Ok(())
+                    } else {
+                        Err(ConflictError::ExternalModification {
+                            note: note.clone(),
+                            expected,
+                            observed: metadata.digest,
+                        })
+                    };
+                    if let Err(error) = check {
+                        return Err(SessionError::Conflict(error));
+                    }
+                }
+            }
+        }
+
         self.backend
             .rename_note(&root, &from_path, &new_path)
             .map_err(SessionError::Backend)?;
@@ -881,6 +1170,11 @@ impl Session {
                     if let Some(draft) = context.drafts.get_mut(&update.note) {
                         draft.reload(update.rewritten.clone());
                     }
+                    if context.conflicts.is_tracking(&update.note) {
+                        context
+                            .conflicts
+                            .acknowledge_save(&update.note, update.rewritten.digest());
+                    }
                 }
             }
             if let Some(draft) = context.drafts.remove(from) {
@@ -892,16 +1186,9 @@ impl Session {
                 .record_loaded(&new_id, renamed_content.0.digest());
         }
 
-        let tab_ids: Vec<TabId> = self
-            .workspace
-            .tabs()
-            .filter(|tab| tab.note() == from)
-            .map(Tab::id)
-            .collect();
-        for tab in tab_ids {
-            let _removed = self.workspace.close_tab(tab);
+        if self.workspace.retarget_tabs(from, &new_id, &title) == 0 {
+            self.workspace.open_note(new_id.clone(), title)?;
         }
-        self.workspace.open_note(new_id.clone(), title)?;
         self.status = format!("Renamed note to {}", new_path.as_str());
         Ok(new_id)
     }
@@ -1164,16 +1451,13 @@ impl Session {
             context.conflicts.record_loaded(&new_id, note.digest());
         }
 
-        let tab_ids: Vec<TabId> = self
+        if self
             .workspace
-            .tabs()
-            .filter(|tab| tab.note() == &old_id)
-            .map(Tab::id)
-            .collect();
-        for tab in tab_ids {
-            let _removed = self.workspace.close_tab(tab);
+            .retarget_tabs(&old_id, &new_id, &document.title)
+            == 0
+        {
+            let _opened = self.workspace.open_note(new_id.clone(), document.title);
         }
-        let _opened = self.workspace.open_note(new_id.clone(), document.title);
         if conflict.is_none() {
             update.reloaded.push(new_id);
         }
@@ -1189,15 +1473,12 @@ impl Session {
         id: &PluginId,
         toggle: PluginToggle,
     ) -> Result<(), SessionError> {
-        self.backend
-            .set_plugin_enabled(id, toggle)
+        let roots = self.plugin_roots();
+        let catalog = self
+            .backend
+            .toggle_plugin_and_discover(id, toggle, &roots)
             .map_err(SessionError::Backend)?;
-        self.refresh_plugins();
-        self.refresh_theme();
-        self.status = match toggle {
-            PluginToggle::Enable => format!("Enabled plugin {id}"),
-            PluginToggle::Disable => format!("Disabled plugin {id}"),
-        };
+        self.finish_plugin_toggle(id, toggle, catalog);
         Ok(())
     }
 
@@ -1295,9 +1576,12 @@ pub fn load_vault(backend: &dyn UiBackend, root: PathBuf) -> Result<VaultSnapsho
             Err(error) => diagnostics.push(format!("{}: {error}", path.as_str())),
         }
     }
+    let roots = backend.plugin_roots(Some(&root));
+    let plugins = backend.discover_plugins(&roots);
     Ok(VaultSnapshot {
         vault,
         index,
+        plugins,
         diagnostics,
     })
 }

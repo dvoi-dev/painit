@@ -176,6 +176,12 @@ struct ManifestFile {
 /// ignored so optional vault and user directories can be passed
 /// unconditionally. Invalid plugins are reported as diagnostics while valid
 /// plugins are still returned.
+/// Maximum directory entries inspected per plugin root.
+const MAX_ENTRIES_PER_ROOT: usize = 512;
+
+/// Maximum plugins returned by one discovery pass.
+const MAX_DISCOVERED_PLUGINS: usize = 256;
+
 #[must_use]
 pub fn discover(roots: &[PathBuf]) -> DiscoveryReport {
     let mut report = DiscoveryReport::default();
@@ -199,7 +205,7 @@ pub fn discover(roots: &[PathBuf]) -> DiscoveryReport {
             }
         };
 
-        for entry in entries {
+        for entry in entries.take(MAX_ENTRIES_PER_ROOT) {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
@@ -210,8 +216,21 @@ pub fn discover(roots: &[PathBuf]) -> DiscoveryReport {
                     continue;
                 }
             };
+            if seen.len() >= MAX_DISCOVERED_PLUGINS {
+                report.diagnostics.push(PluginDiagnostic {
+                    path: root.clone(),
+                    message: format!(
+                        "plugin discovery stopped after {MAX_DISCOVERED_PLUGINS} plugins"
+                    ),
+                });
+                break;
+            }
             let path = entry.path();
-            if !path.is_dir() || !path.join("plugin.toml").is_file() {
+            // Never follow symlinked plugin directories out of the root.
+            let is_real_directory = entry
+                .file_type()
+                .is_ok_and(|file_type| file_type.is_dir() && !file_type.is_symlink());
+            if !is_real_directory || !path.join("plugin.toml").is_file() {
                 continue;
             }
             collect_manifest(&path, &mut report, &mut seen);
@@ -257,10 +276,7 @@ fn collect_manifest(directory: &Path, report: &mut DiscoveryReport, seen: &mut B
 /// contradictory, or the entry point escapes or is missing from the plugin
 /// directory.
 pub fn load_descriptor(manifest_path: &Path) -> Result<PluginDescriptor, PluginHostError> {
-    let text = fs::read_to_string(manifest_path).map_err(|source| PluginHostError::Io {
-        path: manifest_path.to_path_buf(),
-        source,
-    })?;
+    let text = crate::io::read_bounded_string(manifest_path, crate::io::MANIFEST_MAX_BYTES)?;
     let raw: ManifestFile = toml::from_str(&text).map_err(|source| PluginHostError::Toml {
         path: manifest_path.to_path_buf(),
         source,

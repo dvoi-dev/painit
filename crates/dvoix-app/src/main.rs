@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Context as _;
 use dvoix_core::PlatformPaths as _;
@@ -38,8 +37,7 @@ fn run() -> anyhow::Result<()> {
     let global_plugins = plugin_root(platform_paths, &config_dir);
     let initial_vault = initial_vault_from_environment();
     let desktop = Arc::new(DesktopBackend::new(plugin_host, global_plugins));
-    let backend_handle: Arc<dyn UiBackend> = desktop.clone();
-    let backend = backend_handle;
+    let backend: Arc<dyn UiBackend> = desktop;
 
     tracing::info!(
         app = metadata.name(),
@@ -48,8 +46,6 @@ fn run() -> anyhow::Result<()> {
         vault = ?initial_vault.as_ref().map(|path| path.display().to_string()),
         "starting dvoix"
     );
-
-    spawn_epoch_ticker(desktop);
 
     let options = dvoix_ui::AppOptions { initial_vault };
     dvoix_ui::launch_app(metadata, backend, options)
@@ -76,19 +72,6 @@ fn initial_vault_from_environment() -> Option<PathBuf> {
     let argument = std::env::args_os().nth(1).map(PathBuf::from);
     argument.or_else(|| std::env::var_os("DVOIX_VAULT").map(PathBuf::from))
 }
-
-/// Periodically advances the Wasm epoch for capability-sandboxed plugins.
-fn spawn_epoch_ticker(backend: Arc<DesktopBackend>) {
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(DURATION);
-            backend.increment_epoch();
-        }
-    });
-}
-
-/// Epoch tick interval for interrupting long-running plugins.
-const DURATION: Duration = Duration::from_millis(100);
 
 fn init_tracing() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));

@@ -38,5 +38,5 @@ We aim to handle security reports on a best-effort basis with the following targ
 Once the Rust workspace is bootstrapped in Phase 2, `dvoix` enforces strict supply-chain controls:
 
 - **`cargo-deny`:** Configured via [deny.toml](deny.toml) to audit advisories, enforce approved licenses, detect yanked crates, warn on duplicate crate versions, deny wildcard dependencies, and restrict crate registries to `crates.io`.
-- **`cargo-audit`:** Used alongside `cargo-deny` to check `Cargo.lock` against the RustSec Advisory Database.
+- **`rustsec/audit-check`:** Runs alongside `cargo-deny` in CI (Ubuntu, Windows, and macOS matrix) to check `Cargo.lock` against the RustSec Advisory Database.
 - **Engineering standards:** See [Engineering Standards](docs/rules/engineering-standards.md) for unsafe-code documentation (`// SAFETY:`) and verification requirements.

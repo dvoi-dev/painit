@@ -8,19 +8,24 @@
     reason = "integration tests fail loudly when fixtures or assertions are invalid"
 )]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use dvoix_core::VaultStorage as _;
 use dvoix_core::{
-    ContentDigest, NoteContent, NoteFileMetadata, NoteId, NotePath, PluginId, UiEvent, UiPanel,
-    VaultChange,
+    CapabilitySet, ContentDigest, NoteContent, NoteFileMetadata, NoteId, NotePath, PluginId,
+    SplitAxis, Tab, UiEvent, UiPanel, VaultChange, VaultChangeBatch,
 };
 use dvoix_platform::{FsVault, VaultLayout};
-use dvoix_ui::backend::{ChangeFeed, PluginCatalog, PluginToggle, ThemeDefinition, UiBackend};
+use dvoix_ui::backend::{
+    ChangeFeed, PluginCatalog, PluginSummary, PluginTier, PluginToggle, ThemeDefinition, UiBackend,
+};
 use dvoix_ui::session::{
-    ConflictKind, ConflictResolution, SaveMode, SaveOutcome, Session, load_vault,
+    ConflictKind, ConflictResolution, SaveMode, SaveOutcome, Session, SessionError, VaultCacheKey,
+    load_vault,
 };
 use tempfile::TempDir;
 
@@ -72,11 +77,19 @@ impl UiBackend for TestBackend {
             .map_err(|error| error.to_string())
     }
 
-    fn note_metadata(&self, root: &Path, path: &NotePath) -> Result<NoteFileMetadata, String> {
-        FsVault::new(root)
+    fn note_metadata(
+        &self,
+        root: &Path,
+        path: &NotePath,
+    ) -> Result<Option<NoteFileMetadata>, String> {
+        match FsVault::new(root)
             .map_err(|error| error.to_string())?
             .metadata(path)
-            .map_err(|error| error.to_string())
+        {
+            Ok(metadata) => Ok(Some(metadata)),
+            Err(dvoix_core::VaultError::NotFound { .. }) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, String> {
@@ -122,9 +135,15 @@ impl UiBackend for TestBackend {
 struct NoopFeed;
 
 impl ChangeFeed for NoopFeed {
-    fn drain(&self) -> Result<Vec<VaultChange>, String> {
-        Ok(Vec::new())
+    fn drain(&self) -> Result<VaultChangeBatch, String> {
+        Ok(VaultChangeBatch::default())
     }
+
+    fn wait_changed(&self, _timeout: std::time::Duration) -> Result<VaultChangeBatch, String> {
+        Ok(VaultChangeBatch::default())
+    }
+
+    fn reseed_known_notes(&self, _notes: &[NotePath]) {}
 }
 
 #[derive(Debug)]
@@ -165,7 +184,11 @@ impl UiBackend for FailingWriteBackend {
         TestBackend.remove_note(root, path)
     }
 
-    fn note_metadata(&self, root: &Path, path: &NotePath) -> Result<NoteFileMetadata, String> {
+    fn note_metadata(
+        &self,
+        root: &Path,
+        path: &NotePath,
+    ) -> Result<Option<NoteFileMetadata>, String> {
         TestBackend.note_metadata(root, path)
     }
 
@@ -302,6 +325,102 @@ fn failed_link_rewrite_rolls_back_the_file_rename() {
 }
 
 #[test]
+fn rename_refuses_to_overwrite_an_externally_edited_backlink() {
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+
+    fs::write(
+        directory.path().join("beta.md"),
+        "# Beta\n\nEdited externally, still links to [[alpha]].\n",
+    )
+    .expect("external edit");
+    let external_beta = read(directory.path(), "beta.md");
+
+    let result = session.rename_note(&alpha, NotePath::parse("gamma.md").expect("gamma path"));
+    assert!(
+        matches!(result, Err(SessionError::Conflict(_))),
+        "external backlink edit must block the rename"
+    );
+    assert!(directory.path().join("alpha.md").exists());
+    assert!(!directory.path().join("gamma.md").exists());
+    assert_eq!(read(directory.path(), "beta.md"), external_beta);
+}
+
+#[test]
+fn rename_refuses_to_overwrite_an_externally_edited_source() {
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+
+    fs::write(
+        directory.path().join("alpha.md"),
+        "# Alpha\n\nEdited externally.\n",
+    )
+    .expect("external edit");
+    let external_alpha = read(directory.path(), "alpha.md");
+
+    let result = session.rename_note(&alpha, NotePath::parse("gamma.md").expect("gamma path"));
+    assert!(matches!(result, Err(SessionError::Conflict(_))));
+    assert_eq!(read(directory.path(), "alpha.md"), external_alpha);
+    assert!(!directory.path().join("gamma.md").exists());
+}
+
+#[test]
+fn rename_keeps_open_backlink_drafts_in_sync_with_the_conflict_tracker() {
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+    let beta = NoteId::new("beta.md").expect("note id");
+
+    session.open_note(beta.clone()).expect("open beta");
+    session
+        .rename_note(&alpha, NotePath::parse("gamma.md").expect("gamma path"))
+        .expect("rename should succeed");
+
+    session.set_note_content(&beta, "# Beta\n\nEdited after rename.\n".to_owned());
+    let outcome = session
+        .save_note(&beta, SaveMode::CheckConflict)
+        .expect("save should succeed");
+    assert!(
+        matches!(outcome, SaveOutcome::Saved(_)),
+        "the rewritten draft must not report a stale conflict"
+    );
+}
+
+#[test]
+fn rename_retargets_tabs_in_every_pane() {
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+    let gamma = NoteId::new("gamma.md").expect("gamma id");
+
+    session.open_note(alpha.clone()).expect("open alpha");
+    let pane = session
+        .workspace_mut()
+        .split(
+            SplitAxis::Horizontal,
+            Some((alpha.clone(), "Alpha".to_owned())),
+        )
+        .expect("split pane");
+    let split_tab = session
+        .workspace()
+        .find_tab_in_pane(pane, &alpha)
+        .expect("alpha tab in the split pane");
+
+    session
+        .rename_note(&alpha, NotePath::parse("gamma.md").expect("gamma path"))
+        .expect("rename should succeed");
+
+    assert_eq!(session.workspace().find_tabs_by_note(&gamma).len(), 2);
+    assert_eq!(session.workspace().find_tabs_by_note(&alpha).len(), 0);
+    assert_eq!(
+        session.workspace().tab(split_tab).map(Tab::note),
+        Some(&gamma)
+    );
+}
+
+#[test]
 fn partial_link_rewrites_are_rolled_back_when_a_later_write_fails() {
     let (directory, _) = fixture_vault();
     fs::write(
@@ -341,7 +460,13 @@ fn external_edits_produce_conflicts_and_preserve_both_versions() {
     let outcome = session
         .save_note(&alpha, SaveMode::CheckConflict)
         .expect("save should report a conflict");
-    assert!(matches!(outcome, SaveOutcome::Conflict { .. }));
+    match outcome {
+        SaveOutcome::Conflict { path, kind, .. } => {
+            assert_eq!(path.as_str(), "alpha.md");
+            assert_eq!(kind, ConflictKind::Modified);
+        }
+        SaveOutcome::Saved(_) => panic!("external edit must be a conflict"),
+    }
 
     session
         .resolve_conflict(&alpha, ConflictResolution::SaveCopy, ConflictKind::Modified)
@@ -366,6 +491,71 @@ fn external_edits_produce_conflicts_and_preserve_both_versions() {
         )
         .expect("keep local version");
     assert_eq!(read(directory.path(), "alpha.md"), "local wins\n");
+}
+
+#[test]
+fn save_reports_external_deletion_with_the_real_path() {
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+    let _tab = session.open_note(alpha.clone()).expect("open alpha");
+
+    session.set_note_content(&alpha, "local draft\n".to_owned());
+    fs::remove_file(directory.path().join("alpha.md")).expect("remove alpha");
+
+    let outcome = session
+        .save_note(&alpha, SaveMode::CheckConflict)
+        .expect("save should report a deletion conflict");
+    match outcome {
+        SaveOutcome::Conflict { path, kind, .. } => {
+            assert_eq!(path.as_str(), "alpha.md");
+            assert_eq!(kind, ConflictKind::Deleted);
+        }
+        SaveOutcome::Saved(_) => panic!("external deletion must be a conflict"),
+    }
+}
+
+#[test]
+fn resync_adds_new_external_notes_and_preserves_dirty_drafts() {
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+    let gamma = NoteId::new("gamma.md").expect("gamma id");
+
+    session.open_note(alpha.clone()).expect("open alpha");
+    session.set_note_content(&alpha, "local draft\n".to_owned());
+    fs::write(directory.path().join("alpha.md"), "external version\n").expect("external edit");
+    fs::write(directory.path().join("gamma.md"), "# Gamma\n").expect("external note");
+
+    let snapshot = load_vault(backend.as_ref(), directory.path().to_path_buf())
+        .expect("rescan should load the vault");
+    let update = session
+        .apply_resync_snapshot(snapshot)
+        .expect("resync should merge");
+
+    assert!(session.index().expect("index").contains(&gamma));
+    assert_eq!(update.conflicts.len(), 1, "dirty draft must conflict");
+    assert!(session.is_dirty(&alpha));
+    assert_eq!(session.note_content(&alpha), Some("local draft\n"));
+}
+
+#[test]
+fn dirty_notes_can_be_listed_and_discarded() {
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+    session.open_note(alpha.clone()).expect("open alpha");
+    let original = session.note_content(&alpha).map(ToOwned::to_owned);
+    session.set_note_content(&alpha, "local draft\n".to_owned());
+    assert_eq!(session.dirty_notes(), vec![alpha.clone()]);
+    assert!(session.has_dirty_notes());
+
+    session.discard_draft(&alpha);
+    assert!(!session.has_dirty_notes());
+    assert_eq!(
+        session.note_content(&alpha).map(ToOwned::to_owned),
+        original
+    );
 }
 
 #[test]
@@ -513,4 +703,268 @@ fn create_vault_rejects_escaped_metadata_symlink() {
             .count(),
         0
     );
+}
+
+#[derive(Debug)]
+struct CountingPluginBackend {
+    discover_calls: AtomicUsize,
+    theme_enabled: AtomicBool,
+    plugin_id: PluginId,
+}
+
+impl CountingPluginBackend {
+    const fn new(plugin_id: PluginId, initial: PluginToggle) -> Self {
+        Self {
+            discover_calls: AtomicUsize::new(0),
+            theme_enabled: AtomicBool::new(matches!(initial, PluginToggle::Enable)),
+            plugin_id,
+        }
+    }
+
+    fn catalog(&self) -> PluginCatalog {
+        PluginCatalog {
+            plugins: vec![PluginSummary {
+                id: self.plugin_id.clone(),
+                name: "Nord Theme".to_owned(),
+                version: "1.0.0".to_owned(),
+                tier: PluginTier::Declarative,
+                kind: Some("theme".to_owned()),
+                description: None,
+                capabilities: CapabilitySet::default(),
+                enabled: self.theme_enabled.load(Ordering::SeqCst),
+                commands: Vec::new(),
+                details: Vec::new(),
+                diagnostics: Vec::new(),
+            }],
+            diagnostics: Vec::new(),
+        }
+    }
+}
+
+impl UiBackend for CountingPluginBackend {
+    fn create_vault(&self, root: &Path) -> Result<(), String> {
+        TestBackend.create_vault(root)
+    }
+
+    fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, String> {
+        TestBackend.scan_vault(root)
+    }
+
+    fn read_note(&self, root: &Path, path: &NotePath) -> Result<NoteContent, String> {
+        TestBackend.read_note(root, path)
+    }
+
+    fn write_note(
+        &self,
+        root: &Path,
+        path: &NotePath,
+        content: &NoteContent,
+    ) -> Result<ContentDigest, String> {
+        TestBackend.write_note(root, path, content)
+    }
+
+    fn rename_note(&self, root: &Path, from: &NotePath, to: &NotePath) -> Result<(), String> {
+        TestBackend.rename_note(root, from, to)
+    }
+
+    fn remove_note(&self, root: &Path, path: &NotePath) -> Result<(), String> {
+        TestBackend.remove_note(root, path)
+    }
+
+    fn note_metadata(
+        &self,
+        root: &Path,
+        path: &NotePath,
+    ) -> Result<Option<NoteFileMetadata>, String> {
+        TestBackend.note_metadata(root, path)
+    }
+
+    fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, String> {
+        Ok(Arc::new(NoopFeed))
+    }
+
+    fn plugin_roots(&self, vault_root: Option<&Path>) -> Vec<PathBuf> {
+        TestBackend.plugin_roots(vault_root)
+    }
+
+    fn discover_plugins(&self, _roots: &[PathBuf]) -> PluginCatalog {
+        self.discover_calls.fetch_add(1, Ordering::SeqCst);
+        self.catalog()
+    }
+
+    fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), String> {
+        if id != &self.plugin_id {
+            return Err(format!("unknown plugin {id}"));
+        }
+        self.theme_enabled
+            .store(toggle == PluginToggle::Enable, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn run_plugin_command(
+        &self,
+        id: &PluginId,
+        command: &dvoix_core::CommandId,
+    ) -> Result<(), String> {
+        TestBackend.run_plugin_command(id, command)
+    }
+
+    fn render_plugin_panel(&self, id: &PluginId) -> Result<UiPanel, String> {
+        TestBackend.render_plugin_panel(id)
+    }
+
+    fn dispatch_plugin_event(&self, id: &PluginId, event: &UiEvent) -> Result<(), String> {
+        TestBackend.dispatch_plugin_event(id, event)
+    }
+
+    fn theme_for(&self, id: &PluginId) -> Result<ThemeDefinition, String> {
+        if id != &self.plugin_id {
+            return Err(format!("unknown theme {id}"));
+        }
+        let mut colors = BTreeMap::new();
+        colors.insert("background".to_owned(), "#2e3440".to_owned());
+        Ok(ThemeDefinition::new("Nord".to_owned(), colors))
+    }
+}
+
+#[test]
+fn note_revision_tracks_draft_edits_unchanged_writes_discard_and_reload() {
+    let (directory, backend) = fixture_vault();
+    let mut session = open_session(&directory, &backend);
+    let alpha = NoteId::new("alpha.md").expect("note id");
+
+    assert_eq!(session.note_revision(&alpha), 0);
+
+    let tab = session.open_note(alpha.clone()).expect("open alpha");
+    assert_eq!(session.note_revision(&alpha), 1);
+
+    // Reopening an already-open note does not recreate the draft.
+    let _tab_again = session.open_note(alpha.clone()).expect("reopen alpha");
+    assert_eq!(session.note_revision(&alpha), 1);
+
+    // Identical writes keep the revision stable; actual changes bump it.
+    let initial = session
+        .note_content(&alpha)
+        .expect("initial content")
+        .to_owned();
+    session.set_note_content(&alpha, initial);
+    assert_eq!(session.note_revision(&alpha), 1);
+
+    session.set_note_content(&alpha, "edited draft\n".to_owned());
+    assert_eq!(session.note_revision(&alpha), 2);
+    session.set_note_content(&alpha, "edited draft\n".to_owned());
+    assert_eq!(session.note_revision(&alpha), 2);
+
+    // Saving persists content without mutating the draft text or bumping revision.
+    session
+        .save_note(&alpha, SaveMode::CheckConflict)
+        .expect("save alpha");
+    assert_eq!(session.note_revision(&alpha), 2);
+
+    // Discarding local edits restores the saved text and advances revision.
+    session.set_note_content(&alpha, "dirty before discard\n".to_owned());
+    assert_eq!(session.note_revision(&alpha), 3);
+    session.discard_draft(&alpha);
+    assert_eq!(session.note_revision(&alpha), 4);
+
+    // Reloading changed disk content advances revision; unchanged resync preserves it.
+    fs::write(directory.path().join("alpha.md"), "disk v2\n").expect("external write");
+    session.reload_note(&alpha).expect("reload alpha");
+    assert_eq!(session.note_revision(&alpha), 5);
+
+    let snapshot =
+        load_vault(backend.as_ref(), directory.path().to_path_buf()).expect("resync load");
+    session
+        .apply_resync_snapshot(snapshot)
+        .expect("resync apply");
+    assert_eq!(session.note_revision(&alpha), 5);
+
+    // Closing the last tab removes the draft and resets revision to 0.
+    session.close_tab(tab).expect("close alpha tab");
+    assert_eq!(session.note_revision(&alpha), 0);
+}
+
+#[test]
+fn cache_key_distinguishes_two_vaults_with_identical_note_counts() {
+    let (vault_one, backend_one) = fixture_vault();
+    let (vault_two, backend_two) = fixture_vault();
+
+    let mut session = Session::new(Arc::clone(&backend_one));
+    let initial_key = session.cache_key();
+    assert_eq!(
+        initial_key,
+        VaultCacheKey {
+            vault_epoch: 0,
+            index_generation: 0,
+            plugin_generation: 1,
+        }
+    );
+
+    let snap_one =
+        load_vault(backend_one.as_ref(), vault_one.path().to_path_buf()).expect("load vault one");
+    session.apply_snapshot(snap_one).expect("apply vault one");
+    let key_one = session.cache_key();
+    assert_eq!(key_one.vault_epoch, 1);
+    assert_eq!(key_one.index_generation, session.vault_generation());
+
+    let snap_two =
+        load_vault(backend_two.as_ref(), vault_two.path().to_path_buf()).expect("load vault two");
+    session.apply_snapshot(snap_two).expect("apply vault two");
+    let key_two = session.cache_key();
+
+    assert_eq!(key_one.index_generation, key_two.index_generation);
+    assert_ne!(key_one, key_two);
+    assert_eq!(key_two.vault_epoch, 2);
+
+    let gamma = NotePath::parse("gamma.md").expect("note path");
+    session.create_note(gamma).expect("create gamma");
+    let key_after_create = session.cache_key();
+    assert_ne!(key_after_create.index_generation, key_two.index_generation);
+    assert_eq!(key_after_create.vault_epoch, key_two.vault_epoch);
+}
+
+#[test]
+fn load_vault_discovers_plugins_into_snapshot_and_apply_plugin_catalog_updates_session() {
+    let (directory, _) = fixture_vault();
+    let theme_id = PluginId::new("theme.nord").expect("plugin id");
+    let backend = Arc::new(CountingPluginBackend::new(
+        theme_id.clone(),
+        PluginToggle::Disable,
+    ));
+    let backend_dyn: Arc<dyn UiBackend> = backend.clone();
+
+    let mut session = Session::new(Arc::clone(&backend_dyn));
+    assert_eq!(backend.discover_calls.load(Ordering::SeqCst), 1);
+    let gen_before = session.cache_key().plugin_generation;
+
+    // Background load_vault discovers plugins into the snapshot; apply_snapshot does not re-scan.
+    let snapshot =
+        load_vault(backend_dyn.as_ref(), directory.path().to_path_buf()).expect("load snapshot");
+    assert_eq!(backend.discover_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(snapshot.plugins.plugins.len(), 1);
+    assert_eq!(session.theme().name, "dvoix dark");
+
+    session.apply_snapshot(snapshot).expect("apply snapshot");
+    assert_eq!(backend.discover_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(session.plugins().plugins.len(), 1);
+    let gen_after_snapshot = session.cache_key().plugin_generation;
+    assert!(gen_after_snapshot > gen_before);
+
+    // Async toggle + apply_plugin_catalog / finish_plugin_toggle updates catalog, generation, and theme.
+    let roots = session.plugin_roots();
+    let toggled = backend_dyn
+        .toggle_plugin_and_discover(&theme_id, PluginToggle::Enable, &roots)
+        .expect("toggle theme plugin");
+    assert_eq!(backend.discover_calls.load(Ordering::SeqCst), 3);
+
+    session.finish_plugin_toggle(&theme_id, PluginToggle::Enable, toggled);
+    assert_eq!(session.theme().name, "Nord");
+    assert_eq!(session.status(), "Enabled plugin theme.nord");
+    assert!(session.cache_key().plugin_generation > gen_after_snapshot);
+
+    let gen_before_catalog = session.cache_key().plugin_generation;
+    session.apply_plugin_catalog(PluginCatalog::default());
+    assert_eq!(session.plugins(), &PluginCatalog::default());
+    assert_eq!(session.theme().name, "dvoix dark");
+    assert!(session.cache_key().plugin_generation > gen_before_catalog);
 }

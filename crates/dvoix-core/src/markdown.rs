@@ -92,9 +92,13 @@ pub struct WikiLink {
     pub alias: Option<String>,
     /// One-based line number in the original note.
     pub line: u32,
-    /// One-based character column where the link starts.
+    /// One-based character column where the link starts, counted from the first
+    /// visible character (an invisible leading BOM is not counted).
     pub column: u32,
-    /// Byte span of the complete link within its line.
+    /// Byte span of the complete link within its line in the original note.
+    ///
+    /// Spans on the first line include the three-byte UTF-8 BOM when the note
+    /// starts with one, so they can be applied directly to the raw content.
     pub span: LinkSpan,
     /// Whether the link used Obsidian embed syntax (`![[...]]`).
     pub embed: bool,
@@ -218,13 +222,22 @@ impl Document {
             }
 
             let masked = mask_inline_code(line);
-            let links_on_line = scan_links(line, &masked, line_number);
+            let mut links_on_line = scan_links(line, &masked, line_number);
+            // `split.body` has any leading BOM stripped, so spans found on the
+            // first body line are shifted back to match the raw note content.
+            // Tag masking below must keep operating on the unshifted spans.
+            let tag_mask = mask_link_spans(&masked, &links_on_line);
+            if line_number == 1 && split.bom_bytes > 0 {
+                for parsed in &mut links_on_line {
+                    parsed.link.span.start = parsed.link.span.start.saturating_add(split.bom_bytes);
+                    parsed.link.span.end = parsed.link.span.end.saturating_add(split.bom_bytes);
+                }
+            }
             links.extend(links_on_line.iter().map(|parsed| parsed.link.clone()));
             for parsed in &links_on_line {
                 warnings.extend(parsed.warnings.iter().cloned());
             }
 
-            let tag_mask = mask_link_spans(&masked, &links_on_line);
             inline_tags.extend(scan_tags(&tag_mask, line_number));
         }
 
@@ -836,5 +849,41 @@ mod tests {
         let document = Document::parse("# Design Notes\n", "stem");
         assert!(document.find_heading("design notes").is_some());
         assert!(document.find_heading("missing").is_none());
+    }
+
+    #[test]
+    fn bom_shifts_first_line_link_spans_to_raw_offsets() {
+        let source = "\u{feff}[[old]] #tag\n";
+        let document = Document::parse(source, "stem");
+        let link = document.links.first().expect("link");
+        assert_eq!(link.span.start, 3);
+        assert_eq!(link.span.end, 10);
+        assert_eq!(&source[link.span.start..link.span.end], "[[old]]");
+        // The tag after the link must survive link masking.
+        assert!(document.has_tag("tag"));
+    }
+
+    #[test]
+    fn bom_before_heading_still_parses_the_heading() {
+        let document = Document::parse("\u{feff}# Heading\n[[old]]\n", "stem");
+        assert_eq!(
+            document
+                .headings
+                .first()
+                .map(|heading| heading.text.as_str()),
+            Some("Heading")
+        );
+        let link = document.links.first().expect("link");
+        assert_eq!(link.line, 2);
+        assert_eq!(link.span.start, 0);
+    }
+
+    #[test]
+    fn bom_with_multibyte_prefix_keeps_span_in_sync() {
+        let source = "\u{feff}\u{65e5} [[old]]\n";
+        let document = Document::parse(source, "stem");
+        let link = document.links.first().expect("link");
+        assert_eq!(&source[link.span.start..link.span.end], "[[old]]");
+        assert_eq!(link.column, 3);
     }
 }

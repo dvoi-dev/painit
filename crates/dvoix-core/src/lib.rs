@@ -36,13 +36,13 @@ pub use plugin_contract::{
     UiEvent, UiPanel,
 };
 pub use ports::{
-    NoteFileMetadata, PathError, PlatformPaths, VaultChange, VaultChangeSource, VaultScanner,
-    VaultStorage,
+    NoteFileMetadata, PathError, PlatformPaths, ResyncRequirement, VaultChange, VaultChangeBatch,
+    VaultChangeSource, VaultScanner, VaultStorage,
 };
 pub use vault::Vault;
 pub use workspace::{
     CursorPosition, DirtyState, EditHistory, Pane, PaneId, PaneNode, SplitAxis, SplitContainer,
-    Tab, TabId, ViewMode, Workspace,
+    Tab, TabDirection, TabId, ViewMode, Workspace,
 };
 
 /// Human-readable application name shared by every crate.

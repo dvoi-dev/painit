@@ -14,12 +14,14 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use dvoix_core::{NotePath, VaultChange, VaultChangeSource, VaultError};
+use dvoix_core::{
+    NotePath, ResyncRequirement, VaultChange, VaultChangeBatch, VaultChangeSource, VaultError,
+};
 use notify::event::{EventKind, ModifyKind, RenameMode};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use tracing::warn;
@@ -30,6 +32,11 @@ use crate::error::PlatformError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WatcherOptions {
     debounce: Duration,
+    max_batch_delay: Duration,
+    max_batch_events: usize,
+    raw_channel_capacity: usize,
+    max_buffered_changes: usize,
+    rename_window_ttl: u8,
 }
 
 impl WatcherOptions {
@@ -39,7 +46,14 @@ impl WatcherOptions {
     /// A zero duration flushes every event individually.
     #[must_use]
     pub const fn new(debounce: Duration) -> Self {
-        Self { debounce }
+        Self {
+            debounce,
+            max_batch_delay: debounce.saturating_mul(10),
+            max_batch_events: 1024,
+            raw_channel_capacity: 4096,
+            max_buffered_changes: 4096,
+            rename_window_ttl: 3,
+        }
     }
 
     /// Returns the configured quiet period.
@@ -47,13 +61,41 @@ impl WatcherOptions {
     pub const fn debounce(&self) -> Duration {
         self.debounce
     }
+
+    /// Returns how long one batch may collect events before it is forced out.
+    #[must_use]
+    pub const fn max_batch_delay(&self) -> Duration {
+        self.max_batch_delay
+    }
+
+    /// Returns the maximum number of raw events in one batch.
+    #[must_use]
+    pub const fn max_batch_events(&self) -> usize {
+        self.max_batch_events
+    }
+
+    /// Returns the bounded raw event channel capacity.
+    #[must_use]
+    pub const fn raw_channel_capacity(&self) -> usize {
+        self.raw_channel_capacity
+    }
+
+    /// Returns the maximum number of buffered changes.
+    #[must_use]
+    pub const fn max_buffered_changes(&self) -> usize {
+        self.max_buffered_changes
+    }
+
+    /// Returns how many debounce windows an unmatched rename source is kept.
+    #[must_use]
+    pub const fn rename_window_ttl(&self) -> u8 {
+        self.rename_window_ttl
+    }
 }
 
 impl Default for WatcherOptions {
     fn default() -> Self {
-        Self {
-            debounce: Duration::from_millis(150),
-        }
+        Self::new(Duration::from_millis(150))
     }
 }
 
@@ -64,10 +106,14 @@ struct WatcherBuffer {
     changed: Condvar,
 }
 
+/// Maximum number of retained watcher diagnostics per batch.
+const MAX_BUFFERED_ERRORS: usize = 16;
+
 #[derive(Debug, Default)]
 struct BufferState {
-    changes: Vec<VaultChange>,
-    error: Option<String>,
+    changes: VecDeque<VaultChange>,
+    errors: VecDeque<String>,
+    resync: ResyncRequirement,
 }
 
 impl WatcherBuffer {
@@ -78,48 +124,76 @@ impl WatcherBuffer {
         }
     }
 
-    fn push_changes(&self, changes: Vec<VaultChange>) {
+    fn push_changes(&self, changes: Vec<VaultChange>, max_buffered: usize) {
         if changes.is_empty() {
             return;
         }
         let mut state = self.lock();
-        state.changes.extend(changes);
+        if max_buffered > 0 && state.changes.len().saturating_add(changes.len()) > max_buffered {
+            let available = max_buffered.saturating_sub(state.changes.len());
+            state.changes.extend(changes.into_iter().take(available));
+            state.resync = ResyncRequirement::Required;
+        } else {
+            state.changes.extend(changes);
+        }
         drop(state);
         self.changed.notify_all();
     }
 
     fn record_error(&self, message: String) {
         let mut state = self.lock();
-        state.error = Some(message);
+        if !state.errors.iter().any(|existing| existing == &message)
+            && state.errors.len() < MAX_BUFFERED_ERRORS
+        {
+            state.errors.push_back(message);
+        }
         drop(state);
         self.changed.notify_all();
     }
 
-    fn drain(&self) -> Result<Vec<VaultChange>, VaultError> {
+    fn mark_resync_required(&self) {
         let mut state = self.lock();
-        if let Some(message) = state.error.take() {
-            return Err(vault_io(message));
-        }
-        Ok(std::mem::take(&mut state.changes))
+        state.resync = ResyncRequirement::Required;
+        drop(state);
+        self.changed.notify_all();
     }
 
-    fn wait(&self, timeout: Duration) -> Result<Vec<VaultChange>, VaultError> {
+    fn take_batch(state: &mut BufferState) -> VaultChangeBatch {
+        VaultChangeBatch {
+            changes: state.changes.drain(..).collect(),
+            errors: state.errors.drain(..).collect(),
+            resync: std::mem::take(&mut state.resync),
+        }
+    }
+
+    fn drain(&self) -> VaultChangeBatch {
+        let mut state = self.lock();
+        let batch = Self::take_batch(&mut state);
+        drop(state);
+        batch
+    }
+
+    fn wait(&self, timeout: Duration) -> VaultChangeBatch {
         let mut state = self.lock();
         loop {
-            if state.error.is_some() || !state.changes.is_empty() {
+            if state.resync == ResyncRequirement::Required
+                || !state.changes.is_empty()
+                || !state.errors.is_empty()
+            {
                 break;
             }
             let (next, outcome) = self
                 .changed
                 .wait_timeout(state, timeout)
-                .map_err(|_| vault_io("vault watcher buffer lock was poisoned".to_owned()))?;
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state = next;
             if outcome.timed_out() {
                 break;
             }
         }
+        let batch = Self::take_batch(&mut state);
         drop(state);
-        self.drain()
+        batch
     }
 }
 
@@ -138,22 +212,54 @@ enum PendingChange {
     Removed,
 }
 
-/// Coalesces raw notify events from a single debounce window.
-#[derive(Debug, Default)]
+/// Coalesces raw notify events across debounce windows.
+#[derive(Debug)]
 struct BatchAccumulator {
     queued_rename_from: VecDeque<PendingRenameFrom>,
     tracked_rename_from: BTreeMap<usize, PendingRenameFrom>,
     renames: BTreeSet<(NotePath, NotePath)>,
     states: BTreeMap<NotePath, PendingChange>,
+    rename_window_ttl: u8,
+}
+
+/// Kind of filesystem entry a pending rename source refers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingEntryKind {
+    File,
+    Directory,
+    Unknown,
+}
+
+impl PendingEntryKind {
+    const fn matches(self, target: Self) -> bool {
+        matches!(
+            (self, target),
+            (Self::File, Self::File)
+                | (Self::Directory, Self::Directory)
+                | (Self::Unknown, _)
+                | (_, Self::Unknown)
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
 struct PendingRenameFrom {
     path: PathBuf,
     note: Option<NotePath>,
+    kind: PendingEntryKind,
+    windows_remaining: u8,
 }
 
 impl BatchAccumulator {
+    fn new(rename_window_ttl: u8) -> Self {
+        Self {
+            queued_rename_from: VecDeque::new(),
+            tracked_rename_from: BTreeMap::new(),
+            renames: BTreeSet::new(),
+            states: BTreeMap::new(),
+            rename_window_ttl: rename_window_ttl.max(1),
+        }
+    }
     fn apply_event(&mut self, root: &Path, known: &mut HashSet<NotePath>, event: &Event) {
         match event.kind {
             EventKind::Create(_) => {
@@ -219,9 +325,19 @@ impl BatchAccumulator {
                 let Some(path) = paths.first() else {
                     return;
                 };
+                let note = note_path_from_event(root, path);
+                let kind = if is_directory(path) {
+                    PendingEntryKind::Directory
+                } else if note.is_some() {
+                    PendingEntryKind::File
+                } else {
+                    PendingEntryKind::Unknown
+                };
                 let pending = PendingRenameFrom {
                     path: path.clone(),
-                    note: note_path_from_event(root, path),
+                    note,
+                    kind,
+                    windows_remaining: self.rename_window_ttl,
                 };
                 if let Some(tracker) = tracker {
                     self.tracked_rename_from.insert(tracker, pending);
@@ -234,7 +350,14 @@ impl BatchAccumulator {
                     return;
                 };
                 let to_note = note_path_from_event(root, to_path);
-                if let Some(pending) = self.take_pending_from(tracker) {
+                let target_kind = if is_directory(to_path) {
+                    PendingEntryKind::Directory
+                } else if to_note.is_some() {
+                    PendingEntryKind::File
+                } else {
+                    PendingEntryKind::Unknown
+                };
+                if let Some(pending) = self.take_pending_from(tracker, target_kind) {
                     if is_directory(to_path) {
                         self.rename_directory(root, known, &pending.path, to_path);
                         self.import_directory(root, known, to_path);
@@ -280,11 +403,24 @@ impl BatchAccumulator {
         }
     }
 
-    fn take_pending_from(&mut self, tracker: Option<usize>) -> Option<PendingRenameFrom> {
-        if let Some(tracker) = tracker {
-            return self.tracked_rename_from.remove(&tracker);
+    fn take_pending_from(
+        &mut self,
+        tracker: Option<usize>,
+        target_kind: PendingEntryKind,
+    ) -> Option<PendingRenameFrom> {
+        if let Some(tracker) = tracker
+            && let Some(pending) = self.tracked_rename_from.remove(&tracker)
+        {
+            if pending.kind.matches(target_kind) {
+                return Some(pending);
+            }
+            self.tracked_rename_from.insert(tracker, pending);
         }
-        self.queued_rename_from.pop_front()
+        let position = self
+            .queued_rename_from
+            .iter()
+            .position(|pending| pending.kind.matches(target_kind))?;
+        self.queued_rename_from.remove(position)
     }
 
     fn clear_pending_from(&mut self, tracker: Option<usize>, from: &Path) {
@@ -443,12 +579,31 @@ impl BatchAccumulator {
         }
     }
 
-    fn finish(&mut self, root: &Path, known: &mut HashSet<NotePath>) -> Vec<VaultChange> {
-        let mut pending: Vec<PendingRenameFrom> = std::mem::take(&mut self.queued_rename_from)
-            .into_iter()
-            .collect();
-        pending.extend(std::mem::take(&mut self.tracked_rename_from).into_values());
-        for PendingRenameFrom { path, note } in pending {
+    fn flush_window(&mut self, root: &Path, known: &mut HashSet<NotePath>) -> Vec<VaultChange> {
+        // Unmatched rename sources survive a few windows so a split
+        // `From`/`To` pair is never lost at a debounce boundary. Expired
+        // sources fall back to a regular removal.
+        let mut expired = Vec::new();
+        let mut kept = VecDeque::new();
+        while let Some(mut pending) = self.queued_rename_from.pop_front() {
+            if pending.windows_remaining <= 1 {
+                expired.push(pending);
+            } else {
+                pending.windows_remaining = pending.windows_remaining.saturating_sub(1);
+                kept.push_back(pending);
+            }
+        }
+        self.queued_rename_from = kept;
+        let tracked = std::mem::take(&mut self.tracked_rename_from);
+        for (tracker, mut pending) in tracked {
+            if pending.windows_remaining <= 1 {
+                expired.push(pending);
+            } else {
+                pending.windows_remaining = pending.windows_remaining.saturating_sub(1);
+                self.tracked_rename_from.insert(tracker, pending);
+            }
+        }
+        for PendingRenameFrom { path, note, .. } in expired {
             if let Some(note) = note {
                 self.mark(known, note, PendingChange::Removed);
             } else {
@@ -471,12 +626,23 @@ impl BatchAccumulator {
     }
 }
 
+#[cfg(test)]
 fn flush_events(root: &Path, known: &mut HashSet<NotePath>, events: &[Event]) -> Vec<VaultChange> {
-    let mut accumulator = BatchAccumulator::default();
+    let mut accumulator = BatchAccumulator::new(3);
+    flush_window_with(&mut accumulator, root, known, events)
+}
+
+#[cfg(test)]
+fn flush_window_with(
+    accumulator: &mut BatchAccumulator,
+    root: &Path,
+    known: &mut HashSet<NotePath>,
+    events: &[Event],
+) -> Vec<VaultChange> {
     for event in events {
         accumulator.apply_event(root, known, event);
     }
-    accumulator.finish(root, known)
+    accumulator.flush_window(root, known)
 }
 
 fn note_path_from_event(root: &Path, path: &Path) -> Option<NotePath> {
@@ -519,28 +685,92 @@ fn is_directory(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
 }
 
+/// Returns whether a raw event can affect Markdown notes or directories.
+fn should_forward_event(root: &Path, event: &Event) -> bool {
+    match event.kind {
+        EventKind::Access(_) | EventKind::Modify(ModifyKind::Metadata(_)) => false,
+        // Renames, removals, and unclassified events must pass so directory
+        // moves and note deletions are never inferred from extension checks.
+        EventKind::Modify(ModifyKind::Name(_))
+        | EventKind::Remove(_)
+        | EventKind::Any
+        | EventKind::Other => true,
+        EventKind::Create(_)
+        | EventKind::Modify(ModifyKind::Any | ModifyKind::Data(_) | ModifyKind::Other) => event
+            .paths
+            .iter()
+            .any(|path| event_path_relevant(root, path)),
+    }
+}
+
+fn event_path_relevant(root: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(root) else {
+        // Paths outside the root still matter for rename pairing.
+        return true;
+    };
+    if relative.to_str().is_some_and(|text| {
+        text.split(['/', '\\'])
+            .any(|component| component == ".git" || component == ".dvoix")
+    }) {
+        return false;
+    }
+    if path.is_dir() {
+        return true;
+    }
+    relative
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+}
+
 fn spawn_watcher_worker(
     root: PathBuf,
     receiver: Receiver<RawMessage>,
     buffer: Arc<WatcherBuffer>,
-    debounce: Duration,
+    options: WatcherOptions,
     mut known: HashSet<NotePath>,
+    reseed: Arc<Mutex<Option<HashSet<NotePath>>>>,
 ) -> Result<JoinHandle<()>, PlatformError> {
     thread::Builder::new()
         .name("dvoix-vault-watcher".to_owned())
         .spawn(move || {
-            while let Ok(first) = receiver.recv() {
+            let mut accumulator = BatchAccumulator::new(options.rename_window_ttl());
+            loop {
+                if let Some(replacement) = reseed.lock().ok().and_then(|mut slot| slot.take()) {
+                    known = replacement;
+                }
+                let Ok(first) = receiver.recv() else {
+                    break;
+                };
                 let mut batch = Vec::new();
                 let mut disconnected = false;
                 match first {
                     RawMessage::Event(event) => batch.push(event),
-                    RawMessage::Error(message) => buffer.record_error(message),
+                    RawMessage::Error(message) => {
+                        buffer.record_error(message);
+                        buffer.mark_resync_required();
+                    }
                 }
 
+                let started = Instant::now();
                 loop {
-                    match receiver.recv_timeout(debounce) {
+                    if batch.len() >= options.max_batch_events() {
+                        buffer.mark_resync_required();
+                        break;
+                    }
+                    let elapsed = started.elapsed();
+                    if elapsed >= options.max_batch_delay() {
+                        break;
+                    }
+                    let timeout = options
+                        .debounce()
+                        .min(options.max_batch_delay().saturating_sub(elapsed));
+                    match receiver.recv_timeout(timeout) {
                         Ok(RawMessage::Event(event)) => batch.push(event),
-                        Ok(RawMessage::Error(message)) => buffer.record_error(message),
+                        Ok(RawMessage::Error(message)) => {
+                            buffer.record_error(message);
+                            buffer.mark_resync_required();
+                        }
                         Err(RecvTimeoutError::Timeout) => break,
                         Err(RecvTimeoutError::Disconnected) => {
                             disconnected = true;
@@ -550,7 +780,14 @@ fn spawn_watcher_worker(
                 }
 
                 if !batch.is_empty() {
-                    buffer.push_changes(flush_events(&root, &mut known, &batch));
+                    for event in batch {
+                        accumulator.apply_event(&root, &mut known, &event);
+                    }
+                    let changes = accumulator.flush_window(&root, &mut known);
+                    buffer.push_changes(changes, options.max_buffered_changes());
+                }
+                if let Some(replacement) = reseed.lock().ok().and_then(|mut slot| slot.take()) {
+                    known = replacement;
                 }
                 if disconnected {
                     break;
@@ -566,6 +803,7 @@ pub struct VaultWatcher {
     worker: Option<JoinHandle<()>>,
     buffer: Arc<WatcherBuffer>,
     root: PathBuf,
+    reseed: Arc<Mutex<Option<HashSet<NotePath>>>>,
 }
 
 impl VaultWatcher {
@@ -612,14 +850,24 @@ impl VaultWatcher {
             .map_err(|error| PlatformError::io("resolve vault root", &error))?;
 
         let buffer = Arc::new(WatcherBuffer::default());
-        let (sender, receiver) = mpsc::channel();
+        let reseed: Arc<Mutex<Option<HashSet<NotePath>>>> = Arc::new(Mutex::new(None));
+        let (sender, receiver): (SyncSender<RawMessage>, Receiver<RawMessage>) =
+            mpsc::sync_channel(options.raw_channel_capacity());
+        let handler_root = root.clone();
+        let handler_buffer = Arc::clone(&buffer);
         let handler = move |result: notify::Result<Event>| {
             let message = match result {
-                Ok(event) => RawMessage::Event(event),
+                Ok(event) => {
+                    if !should_forward_event(&handler_root, &event) {
+                        return;
+                    }
+                    RawMessage::Event(event)
+                }
                 Err(error) => RawMessage::Error(error.to_string()),
             };
-            if sender.send(message).is_err() {
-                // The worker has already stopped; dropping the watcher is in progress.
+            match sender.try_send(message) {
+                Ok(()) | Err(TrySendError::Disconnected(_)) => {}
+                Err(TrySendError::Full(_)) => handler_buffer.mark_resync_required(),
             }
         };
 
@@ -638,8 +886,9 @@ impl VaultWatcher {
             root.clone(),
             receiver,
             Arc::clone(&buffer),
-            options.debounce(),
+            options,
             known_notes.into_iter().collect(),
+            Arc::clone(&reseed),
         )?;
 
         Ok(Self {
@@ -647,6 +896,7 @@ impl VaultWatcher {
             worker: Some(worker),
             buffer,
             root,
+            reseed,
         })
     }
 
@@ -660,9 +910,19 @@ impl VaultWatcher {
     ///
     /// # Errors
     ///
-    /// Returns [`VaultError::Io`] when the backend reported a terminal failure.
-    pub fn drain_changes(&self) -> Result<Vec<VaultChange>, VaultError> {
-        self.buffer.drain()
+    /// Returns [`VaultError::Io`] when the internal buffer cannot be locked.
+    pub fn drain_changes(&self) -> Result<VaultChangeBatch, VaultError> {
+        Ok(self.buffer.drain())
+    }
+
+    /// Replaces the set of known note paths without restarting the watcher.
+    ///
+    /// Use this after a full rescan so subsequent atomic saves are reported as
+    /// modifications rather than creations.
+    pub fn reseed_known_notes(&self, notes: impl IntoIterator<Item = NotePath>) {
+        if let Ok(mut slot) = self.reseed.lock() {
+            *slot = Some(notes.into_iter().collect());
+        }
     }
 
     /// Waits up to `timeout` for the next debounced batch, then drains it.
@@ -675,8 +935,8 @@ impl VaultWatcher {
     ///
     /// Returns [`VaultError::Io`] when the backend reported a terminal failure
     /// or the internal buffer lock was poisoned.
-    pub fn wait_for_change(&self, timeout: Duration) -> Result<Vec<VaultChange>, VaultError> {
-        self.buffer.wait(timeout)
+    pub fn wait_for_change(&self, timeout: Duration) -> Result<VaultChangeBatch, VaultError> {
+        Ok(self.buffer.wait(timeout))
     }
 }
 
@@ -690,7 +950,7 @@ impl fmt::Debug for VaultWatcher {
 }
 
 impl VaultChangeSource for VaultWatcher {
-    fn drain_changes(&self) -> Result<Vec<VaultChange>, VaultError> {
+    fn drain_changes(&self) -> Result<VaultChangeBatch, VaultError> {
         Self::drain_changes(self)
     }
 }
@@ -706,10 +966,6 @@ impl Drop for VaultWatcher {
             warn!("vault watcher worker panicked");
         }
     }
-}
-
-fn vault_io(message: String) -> VaultError {
-    VaultError::Io(std::io::Error::other(message))
 }
 
 #[cfg(test)]
@@ -915,9 +1171,15 @@ mod tests {
             attrs: notify::event::EventAttributes::default(),
         };
         let mut known = HashSet::from([note("folder/one.md"), note("elsewhere.md")]);
+        let mut accumulator = super::BatchAccumulator::new(1);
 
         assert_eq!(
-            super::flush_events(root, &mut known, std::slice::from_ref(&event)),
+            super::flush_window_with(
+                &mut accumulator,
+                root,
+                &mut known,
+                std::slice::from_ref(&event)
+            ),
             vec![VaultChange::Removed {
                 path: note("folder/one.md"),
             }]
@@ -999,10 +1261,13 @@ mod tests {
     }
 
     #[test]
-    fn batch_imports_directory_after_split_rename() {
+    fn batch_pairs_split_directory_rename_across_windows() {
         let directory = TempDir::new().expect("temporary vault");
         let root = directory.path();
+        fs::create_dir(root.join("old")).expect("old directory");
+        fs::write(root.join("old/note.md"), "note").expect("old note");
         let mut known = HashSet::from([note("old/note.md")]);
+        let mut accumulator = super::BatchAccumulator::new(3);
         let from_event = notify::Event {
             kind: notify::EventKind::Modify(notify::event::ModifyKind::Name(
                 notify::event::RenameMode::From,
@@ -1011,14 +1276,16 @@ mod tests {
             attrs: notify::event::EventAttributes::default(),
         };
         assert_eq!(
-            super::flush_events(root, &mut known, std::slice::from_ref(&from_event)),
-            vec![VaultChange::Removed {
-                path: note("old/note.md"),
-            }]
+            super::flush_window_with(
+                &mut accumulator,
+                root,
+                &mut known,
+                std::slice::from_ref(&from_event)
+            ),
+            vec![]
         );
 
-        fs::create_dir(root.join("new")).expect("new directory");
-        fs::write(root.join("new/note.md"), "note").expect("moved note");
+        fs::rename(root.join("old"), root.join("new")).expect("rename directory");
         let to_event = notify::Event {
             kind: notify::EventKind::Modify(notify::event::ModifyKind::Name(
                 notify::event::RenameMode::To,
@@ -1027,11 +1294,63 @@ mod tests {
             attrs: notify::event::EventAttributes::default(),
         };
         assert_eq!(
-            super::flush_events(root, &mut known, std::slice::from_ref(&to_event)),
-            vec![VaultChange::Created {
-                path: note("new/note.md"),
+            super::flush_window_with(
+                &mut accumulator,
+                root,
+                &mut known,
+                std::slice::from_ref(&to_event)
+            ),
+            vec![VaultChange::Renamed {
+                from: note("old/note.md"),
+                to: note("new/note.md"),
             }]
         );
+    }
+
+    #[test]
+    fn prefilter_drops_access_and_non_markdown_paths() {
+        let directory = TempDir::new().expect("temporary vault");
+        let root = directory.path();
+        fs::write(root.join("note.md"), "note").expect("note");
+        fs::write(root.join("image.png"), "png").expect("image");
+        let access = notify::Event {
+            kind: notify::EventKind::Access(notify::event::AccessKind::Any),
+            paths: vec![root.join("note.md")],
+            attrs: notify::event::EventAttributes::default(),
+        };
+        assert!(!super::should_forward_event(root, &access));
+        let image = notify::Event {
+            kind: notify::EventKind::Create(notify::event::CreateKind::File),
+            paths: vec![root.join("image.png")],
+            attrs: notify::event::EventAttributes::default(),
+        };
+        assert!(!super::should_forward_event(root, &image));
+        let note = notify::Event {
+            kind: notify::EventKind::Create(notify::event::CreateKind::File),
+            paths: vec![root.join("note.md")],
+            attrs: notify::event::EventAttributes::default(),
+        };
+        assert!(super::should_forward_event(root, &note));
+    }
+
+    #[test]
+    fn buffer_overflow_requires_resync_and_keeps_errors_bounded() {
+        let buffer = super::WatcherBuffer::default();
+        buffer.push_changes(
+            vec![
+                VaultChange::Created { path: note("a.md") },
+                VaultChange::Created { path: note("b.md") },
+            ],
+            1,
+        );
+        for index in 0..40 {
+            buffer.record_error(format!("error {index}"));
+        }
+        let batch = buffer.drain();
+        assert_eq!(batch.changes.len(), 1);
+        assert_eq!(batch.resync, dvoix_core::ResyncRequirement::Required);
+        assert_eq!(batch.errors.len(), super::MAX_BUFFERED_ERRORS);
+        assert_eq!(batch.errors.first().map(String::as_str), Some("error 0"));
     }
 
     #[test]
@@ -1119,7 +1438,8 @@ mod tests {
         loop {
             let changes = watcher
                 .wait_for_change(std::time::Duration::from_millis(250))
-                .expect("watcher should not fail");
+                .expect("watcher should not fail")
+                .changes;
             if predicate(&changes) {
                 return changes;
             }

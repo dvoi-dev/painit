@@ -642,11 +642,8 @@ impl VaultScanner for FsVault {
 impl VaultStorage for FsVault {
     fn read(&self, path: &NotePath) -> Result<NoteContent, VaultError> {
         let bytes = storage_read(self.root(), path)?;
-        let source = String::from_utf8(bytes).map_err(|error| {
-            VaultError::Io(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("note `{path}` is not valid UTF-8: {error}"),
-            ))
+        let source = String::from_utf8(bytes).map_err(|_| VaultError::NotUtf8 {
+            path: self.root().join(path.to_path_buf()),
         })?;
         Ok(NoteContent::new(source))
     }
@@ -679,10 +676,10 @@ fn is_markdown_name(name: &str) -> bool {
 }
 
 fn vault_io_for_path(path: PathBuf, error: io::Error) -> VaultError {
-    if error.kind() == io::ErrorKind::NotFound {
-        VaultError::NotFound { path }
-    } else {
-        VaultError::Io(error)
+    match error.kind() {
+        io::ErrorKind::NotFound => VaultError::NotFound { path },
+        io::ErrorKind::AlreadyExists => VaultError::AlreadyExists { path },
+        _ => VaultError::Io(error),
     }
 }
 
@@ -732,6 +729,9 @@ mod unix_fs {
                 io::ErrorKind::InvalidInput,
                 format!("path `{}` has the wrong file type", path.display()),
             )),
+            Errno::EXIST => VaultError::AlreadyExists {
+                path: path.to_path_buf(),
+            },
             other => VaultError::Io(io::Error::from(other)),
         }
     }
@@ -934,8 +934,19 @@ mod unix_fs {
             Err(error) => return Err(vault_error(&target, error)),
         }
 
-        rename_no_replace_at(&from_parent, &from_name, &to_parent, &to_name)
-            .map_err(|error| vault_error(&target, error))
+        rename_no_replace_at(&from_parent, &from_name, &to_parent, &to_name).map_err(|error| {
+            match error {
+                // A destination collision is attributed to the target, while a
+                // source that vanished after the pre-check belongs to `from`.
+                Errno::EXIST => VaultError::AlreadyExists {
+                    path: target.clone(),
+                },
+                Errno::NOENT => VaultError::NotFound {
+                    path: source.clone(),
+                },
+                other => vault_error(&target, other),
+            }
+        })
     }
 
     pub(super) fn storage_metadata(
@@ -1232,8 +1243,11 @@ mod portable_fs {
         let target = target_path(root, to);
         verify_inside(root, &source, DirOpenMode::ExistingOnly)?;
         verify_inside(root, &target, DirOpenMode::CreateIfMissing)?;
-        rename_with_precheck(&source, &target)
-            .map_err(|error| super::vault_io_for_path(source, error))
+        rename_with_precheck(&source, &target).map_err(|error| match error.kind() {
+            io::ErrorKind::AlreadyExists => VaultError::AlreadyExists { path: target },
+            io::ErrorKind::NotFound => VaultError::NotFound { path: source },
+            _ => VaultError::Io(error),
+        })
     }
 
     pub(super) fn storage_metadata(

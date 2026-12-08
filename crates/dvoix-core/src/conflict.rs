@@ -107,12 +107,37 @@ pub struct LinkReplacement {
 pub struct NoteUpdate {
     /// Note that must be rewritten.
     pub note: NoteId,
+    /// Digest observed when the rename was planned.
+    ///
+    /// Callers must verify this against the latest on-disk metadata before
+    /// writing so an external edit is never silently overwritten.
+    pub expected_digest: ContentDigest,
     /// Content before the rename.
     pub original: NoteContent,
     /// Content after the rename.
     pub rewritten: NoteContent,
     /// Individual link replacements for diagnostics and undo.
     pub replacements: Vec<LinkReplacement>,
+}
+
+impl NoteUpdate {
+    /// Verifies that the note on disk still matches the planned state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConflictError::ExternalModification`] when the observed digest
+    /// differs from the digest recorded at planning time.
+    pub fn verify_disk_digest(&self, observed: ContentDigest) -> Result<(), ConflictError> {
+        if observed == self.expected_digest {
+            Ok(())
+        } else {
+            Err(ConflictError::ExternalModification {
+                note: self.note.clone(),
+                expected: self.expected_digest,
+                observed,
+            })
+        }
+    }
 }
 
 /// Complete set of link rewrites required to rename a note.
@@ -232,7 +257,7 @@ fn rewrite_note(
         match per_line.get(&line_number) {
             Some(links_on_line) => {
                 let (rewritten_line, mut edits) =
-                    rewrite_line(line, links_on_line, target, line_number);
+                    rewrite_line(line, links_on_line, target, line_number)?;
                 rewritten.push_str(&rewritten_line);
                 replacements.append(&mut edits);
             }
@@ -248,6 +273,7 @@ fn rewrite_note(
 
     Some(NoteUpdate {
         note: note.id().clone(),
+        expected_digest: note.content().digest(),
         original: note.content().clone(),
         rewritten: NoteContent::new(rewritten),
         replacements,
@@ -255,12 +281,16 @@ fn rewrite_note(
 }
 
 /// Rewrites all affected links on one line.
+///
+/// Returns `None` when any span is out of bounds or does not sit on a UTF-8
+/// character boundary. Callers abort the whole note rewrite in that case so a
+/// malformed span can never silently drop text.
 fn rewrite_line(
     line: &str,
     links: &[&WikiLink],
     target: &str,
     line_number: u32,
-) -> (String, Vec<LinkReplacement>) {
+) -> Option<(String, Vec<LinkReplacement>)> {
     let mut ordered = links.to_vec();
     ordered.sort_by_key(|link| link.span.start);
 
@@ -269,30 +299,28 @@ fn rewrite_line(
     let mut cursor = 0;
 
     for link in ordered {
-        let start = link.span.start.min(line.len());
-        let end = link.span.end.min(line.len());
+        let start = link.span.start;
+        let end = link.span.end;
         if start < cursor || end <= start {
-            continue;
+            return None;
         }
-        if let Some(prefix) = line.get(cursor..start) {
-            rewritten.push_str(prefix);
+        if end > line.len() {
+            return None;
         }
+        rewritten.push_str(line.get(cursor..start)?);
         let replacement = render_link(link, target);
-        if let Some(old) = line.get(start..end) {
-            replacements.push(LinkReplacement {
-                line: line_number,
-                old: old.to_owned(),
-                new: replacement.clone(),
-            });
-        }
+        let old = line.get(start..end)?;
+        replacements.push(LinkReplacement {
+            line: line_number,
+            old: old.to_owned(),
+            new: replacement.clone(),
+        });
         rewritten.push_str(&replacement);
         cursor = end;
     }
-    if let Some(suffix) = line.get(cursor..) {
-        rewritten.push_str(suffix);
-    }
+    rewritten.push_str(line.get(cursor..)?);
 
-    (rewritten, replacements)
+    Some((rewritten, replacements))
 }
 
 /// Renders a link with a new target while preserving its other components.
@@ -317,10 +345,10 @@ fn render_link(link: &WikiLink, target: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConflictTracker, plan_rename};
+    use super::{ConflictTracker, plan_rename, rewrite_line};
     use crate::error::ConflictError;
     use crate::index::VaultIndex;
-    use crate::markdown::Document;
+    use crate::markdown::{Document, LinkSpan, WikiLink};
     use crate::note::{ContentDigest, Note, NoteContent, NoteId, NotePath};
 
     fn parse(path: &str, source: &str) -> (Note, Document) {
@@ -414,5 +442,75 @@ mod tests {
         let path = NotePath::parse("alpha.md").expect("path");
         let plan = plan_rename(&index, &alpha, &path).expect("plan");
         assert!(plan.is_empty());
+    }
+
+    fn bom_rewrite(source: &str) -> String {
+        let mut index = VaultIndex::new();
+        let target = insert(&mut index, "old.md", "# Old\n");
+        insert(&mut index, "source.md", source);
+        let to = NotePath::parse("archive/new.md").expect("path");
+        let plan = plan_rename(&index, &target, &to).expect("plan");
+        let update = plan
+            .update_for(&NoteId::new("source.md").expect("id"))
+            .expect("source update");
+        update.rewritten.as_str().to_owned()
+    }
+
+    #[test]
+    fn leading_bom_is_preserved_and_links_stay_intact() {
+        assert_eq!(
+            bom_rewrite("\u{feff}[[old]]\n"),
+            "\u{feff}[[archive/new]]\n"
+        );
+        assert_eq!(
+            bom_rewrite("\u{feff}[[old]]\r\nnext\n"),
+            "\u{feff}[[archive/new]]\r\nnext\n"
+        );
+        assert_eq!(
+            bom_rewrite("\u{feff}\u{65e5} [[old]]\n"),
+            "\u{feff}\u{65e5} [[archive/new]]\n"
+        );
+        assert_eq!(
+            bom_rewrite("\u{feff}# Heading\n[[old]]\n"),
+            "\u{feff}# Heading\n[[archive/new]]\n"
+        );
+    }
+
+    #[test]
+    fn unterminated_frontmatter_keeps_bom_and_rewrites_body_links() {
+        assert_eq!(
+            bom_rewrite("\u{feff}---\ntitle: x\n[[old]]\n"),
+            "\u{feff}---\ntitle: x\n[[archive/new]]\n"
+        );
+    }
+
+    #[test]
+    fn rewrite_line_rejects_spans_that_split_a_character() {
+        let source_line = "\u{feff}\u{65e5} [[old]]";
+        let wiki = WikiLink {
+            target: "old".to_owned(),
+            heading: None,
+            alias: None,
+            line: 1,
+            column: 2,
+            span: LinkSpan { start: 4, end: 7 },
+            embed: false,
+        };
+        assert!(rewrite_line(source_line, &[&wiki], "new", 1).is_none());
+    }
+
+    #[test]
+    fn rewrite_line_rejects_out_of_bounds_spans() {
+        let source_line = "[[old]]";
+        let wiki = WikiLink {
+            target: "old".to_owned(),
+            heading: None,
+            alias: None,
+            line: 1,
+            column: 1,
+            span: LinkSpan { start: 0, end: 99 },
+            embed: false,
+        };
+        assert!(rewrite_line(source_line, &[&wiki], "new", 1).is_none());
     }
 }

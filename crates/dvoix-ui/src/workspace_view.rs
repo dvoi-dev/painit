@@ -1,30 +1,31 @@
 //! GPUI workspace shell: vault flow, sidebars, tabs, split panes, editor,
 //! Command Palette, plugin manager, and conflict resolution.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use dvoix_core::{
-    Backlink, CommandId, DeclarativeUiNode, NoteId, NotePath, Pane, PaneNode, PluginId,
-    SearchQuery, SplitAxis, Tab, TabId, UiEvent, UiPanel, ViewMode,
+    Backlink, CommandId, DeclarativeUiNode, NoteId, NotePath, Pane, PaneId, PaneNode, PluginId,
+    ResyncRequirement, SearchHit, SearchQuery, SplitAxis, Tab, TabDirection, TabId, UiEvent,
+    UiPanel, VaultChangeBatch, ViewMode, Workspace,
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable, IntoElement,
-    ParentElement, SharedString, Styled, Subscription, Timer, Window, actions, div, prelude::*, px,
-    rgba,
+    ParentElement, SharedString, Styled, Subscription, Task, Timer, Window, actions, div,
+    prelude::*, px, rgba,
 };
 
 use crate::backend::{PluginTier, PluginToggle, UiBackend};
 use crate::declarative::{DeclarativeCallbacks, render_node};
-use crate::preview::{LinkHandler, render_markdown};
+use crate::preview::{LinkHandler, ParsedMarkdown, parse_markdown, render_parsed_markdown};
 use crate::session::{
     ConflictKind, ConflictNotice, ConflictResolution, SaveMode, SaveOutcome, Session, SessionError,
-    VaultSnapshot, load_vault,
+    VaultCacheKey, VaultSnapshot, load_vault,
 };
-use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
+use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent, TextAreaHistory};
 use crate::theme::Theme;
 
 actions!(
@@ -97,6 +98,15 @@ enum Overlay {
     Conflict,
     Dialog(DialogMode),
     CreateLink(String),
+    ConfirmUnsaved(UnsavedAction),
+}
+
+/// Pending file action that required an unsaved-changes confirmation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UnsavedAction {
+    CloseTab { tab: TabId, note: NoteId },
+    CloseWindow,
+    OpenVault(PathBuf),
 }
 
 /// Input dialog purpose.
@@ -119,14 +129,50 @@ enum FocusTarget {
     Replace,
     Settings,
     Conflict,
+    ConfirmUnsaved,
     FileTree,
 }
 
-/// Direction of tab cycling.
+/// Maximum retained watcher diagnostics.
+const MAX_WATCHER_DIAGNOSTICS: usize = 32;
+
+/// Debounce interval for sidebar search input updates.
+const SEARCH_DEBOUNCE_DELAY: Duration = Duration::from_millis(150);
+
+/// Which plugin panels a refresh should rebuild.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PanelRefreshScope {
+    All,
+    Plugin(PluginId),
+}
+
+/// How [`WorkspaceView::sync_editor`] should treat the currently loaded note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TabStep {
-    Next,
-    Previous,
+enum EditorSyncMode {
+    PreserveIfUnchanged,
+    ForceReloadActive,
+}
+
+/// Whether a closed tab was currently loaded in the shared editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClosedTabKind {
+    Active,
+    Background,
+}
+
+/// Status update mode when an async plugin UI event completes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PluginEventFeedback {
+    SilentOnOk,
+    StatusOnOk,
+}
+
+/// State of the resync state machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResyncState {
+    Idle,
+    Running,
+    PendingFollowup,
 }
 
 /// Direction of file-tree selection movement.
@@ -260,6 +306,72 @@ struct PanelState {
     panel: UiPanel,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PaletteCacheKey {
+    vault: VaultCacheKey,
+    mode: PaletteMode,
+    query: String,
+}
+
+#[derive(Debug, Default)]
+struct PaletteCache {
+    key: Option<PaletteCacheKey>,
+    entries: Vec<PaletteEntry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IndexCacheKey {
+    vault_epoch: u64,
+    index_generation: u64,
+}
+
+impl IndexCacheKey {
+    const fn from_vault_key(key: VaultCacheKey) -> Self {
+        Self {
+            vault_epoch: key.vault_epoch,
+            index_generation: key.index_generation,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct FileTreeCache {
+    key: Option<IndexCacheKey>,
+    groups: Vec<(String, Vec<NotePath>)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SearchCacheKey {
+    index: IndexCacheKey,
+    query: String,
+    tag_filter: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct SearchCache {
+    key: Option<SearchCacheKey>,
+    hits: Vec<SearchHit>,
+}
+
+#[derive(Debug, Default)]
+struct TagsCache {
+    key: Option<IndexCacheKey>,
+    tags: Vec<(String, usize)>,
+}
+
+#[derive(Debug, Default)]
+struct SidebarCache {
+    file_tree: FileTreeCache,
+    search: SearchCache,
+    tags: TagsCache,
+}
+
+#[derive(Debug, Clone)]
+struct CachedPreview {
+    revision: u64,
+    parsed: ParsedMarkdown,
+}
+
 /// Root GPUI view for the dvoix desktop application.
 pub struct WorkspaceView {
     backend: Arc<dyn UiBackend>,
@@ -273,7 +385,8 @@ pub struct WorkspaceView {
     find_input: Entity<TextArea>,
     replace_input: Entity<TextArea>,
     plugin_inputs: BTreeMap<String, Entity<TextArea>>,
-    subscriptions: Vec<Subscription>,
+    plugin_subscriptions: BTreeMap<String, Subscription>,
+    _subscriptions: Vec<Subscription>,
     overlay: Overlay,
     pending_focus: Option<FocusTarget>,
     left_visible: bool,
@@ -296,7 +409,21 @@ pub struct WorkspaceView {
     plugin_selection: usize,
     plugin_panels: Vec<PanelState>,
     plugin_diagnostics: Vec<String>,
+    watcher_diagnostics: VecDeque<SharedString>,
     watcher_generation: u64,
+    plugin_epoch: u64,
+    plugin_catalog_epoch: u64,
+    plugin_panel_epochs: BTreeMap<PluginId, u64>,
+    plugin_event_epochs: BTreeMap<PluginId, u64>,
+    loaded_note: Option<NoteId>,
+    loaded_tab: Option<TabId>,
+    editor_generation: u64,
+    note_histories: HashMap<NoteId, TextAreaHistory>,
+    preview_cache: HashMap<NoteId, CachedPreview>,
+    palette_cache: PaletteCache,
+    sidebar_cache: SidebarCache,
+    search_debounce_task: Option<Task<()>>,
+    resync_state: ResyncState,
 }
 
 impl std::fmt::Debug for WorkspaceView {
@@ -369,10 +496,12 @@ impl WorkspaceView {
         ));
         subscriptions.push(cx.subscribe(
             &search_input,
-            |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
-                if let TextAreaEvent::Changed { content } = event {
-                    this.search_query = content.clone();
-                    cx.notify();
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| match event {
+                TextAreaEvent::Changed { content, .. } => {
+                    this.schedule_search_debounce(content.clone(), cx);
+                }
+                TextAreaEvent::Submitted { content } => {
+                    this.commit_search_query(content.clone(), cx);
                 }
             },
         ));
@@ -417,7 +546,8 @@ impl WorkspaceView {
             find_input,
             replace_input,
             plugin_inputs: BTreeMap::new(),
-            subscriptions,
+            plugin_subscriptions: BTreeMap::new(),
+            _subscriptions: subscriptions,
             overlay: Overlay::Welcome,
             pending_focus: Some(FocusTarget::Welcome),
             left_visible: true,
@@ -440,7 +570,21 @@ impl WorkspaceView {
             plugin_selection: 0,
             plugin_panels: Vec::new(),
             plugin_diagnostics: Vec::new(),
+            watcher_diagnostics: VecDeque::new(),
             watcher_generation: 0,
+            plugin_epoch: 0,
+            plugin_catalog_epoch: 0,
+            plugin_panel_epochs: BTreeMap::new(),
+            plugin_event_epochs: BTreeMap::new(),
+            loaded_note: None,
+            loaded_tab: None,
+            editor_generation: 0,
+            note_histories: HashMap::new(),
+            preview_cache: HashMap::new(),
+            palette_cache: PaletteCache::default(),
+            sidebar_cache: SidebarCache::default(),
+            search_debounce_task: None,
+            resync_state: ResyncState::Idle,
         }
     }
 
@@ -459,16 +603,17 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        if self
-            .session
-            .workspace()
-            .tabs()
-            .any(|tab| self.session.is_dirty(tab.note()))
-        {
-            self.status = "Save or close unsaved notes before switching vaults".to_owned();
+        if self.session.has_dirty_notes() {
+            self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::OpenVault(path));
+            self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
+            self.status = "Save changes before switching vaults?".to_owned();
             cx.notify();
             return;
         }
+        self.start_open_vault(path, cx);
+    }
+
+    fn start_open_vault(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if !path.exists()
             && let Err(error) = self.backend.create_vault(&path)
         {
@@ -497,6 +642,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.loading = false;
+        self.watcher_diagnostics.clear();
         match result {
             Ok(snapshot) => {
                 if let Err(error) = self.session.apply_snapshot(snapshot) {
@@ -506,14 +652,23 @@ impl WorkspaceView {
                     cx.notify();
                     return;
                 }
+                self.note_histories.clear();
+                self.preview_cache.clear();
+                self.palette_cache = PaletteCache::default();
+                self.sidebar_cache = SidebarCache::default();
+                self.search_debounce_task = None;
+                self.loaded_note = None;
+                self.loaded_tab = None;
+                self.plugin_catalog_epoch = self.plugin_catalog_epoch.wrapping_add(1);
+                self.plugin_event_epochs.clear();
                 self.theme = Theme::from_definition(self.session.theme());
                 self.apply_theme_to_inputs(cx);
                 self.left_visible = true;
                 self.right_visible = true;
                 self.sidebar_tab = SidebarTab::Files;
                 self.status = self.session.status().to_owned();
-                self.refresh_plugin_panels(cx);
-                self.sync_editor(cx);
+                self.refresh_plugin_panels(PanelRefreshScope::All, cx);
+                self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
                 if self.session.active_note().is_some() {
                     self.pending_focus = Some(self.note_focus_target());
                 } else {
@@ -531,26 +686,28 @@ impl WorkspaceView {
     }
 
     fn start_watcher(&mut self, cx: &mut Context<Self>) {
+        // Invalidate older watcher tasks before the feed lookup can fail so a
+        // stale task never keeps polling the previous vault.
+        self.watcher_generation = self.watcher_generation.wrapping_add(1);
+        let generation = self.watcher_generation;
         let Some(feed) = self.session.change_feed() else {
             return;
         };
-        self.watcher_generation = self.watcher_generation.wrapping_add(1);
-        let generation = self.watcher_generation;
         cx.spawn(async move |this, cx| {
             loop {
-                Timer::after(Duration::from_millis(750)).await;
-                let drained = feed.drain();
+                let feed = Arc::clone(&feed);
+                let drained = cx
+                    .background_spawn(async move { feed.wait_changed(Duration::from_secs(30)) })
+                    .await;
                 let keep_going = this
                     .update(cx, |this, cx| {
                         if this.watcher_generation != generation {
                             return false;
                         }
                         match drained {
-                            Ok(changes) if !changes.is_empty() => {
-                                this.handle_external_changes(changes, cx);
-                            }
-                            Ok(_changes) => {}
+                            Ok(batch) => this.handle_change_batch(batch, cx),
                             Err(error) => {
+                                this.record_watcher_diagnostic(format!("Watcher error: {error}"));
                                 this.status = format!("Watcher error: {error}");
                                 cx.notify();
                             }
@@ -566,30 +723,120 @@ impl WorkspaceView {
         .detach();
     }
 
-    fn handle_external_changes(
-        &mut self,
-        changes: Vec<dvoix_core::VaultChange>,
-        cx: &mut Context<Self>,
-    ) {
-        let update = self.session.apply_external_changes(changes);
+    fn handle_change_batch(&mut self, batch: VaultChangeBatch, cx: &mut Context<Self>) {
+        let resync = batch.resync == ResyncRequirement::Required;
+        let had_errors = !batch.errors.is_empty();
+        for diagnostic in batch.errors {
+            self.record_watcher_diagnostic(diagnostic);
+        }
+        let update = self.session.apply_external_changes(batch.changes);
         if update.is_empty() {
+            if had_errors {
+                self.status = "Vault watcher reported an issue".to_owned();
+                cx.notify();
+            }
+            if resync {
+                self.request_resync(cx);
+            }
             return;
         }
         for diagnostic in update.diagnostics {
-            self.plugin_diagnostics.push(diagnostic);
+            self.record_watcher_diagnostic(diagnostic);
         }
         self.status = self.session.status().to_owned();
+        for note in update.reloaded.iter().chain(&update.removed) {
+            self.note_histories.remove(note);
+            self.preview_cache.remove(note);
+        }
         let active = self.session.active_note().cloned();
         if active
-            .is_some_and(|note| update.reloaded.contains(&note) || update.removed.contains(&note))
+            .as_ref()
+            .is_some_and(|note| update.reloaded.contains(note) || update.removed.contains(note))
         {
-            self.sync_editor(cx);
+            self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+        } else if self.loaded_note.as_ref() != active.as_ref() {
+            self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
         }
         self.sync_file_selection();
         for conflict in update.conflicts {
             self.queue_conflict(conflict, cx);
         }
+        if resync {
+            self.request_resync(cx);
+        }
         cx.notify();
+    }
+
+    fn request_resync(&mut self, cx: &mut Context<Self>) {
+        if self.resync_state == ResyncState::Running {
+            self.resync_state = ResyncState::PendingFollowup;
+            return;
+        }
+        let Some(root) = self.session.vault().map(|vault| vault.root().to_path_buf()) else {
+            self.resync_state = ResyncState::Idle;
+            return;
+        };
+        self.resync_state = ResyncState::Running;
+        let backend = Arc::clone(&self.backend);
+        let task = cx.background_spawn(async move { load_vault(backend.as_ref(), root) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| this.finish_resync(result, cx));
+        })
+        .detach();
+    }
+
+    fn finish_resync(
+        &mut self,
+        result: Result<VaultSnapshot, SessionError>,
+        cx: &mut Context<Self>,
+    ) {
+        let followup = self.resync_state == ResyncState::PendingFollowup;
+        self.resync_state = ResyncState::Idle;
+        match result {
+            Ok(snapshot) => match self.session.apply_resync_snapshot(snapshot) {
+                Ok(update) => {
+                    for diagnostic in update.diagnostics {
+                        self.record_watcher_diagnostic(diagnostic);
+                    }
+                    self.status = self.session.status().to_owned();
+                    for note in update.reloaded.iter().chain(&update.removed) {
+                        self.note_histories.remove(note);
+                        self.preview_cache.remove(note);
+                    }
+                    let active = self.session.active_note().cloned();
+                    if active.as_ref().is_some_and(|note| {
+                        update.reloaded.contains(note) || update.removed.contains(note)
+                    }) {
+                        self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+                    } else if self.loaded_note.as_ref() != active.as_ref() {
+                        self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                    }
+                    self.sync_file_selection();
+                    for conflict in update.conflicts {
+                        self.queue_conflict(conflict, cx);
+                    }
+                }
+                Err(error) => self.record_watcher_diagnostic(format!("Resync failed: {error}")),
+            },
+            Err(error) => self.record_watcher_diagnostic(format!("Resync failed: {error}")),
+        }
+        if followup {
+            self.request_resync(cx);
+        }
+        cx.notify();
+    }
+
+    /// Records one watcher diagnostic, deduplicating and capping the history.
+    fn record_watcher_diagnostic(&mut self, message: impl Into<SharedString>) {
+        let message = message.into();
+        if self.watcher_diagnostics.contains(&message) {
+            return;
+        }
+        if self.watcher_diagnostics.len() >= MAX_WATCHER_DIAGNOSTICS {
+            let _dropped = self.watcher_diagnostics.pop_front();
+        }
+        self.watcher_diagnostics.push_back(message);
     }
 
     fn queue_conflict(&mut self, conflict: ConflictNotice, cx: &mut Context<Self>) {
@@ -644,30 +891,98 @@ impl WorkspaceView {
     }
 
     fn on_editor_event(&mut self, event: &TextAreaEvent, cx: &mut Context<Self>) {
-        if let TextAreaEvent::Changed { content } = event {
-            if let Some(note) = self.session.active_note().cloned() {
-                self.session.set_note_content(&note, content.clone());
-                self.status = if self.session.is_dirty(&note) {
-                    "Unsaved changes".to_owned()
-                } else {
-                    self.session.status().to_owned()
-                };
+        if let TextAreaEvent::Changed {
+            content,
+            generation,
+        } = event
+        {
+            if *generation != self.editor_generation {
+                return;
             }
+            let Some(loaded) = self.loaded_note.clone() else {
+                return;
+            };
+            if self.session.active_note() != Some(&loaded) {
+                return;
+            }
+            self.session.set_note_content(&loaded, content.clone());
+            self.status = if self.session.is_dirty(&loaded) {
+                "Unsaved changes".to_owned()
+            } else {
+                self.session.status().to_owned()
+            };
             self.link_index = 0;
             cx.notify();
         }
     }
 
-    fn sync_editor(&mut self, cx: &mut Context<Self>) {
-        let content = self
+    fn commit_active_preedit(&mut self, cx: &mut Context<Self>) {
+        if self.loaded_note.is_some() {
+            self.editor.update(cx, TextArea::commit_preedit);
+        }
+    }
+
+    fn sync_editor(&mut self, mode: EditorSyncMode, cx: &mut Context<Self>) {
+        if let Some(tab_id) = self.loaded_tab
+            && let Some(tab) = self.session.workspace_mut().tab_mut(tab_id)
+        {
+            let cursor = self.editor.read(cx).cursor_position();
+            tab.set_cursor(Some(cursor));
+        }
+        let next_tab = self
             .session
-            .active_note()
+            .workspace()
+            .focused_tab()
+            .map(|tab| (tab.id(), tab.cursor()));
+        let next_tab_id = next_tab.map(|(tab, _)| tab);
+        let next_note = self.session.active_note().cloned();
+
+        if mode == EditorSyncMode::PreserveIfUnchanged {
+            if self.loaded_tab == next_tab_id && self.loaded_note == next_note {
+                return;
+            }
+            if self.loaded_note == next_note {
+                self.loaded_tab = next_tab_id;
+                if let Some((_, Some(cursor))) = next_tab {
+                    self.editor
+                        .update(cx, |editor, cx| editor.set_cursor_position(cursor, cx));
+                }
+                return;
+            }
+            if let Some(outgoing) = self.loaded_note.take() {
+                let history = self.editor.update(cx, |editor, _cx| editor.take_history());
+                if history.is_empty() {
+                    self.note_histories.remove(&outgoing);
+                } else {
+                    self.note_histories.insert(outgoing, history);
+                }
+            }
+        } else if let Some(active) = &next_note {
+            self.note_histories.remove(active);
+            self.preview_cache.remove(active);
+        }
+
+        let content = next_note
+            .as_ref()
             .and_then(|note| self.session.note_content(note).map(ToOwned::to_owned))
             .unwrap_or_default();
+        self.loaded_note = next_note.clone();
+        self.loaded_tab = next_tab_id;
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        let generation = self.editor_generation;
+        let restored_history = next_note
+            .as_ref()
+            .and_then(|note| self.note_histories.remove(note));
         let colors = TextAreaColors::from_theme(&self.theme);
         self.editor.update(cx, |editor, cx| {
             editor.set_colors(colors, cx);
-            editor.load_content(content, cx);
+            editor.load_content_with_generation(content, generation, cx);
+            if let Some(history) = restored_history {
+                editor.restore_history(history);
+            }
+            if let Some((_, Some(cursor))) = next_tab {
+                editor.set_cursor_position(cursor, cx);
+            }
         });
     }
 
@@ -693,12 +1008,13 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
+        self.commit_active_preedit(cx);
         let selection = note.clone();
         match self.session.open_note(note) {
             Ok(_tab) => {
                 self.file_selection = Some(selection);
                 self.overlay = Overlay::None;
-                self.sync_editor(cx);
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
             }
@@ -711,36 +1027,108 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
+        if self.loaded_tab == Some(tab) && self.loaded_note.as_ref() == Some(&note) {
+            self.overlay = Overlay::None;
+            self.pending_focus = Some(self.note_focus_target());
+            cx.notify();
+            return;
+        }
+        self.commit_active_preedit(cx);
         if let Err(error) = self.session.workspace_mut().activate_tab(tab) {
             self.status = error.to_string();
             cx.notify();
             return;
         }
-        self.open_note(note, cx);
+        self.session.ensure_draft(&note);
+        self.file_selection = Some(note);
+        self.overlay = Overlay::None;
+        self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+        self.pending_focus = Some(self.note_focus_target());
+        self.status = self.session.status().to_owned();
+        cx.notify();
+    }
+
+    fn focus_pane(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        if self.session.workspace().focused_pane_id() == pane_id {
+            return;
+        }
+        self.commit_active_preedit(cx);
+        if let Err(error) = self.session.workspace_mut().focus_pane(pane_id) {
+            self.status = error.to_string();
+            cx.notify();
+            return;
+        }
+        if let Some(note) = self.session.active_note().cloned() {
+            self.session.ensure_draft(&note);
+        }
+        self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+        self.sync_file_selection();
+        self.pending_focus = Some(self.note_focus_target());
+        cx.notify();
     }
 
     fn close_tab(&mut self, tab: TabId, note: &NoteId, cx: &mut Context<Self>) {
         if self.block_for_overlay(cx) {
             return;
         }
-        if self.session.is_dirty(note) {
-            self.status = "Save the note before closing its tab".to_owned();
+        let closed_kind = if self.loaded_tab == Some(tab) {
+            self.commit_active_preedit(cx);
+            ClosedTabKind::Active
+        } else {
+            ClosedTabKind::Background
+        };
+        if self.session.is_dirty(note)
+            && self.session.workspace().find_tabs_by_note(note).len() <= 1
+        {
+            self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::CloseTab {
+                tab,
+                note: note.clone(),
+            });
+            self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
+            self.status = "Save changes before closing?".to_owned();
             cx.notify();
             return;
         }
         if let Err(error) = self.session.close_tab(tab) {
             self.status = error.to_string();
         } else {
-            self.sync_editor(cx);
-            self.sync_file_selection();
+            self.finish_close_tab(note, closed_kind, cx);
+            self.status = "Tab closed".to_owned();
+        }
+        cx.notify();
+    }
+
+    fn finish_close_tab(
+        &mut self,
+        note: &NoteId,
+        closed_kind: ClosedTabKind,
+        cx: &mut Context<Self>,
+    ) {
+        let still_open = self
+            .session
+            .workspace()
+            .tabs()
+            .any(|candidate| candidate.note() == note);
+        if !still_open {
+            self.note_histories.remove(note);
+            self.preview_cache.remove(note);
+        }
+        if closed_kind == ClosedTabKind::Active {
+            self.loaded_tab = None;
+            if !still_open {
+                self.loaded_note = None;
+            }
+            self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
             if self.session.active_note().is_some() {
                 self.pending_focus = Some(self.note_focus_target());
             } else {
                 self.prepare_file_tree_focus(cx);
             }
-            self.status = "Tab closed".to_owned();
         }
-        cx.notify();
+        self.sync_file_selection();
     }
 
     fn save_active(&mut self, cx: &mut Context<Self>) {
@@ -752,32 +1140,32 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
+        // Commit any open IME composition before the draft is written.
+        self.editor.update(cx, TextArea::commit_preedit);
         match self.session.save_note(&note, SaveMode::CheckConflict) {
             Ok(SaveOutcome::Saved(_digest)) => {
                 self.status = self.session.status().to_owned();
             }
-            Ok(SaveOutcome::Conflict { expected, observed }) => {
-                let path = self
-                    .session
-                    .index()
-                    .and_then(|index| index.note(&note))
-                    .map_or_else(
-                        || NotePath::parse("note.md").ok(),
-                        |indexed| Some(indexed.path().clone()),
-                    );
-                if let Some(path) = path {
-                    self.queue_conflict(
-                        ConflictNotice {
-                            note,
-                            path,
-                            kind: ConflictKind::Modified,
-                            expected,
-                            observed,
-                        },
-                        cx,
-                    );
-                }
-                self.status = "The note changed on disk".to_owned();
+            Ok(SaveOutcome::Conflict {
+                path,
+                kind,
+                expected,
+                observed,
+            }) => {
+                self.queue_conflict(
+                    ConflictNotice {
+                        note,
+                        path,
+                        kind,
+                        expected,
+                        observed,
+                    },
+                    cx,
+                );
+                self.status = match kind {
+                    ConflictKind::Modified => "The note changed on disk".to_owned(),
+                    ConflictKind::Deleted => "The note was deleted on disk".to_owned(),
+                };
             }
             Err(error) => self.status = error.to_string(),
         }
@@ -799,7 +1187,17 @@ impl WorkspaceView {
                 if let Some(copy) = copy {
                     self.status = format!("Preserved conflict copy at {}", copy.as_str());
                 }
-                self.sync_editor(cx);
+                let mutating_content = !matches!(resolution, ConflictResolution::KeepLocal);
+                if mutating_content {
+                    self.note_histories.remove(&conflict.note);
+                    self.preview_cache.remove(&conflict.note);
+                }
+                if mutating_content && self.loaded_note.as_ref() == Some(&conflict.note) {
+                    self.loaded_note = None;
+                    self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+                } else if self.loaded_note.as_ref() != self.session.active_note() {
+                    self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                }
                 self.show_next_conflict(cx);
             }
             Err(error) => {
@@ -837,11 +1235,12 @@ impl WorkspaceView {
     }
 
     fn create_note(&mut self, path: NotePath, cx: &mut Context<Self>) {
+        self.commit_active_preedit(cx);
         match self.session.create_note(path) {
             Ok(note) => {
                 self.file_selection = Some(note);
                 self.overlay = Overlay::None;
-                self.sync_editor(cx);
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
             }
@@ -851,11 +1250,18 @@ impl WorkspaceView {
     }
 
     fn rename_note(&mut self, note: &NoteId, path: NotePath, cx: &mut Context<Self>) {
+        self.commit_active_preedit(cx);
         match self.session.rename_note(note, path) {
             Ok(new_id) => {
+                self.preview_cache.remove(note);
+                if self.loaded_note.as_ref() == Some(note) {
+                    self.loaded_note = Some(new_id.clone());
+                } else if let Some(history) = self.note_histories.remove(note) {
+                    self.note_histories.insert(new_id.clone(), history);
+                }
                 self.file_selection = Some(new_id);
                 self.overlay = Overlay::None;
-                self.sync_editor(cx);
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
             }
@@ -891,6 +1297,7 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
+        self.commit_active_preedit(cx);
         let note = self.session.active_note().and_then(|note| {
             self.session
                 .note_title(note)
@@ -898,7 +1305,7 @@ impl WorkspaceView {
         });
         match self.session.workspace_mut().split(axis, note) {
             Ok(_pane) => {
-                self.sync_editor(cx);
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = "Pane split".to_owned();
             }
@@ -916,26 +1323,17 @@ impl WorkspaceView {
         self.close_tab(tab.id(), tab.note(), cx);
     }
 
-    fn cycle_tab(&mut self, step: TabStep, cx: &mut Context<Self>) {
-        let tabs: Vec<(TabId, NoteId)> = self
-            .session
-            .workspace()
-            .tabs()
-            .map(|tab| (tab.id(), tab.note().clone()))
-            .collect();
-        if tabs.len() < 2 {
+    fn cycle_tab(&mut self, direction: TabDirection, cx: &mut Context<Self>) {
+        if self.session.workspace().tab_count() == 0 {
+            self.status = "No tab is open".to_owned();
+            cx.notify();
             return;
         }
-        let current = self.session.workspace().focused_tab().map(Tab::id);
-        let index = current
-            .and_then(|id| tabs.iter().position(|(tab, _)| *tab == id))
-            .unwrap_or(0);
-        let next = if step == TabStep::Next {
-            index.saturating_add(1) % tabs.len()
-        } else {
-            index.saturating_add(tabs.len()).saturating_sub(1) % tabs.len()
+        let workspace = self.session.workspace();
+        let Some(tab) = workspace.adjacent_tab(direction) else {
+            return;
         };
-        if let Some((tab, note)) = tabs.get(next).cloned() {
+        if let Some(note) = workspace.tab(tab).map(|tab| tab.note().clone()) {
             self.activate_tab(tab, note, cx);
         }
     }
@@ -966,12 +1364,34 @@ impl WorkspaceView {
         }
     }
 
-    fn palette_entries(&self, cx: &mut Context<Self>) -> Vec<PaletteEntry> {
+    fn ensure_palette_entries(&mut self, cx: &Context<Self>) -> &[PaletteEntry] {
+        let mode = match self.overlay {
+            Overlay::Palette(mode) => mode,
+            _ => {
+                self.palette_cache.key = None;
+                self.palette_cache.entries.clear();
+                return &self.palette_cache.entries;
+            }
+        };
         let query = self.palette_input.read(cx).content().trim().to_owned();
-        match self.overlay {
-            Overlay::Palette(PaletteMode::Notes) => self
+        let key = PaletteCacheKey {
+            vault: self.session.cache_key(),
+            mode,
+            query,
+        };
+        if self.palette_cache.key.as_ref() != Some(&key) {
+            let entries = self.build_palette_entries(mode, &key.query);
+            self.palette_cache.key = Some(key);
+            self.palette_cache.entries = entries;
+        }
+        &self.palette_cache.entries
+    }
+
+    fn build_palette_entries(&self, mode: PaletteMode, query: &str) -> Vec<PaletteEntry> {
+        match mode {
+            PaletteMode::Notes => self
                 .session
-                .quick_switch(&query, 40)
+                .quick_switch(query, 40)
                 .into_iter()
                 .filter_map(|note| {
                     let indexed = self.session.index()?.note(&note)?;
@@ -982,7 +1402,7 @@ impl WorkspaceView {
                     })
                 })
                 .collect(),
-            Overlay::Palette(PaletteMode::Commands) => {
+            PaletteMode::Commands => {
                 let mut entries: Vec<PaletteEntry> = Vec::new();
                 for command in CoreCommand::ALL {
                     entries.push(PaletteEntry {
@@ -1009,45 +1429,30 @@ impl WorkspaceView {
                         });
                     }
                 }
-                if !query.is_empty() {
-                    entries.retain(|entry| {
-                        fuzzy_score(&query, &entry.title).is_some()
-                            || fuzzy_score(&query, &entry.detail).is_some()
-                    });
-                    entries.sort_by(|left, right| {
-                        let left_score = fuzzy_score(&query, &left.title).unwrap_or(0);
-                        let right_score = fuzzy_score(&query, &right.title).unwrap_or(0);
-                        right_score
-                            .cmp(&left_score)
-                            .then_with(|| left.title.cmp(&right.title))
-                    });
-                }
-                entries
+                rank_command_entries(query, entries)
             }
-            Overlay::None
-            | Overlay::Welcome
-            | Overlay::Settings
-            | Overlay::Conflict
-            | Overlay::Dialog(_)
-            | Overlay::CreateLink(_) => Vec::new(),
         }
     }
 
     fn execute_palette_selection(&mut self, cx: &mut Context<Self>) {
-        let entries = self.palette_entries(cx);
-        if entries.is_empty() {
-            return;
-        }
-        let index = self.palette_selection.min(entries.len().saturating_sub(1));
-        if let Some(entry) = entries.get(index).cloned() {
+        let selection = self.palette_selection;
+        let entry = {
+            let entries = self.ensure_palette_entries(cx);
+            if entries.is_empty() {
+                return;
+            }
+            let index = selection.min(entries.len().saturating_sub(1));
+            entries.get(index).cloned()
+        };
+        if let Some(entry) = entry {
             self.overlay = Overlay::None;
             self.execute_action(entry.action, cx);
         }
     }
 
     fn execute_palette_index(&mut self, index: usize, cx: &mut Context<Self>) {
-        let entries = self.palette_entries(cx);
-        if let Some(entry) = entries.get(index).cloned() {
+        let entry = self.ensure_palette_entries(cx).get(index).cloned();
+        if let Some(entry) = entry {
             self.overlay = Overlay::None;
             self.execute_action(entry.action, cx);
         }
@@ -1058,14 +1463,36 @@ impl WorkspaceView {
             PaletteAction::Core(command) => self.execute_core(command, cx),
             PaletteAction::OpenNote(note) => self.open_note(note, cx),
             PaletteAction::Plugin { plugin, command } => {
-                match self.session.run_plugin_command(&plugin, &command) {
-                    Ok(()) => {
-                        self.status = format!("Ran {}", command.as_str());
-                        self.refresh_plugin_panels(cx);
-                    }
-                    Err(error) => self.status = error.to_string(),
-                }
+                let epoch = self.plugin_epoch;
+                let catalog_epoch = self.plugin_catalog_epoch;
+                let backend = Arc::clone(&self.backend);
+                let task_plugin = plugin.clone();
+                let task_command = command.clone();
+                self.status = format!("Running {}…", command.as_str());
                 self.pending_focus = Some(self.note_focus_target());
+                let task = cx.background_spawn(async move {
+                    backend.run_plugin_command(&task_plugin, &task_command)
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = task.await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.plugin_epoch != epoch || this.plugin_catalog_epoch != catalog_epoch
+                        {
+                            return;
+                        }
+                        match result {
+                            Ok(()) => {
+                                this.status = format!("Ran {}", command.as_str());
+                                this.refresh_plugin_panels(PanelRefreshScope::Plugin(plugin), cx);
+                            }
+                            Err(error) => {
+                                this.status = error;
+                                cx.notify();
+                            }
+                        }
+                    });
+                })
+                .detach();
                 cx.notify();
             }
         }
@@ -1092,8 +1519,8 @@ impl WorkspaceView {
             CoreCommand::SplitRight => self.split_pane(SplitAxis::Horizontal, cx),
             CoreCommand::SplitDown => self.split_pane(SplitAxis::Vertical, cx),
             CoreCommand::CloseTab => self.close_focused_tab(cx),
-            CoreCommand::NextTab => self.cycle_tab(TabStep::Next, cx),
-            CoreCommand::PreviousTab => self.cycle_tab(TabStep::Previous, cx),
+            CoreCommand::NextTab => self.cycle_tab(TabDirection::Next, cx),
+            CoreCommand::PreviousTab => self.cycle_tab(TabDirection::Previous, cx),
             CoreCommand::Settings => self.open_settings(cx),
             CoreCommand::RenameActiveNote => self.open_rename_dialog(cx),
             CoreCommand::FocusFileTree => self.prepare_file_tree_focus(cx),
@@ -1148,12 +1575,30 @@ impl WorkspaceView {
         if self.block_for_conflict(cx) {
             return;
         }
-        self.session.refresh_plugins();
-        self.refresh_plugin_panels(cx);
         let plugin_count = self.session.plugins().plugins.len();
         self.plugin_selection = self.plugin_selection.min(plugin_count.saturating_sub(1));
         self.overlay = Overlay::Settings;
         self.pending_focus = Some(FocusTarget::Settings);
+        self.plugin_catalog_epoch = self.plugin_catalog_epoch.wrapping_add(1);
+        let catalog_epoch = self.plugin_catalog_epoch;
+        let roots = self.session.plugin_roots();
+        let backend = Arc::clone(&self.backend);
+        let task = cx.background_spawn(async move { backend.discover_plugins(&roots) });
+        cx.spawn(async move |this, cx| {
+            let catalog = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.plugin_catalog_epoch != catalog_epoch {
+                    return;
+                }
+                this.session.apply_plugin_catalog(catalog);
+                let count = this.session.plugins().plugins.len();
+                this.plugin_selection = this.plugin_selection.min(count.saturating_sub(1));
+                this.theme = Theme::from_definition(this.session.theme());
+                this.apply_theme_to_inputs(cx);
+                this.refresh_plugin_panels(PanelRefreshScope::All, cx);
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1197,7 +1642,8 @@ impl WorkspaceView {
             | Overlay::Welcome
             | Overlay::Palette(_)
             | Overlay::Settings
-            | Overlay::Conflict => {}
+            | Overlay::Conflict
+            | Overlay::ConfirmUnsaved(_) => {}
         }
     }
 
@@ -1244,24 +1690,134 @@ impl WorkspaceView {
     // Plugin panels
     // ------------------------------------------------------------------
 
-    fn refresh_plugin_panels(&mut self, cx: &mut Context<Self>) {
-        self.plugin_panels.clear();
-        self.plugin_diagnostics.clear();
-        let plugins: Vec<_> = self.session.plugins().plugins.clone();
-        let theme = self.theme;
-        for plugin in plugins {
-            if !plugin.enabled || plugin.tier != PluginTier::Wasm {
-                continue;
-            }
-            match self.session.render_plugin_panel(&plugin.id) {
-                Ok(panel) => {
-                    self.ensure_plugin_inputs(&plugin.id, &panel.root, theme, cx);
-                    self.plugin_panels.push(PanelState {
-                        plugin: plugin.id,
-                        panel,
-                    });
+    fn refresh_plugin_panels(&mut self, scope: PanelRefreshScope, cx: &mut Context<Self>) {
+        let targets: Vec<(PluginId, u64)> = match scope {
+            PanelRefreshScope::All => {
+                self.plugin_panels.clear();
+                self.plugin_diagnostics.clear();
+                self.plugin_inputs.clear();
+                self.plugin_subscriptions.clear();
+                self.plugin_panel_epochs.clear();
+                self.plugin_epoch = self.plugin_epoch.wrapping_add(1);
+                let targets: Vec<(PluginId, u64)> = self
+                    .session
+                    .plugins()
+                    .plugins
+                    .iter()
+                    .filter(|plugin| plugin.enabled && plugin.tier == PluginTier::Wasm)
+                    .map(|plugin| (plugin.id.clone(), 1))
+                    .collect();
+                for (id, per_plugin_epoch) in &targets {
+                    self.plugin_panel_epochs
+                        .insert(id.clone(), *per_plugin_epoch);
                 }
-                Err(error) => self.plugin_diagnostics.push(error.to_string()),
+                targets
+            }
+            PanelRefreshScope::Plugin(id) => {
+                let enabled_wasm = self
+                    .session
+                    .plugins()
+                    .plugin(&id)
+                    .is_some_and(|plugin| plugin.enabled && plugin.tier == PluginTier::Wasm);
+                if enabled_wasm {
+                    let next_per_plugin = self
+                        .plugin_panel_epochs
+                        .get(&id)
+                        .copied()
+                        .unwrap_or(0)
+                        .wrapping_add(1);
+                    self.plugin_panel_epochs.insert(id.clone(), next_per_plugin);
+                    vec![(id, next_per_plugin)]
+                } else {
+                    self.remove_plugin_panel_state(&id);
+                    Vec::new()
+                }
+            }
+        };
+        let epoch = self.plugin_epoch;
+        for (id, per_plugin_epoch) in targets {
+            self.spawn_plugin_panel(id, epoch, per_plugin_epoch, cx);
+        }
+        cx.notify();
+    }
+
+    fn remove_plugin_panel_state(&mut self, plugin: &PluginId) {
+        self.plugin_panels.retain(|panel| &panel.plugin != plugin);
+        let prefix = format!("{}:", plugin.as_str());
+        self.plugin_diagnostics
+            .retain(|diagnostic| !diagnostic.starts_with(&prefix));
+        self.plugin_panel_epochs.remove(plugin);
+        prune_plugin_input_maps(
+            &mut self.plugin_inputs,
+            &mut self.plugin_subscriptions,
+            plugin,
+            &BTreeSet::new(),
+        );
+    }
+
+    fn spawn_plugin_panel(
+        &self,
+        plugin: PluginId,
+        epoch: u64,
+        per_plugin_epoch: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let backend = Arc::clone(&self.backend);
+        let task_id = plugin.clone();
+        let task = cx.background_spawn(async move { backend.render_plugin_panel(&task_id) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.apply_plugin_panel(plugin, epoch, per_plugin_epoch, result, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn apply_plugin_panel(
+        &mut self,
+        plugin: PluginId,
+        epoch: u64,
+        per_plugin_epoch: u64,
+        result: Result<UiPanel, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !plugin_panel_epoch_matches(
+            self.plugin_epoch,
+            self.plugin_panel_epochs.get(&plugin).copied(),
+            epoch,
+            per_plugin_epoch,
+        ) {
+            return;
+        }
+        let still_enabled = self
+            .session
+            .plugins()
+            .plugin(&plugin)
+            .is_some_and(|summary| summary.enabled && summary.tier == PluginTier::Wasm);
+        if !still_enabled {
+            self.remove_plugin_panel_state(&plugin);
+            cx.notify();
+            return;
+        }
+        self.plugin_panels.retain(|panel| panel.plugin != plugin);
+        let prefix = format!("{}:", plugin.as_str());
+        self.plugin_diagnostics
+            .retain(|diagnostic| !diagnostic.starts_with(&prefix));
+        match result {
+            Ok(panel) => {
+                let theme = self.theme;
+                self.ensure_plugin_inputs(&plugin, &panel.root, theme, cx);
+                self.plugin_panels.push(PanelState { plugin, panel });
+            }
+            Err(error) => {
+                prune_plugin_input_maps(
+                    &mut self.plugin_inputs,
+                    &mut self.plugin_subscriptions,
+                    &plugin,
+                    &BTreeSet::new(),
+                );
+                self.plugin_diagnostics.push(format!("{prefix} {error}"));
             }
         }
         cx.notify();
@@ -1276,6 +1832,16 @@ impl WorkspaceView {
     ) {
         let mut inputs = Vec::new();
         collect_text_inputs(node, &mut inputs);
+        let active_keys: BTreeSet<String> = inputs
+            .iter()
+            .map(|(input_id, _, _)| format!("{}:{input_id}", plugin.as_str()))
+            .collect();
+        prune_plugin_input_maps(
+            &mut self.plugin_inputs,
+            &mut self.plugin_subscriptions,
+            plugin,
+            &active_keys,
+        );
         for (input_id, value, placeholder) in inputs {
             let key = format!("{}:{input_id}", plugin.as_str());
             if self.plugin_inputs.contains_key(&key) {
@@ -1297,7 +1863,7 @@ impl WorkspaceView {
             let subscription = cx.subscribe(
                 &entity,
                 move |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
-                    if let TextAreaEvent::Changed { content } = event {
+                    if let TextAreaEvent::Changed { content, .. } = event {
                         this.dispatch_plugin_input(
                             plugin_id.clone(),
                             input_id.clone(),
@@ -1307,7 +1873,7 @@ impl WorkspaceView {
                     }
                 },
             );
-            self.subscriptions.push(subscription);
+            self.plugin_subscriptions.insert(key.clone(), subscription);
             self.plugin_inputs.insert(key, entity);
         }
     }
@@ -1323,38 +1889,96 @@ impl WorkspaceView {
             id: input_id,
             value,
         };
-        match self.session.dispatch_plugin_event(&plugin, &event) {
-            Ok(()) => self.refresh_plugin_panels(cx),
-            Err(error) => {
-                self.status = error.to_string();
-                cx.notify();
-            }
-        }
+        self.spawn_plugin_event(plugin, event, PluginEventFeedback::SilentOnOk, cx);
     }
 
     fn handle_plugin_event(&mut self, plugin: PluginId, event: UiEvent, cx: &mut Context<Self>) {
-        match self.session.dispatch_plugin_event(&plugin, &event) {
-            Ok(()) => {
-                self.status = format!("Plugin {} handled an interaction", plugin.as_str());
-                self.refresh_plugin_panels(cx);
-            }
-            Err(error) => {
-                self.status = error.to_string();
-                cx.notify();
-            }
-        }
+        self.spawn_plugin_event(plugin, event, PluginEventFeedback::StatusOnOk, cx);
+    }
+
+    fn spawn_plugin_event(
+        &mut self,
+        plugin: PluginId,
+        event: UiEvent,
+        feedback: PluginEventFeedback,
+        cx: &mut Context<Self>,
+    ) {
+        let epoch = self.plugin_epoch;
+        let catalog_epoch = self.plugin_catalog_epoch;
+        let event_seq = self
+            .plugin_event_epochs
+            .get(&plugin)
+            .copied()
+            .unwrap_or(0)
+            .wrapping_add(1);
+        self.plugin_event_epochs.insert(plugin.clone(), event_seq);
+        let backend = Arc::clone(&self.backend);
+        let task_plugin = plugin.clone();
+        let task =
+            cx.background_spawn(async move { backend.dispatch_plugin_event(&task_plugin, &event) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.plugin_epoch != epoch || this.plugin_catalog_epoch != catalog_epoch {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        if this.plugin_event_epochs.get(&plugin).copied() == Some(event_seq) {
+                            if feedback == PluginEventFeedback::StatusOnOk {
+                                this.status =
+                                    format!("Plugin {} handled an interaction", plugin.as_str());
+                            }
+                            this.refresh_plugin_panels(PanelRefreshScope::Plugin(plugin), cx);
+                        }
+                    }
+                    Err(error) => {
+                        this.status = error;
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn toggle_plugin(&mut self, plugin: PluginId, toggle: PluginToggle, cx: &mut Context<Self>) {
-        match self.session.set_plugin_enabled(&plugin, toggle) {
-            Ok(()) => {
-                self.status = self.session.status().to_owned();
-                self.theme = Theme::from_definition(self.session.theme());
-                self.apply_theme_to_inputs(cx);
-                self.refresh_plugin_panels(cx);
-            }
-            Err(error) => self.status = error.to_string(),
-        }
+        self.plugin_catalog_epoch = self.plugin_catalog_epoch.wrapping_add(1);
+        let catalog_epoch = self.plugin_catalog_epoch;
+        let roots = self.session.plugin_roots();
+        let backend = Arc::clone(&self.backend);
+        let task_plugin = plugin.clone();
+        self.status = match toggle {
+            PluginToggle::Enable => format!("Enabling plugin {plugin}…"),
+            PluginToggle::Disable => format!("Disabling plugin {plugin}…"),
+        };
+        let task = cx.background_spawn(async move {
+            backend.toggle_plugin_and_discover(&task_plugin, toggle, &roots)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.plugin_catalog_epoch != catalog_epoch {
+                    return;
+                }
+                match result {
+                    Ok(catalog) => {
+                        this.session.finish_plugin_toggle(&plugin, toggle, catalog);
+                        this.status = this.session.status().to_owned();
+                        let count = this.session.plugins().plugins.len();
+                        this.plugin_selection = this.plugin_selection.min(count.saturating_sub(1));
+                        this.theme = Theme::from_definition(this.session.theme());
+                        this.apply_theme_to_inputs(cx);
+                        this.refresh_plugin_panels(PanelRefreshScope::All, cx);
+                    }
+                    Err(error) => {
+                        this.status = error;
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1367,7 +1991,7 @@ impl WorkspaceView {
             return;
         };
         let handle = match target {
-            FocusTarget::Workspace => self.workspace_focus.clone(),
+            FocusTarget::Workspace | FocusTarget::ConfirmUnsaved => self.workspace_focus.clone(),
             FocusTarget::Editor => self.editor.read(cx).focus_handle(cx),
             FocusTarget::Welcome => self.welcome_input.read(cx).focus_handle(cx),
             FocusTarget::Palette => self.palette_input.read(cx).focus_handle(cx),
@@ -1523,6 +2147,10 @@ impl WorkspaceView {
             return;
         }
         if !matches!(self.overlay, Overlay::None) {
+            if self.conflict.is_some() {
+                let _ = self.block_for_conflict(cx);
+                return;
+            }
             self.overlay = Overlay::None;
             self.pending_focus = Some(self.note_focus_target());
             cx.notify();
@@ -1682,7 +2310,7 @@ impl WorkspaceView {
     }
 
     fn next_tab_action(&mut self, _: &NextTab, _window: &mut Window, cx: &mut Context<Self>) {
-        self.cycle_tab(TabStep::Next, cx);
+        self.cycle_tab(TabDirection::Next, cx);
     }
 
     fn previous_tab_action(
@@ -1691,7 +2319,7 @@ impl WorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.cycle_tab(TabStep::Previous, cx);
+        self.cycle_tab(TabDirection::Previous, cx);
     }
 
     fn palette_up(&mut self, _: &PaletteUp, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1700,7 +2328,7 @@ impl WorkspaceView {
     }
 
     fn palette_down(&mut self, _: &PaletteDown, _window: &mut Window, cx: &mut Context<Self>) {
-        let count = self.palette_entries(cx).len();
+        let count = self.ensure_palette_entries(cx).len();
         if count > 0 {
             self.palette_selection = (self.palette_selection + 1).min(count.saturating_sub(1));
         }
@@ -1781,18 +2409,12 @@ impl WorkspaceView {
     }
 
     fn pending_link_query(&self, cx: &mut Context<Self>) -> Option<(String, usize)> {
-        let content = self
-            .session
-            .active_note()
-            .and_then(|note| self.session.note_content(note))?;
-        let cursor = self.editor.read(cx).cursor_offset();
-        let before = content.get(..cursor)?;
-        let start = before.rfind("[[")?;
-        let between = before.get(start.saturating_add(2)..)?;
-        if between.contains(']') || between.contains('\n') {
+        if self.session.workspace().focused_tab().map(Tab::view) != Some(ViewMode::Source) {
             return None;
         }
-        Some((between.to_owned(), start))
+        let editor = self.editor.read(cx);
+        extract_pending_link_query(editor.content(), editor.cursor_offset())
+            .map(|(query, start)| (query.to_owned(), start))
     }
 
     fn link_completions(&self, query: &str) -> Vec<NoteId> {
@@ -1897,6 +2519,191 @@ impl WorkspaceView {
     ) {
         self.overlay = Overlay::None;
         self.pending_focus = Some(self.note_focus_target());
+        cx.notify();
+    }
+
+    fn confirm_unsaved_save(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(action) = self.pending_unsaved_action() else {
+            return;
+        };
+        self.commit_active_preedit(cx);
+        self.overlay = Overlay::None;
+        match action {
+            UnsavedAction::CloseTab { tab, note } => {
+                match self.session.save_note(&note, SaveMode::CheckConflict) {
+                    Ok(SaveOutcome::Saved(_)) => {
+                        let closed_kind = if self.loaded_tab == Some(tab) {
+                            ClosedTabKind::Active
+                        } else {
+                            ClosedTabKind::Background
+                        };
+                        let _removed = self.session.close_tab(tab);
+                        self.finish_close_tab(&note, closed_kind, cx);
+                        self.status = "Saved and closed tab".to_owned();
+                    }
+                    Ok(SaveOutcome::Conflict {
+                        path,
+                        kind,
+                        expected,
+                        observed,
+                    }) => {
+                        self.queue_conflict(
+                            ConflictNotice {
+                                note,
+                                path,
+                                kind,
+                                expected,
+                                observed,
+                            },
+                            cx,
+                        );
+                    }
+                    Err(error) => self.status = error.to_string(),
+                }
+            }
+            UnsavedAction::CloseWindow => {
+                if self.save_all_dirty_notes(cx) {
+                    window.remove_window();
+                }
+            }
+            UnsavedAction::OpenVault(path) => {
+                if self.save_all_dirty_notes(cx) {
+                    self.start_open_vault(path, cx);
+                }
+            }
+        }
+        if self.conflict.is_none() && self.pending_focus.is_none() {
+            self.pending_focus = Some(self.note_focus_target());
+        }
+        cx.notify();
+    }
+
+    fn save_all_dirty_notes(&mut self, cx: &mut Context<Self>) -> bool {
+        for note in self.session.dirty_notes() {
+            match self.session.save_note(&note, SaveMode::CheckConflict) {
+                Ok(SaveOutcome::Saved(_)) => {}
+                Ok(SaveOutcome::Conflict {
+                    path,
+                    kind,
+                    expected,
+                    observed,
+                }) => {
+                    self.queue_conflict(
+                        ConflictNotice {
+                            note,
+                            path,
+                            kind,
+                            expected,
+                            observed,
+                        },
+                        cx,
+                    );
+                    return false;
+                }
+                Err(error) => {
+                    self.status = error.to_string();
+                    return false;
+                }
+            }
+        }
+        !self.session.has_dirty_notes()
+    }
+
+    fn confirm_unsaved_discard(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(action) = self.pending_unsaved_action() else {
+            return;
+        };
+        self.overlay = Overlay::None;
+        match action {
+            UnsavedAction::CloseTab { tab, note } => {
+                self.session.discard_draft(&note);
+                self.note_histories.remove(&note);
+                self.preview_cache.remove(&note);
+                let closed_kind = if self.loaded_tab == Some(tab) {
+                    ClosedTabKind::Active
+                } else {
+                    ClosedTabKind::Background
+                };
+                let _removed = self.session.close_tab(tab);
+                self.finish_close_tab(&note, closed_kind, cx);
+                self.status = "Discarded changes and closed tab".to_owned();
+            }
+            UnsavedAction::CloseWindow => {
+                self.session.discard_all_drafts();
+                self.note_histories.clear();
+                self.preview_cache.clear();
+                self.conflict = None;
+                self.pending_conflicts.clear();
+                window.remove_window();
+            }
+            UnsavedAction::OpenVault(path) => {
+                self.session.discard_all_drafts();
+                self.note_histories.clear();
+                self.preview_cache.clear();
+                self.start_open_vault(path, cx);
+            }
+        }
+        if self.conflict.is_none() && self.pending_focus.is_none() {
+            self.pending_focus = Some(self.note_focus_target());
+        }
+        cx.notify();
+    }
+
+    fn confirm_unsaved_cancel(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
+        self.overlay = Overlay::None;
+        self.pending_focus = Some(self.note_focus_target());
+        self.status = self.session.status().to_owned();
+        cx.notify();
+    }
+
+    fn pending_unsaved_action(&self) -> Option<UnsavedAction> {
+        match self.overlay.clone() {
+            Overlay::ConfirmUnsaved(action) => Some(action),
+            _ => None,
+        }
+    }
+
+    /// Returns whether any open draft has unsaved edits.
+    #[must_use]
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.session.has_dirty_notes()
+    }
+
+    /// Returns whether an external-edit conflict dialog is currently active.
+    #[must_use]
+    pub const fn has_active_conflict(&self) -> bool {
+        self.conflict.is_some()
+    }
+
+    /// Shows the confirmation dialog before the window is closed.
+    pub fn request_close_window(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
+        if !self.session.has_dirty_notes() {
+            return;
+        }
+        self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::CloseWindow);
+        self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
+        self.status = "Save changes before closing?".to_owned();
         cx.notify();
     }
 
@@ -2202,13 +3009,92 @@ impl WorkspaceView {
         sidebar.into_any_element()
     }
 
+    fn schedule_search_debounce(&mut self, query: String, cx: &mut Context<Self>) {
+        if query.is_empty() {
+            self.commit_search_query(query, cx);
+            return;
+        }
+        self.search_debounce_task = Some(cx.spawn(async move |this, cx| {
+            Timer::after(SEARCH_DEBOUNCE_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                this.search_query = query;
+                this.search_debounce_task = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn commit_search_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.search_debounce_task = None;
+        if self.search_query != query {
+            self.search_query = query;
+            cx.notify();
+        }
+    }
+
+    fn refresh_sidebar_cache(&mut self) {
+        let index_key = IndexCacheKey::from_vault_key(self.session.cache_key());
+        match self.sidebar_tab {
+            SidebarTab::Files => {
+                if self.sidebar_cache.file_tree.key != Some(index_key) {
+                    let mut groups: BTreeMap<String, Vec<NotePath>> = BTreeMap::new();
+                    for path in self.session.note_paths() {
+                        let parent = path.parent().unwrap_or_default().to_owned();
+                        groups.entry(parent).or_default().push(path);
+                    }
+                    self.sidebar_cache.file_tree.groups = groups.into_iter().collect();
+                    self.sidebar_cache.file_tree.key = Some(index_key);
+                }
+            }
+            SidebarTab::Search => {
+                let search_key = SearchCacheKey {
+                    index: index_key,
+                    query: self.search_query.clone(),
+                    tag_filter: self.tag_filter.clone(),
+                };
+                if self.sidebar_cache.search.key.as_ref() != Some(&search_key) {
+                    let mut query = SearchQuery::new(search_key.query.clone()).with_limit(50);
+                    if let Some(tag) = &search_key.tag_filter {
+                        query = query.with_tag(tag);
+                    }
+                    self.sidebar_cache.search.hits = self.session.search(&query);
+                    self.sidebar_cache.search.key = Some(search_key);
+                }
+            }
+            SidebarTab::Tags => {
+                if self.sidebar_cache.tags.key != Some(index_key) {
+                    self.sidebar_cache.tags.tags = self.session.tags();
+                    self.sidebar_cache.tags.key = Some(index_key);
+                }
+            }
+        }
+    }
+
+    fn refresh_preview_cache(&mut self) {
+        self.preview_cache
+            .retain(|note, _| self.session.note_revision(note) != 0);
+        let mut visible_notes = Vec::new();
+        collect_preview_notes(self.session.workspace(), &mut visible_notes);
+        for note in visible_notes {
+            let revision = self.session.note_revision(&note);
+            if revision == 0 {
+                continue;
+            }
+            let needs_parse = self
+                .preview_cache
+                .get(&note)
+                .is_none_or(|cached| cached.revision != revision);
+            if needs_parse && let Some(content) = self.session.note_content(&note) {
+                let parsed = parse_markdown(content);
+                self.preview_cache
+                    .insert(note, CachedPreview { revision, parsed });
+            }
+        }
+    }
+
     fn render_file_tree(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let mut groups: BTreeMap<String, Vec<NotePath>> = BTreeMap::new();
-        for path in self.session.note_paths() {
-            let parent = path.parent().unwrap_or_default().to_owned();
-            groups.entry(parent).or_default().push(path);
-        }
+        let groups = &self.sidebar_cache.file_tree.groups;
         let mut tree = div()
             .id("file-tree")
             .track_focus(&self.file_tree_focus)
@@ -2235,11 +3121,11 @@ impl WorkspaceView {
                         .py(px(3.0))
                         .text_xs()
                         .text_color(theme.muted)
-                        .child(directory),
+                        .child(directory.clone()),
                 );
             }
             for path in paths {
-                tree = tree.child(self.note_row(&path, cx));
+                tree = tree.child(self.note_row(path, cx));
             }
         }
         tree.into_any_element()
@@ -2247,11 +3133,7 @@ impl WorkspaceView {
 
     fn render_search(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let mut query = SearchQuery::new(self.search_query.clone()).with_limit(50);
-        if let Some(tag) = &self.tag_filter {
-            query = query.with_tag(tag);
-        }
-        let hits = self.session.search(&query);
+        let hits = &self.sidebar_cache.search.hits;
         let mut panel = div()
             .flex()
             .flex_col()
@@ -2333,7 +3215,7 @@ impl WorkspaceView {
 
     fn render_tags(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let tags = self.session.tags();
+        let tags = &self.sidebar_cache.tags.tags;
         let mut list = div()
             .id("tag-list")
             .flex()
@@ -2455,6 +3337,23 @@ impl WorkspaceView {
                         .child(diagnostic.clone())
                 }),
             ));
+        }
+        if !self.watcher_diagnostics.is_empty() {
+            sidebar = sidebar
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.danger)
+                        .child("Vault watcher"),
+                )
+                .child(div().flex().flex_col().gap(px(2.0)).children(
+                    self.watcher_diagnostics.iter().map(|diagnostic| {
+                        div()
+                            .text_xs()
+                            .text_color(theme.danger)
+                            .child(diagnostic.clone())
+                    }),
+                ));
         }
         sidebar.into_any_element()
     }
@@ -2598,8 +3497,7 @@ impl WorkspaceView {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
-                    let _ = this.session.workspace_mut().focus_pane(pane_id);
-                    cx.notify();
+                    this.focus_pane(pane_id, cx);
                 }),
             )
             .child(tabs)
@@ -2719,14 +3617,15 @@ impl WorkspaceView {
                     .into_any_element()
             }
             ViewMode::Preview => {
-                let source = self
-                    .session
-                    .note_content(&note)
-                    .map_or_else(String::new, ToOwned::to_owned);
                 let weak = cx.weak_entity();
                 let on_link: LinkHandler = Rc::new(move |target, app| {
                     let _ = weak.update(app, |this: &mut Self, cx| this.open_link(target, cx));
                 });
+                let empty = ParsedMarkdown::default();
+                let parsed = self
+                    .preview_cache
+                    .get(&note)
+                    .map_or(&empty, |cached| &cached.parsed);
                 div()
                     .id("preview-scroll")
                     .flex()
@@ -2734,7 +3633,7 @@ impl WorkspaceView {
                     .flex_1()
                     .min_h(px(0.0))
                     .overflow_y_scroll()
-                    .child(render_markdown(&source, &theme, &on_link))
+                    .child(render_parsed_markdown(parsed, &theme, &on_link))
                     .into_any_element()
             }
         };
@@ -2767,14 +3666,15 @@ impl WorkspaceView {
                 .child("Empty pane")
                 .into_any_element();
         };
-        let source = self
-            .session
-            .note_content(tab.note())
-            .map_or_else(String::new, ToOwned::to_owned);
         let weak = cx.weak_entity();
         let on_link: LinkHandler = Rc::new(move |target, app| {
             let _ = weak.update(app, |this: &mut Self, cx| this.open_link(target, cx));
         });
+        let empty = ParsedMarkdown::default();
+        let parsed = self
+            .preview_cache
+            .get(tab.note())
+            .map_or(&empty, |cached| &cached.parsed);
         div()
             .id("static-pane")
             .flex()
@@ -2783,7 +3683,7 @@ impl WorkspaceView {
             .min_h(px(0.0))
             .overflow_y_scroll()
             .p(px(8.0))
-            .child(render_markdown(&source, &theme, &on_link))
+            .child(render_parsed_markdown(parsed, &theme, &on_link))
             .into_any_element()
     }
 
@@ -2917,6 +3817,7 @@ impl WorkspaceView {
             Overlay::Palette(mode) => self.render_palette(mode, cx),
             Overlay::Settings => self.render_settings(cx),
             Overlay::Conflict => self.render_conflict(cx),
+            Overlay::ConfirmUnsaved(action) => self.render_confirm_unsaved(&action, cx),
             Overlay::Dialog(mode) => self.render_dialog(&mode, cx),
             Overlay::CreateLink(target) => self.render_create_link(&target, cx),
         };
@@ -2996,7 +3897,7 @@ impl WorkspaceView {
 
     fn render_palette(&self, mode: PaletteMode, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let entries = self.palette_entries(cx);
+        let entries = &self.palette_cache.entries;
         let selected = self.palette_selection.min(entries.len().saturating_sub(1));
         let mut list = div()
             .id("palette-list")
@@ -3200,6 +4101,14 @@ impl WorkspaceView {
                     .child(diagnostic.clone()),
             );
         }
+        for diagnostic in &self.watcher_diagnostics {
+            diagnostics = diagnostics.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .child(diagnostic.clone()),
+            );
+        }
         div()
             .id("settings-card")
             .track_focus(&self.settings_focus)
@@ -3324,6 +4233,72 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    fn render_confirm_unsaved(&self, action: &UnsavedAction, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let description = match action {
+            UnsavedAction::CloseTab { note, .. } => format!(
+                "{} has unsaved changes. Save before closing this tab?",
+                self.session
+                    .note_title(note)
+                    .unwrap_or_else(|| note.as_str())
+            ),
+            UnsavedAction::CloseWindow => {
+                "The window has unsaved notes. Save them before closing?".to_owned()
+            }
+            UnsavedAction::OpenVault(_) => {
+                "The vault has unsaved notes. Save them before switching vaults?".to_owned()
+            }
+        };
+        div()
+            .id("confirm-unsaved-card")
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .w(px(520.0))
+            .p(px(18.0))
+            .rounded_lg()
+            .bg(theme.panel)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.foreground)
+                    .child("Unsaved changes"),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.foreground)
+                    .child(description),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(self.action_button(
+                        "unsaved-cancel",
+                        "Cancel",
+                        cx.listener(Self::confirm_unsaved_cancel),
+                    ))
+                    .child(self.action_button(
+                        "unsaved-discard",
+                        "Discard",
+                        cx.listener(Self::confirm_unsaved_discard),
+                    ))
+                    .child(self.action_button(
+                        "unsaved-save",
+                        "Save",
+                        cx.listener(Self::confirm_unsaved_save),
+                    )),
+            )
+            .into_any_element()
+    }
+
     fn render_dialog(&self, mode: &DialogMode, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let (title, prompt) = match mode {
@@ -3428,6 +4403,15 @@ impl WorkspaceView {
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.flush_focus(window, cx);
+        if self.session.vault().is_some() {
+            if self.left_visible {
+                self.refresh_sidebar_cache();
+            }
+            self.refresh_preview_cache();
+        }
+        if matches!(self.overlay, Overlay::Palette(_)) {
+            let _entries = self.ensure_palette_entries(cx);
+        }
         let theme = self.theme;
         let mut root = div()
             .id("dvoix-root")
@@ -3527,18 +4511,74 @@ fn collect_text_inputs(node: &DeclarativeUiNode, out: &mut Vec<(String, String, 
     }
 }
 
-/// Scores a fuzzy subsequence match; higher is better and `None` means no match.
+/// Collects every note currently displayed in a preview or unfocused split pane.
+fn collect_preview_notes(workspace: &Workspace, out: &mut Vec<NoteId>) {
+    let focused_pane = workspace.focused_pane_id();
+    let mut stack = vec![workspace.root()];
+    while let Some(node) = stack.pop() {
+        match node {
+            PaneNode::Leaf(pane) => {
+                if let Some(tab) = pane.active_tab()
+                    && (pane.id() != focused_pane || tab.view() == ViewMode::Preview)
+                {
+                    out.push(tab.note().clone());
+                }
+            }
+            PaneNode::Split(split) => {
+                stack.push(&split.second);
+                stack.push(&split.first);
+            }
+        }
+    }
+}
+
+/// Checks that both the global catalog/panel epoch and the per-plugin panel
+/// epoch still match the in-flight render task.
+fn plugin_panel_epoch_matches(
+    current_global: u64,
+    current_per_plugin: Option<u64>,
+    task_global: u64,
+    task_per_plugin: u64,
+) -> bool {
+    current_global == task_global && current_per_plugin == Some(task_per_plugin)
+}
+
+/// Removes stale input entities and subscriptions belonging to `plugin` that
+/// are no longer present in `active_keys`.
+fn prune_plugin_input_maps<V, S>(
+    inputs: &mut BTreeMap<String, V>,
+    subscriptions: &mut BTreeMap<String, S>,
+    plugin: &PluginId,
+    active_keys: &BTreeSet<String>,
+) {
+    let prefix = format!("{}:", plugin.as_str());
+    inputs.retain(|key, _| !key.starts_with(&prefix) || active_keys.contains(key));
+    subscriptions.retain(|key, _| !key.starts_with(&prefix) || active_keys.contains(key));
+}
+
+/// Extracts the active `[[query` slice immediately before `cursor`.
+fn extract_pending_link_query(content: &str, cursor: usize) -> Option<(&str, usize)> {
+    let before = content.get(..cursor)?;
+    let start = before.rfind("[[")?;
+    let between = before.get(start.saturating_add(2)..)?;
+    if between.contains(']') || between.contains('\n') {
+        return None;
+    }
+    Some((between, start))
+}
+
+/// Scores a fuzzy subsequence match without heap allocations; higher is better
+/// and `None` means no match.
 fn fuzzy_score(needle: &str, haystack: &str) -> Option<u32> {
-    let needle = needle.trim().to_lowercase();
+    let needle = needle.trim();
     if needle.is_empty() {
         return Some(0);
     }
-    let haystack = haystack.to_lowercase();
     let mut score = 0_u32;
-    let mut haystack_chars = haystack.char_indices();
+    let mut haystack_chars = haystack.chars().flat_map(char::to_lowercase).enumerate();
     let mut last_match: Option<usize> = None;
-    let mut matched = 0_usize;
-    for needle_char in needle.chars() {
+    let mut matched = 0_u32;
+    for needle_char in needle.chars().flat_map(char::to_lowercase) {
         let mut found: Option<usize> = None;
         for (index, haystack_char) in haystack_chars.by_ref() {
             if haystack_char == needle_char {
@@ -3557,7 +4597,37 @@ fn fuzzy_score(needle: &str, haystack: &str) -> Option<u32> {
         last_match = Some(index);
         matched = matched.saturating_add(1);
     }
-    Some(score.saturating_add(u32::try_from(matched).unwrap_or(0)))
+    Some(score.saturating_add(matched))
+}
+
+/// Decorates each matching palette entry with its fuzzy score once, sorts by
+/// score descending (then title ascending), and strips the scores.
+fn rank_command_entries(query: &str, entries: Vec<PaletteEntry>) -> Vec<PaletteEntry> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return entries;
+    }
+    let mut scored: Vec<(u32, PaletteEntry)> = entries
+        .into_iter()
+        .filter_map(|entry| {
+            let title_score = fuzzy_score(trimmed, &entry.title);
+            let detail_score = fuzzy_score(trimmed, &entry.detail);
+            let best = match (title_score, detail_score) {
+                (Some(title), Some(detail)) => title.saturating_add(4).max(detail),
+                (Some(title), None) => title,
+                (None, Some(detail)) => detail,
+                (None, None) => return None,
+            };
+            Some((best, entry))
+        })
+        .collect();
+    scored.sort_by(|left, right| {
+        right
+            .0
+            .cmp(&left.0)
+            .then_with(|| left.1.title.cmp(&right.1.title))
+    });
+    scored.into_iter().map(|(_, entry)| entry).collect()
 }
 
 /// Keeps the file selection on a note that still exists, preferring the active
@@ -3590,6 +4660,7 @@ fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         Overlay::Palette(_) => Some(FocusTarget::Palette),
         Overlay::Settings => Some(FocusTarget::Settings),
         Overlay::Conflict => Some(FocusTarget::Conflict),
+        Overlay::ConfirmUnsaved(_) => Some(FocusTarget::ConfirmUnsaved),
         Overlay::Dialog(_) => Some(FocusTarget::Dialog),
         Overlay::CreateLink(_) => Some(FocusTarget::Workspace),
     }
@@ -3597,9 +4668,16 @@ fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use dvoix_core::{PluginId, SplitAxis, ViewMode, Workspace};
+
     use super::{
-        CoreCommand, DialogMode, FocusTarget, NoteId, Overlay, PaletteMode, ViewMode,
-        focus_target_for_view, fuzzy_score, overlay_focus_target, resolve_file_selection,
+        CoreCommand, DialogMode, FocusTarget, IndexCacheKey, NoteId, Overlay, PaletteAction,
+        PaletteCacheKey, PaletteEntry, PaletteMode, SearchCacheKey, VaultCacheKey,
+        collect_preview_notes, extract_pending_link_query, focus_target_for_view, fuzzy_score,
+        overlay_focus_target, plugin_panel_epoch_matches, prune_plugin_input_maps,
+        rank_command_entries, resolve_file_selection,
     };
 
     #[test]
@@ -3610,6 +4688,177 @@ mod tests {
         assert!(prefix > scattered);
         assert!(fuzzy_score("zzz", "Save Note").is_none());
         assert!(fuzzy_score("", "anything").is_some());
+        assert!(fuzzy_score("ü", "Überblick").is_some());
+    }
+
+    #[test]
+    fn command_ranking_scores_detail_matches_and_sorts_deterministically() {
+        let entries = vec![
+            PaletteEntry {
+                title: "View: Toggle preview".to_owned(),
+                detail: "Ctrl+E".to_owned(),
+                action: PaletteAction::Core(CoreCommand::TogglePreview),
+            },
+            PaletteEntry {
+                title: "Note: Save".to_owned(),
+                detail: "Ctrl+S".to_owned(),
+                action: PaletteAction::Core(CoreCommand::SaveNote),
+            },
+            PaletteEntry {
+                title: "Pane: Split down".to_owned(),
+                detail: "Ctrl+Shift+\\".to_owned(),
+                action: PaletteAction::Core(CoreCommand::SplitDown),
+            },
+        ];
+        let ranked = rank_command_entries("ctrl+s", entries);
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(
+            ranked.first().map(|entry| entry.title.as_str()),
+            Some("Note: Save")
+        );
+        assert_eq!(
+            ranked.get(1).map(|entry| entry.title.as_str()),
+            Some("Pane: Split down")
+        );
+    }
+
+    #[test]
+    fn cache_keys_invalidate_across_vault_index_plugin_and_filter_changes() {
+        let base = VaultCacheKey {
+            vault_epoch: 1,
+            index_generation: 3,
+            plugin_generation: 2,
+        };
+        let next_vault = VaultCacheKey {
+            vault_epoch: 2,
+            ..base
+        };
+        let next_index = VaultCacheKey {
+            index_generation: 4,
+            ..base
+        };
+        let next_plugin = VaultCacheKey {
+            plugin_generation: 3,
+            ..base
+        };
+        assert_ne!(
+            IndexCacheKey::from_vault_key(base),
+            IndexCacheKey::from_vault_key(next_vault)
+        );
+        assert_ne!(
+            IndexCacheKey::from_vault_key(base),
+            IndexCacheKey::from_vault_key(next_index)
+        );
+        assert_eq!(
+            IndexCacheKey::from_vault_key(base),
+            IndexCacheKey::from_vault_key(next_plugin)
+        );
+        assert_ne!(
+            PaletteCacheKey {
+                vault: base,
+                mode: PaletteMode::Commands,
+                query: "save".to_owned(),
+            },
+            PaletteCacheKey {
+                vault: next_plugin,
+                mode: PaletteMode::Commands,
+                query: "save".to_owned(),
+            }
+        );
+        assert_ne!(
+            SearchCacheKey {
+                index: IndexCacheKey::from_vault_key(base),
+                query: "alpha".to_owned(),
+                tag_filter: None,
+            },
+            SearchCacheKey {
+                index: IndexCacheKey::from_vault_key(base),
+                query: "alpha".to_owned(),
+                tag_filter: Some("tag".to_owned()),
+            }
+        );
+    }
+
+    #[test]
+    fn pending_link_query_handles_multibyte_cjk_and_emoji_offsets() {
+        let cjk = "笔记 [[项目计划";
+        assert_eq!(
+            extract_pending_link_query(cjk, cjk.len()),
+            Some(("项目计划", "笔记 ".len()))
+        );
+
+        let emoji = "📝🚀 [[note✨";
+        assert_eq!(
+            extract_pending_link_query(emoji, emoji.len()),
+            Some(("note✨", "📝🚀 ".len()))
+        );
+
+        // Mid-character byte index must safely return None rather than panicking.
+        assert_eq!(extract_pending_link_query(emoji, 1), None);
+        assert_eq!(extract_pending_link_query("[[done]] ", 9), None);
+        assert_eq!(extract_pending_link_query("[[line\nbreak", 12), None);
+    }
+
+    #[test]
+    fn plugin_epoch_and_input_pruning_reject_stale_renders_and_removed_inputs() {
+        assert!(plugin_panel_epoch_matches(3, Some(5), 3, 5));
+        assert!(!plugin_panel_epoch_matches(4, Some(5), 3, 5));
+        assert!(!plugin_panel_epoch_matches(3, Some(6), 3, 5));
+        assert!(!plugin_panel_epoch_matches(3, None, 3, 5));
+
+        let alpha = PluginId::new("alpha").unwrap();
+        let beta = PluginId::new("beta").unwrap();
+        let mut inputs = BTreeMap::from([
+            ("alpha:keep".to_owned(), 1_u8),
+            ("alpha:stale".to_owned(), 2_u8),
+            ("beta:keep".to_owned(), 3_u8),
+        ]);
+        let mut subs = BTreeMap::from([
+            ("alpha:keep".to_owned(), 1_u8),
+            ("alpha:stale".to_owned(), 2_u8),
+            ("beta:keep".to_owned(), 3_u8),
+        ]);
+        let active = BTreeSet::from(["alpha:keep".to_owned()]);
+        prune_plugin_input_maps(&mut inputs, &mut subs, &alpha, &active);
+
+        assert!(inputs.contains_key("alpha:keep"));
+        assert!(!inputs.contains_key("alpha:stale"));
+        assert!(inputs.contains_key("beta:keep"));
+        assert_eq!(subs.len(), 2);
+
+        prune_plugin_input_maps(&mut inputs, &mut subs, &beta, &BTreeSet::new());
+        assert!(!inputs.contains_key("beta:keep"));
+        assert_eq!(inputs.len(), 1);
+    }
+
+    #[test]
+    fn collect_preview_notes_skips_focused_source_pane_and_includes_preview_and_unfocused_panes() {
+        let mut workspace = Workspace::new();
+        let alpha = NoteId::new("alpha.md").unwrap();
+        let beta = NoteId::new("beta.md").unwrap();
+        let _tab_a = workspace.open_note(alpha.clone(), "Alpha");
+        let _pane_b = workspace
+            .split(
+                SplitAxis::Horizontal,
+                Some((beta.clone(), "Beta".to_owned())),
+            )
+            .unwrap();
+
+        // Focused pane is pane_b in Source mode; unfocused pane holds alpha.
+        let mut notes = Vec::new();
+        collect_preview_notes(&workspace, &mut notes);
+        assert_eq!(notes, vec![alpha.clone()]);
+
+        // Switching focused pane_b to Preview mode includes beta as well.
+        let focused_tab = workspace.focused_tab().unwrap().id();
+        workspace
+            .tab_mut(focused_tab)
+            .unwrap()
+            .set_view(ViewMode::Preview);
+        notes.clear();
+        collect_preview_notes(&workspace, &mut notes);
+        assert!(notes.contains(&alpha));
+        assert!(notes.contains(&beta));
     }
 
     #[test]

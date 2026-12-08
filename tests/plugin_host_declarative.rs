@@ -64,6 +64,52 @@ fn keymap_json_loads_into_typed_bindings() {
     assert_eq!(keymap.bindings[1].keys, ["<C-t>", "<C-n>"]);
 }
 
+fn write_keymap_plugin(dir: &Path, capabilities: &str, command: &str) {
+    fs::create_dir(dir).expect("plugin directory");
+    fs::write(
+        dir.join("plugin.toml"),
+        format!(
+            "id = \"com.example.keymap\"\nname = \"Keymap\"\nversion = \"1.0.0\"\napi_version = 1\ntier = \"declarative\"\nkind = \"keymap\"\nentry_point = \"keymap.json\"\ncapabilities = [{capabilities}]\n"
+        ),
+    )
+    .expect("manifest");
+    fs::write(
+        dir.join("keymap.json"),
+        format!("{{\"bindings\":[{{\"command\":\"{command}\",\"keys\":[\"<C-s>\"]}}]}}"),
+    )
+    .expect("keymap");
+}
+
+#[test]
+fn keymaps_require_the_override_capability() {
+    let host = PluginHost::new().expect("plugin host should initialize");
+    let directory = TempDir::new().expect("temporary directory");
+    let plugin = directory.path().join("keymap");
+    write_keymap_plugin(&plugin, "\"commands:register\"", "editor:save");
+    let descriptor = load_descriptor(&plugin.join("plugin.toml")).expect("manifest");
+    let error = host
+        .load_declarative(&descriptor)
+        .expect_err("missing keymap:override must fail");
+    assert!(matches!(error, PluginHostError::InvalidDeclarative { .. }));
+}
+
+#[test]
+fn keymaps_reject_commands_outside_the_bindable_list() {
+    let host = PluginHost::new().expect("plugin host should initialize");
+    let directory = TempDir::new().expect("temporary directory");
+    let plugin = directory.path().join("keymap");
+    write_keymap_plugin(
+        &plugin,
+        "\"commands:register\", \"keymap:override\"",
+        "other:takeover",
+    );
+    let descriptor = load_descriptor(&plugin.join("plugin.toml")).expect("manifest");
+    let error = host
+        .load_declarative(&descriptor)
+        .expect_err("foreign command must fail");
+    assert!(matches!(error, PluginHostError::InvalidDeclarative { .. }));
+}
+
 #[test]
 fn snippets_toml_loads_into_typed_pack() {
     let host = PluginHost::new().expect("plugin host should initialize");

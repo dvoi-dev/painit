@@ -67,6 +67,12 @@ pub struct SplitDocument<'a> {
     pub body_first_line: u32,
     /// Whether an opening delimiter existed without a closing delimiter.
     pub unterminated: bool,
+    /// Byte length of a stripped leading UTF-8 BOM (`0` or `3`).
+    ///
+    /// [`Self::body`] never contains the BOM. Consumers that recompute byte
+    /// offsets against the original source must add this value to spans found
+    /// on the first body line.
+    pub bom_bytes: usize,
 }
 
 /// Splits a note into optional frontmatter and body.
@@ -78,7 +84,9 @@ pub struct SplitDocument<'a> {
 /// can emit a non-fatal warning while keeping the note editable.
 #[must_use]
 pub fn split_document(source: &str) -> SplitDocument<'_> {
-    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let (bom_bytes, source) = source
+        .strip_prefix('\u{feff}')
+        .map_or((0, source), |rest| ('\u{feff}'.len_utf8(), rest));
 
     let mut lines = source.split_inclusive('\n');
     let Some(first_line) = lines.next() else {
@@ -87,6 +95,7 @@ pub fn split_document(source: &str) -> SplitDocument<'_> {
             body: source,
             body_first_line: 1,
             unterminated: false,
+            bom_bytes,
         };
     };
     if first_line.trim() != "---" {
@@ -95,6 +104,7 @@ pub fn split_document(source: &str) -> SplitDocument<'_> {
             body: source,
             body_first_line: 1,
             unterminated: false,
+            bom_bytes,
         };
     }
 
@@ -113,6 +123,7 @@ pub fn split_document(source: &str) -> SplitDocument<'_> {
                 body,
                 body_first_line: line_number.saturating_add(1),
                 unterminated: false,
+                bom_bytes,
             };
         }
         offset = offset.saturating_add(line.len());
@@ -124,6 +135,7 @@ pub fn split_document(source: &str) -> SplitDocument<'_> {
         body: source,
         body_first_line: 1,
         unterminated: true,
+        bom_bytes,
     }
 }
 
@@ -292,6 +304,21 @@ mod tests {
         assert_eq!(split.frontmatter, Some("title: CRLF\r\n"));
         assert_eq!(split.body, "Body\r\n");
         assert_eq!(split.body_first_line, 4);
+        assert_eq!(split.bom_bytes, 3);
+    }
+
+    #[test]
+    fn bom_bytes_are_reported_for_every_document_shape() {
+        let plain = split_document("\u{feff}# Title\n");
+        assert_eq!(plain.bom_bytes, 3);
+        assert_eq!(plain.body, "# Title\n");
+
+        let unterminated = split_document("\u{feff}---\ntitle: Hello\n");
+        assert_eq!(unterminated.bom_bytes, 3);
+        assert!(unterminated.unterminated);
+
+        let without_bom = split_document("# Title\n");
+        assert_eq!(without_bom.bom_bytes, 0);
     }
 
     #[test]

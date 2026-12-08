@@ -94,6 +94,15 @@ pub enum PluginHostError {
         entry: String,
     },
 
+    /// A plugin asset exceeded the host's size limit.
+    #[error("plugin asset `{path}` exceeds the {max_bytes}-byte limit")]
+    FileTooLarge {
+        /// Offending file.
+        path: PathBuf,
+        /// Maximum permitted size in bytes.
+        max_bytes: u64,
+    },
+
     /// A declarative extension used an unsupported file extension.
     #[error("declarative plugin `{plugin}` entry point `{entry}` must be `.toml` or `.json`")]
     UnsupportedDeclarativeFormat {
@@ -128,6 +137,17 @@ pub enum PluginHostError {
         plugin: PluginId,
         /// Serialization diagnostic.
         message: String,
+    },
+
+    /// A plugin referenced a command outside its own namespace.
+    #[error("plugin `{plugin}` cannot use command `{command}`: {message}")]
+    CommandOutOfScope {
+        /// Plugin identifier.
+        plugin: PluginId,
+        /// Offending command identifier.
+        command: String,
+        /// Why the command was rejected.
+        message: &'static str,
     },
 
     /// A lifecycle event could not be serialized for the plugin.
@@ -189,6 +209,15 @@ pub enum PluginHostError {
     FuelExhausted {
         /// Plugin that exhausted its budget.
         plugin: PluginId,
+    },
+
+    /// A plugin exceeded a host-operation, scan, or cumulative budget.
+    #[error("plugin `{plugin}` exceeded the {budget} budget")]
+    BudgetExhausted {
+        /// Plugin identifier.
+        plugin: PluginId,
+        /// Budget that was exceeded.
+        budget: &'static str,
     },
 
     /// A plugin exceeded its epoch deadline.
