@@ -21,7 +21,8 @@ pub type LinkHandler = Rc<dyn Fn(String, &mut gpui::App)>;
 #[must_use]
 pub fn render_markdown(source: &str, theme: &Theme, on_link: &LinkHandler) -> AnyElement {
     let mut blocks: Vec<AnyElement> = Vec::new();
-    let lines: Vec<&str> = source.split('\n').collect();
+    let body = dvoix_core::split_document(source).body;
+    let lines: Vec<&str> = body.split('\n').collect();
     let mut index = 0;
 
     while let Some(line) = lines.get(index).copied() {
@@ -111,7 +112,7 @@ pub fn render_markdown(source: &str, theme: &Theme, on_link: &LinkHandler) -> An
                 || fence_start(next).is_some()
                 || atx_heading(next).is_some()
                 || next.starts_with('>')
-                || list_marker(next).is_some()
+                || list_marker_can_interrupt(next)
                 || is_horizontal_rule(next)
             {
                 break;
@@ -211,8 +212,20 @@ fn list_marker(line: &str) -> Option<(ListMarker, &str)> {
         }
     }
     let (number, rest) = line.split_once(". ")?;
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
     let number = number.parse::<usize>().ok()?;
     Some((ListMarker::Ordered(number), rest))
+}
+
+/// Returns whether a list marker may interrupt the preceding paragraph.
+fn list_marker_can_interrupt(line: &str) -> bool {
+    match list_marker(line) {
+        Some((ListMarker::Unordered, _)) => true,
+        Some((ListMarker::Ordered(number), _)) => number == 1,
+        None => false,
+    }
 }
 
 /// Renders a heading block.
@@ -348,6 +361,18 @@ fn inline_chunks(
 
     while cursor < text.len() {
         let rest = text.get(cursor..).unwrap_or_default();
+        let earliest = ["[[", "`", "**", "*"]
+            .into_iter()
+            .filter_map(|needle| rest.find(needle))
+            .min();
+        if let Some(offset) = earliest
+            && offset > 0
+        {
+            let prefix = rest.get(..offset).unwrap_or_default();
+            push_plain(&mut chunks, prefix, color);
+            cursor = cursor.saturating_add(offset);
+            continue;
+        }
 
         if let Some(link_start) = rest.find("[[")
             && let Some(link_end) = rest[link_start.saturating_add(2)..].find("]]")
@@ -499,5 +524,13 @@ mod tests {
             Some((ListMarker::Ordered(3), "item"))
         );
         assert_eq!(list_marker("plain"), None);
+        assert_eq!(list_marker("+1. item"), None);
+    }
+
+    #[test]
+    fn only_number_one_can_interrupt_a_paragraph() {
+        assert!(super::list_marker_can_interrupt("1. item"));
+        assert!(super::list_marker_can_interrupt("- item"));
+        assert!(!super::list_marker_can_interrupt("2026. not a list"));
     }
 }

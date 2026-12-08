@@ -248,6 +248,7 @@ struct ContentMatch {
 /// In-memory incremental index for one vault.
 #[derive(Debug, Default)]
 pub struct VaultIndex {
+    generation: u64,
     notes: BTreeMap<NoteId, IndexedNote>,
     path_to_id: BTreeMap<String, NoteId>,
     path_index: BTreeMap<String, BTreeSet<NoteId>>,
@@ -268,6 +269,16 @@ impl VaultIndex {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Returns a monotonic generation that changes on every index mutation.
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn bump_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// Returns the number of indexed notes.
@@ -337,6 +348,7 @@ impl VaultIndex {
         } else {
             self.insert_entry(entry);
         }
+        self.bump_generation();
         Ok(())
     }
 
@@ -347,6 +359,7 @@ impl VaultIndex {
     /// Returns [`IndexError::NoteNotFound`] when `id` is not indexed.
     pub fn remove_note(&mut self, id: &NoteId) -> Result<(), IndexError> {
         if self.unindex(id).is_some() {
+            self.bump_generation();
             Ok(())
         } else {
             Err(IndexError::NoteNotFound(id.clone()))
@@ -1525,6 +1538,18 @@ mod tests {
                 .and_then(|entry| entry.1),
             Some(&beta)
         );
+    }
+
+    #[test]
+    fn generation_tracks_every_index_mutation() {
+        let mut index = VaultIndex::new();
+        assert_eq!(index.generation(), 0);
+        let alpha = insert(&mut index, "alpha.md", "body\n");
+        assert_eq!(index.generation(), 1);
+        insert(&mut index, "alpha.md", "changed\n");
+        assert_eq!(index.generation(), 2);
+        index.remove_note(&alpha).expect("remove");
+        assert_eq!(index.generation(), 3);
     }
 
     #[test]

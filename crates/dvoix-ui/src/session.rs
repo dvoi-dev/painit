@@ -276,6 +276,12 @@ impl Session {
         self.vault.as_ref().map(|context| &context.index)
     }
 
+    /// Returns the current index generation, or `0` without a vault.
+    #[must_use]
+    pub fn vault_generation(&self) -> u64 {
+        self.index().map_or(0, VaultIndex::generation)
+    }
+
     /// Returns the discovered plugin catalog.
     #[must_use]
     pub const fn plugins(&self) -> &PluginCatalog {
