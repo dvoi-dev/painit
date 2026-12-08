@@ -82,7 +82,7 @@ pub struct PluginHost {
     engine: Engine,
     linker: Linker<PluginState>,
     host_metadata: AppMetadata,
-    watchdog: Option<WatchdogThread>,
+    _watchdog: Option<WatchdogThread>,
 }
 
 impl std::fmt::Debug for PluginHost {
@@ -122,7 +122,7 @@ impl PluginHost {
             engine,
             linker,
             host_metadata: AppMetadata::current(),
-            watchdog,
+            _watchdog: watchdog,
         })
     }
 

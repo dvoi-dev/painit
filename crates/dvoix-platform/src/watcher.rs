@@ -617,11 +617,13 @@ impl BatchAccumulator {
     }
 }
 
+#[cfg(test)]
 fn flush_events(root: &Path, known: &mut HashSet<NotePath>, events: &[Event]) -> Vec<VaultChange> {
     let mut accumulator = BatchAccumulator::new(3);
     flush_window_with(&mut accumulator, root, known, events)
 }
 
+#[cfg(test)]
 fn flush_window_with(
     accumulator: &mut BatchAccumulator,
     root: &Path,

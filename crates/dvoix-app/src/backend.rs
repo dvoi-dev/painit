@@ -1,11 +1,5 @@
 //! Privileged desktop backend used by the GPUI presentation layer.
 
-#![allow(
-    clippy::redundant_pub_crate,
-    clippy::significant_drop_tightening,
-    reason = "backend helpers are crate-internal to the desktop binary, and Mutex guards intentionally serialize plugin-runtime access for the duration of each operation"
-)]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -48,7 +42,7 @@ impl std::fmt::Debug for DesktopBackend {
 struct PluginRuntime {
     descriptors: BTreeMap<PluginId, PluginDescriptor>,
     declarative: BTreeMap<PluginId, DeclarativeExtension>,
-    wasm: BTreeMap<PluginId, WasmPlugin>,
+    wasm: BTreeMap<PluginId, Arc<Mutex<WasmPlugin>>>,
     enabled: BTreeSet<PluginId>,
     diagnostics: BTreeMap<PluginId, Vec<String>>,
 }
@@ -69,6 +63,23 @@ impl DesktopBackend {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         }
+    }
+
+    fn wasm_handle(
+        runtime: &PluginRuntime,
+        id: &PluginId,
+    ) -> Result<Arc<Mutex<WasmPlugin>>, String> {
+        runtime
+            .wasm
+            .get(id)
+            .cloned()
+            .ok_or_else(|| format!("plugin `{id}` is not enabled"))
+    }
+
+    fn lock_wasm(handle: &Arc<Mutex<WasmPlugin>>) -> Result<MutexGuard<'_, WasmPlugin>, String> {
+        handle
+            .lock()
+            .map_err(|_| "plugin runtime lock was poisoned".to_owned())
     }
 
     fn vault(root: &Path) -> Result<FsVault, String> {
@@ -150,11 +161,34 @@ impl UiBackend for DesktopBackend {
 
     fn discover_plugins(&self, roots: &[PathBuf]) -> PluginCatalog {
         let report = self.plugin_host.discover(roots);
-        let mut runtime = self.runtime();
         let mut descriptors = BTreeMap::new();
         for descriptor in report.plugins() {
             descriptors.insert(descriptor.id().clone(), descriptor.clone());
         }
+
+        // Load declarative packs outside the runtime lock: this performs disk
+        // I/O and JSON/TOML parsing.
+        let pending: Vec<PluginDescriptor> = {
+            let runtime = self.runtime();
+            descriptors
+                .values()
+                .filter(|descriptor| {
+                    descriptor.tier() == HostTier::Declarative
+                        && !runtime.declarative.contains_key(descriptor.id())
+                })
+                .cloned()
+                .collect()
+        };
+        let mut loaded = Vec::new();
+        let mut failures = Vec::new();
+        for descriptor in pending {
+            match self.plugin_host.load_declarative(&descriptor) {
+                Ok(extension) => loaded.push((descriptor.id().clone(), descriptor, extension)),
+                Err(error) => failures.push((descriptor.id().clone(), error.to_string())),
+            }
+        }
+
+        let mut runtime = self.runtime();
         runtime
             .descriptors
             .retain(|id, _| descriptors.contains_key(id));
@@ -163,32 +197,20 @@ impl UiBackend for DesktopBackend {
             .declarative
             .retain(|id, _| descriptors.contains_key(id));
         runtime.enabled.retain(|id| descriptors.contains_key(id));
+        runtime
+            .diagnostics
+            .retain(|id, _| descriptors.contains_key(id));
 
-        for (id, descriptor) in &descriptors {
-            match descriptor.tier() {
-                HostTier::Declarative => {
-                    if !runtime.declarative.contains_key(id) {
-                        match self.plugin_host.load_declarative(descriptor) {
-                            Ok(extension) => {
-                                runtime.declarative.insert(id.clone(), extension);
-                                // Keymaps stay opt-in so a plugin can never
-                                // silently override core shortcuts.
-                                if descriptor.declarative_kind() != Some(DeclarativeKind::Keymap) {
-                                    runtime.enabled.insert(id.clone());
-                                }
-                            }
-                            Err(error) => {
-                                runtime
-                                    .diagnostics
-                                    .entry(id.clone())
-                                    .or_default()
-                                    .push(error.to_string());
-                            }
-                        }
-                    }
-                }
-                HostTier::Wasm => {}
+        for (id, descriptor, extension) in loaded {
+            runtime.declarative.insert(id.clone(), extension);
+            // Keymaps stay opt-in so a plugin can never silently override core
+            // shortcuts.
+            if descriptor.declarative_kind() != Some(DeclarativeKind::Keymap) {
+                runtime.enabled.insert(id);
             }
+        }
+        for (id, message) in failures {
+            runtime.diagnostics.entry(id).or_default().push(message);
         }
         runtime.descriptors = descriptors.clone();
 
@@ -198,20 +220,27 @@ impl UiBackend for DesktopBackend {
             let enabled = runtime.enabled.contains(id);
             let evaluator = runtime.declarative.get(id);
             let wasm = runtime.wasm.get(id);
-            let commands = wasm.map_or_else(Vec::new, |plugin| {
-                plugin
-                    .commands()
-                    .map(|command| PluginCommand {
-                        id: command.id.clone(),
-                        title: command.title.clone(),
-                    })
-                    .collect()
+            let commands = wasm.map_or_else(Vec::new, |handle| {
+                handle.lock().map_or_else(
+                    |_| Vec::new(),
+                    |plugin| {
+                        plugin
+                            .commands()
+                            .map(|command| PluginCommand {
+                                id: command.id.clone(),
+                                title: command.title.clone(),
+                            })
+                            .collect()
+                    },
+                )
             });
             let details = evaluator.map_or_else(Vec::new, declarative_details);
             let mut diagnostics = runtime.diagnostics.get(id).cloned().unwrap_or_default();
-            if let Some(wasm) = wasm {
-                diagnostics.extend(wasm.diagnostics().iter().cloned());
-                for log in wasm.logs() {
+            if let Some(handle) = wasm
+                && let Ok(plugin) = handle.lock()
+            {
+                diagnostics.extend(plugin.diagnostics().iter().cloned());
+                for log in plugin.logs() {
                     diagnostics.push(format!("{:?}: {}", log.level, log.message));
                 }
             }
@@ -254,30 +283,42 @@ impl UiBackend for DesktopBackend {
     }
 
     fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), String> {
-        let mut runtime = self.runtime();
-        let descriptor = runtime
-            .descriptors
-            .get(id)
-            .cloned()
-            .ok_or_else(|| format!("plugin `{id}` was not discovered"))?;
+        let descriptor = {
+            let runtime = self.runtime();
+            runtime
+                .descriptors
+                .get(id)
+                .cloned()
+                .ok_or_else(|| format!("plugin `{id}` was not discovered"))?
+        };
         match toggle {
             PluginToggle::Disable => {
+                let mut runtime = self.runtime();
                 runtime.enabled.remove(id);
                 runtime.wasm.remove(id);
             }
             PluginToggle::Enable => match descriptor.tier() {
                 HostTier::Declarative => {
-                    if !runtime.declarative.contains_key(id) {
+                    let already_loaded = {
+                        let runtime = self.runtime();
+                        runtime.declarative.contains_key(id)
+                    };
+                    if !already_loaded {
                         let extension = self
                             .plugin_host
                             .load_declarative(&descriptor)
                             .map_err(|error| error.to_string())?;
+                        let mut runtime = self.runtime();
                         runtime.declarative.insert(id.clone(), extension);
                     }
-                    runtime.enabled.insert(id.clone());
+                    self.runtime().enabled.insert(id.clone());
                 }
                 HostTier::Wasm => {
-                    if !runtime.wasm.contains_key(id) {
+                    let needs_load = {
+                        let runtime = self.runtime();
+                        !runtime.wasm.contains_key(id)
+                    };
+                    if needs_load {
                         // Explicit user enable is the consent step: grant exactly the
                         // manifest-requested capabilities, never a broader set.
                         let grant = CapabilityGrant::new(
@@ -289,9 +330,12 @@ impl UiBackend for DesktopBackend {
                             .load_wasm(&descriptor, grant, PluginLimits::default())
                             .map_err(|error| error.to_string())?;
                         plugin.init().map_err(|error| error.to_string())?;
-                        runtime.wasm.insert(id.clone(), plugin);
+                        let mut runtime = self.runtime();
+                        runtime
+                            .wasm
+                            .insert(id.clone(), Arc::new(Mutex::new(plugin)));
                     }
-                    runtime.enabled.insert(id.clone());
+                    self.runtime().enabled.insert(id.clone());
                 }
             },
         }
@@ -299,31 +343,31 @@ impl UiBackend for DesktopBackend {
     }
 
     fn run_plugin_command(&self, id: &PluginId, command: &CommandId) -> Result<(), String> {
-        let mut runtime = self.runtime();
-        let plugin = runtime
-            .wasm
-            .get_mut(id)
-            .ok_or_else(|| format!("plugin `{id}` is not enabled"))?;
+        let handle = {
+            let runtime = self.runtime();
+            Self::wasm_handle(&runtime, id)?
+        };
+        let mut plugin = Self::lock_wasm(&handle)?;
         plugin
             .run_command(command.as_str())
             .map_err(|error| error.to_string())
     }
 
     fn render_plugin_panel(&self, id: &PluginId) -> Result<UiPanel, String> {
-        let mut runtime = self.runtime();
-        let plugin = runtime
-            .wasm
-            .get_mut(id)
-            .ok_or_else(|| format!("plugin `{id}` is not enabled"))?;
+        let handle = {
+            let runtime = self.runtime();
+            Self::wasm_handle(&runtime, id)?
+        };
+        let mut plugin = Self::lock_wasm(&handle)?;
         plugin.render_panel().map_err(|error| error.to_string())
     }
 
     fn dispatch_plugin_event(&self, id: &PluginId, event: &UiEvent) -> Result<(), String> {
-        let mut runtime = self.runtime();
-        let plugin = runtime
-            .wasm
-            .get_mut(id)
-            .ok_or_else(|| format!("plugin `{id}` is not enabled"))?;
+        let handle = {
+            let runtime = self.runtime();
+            Self::wasm_handle(&runtime, id)?
+        };
+        let mut plugin = Self::lock_wasm(&handle)?;
         plugin
             .dispatch_ui_event(event)
             .map_err(|error| error.to_string())
