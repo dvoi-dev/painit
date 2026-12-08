@@ -122,6 +122,13 @@ enum FocusTarget {
     FileTree,
 }
 
+/// Which plugin panels a refresh should rebuild.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PanelRefreshScope {
+    All,
+    Plugin(PluginId),
+}
+
 /// State of the resync state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResyncState {
@@ -274,7 +281,8 @@ pub struct WorkspaceView {
     find_input: Entity<TextArea>,
     replace_input: Entity<TextArea>,
     plugin_inputs: BTreeMap<String, Entity<TextArea>>,
-    subscriptions: Vec<Subscription>,
+    plugin_subscriptions: BTreeMap<String, Subscription>,
+    _subscriptions: Vec<Subscription>,
     overlay: Overlay,
     pending_focus: Option<FocusTarget>,
     left_visible: bool,
@@ -299,6 +307,7 @@ pub struct WorkspaceView {
     plugin_diagnostics: Vec<String>,
     watcher_diagnostics: VecDeque<SharedString>,
     watcher_generation: u64,
+    plugin_epoch: u64,
     resync_state: ResyncState,
 }
 
@@ -420,7 +429,8 @@ impl WorkspaceView {
             find_input,
             replace_input,
             plugin_inputs: BTreeMap::new(),
-            subscriptions,
+            plugin_subscriptions: BTreeMap::new(),
+            _subscriptions: subscriptions,
             overlay: Overlay::Welcome,
             pending_focus: Some(FocusTarget::Welcome),
             left_visible: true,
@@ -445,6 +455,7 @@ impl WorkspaceView {
             plugin_diagnostics: Vec::new(),
             watcher_diagnostics: VecDeque::new(),
             watcher_generation: 0,
+            plugin_epoch: 0,
             resync_state: ResyncState::Idle,
         }
     }
@@ -518,7 +529,7 @@ impl WorkspaceView {
                 self.right_visible = true;
                 self.sidebar_tab = SidebarTab::Files;
                 self.status = self.session.status().to_owned();
-                self.refresh_plugin_panels(cx);
+                self.refresh_plugin_panels(PanelRefreshScope::All, cx);
                 self.sync_editor(cx);
                 if self.session.active_note().is_some() {
                     self.pending_focus = Some(self.note_focus_target());
@@ -1142,7 +1153,7 @@ impl WorkspaceView {
                 match self.session.run_plugin_command(&plugin, &command) {
                     Ok(()) => {
                         self.status = format!("Ran {}", command.as_str());
-                        self.refresh_plugin_panels(cx);
+                        self.refresh_plugin_panels(PanelRefreshScope::All, cx);
                     }
                     Err(error) => self.status = error.to_string(),
                 }
@@ -1230,7 +1241,7 @@ impl WorkspaceView {
             return;
         }
         self.session.refresh_plugins();
-        self.refresh_plugin_panels(cx);
+        self.refresh_plugin_panels(PanelRefreshScope::All, cx);
         let plugin_count = self.session.plugins().plugins.len();
         self.plugin_selection = self.plugin_selection.min(plugin_count.saturating_sub(1));
         self.overlay = Overlay::Settings;
@@ -1325,25 +1336,76 @@ impl WorkspaceView {
     // Plugin panels
     // ------------------------------------------------------------------
 
-    fn refresh_plugin_panels(&mut self, cx: &mut Context<Self>) {
-        self.plugin_panels.clear();
-        self.plugin_diagnostics.clear();
-        let plugins: Vec<_> = self.session.plugins().plugins.clone();
-        let theme = self.theme;
-        for plugin in plugins {
-            if !plugin.enabled || plugin.tier != PluginTier::Wasm {
-                continue;
+    fn refresh_plugin_panels(&mut self, scope: PanelRefreshScope, cx: &mut Context<Self>) {
+        let ids: Vec<PluginId> = match scope {
+            PanelRefreshScope::All => {
+                self.plugin_panels.clear();
+                self.plugin_diagnostics.clear();
+                self.plugin_inputs.clear();
+                self.plugin_subscriptions.clear();
+                self.plugin_epoch = self.plugin_epoch.wrapping_add(1);
+                self.session
+                    .plugins()
+                    .plugins
+                    .iter()
+                    .filter(|plugin| plugin.enabled && plugin.tier == PluginTier::Wasm)
+                    .map(|plugin| plugin.id.clone())
+                    .collect()
             }
-            match self.session.render_plugin_panel(&plugin.id) {
-                Ok(panel) => {
-                    self.ensure_plugin_inputs(&plugin.id, &panel.root, theme, cx);
-                    self.plugin_panels.push(PanelState {
-                        plugin: plugin.id,
-                        panel,
-                    });
-                }
-                Err(error) => self.plugin_diagnostics.push(error.to_string()),
+            PanelRefreshScope::Plugin(id) => {
+                self.plugin_panels.retain(|panel| panel.plugin != id);
+                let prefix = format!("{}:", id.as_str());
+                self.plugin_diagnostics
+                    .retain(|diagnostic| !diagnostic.starts_with(&prefix));
+                let enabled = self
+                    .session
+                    .plugins()
+                    .plugin(&id)
+                    .is_some_and(|plugin| plugin.enabled);
+                if enabled { vec![id] } else { Vec::new() }
             }
+        };
+        let epoch = self.plugin_epoch;
+        for id in ids {
+            self.spawn_plugin_panel(id, epoch, cx);
+        }
+        cx.notify();
+    }
+
+    fn spawn_plugin_panel(&self, plugin: PluginId, epoch: u64, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        let task_id = plugin.clone();
+        let task = cx.background_spawn(async move { backend.render_plugin_panel(&task_id) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.apply_plugin_panel(plugin, epoch, result, cx)
+            });
+        })
+        .detach();
+    }
+
+    fn apply_plugin_panel(
+        &mut self,
+        plugin: PluginId,
+        epoch: u64,
+        result: Result<UiPanel, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if epoch != self.plugin_epoch {
+            return;
+        }
+        self.plugin_panels.retain(|panel| panel.plugin != plugin);
+        let prefix = format!("{}:", plugin.as_str());
+        self.plugin_diagnostics
+            .retain(|diagnostic| !diagnostic.starts_with(&prefix));
+        match result {
+            Ok(panel) => {
+                let theme = self.theme;
+                self.ensure_plugin_inputs(&plugin, &panel.root, theme, cx);
+                self.plugin_panels.push(PanelState { plugin, panel });
+            }
+            Err(error) => self.plugin_diagnostics.push(format!("{prefix} {error}")),
         }
         cx.notify();
     }
@@ -1388,7 +1450,7 @@ impl WorkspaceView {
                     }
                 },
             );
-            self.subscriptions.push(subscription);
+            self.plugin_subscriptions.insert(key.clone(), subscription);
             self.plugin_inputs.insert(key, entity);
         }
     }
@@ -1405,7 +1467,7 @@ impl WorkspaceView {
             value,
         };
         match self.session.dispatch_plugin_event(&plugin, &event) {
-            Ok(()) => self.refresh_plugin_panels(cx),
+            Ok(()) => self.refresh_plugin_panels(PanelRefreshScope::Plugin(plugin), cx),
             Err(error) => {
                 self.status = error.to_string();
                 cx.notify();
@@ -1417,7 +1479,7 @@ impl WorkspaceView {
         match self.session.dispatch_plugin_event(&plugin, &event) {
             Ok(()) => {
                 self.status = format!("Plugin {} handled an interaction", plugin.as_str());
-                self.refresh_plugin_panels(cx);
+                self.refresh_plugin_panels(PanelRefreshScope::Plugin(plugin.clone()), cx);
             }
             Err(error) => {
                 self.status = error.to_string();
@@ -1432,7 +1494,7 @@ impl WorkspaceView {
                 self.status = self.session.status().to_owned();
                 self.theme = Theme::from_definition(self.session.theme());
                 self.apply_theme_to_inputs(cx);
-                self.refresh_plugin_panels(cx);
+                self.refresh_plugin_panels(PanelRefreshScope::All, cx);
             }
             Err(error) => self.status = error.to_string(),
         }
