@@ -257,6 +257,7 @@ pub struct VaultIndex {
     tag_index: BTreeMap<String, BTreeSet<NoteId>>,
     backlinks: BTreeMap<NoteId, Vec<Backlink>>,
     pending: BTreeMap<String, BTreeSet<NoteId>>,
+    pending_by_source: BTreeMap<NoteId, BTreeSet<String>>,
     resolved_by_key: BTreeMap<String, BTreeSet<NoteId>>,
     #[cfg(test)]
     reindex_calls: usize,
@@ -780,9 +781,13 @@ impl VaultIndex {
                 let key = normalize_name(&link.target);
                 if !key.is_empty() {
                     self.pending
-                        .entry(key)
+                        .entry(key.clone())
                         .or_default()
                         .insert(entry.id.clone());
+                    self.pending_by_source
+                        .entry(entry.id.clone())
+                        .or_default()
+                        .insert(key);
                 }
             }
             resolved.push(target);
@@ -797,10 +802,12 @@ impl VaultIndex {
 
     /// Removes every pending reference emitted by `id`.
     fn remove_pending_source(&mut self, id: &NoteId) {
-        self.pending.retain(|_, sources| {
-            sources.remove(id);
-            !sources.is_empty()
-        });
+        let Some(keys) = self.pending_by_source.remove(id) else {
+            return;
+        };
+        for key in keys {
+            remove_key(&mut self.pending, &key, id);
+        }
     }
 
     /// Registers path, stem, title, and alias keys for a note.
@@ -1517,6 +1524,28 @@ mod tests {
                 .first()
                 .and_then(|entry| entry.1),
             Some(&beta)
+        );
+    }
+
+    #[test]
+    fn pending_entries_are_pruned_by_source() {
+        let mut index = VaultIndex::new();
+        let source = insert(
+            &mut index,
+            "source.md",
+            "See [[missing]] and [[also-missing]].\n",
+        );
+        assert_eq!(index.pending.len(), 2);
+        assert_eq!(
+            index.pending_by_source.get(&source).map(|keys| keys.len()),
+            Some(2)
+        );
+
+        index.remove_note(&source).expect("source should remove");
+        assert!(index.pending.is_empty(), "no stale pending keys");
+        assert!(
+            index.pending_by_source.is_empty(),
+            "no stale per-source keys"
         );
     }
 }
