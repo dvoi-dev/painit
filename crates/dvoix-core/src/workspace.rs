@@ -462,12 +462,12 @@ impl Workspace {
         note: NoteId,
         title: impl Into<String>,
     ) -> Result<TabId, WorkspaceError> {
+        if self.pane(pane_id).is_none() {
+            return Err(WorkspaceError::PaneNotFound(pane_id));
+        }
         if let Some(existing) = self.find_tab_by_note(&note) {
             self.activate_tab(existing)?;
             return Ok(existing);
-        }
-        if self.pane(pane_id).is_none() {
-            return Err(WorkspaceError::PaneNotFound(pane_id));
         }
 
         self.checkpoint();
@@ -973,5 +973,18 @@ mod tests {
             workspace.focus_pane(PaneId(99)),
             Err(WorkspaceError::PaneNotFound(_))
         ));
+    }
+
+    #[test]
+    fn opening_in_an_unknown_pane_does_not_activate_a_foreign_tab() {
+        let mut workspace = Workspace::new();
+        let alpha = workspace
+            .open_note(note("alpha.md"), "Alpha")
+            .expect("open alpha");
+        assert!(matches!(
+            workspace.open_note_in_pane(PaneId(99), note("alpha.md"), "Alpha"),
+            Err(WorkspaceError::PaneNotFound(_))
+        ));
+        assert_eq!(workspace.focused_tab().map(Tab::id), Some(alpha));
     }
 }
