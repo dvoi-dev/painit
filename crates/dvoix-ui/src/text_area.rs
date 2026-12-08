@@ -5,6 +5,7 @@
 //! either a single-line input or a multi-line Markdown editor depending on
 //! [`InputMode`].
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use gpui::{
@@ -44,6 +45,9 @@ actions!(
 
 /// Maximum number of undo snapshots retained by a text area.
 const HISTORY_LIMIT: usize = 256;
+
+/// Maximum retained bytes across the undo history.
+const HISTORY_BYTE_LIMIT: usize = 8 * 1024 * 1024;
 
 /// Maximum number of matches returned by [`find_all`].
 const MAX_FIND_MATCHES: usize = 10_000;
@@ -134,6 +138,111 @@ impl Default for TextAreaColors {
     }
 }
 
+/// Normalizes pasted or programmatic text for the input mode.
+///
+/// Single-line inputs fold every line break and tab into a space; multi-line
+/// inputs canonicalize CRLF and lone CR to `\n`.
+#[must_use]
+pub fn normalize_for_mode(mode: InputMode, text: &str) -> Cow<'_, str> {
+    match mode {
+        InputMode::SingleLine => {
+            if text.contains(['\r', '\n', '\t']) {
+                let unified = text.replace("\r\n", "\n").replace('\r', "\n");
+                Cow::Owned(
+                    unified
+                        .chars()
+                        .map(|character| match character {
+                            '\n' | '\t' => ' ',
+                            other => other,
+                        })
+                        .collect(),
+                )
+            } else {
+                Cow::Borrowed(text)
+            }
+        }
+        InputMode::MultiLine => {
+            if text.contains('\r') {
+                Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+            } else {
+                Cow::Borrowed(text)
+            }
+        }
+    }
+}
+
+/// Converts a UTF-16 offset to a UTF-8 byte offset, flooring split surrogates.
+#[must_use]
+pub fn utf16_to_utf8_offset(text: &str, offset: usize) -> usize {
+    let mut utf16 = 0usize;
+    let mut utf8 = 0usize;
+    for character in text.chars() {
+        let next = utf16.saturating_add(character.len_utf16());
+        if next > offset {
+            break;
+        }
+        utf16 = next;
+        utf8 = utf8.saturating_add(character.len_utf8());
+    }
+    utf8
+}
+
+/// Converts a UTF-8 byte offset to a UTF-16 offset, flooring mid-character offsets.
+#[must_use]
+pub fn utf8_to_utf16_offset(text: &str, offset: usize) -> usize {
+    let mut utf16 = 0usize;
+    let mut utf8 = 0usize;
+    for character in text.chars() {
+        let next = utf8.saturating_add(character.len_utf8());
+        if next > offset {
+            break;
+        }
+        utf8 = next;
+        utf16 = utf16.saturating_add(character.len_utf16());
+    }
+    utf16
+}
+
+/// Content and selection captured when IME composition starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PreeditBaseline {
+    content: String,
+    cursor: usize,
+    anchor: usize,
+}
+
+/// Whether the next paint pass must bring the caret into view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum RevealRequest {
+    #[default]
+    None,
+    EnsureCaretVisible,
+}
+
+/// Returns a new scroll offset that keeps `caret_y` inside the viewport.
+#[must_use]
+pub fn compute_vertical_reveal_offset(
+    caret_y: Pixels,
+    line_height: Pixels,
+    viewport_height: Pixels,
+    current_offset_y: Pixels,
+    content_height: Pixels,
+) -> Option<Pixels> {
+    if viewport_height <= px(0.0) || content_height <= viewport_height {
+        return None;
+    }
+    if caret_y < current_offset_y {
+        return Some(caret_y);
+    }
+    let caret_bottom = caret_y + line_height;
+    let viewport_bottom = current_offset_y + viewport_height;
+    if caret_bottom > viewport_bottom {
+        let maximum = (content_height - viewport_height).max(px(0.0));
+        return Some((caret_bottom - viewport_height).min(maximum));
+    }
+    None
+}
+
 /// One undo snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Snapshot {
@@ -152,6 +261,7 @@ pub struct TextArea {
     cursor: usize,
     anchor: usize,
     marked_range: Option<Range<usize>>,
+    preedit: Option<PreeditBaseline>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     colors: TextAreaColors,
@@ -160,6 +270,8 @@ pub struct TextArea {
     last_lines: Vec<gpui::ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    shape_dirty: bool,
+    reveal: RevealRequest,
     scroll_handle: gpui::ScrollHandle,
 }
 
@@ -194,6 +306,7 @@ impl TextArea {
             cursor: 0,
             anchor: 0,
             marked_range: None,
+            preedit: None,
             undo: Vec::new(),
             redo: Vec::new(),
             colors,
@@ -202,6 +315,8 @@ impl TextArea {
             last_lines: Vec::new(),
             last_bounds: None,
             is_selecting: false,
+            shape_dirty: true,
+            reveal: RevealRequest::None,
             scroll_handle: gpui::ScrollHandle::new(),
         }
     }
@@ -241,10 +356,13 @@ impl TextArea {
     /// Used when a tab is loaded; user-driven edits go through the action or IME
     /// handlers and do emit [`TextAreaEvent::Changed`].
     pub fn load_content(&mut self, content: impl Into<String>, cx: &mut Context<Self>) {
-        self.content = content.into();
+        let normalized = normalize_for_mode(self.mode, &content.into()).into_owned();
+        self.content = normalized;
+        self.shape_dirty = true;
         self.cursor = 0;
         self.anchor = 0;
         self.marked_range = None;
+        self.preedit = None;
         self.undo.clear();
         self.redo.clear();
         cx.notify();
@@ -252,7 +370,11 @@ impl TextArea {
 
     /// Replaces the content programmatically and emits a change event.
     pub fn set_content(&mut self, content: impl Into<String>, cx: &mut Context<Self>) {
-        self.content = content.into();
+        self.push_undo();
+        let normalized = normalize_for_mode(self.mode, &content.into()).into_owned();
+        self.content = normalized;
+        self.shape_dirty = true;
+        self.preedit = None;
         self.cursor = self.content.len();
         self.anchor = self.cursor;
         self.marked_range = None;
@@ -272,8 +394,11 @@ impl TextArea {
 
     /// Replaces the paint colors.
     pub fn set_colors(&mut self, colors: TextAreaColors, cx: &mut Context<Self>) {
-        self.colors = colors;
-        cx.notify();
+        if self.colors != colors {
+            self.colors = colors;
+            self.shape_dirty = true;
+            cx.notify();
+        }
     }
 
     /// Overrides the key context used for action dispatch.
@@ -367,7 +492,8 @@ impl TextArea {
         if let Some(suffix) = self.content.get(cursor..) {
             content.push_str(suffix);
         }
-        self.content = content;
+        self.content = normalize_for_mode(self.mode, &content).into_owned();
+        self.shape_dirty = true;
         self.cursor = self.content.len();
         self.anchor = self.cursor;
         self.marked_range = None;
@@ -386,6 +512,7 @@ impl TextArea {
         self.anchor = self.floor_boundary(start);
         self.cursor = self.floor_boundary(end);
         self.marked_range = None;
+        self.reveal = RevealRequest::EnsureCaretVisible;
         cx.notify();
     }
 
@@ -396,25 +523,58 @@ impl TextArea {
     }
 
     fn push_undo(&mut self) {
-        if self.undo.len() >= HISTORY_LIMIT {
-            self.undo.remove(0);
-        }
-        self.undo.push(Snapshot {
+        let snapshot = Snapshot {
             content: self.content.clone(),
             cursor: self.cursor,
             anchor: self.anchor,
-        });
+        };
+        self.push_undo_snapshot(snapshot);
+    }
+
+    fn push_undo_snapshot(&mut self, snapshot: Snapshot) {
+        let mut bytes: usize = self
+            .undo
+            .iter()
+            .map(|entry| entry.content.len())
+            .sum::<usize>()
+            .saturating_add(snapshot.content.len());
+        while !self.undo.is_empty()
+            && (self.undo.len() >= HISTORY_LIMIT || bytes > HISTORY_BYTE_LIMIT)
+        {
+            if let Some(removed) = self.undo.first() {
+                bytes = bytes.saturating_sub(removed.content.len());
+            }
+            self.undo.remove(0);
+        }
+        self.undo.push(snapshot);
         self.redo.clear();
     }
 
-    fn replace_range(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+    /// Finalizes an open IME composition as exactly one undo/change step.
+    pub fn commit_preedit(&mut self, cx: &mut Context<Self>) {
+        if self.preedit.is_some() {
+            self.finalize_preedit(cx);
+            cx.notify();
+        }
+    }
+
+    fn finalize_preedit(&mut self, cx: &mut Context<Self>) {
+        if let Some(baseline) = self.preedit.take() {
+            self.push_undo_snapshot(Snapshot {
+                content: baseline.content,
+                cursor: baseline.cursor,
+                anchor: baseline.anchor,
+            });
+            self.marked_range = None;
+            self.emit_changed(cx);
+        }
+    }
+
+    /// Replaces a range without recording undo or emitting a change event.
+    fn replace_range_silent(&mut self, range: Range<usize>, text: &str) {
         let start = self.floor_boundary(range.start);
         let end = self.floor_boundary(range.end.max(start));
-        let text = match self.mode {
-            InputMode::SingleLine => text.replace(['\n', '\r'], " "),
-            InputMode::MultiLine => text.to_owned(),
-        };
-        self.push_undo();
+        let text = normalize_for_mode(self.mode, text);
         let mut content = String::with_capacity(self.content.len().saturating_add(text.len()));
         if let Some(prefix) = self.content.get(..start) {
             content.push_str(prefix);
@@ -424,8 +584,15 @@ impl TextArea {
             content.push_str(suffix);
         }
         self.content = content;
+        self.shape_dirty = true;
         self.cursor = start.saturating_add(text.len());
         self.anchor = self.cursor;
+        self.reveal = RevealRequest::EnsureCaretVisible;
+    }
+
+    fn replace_range(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        self.push_undo();
+        self.replace_range_silent(range, text);
         self.marked_range = None;
         self.emit_changed(cx);
         cx.notify();
@@ -513,6 +680,7 @@ impl TextArea {
         if selection == SelectionMode::Move {
             self.anchor = target;
         }
+        self.reveal = RevealRequest::EnsureCaretVisible;
         cx.notify();
     }
 
@@ -551,6 +719,7 @@ impl TextArea {
                 }
             }
         }
+        self.reveal = RevealRequest::EnsureCaretVisible;
         cx.notify();
     }
 
@@ -563,6 +732,7 @@ impl TextArea {
         if selection == SelectionMode::Move {
             self.anchor = target;
         }
+        self.reveal = RevealRequest::EnsureCaretVisible;
         cx.notify();
     }
 
@@ -690,9 +860,11 @@ impl TextArea {
             anchor: self.anchor,
         });
         self.content = snapshot.content;
+        self.shape_dirty = true;
         self.cursor = snapshot.cursor;
         self.anchor = snapshot.anchor;
         self.marked_range = None;
+        self.reveal = RevealRequest::EnsureCaretVisible;
         self.emit_changed(cx);
         cx.notify();
     }
@@ -707,9 +879,11 @@ impl TextArea {
             anchor: self.anchor,
         });
         self.content = snapshot.content;
+        self.shape_dirty = true;
         self.cursor = snapshot.cursor;
         self.anchor = snapshot.anchor;
         self.marked_range = None;
+        self.reveal = RevealRequest::EnsureCaretVisible;
         self.emit_changed(cx);
         cx.notify();
     }
@@ -810,8 +984,13 @@ impl EntityInputHandler for TextArea {
             .map(|range| self.range_to_utf16(range))
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.marked_range = None;
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.preedit.is_some() {
+            self.finalize_preedit(cx);
+            cx.notify();
+        } else {
+            self.marked_range = None;
+        }
     }
 
     fn replace_text_in_range(
@@ -826,7 +1005,14 @@ impl EntityInputHandler for TextArea {
             .map(|range| self.range_from_utf16(range))
             .or_else(|| self.marked_range.clone())
             .unwrap_or_else(|| self.selection_range());
-        self.replace_range(range, new_text, cx);
+        if self.preedit.is_some() {
+            self.replace_range_silent(range, new_text);
+            self.marked_range = None;
+            self.finalize_preedit(cx);
+            cx.notify();
+        } else {
+            self.replace_range(range, new_text, cx);
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -837,6 +1023,13 @@ impl EntityInputHandler for TextArea {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.preedit.is_none() {
+            self.preedit = Some(PreeditBaseline {
+                content: self.content.clone(),
+                cursor: self.cursor,
+                anchor: self.anchor,
+            });
+        }
         let range = range_utf16
             .as_ref()
             .map(|range| self.range_from_utf16(range))
@@ -844,18 +1037,19 @@ impl EntityInputHandler for TextArea {
             .unwrap_or_else(|| self.selection_range());
         let start = self.floor_boundary(range.start);
         let end = self.floor_boundary(range.end.max(start));
-        self.push_undo();
-        let mut content = String::with_capacity(self.content.len().saturating_add(new_text.len()));
+        let text = normalize_for_mode(self.mode, new_text);
+        let mut content = String::with_capacity(self.content.len().saturating_add(text.len()));
         if let Some(prefix) = self.content.get(..start) {
             content.push_str(prefix);
         }
-        content.push_str(new_text);
+        content.push_str(&text);
         if let Some(suffix) = self.content.get(end..) {
             content.push_str(suffix);
         }
         self.content = content;
-        let replacement_end = start.saturating_add(new_text.len());
-        self.marked_range = (!new_text.is_empty()).then_some(start..replacement_end);
+        self.shape_dirty = true;
+        let replacement_end = start.saturating_add(text.len());
+        self.marked_range = (!text.is_empty()).then_some(start..replacement_end);
         self.cursor = new_selected_range_utf16
             .as_ref()
             .map_or(replacement_end, |range| {
@@ -866,7 +1060,8 @@ impl EntityInputHandler for TextArea {
             .map_or(replacement_end, |range| {
                 start.saturating_add(self.range_from_utf16(range).start)
             });
-        self.emit_changed(cx);
+        // Composition stays private: no undo entry and no Changed event until
+        // `unmark_text`, `replace_text_in_range`, or `commit_preedit` finalizes.
         cx.notify();
     }
 
@@ -912,29 +1107,11 @@ impl EntityInputHandler for TextArea {
 
 impl TextArea {
     fn offset_from_utf16(&self, offset: usize) -> usize {
-        let mut utf8_offset: usize = 0;
-        let mut utf16_count: usize = 0;
-        for character in self.content.chars() {
-            if utf16_count >= offset {
-                break;
-            }
-            utf16_count = utf16_count.saturating_add(character.len_utf16());
-            utf8_offset = utf8_offset.saturating_add(character.len_utf8());
-        }
-        utf8_offset
+        utf16_to_utf8_offset(&self.content, offset)
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
-        let mut utf16_offset: usize = 0;
-        let mut utf8_count: usize = 0;
-        for character in self.content.chars() {
-            if utf8_count >= offset {
-                break;
-            }
-            utf8_count = utf8_count.saturating_add(character.len_utf8());
-            utf16_offset = utf16_offset.saturating_add(character.len_utf16());
-        }
-        utf16_offset
+        utf8_to_utf16_offset(&self.content, offset)
     }
 
     fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
@@ -1078,39 +1255,46 @@ impl Element for TextAreaElement {
         let input = self.input.read(cx);
         let text_style = window.text_style();
         let font = text_style.font();
-        let mut lines = Vec::with_capacity(input.line_count());
-        for raw_line in input.content.split('\n') {
-            let run = TextRun {
-                len: raw_line.len(),
-                font: font.clone(),
-                color: input.colors.foreground,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let line = window.text_system().shape_line(
-                SharedString::from(raw_line.to_owned()),
-                input.font_size,
-                &[run],
-                None,
-            );
-            lines.push(line);
-        }
+        let line_count = input.line_count();
+        let mut lines = if !input.shape_dirty && input.last_lines.len() == line_count {
+            input.last_lines.clone()
+        } else {
+            Vec::with_capacity(line_count)
+        };
         if lines.is_empty() {
-            let line = window.text_system().shape_line(
-                SharedString::default(),
-                input.font_size,
-                &[TextRun {
-                    len: 0,
-                    font,
-                    color: input.colors.muted,
+            for raw_line in input.content.split('\n') {
+                let run = TextRun {
+                    len: raw_line.len(),
+                    font: font.clone(),
+                    color: input.colors.foreground,
                     background_color: None,
                     underline: None,
                     strikethrough: None,
-                }],
-                None,
-            );
-            lines.push(line);
+                };
+                let line = window.text_system().shape_line(
+                    SharedString::from(raw_line.to_owned()),
+                    input.font_size,
+                    &[run],
+                    None,
+                );
+                lines.push(line);
+            }
+            if lines.is_empty() {
+                let line = window.text_system().shape_line(
+                    SharedString::default(),
+                    input.font_size,
+                    &[TextRun {
+                        len: 0,
+                        font,
+                        color: input.colors.muted,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    }],
+                    None,
+                );
+                lines.push(line);
+            }
         }
 
         let mut quads = Vec::new();
@@ -1166,6 +1350,25 @@ impl Element for TextAreaElement {
             }
         }
 
+        if input.reveal == RevealRequest::EnsureCaretVisible {
+            let (caret_line, _column) = input.line_column(input.cursor);
+            let caret_y = input.line_height * caret_line;
+            let viewport_height = input.scroll_handle.bounds().size.height;
+            let content_height = input.line_height * lines.len();
+            let offset = input.scroll_handle.offset();
+            if let Some(next_y) = compute_vertical_reveal_offset(
+                caret_y,
+                input.line_height,
+                viewport_height,
+                offset.y,
+                content_height,
+            ) {
+                input.scroll_handle.set_offset(point(offset.x, next_y));
+            }
+            self.input
+                .update(cx, |input, _cx| input.reveal = RevealRequest::None);
+        }
+
         TextAreaPrepaint { lines, quads }
     }
 
@@ -1201,6 +1404,68 @@ impl Element for TextAreaElement {
         self.input.update(cx, |input, _cx| {
             input.last_lines = lines;
             input.last_bounds = bounds;
+            input.shape_dirty = false;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        InputMode, compute_vertical_reveal_offset, normalize_for_mode, utf8_to_utf16_offset,
+        utf16_to_utf8_offset,
+    };
+    use gpui::px;
+
+    #[test]
+    fn single_line_normalizes_line_breaks_and_tabs() {
+        assert_eq!(
+            normalize_for_mode(InputMode::SingleLine, "a\r\nb\tc\n").as_ref(),
+            "a b c "
+        );
+        assert_eq!(
+            normalize_for_mode(InputMode::MultiLine, "a\r\nb\rc").as_ref(),
+            "a\nb\nc"
+        );
+    }
+
+    #[test]
+    fn utf16_conversion_floors_surrogate_boundaries() {
+        let text = "a\u{1f600}b";
+        assert_eq!(utf16_to_utf8_offset(text, 0), 0);
+        assert_eq!(utf16_to_utf8_offset(text, 1), 1);
+        // Offset 2 splits the emoji surrogate pair and floors before it.
+        assert_eq!(utf16_to_utf8_offset(text, 2), 1);
+        assert_eq!(utf16_to_utf8_offset(text, 3), 5);
+        assert_eq!(utf8_to_utf16_offset(text, 2), 1);
+        assert_eq!(utf8_to_utf16_offset(text, 6), 4);
+        assert_eq!(utf16_to_utf8_offset(text, 99), text.len());
+    }
+
+    #[test]
+    fn utf16_conversion_handles_umlauts() {
+        let text = "\u{e4}bc";
+        assert_eq!(utf16_to_utf8_offset(text, 1), 2);
+        assert_eq!(utf8_to_utf16_offset(text, 2), 1);
+    }
+
+    #[test]
+    fn reveal_only_scrolls_when_the_caret_leaves_the_viewport() {
+        assert_eq!(
+            compute_vertical_reveal_offset(px(10.0), px(20.0), px(100.0), px(0.0), px(400.0)),
+            None
+        );
+        assert_eq!(
+            compute_vertical_reveal_offset(px(300.0), px(20.0), px(100.0), px(0.0), px(400.0)),
+            Some(px(220.0))
+        );
+        assert_eq!(
+            compute_vertical_reveal_offset(px(40.0), px(20.0), px(100.0), px(100.0), px(400.0)),
+            Some(px(40.0))
+        );
+        assert_eq!(
+            compute_vertical_reveal_offset(px(0.0), px(20.0), px(200.0), px(0.0), px(100.0)),
+            None
+        );
     }
 }

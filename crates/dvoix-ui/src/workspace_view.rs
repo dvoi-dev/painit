@@ -855,6 +855,9 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
+        // Commit any open IME composition before the draft is written.
+        self.editor
+            .update(cx, |editor, cx| editor.commit_preedit(cx));
         match self.session.save_note(&note, SaveMode::CheckConflict) {
             Ok(SaveOutcome::Saved(_digest)) => {
                 self.status = self.session.status().to_owned();
