@@ -289,6 +289,7 @@ pub struct WorkspaceView {
     plugin_selection: usize,
     plugin_panels: Vec<PanelState>,
     plugin_diagnostics: Vec<String>,
+    watcher_diagnostics: VecDeque<SharedString>,
     watcher_generation: u64,
 }
 
@@ -433,6 +434,7 @@ impl WorkspaceView {
             plugin_selection: 0,
             plugin_panels: Vec::new(),
             plugin_diagnostics: Vec::new(),
+            watcher_diagnostics: VecDeque::new(),
             watcher_generation: 0,
         }
     }
@@ -490,6 +492,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.loading = false;
+        self.watcher_diagnostics.clear();
         match result {
             Ok(snapshot) => {
                 if let Err(error) = self.session.apply_snapshot(snapshot) {
@@ -524,11 +527,13 @@ impl WorkspaceView {
     }
 
     fn start_watcher(&mut self, cx: &mut Context<Self>) {
+        // Invalidate older watcher tasks before the feed lookup can fail so a
+        // stale task never keeps polling the previous vault.
+        self.watcher_generation = self.watcher_generation.wrapping_add(1);
+        let generation = self.watcher_generation;
         let Some(feed) = self.session.change_feed() else {
             return;
         };
-        self.watcher_generation = self.watcher_generation.wrapping_add(1);
-        let generation = self.watcher_generation;
         cx.spawn(async move |this, cx| {
             loop {
                 Timer::after(Duration::from_millis(750)).await;
@@ -544,6 +549,7 @@ impl WorkspaceView {
                             }
                             Ok(_changes) => {}
                             Err(error) => {
+                                this.record_watcher_diagnostic(format!("Watcher error: {error}"));
                                 this.status = format!("Watcher error: {error}");
                                 cx.notify();
                             }
@@ -569,7 +575,7 @@ impl WorkspaceView {
             return;
         }
         for diagnostic in update.diagnostics {
-            self.plugin_diagnostics.push(diagnostic);
+            self.record_watcher_diagnostic(diagnostic);
         }
         self.status = self.session.status().to_owned();
         let active = self.session.active_note().cloned();
@@ -583,6 +589,19 @@ impl WorkspaceView {
             self.queue_conflict(conflict, cx);
         }
         cx.notify();
+    }
+
+    /// Records one watcher diagnostic, deduplicating and capping the history.
+    fn record_watcher_diagnostic(&mut self, message: impl Into<SharedString>) {
+        let message = message.into();
+        if self.watcher_diagnostics.contains(&message) {
+            return;
+        }
+        const MAX_WATCHER_DIAGNOSTICS: usize = 32;
+        if self.watcher_diagnostics.len() >= MAX_WATCHER_DIAGNOSTICS {
+            let _dropped = self.watcher_diagnostics.pop_front();
+        }
+        self.watcher_diagnostics.push_back(message);
     }
 
     fn queue_conflict(&mut self, conflict: ConflictNotice, cx: &mut Context<Self>) {
@@ -2444,6 +2463,23 @@ impl WorkspaceView {
                 }),
             ));
         }
+        if !self.watcher_diagnostics.is_empty() {
+            sidebar = sidebar
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.danger)
+                        .child("Vault watcher"),
+                )
+                .child(div().flex().flex_col().gap(px(2.0)).children(
+                    self.watcher_diagnostics.iter().map(|diagnostic| {
+                        div()
+                            .text_xs()
+                            .text_color(theme.danger)
+                            .child(diagnostic.clone())
+                    }),
+                ));
+        }
         sidebar.into_any_element()
     }
 
@@ -3181,6 +3217,14 @@ impl WorkspaceView {
             );
         }
         for diagnostic in &self.plugin_diagnostics {
+            diagnostics = diagnostics.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .child(diagnostic.clone()),
+            );
+        }
+        for diagnostic in &self.watcher_diagnostics {
             diagnostics = diagnostics.child(
                 div()
                     .text_xs()
