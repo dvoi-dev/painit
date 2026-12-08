@@ -672,13 +672,16 @@ impl Session {
     }
 
     /// Updates the in-memory draft for a note and its dirty marker.
-    pub fn set_note_content(&mut self, note: &NoteId, content: String) {
+    ///
+    /// Returns whether the note now has unsaved changes, so callers do not
+    /// need a second dirty check after every edit.
+    pub fn set_note_content(&mut self, note: &NoteId, content: String) -> bool {
         let Some(context) = self.vault.as_mut() else {
-            return;
+            return false;
         };
         let modified = {
             let Some(draft) = context.drafts.get_mut(note) else {
-                return;
+                return false;
             };
             draft.set_content(content);
             draft.is_modified()
@@ -698,6 +701,7 @@ impl Session {
                 }
             }
         }
+        modified
     }
 
     /// Saves a note draft.

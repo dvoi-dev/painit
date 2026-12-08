@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The desktop UI now virtualizes the file tree, shapes and paints only visible editor lines, caches backlinks and wikilink completions, and skips workspace re-renders on keystrokes that change nothing visible.
 - Dependencies are now built with `opt-level = 3` in dev builds and release builds use thin LTO with a single codegen unit, so GPUI rendering and the wasmtime runtime are no longer sluggish in unoptimized builds.
 - Startup and background work were reduced across the desktop stack: vault scans skip the per-entry `stat` and per-directory `canonicalize` calls that directory reads already answer, the desktop backend caches validated `FsVault` layouts so per-note reads stop recanonicalizing the vault root, Markdown parsing borrows line masks for prose lines and reuses per-line scan buffers, workspace tab iteration no longer collects pane lists, and each note update sorts an affected target's backlinks once instead of once per link.
 - Wasm plugin components are now precompiled once and stored as checksum-verified artifacts in a bounded per-user component cache (`PluginHost::set_component_cache_dir`), so enabling a plugin on a later launch deserializes the cached component instead of recompiling it; cache failures fall back to compiling from source.
