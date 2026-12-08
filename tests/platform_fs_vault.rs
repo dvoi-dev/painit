@@ -194,3 +194,175 @@ fn non_utf8_note_content_is_reported_as_an_io_error() {
             if error.kind() == std::io::ErrorKind::InvalidData
     ));
 }
+
+#[cfg(unix)]
+#[test]
+fn scanner_skips_escaped_symlinks_without_failing_the_scan() {
+    use std::os::unix::fs::symlink;
+
+    let directory = TempDir::new().expect("temporary vault");
+    let outside = TempDir::new().expect("outside directory");
+    fs::write(outside.path().join("external.md"), "outside").expect("outside note");
+    symlink(outside.path(), directory.path().join("escaped")).expect("escaped directory");
+    symlink(
+        outside.path().join("external.md"),
+        directory.path().join("leak.md"),
+    )
+    .expect("escaped file");
+    symlink(outside.path(), outside.path().join("cycle")).expect("outside cycle");
+    fs::write(directory.path().join("inside.md"), "inside").expect("inside note");
+
+    let vault = FsVault::new(directory.path()).expect("vault should open");
+    let report = vault.scan_report().expect("scan should succeed");
+    assert_eq!(report.notes(), &[note("inside.md")]);
+    assert!(report.diagnostics().iter().any(|diagnostic| {
+        diagnostic.kind() == FileDiagnosticKind::EscapedSymlink
+            && diagnostic.path() == directory.path().join("escaped")
+    }));
+    assert!(report.diagnostics().iter().any(|diagnostic| {
+        diagnostic.kind() == FileDiagnosticKind::EscapedSymlink
+            && diagnostic.path() == directory.path().join("leak.md")
+    }));
+    assert_eq!(
+        VaultScanner::scan(&vault).expect("escaped symlinks are non-blocking"),
+        vec![note("inside.md")]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn storage_rejects_symlinked_parents_and_symlinked_targets() {
+    use std::os::unix::fs::symlink;
+
+    let directory = TempDir::new().expect("temporary vault");
+    let outside = TempDir::new().expect("outside directory");
+    fs::write(outside.path().join("target.md"), "outside").expect("outside note");
+    symlink(outside.path(), directory.path().join("sub")).expect("symlinked parent");
+    symlink(
+        outside.path().join("target.md"),
+        directory.path().join("link.md"),
+    )
+    .expect("symlinked target");
+
+    let vault = FsVault::new(directory.path()).expect("vault should open");
+    let content = NoteContent::new("replacement");
+
+    assert!(
+        vault
+            .write_atomically(&note("sub/new.md"), &content)
+            .is_err()
+    );
+    assert!(!outside.path().join("new.md").exists());
+    assert!(
+        fs::read_dir(outside.path())
+            .expect("outside directory")
+            .all(|entry| !entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".dvoix-tmp-"))
+    );
+
+    assert!(vault.read(&note("sub/target.md")).is_err());
+    assert!(vault.metadata(&note("sub/target.md")).is_err());
+    assert!(vault.remove(&note("sub/target.md")).is_err());
+    assert!(outside.path().join("target.md").exists());
+    assert!(
+        vault
+            .rename(&note("sub/target.md"), &note("moved.md"))
+            .is_err()
+    );
+
+    vault
+        .write_atomically(&note("inside.md"), &content)
+        .expect("inside write");
+    assert!(
+        vault
+            .rename(&note("inside.md"), &note("sub/target.md"))
+            .is_err()
+    );
+    assert!(directory.path().join("inside.md").exists());
+    assert_eq!(
+        fs::read_to_string(outside.path().join("target.md")).expect("outside note"),
+        "outside"
+    );
+
+    assert!(vault.read(&note("link.md")).is_err());
+    assert!(vault.metadata(&note("link.md")).is_err());
+    assert!(vault.write_atomically(&note("link.md"), &content).is_err());
+    assert!(vault.remove(&note("link.md")).is_err());
+    assert!(vault.rename(&note("link.md"), &note("moved.md")).is_err());
+    assert!(vault.rename(&note("inside.md"), &note("link.md")).is_err());
+    assert!(directory.path().join("link.md").symlink_metadata().is_ok());
+    assert_eq!(
+        fs::read_to_string(outside.path().join("target.md")).expect("outside note"),
+        "outside"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn storage_rejects_dangling_symlinked_targets() {
+    use std::os::unix::fs::symlink;
+
+    let directory = TempDir::new().expect("temporary vault");
+    let outside = TempDir::new().expect("outside directory");
+    symlink(
+        outside.path().join("missing.md"),
+        directory.path().join("dangling.md"),
+    )
+    .expect("dangling symlink");
+
+    let vault = FsVault::new(directory.path()).expect("vault should open");
+    let content = NoteContent::new("replacement");
+
+    assert!(vault.read(&note("dangling.md")).is_err());
+    assert!(vault.metadata(&note("dangling.md")).is_err());
+    assert!(
+        vault
+            .write_atomically(&note("dangling.md"), &content)
+            .is_err()
+    );
+    assert!(vault.remove(&note("dangling.md")).is_err());
+    assert!(!outside.path().join("missing.md").exists());
+    assert!(
+        directory
+            .path()
+            .join("dangling.md")
+            .symlink_metadata()
+            .is_ok()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn layout_rejects_dangling_metadata_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let directory = TempDir::new().expect("temporary vault");
+    let outside = TempDir::new().expect("outside directory");
+    let layout = VaultLayout::new(directory.path()).expect("layout should validate");
+    symlink(
+        outside.path().join("missing"),
+        directory.path().join(".dvoix"),
+    )
+    .expect("dangling metadata symlink");
+
+    assert!(matches!(
+        layout.ensure_directories(),
+        Err(PlatformError::VaultPathEscape { .. })
+    ));
+    assert!(!outside.path().join("missing").exists());
+}
+
+#[test]
+fn layout_create_initializes_a_missing_root() {
+    let directory = TempDir::new().expect("temporary parent");
+    let root = directory.path().join("nested/vault");
+
+    let layout = VaultLayout::create(&root).expect("create vault layout");
+
+    assert_eq!(layout.root(), root.canonicalize().expect("canonical root"));
+    assert!(layout.metadata_dir().is_dir());
+    assert!(layout.plugins_dir().is_dir());
+}
