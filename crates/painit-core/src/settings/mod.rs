@@ -1,7 +1,9 @@
 // Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! Obsidian's `.obsidian` configuration files and the JSON Canvas format.
+//! painit's per-vault settings in the `.painit` directory and the JSON Canvas format.
 //!
-//! Obsidian writes every configuration file sparsely: a key appears only once
+//! Settings live in `.painit/`, never in `.obsidian/`. The file formats
+//! (`app.json`, `hotkeys.json`, ...) follow Obsidian's shapes so values map
+//! one-to-one. Obsidian writes every configuration file sparsely: a key appears only once
 //! its value differs from the default, so every typed field here is optional
 //! and unknown keys are kept in an `extra` map. Reading and writing stay pure:
 //! this module parses text, merges values, and renders JSON, while
@@ -41,8 +43,9 @@ pub use canvas::{BackgroundStyle, Canvas, Edge, EndStyle, Node, NodeType, Side, 
 pub use core_plugins::{CORE_PLUGINS, CorePlugin, CorePlugins};
 pub use hotkeys::{Hotkey, Hotkeys};
 
-/// Default name of the per-vault configuration directory.
-pub const DEFAULT_CONFIG_DIR: &str = ".obsidian";
+/// Name of the per-vault settings directory. painit keeps its own settings
+/// separate from Obsidian's `.obsidian` directory.
+pub const DEFAULT_CONFIG_DIR: &str = ".painit";
 
 /// File name of `app.json` inside the configuration directory.
 pub const APP_CONFIG_FILE: &str = "app.json";

@@ -1,5 +1,5 @@
 // Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! `.obsidian/bookmarks.json`, the Bookmarks core plugin's file.
+//! `.painit/bookmarks.json`, the Bookmarks core plugin's file.
 //!
 //! The file is `{"items": [...]}`, two-space indented, no trailing newline,
 //! with new items appended at the end. Every item carries `type` then `ctime`

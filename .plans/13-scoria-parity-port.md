@@ -12,7 +12,7 @@
 | `scoria-markdown` (OFM: callouts, embeds, highlights, comments, block ids) | `painit-core/markdown.rs` | A | Done |
 | `scoria-search` + `switcher.rs` (fuzzy, query language) | `painit-core/search.rs` + UI switcher | A | Done (core); UI switcher pending |
 | `scoria-cache` (Obsidian link resolution) | `painit-core/index.rs` | B | Done |
-| `scoria-vault` / `scoria-formats` (`.obsidian` config, `app.json`, JSON Canvas) | `painit-core::obsidian` | B | Done (formats); vault wiring pending |
+| `scoria-vault` / `scoria-formats` (`.obsidian` config, `app.json`, JSON Canvas) | `painit-core::settings` (stored in `.painit/`, not `.obsidian/`) | B | Done (formats); vault wiring pending |
 | `scoria-commands` (command ids, `hotkeys.json`) | `painit-core` commands + palette | B | Planned |
 | `scoria-text` (buffer, selections, undo, Vim) | `painit-ui/text_area.rs` backing model in core | B | Planned |
 | `scoria-suggest`, `scoria-templates` | core + UI popovers | C | Planned |

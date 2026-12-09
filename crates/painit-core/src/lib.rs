@@ -11,10 +11,10 @@ pub mod frontmatter;
 pub mod index;
 pub mod markdown;
 pub mod note;
-pub mod obsidian;
 pub mod plugin_contract;
 pub mod ports;
 pub mod search;
+pub mod settings;
 pub mod vault;
 pub mod workspace;
 
@@ -31,11 +31,6 @@ pub use markdown::{
     Document, Heading, HeadingLevel, ParseWarning, Tag, TagSource, WarningKind, WikiLink,
 };
 pub use note::{ContentDigest, Note, NoteContent, NoteId, NotePath, VaultId};
-pub use obsidian::{
-    AppConfig, AppearanceConfig, BackgroundStyle, Bookmark, Bookmarks, Canvas, ConfigError,
-    CorePlugin, CorePlugins, DEFAULT_CONFIG_DIR, Edge, EndStyle, Hotkey, Hotkeys, Node, NodeType,
-    Side,
-};
 pub use plugin_contract::{
     ButtonState, Capability, CapabilityGrant, CapabilitySet, CommandId, CommandRegistration,
     CommandRegistry, DeclarativeUiNode, LifecycleEvent, LifecyclePayload, ListStyle,
@@ -51,6 +46,11 @@ pub use search::{
     SearchField, SearchIndex, SearchResult, SwitcherCandidate, SwitcherItem, SwitcherKind,
     fuzzy_match, fuzzy_match_path, match_lines, rank_switcher, simple_search,
     switcher_create_target,
+};
+pub use settings::{
+    AppConfig, AppearanceConfig, BackgroundStyle, Bookmark, Bookmarks, Canvas, ConfigError,
+    CorePlugin, CorePlugins, DEFAULT_CONFIG_DIR, Edge, EndStyle, Hotkey, Hotkeys, Node, NodeType,
+    Side,
 };
 pub use vault::Vault;
 pub use workspace::{

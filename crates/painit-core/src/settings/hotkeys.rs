@@ -32,7 +32,7 @@ pub type Hotkeys = IndexMap<String, Vec<Hotkey>>;
 )]
 mod tests {
     use super::Hotkeys;
-    use crate::obsidian::parse_config;
+    use crate::settings::parse_config;
 
     #[test]
     fn hotkeys_read_bindings_and_keep_entry_order() {

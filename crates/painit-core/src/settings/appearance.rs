@@ -103,7 +103,7 @@ pub struct AppearanceConfig {
 #[cfg(test)]
 mod tests {
     use super::AppearanceConfig;
-    use crate::obsidian::{parse_config, write_config};
+    use crate::settings::{parse_config, write_config};
 
     #[test]
     fn appearance_json_round_trips_the_bytes_obsidian_writes() {

@@ -241,7 +241,7 @@ pub const CORE_PLUGINS: &[CorePlugin] = &[
 #[cfg(test)]
 mod tests {
     use super::{CORE_PLUGINS, CorePlugin, CorePlugins};
-    use crate::obsidian::parse_config;
+    use crate::settings::parse_config;
 
     fn plugin(id: &str) -> CorePlugin {
         *CORE_PLUGINS

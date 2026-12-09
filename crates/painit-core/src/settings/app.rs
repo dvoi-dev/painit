@@ -305,7 +305,7 @@ pub struct PdfExportSettings {
 )]
 mod tests {
     use super::{AppConfig, PdfExportSettings};
-    use crate::obsidian::parse_config;
+    use crate::settings::parse_config;
 
     #[test]
     fn app_json_reads_obsidians_camel_case_keys() {

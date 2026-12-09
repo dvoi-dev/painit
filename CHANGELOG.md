@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Obsidian Flavored Markdown in `painit-core` (adapted from Scoria, MIT): heading/block-id wikilink subpaths, embeds, callouts with fold state, `==highlights==`, `%%comments%%`, block IDs, and Unicode tags.
 - `painit-core::search` (adapted from Scoria): fuzzy and path matching, quick-switcher ranking, and a scoped full-text `SearchIndex` with phrases and negation.
-- `painit-core::obsidian` (adapted from Scoria): `.obsidian` config parsing/merging/writing (`app.json`, `appearance.json`, `hotkeys.json`, core plugins, bookmarks) and the JSON Canvas 1.0 model with Obsidian's formatter.
+- `painit-core::settings` (adapted from Scoria): per-vault `.painit/` settings in Obsidian-compatible formats parsing/merging/writing (`app.json`, `appearance.json`, `hotkeys.json`, core plugins, bookmarks) and the JSON Canvas 1.0 model with Obsidian's formatter.
 - `painit-core::index` Obsidian link resolution (adapted from Scoria): attachment and relative-path targets, block-id/embed-aware backlinks, and unresolved links tracked per source until a matching note appears.
 - `THIRD_PARTY_NOTICES.md` with Scoria's MIT license; `.plans/13-scoria-parity-port.md` porting plan.
 - Scoria's Obsidian theme registry (MIT, (c) 2026 ragtux) under `painit-ui/src/theme/`: the CSS custom-property value grammar, cascade, 1,000+ token registry, and probed default declarations, with the painit brand palette (obsidian `#23070c`/`#390b13`, orange accent `#fe5711`/`#f3420e`) and Obsidian shell typography and spacing applied to the toolbar, sidebars, file tree, tabs, status bar, editor, preview, and plugin panels.
