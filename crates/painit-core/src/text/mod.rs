@@ -1,0 +1,33 @@
+//! The editor's pure text model.
+//!
+//! Adapted from Scoria (MIT, (c) 2026 ragtux).
+//!
+//! [`TextBuffer`] holds one `\n`-normalized `String` with a line index, the
+//! selections over it, and the undo/redo history. [`plan`] decides the edits
+//! Enter, Tab and Shift+Tab make, and [`lists`] reads the Markdown list and
+//! quote prefixes those plans continue.
+//! [`format`] decides what the formatting commands write, [`table`] finds
+//! and rewrites pipe tables, and [`vim`] is the modal key state machine.
+//!
+//! Nothing here depends on GPUI, the filesystem, or the platform layers, so
+//! every path from a keystroke to the bytes of a note is testable headlessly.
+
+pub mod buffer;
+pub mod format;
+pub mod lists;
+pub mod plan;
+pub mod table;
+pub mod vim;
+
+pub use buffer::{
+    Cursor, Cursors, EditKind, FileText, MAX_UNDO_BYTES, MAX_UNDO_STEPS, Sel, TextBuffer,
+    TextHistory, char_class, next_grapheme_boundary, prev_grapheme_boundary,
+};
+pub use format::{BlockInsert, LineDirection, LinePrefix, LinkSyntax, Toggle};
+pub use lists::{
+    Continuation, IndentStyle, Marker, Prefix, SmartLists, continuation, indent_point, indent_unit,
+    outdent_edit, outdent_range, parse_prefix, renumber_block, renumber_following,
+};
+pub use plan::{IndentDirection, IndentSettings, indent_plan, newline_plan, shifted};
+pub use table::{Alignment, Axis, Table, TableAt, TableCommand, TableEdit};
+pub use vim::{Host, Key, Mode, NoClipboard, Outcome, View, Vim};

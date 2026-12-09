@@ -5,16 +5,26 @@
 //! implement the traits in [`ports`], while the UI consumes the state models in
 //! [`workspace`], [`index`], and [`markdown`].
 
+pub mod bases;
+pub mod canvas;
+pub mod commands;
+pub mod composer;
 pub mod conflict;
 pub mod error;
 pub mod frontmatter;
+pub mod graph;
+pub mod highlight;
 pub mod index;
 pub mod markdown;
 pub mod note;
+pub mod paste;
 pub mod plugin_contract;
 pub mod ports;
 pub mod search;
 pub mod settings;
+pub mod suggest;
+pub mod templates;
+pub mod text;
 pub mod vault;
 pub mod workspace;
 
