@@ -17,7 +17,7 @@
 ## Goal
 
 Satisfy our **ADR-First & Spec-First** rule before Wave 2 feature coding begins:
-1. Draft `ADR-0004` evaluating persistent local index cache options under `.dvoix/cache/` (`Proposed` until user selects the winner).
+1. Draft `ADR-0004` evaluating persistent local index cache options under `.painit/cache/` (`Proposed` until user selects the winner).
 2. Author `SPEC-0002` (First-Party Graph View Plugin, target `v0.2.0`) and `SPEC-0003` (First-Party Infinite Canvas Plugin, target `v0.3.0`).
 
 ---
@@ -40,14 +40,14 @@ Do **NOT** create or modify any Rust code or `Cargo.toml` in this plan.
 
 1. **Create branch:** `git checkout -b docs/adr-0004-and-plugin-specs` from up-to-date `main`.
 2. **Draft `docs/adr/0004-persistent-local-index-cache.md` (`Status: Proposed`):**
-   - **Invariant:** Plaintext `.md` files remain the single source of truth; `.dvoix/cache/` MUST be 100% disposable and rebuildable from disk at any time without data loss.
+   - **Invariant:** Plaintext `.md` files remain the single source of truth; `.painit/cache/` MUST be 100% disposable and rebuildable from disk at any time without data loss.
    - **Compare 3 pure-Rust / `deny.toml`-compatible options objectively:**
-     - **Option A — Binary Snapshot + Incremental Digest Cache (`bincode`/`postcard` or `redb`):** Fast cold load, minimal dependencies, pairs cleanly with existing in-memory `VaultIndex` and SHA-256 digests in `dvoix-core`.
+     - **Option A — Binary Snapshot + Incremental Digest Cache (`bincode`/`postcard` or `redb`):** Fast cold load, minimal dependencies, pairs cleanly with existing in-memory `VaultIndex` and SHA-256 digests in `painit-core`.
      - **Option B — `tantivy` Full-Text Search Index + Snapshot:** Best full-text BM25/fuzzy query performance on 10,000+ notes, larger binary/dependency footprint.
      - **Option C — Embedded `SQLite` (FTS5):** Mature full-text + relational backlinks, introduces C FFI (`libsqlite3-sys` bundled C compilation) vs. pure-Rust goals.
    - Include a clear **Recommendation** while leaving `Status: Proposed` so the user can approve the choice before Plan `08` implements it.
 3. **Draft `docs/specs/0002-graph-view-plugin.md` (`Status: Draft`, target `v0.2.0`):**
-   - First-party Wasm plugin built on `dvoix-plugin-host` + 2D Canvas UI primitives (Plan `09`).
+   - First-party Wasm plugin built on `painit-plugin-host` + 2D Canvas UI primitives (Plan `09`).
    - Capabilities requested (`index:query`, `ui:panel`, `commands:register`), global vs. local note neighborhood graph, force-directed layout, `#tag`/orphan/folder filters, zoom/pan, and click-to-open note in active pane.
 4. **Draft `docs/specs/0003-infinite-canvas-plugin.md` (`Status: Draft`, target `v0.3.0`):**
    - First-party Wasm plugin persisting `.canvas` JSON files inside the user's vault.

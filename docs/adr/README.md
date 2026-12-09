@@ -1,6 +1,6 @@
 # Architecture Decision Records (ADRs)
 
-Architecture Decision Records document significant architectural, tooling, and structural decisions made for **dvoix**, along with their context, considered alternatives, and consequences.
+Architecture Decision Records document significant architectural, tooling, and structural decisions made for **painit**, along with their context, considered alternatives, and consequences.
 
 ## ADR Index
 

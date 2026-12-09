@@ -1,6 +1,6 @@
 # Documentation Hub
 
-This directory contains all normative rules, architectural records, product specifications, and planning documents for **dvoix**.
+This directory contains all normative rules, architectural records, product specifications, and planning documents for **painit**.
 
 ## Documentation Map
 

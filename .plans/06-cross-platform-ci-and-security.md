@@ -25,7 +25,7 @@ Extend CI beyond Ubuntu Linux so **Windows** and **macOS** GPUI/platform builds 
 
 Modify **only**:
 - [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
-- Any minimal `#[cfg(target_os = "windows")]` / `#[cfg(target_os = "macos")]` compilation fixes in `crates/dvoix-platform/**` or `crates/dvoix-ui/**` ONLY if the new OS runners expose an actual build/clippy/test failure
+- Any minimal `#[cfg(target_os = "windows")]` / `#[cfg(target_os = "macos")]` compilation fixes in `crates/painit-platform/**` or `crates/painit-ui/**` ONLY if the new OS runners expose an actual build/clippy/test failure
 - [`docs/roadmap.md`](../docs/roadmap.md) & [`CHANGELOG.md`](../CHANGELOG.md)
 
 Do **NOT** add new product features or touch `docs/adr/0004*` / `docs/specs/0002*`.
@@ -42,8 +42,8 @@ Do **NOT** add new product features or touch `docs/adr/0004*` / `docs/specs/0002
    - Run `cargo fmt --all -- --check` once on Linux, and run `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace --all-targets`, and `cargo test --workspace --doc` on all three OSes.
    - Keep `EmbarkStudios/cargo-deny-action@v2` (`check`) active and add a **`rustsec/audit-check@v2`** (or `cargo audit`) security advisory check job/step.
 3. **Verify & fix any Windows/macOS compile issues (if discovered in CI):**
-   - Check `crates/dvoix-platform` (e.g., atomic rename/permissions tests that might be Unix-specific) and `crates/dvoix-ui` (GPUI DirectX/Metal builds).
-   - Keep any OS-specific code cleanly isolated in `crates/dvoix-platform` (never scatter `#[cfg(target_os = ...)]` into `dvoix-core`).
+   - Check `crates/painit-platform` (e.g., atomic rename/permissions tests that might be Unix-specific) and `crates/painit-ui` (GPUI DirectX/Metal builds).
+   - Keep any OS-specific code cleanly isolated in `crates/painit-platform` (never scatter `#[cfg(target_os = ...)]` into `painit-core`).
 4. **Dependabot housekeeping note:**
    - Note in the PR description whether open Dependabot PRs `#1` (`actions/checkout`) and `#2` (`amannn/action-semantic-pull-request`) can be closed/superseded or merged after this PR.
 5. **Update [`CHANGELOG.md`](../CHANGELOG.md)** under `[Unreleased]`.

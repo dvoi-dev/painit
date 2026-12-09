@@ -1,6 +1,6 @@
 # Agent Operational Workflow (SOP)
 
-This Standard Operating Procedure (SOP) governs all AI coding agents operating in the `dvoix` repository. It complements [AGENTS.md](../../AGENTS.md) with concrete step-by-step execution rules.
+This Standard Operating Procedure (SOP) governs all AI coding agents operating in the `painit` repository. It complements [AGENTS.md](../../AGENTS.md) with concrete step-by-step execution rules.
 
 ---
 
@@ -10,7 +10,7 @@ Before editing any file or running generators:
 
 1. **Read the core governance docs:** Review [AGENTS.md](../../AGENTS.md), [docs/rules/engineering-standards.md](engineering-standards.md), [docs/rules/workflow-and-git.md](workflow-and-git.md), and [docs/rules/definition-of-done.md](definition-of-done.md).
 2. **Verify current project phase & boundaries:** Check [docs/roadmap.md](../roadmap.md), [docs/architecture/overview.md](../architecture/overview.md), and the active [Cargo.toml](../../Cargo.toml) workspace layout.
-   - Do not introduce GUI frameworks outside [ADR-0002](../adr/0002-desktop-gui-framework-selection.md) (**GPUI**), plugin runtimes outside [ADR-0003](../adr/0003-plugin-architecture-and-runtime.md) (**Hybrid Wasm + Declarative**), or `gpui`/`wasmtime` dependencies into `dvoix-core`.
+   - Do not introduce GUI frameworks outside [ADR-0002](../adr/0002-desktop-gui-framework-selection.md) (**GPUI**), plugin runtimes outside [ADR-0003](../adr/0003-plugin-architecture-and-runtime.md) (**Hybrid Wasm + Declarative**), or `gpui`/`wasmtime` dependencies into `painit-core`.
 3. **Confirm exact file scope:** Identify the exact list of files you are authorized to create or modify. Do not touch files outside your assignment.
 4. **Inspect existing state:** Run read-only checks (`git status --short`, list target directories, read sibling files) so your terminology, paths, and conventions match existing repository files verbatim.
 
@@ -53,7 +53,7 @@ Before editing any file or running generators:
 ### Drafting a Feature Spec
 1. Check [docs/specs/README.md](../specs/README.md) for the next sequential 4-digit ID.
 2. Copy [docs/specs/0000-template.md](../specs/0000-template.md) into `docs/specs/<NNNN>-<kebab-title>.md`.
-3. Link any prerequisite ADRs, define clear non-goals, specify crate boundaries (`dvoix-core` vs. `dvoix-platform` vs. `dvoix-ui`), and list testable acceptance criteria tied to [definition-of-done.md](definition-of-done.md).
+3. Link any prerequisite ADRs, define clear non-goals, specify crate boundaries (`painit-core` vs. `painit-platform` vs. `painit-ui`), and list testable acceptance criteria tied to [definition-of-done.md](definition-of-done.md).
 4. Update the index in [docs/specs/README.md](../specs/README.md).
 
 ---

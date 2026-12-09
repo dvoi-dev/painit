@@ -1,10 +1,10 @@
-# Contributing to dvoix
+# Contributing to painit
 
-Thank you for your interest in contributing to **dvoix**, a pure-Rust desktop application.
+Thank you for your interest in contributing to **painit**, a pure-Rust desktop application.
 
 > [!NOTE]
 > **Current Status — Phase 3 (Desktop MVP, Active Rust Workspace)**
-> The 5-crate Rust workspace under `crates/` is live, governed by [ADR-0001](docs/adr/0001-repository-structure-and-governance.md), [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md) (**GPUI**), [ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**), and [SPEC-0001](docs/specs/0001-core-note-app-and-plugin-platform.md). Keep `dvoix-core` free of GUI and `wasmtime` dependencies and follow the Rust engineering floor in [Engineering Standards](docs/rules/engineering-standards.md).
+> The 5-crate Rust workspace under `crates/` is live, governed by [ADR-0001](docs/adr/0001-repository-structure-and-governance.md), [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md) (**GPUI**), [ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**), and [SPEC-0001](docs/specs/0001-core-note-app-and-plugin-platform.md). Keep `painit-core` free of GUI and `wasmtime` dependencies and follow the Rust engineering floor in [Engineering Standards](docs/rules/engineering-standards.md).
 
 ## Required Reading
 

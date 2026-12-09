@@ -31,23 +31,23 @@ Describe the end-to-end user interactions, inputs, outputs, and state transition
 ## 4. Edge Cases, Error Handling & Accessibility
 
 - **Invalid input / failure modes:** How errors propagate cleanly without panics (align with [engineering-standards.md](../rules/engineering-standards.md)).
-- **Platform considerations:** Differences across Linux, macOS, and Windows (for `dvoix-platform`).
-- **Accessibility & keyboard navigation:** Focus order, labels, and contrast considerations (for `dvoix-ui`).
+- **Platform considerations:** Differences across Linux, macOS, and Windows (for `painit-platform`).
+- **Accessibility & keyboard navigation:** Focus order, labels, and contrast considerations (for `painit-ui`).
 
 ## 5. Architecture & Crate Impact
 
 Map responsibilities cleanly to the planned workspace layers in [docs/architecture/overview.md](../architecture/overview.md):
 
-- **`dvoix-core`:** Domain types, invariants, state transitions, trait ports (must stay UI-free).
-- **`dvoix-platform`:** OS-specific adapters (if required).
-- **`dvoix-ui`:** Views, user interactions, presentation state (subject to [ADR-0002](../adr/0002-desktop-gui-framework-selection.md)).
-- **`dvoix-app`:** Wiring / startup configuration (if required).
+- **`painit-core`:** Domain types, invariants, state transitions, trait ports (must stay UI-free).
+- **`painit-platform`:** OS-specific adapters (if required).
+- **`painit-ui`:** Views, user interactions, presentation state (subject to [ADR-0002](../adr/0002-desktop-gui-framework-selection.md)).
+- **`painit-app`:** Wiring / startup configuration (if required).
 
 ## 6. Acceptance Criteria & Verification Plan
 
 All boxes must be verifiable before marking this spec **Implemented** per [definition-of-done.md](../rules/definition-of-done.md):
 
-- [ ] Unit tests in `dvoix-core` cover domain logic and edge cases.
+- [ ] Unit tests in `painit-core` cover domain logic and edge cases.
 - [ ] Integration / cross-crate tests verify end-to-end behavior.
 - [ ] Zero production `.unwrap()`, `.expect()`, `panic!`, or boolean function parameters introduced.
 - [ ] Documentation and `CHANGELOG.md` updated if user-facing behavior changed.

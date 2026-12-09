@@ -1,6 +1,6 @@
 # Workflow and Git Standards
 
-This document defines how work is planned, branched, committed, reviewed, and merged in `dvoix`.
+This document defines how work is planned, branched, committed, reviewed, and merged in `painit`.
 
 ---
 
@@ -94,7 +94,7 @@ This exact 11-type list is enforced on PR titles by [.github/workflows/pr-hygien
 
 ## 7. Versioning and Release Policy
 
-**dvoix** follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) with the following binding rules:
+**painit** follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) with the following binding rules:
 
 1. **Lockstep Workspace Version:**
    - All core workspace crates share a single version via `[workspace.package].version` in the root [Cargo.toml](../../Cargo.toml) (`MAJOR.MINOR.PATCH`, optional `-rc.N` prerelease suffix). Independent version drift across core workspace crates is not allowed.
@@ -106,11 +106,11 @@ This exact 11-type list is enforced on PR titles by [.github/workflows/pr-hygien
    - **`MAJOR.MINOR.0`:** Backward-compatible new features (`feat`).
    - **`MAJOR.MINOR.PATCH`:** Backward-compatible bugfixes and security patches (`fix`).
 4. **Decoupled Plugin API Version (`api_version`):**
-   - The hybrid plugin host contract ([wit/dvoix-plugin.wit](../../crates/dvoix-plugin-host/wit/dvoix-plugin.wit) and `api_version` in `plugin.toml`) carries its own independent SemVer contract version (for example `0.1`, `0.2`, `1.0`).
+   - The hybrid plugin host contract ([wit/painit-plugin.wit](../../crates/painit-plugin-host/wit/painit-plugin.wit) and `api_version` in `plugin.toml`) carries its own independent SemVer contract version (for example `0.1`, `0.2`, `1.0`).
    - Application patch releases (`0.1.0` -> `0.1.1`) MUST NOT break compatible plugins. Breaking changes to the WIT interface require an accepted ADR update and an explicit `api_version` bump.
 5. **Wave 2 Release Targets:**
    - **`v0.1.0` (Daily-Driver Release):** Phase 3 MVP + multi-OS CI & `cargo-audit` + persistent index cache (`ADR-0004`) + daily-driver UX polish + Phase 4 desktop packaging.
-   - **`v0.2.0` (Plugin SDK & Graph View):** `dvoix-plugin-sdk` + declarative 2D canvas primitives + first-party Graph View plugin (`SPEC-0002`).
+   - **`v0.2.0` (Plugin SDK & Graph View):** `painit-plugin-sdk` + declarative 2D canvas primitives + first-party Graph View plugin (`SPEC-0002`).
    - **`v0.3.0` (Infinite Canvas):** First-party Infinite Canvas plugin (`SPEC-0003`).
 6. **Mandatory Release Procedure (Never Skip):**
    - Open a dedicated release PR (`chore/release-vX.Y.Z`) that updates `[workspace.package].version` in [Cargo.toml](../../Cargo.toml), refreshes `Cargo.lock`, and promotes `[Unreleased]` in [CHANGELOG.md](../../CHANGELOG.md) to `## [X.Y.Z] - YYYY-MM-DD` (plus a fresh `## [Unreleased]` heading).

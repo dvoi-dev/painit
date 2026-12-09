@@ -1,7 +1,7 @@
 # Plan 10 — First-Party Plugin #1: Graph View (`v0.2.0`)
 
 - **Branch:** `feat/plugin-graph-view` (create from `main`)
-- **Depends On:** Plan `07` (`SPEC-0002` Approved) and Plan `09` (`dvoix-plugin-sdk` + 2D Canvas Primitives)
+- **Depends On:** Plan `07` (`SPEC-0002` Approved) and Plan `09` (`painit-plugin-sdk` + 2D Canvas Primitives)
 - **Parallel With:** Plan `11` (`feat/plugin-infinite-canvas`)
 - **Target Release:** `v0.2.0`
 - **Governing Docs:**
@@ -15,7 +15,7 @@
 
 ## Goal
 
-Implement **Graph View** (`SPEC-0002`) as **dvoix**'s first full first-party WebAssembly plugin built with `dvoix-plugin-sdk`, validating our hybrid plugin architecture and 2D declarative canvas primitives end-to-end.
+Implement **Graph View** (`SPEC-0002`) as **painit**'s first full first-party WebAssembly plugin built with `painit-plugin-sdk`, validating our hybrid plugin architecture and 2D declarative canvas primitives end-to-end.
 
 ---
 
@@ -23,12 +23,12 @@ Implement **Graph View** (`SPEC-0002`) as **dvoix**'s first full first-party Web
 
 Create/modify **only**:
 - `plugins/graph-view/{Cargo.toml,plugin.toml,src/**}` (first-party Wasm plugin crate)
-- Bundling/registration hook in `crates/dvoix-app` (or `assets/plugins/`) to load built-in first-party plugins cleanly
+- Bundling/registration hook in `crates/painit-app` (or `assets/plugins/`) to load built-in first-party plugins cleanly
 - `tests/plugin_graph_view.rs`
 - `docs/specs/0002-graph-view-plugin.md` (mark `Implemented` once verified)
 - [`CHANGELOG.md`](../CHANGELOG.md)
 
-Do **NOT** leak Graph View logic into `dvoix-core` or `dvoix-ui`.
+Do **NOT** leak Graph View logic into `painit-core` or `painit-ui`.
 
 ---
 
@@ -44,7 +44,7 @@ Do **NOT** leak Graph View logic into `dvoix-core` or `dvoix-ui`.
    - Register Command Palette actions (`Graph: Open Global Graph`, `Graph: Open Local Graph`).
 4. **Tests:**
    - Unit tests for graph layout, filtering, and orphan detection.
-   - Integration test executing the compiled `.wasm` component inside `dvoix-plugin-host` and verifying bounded `CanvasScene` output + click navigation intent.
+   - Integration test executing the compiled `.wasm` component inside `painit-plugin-host` and verifying bounded `CanvasScene` output + click navigation intent.
 
 ---
 

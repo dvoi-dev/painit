@@ -1,12 +1,12 @@
 name: Bug Report
-description: Report a defect, crash, or unexpected behavior in dvoix
+description: Report a defect, crash, or unexpected behavior in painit
 title: "fix: "
 labels: ["bug", "triage"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thank you for reporting a bug in **dvoix**. Please fill out all relevant sections so maintainers can reproduce and diagnose the issue.
+        Thank you for reporting a bug in **painit**. Please fill out all relevant sections so maintainers can reproduce and diagnose the issue.
         For security vulnerabilities, do **not** open a public issue—use [GitHub Security Advisories](https://github.com/dvoi-dev/dvoix/security/advisories/new) instead.
 
   - type: textarea
@@ -24,7 +24,7 @@ body:
       label: Steps to Reproduce
       description: Minimal, deterministic steps to trigger the issue.
       placeholder: |
-        1. Launch dvoix...
+        1. Launch painit...
         2. Trigger action...
         3. Observe behavior...
     validations:
@@ -61,7 +61,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: dvoix Version / Commit SHA & Rust Toolchain
+      label: painit Version / Commit SHA & Rust Toolchain
       description: Provide the release tag or git commit SHA, and `rustc --version` if building from source.
       placeholder: "e.g., main@abc1234 / rustc 1.xx.x"
     validations:

@@ -1,6 +1,6 @@
 # Product & Feature Specifications
 
-Specifications in this directory define **what** **dvoix** does—user workflows, functional requirements, edge cases, non-goals, and acceptance criteria—before implementation begins.
+Specifications in this directory define **what** **painit** does—user workflows, functional requirements, edge cases, non-goals, and acceptance criteria—before implementation begins.
 
 ## Spec Index
 
@@ -32,6 +32,6 @@ Specifications in this directory define **what** **dvoix** does—user workflows
 ## Related Documents
 
 - [ADR Index](../adr/README.md) — Architectural decisions supporting specs
-- [Architecture Overview](../architecture/overview.md) — Crate boundaries (`dvoix-core`, `dvoix-platform`, `dvoix-ui`, `dvoix-app`)
+- [Architecture Overview](../architecture/overview.md) — Crate boundaries (`painit-core`, `painit-platform`, `painit-ui`, `painit-app`)
 - [Workflow & Git](../rules/workflow-and-git.md) — Branching and Conventional Commits
 - [Definition of Done](../rules/definition-of-done.md) — Verification gates before marking a spec `Implemented`

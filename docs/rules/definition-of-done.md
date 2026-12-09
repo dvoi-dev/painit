@@ -28,7 +28,7 @@ A Pull Request is **Done** only when it satisfies the Universal Baseline and eve
 ## 3. Feature PRs (Phase 2+)
 
 - [ ] **ADR & Spec linked:** Governing `Accepted` ADR(s) and approved Spec in [docs/specs/](../specs/README.md) are linked and all acceptance criteria are met.
-- [ ] **Crate boundaries intact:** `dvoix-core` remains strictly UI-free, OS-GUI-free, and `wasmtime`-free per [docs/architecture/overview.md](../architecture/overview.md), and `dvoix-plugin-host` has zero `gpui` dependencies.
+- [ ] **Crate boundaries intact:** `painit-core` remains strictly UI-free, OS-GUI-free, and `wasmtime`-free per [docs/architecture/overview.md](../architecture/overview.md), and `painit-plugin-host` has zero `gpui` dependencies.
 - [ ] **Rust engineering floor satisfied:**
   - Zero production `.unwrap()`, `.expect()`, `panic!`, or `dbg!()`.
   - Zero boolean function parameters (`max-fn-params-bools = 0`).

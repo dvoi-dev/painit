@@ -7,9 +7,9 @@
 
 ## Context
 
-**dvoix** is a local-first, plugin-based, pure-Rust desktop Markdown note-taking application ([SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md)). Per [ADR-0001](0001-repository-structure-and-governance.md) and [docs/roadmap.md](../roadmap.md), the desktop GUI stack shapes `crates/dvoix-ui`, `crates/dvoix-app`, Markdown editor rendering, split-pane layout, plugin-contributed views, asset bundling, accessibility, and cross-platform packaging.
+**painit** is a local-first, plugin-based, pure-Rust desktop Markdown note-taking application ([SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md)). Per [ADR-0001](0001-repository-structure-and-governance.md) and [docs/roadmap.md](../roadmap.md), the desktop GUI stack shapes `crates/painit-ui`, `crates/painit-app`, Markdown editor rendering, split-pane layout, plugin-contributed views, asset bundling, accessibility, and cross-platform packaging.
 
-> **Decision Recorded:** **GPUI** (`Apache-2.0`) is accepted as the desktop GUI framework for **dvoix**, unblocking Phase 2 workspace bootstrapping. All GPUI types remain isolated inside `crates/dvoix-ui` and `crates/dvoix-app` so `crates/dvoix-core` stays 100% UI-free.
+> **Decision Recorded:** **GPUI** (`Apache-2.0`) is accepted as the desktop GUI framework for **painit**, unblocking Phase 2 workspace bootstrapping. All GPUI types remain isolated inside `crates/painit-ui` and `crates/painit-app` so `crates/painit-core` stays 100% UI-free.
 
 ## Decision Drivers
 
@@ -17,7 +17,7 @@
 2. **Linux-first fidelity + cross-platform desktop reach:** Primary development and runtime quality on **Linux (Wayland and X11)**—including HiDPI/fractional scaling, clipboard, and international IME/Unicode input—while cleanly supporting **Windows** and **macOS**.
 3. **Rich Markdown & text-editing ergonomics:** Smooth scrolling on large notes, precise multi-line cursor/selection behavior, inline live-preview formatting, custom styling, and reliable Unicode/font fallback.
 4. **Workspace & plugin UI composability:** Clean support for file trees, multi-tab split panes, a fuzzy Command Palette, custom future canvases (e.g., post-MVP Graph View / Canvas plugins), and runtime rendering of host-controlled declarative plugin UI primitives ([ADR-0003](0003-plugin-architecture-and-runtime.md)).
-5. **Architecture isolation:** Must integrate cleanly inside `dvoix-ui` and `dvoix-app` while keeping `dvoix-core` 100% free of GUI/windowing dependencies ([docs/architecture/overview.md](../architecture/overview.md)).
+5. **Architecture isolation:** Must integrate cleanly inside `painit-ui` and `painit-app` while keeping `painit-core` 100% free of GUI/windowing dependencies ([docs/architecture/overview.md](../architecture/overview.md)).
 6. **Engineering floor & license compliance:** Compatible with `rustfmt.toml`, `clippy.toml` (`max-fn-params-bools = 0`, zero prod `.unwrap()`), and allowed licenses in [deny.toml](../../deny.toml).
 7. **Accessibility & testability:** Screen-reader / accessibility tree support (e.g., AccessKit integration), full keyboard navigation, and deterministic headless testing of presentation state in CI.
 
@@ -34,14 +34,14 @@ Each candidate selected for prototyping in Phase 1 is scored against the criteri
 | Text Editor & Markdown Live Preview | High | Multi-line selection, IME composition, custom font shaping, smooth large-file scroll |
 | Split Panes, Palette & Plugin Views | High | Ergonomics for dynamic split panes, tabs, and host-driven plugin UI nodes |
 | Accessibility (a11y) | High | Native or AccessKit tree integration and predictable keyboard focus traversal |
-| State & Core Decoupling | High | Clean separation from `dvoix-core` commands/events without leaking widget types |
+| State & Core Decoupling | High | Clean separation from `painit-core` commands/events without leaking widget types |
 | Rendering & Fallback | Medium | GPU backend stability plus software/headless fallback behavior on VMs/CI |
 | Ecosystem, Maintenance & Crate Packaging | Medium | Crates.io availability, release stability, API churn risk, compile times |
 | UI Testing Story | Medium | Headless state/snapshot/widget testing support in CI |
 
 ## Candidate Evaluation Matrix (Phase 1 Assessment)
 
-No candidate is selected or locked in yet. The matrix below summarizes the current architectural trade-offs for **dvoix** ([SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md)):
+No candidate is selected or locked in yet. The matrix below summarizes the current architectural trade-offs for **painit** ([SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md)):
 
 | Candidate | Architecture Model | Pure-Rust & Packaging | License Check (`deny.toml`) | Linux (Wayland/X11) & Win/macOS | Text Editing, Markdown & Plugin UI Fit | Key Risks / Trade-Offs |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -54,24 +54,33 @@ No candidate is selected or locked in yet. The matrix below summarizes the curre
 
 ## Decision
 
-**Accepted: GPUI** (`gpui` on crates.io, `Apache-2.0`, GPU-accelerated pure-Rust UI framework using Vulkan on Linux Wayland/X11, Metal on macOS, and DirectX on Windows).
+**Accepted: GPUI** (`gpui`, `Apache-2.0`, GPU-accelerated pure-Rust UI framework using Vulkan on Linux Wayland/X11, Metal on macOS, and DirectX on Windows).
 
 ### Rationale
 
 1. **Purpose-built for text-heavy editor workspaces:** Originating in the Zed editor, GPUI is engineered around high-FPS text rendering, smooth scrolling on large files, split panes, tabs, and keyboard-driven Command Palettes—matching [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md) directly.
 2. **Linux Wayland & X11 primary focus + cross-platform reach:** GPUI targets native Linux Wayland and X11 via Vulkan alongside Metal on macOS and DirectX on Windows without any browser/WebView runtime.
-3. **Clean license compatibility:** Upstream `gpui` (`0.2.2` on crates.io) is `Apache-2.0`, matching the permissive allowlist in [deny.toml](../../deny.toml).
-4. **Architecture isolation:** GPUI integrates cleanly within `crates/dvoix-ui` and `crates/dvoix-app`, while `crates/dvoix-core` remains 100% free of windowing, graphics, and widget dependencies.
+3. **Clean license compatibility:** Upstream `gpui` is `Apache-2.0`, matching the permissive allowlist in [deny.toml](../../deny.toml).
+4. **Architecture isolation:** GPUI integrates cleanly within `crates/painit-ui` and `crates/painit-app`, while `crates/painit-core` remains 100% free of windowing, graphics, and widget dependencies.
 
-### Phase 2 Packaging Guardrail
+### Packaging Guardrail
 
-The Phase 2 bootstrap resolved this guardrail as follows:
-- The workspace uses the single upstream `gpui` `0.2.2` crate line; no `gpui-component` or fork is mixed in.
-- The full transitive tree was verified with `cargo deny check` against [deny.toml](../../deny.toml), and Linux Wayland and X11 window creation were smoke-tested (open, close, exit `0`). Fractional HiDPI, IME input, and Windows/macOS parity remain Phase 3 checks.
+The Phase 2 bootstrap resolved this guardrail with the crates.io release, and
+Phase 3 now tracks the latest Zed GPUI:
+- The workspace pins `gpui` and `gpui_platform` to the same revision of
+  `https://github.com/zed-industries/gpui`, Zed's split GPUI repository. The
+  revision is bumped deliberately; no `gpui-component` or third-party fork is
+  mixed in. Tracking Zed HEAD keeps Scoria's MIT-licensed UI code portable
+  with minimal adaptation.
+- [deny.toml](../../deny.toml) permits the `zed-industries/gpui` Git source
+  explicitly. The full transitive tree is verified with `cargo deny check`,
+  and Linux Wayland and X11 window creation are smoke-tested (open, close,
+  exit `0`). Fractional HiDPI, IME input, and Windows/macOS parity remain
+  Phase 3 checks.
 
 ### License Exception (Phase 2)
 
-GPUI `0.2.2` pulls three unmodified `MPL-2.0` crates that cannot be replaced without abandoning the accepted GUI stack: `option-ext` (path helper used by `directories`), `dwrote` (Windows font backend), and `cbindgen` (build-only code generator). [deny.toml](../../deny.toml) grants scoped `[[licenses.exceptions]]` for exactly these crates instead of allowing `MPL-2.0` globally. `CC0-1.0` and `NCSA` crates in the same tree are permissive/public-domain and are globally allowed. This is the explicit ADR exception required by the license-compliance criterion above.
+GPUI pulls three unmodified `MPL-2.0` crates that cannot be replaced without abandoning the accepted GUI stack: `option-ext` (path helper used by `directories`), `dwrote` (Windows font backend), and `cbindgen` (build-only code generator). [deny.toml](../../deny.toml) grants scoped `[[licenses.exceptions]]` for exactly these crates instead of allowing `MPL-2.0` globally. `CC0-1.0` and `NCSA` crates in the same tree are permissive/public-domain and are globally allowed. This is the explicit ADR exception required by the license-compliance criterion above.
 
 ### Rejected Alternatives Summary
 
@@ -84,16 +93,16 @@ GPUI `0.2.2` pulls three unmodified `MPL-2.0` crates that cannot be replaced wit
 ## Consequences
 
 ### Positive
-- Aligns `dvoix-ui` with a pure-Rust, GPU-accelerated UI engine proven in high-throughput text editing on Linux Wayland/X11, macOS, and Windows.
+- Aligns `painit-ui` with a pure-Rust, GPU-accelerated UI engine proven in high-throughput text editing on Linux Wayland/X11, macOS, and Windows.
 - Unblocks **Phase 2 (Rust Workspace Bootstrap)** in [docs/roadmap.md](../roadmap.md).
 
 ### Negative / Trade-offs
 - Requires Vulkan drivers/headers on Linux build and runtime environments and careful attention to Windows DirectX edge cases and standalone crate version upgrades.
-- Declarative host UI primitives from [ADR-0003](0003-plugin-architecture-and-runtime.md) must be mapped cleanly to GPUI views inside `dvoix-ui` so plugins never couple to GPUI internals.
+- Declarative host UI primitives from [ADR-0003](0003-plugin-architecture-and-runtime.md) must be mapped cleanly to GPUI views inside `painit-ui` so plugins never couple to GPUI internals.
 
 ### Follow-Up Actions
 - [x] Review and approve [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md).
 - [x] Align this decision with [ADR-0003](0003-plugin-architecture-and-runtime.md) (declarative plugin UI primitive rendering).
-- [x] Bootstrap `crates/dvoix-ui` and `crates/dvoix-app` with `gpui` in Phase 2, select single GPUI crate line (`gpui` vs. `gpui-component`), and verify `cargo deny check` against [deny.toml](../../deny.toml).
+- [x] Bootstrap `crates/painit-ui` and `crates/painit-app` with `gpui` in Phase 2, select single GPUI crate line (`gpui` vs. `gpui-component`), and verify `cargo deny check` against [deny.toml](../../deny.toml).
 - [x] Run Linux Wayland and X11 launch smoke checks during Phase 2 (window opens, closes, exit `0`).
 - [ ] Verify fractional HiDPI, IME input, and Windows/macOS parity during Phase 3.

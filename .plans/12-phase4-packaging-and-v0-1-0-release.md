@@ -15,14 +15,14 @@
 
 ## Goal
 
-Prepare **dvoix** for public desktop distribution and ship **`v0.1.0` (Daily-Driver Release)** with official application branding/desktop metadata, repeatable packaging for **Linux** (Arch `PKGBUILD` + AppImage), **Windows**, and **macOS**, automated tag-driven GitHub Releases with SHA-256 checksums, and strict compliance with the Versioning & Release Policy.
+Prepare **painit** for public desktop distribution and ship **`v0.1.0` (Daily-Driver Release)** with official application branding/desktop metadata, repeatable packaging for **Linux** (Arch `PKGBUILD` + AppImage), **Windows**, and **macOS**, automated tag-driven GitHub Releases with SHA-256 checksums, and strict compliance with the Versioning & Release Policy.
 
 ---
 
 ## Owned Files (Scope Boundary)
 
 Create/modify **only**:
-- `assets/icons/**` & `assets/linux/{dvoix.desktop,dev.dvoi.dvoix.metainfo.xml}`
+- `assets/icons/**` & `assets/linux/{painit.desktop,dev.dvoi.painit.metainfo.xml}`
 - `packaging/{arch/PKGBUILD,linux/...,windows/...,macos/...}`
 - `.github/workflows/release.yml`
 - [`Cargo.toml`](../Cargo.toml) (`[workspace.package].version` in release PR) & `Cargo.lock`
@@ -34,8 +34,8 @@ Create/modify **only**:
 
 1. **Desktop Branding & Linux Metadata (`assets/`):**
    - Add crisp SVG/PNG application icons in `assets/icons/`.
-   - Add `dvoix.desktop` (with `StartupWMClass=dvoix`, MIME/markdown association optional) and AppStream `dev.dvoi.dvoix.metainfo.xml` under `assets/linux/`.
-   - Embed icon/metadata cleanly in `dvoix-app` where appropriate for Linux/Windows/macOS.
+   - Add `painit.desktop` (with `StartupWMClass=painit`, MIME/markdown association optional) and AppStream `dev.dvoi.painit.metainfo.xml` under `assets/linux/`.
+   - Embed icon/metadata cleanly in `painit-app` where appropriate for Linux/Windows/macOS.
 2. **Packaging Definitions (`packaging/`):**
    - **Linux (Primary):** Arch Linux `PKGBUILD` + AppImage build script (`linuxdeploy` / `appimagetool`).
    - **Windows:** Release `.zip` / `.msi` (`cargo-wix` or structured archive).
@@ -59,7 +59,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-targets
 cargo test --workspace --doc
 cargo deny check
-cargo build --release -p dvoix-app
+cargo build --release -p painit-app
 ```
 
 Plus clean-machine smoke check launching the packaged Linux binary/AppImage under Wayland and X11!
