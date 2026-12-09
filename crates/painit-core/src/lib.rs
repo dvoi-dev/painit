@@ -1,0 +1,114 @@
+//! Pure domain types, errors, and service ports for `painit`.
+//!
+//! This crate stays free of GUI, OS-GUI, WebAssembly runtime, and filesystem
+//! dependencies so the domain can be tested headlessly. Platform adapters
+//! implement the traits in [`ports`], while the UI consumes the state models in
+//! [`workspace`], [`index`], and [`markdown`].
+
+pub mod conflict;
+pub mod error;
+pub mod frontmatter;
+pub mod index;
+pub mod markdown;
+pub mod note;
+pub mod obsidian;
+pub mod plugin_contract;
+pub mod ports;
+pub mod search;
+pub mod vault;
+pub mod workspace;
+
+pub use conflict::{ConflictTracker, LinkReplacement, NoteUpdate, RenamePlan, plan_rename};
+pub use error::{
+    ConflictError, IndexError, ParseError, PluginContractError, VaultError, WorkspaceError,
+};
+pub use frontmatter::{Frontmatter, MetadataValue, SplitDocument, parse_yaml, split_document};
+pub use index::{
+    Backlink, CaseSensitivity, IndexedNote, MatchField, NoteSummary, SearchHit, SearchQuery,
+    VaultIndex,
+};
+pub use markdown::{
+    Document, Heading, HeadingLevel, ParseWarning, Tag, TagSource, WarningKind, WikiLink,
+};
+pub use note::{ContentDigest, Note, NoteContent, NoteId, NotePath, VaultId};
+pub use obsidian::{
+    AppConfig, AppearanceConfig, BackgroundStyle, Bookmark, Bookmarks, Canvas, ConfigError,
+    CorePlugin, CorePlugins, DEFAULT_CONFIG_DIR, Edge, EndStyle, Hotkey, Hotkeys, Node, NodeType,
+    Side,
+};
+pub use plugin_contract::{
+    ButtonState, Capability, CapabilityGrant, CapabilitySet, CommandId, CommandRegistration,
+    CommandRegistry, DeclarativeUiNode, LifecycleEvent, LifecyclePayload, ListStyle,
+    MarkdownTransformHook, PLUGIN_API_VERSION, PluginId, PluginManifest, StackDirection, TextRole,
+    UiEvent, UiPanel,
+};
+pub use ports::{
+    NoteFileMetadata, PathError, PlatformPaths, ResyncRequirement, VaultChange, VaultChangeBatch,
+    VaultChangeSource, VaultScanner, VaultStorage,
+};
+pub use search::{
+    FullTextQuery, FuzzyMatch, MAX_SNIPPET_LINES, MAX_SWITCH_RESULTS, MatchLine, SearchDocument,
+    SearchField, SearchIndex, SearchResult, SwitcherCandidate, SwitcherItem, SwitcherKind,
+    fuzzy_match, fuzzy_match_path, match_lines, rank_switcher, simple_search,
+    switcher_create_target,
+};
+pub use vault::Vault;
+pub use workspace::{
+    CursorPosition, DirtyState, EditHistory, Pane, PaneId, PaneNode, SplitAxis, SplitContainer,
+    Tab, TabDirection, TabId, ViewMode, Workspace,
+};
+
+/// Human-readable application name shared by every crate.
+pub const APP_NAME: &str = "painit";
+
+/// Static application metadata shared by every `painit` crate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppMetadata {
+    name: &'static str,
+    version: &'static str,
+}
+
+impl AppMetadata {
+    /// Creates metadata from a static name and semantic version string.
+    #[must_use]
+    pub const fn new(name: &'static str, version: &'static str) -> Self {
+        Self { name, version }
+    }
+
+    /// Returns the metadata for the crate currently being compiled.
+    #[must_use]
+    pub const fn current() -> Self {
+        Self::new(APP_NAME, env!("CARGO_PKG_VERSION"))
+    }
+
+    /// Returns the application name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Returns the application version.
+    #[must_use]
+    pub const fn version(&self) -> &'static str {
+        self.version
+    }
+}
+
+impl Default for AppMetadata {
+    fn default() -> Self {
+        Self::current()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{APP_NAME, AppMetadata};
+
+    #[test]
+    fn app_metadata_exposes_name_and_version() {
+        let metadata = AppMetadata::current();
+
+        assert_eq!(metadata.name(), APP_NAME);
+        assert_eq!(metadata.version(), env!("CARGO_PKG_VERSION"));
+    }
+}

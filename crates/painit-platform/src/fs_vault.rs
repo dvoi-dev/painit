@@ -1,0 +1,1493 @@
+//! Crash-safe filesystem storage and recursive vault scanning.
+//!
+//! [`FsVault`] implements the synchronous [`VaultStorage`] and [`VaultScanner`]
+//! ports. Callers run these methods on a blocking worker, never inside a GPUI
+//! render callback and never inside an `async fn`.
+//!
+//! Writes follow the same-directory temporary file, `sync_all`, atomic rename
+//! sequence. Scans skip `.git` and `.painit`, guard against symlink cycles, and
+//! report permission, non-UTF-8, and escaped-symlink problems as non-fatal
+//! diagnostics. Storage operations additionally refuse symlinked parents and
+//! symlinked targets, so a vault entry can never read, write, rename, or delete
+//! content outside the canonical vault root.
+//!
+//! [`FsVault::scan_report`] preserves those diagnostics and returns partial
+//! results. The portable [`VaultScanner::scan`] trait fails with
+//! [`VaultError::Io`] when an entry could not be read, so trait-only callers
+//! cannot mistake unreadable notes for deletions.
+
+use std::collections::HashSet;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use painit_core::{
+    ContentDigest, NoteContent, NoteFileMetadata, NotePath, VaultError, VaultScanner, VaultStorage,
+};
+use tracing::warn;
+
+use crate::error::PlatformError;
+
+/// Directory names that hold application-internal data and must never be
+/// scanned as notes.
+const INTERNAL_DIRECTORIES: [&str; 2] = [".git", ".painit"];
+
+/// Maximum directory nesting depth accepted by the scanner.
+///
+/// The limit is defence in depth against pathological trees; symlink cycles are
+/// detected independently through canonical directory tracking.
+const MAX_SCAN_DEPTH: usize = 64;
+
+/// Whether directory traversal may create missing vault directories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DirOpenMode {
+    /// Every parent directory must already exist.
+    ExistingOnly,
+    /// Missing parent directories are created inside the vault root.
+    CreateIfMissing,
+}
+
+/// Validated layout of a vault directory.
+///
+/// The root is canonicalized at construction so later containment checks cannot
+/// be confused by a relative path or a symlinked vault entry point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultLayout {
+    root: PathBuf,
+}
+
+impl VaultLayout {
+    /// Validates and canonicalizes a vault root.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlatformError::InvalidVaultRoot`] when `root` is empty or not a
+    /// directory, and [`PlatformError::Io`] when the root cannot be resolved.
+    pub fn new(root: impl Into<PathBuf>) -> Result<Self, PlatformError> {
+        let root = root.into();
+        if root.as_os_str().is_empty() {
+            return Err(PlatformError::InvalidVaultRoot {
+                path: root,
+                reason: "vault root must not be empty",
+            });
+        }
+        let metadata = fs::metadata(&root)
+            .map_err(|error| PlatformError::io("read vault root metadata", &error))?;
+        if !metadata.is_dir() {
+            return Err(PlatformError::InvalidVaultRoot {
+                path: root,
+                reason: "vault root must be a directory",
+            });
+        }
+        let root = fs::canonicalize(&root)
+            .map_err(|error| PlatformError::io("resolve vault root", &error))?;
+        Ok(Self { root })
+    }
+
+    /// Creates a vault root when it does not exist and initializes its metadata
+    /// directories.
+    ///
+    /// The root is validated with [`VaultLayout::new`] before any directory is
+    /// created, so an existing regular file, a dangling symlink, or a symlink
+    /// that does not resolve to a directory is rejected instead of being
+    /// overwritten.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlatformError::InvalidVaultRoot`] when `root` is empty or not a
+    /// directory, [`PlatformError::VaultPathEscape`] when a `.painit` component
+    /// resolves outside the vault, and [`PlatformError::Io`] when the root or
+    /// metadata directories cannot be created or resolved.
+    pub fn create(root: impl Into<PathBuf>) -> Result<Self, PlatformError> {
+        let root = root.into();
+        if root.as_os_str().is_empty() {
+            return Err(PlatformError::InvalidVaultRoot {
+                path: root,
+                reason: "vault root must not be empty",
+            });
+        }
+
+        match fs::symlink_metadata(&root) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    match fs::metadata(&root) {
+                        Ok(target) if target.is_dir() => {}
+                        Ok(_) => {
+                            return Err(PlatformError::InvalidVaultRoot {
+                                path: root,
+                                reason: "vault root symlink must resolve to a directory",
+                            });
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                            return Err(PlatformError::InvalidVaultRoot {
+                                path: root,
+                                reason: "vault root symlink does not resolve",
+                            });
+                        }
+                        Err(error) => {
+                            return Err(PlatformError::io("resolve vault root symlink", &error));
+                        }
+                    }
+                } else if !metadata.is_dir() {
+                    return Err(PlatformError::InvalidVaultRoot {
+                        path: root,
+                        reason: "vault root must be a directory",
+                    });
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(&root)
+                    .map_err(|error| PlatformError::io("create vault root", &error))?;
+            }
+            Err(error) => {
+                return Err(PlatformError::io("read vault root metadata", &error));
+            }
+        }
+
+        let layout = Self::new(root)?;
+        layout.ensure_directories()?;
+        Ok(layout)
+    }
+
+    /// Returns the canonical vault root.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Returns the vault metadata directory (`<vault>/.painit`).
+    #[must_use]
+    pub fn metadata_dir(&self) -> PathBuf {
+        self.root.join(".painit")
+    }
+
+    /// Returns the vault-local plugin directory (`<vault>/.painit/plugins`).
+    #[must_use]
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.metadata_dir().join("plugins")
+    }
+
+    /// Creates the metadata and plugin directories after verifying that every
+    /// existing component stays inside the vault root.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlatformError::VaultPathEscape`] when a symlinked `.painit`
+    /// component resolves outside the vault, and [`PlatformError::Io`] when the
+    /// directories cannot be created or resolved.
+    pub fn ensure_directories(&self) -> Result<(), PlatformError> {
+        ensure_layout_directories(&self.root)
+    }
+
+    /// Resolves the nearest existing ancestor of `path` and verifies that it
+    /// stays inside the vault root.
+    ///
+    /// This accepts not-yet-created paths, which lets callers validate a target
+    /// before creating its parent directories.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlatformError::VaultPathEscape`] when the resolved ancestor
+    /// leaves the vault, and [`PlatformError::Io`] when resolution fails for
+    /// reasons other than the path not existing yet.
+    pub fn ensure_inside(&self, path: &Path) -> Result<(), PlatformError> {
+        let candidate = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.root.join(path)
+        };
+        let mut current = candidate.as_path();
+        loop {
+            match fs::canonicalize(current) {
+                Ok(canonical) => {
+                    return if canonical.starts_with(&self.root) {
+                        Ok(())
+                    } else {
+                        Err(PlatformError::VaultPathEscape { path: canonical })
+                    };
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    if fs::symlink_metadata(current)
+                        .is_ok_and(|metadata| metadata.file_type().is_symlink())
+                    {
+                        return Err(PlatformError::VaultPathEscape {
+                            path: current.to_path_buf(),
+                        });
+                    }
+                    current = current
+                        .parent()
+                        .ok_or_else(|| PlatformError::VaultPathEscape {
+                            path: candidate.clone(),
+                        })?;
+                }
+                Err(error) => {
+                    return Err(PlatformError::io("resolve vault path", &error));
+                }
+            }
+        }
+    }
+}
+
+/// Typed, non-fatal problem encountered while scanning a vault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FileDiagnosticKind {
+    /// The scanner was not allowed to read a directory or entry.
+    PermissionDenied,
+    /// A file or directory name was not valid UTF-8.
+    NonUtf8Path,
+    /// A `.md` file did not satisfy [`NotePath`] invariants.
+    InvalidNotePath,
+    /// A symlink cycle or already-visited directory was encountered.
+    SymlinkLoop,
+    /// A symlink resolved outside the vault root.
+    EscapedSymlink,
+    /// The directory tree exceeded [`MAX_SCAN_DEPTH`].
+    DepthLimit,
+    /// Another filesystem error occurred for this individual entry.
+    Io,
+}
+
+impl FileDiagnosticKind {
+    /// Returns a short stable label for logs and UI diagnostics.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::PermissionDenied => "permission denied",
+            Self::NonUtf8Path => "non-UTF-8 path",
+            Self::InvalidNotePath => "invalid note path",
+            Self::SymlinkLoop => "symlink loop",
+            Self::EscapedSymlink => "escaped symlink",
+            Self::DepthLimit => "depth limit",
+            Self::Io => "I/O error",
+        }
+    }
+}
+
+/// A non-fatal problem reported for a single scanned entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileDiagnostic {
+    path: PathBuf,
+    kind: FileDiagnosticKind,
+    message: String,
+}
+
+impl FileDiagnostic {
+    fn new(path: PathBuf, kind: FileDiagnosticKind, message: impl Into<String>) -> Self {
+        Self {
+            path,
+            kind,
+            message: message.into(),
+        }
+    }
+
+    fn from_io(path: PathBuf, error: &io::Error) -> Self {
+        let kind = if error.kind() == io::ErrorKind::PermissionDenied {
+            FileDiagnosticKind::PermissionDenied
+        } else {
+            FileDiagnosticKind::Io
+        };
+        Self::new(path, kind, error.to_string())
+    }
+
+    /// Returns the entry that produced the diagnostic.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Returns the typed diagnostic category.
+    #[must_use]
+    pub const fn kind(&self) -> FileDiagnosticKind {
+        self.kind
+    }
+
+    /// Returns the human-readable detail.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+/// Result of a vault scan with non-fatal diagnostics preserved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScanReport {
+    notes: Vec<NotePath>,
+    diagnostics: Vec<FileDiagnostic>,
+}
+
+impl ScanReport {
+    /// Returns the discovered Markdown notes in deterministic path order.
+    #[must_use]
+    pub fn notes(&self) -> &[NotePath] {
+        &self.notes
+    }
+
+    /// Returns non-fatal diagnostics for entries that could not be scanned.
+    #[must_use]
+    pub fn diagnostics(&self) -> &[FileDiagnostic] {
+        &self.diagnostics
+    }
+
+    /// Returns whether the scan completed without any diagnostics.
+    #[must_use]
+    pub const fn is_clean(&self) -> bool {
+        self.diagnostics.is_empty()
+    }
+
+    /// Consumes the report and returns its notes and diagnostics.
+    #[must_use]
+    pub fn into_parts(self) -> (Vec<NotePath>, Vec<FileDiagnostic>) {
+        (self.notes, self.diagnostics)
+    }
+}
+
+/// Filesystem-backed vault implementing the storage and scanner ports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FsVault {
+    layout: VaultLayout,
+}
+
+impl FsVault {
+    /// Opens an existing vault directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlatformError::InvalidVaultRoot`] when the root is empty or not
+    /// a directory, and [`PlatformError::Io`] when it cannot be resolved.
+    pub fn new(root: impl Into<PathBuf>) -> Result<Self, PlatformError> {
+        Ok(Self {
+            layout: VaultLayout::new(root)?,
+        })
+    }
+
+    /// Returns the canonical vault root.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        self.layout.root()
+    }
+
+    /// Returns the validated vault layout.
+    #[must_use]
+    pub const fn layout(&self) -> &VaultLayout {
+        &self.layout
+    }
+
+    /// Scans the vault and preserves non-fatal diagnostics.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::NotFound`] when the vault root disappeared and
+    /// [`VaultError::Io`] when the root itself cannot be read or is not a
+    /// directory. Problems with individual entries are returned as
+    /// [`ScanReport::diagnostics`] instead.
+    pub fn scan_report(&self) -> Result<ScanReport, VaultError> {
+        let root = self.root();
+        let metadata =
+            fs::metadata(root).map_err(|error| vault_io_for_path(root.to_path_buf(), error))?;
+        if !metadata.is_dir() {
+            return Err(VaultError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "vault root is not a directory",
+            )));
+        }
+
+        let mut report = ScanReport::default();
+        let mut visited = HashSet::new();
+        let root_canonical = match fs::canonicalize(root) {
+            Ok(canonical) => canonical,
+            Err(error) => {
+                report
+                    .diagnostics
+                    .push(FileDiagnostic::from_io(root.to_path_buf(), &error));
+                return Ok(report);
+            }
+        };
+        visited.insert(root_canonical.clone());
+
+        let mut pending = vec![(root.to_path_buf(), root_canonical, 0_usize)];
+        while let Some((directory, canonical_parent, depth)) = pending.pop() {
+            if depth > MAX_SCAN_DEPTH {
+                report.diagnostics.push(FileDiagnostic::new(
+                    directory,
+                    FileDiagnosticKind::DepthLimit,
+                    format!("directory nesting exceeds {MAX_SCAN_DEPTH} levels"),
+                ));
+                continue;
+            }
+
+            let entries = match fs::read_dir(&directory) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    report
+                        .diagnostics
+                        .push(FileDiagnostic::from_io(directory, &error));
+                    continue;
+                }
+            };
+
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        report
+                            .diagnostics
+                            .push(FileDiagnostic::from_io(directory.clone(), &error));
+                        continue;
+                    }
+                };
+                self.collect_entry(
+                    &entry,
+                    &canonical_parent,
+                    depth,
+                    &mut visited,
+                    &mut report,
+                    &mut pending,
+                );
+            }
+        }
+
+        report.notes.sort();
+        report
+            .diagnostics
+            .sort_by(|left, right| left.path.cmp(&right.path).then(left.kind.cmp(&right.kind)));
+        Ok(report)
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one directory entry's metadata, symlink, and note-path handling stays together"
+    )]
+    #[cfg_attr(
+        not(unix),
+        allow(
+            unused_variables,
+            reason = "Windows re-canonicalizes each directory instead of deriving the child path"
+        )
+    )]
+    fn collect_entry(
+        &self,
+        entry: &fs::DirEntry,
+        canonical_parent: &Path,
+        depth: usize,
+        visited: &mut HashSet<PathBuf>,
+        report: &mut ScanReport,
+        pending: &mut Vec<(PathBuf, PathBuf, usize)>,
+    ) {
+        let path = entry.path();
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            report.diagnostics.push(FileDiagnostic::new(
+                path,
+                FileDiagnosticKind::NonUtf8Path,
+                "file name is not valid UTF-8",
+            ));
+            return;
+        };
+
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(error) => {
+                report
+                    .diagnostics
+                    .push(FileDiagnostic::from_io(path, &error));
+                return;
+            }
+        };
+
+        // A non-symlink entry's type is already known from the directory read,
+        // so avoid an extra `stat` per file. Symlinks must be followed to learn
+        // what they point at.
+        let is_symlink = file_type.is_symlink();
+        let is_dir = if is_symlink {
+            match fs::metadata(&path) {
+                Ok(metadata) => metadata.is_dir(),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    report.diagnostics.push(FileDiagnostic::new(
+                        path,
+                        FileDiagnosticKind::EscapedSymlink,
+                        "symlink target does not resolve inside the vault",
+                    ));
+                    return;
+                }
+                Err(error) => {
+                    report
+                        .diagnostics
+                        .push(FileDiagnostic::from_io(path, &error));
+                    return;
+                }
+            }
+        } else {
+            file_type.is_dir()
+        };
+
+        if is_dir {
+            if INTERNAL_DIRECTORIES
+                .iter()
+                .any(|internal| name.eq_ignore_ascii_case(internal))
+            {
+                return;
+            }
+            // Only symlinked directories can alias another subtree, so a plain
+            // directory's canonical path can be derived from its parent without
+            // a `canonicalize` syscall.
+            let canonical = if is_symlink {
+                match fs::canonicalize(&path) {
+                    Ok(canonical) => canonical,
+                    Err(error) => {
+                        report
+                            .diagnostics
+                            .push(FileDiagnostic::from_io(path, &error));
+                        return;
+                    }
+                }
+            } else {
+                #[cfg(unix)]
+                {
+                    canonical_parent.join(&file_name)
+                }
+                #[cfg(not(unix))]
+                {
+                    match fs::canonicalize(&path) {
+                        Ok(canonical) => canonical,
+                        Err(error) => {
+                            report
+                                .diagnostics
+                                .push(FileDiagnostic::from_io(path, &error));
+                            return;
+                        }
+                    }
+                }
+            };
+            if !canonical.starts_with(self.root()) {
+                report.diagnostics.push(FileDiagnostic::new(
+                    path,
+                    FileDiagnosticKind::EscapedSymlink,
+                    "symlink target resolves outside the vault root",
+                ));
+                return;
+            }
+            if !visited.insert(canonical.clone()) {
+                report.diagnostics.push(FileDiagnostic::new(
+                    path,
+                    FileDiagnosticKind::SymlinkLoop,
+                    "directory was already visited through another path",
+                ));
+                return;
+            }
+            pending.push((path, canonical, depth.saturating_add(1)));
+            return;
+        }
+
+        if !is_markdown_name(name) {
+            return;
+        }
+
+        if is_symlink {
+            match fs::canonicalize(&path) {
+                Ok(canonical) if !canonical.starts_with(self.root()) => {
+                    report.diagnostics.push(FileDiagnostic::new(
+                        path,
+                        FileDiagnosticKind::EscapedSymlink,
+                        "symlink target resolves outside the vault root",
+                    ));
+                    return;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    report
+                        .diagnostics
+                        .push(FileDiagnostic::from_io(path, &error));
+                    return;
+                }
+            }
+        }
+
+        let Ok(relative) = path.strip_prefix(self.root()) else {
+            report.diagnostics.push(FileDiagnostic::new(
+                path,
+                FileDiagnosticKind::InvalidNotePath,
+                "note is outside the vault root",
+            ));
+            return;
+        };
+        let Some(relative) = relative.to_str() else {
+            report.diagnostics.push(FileDiagnostic::new(
+                path,
+                FileDiagnosticKind::NonUtf8Path,
+                "note path is not valid UTF-8",
+            ));
+            return;
+        };
+        match NotePath::parse(relative) {
+            Ok(note) => report.notes.push(note),
+            Err(error) => {
+                report.diagnostics.push(FileDiagnostic::new(
+                    path,
+                    FileDiagnosticKind::InvalidNotePath,
+                    error.to_string(),
+                ));
+            }
+        }
+    }
+}
+
+impl VaultScanner for FsVault {
+    fn scan(&self) -> Result<Vec<NotePath>, VaultError> {
+        let report = self.scan_report()?;
+        let mut blocking = None;
+        for diagnostic in report.diagnostics() {
+            warn!(
+                path = %diagnostic.path().display(),
+                kind = diagnostic.kind().label(),
+                message = diagnostic.message(),
+                "vault scan diagnostic"
+            );
+            if blocking.is_none()
+                && matches!(
+                    diagnostic.kind(),
+                    FileDiagnosticKind::PermissionDenied
+                        | FileDiagnosticKind::Io
+                        | FileDiagnosticKind::SymlinkLoop
+                        | FileDiagnosticKind::DepthLimit
+                )
+            {
+                blocking = Some((
+                    diagnostic.path().to_path_buf(),
+                    diagnostic.kind(),
+                    diagnostic.message().to_owned(),
+                ));
+            }
+        }
+        if let Some((path, kind, message)) = blocking {
+            return Err(VaultError::Io(io::Error::other(format!(
+                "vault scan could not fully read `{}` ({}): {message}; use `FsVault::scan_report` for partial results",
+                path.display(),
+                kind.label()
+            ))));
+        }
+        let (notes, _) = report.into_parts();
+        Ok(notes)
+    }
+}
+
+impl VaultStorage for FsVault {
+    fn read(&self, path: &NotePath) -> Result<NoteContent, VaultError> {
+        let bytes = storage_read(self.root(), path)?;
+        let source = String::from_utf8(bytes).map_err(|_| VaultError::NotUtf8 {
+            path: self.root().join(path.to_path_buf()),
+        })?;
+        Ok(NoteContent::new(source))
+    }
+
+    fn write_atomically(
+        &self,
+        path: &NotePath,
+        content: &NoteContent,
+    ) -> Result<ContentDigest, VaultError> {
+        storage_write(self.root(), path, content.as_str().as_bytes())?;
+        Ok(content.digest())
+    }
+
+    fn remove(&self, path: &NotePath) -> Result<(), VaultError> {
+        storage_remove(self.root(), path)
+    }
+
+    fn rename(&self, from: &NotePath, to: &NotePath) -> Result<(), VaultError> {
+        storage_rename(self.root(), from, to)
+    }
+
+    fn metadata(&self, path: &NotePath) -> Result<NoteFileMetadata, VaultError> {
+        storage_metadata(self.root(), path)
+    }
+}
+
+fn is_markdown_name(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(stem, extension)| !stem.is_empty() && extension.eq_ignore_ascii_case("md"))
+}
+
+fn vault_io_for_path(path: PathBuf, error: io::Error) -> VaultError {
+    match error.kind() {
+        io::ErrorKind::NotFound => VaultError::NotFound { path },
+        io::ErrorKind::AlreadyExists => VaultError::AlreadyExists { path },
+        _ => VaultError::Io(error),
+    }
+}
+
+#[cfg(unix)]
+mod unix_fs {
+    use std::fs::File;
+    use std::io::{self, Read as _, Write as _};
+    use std::os::fd::OwnedFd;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use painit_core::{ContentDigest, NoteFileMetadata, NotePath, VaultError};
+    use rustix::fs::{
+        AtFlags, FileType, Mode, OFlags, RenameFlags, fchmod, fsync, mkdirat, open, openat,
+        renameat, renameat_with, statat, unlinkat,
+    };
+    use rustix::io::Errno;
+
+    use super::DirOpenMode;
+    use crate::error::PlatformError;
+
+    const DIR_FLAGS: OFlags = OFlags::RDONLY
+        .union(OFlags::DIRECTORY)
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::CLOEXEC);
+
+    fn target_path(root: &Path, path: &NotePath) -> PathBuf {
+        root.join(path.to_path_buf())
+    }
+
+    fn permission_denied(path: &Path, reason: &str) -> VaultError {
+        VaultError::Io(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("path `{}` {reason}", path.display()),
+        ))
+    }
+
+    fn vault_error(path: &Path, error: Errno) -> VaultError {
+        match error {
+            Errno::NOENT => VaultError::NotFound {
+                path: path.to_path_buf(),
+            },
+            Errno::LOOP | Errno::NOTDIR => {
+                permission_denied(path, "resolves through a symlink and is not allowed")
+            }
+            Errno::ISDIR => VaultError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("path `{}` has the wrong file type", path.display()),
+            )),
+            Errno::EXIST => VaultError::AlreadyExists {
+                path: path.to_path_buf(),
+            },
+            other => VaultError::Io(io::Error::from(other)),
+        }
+    }
+
+    fn open_root(root: &Path) -> Result<OwnedFd, VaultError> {
+        open(root, DIR_FLAGS, Mode::empty()).map_err(|error| vault_error(root, error))
+    }
+
+    fn open_parent(
+        root: &Path,
+        path: &NotePath,
+        mode: DirOpenMode,
+    ) -> Result<(OwnedFd, String), VaultError> {
+        let (parents, file_name) = match path.as_str().rsplit_once('/') {
+            Some((parents, file_name)) => (parents.split('/').collect::<Vec<_>>(), file_name),
+            None => (Vec::new(), path.as_str()),
+        };
+        let mut current = open_root(root)?;
+        let mut walked = root.to_path_buf();
+        for component in parents {
+            walked.push(component);
+            current = match openat(&current, component, DIR_FLAGS, Mode::empty()) {
+                Ok(directory) => directory,
+                Err(Errno::NOENT) if matches!(mode, DirOpenMode::CreateIfMissing) => {
+                    match mkdirat(&current, component, Mode::from_bits_truncate(0o755)) {
+                        Ok(()) | Err(Errno::EXIST) => {}
+                        Err(error) => return Err(vault_error(&walked, error)),
+                    }
+                    openat(&current, component, DIR_FLAGS, Mode::empty())
+                        .map_err(|error| vault_error(&walked, error))?
+                }
+                Err(error) => return Err(vault_error(&walked, error)),
+            };
+        }
+        Ok((current, file_name.to_owned()))
+    }
+
+    fn create_temporary(parent: &OwnedFd) -> Result<(OwnedFd, String), VaultError> {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        for _ in 0..16_u32 {
+            let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let name = format!(".painit-tmp-{}-{counter}.tmp", std::process::id());
+            let flags =
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            match openat(parent, &name, flags, Mode::from_bits_truncate(0o600)) {
+                Ok(file) => return Ok((file, name)),
+                Err(Errno::EXIST) => {}
+                Err(error) => {
+                    return Err(VaultError::Io(io::Error::other(format!(
+                        "could not create a temporary note file: {error}"
+                    ))));
+                }
+            }
+        }
+        Err(VaultError::Io(io::Error::other(
+            "could not allocate a unique temporary note file",
+        )))
+    }
+
+    struct TempFileGuard<'a> {
+        parent: &'a OwnedFd,
+        name: String,
+        armed: bool,
+    }
+
+    impl TempFileGuard<'_> {
+        const fn disarm(&mut self) {
+            self.armed = false;
+        }
+    }
+
+    impl Drop for TempFileGuard<'_> {
+        fn drop(&mut self) {
+            if self.armed {
+                let _ = unlinkat(self.parent, self.name.as_str(), AtFlags::empty());
+            }
+        }
+    }
+
+    pub(super) fn storage_read(root: &Path, path: &NotePath) -> Result<Vec<u8>, VaultError> {
+        let target = target_path(root, path);
+        let (parent, file_name) = open_parent(root, path, DirOpenMode::ExistingOnly)?;
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let descriptor = openat(&parent, file_name.as_str(), flags, Mode::empty())
+            .map_err(|error| vault_error(&target, error))?;
+        let mut file = File::from(descriptor);
+        let metadata = file.metadata().map_err(VaultError::Io)?;
+        if !metadata.is_file() {
+            return Err(wrong_file_type(&target));
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(VaultError::Io)?;
+        Ok(bytes)
+    }
+
+    pub(super) fn storage_write(
+        root: &Path,
+        path: &NotePath,
+        bytes: &[u8],
+    ) -> Result<(), VaultError> {
+        let target = target_path(root, path);
+        let (parent, file_name) = open_parent(root, path, DirOpenMode::CreateIfMissing)?;
+
+        let existing_mode = match statat(&parent, file_name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => {
+                let file_type = FileType::from_raw_mode(stat.st_mode);
+                if file_type.is_symlink() {
+                    return Err(permission_denied(
+                        &target,
+                        "is a symlink and cannot be replaced",
+                    ));
+                }
+                if !file_type.is_file() {
+                    return Err(wrong_file_type(&target));
+                }
+                Some(Mode::from_raw_mode(stat.st_mode))
+            }
+            Err(Errno::NOENT) => None,
+            Err(error) => return Err(vault_error(&target, error)),
+        };
+
+        let (temporary_descriptor, temporary_name) = create_temporary(&parent)?;
+        let mut guard = TempFileGuard {
+            parent: &parent,
+            name: temporary_name,
+            armed: true,
+        };
+        let mut temporary = File::from(temporary_descriptor);
+        if let Some(mode) = existing_mode {
+            fchmod(&temporary, mode).map_err(|error| vault_error(&target, error))?;
+        }
+        temporary.write_all(bytes).map_err(VaultError::Io)?;
+        temporary.flush().map_err(VaultError::Io)?;
+        temporary.sync_all().map_err(VaultError::Io)?;
+        drop(temporary);
+
+        renameat(&parent, guard.name.as_str(), &parent, file_name.as_str())
+            .map_err(|error| vault_error(&target, error))?;
+        guard.disarm();
+        fsync(&parent).map_err(|error| vault_error(&target, error))?;
+        Ok(())
+    }
+
+    pub(super) fn storage_remove(root: &Path, path: &NotePath) -> Result<(), VaultError> {
+        let target = target_path(root, path);
+        let (parent, file_name) = open_parent(root, path, DirOpenMode::ExistingOnly)?;
+        match statat(&parent, file_name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => {
+                let file_type = FileType::from_raw_mode(stat.st_mode);
+                if file_type.is_symlink() {
+                    return Err(permission_denied(
+                        &target,
+                        "is a symlink and cannot be removed",
+                    ));
+                }
+                if !file_type.is_file() {
+                    return Err(wrong_file_type(&target));
+                }
+            }
+            Err(error) => return Err(vault_error(&target, error)),
+        }
+        unlinkat(&parent, file_name.as_str(), AtFlags::empty())
+            .map_err(|error| vault_error(&target, error))
+    }
+
+    pub(super) fn storage_rename(
+        root: &Path,
+        from: &NotePath,
+        to: &NotePath,
+    ) -> Result<(), VaultError> {
+        let source = target_path(root, from);
+        let target = target_path(root, to);
+        let (from_parent, from_name) = open_parent(root, from, DirOpenMode::ExistingOnly)?;
+        let (to_parent, to_name) = open_parent(root, to, DirOpenMode::CreateIfMissing)?;
+
+        match statat(&from_parent, from_name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => {
+                let file_type = FileType::from_raw_mode(stat.st_mode);
+                if file_type.is_symlink() {
+                    return Err(permission_denied(
+                        &source,
+                        "is a symlink and cannot be renamed",
+                    ));
+                }
+                if !file_type.is_file() {
+                    return Err(wrong_file_type(&source));
+                }
+            }
+            Err(error) => return Err(vault_error(&source, error)),
+        }
+
+        match statat(&to_parent, to_name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) if FileType::from_raw_mode(stat.st_mode).is_symlink() => {
+                return Err(permission_denied(
+                    &target,
+                    "is a symlink and cannot be replaced",
+                ));
+            }
+            Ok(_) | Err(Errno::NOENT) => {}
+            Err(error) => return Err(vault_error(&target, error)),
+        }
+
+        rename_no_replace_at(&from_parent, &from_name, &to_parent, &to_name).map_err(|error| {
+            match error {
+                // A destination collision is attributed to the target, while a
+                // source that vanished after the pre-check belongs to `from`.
+                Errno::EXIST => VaultError::AlreadyExists {
+                    path: target.clone(),
+                },
+                Errno::NOENT => VaultError::NotFound {
+                    path: source.clone(),
+                },
+                other => vault_error(&target, other),
+            }
+        })
+    }
+
+    pub(super) fn storage_metadata(
+        root: &Path,
+        path: &NotePath,
+    ) -> Result<NoteFileMetadata, VaultError> {
+        let target = target_path(root, path);
+        let (parent, file_name) = open_parent(root, path, DirOpenMode::ExistingOnly)?;
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let descriptor = openat(&parent, file_name.as_str(), flags, Mode::empty())
+            .map_err(|error| vault_error(&target, error))?;
+        let mut file = File::from(descriptor);
+        let metadata = file.metadata().map_err(VaultError::Io)?;
+        if !metadata.is_file() {
+            return Err(wrong_file_type(&target));
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(VaultError::Io)?;
+        Ok(NoteFileMetadata {
+            digest: ContentDigest::of(&bytes),
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
+
+    pub(super) fn ensure_layout_directories(root: &Path) -> Result<(), PlatformError> {
+        let mut current = open(root, DIR_FLAGS, Mode::empty())
+            .map_err(|error| PlatformError::io("open vault root", &io::Error::from(error)))?;
+        let mut walked = root.to_path_buf();
+        for component in [".painit", "plugins"] {
+            walked.push(component);
+            current = match openat(&current, component, DIR_FLAGS, Mode::empty()) {
+                Ok(directory) => directory,
+                Err(Errno::NOENT) => {
+                    match mkdirat(&current, component, Mode::from_bits_truncate(0o755)) {
+                        Ok(()) | Err(Errno::EXIST) => {}
+                        Err(error) => {
+                            return Err(PlatformError::io(
+                                "create vault metadata directories",
+                                &io::Error::from(error),
+                            ));
+                        }
+                    }
+                    openat(&current, component, DIR_FLAGS, Mode::empty()).map_err(|error| {
+                        PlatformError::io(
+                            "create vault metadata directories",
+                            &io::Error::from(error),
+                        )
+                    })?
+                }
+                Err(Errno::LOOP | Errno::NOTDIR) => {
+                    return Err(PlatformError::VaultPathEscape { path: walked });
+                }
+                Err(error) => {
+                    return Err(PlatformError::io(
+                        "create vault metadata directories",
+                        &io::Error::from(error),
+                    ));
+                }
+            };
+        }
+        Ok(())
+    }
+
+    fn wrong_file_type(path: &Path) -> VaultError {
+        VaultError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("path `{}` is not a regular file", path.display()),
+        ))
+    }
+
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "redox"
+    ))]
+    fn rename_no_replace_at(
+        from_parent: &OwnedFd,
+        from_name: &str,
+        to_parent: &OwnedFd,
+        to_name: &str,
+    ) -> Result<(), Errno> {
+        match renameat_with(
+            from_parent,
+            from_name,
+            to_parent,
+            to_name,
+            RenameFlags::NOREPLACE,
+        ) {
+            Ok(()) => Ok(()),
+            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
+                match statat(to_parent, to_name, AtFlags::SYMLINK_NOFOLLOW) {
+                    Ok(_) => Err(Errno::EXIST),
+                    Err(Errno::NOENT) => renameat(from_parent, from_name, to_parent, to_name),
+                    Err(error) => Err(error),
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "redox"
+    )))]
+    fn rename_no_replace_at(
+        from_parent: &OwnedFd,
+        from_name: &str,
+        to_parent: &OwnedFd,
+        to_name: &str,
+    ) -> Result<(), Errno> {
+        match statat(to_parent, to_name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => Err(Errno::EXIST),
+            Err(Errno::NOENT) => renameat(from_parent, from_name, to_parent, to_name),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+#[cfg(unix)]
+use unix_fs::{
+    ensure_layout_directories, storage_metadata, storage_read, storage_remove, storage_rename,
+    storage_write,
+};
+
+#[cfg(not(unix))]
+mod portable_fs {
+    use std::fs;
+    use std::io::{self, Write as _};
+    use std::path::{Path, PathBuf};
+
+    use painit_core::{ContentDigest, NoteFileMetadata, NotePath, VaultError};
+    use tempfile::Builder;
+
+    use super::DirOpenMode;
+    use crate::error::PlatformError;
+
+    fn target_path(root: &Path, path: &NotePath) -> PathBuf {
+        root.join(path.to_path_buf())
+    }
+
+    fn permission_denied(path: &Path, reason: &str) -> VaultError {
+        VaultError::Io(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("path `{}` {reason}", path.display()),
+        ))
+    }
+
+    fn wrong_file_type(path: &Path) -> VaultError {
+        VaultError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("path `{}` is not a regular file", path.display()),
+        ))
+    }
+
+    fn verify_inside(root: &Path, target: &Path, mode: DirOpenMode) -> Result<(), VaultError> {
+        let relative = target
+            .strip_prefix(root)
+            .map_err(|_| permission_denied(target, "is outside the vault root"))?;
+        let mut current = root.to_path_buf();
+        let components: Vec<_> = relative.components().collect();
+        for (index, component) in components.iter().enumerate() {
+            current.push(component.as_os_str());
+            let last = index + 1 == components.len();
+            match fs::symlink_metadata(&current) {
+                Ok(metadata) => {
+                    if metadata.file_type().is_symlink() {
+                        return Err(permission_denied(
+                            &current,
+                            "is a symlink and is not allowed",
+                        ));
+                    }
+                    if !last && !metadata.is_dir() {
+                        return Err(VaultError::Io(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("path `{}` is not a directory", current.display()),
+                        )));
+                    }
+                    if last && metadata.is_dir() {
+                        return Err(wrong_file_type(&current));
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound && !last => {
+                    if matches!(mode, DirOpenMode::ExistingOnly) {
+                        return Err(VaultError::NotFound {
+                            path: current.clone(),
+                        });
+                    }
+                    match fs::create_dir(&current) {
+                        Ok(()) => {}
+                        Err(create_error)
+                            if create_error.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(create_error) => return Err(VaultError::Io(create_error)),
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(VaultError::Io(error)),
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_directory_inside(root: &Path, components: &[&str]) -> Result<(), VaultError> {
+        let mut current = root.to_path_buf();
+        for component in components {
+            current.push(component);
+            match fs::symlink_metadata(&current) {
+                Ok(metadata) => {
+                    if metadata.file_type().is_symlink() {
+                        return Err(permission_denied(
+                            &current,
+                            "is a symlink and is not allowed",
+                        ));
+                    }
+                    if !metadata.is_dir() {
+                        return Err(VaultError::Io(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("path `{}` is not a directory", current.display()),
+                        )));
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    match fs::create_dir(&current) {
+                        Ok(()) => {}
+                        Err(create_error)
+                            if create_error.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(create_error) => return Err(VaultError::Io(create_error)),
+                    }
+                }
+                Err(error) => return Err(VaultError::Io(error)),
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn storage_read(root: &Path, path: &NotePath) -> Result<Vec<u8>, VaultError> {
+        let target = target_path(root, path);
+        verify_inside(root, &target, DirOpenMode::ExistingOnly)?;
+        fs::read(&target).map_err(|error| super::vault_io_for_path(target, error))
+    }
+
+    pub(super) fn storage_write(
+        root: &Path,
+        path: &NotePath,
+        bytes: &[u8],
+    ) -> Result<(), VaultError> {
+        let target = target_path(root, path);
+        verify_inside(root, &target, DirOpenMode::CreateIfMissing)?;
+        let parent = target.parent().ok_or_else(|| {
+            VaultError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "note path has no parent directory",
+            ))
+        })?;
+        let mut temporary = Builder::new()
+            .prefix(".painit-tmp-")
+            .suffix(".tmp")
+            .tempfile_in(parent)?;
+        temporary.write_all(bytes)?;
+        temporary.flush()?;
+        temporary.as_file().sync_all()?;
+        if let Ok(existing) = fs::symlink_metadata(&target) {
+            if existing.file_type().is_symlink() {
+                return Err(permission_denied(
+                    &target,
+                    "is a symlink and cannot be replaced",
+                ));
+            }
+            fs::set_permissions(temporary.path(), existing.permissions())?;
+        }
+        temporary
+            .persist(&target)
+            .map_err(|error| VaultError::Io(error.error))?;
+        Ok(())
+    }
+
+    pub(super) fn storage_remove(root: &Path, path: &NotePath) -> Result<(), VaultError> {
+        let target = target_path(root, path);
+        verify_inside(root, &target, DirOpenMode::ExistingOnly)?;
+        fs::remove_file(&target).map_err(|error| super::vault_io_for_path(target, error))
+    }
+
+    pub(super) fn storage_rename(
+        root: &Path,
+        from: &NotePath,
+        to: &NotePath,
+    ) -> Result<(), VaultError> {
+        let source = target_path(root, from);
+        let target = target_path(root, to);
+        verify_inside(root, &source, DirOpenMode::ExistingOnly)?;
+        verify_inside(root, &target, DirOpenMode::CreateIfMissing)?;
+        rename_with_precheck(&source, &target).map_err(|error| match error.kind() {
+            io::ErrorKind::AlreadyExists => VaultError::AlreadyExists { path: target },
+            io::ErrorKind::NotFound => VaultError::NotFound { path: source },
+            _ => VaultError::Io(error),
+        })
+    }
+
+    pub(super) fn storage_metadata(
+        root: &Path,
+        path: &NotePath,
+    ) -> Result<NoteFileMetadata, VaultError> {
+        let target = target_path(root, path);
+        verify_inside(root, &target, DirOpenMode::ExistingOnly)?;
+        let metadata = fs::metadata(&target)
+            .map_err(|error| super::vault_io_for_path(target.clone(), error))?;
+        if !metadata.is_file() {
+            return Err(wrong_file_type(&target));
+        }
+        let bytes = fs::read(&target).map_err(|error| super::vault_io_for_path(target, error))?;
+        Ok(NoteFileMetadata {
+            digest: ContentDigest::of(&bytes),
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
+
+    pub(super) fn ensure_layout_directories(root: &Path) -> Result<(), PlatformError> {
+        ensure_directory_inside(root, &[".painit"])
+            .and_then(|()| ensure_directory_inside(root, &[".painit", "plugins"]))
+            .map_err(|error| PlatformError::Io {
+                context: "create vault metadata directories",
+                message: error.to_string(),
+            })
+    }
+
+    fn rename_with_precheck(source: &Path, target: &Path) -> io::Result<()> {
+        // `std::fs::rename` replaces an existing destination on platforms
+        // without a safe no-replace wrapper. The pre-check is best effort.
+        match fs::symlink_metadata(target) {
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "rename target already exists",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        fs::rename(source, target)
+    }
+}
+
+#[cfg(not(unix))]
+use portable_fs::{
+    ensure_layout_directories, storage_metadata, storage_read, storage_remove, storage_rename,
+    storage_write,
+};
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use painit_core::{NoteContent, NotePath, VaultStorage};
+    use tempfile::TempDir;
+
+    use super::{FileDiagnosticKind, FsVault, VaultLayout};
+
+    fn note(path: &str) -> NotePath {
+        NotePath::parse(path).expect("test note path should parse")
+    }
+
+    #[test]
+    fn atomic_write_round_trips_and_preserves_no_temporary_files() {
+        let directory = TempDir::new().expect("temporary vault");
+        let vault = FsVault::new(directory.path()).expect("vault should open");
+        let path = note("nested/note.md");
+        let content = NoteContent::new("# Hello\n\nAtomic write.\n");
+
+        let digest = vault
+            .write_atomically(&path, &content)
+            .expect("write should succeed");
+        assert_eq!(digest, content.digest());
+        assert_eq!(vault.read(&path).expect("read should succeed"), content);
+
+        let metadata = vault.metadata(&path).expect("metadata should succeed");
+        assert_eq!(metadata.digest, digest);
+        assert_eq!(metadata.len, content.as_str().len() as u64);
+
+        let entries: Vec<_> = fs::read_dir(directory.path().join("nested"))
+            .expect("nested directory")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("note.md")]);
+    }
+
+    #[test]
+    fn rename_refuses_to_overwrite_and_creates_parent_directories() {
+        let directory = TempDir::new().expect("temporary vault");
+        let vault = FsVault::new(directory.path()).expect("vault should open");
+        let source = note("source.md");
+        let target = note("deep/target.md");
+        vault
+            .write_atomically(&source, &NoteContent::new("source"))
+            .expect("source write");
+
+        vault
+            .rename(&source, &target)
+            .expect("rename into a new directory");
+        assert!(vault.read(&source).is_err());
+        assert_eq!(
+            vault.read(&target).expect("target exists").as_str(),
+            "source"
+        );
+
+        vault
+            .write_atomically(&source, &NoteContent::new("new source"))
+            .expect("second source write");
+        assert!(vault.rename(&source, &target).is_err());
+        assert_eq!(
+            vault
+                .read(&source)
+                .expect("source remains after a rejected rename")
+                .as_str(),
+            "new source"
+        );
+        assert_eq!(
+            vault.read(&target).expect("target remains").as_str(),
+            "source"
+        );
+    }
+
+    #[test]
+    fn scanner_skips_internal_directories_and_reports_notes() {
+        let directory = TempDir::new().expect("temporary vault");
+        fs::create_dir_all(directory.path().join(".git")).expect(".git");
+        fs::create_dir_all(directory.path().join(".painit/plugins")).expect(".painit");
+        fs::create_dir_all(directory.path().join("notes")).expect("notes");
+        fs::write(directory.path().join(".git/hidden.md"), "hidden").expect("hidden note");
+        fs::write(directory.path().join(".painit/plugins/plugin.md"), "plugin")
+            .expect("plugin note");
+        fs::write(directory.path().join("notes/alpha.md"), "alpha").expect("alpha");
+        fs::write(directory.path().join("notes/beta.MD"), "beta").expect("beta");
+        fs::write(directory.path().join("notes/plain.txt"), "plain").expect("plain");
+
+        let vault = FsVault::new(directory.path()).expect("vault should open");
+        let report = vault.scan_report().expect("scan should succeed");
+        assert!(report.is_clean());
+        assert_eq!(
+            report.notes(),
+            &[note("notes/alpha.md"), note("notes/beta.MD")]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scanner_detects_symlink_cycles_and_non_utf8_names() {
+        use std::os::unix::ffi::OsStringExt as _;
+        use std::os::unix::fs::symlink;
+
+        let directory = TempDir::new().expect("temporary vault");
+        fs::create_dir_all(directory.path().join("loop")).expect("loop directory");
+        fs::write(directory.path().join("loop/note.md"), "note").expect("note");
+        symlink(
+            directory.path().join("loop"),
+            directory.path().join("loop/again"),
+        )
+        .expect("symlink cycle");
+
+        let invalid_name = std::ffi::OsString::from_vec(b"bad-\xff.md".to_vec());
+        fs::write(directory.path().join(invalid_name), "invalid").expect("invalid name");
+
+        let vault = FsVault::new(directory.path()).expect("vault should open");
+        let report = vault.scan_report().expect("scan should succeed");
+        assert_eq!(report.notes(), &[note("loop/note.md")]);
+        assert!(
+            report
+                .diagnostics()
+                .iter()
+                .any(|diagnostic| diagnostic.kind() == FileDiagnosticKind::SymlinkLoop)
+        );
+        assert!(
+            report
+                .diagnostics()
+                .iter()
+                .any(|diagnostic| { diagnostic.kind() == FileDiagnosticKind::NonUtf8Path })
+        );
+    }
+
+    #[test]
+    fn scanner_reports_vault_root_that_disappeared() {
+        let directory = TempDir::new().expect("temporary vault");
+        let vault = FsVault::new(directory.path()).expect("vault should open");
+        drop(directory);
+
+        assert!(vault.scan_report().is_err());
+    }
+
+    #[test]
+    fn layout_rejects_paths_that_escape_the_vault() {
+        let directory = TempDir::new().expect("temporary vault");
+        let outside = TempDir::new().expect("outside directory");
+        let layout = VaultLayout::new(directory.path()).expect("layout");
+
+        assert!(layout.ensure_inside(&layout.metadata_dir()).is_ok());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let escape = directory.path().join(".painit");
+            symlink(outside.path(), &escape).expect("escape symlink");
+            assert!(matches!(
+                layout.ensure_directories(),
+                Err(crate::PlatformError::VaultPathEscape { .. })
+            ));
+        }
+    }
+}

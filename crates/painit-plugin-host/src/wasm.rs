@@ -1,0 +1,1261 @@
+//! Sandboxed WebAssembly Component Model runtime.
+//!
+//! Each plugin instance receives its own `wasmtime::Store`, fuel budget, memory
+//! limiter, capability grant, and quarantine status. A trap, fuel exhaustion, or
+//! capability violation is converted into a typed [`PluginHostError`] and the
+//! offending plugin is quarantined without unwinding into the host process.
+//!
+//! Phase 3 uses a per-instance in-memory vault view for the capability-checked
+//! `read-note`, `write-note`, and `query-index` imports. It is deliberately not
+//! a persistence layer; the composition root will replace this view with the
+//! platform-backed vault adapter when vault wiring lands.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use painit_core::{
+    Capability, CapabilityGrant, CapabilitySet, CommandId, CommandRegistration, CommandRegistry,
+    ContentDigest, DeclarativeUiNode, LifecycleEvent, PluginId, PluginManifest, UiEvent, UiPanel,
+};
+use serde::Deserialize;
+use wasmtime::component::{Component, HasSelf, Linker};
+use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, Trap};
+
+use crate::error::PluginHostError;
+use crate::manifest::PluginDescriptor;
+
+/// Successful WIT status code.
+const STATUS_OK: u32 = 0;
+/// Capability-denied WIT status code.
+const STATUS_DENIED: u32 = 1;
+/// Invalid-request WIT status code.
+const STATUS_INVALID: u32 = 2;
+/// Maximum diagnostic lines retained from one plugin.
+const MAX_PLUGIN_LOGS: usize = 1024;
+/// Maximum non-fatal diagnostics retained from one plugin.
+const MAX_PLUGIN_DIAGNOSTICS: usize = 256;
+/// Maximum bytes retained for one non-fatal diagnostic.
+const MAX_PLUGIN_DIAGNOSTIC_BYTES: usize = 4 * 1024;
+/// Maximum commands one plugin may register.
+const MAX_PLUGIN_COMMANDS: usize = 256;
+/// Maximum notes a plugin may write into its sandbox view.
+const MAX_PLUGIN_NOTES: usize = 10_000;
+/// Maximum bytes accepted for one host-visible plugin string.
+const MAX_PLUGIN_STRING_BYTES: usize = 256 * 1024;
+/// Maximum bytes accepted for one note body.
+const MAX_PLUGIN_NOTE_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum host bytes retained across logs, commands, and notes for one plugin.
+const MAX_PLUGIN_RETAINED_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum JSON bytes accepted for one declarative panel.
+const MAX_PLUGIN_PANEL_BYTES: usize = 256 * 1024;
+/// Maximum bytes accepted from one Markdown transform.
+const MAX_PLUGIN_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum matches returned by one index query.
+const MAX_PLUGIN_QUERY_RESULTS: usize = 256;
+/// Cache format revision; bump when the persisted artifact layout changes.
+const COMPONENT_CACHE_FORMAT: &str = "v1";
+/// Maximum accepted size of one serialized component artifact.
+const COMPONENT_CACHE_MAX_BYTES: u64 = 128 * 1024 * 1024;
+/// Maximum number of serialized component artifacts retained on disk.
+const COMPONENT_CACHE_MAX_ENTRIES: usize = 64;
+/// Raw length of a SHA-256 content digest in bytes.
+const DIGEST_BYTES: usize = 32;
+
+/// Per-user cache of compiled component artifacts.
+///
+/// Compiling a Component Model module takes noticeably longer than
+/// deserializing a previously compiled artifact, so plugins that are enabled
+/// on several launches should pay compilation only once. The cache is
+/// best-effort: any read or write failure falls back to compiling from source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ComponentCache {
+    directory: PathBuf,
+}
+
+impl ComponentCache {
+    pub(crate) const fn new(directory: PathBuf) -> Self {
+        Self { directory }
+    }
+
+    fn entry_path(&self, digest: &ContentDigest) -> PathBuf {
+        self.directory
+            .join(format!("component-{COMPONENT_CACHE_FORMAT}-{digest}.cwasm"))
+    }
+
+    /// Loads a cached artifact produced from `digest`, if it is intact.
+    pub(crate) fn load(&self, engine: &Engine, digest: &ContentDigest) -> Option<Component> {
+        let bytes =
+            crate::io::read_bounded_bytes(&self.entry_path(digest), COMPONENT_CACHE_MAX_BYTES)
+                .ok()?;
+        let (checksum, artifact) = bytes.split_at_checked(DIGEST_BYTES)?;
+        let checksum = <[u8; DIGEST_BYTES]>::try_from(checksum).ok()?;
+        if ContentDigest::from_bytes(checksum) != ContentDigest::of(artifact) {
+            return None;
+        }
+        // SAFETY: the artifact was produced by `Engine::precompile_component`
+        // in this process, or read back from the per-user cache after its
+        // SHA-256 checksum above matched. Plugins cannot write to the cache
+        // directory because Wasm instances have no filesystem capability.
+        unsafe { Component::deserialize(engine, artifact) }.ok()
+    }
+
+    /// Stores one precompiled artifact, replacing any previous entry.
+    pub(crate) fn store(&self, digest: &ContentDigest, artifact: &[u8]) {
+        let max_bytes = usize::try_from(COMPONENT_CACHE_MAX_BYTES).unwrap_or(usize::MAX);
+        if artifact.len() > max_bytes {
+            return;
+        }
+        if fs::create_dir_all(&self.directory).is_err() {
+            return;
+        }
+
+        let mut bytes = Vec::with_capacity(DIGEST_BYTES.saturating_add(artifact.len()));
+        bytes.extend_from_slice(ContentDigest::of(artifact).as_bytes());
+        bytes.extend_from_slice(artifact);
+
+        let path = self.entry_path(digest);
+        let temporary = self
+            .directory
+            .join(format!(".component-{}-{digest}.tmp", std::process::id()));
+        if fs::write(&temporary, &bytes).is_err() {
+            let _ = fs::remove_file(&temporary);
+            return;
+        }
+        if fs::rename(&temporary, &path).is_err() {
+            // Windows cannot atomically replace an existing file.
+            let _ = fs::remove_file(&path);
+            if fs::rename(&temporary, &path).is_err() {
+                let _ = fs::remove_file(&temporary);
+                return;
+            }
+        }
+        self.prune();
+    }
+
+    /// Drops the oldest artifacts once the cache exceeds its entry budget.
+    fn prune(&self) {
+        let Ok(entries) = fs::read_dir(&self.directory) else {
+            return;
+        };
+        let mut artifacts: Vec<(SystemTime, PathBuf)> = entries
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                let name = entry.file_name();
+                let name = name.to_str()?;
+                if !name.starts_with("component-")
+                    || !Path::new(name)
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("cwasm"))
+                {
+                    return None;
+                }
+                let modified = entry
+                    .metadata()
+                    .ok()?
+                    .modified()
+                    .unwrap_or(SystemTime::UNIX_EPOCH);
+                Some((modified, entry.path()))
+            })
+            .collect();
+        let excess = artifacts.len().saturating_sub(COMPONENT_CACHE_MAX_ENTRIES);
+        if excess == 0 {
+            return;
+        }
+        artifacts.sort_unstable_by_key(|(modified, _)| *modified);
+        for (_, path) in artifacts.into_iter().take(excess) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// Generated `wasmtime` bindings for `wit/painit-plugin.wit`.
+#[allow(
+    unreachable_pub,
+    missing_debug_implementations,
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery,
+    reason = "generated wasmtime bindings are outside manual lint control"
+)]
+mod bindings {
+    wasmtime::component::bindgen!({
+        path: "wit",
+        world: "plugin",
+    });
+}
+
+/// Resource limits applied to one plugin instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PluginLimits {
+    /// Fuel granted to every host-invoked plugin call.
+    pub fuel: u64,
+    /// Maximum bytes any single plugin linear memory may grow to.
+    pub max_memory_bytes: usize,
+    /// Maximum number of instances the plugin store may create.
+    pub max_instances: usize,
+    /// Maximum number of elements any single plugin table may grow to.
+    pub max_table_elements: usize,
+    /// Epoch ticks allowed before the plugin is interrupted.
+    pub epoch_deadline: u64,
+    /// Host import calls allowed during one export invocation.
+    pub max_host_ops_per_call: u32,
+    /// Bytes a plugin may scan through index queries in one call.
+    pub max_query_scan_bytes_per_call: usize,
+    /// Lifetime fuel budget across every invocation, or `None` for unlimited.
+    pub max_cumulative_fuel: Option<u64>,
+}
+
+impl Default for PluginLimits {
+    fn default() -> Self {
+        Self {
+            fuel: 50_000_000,
+            max_memory_bytes: 64 * 1024 * 1024,
+            max_instances: 16,
+            max_table_elements: 10_000,
+            epoch_deadline: 10,
+            max_host_ops_per_call: 1000,
+            max_query_scan_bytes_per_call: 16 * 1024 * 1024,
+            max_cumulative_fuel: Some(1_000_000_000),
+        }
+    }
+}
+
+/// Diagnostics level emitted through the WIT host import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogLevel {
+    /// Verbose development diagnostics.
+    Debug,
+    /// Normal informational message.
+    Info,
+    /// Recoverable warning.
+    Warn,
+    /// Error requiring user attention.
+    Error,
+}
+
+/// One diagnostic line emitted by a plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginLog {
+    /// Requested verbosity.
+    pub level: LogLevel,
+    /// Diagnostic text.
+    pub message: String,
+}
+
+/// Lifecycle status of an instantiated plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginStatus {
+    /// The plugin can be invoked.
+    Active,
+    /// The plugin faulted and must not be invoked again.
+    Quarantined {
+        /// Diagnostic recorded when the plugin was quarantined.
+        reason: String,
+    },
+}
+
+impl PluginStatus {
+    /// Returns whether the plugin is still active.
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        matches!(self, Self::Active)
+    }
+}
+
+impl LogLevel {
+    /// Decodes the numeric WIT representation used by `log`.
+    const fn from_wit(level: u32) -> Self {
+        match level {
+            0 => Self::Debug,
+            1 => Self::Info,
+            2 => Self::Warn,
+            _ => Self::Error,
+        }
+    }
+}
+
+/// Per-instance state backing the capability-checked host imports.
+pub(crate) struct PluginState {
+    plugin_id: PluginId,
+    granted: CapabilitySet,
+    limiter: StoreLimits,
+    logs: Vec<PluginLog>,
+    commands: CommandRegistry,
+    notes: BTreeMap<String, String>,
+    retained_bytes: usize,
+    denied: Option<Capability>,
+    diagnostics: Vec<String>,
+    call_host_ops: u32,
+    max_host_ops: u32,
+    call_scan_bytes: usize,
+    max_scan_bytes: usize,
+}
+
+impl std::fmt::Debug for PluginState {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PluginState")
+            .field("plugin_id", &self.plugin_id)
+            .field("granted", &self.granted)
+            .field("logs", &self.logs)
+            .field("commands", &self.commands)
+            .field("notes", &self.notes)
+            .field("retained_bytes", &self.retained_bytes)
+            .field("denied", &self.denied)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PluginState {
+    fn new(plugin_id: PluginId, granted: CapabilitySet, limiter: StoreLimits) -> Self {
+        Self {
+            plugin_id,
+            granted,
+            limiter,
+            logs: Vec::new(),
+            commands: CommandRegistry::new(),
+            notes: BTreeMap::new(),
+            retained_bytes: 0,
+            denied: None,
+            diagnostics: Vec::new(),
+            call_host_ops: 0,
+            max_host_ops: 1000,
+            call_scan_bytes: 0,
+            max_scan_bytes: 16 * 1024 * 1024,
+        }
+    }
+
+    const fn configure_budgets(&mut self, max_host_ops: u32, max_scan_bytes: usize) {
+        self.max_host_ops = max_host_ops;
+        self.max_scan_bytes = max_scan_bytes;
+    }
+
+    /// Returns whether one more host operation fits the per-call budget.
+    fn take_host_op(&mut self) -> bool {
+        if self.call_host_ops >= self.max_host_ops {
+            self.record_diagnostic("plugin host-operation budget exceeded");
+            return false;
+        }
+        self.call_host_ops = self.call_host_ops.saturating_add(1);
+        true
+    }
+
+    /// Records a bounded non-fatal diagnostic.
+    fn record_diagnostic(&mut self, message: impl Into<String>) {
+        if self.diagnostics.len() >= MAX_PLUGIN_DIAGNOSTICS {
+            return;
+        }
+        let mut message = message.into();
+        if message.len() > MAX_PLUGIN_DIAGNOSTIC_BYTES {
+            let mut end = MAX_PLUGIN_DIAGNOSTIC_BYTES.saturating_sub(3);
+            while end > 0 && !message.is_char_boundary(end) {
+                end -= 1;
+            }
+            message.truncate(end);
+            message.push_str("...");
+        }
+        self.diagnostics.push(message);
+    }
+
+    /// Reserves host-retained bytes, rejecting the operation when the budget is
+    /// exhausted.
+    fn retain_bytes(&mut self, bytes: usize) -> bool {
+        match self.retained_bytes.checked_add(bytes) {
+            Some(total) if total <= MAX_PLUGIN_RETAINED_BYTES => {
+                self.retained_bytes = total;
+                true
+            }
+            _ => {
+                self.record_diagnostic("plugin retained-string limit exceeded");
+                false
+            }
+        }
+    }
+
+    /// Releases host-retained bytes after an overwrite or failed registration.
+    const fn release_bytes(&mut self, bytes: usize) {
+        self.retained_bytes = self.retained_bytes.saturating_sub(bytes);
+    }
+
+    const fn deny(&mut self, capability: Capability) -> u32 {
+        if self.denied.is_none() {
+            self.denied = Some(capability);
+        }
+        STATUS_DENIED
+    }
+
+    fn allowed(&self, capability: Capability) -> bool {
+        self.granted.contains(capability)
+    }
+}
+
+impl bindings::painit::plugin::host::Host for PluginState {
+    fn log(&mut self, level: u32, message: String) {
+        if !self.take_host_op() {
+            return;
+        }
+        if message.len() > MAX_PLUGIN_STRING_BYTES {
+            self.record_diagnostic("plugin log message exceeds the byte limit");
+            return;
+        }
+        if self.logs.len() >= MAX_PLUGIN_LOGS {
+            self.record_diagnostic("plugin log limit exceeded");
+            return;
+        }
+        if self.retain_bytes(message.len()) {
+            self.logs.push(PluginLog {
+                level: LogLevel::from_wit(level),
+                message,
+            });
+        }
+    }
+
+    fn register_command(&mut self, command_id: String, title: String) -> u32 {
+        if !self.take_host_op() {
+            return STATUS_INVALID;
+        }
+        if !self.allowed(Capability::CommandsRegister) {
+            return self.deny(Capability::CommandsRegister);
+        }
+        if command_id.len() > MAX_PLUGIN_STRING_BYTES || title.len() > MAX_PLUGIN_STRING_BYTES {
+            self.record_diagnostic("plugin command string exceeds the byte limit");
+            return STATUS_INVALID;
+        }
+        if self.commands.len() >= MAX_PLUGIN_COMMANDS {
+            self.record_diagnostic("plugin command registration limit exceeded");
+            return STATUS_INVALID;
+        }
+        let id_component = self
+            .plugin_id
+            .as_str()
+            .len()
+            .saturating_add(1)
+            .saturating_add(command_id.len());
+        let bytes = id_component
+            .saturating_mul(2)
+            .saturating_add(self.plugin_id.as_str().len())
+            .saturating_add(title.len());
+        if !self.retain_bytes(bytes) {
+            return STATUS_INVALID;
+        }
+        let Ok(id) = CommandId::scoped(&self.plugin_id, &command_id) else {
+            self.release_bytes(bytes);
+            self.record_diagnostic(format!("invalid command identifier `{command_id}`"));
+            return STATUS_INVALID;
+        };
+        let registration = CommandRegistration::new(id, self.plugin_id.clone(), title);
+        match self.commands.register(&self.granted, registration) {
+            Ok(()) => STATUS_OK,
+            Err(error) => {
+                self.release_bytes(bytes);
+                self.record_diagnostic(error.to_string());
+                STATUS_INVALID
+            }
+        }
+    }
+
+    fn read_note(&mut self, path: String) -> Option<String> {
+        if !self.take_host_op() {
+            return None;
+        }
+        if !self.allowed(Capability::VaultRead) {
+            let _ = self.deny(Capability::VaultRead);
+            return None;
+        }
+        self.notes.get(&path).cloned()
+    }
+
+    fn write_note(&mut self, path: String, content: String) -> u32 {
+        if !self.take_host_op() {
+            return STATUS_INVALID;
+        }
+        if !self.allowed(Capability::VaultWrite) {
+            return self.deny(Capability::VaultWrite);
+        }
+        if path.len() > MAX_PLUGIN_STRING_BYTES || content.len() > MAX_PLUGIN_NOTE_BYTES {
+            self.record_diagnostic("plugin note exceeds the byte limit");
+            return STATUS_INVALID;
+        }
+        if !self.notes.contains_key(&path) && self.notes.len() >= MAX_PLUGIN_NOTES {
+            self.record_diagnostic("plugin note limit exceeded");
+            return STATUS_INVALID;
+        }
+        let new_bytes = path.len().saturating_add(content.len());
+        match self.notes.get(&path) {
+            Some(previous) => {
+                let previous_bytes = path.len().saturating_add(previous.len());
+                if new_bytes > previous_bytes {
+                    if !self.retain_bytes(new_bytes.saturating_sub(previous_bytes)) {
+                        return STATUS_INVALID;
+                    }
+                } else {
+                    self.release_bytes(previous_bytes.saturating_sub(new_bytes));
+                }
+            }
+            None => {
+                if !self.retain_bytes(new_bytes) {
+                    return STATUS_INVALID;
+                }
+            }
+        }
+        self.notes.insert(path, content);
+        STATUS_OK
+    }
+
+    fn query_index(&mut self, query: String) -> Vec<String> {
+        if !self.take_host_op() {
+            return Vec::new();
+        }
+        if !self.allowed(Capability::IndexQuery) {
+            let _ = self.deny(Capability::IndexQuery);
+            return Vec::new();
+        }
+        if query.len() > MAX_PLUGIN_STRING_BYTES {
+            self.record_diagnostic("plugin index query exceeds the byte limit");
+            return Vec::new();
+        }
+        let mut results = Vec::new();
+        let mut scanned = self.call_scan_bytes;
+        let mut exceeded = false;
+        for (path, content) in &self.notes {
+            scanned = scanned
+                .saturating_add(path.len())
+                .saturating_add(content.len());
+            if scanned > self.max_scan_bytes {
+                exceeded = true;
+                break;
+            }
+            if content.contains(&query) {
+                results.push(path.clone());
+                if results.len() >= MAX_PLUGIN_QUERY_RESULTS {
+                    break;
+                }
+            }
+        }
+        self.call_scan_bytes = scanned;
+        if exceeded {
+            self.record_diagnostic("plugin index scan budget exceeded");
+        }
+        results
+    }
+}
+
+/// One instantiated, sandboxed plugin.
+pub struct WasmPlugin {
+    plugin_id: PluginId,
+    manifest: PluginManifest,
+    component: Component,
+    store: Store<PluginState>,
+    bindings: bindings::Plugin,
+    status: PluginStatus,
+    limits: PluginLimits,
+    cumulative_fuel: u64,
+}
+
+impl std::fmt::Debug for WasmPlugin {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WasmPlugin")
+            .field("plugin_id", &self.plugin_id)
+            .field("manifest", &self.manifest)
+            .field("status", &self.status)
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WasmPlugin {
+    /// Instantiates an already resolved Wasm component under the supplied grant.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] when the grant belongs to another plugin, the
+    /// component cannot be instantiated, or the component rejects its store
+    /// configuration.
+    pub(crate) fn instantiate(
+        engine: &Engine,
+        linker: &Linker<PluginState>,
+        descriptor: &PluginDescriptor,
+        component: Component,
+        grant: CapabilityGrant,
+        limits: PluginLimits,
+    ) -> Result<Self, PluginHostError> {
+        let plugin_id = descriptor.id().clone();
+        if grant.plugin != plugin_id {
+            return Err(PluginHostError::InvalidManifest {
+                plugin: plugin_id.to_string(),
+                field: "capabilities",
+                reason: "capability grant belongs to a different plugin".to_owned(),
+            });
+        }
+        for capability in grant.granted.iter() {
+            if !descriptor.manifest().requests(capability) {
+                return Err(PluginHostError::InvalidManifest {
+                    plugin: plugin_id.to_string(),
+                    field: "capabilities",
+                    reason: format!(
+                        "capability `{capability}` was granted but not requested by the manifest"
+                    ),
+                });
+            }
+        }
+        let limiter = StoreLimitsBuilder::new()
+            .memory_size(limits.max_memory_bytes)
+            .instances(limits.max_instances)
+            .memories(1)
+            .tables(1)
+            .table_elements(limits.max_table_elements)
+            .build();
+        let mut state = PluginState::new(plugin_id.clone(), grant.granted, limiter);
+        state.configure_budgets(
+            limits.max_host_ops_per_call,
+            limits.max_query_scan_bytes_per_call,
+        );
+        let mut store = Store::new(engine, state);
+        store.limiter(|state: &mut PluginState| &mut state.limiter);
+        store.set_epoch_deadline(limits.epoch_deadline);
+        store.epoch_deadline_trap();
+        store
+            .set_fuel(limits.fuel)
+            .map_err(|source| PluginHostError::Wasm {
+                plugin: plugin_id.clone(),
+                stage: "configure fuel",
+                source,
+            })?;
+
+        let bindings =
+            bindings::Plugin::instantiate(&mut store, &component, linker).map_err(|source| {
+                PluginHostError::Wasm {
+                    plugin: plugin_id.clone(),
+                    stage: "instantiate",
+                    source,
+                }
+            })?;
+
+        Ok(Self {
+            plugin_id,
+            manifest: descriptor.manifest().clone(),
+            component,
+            store,
+            bindings,
+            status: PluginStatus::Active,
+            limits,
+            cumulative_fuel: 0,
+        })
+    }
+
+    /// Returns the plugin identifier.
+    #[must_use]
+    pub const fn plugin_id(&self) -> &PluginId {
+        &self.plugin_id
+    }
+
+    /// Returns the manifest that authorized this instance.
+    #[must_use]
+    pub const fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+
+    /// Returns the quarantine status.
+    #[must_use]
+    pub const fn status(&self) -> &PluginStatus {
+        &self.status
+    }
+
+    /// Returns the compiled component handle.
+    #[must_use]
+    pub const fn component(&self) -> &Component {
+        &self.component
+    }
+
+    /// Returns plugin diagnostics collected by host imports.
+    #[must_use]
+    pub fn logs(&self) -> &[PluginLog] {
+        &self.store.data().logs
+    }
+
+    /// Returns commands registered by the plugin.
+    pub fn commands(&self) -> impl Iterator<Item = &CommandRegistration> {
+        self.store.data().commands.commands()
+    }
+
+    /// Returns the note snapshot visible to the plugin.
+    #[must_use]
+    pub fn notes(&self) -> &BTreeMap<String, String> {
+        &self.store.data().notes
+    }
+
+    /// Returns non-fatal diagnostics emitted while handling plugin requests.
+    #[must_use]
+    pub fn diagnostics(&self) -> &[String] {
+        &self.store.data().diagnostics
+    }
+
+    /// Calls the plugin's `init` export.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] when the plugin is quarantined, traps, or
+    /// reports a capability violation.
+    pub fn init(&mut self) -> Result<(), PluginHostError> {
+        self.invoke_status("init", |store, bindings| bindings.call_init(store))
+    }
+
+    /// Calls the plugin's `run-command` export.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] when `commands:register` is not granted, the
+    /// plugin is quarantined, traps, or reports a capability violation.
+    pub fn run_command(&mut self, command_id: &str) -> Result<(), PluginHostError> {
+        self.require_capability(Capability::CommandsRegister)?;
+        ensure_command_scope(&self.plugin_id, command_id)?;
+        self.invoke_status("run-command", |store, bindings| {
+            bindings.call_run_command(store, command_id)
+        })
+    }
+
+    /// Calls the plugin's `render-panel` export and validates the result.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] when `ui:panel` is not granted, the plugin is
+    /// quarantined or traps, or the returned declarative tree violates a
+    /// `painit-core` invariant.
+    pub fn render_panel(&mut self) -> Result<UiPanel, PluginHostError> {
+        self.require_capability(Capability::UiPanel)?;
+        let json = self.invoke("render-panel", |store, bindings| {
+            bindings.call_render_panel(store)
+        })?;
+        decode_panel(&self.plugin_id, &json)
+    }
+
+    /// Dispatches a declarative UI event back to the plugin.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] when `ui:panel` is not granted, the event
+    /// cannot be serialized, the plugin is quarantined, or the plugin traps.
+    pub fn dispatch_ui_event(&mut self, event: &UiEvent) -> Result<(), PluginHostError> {
+        self.require_capability(Capability::UiPanel)?;
+        if let UiEvent::ButtonPressed { action } = event {
+            ensure_command_scope(&self.plugin_id, action.as_str())?;
+        }
+        let event =
+            serde_json::to_string(event).map_err(|error| PluginHostError::InvalidUiEvent {
+                plugin: self.plugin_id.clone(),
+                message: error.to_string(),
+            })?;
+        self.invoke_status("dispatch-ui-event", |store, bindings| {
+            bindings.call_dispatch_ui_event(store, &event)
+        })
+    }
+
+    /// Calls the plugin's `transform-markdown` export.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] when `markdown:transform` is not granted, the
+    /// plugin is quarantined, the plugin traps, or its output exceeds
+    /// [`PluginHostError::OversizedOutput`] limits.
+    pub fn transform_markdown(&mut self, source: &str) -> Result<String, PluginHostError> {
+        self.require_capability(Capability::MarkdownTransform)?;
+        let output = self.invoke("transform-markdown", |store, bindings| {
+            bindings.call_transform_markdown(store, source)
+        })?;
+        ensure_output_size(
+            &self.plugin_id,
+            "markdown",
+            output.len(),
+            MAX_PLUGIN_MARKDOWN_BYTES,
+        )?;
+        Ok(output)
+    }
+
+    /// Calls the plugin's `on-lifecycle` export with a typed event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] when a note-bearing event is delivered
+    /// without `vault:read`, the event cannot be serialized, the plugin is
+    /// quarantined, or the plugin traps.
+    pub fn on_lifecycle(&mut self, event: &LifecycleEvent) -> Result<(), PluginHostError> {
+        if lifecycle_requires_vault_read(event) {
+            self.require_capability(Capability::VaultRead)?;
+        }
+        let event = serde_json::to_string(event).map_err(|error| {
+            PluginHostError::InvalidLifecycleEvent {
+                plugin: self.plugin_id.clone(),
+                message: error.to_string(),
+            }
+        })?;
+        self.invoke_status("on-lifecycle", |store, bindings| {
+            bindings.call_on_lifecycle(store, &event)
+        })
+    }
+
+    /// Deterministically traps the plugin through its `crash` export.
+    ///
+    /// This is the fault-isolation probe exposed by the WIT contract.
+    ///
+    /// # Errors
+    ///
+    /// Always returns a trap error for an active plugin and quarantines it.
+    pub fn crash(&mut self) -> Result<(), PluginHostError> {
+        self.invoke("crash", |store, bindings| bindings.call_crash(store))
+    }
+
+    /// Deterministically exhausts the plugin's fuel through its `spin` export.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError::FuelExhausted`] and quarantines the plugin.
+    pub fn spin(&mut self) -> Result<(), PluginHostError> {
+        self.invoke_status("spin", |store, bindings| bindings.call_spin(store))
+    }
+
+    /// Ensures the plugin is active before a call.
+    fn ensure_active(&self) -> Result<(), PluginHostError> {
+        match &self.status {
+            PluginStatus::Active => Ok(()),
+            PluginStatus::Quarantined { reason } => Err(PluginHostError::Quarantined {
+                plugin: self.plugin_id.clone(),
+                reason: reason.clone(),
+            }),
+        }
+    }
+
+    /// Requires a granted capability for a host-driven export call.
+    fn require_capability(&self, capability: Capability) -> Result<(), PluginHostError> {
+        if self.store.data().granted.contains(capability) {
+            Ok(())
+        } else {
+            Err(PluginHostError::CapabilityDenied {
+                plugin: self.plugin_id.clone(),
+                capability,
+            })
+        }
+    }
+
+    /// Invokes one plugin export with a fresh fuel budget and denial state.
+    fn invoke<T, F>(&mut self, stage: &'static str, call: F) -> Result<T, PluginHostError>
+    where
+        F: FnOnce(&mut Store<PluginState>, &bindings::Plugin) -> wasmtime::Result<T>,
+    {
+        self.ensure_active()?;
+        if let Some(maximum) = self.limits.max_cumulative_fuel
+            && self.cumulative_fuel >= maximum
+        {
+            return Err(PluginHostError::BudgetExhausted {
+                plugin: self.plugin_id.clone(),
+                budget: "cumulative fuel",
+            });
+        }
+        {
+            let budget_state = self.store.data_mut();
+            budget_state.denied = None;
+            budget_state.call_host_ops = 0;
+            budget_state.call_scan_bytes = 0;
+        }
+        self.store.set_epoch_deadline(self.limits.epoch_deadline);
+        self.store
+            .set_fuel(self.limits.fuel)
+            .map_err(|source| PluginHostError::Wasm {
+                plugin: self.plugin_id.clone(),
+                stage: "reset fuel",
+                source,
+            })?;
+
+        let bindings = &self.bindings;
+        let outcome = call(&mut self.store, bindings);
+        self.record_used_fuel();
+        match outcome {
+            Ok(value) => {
+                if let Some(capability) = self.store.data_mut().denied.take() {
+                    let error = PluginHostError::CapabilityDenied {
+                        plugin: self.plugin_id.clone(),
+                        capability,
+                    };
+                    self.quarantine(&error);
+                    Err(error)
+                } else {
+                    Ok(value)
+                }
+            }
+            Err(source) => {
+                let error = self.map_call_error(stage, source);
+                self.quarantine(&error);
+                Err(error)
+            }
+        }
+    }
+
+    /// Adds fuel consumed by the last call to the lifetime budget.
+    fn record_used_fuel(&mut self) {
+        let remaining = self.store.get_fuel().unwrap_or(0);
+        let used = self.limits.fuel.saturating_sub(remaining);
+        self.cumulative_fuel = self.cumulative_fuel.saturating_add(used);
+    }
+
+    /// Converts a numeric WIT status into a host result.
+    fn invoke_status<F>(&mut self, stage: &'static str, call: F) -> Result<(), PluginHostError>
+    where
+        F: FnOnce(&mut Store<PluginState>, &bindings::Plugin) -> wasmtime::Result<u32>,
+    {
+        let status = self.invoke(stage, call)?;
+        if status == STATUS_OK {
+            Ok(())
+        } else {
+            Err(PluginHostError::PluginStatus {
+                plugin: self.plugin_id.clone(),
+                status,
+            })
+        }
+    }
+
+    /// Maps a `wasmtime` failure to a typed host error.
+    fn map_call_error(&self, stage: &'static str, source: wasmtime::Error) -> PluginHostError {
+        match source.downcast_ref::<Trap>() {
+            Some(Trap::OutOfFuel) => PluginHostError::FuelExhausted {
+                plugin: self.plugin_id.clone(),
+            },
+            Some(Trap::Interrupt) => PluginHostError::EpochTimeout {
+                plugin: self.plugin_id.clone(),
+            },
+            Some(_) => PluginHostError::Trap {
+                plugin: self.plugin_id.clone(),
+                message: source.to_string(),
+            },
+            None => PluginHostError::Wasm {
+                plugin: self.plugin_id.clone(),
+                stage,
+                source,
+            },
+        }
+    }
+
+    /// Records the first fault and disables further calls.
+    fn quarantine(&mut self, error: &PluginHostError) {
+        if self.status.is_active() {
+            self.status = PluginStatus::Quarantined {
+                reason: error.to_string(),
+            };
+        }
+    }
+}
+
+/// Decodes and validates a declarative panel returned by a plugin.
+fn decode_panel(plugin: &PluginId, json: &str) -> Result<UiPanel, PluginHostError> {
+    if json.len() > MAX_PLUGIN_PANEL_BYTES {
+        return Err(PluginHostError::InvalidPanel {
+            plugin: plugin.clone(),
+            message: format!(
+                "panel payload exceeds {MAX_PLUGIN_PANEL_BYTES} bytes (found {})",
+                json.len()
+            ),
+        });
+    }
+    let RenderedPanel { id, title, root } =
+        serde_json::from_str(json).map_err(|error| PluginHostError::InvalidPanel {
+            plugin: plugin.clone(),
+            message: error.to_string(),
+        })?;
+    let panel = UiPanel { id, title, root };
+    ensure_panel_commands_scoped(plugin, &panel.root)?;
+    panel
+        .validate()
+        .map_err(|error| PluginHostError::InvalidPanel {
+            plugin: plugin.clone(),
+            message: error.to_string(),
+        })?;
+    Ok(panel)
+}
+
+/// Rejects a command identifier that is invalid or outside the plugin namespace.
+fn ensure_command_scope(plugin: &PluginId, command: &str) -> Result<(), PluginHostError> {
+    let Ok(command_id) = CommandId::new(command) else {
+        return Err(PluginHostError::CommandOutOfScope {
+            plugin: plugin.clone(),
+            command: command.to_owned(),
+            message: "invalid command identifier",
+        });
+    };
+    if !command_id.belongs_to(plugin) {
+        return Err(PluginHostError::CommandOutOfScope {
+            plugin: plugin.clone(),
+            command: command.to_owned(),
+            message: "command is outside the plugin namespace",
+        });
+    }
+    Ok(())
+}
+
+/// Rejects button actions that do not belong to the plugin namespace.
+fn ensure_panel_commands_scoped(
+    plugin: &PluginId,
+    root: &DeclarativeUiNode,
+) -> Result<(), PluginHostError> {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match node {
+            DeclarativeUiNode::Button { action, .. } => {
+                if !action.belongs_to(plugin) {
+                    return Err(PluginHostError::CommandOutOfScope {
+                        plugin: plugin.clone(),
+                        command: action.as_str().to_owned(),
+                        message: "panel button targets another namespace",
+                    });
+                }
+            }
+            DeclarativeUiNode::List { items, .. } => stack.extend(items),
+            DeclarativeUiNode::Stack { children, .. } => stack.extend(children),
+            DeclarativeUiNode::Text { .. }
+            | DeclarativeUiNode::TextInput { .. }
+            | DeclarativeUiNode::Table { .. } => {}
+        }
+    }
+    Ok(())
+}
+
+/// Returns whether a lifecycle event carries vault-derived note details.
+const fn lifecycle_requires_vault_read(event: &LifecycleEvent) -> bool {
+    matches!(
+        event,
+        LifecycleEvent::NoteOpened { .. }
+            | LifecycleEvent::NoteSaved { .. }
+            | LifecycleEvent::NoteClosed { .. }
+            | LifecycleEvent::NoteRenamed { .. }
+    )
+}
+
+/// Rejects plugin output that exceeds the host byte budget.
+fn ensure_output_size(
+    plugin: &PluginId,
+    kind: &'static str,
+    found: usize,
+    max: usize,
+) -> Result<(), PluginHostError> {
+    if found > max {
+        Err(PluginHostError::OversizedOutput {
+            plugin: plugin.clone(),
+            kind,
+            found,
+            max,
+        })
+    } else {
+        Ok(())
+    }
+}
+
+/// Panel payload decoded from a plugin's `render-panel` export.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenderedPanel {
+    id: String,
+    title: String,
+    root: DeclarativeUiNode,
+}
+
+/// Builds the component-model engine and capability-checked linker.
+pub(crate) fn build_engine() -> Result<(Engine, Linker<PluginState>), PluginHostError> {
+    let mut config = Config::new();
+    config.wasm_component_model(true);
+    config.consume_fuel(true);
+    config.epoch_interruption(true);
+    let engine = Engine::new(&config).map_err(PluginHostError::Engine)?;
+    let mut linker = Linker::new(&engine);
+    bindings::Plugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
+        .map_err(PluginHostError::Linker)?;
+    Ok((engine, linker))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::assert_is_empty,
+        reason = "unit tests assert that bounded collections stayed empty"
+    )]
+
+    use super::{
+        MAX_PLUGIN_DIAGNOSTIC_BYTES, MAX_PLUGIN_MARKDOWN_BYTES, MAX_PLUGIN_NOTE_BYTES,
+        MAX_PLUGIN_PANEL_BYTES, MAX_PLUGIN_RETAINED_BYTES, MAX_PLUGIN_STRING_BYTES, PluginState,
+        STATUS_DENIED, STATUS_INVALID, STATUS_OK, decode_panel, ensure_output_size,
+    };
+    use crate::error::PluginHostError;
+    use painit_core::{Capability, CapabilitySet, ContentDigest, DeclarativeUiNode, PluginId};
+    use wasmtime::StoreLimitsBuilder;
+
+    fn plugin_state(capabilities: &[Capability]) -> PluginState {
+        let plugin = PluginId::new("com.example.test").expect("valid plugin id");
+        PluginState::new(
+            plugin,
+            CapabilitySet::new(capabilities.iter().copied()),
+            StoreLimitsBuilder::new().build(),
+        )
+    }
+
+    #[test]
+    fn host_imports_preserve_the_first_denied_capability() {
+        use super::bindings::painit::plugin::host::Host as _;
+
+        let mut state = plugin_state(&[]);
+
+        assert_eq!(
+            state.write_note("a.md".into(), "hello".into()),
+            STATUS_DENIED
+        );
+        assert_eq!(state.read_note("a.md".into()), None);
+        assert_eq!(state.denied, Some(Capability::VaultWrite));
+    }
+
+    #[test]
+    fn host_imports_return_bounded_results() {
+        use super::bindings::painit::plugin::host::Host as _;
+
+        let mut state = plugin_state(&[
+            Capability::VaultRead,
+            Capability::VaultWrite,
+            Capability::IndexQuery,
+            Capability::CommandsRegister,
+        ]);
+
+        assert_eq!(state.write_note("a.md".into(), "hello".into()), STATUS_OK);
+        assert_eq!(state.read_note("a.md".into()), Some("hello".into()));
+        assert_eq!(state.query_index("ell".into()), vec!["a.md".to_owned()]);
+        assert_eq!(
+            state.register_command("greet".into(), "Greeting".into()),
+            STATUS_OK
+        );
+        assert_eq!(state.commands.len(), 1);
+    }
+
+    #[test]
+    fn oversized_guest_strings_are_rejected() {
+        use super::bindings::painit::plugin::host::Host as _;
+
+        let mut state = plugin_state(&[Capability::VaultWrite]);
+        let oversized_note = "x".repeat(MAX_PLUGIN_NOTE_BYTES + 1);
+        assert_eq!(
+            state.write_note("big.md".into(), oversized_note),
+            STATUS_INVALID
+        );
+        assert!(state.notes.is_empty());
+
+        let mut logs = plugin_state(&[]);
+        logs.log(1, "x".repeat(MAX_PLUGIN_STRING_BYTES + 1));
+        assert!(logs.logs.is_empty());
+
+        logs.record_diagnostic("x".repeat(MAX_PLUGIN_DIAGNOSTIC_BYTES + 1));
+        assert!(
+            logs.diagnostics
+                .last()
+                .expect("diagnostic should be retained")
+                .len()
+                <= MAX_PLUGIN_DIAGNOSTIC_BYTES
+        );
+    }
+
+    #[test]
+    fn retained_bytes_stay_within_the_budget() {
+        use super::bindings::painit::plugin::host::Host as _;
+
+        let mut state = plugin_state(&[Capability::VaultWrite]);
+        let body = "x".repeat(MAX_PLUGIN_NOTE_BYTES);
+        let mut rejected = 0;
+        for index in 0..10 {
+            if state.write_note(format!("{index}.md"), body.clone()) != STATUS_OK {
+                rejected += 1;
+            }
+        }
+
+        assert!(rejected > 0);
+        assert!(state.retained_bytes <= MAX_PLUGIN_RETAINED_BYTES);
+    }
+
+    #[test]
+    fn panel_json_must_decode_into_a_valid_declarative_tree() {
+        let plugin = PluginId::new("com.example.test").expect("valid plugin id");
+
+        assert!(matches!(
+            decode_panel(&plugin, "{}"),
+            Err(PluginHostError::InvalidPanel { .. })
+        ));
+        assert!(matches!(
+            decode_panel(&plugin, r#"{"id":"p","title":"T","root":{"type":"nope"}}"#),
+            Err(PluginHostError::InvalidPanel { .. })
+        ));
+        assert!(matches!(
+            decode_panel(&plugin, &"x".repeat(MAX_PLUGIN_PANEL_BYTES + 1)),
+            Err(PluginHostError::InvalidPanel { .. })
+        ));
+
+        let panel = decode_panel(
+            &plugin,
+            r#"{"id":"p","title":"T","root":{"type":"text","text":"hello"}}"#,
+        )
+        .expect("valid panel should decode");
+        assert_eq!(panel.id, "p");
+        assert_eq!(panel.title, "T");
+        assert!(matches!(panel.root, DeclarativeUiNode::Text { .. }));
+    }
+
+    #[test]
+    fn oversized_plugin_output_is_rejected() {
+        let plugin = PluginId::new("com.example.test").expect("valid plugin id");
+
+        assert!(matches!(
+            ensure_output_size(
+                &plugin,
+                "markdown",
+                MAX_PLUGIN_MARKDOWN_BYTES + 1,
+                MAX_PLUGIN_MARKDOWN_BYTES
+            ),
+            Err(PluginHostError::OversizedOutput { .. })
+        ));
+        assert!(
+            ensure_output_size(
+                &plugin,
+                "markdown",
+                MAX_PLUGIN_MARKDOWN_BYTES,
+                MAX_PLUGIN_MARKDOWN_BYTES
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn precompiled_components_round_trip_through_the_cache() {
+        let directory = tempfile::TempDir::new().expect("temporary cache directory");
+        let cache = super::ComponentCache::new(directory.path().join("components"));
+        let (engine, _linker) = super::build_engine().expect("engine should build");
+        let source = include_str!("../../../tests/fixtures/wasm/sample/component.wat");
+        let wasm = wat::parse_str(source).expect("sample component should compile");
+        let digest = ContentDigest::of(&wasm);
+        let artifact = engine
+            .precompile_component(&wasm)
+            .expect("component should precompile");
+
+        cache.store(&digest, &artifact);
+        assert!(
+            cache.load(&engine, &digest).is_some(),
+            "cached component should deserialize"
+        );
+        assert!(
+            cache
+                .load(&engine, &ContentDigest::of(b"another component"))
+                .is_none()
+        );
+
+        let path = cache.entry_path(&digest);
+        let mut bytes = std::fs::read(&path).expect("cached artifact should exist");
+        let last = bytes.last_mut().expect("artifact should not be empty");
+        *last ^= 0xff;
+        std::fs::write(&path, bytes).expect("tampered artifact should be written");
+        assert!(
+            cache.load(&engine, &digest).is_none(),
+            "checksum mismatch must reject the artifact"
+        );
+    }
+}
