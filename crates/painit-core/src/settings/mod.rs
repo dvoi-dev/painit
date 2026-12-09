@@ -30,6 +30,7 @@ mod bookmarks;
 mod canvas;
 mod core_plugins;
 mod hotkeys;
+mod plugins;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -42,6 +43,11 @@ pub use bookmarks::{Bookmark, Bookmarks};
 pub use canvas::{BackgroundStyle, Canvas, Edge, EndStyle, Node, NodeType, Side, format_json};
 pub use core_plugins::{CORE_PLUGINS, CorePlugin, CorePlugins};
 pub use hotkeys::{Hotkey, Hotkeys};
+pub use plugins::{
+    DAILY_NOTE_DEFAULT_FORMAT, DailyNotesConfig, FILE_RECOVERY_DEFAULT_INTERVAL,
+    FILE_RECOVERY_DEFAULT_KEEP_DAYS, FileRecoveryConfig, Workspaces, ZK_PREFIXER_DEFAULT_FORMAT,
+    ZkPrefixerConfig,
+};
 
 /// Name of the per-vault settings directory. painit keeps its own settings
 /// separate from Obsidian's `.obsidian` directory.
@@ -61,6 +67,18 @@ pub const CORE_PLUGINS_FILE: &str = "core-plugins.json";
 
 /// File name of `bookmarks.json` inside the configuration directory.
 pub const BOOKMARKS_FILE: &str = "bookmarks.json";
+
+/// File name of `daily-notes.json` inside the configuration directory.
+pub const DAILY_NOTES_FILE: &str = "daily-notes.json";
+
+/// File name of `zk-prefixer.json` inside the configuration directory.
+pub const ZK_PREFIXER_FILE: &str = "zk-prefixer.json";
+
+/// File name of `file-recovery.json` inside the configuration directory.
+pub const FILE_RECOVERY_FILE: &str = "file-recovery.json";
+
+/// File name of `workspaces.json` inside the configuration directory.
+pub const WORKSPACES_FILE: &str = "workspaces.json";
 
 /// Extension of a JSON Canvas file, without the leading dot.
 pub const CANVAS_EXTENSION: &str = "canvas";

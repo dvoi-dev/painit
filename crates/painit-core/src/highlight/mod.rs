@@ -42,9 +42,8 @@ pub fn language_of(info: Option<&str>) -> Option<String> {
 /// Returns `code` tokenized as the language `name` resolves to, or `None` when
 /// no grammar is ported for the name.
 ///
-/// Hooks are not ported: Scoria's PHP, JSX and fenced-Markdown passes rewrite
-/// tokens after the grammar runs. The base grammar still produces the Prism
-/// token names a theme styles.
+/// Scoria's PHP, JSX and fenced-Markdown post-tokenize hooks run after the
+/// grammar, so the returned tokens are what Obsidian paints.
 #[must_use]
 pub fn tokenize_language(code: &str, name: &str) -> Option<Vec<Node>> {
     hooks::tokenize_language(code, name)

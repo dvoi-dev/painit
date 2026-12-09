@@ -48,7 +48,7 @@ pub trait Context {
     /// One frontmatter property, case-insensitively.
     fn property(&self, name: &str) -> Option<Value> {
         let props = self.properties();
-        lookup_ci(&props, name)
+        lookup_property(&props, name)
     }
 }
 
@@ -61,6 +61,27 @@ pub fn lookup_ci(map: &IndexMap<String, Value>, name: &str) -> Option<Value> {
     map.iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(name))
         .map(|(_, v)| v.clone())
+}
+
+/// Looks a property up by name, walking dotted segments through nested
+/// objects when no top-level key carries the whole name.
+///
+/// A literal key with a dot wins: Obsidian accepts `"a.b"` as a frontmatter
+/// key and the property id `note.a.b` must keep finding it. Only when that
+/// key is absent does `a.b` mean the `b` entry of the `a` object.
+pub fn lookup_property(map: &IndexMap<String, Value>, name: &str) -> Option<Value> {
+    if let Some(value) = lookup_ci(map, name) {
+        return Some(value);
+    }
+    let (first, rest) = name.split_once('.')?;
+    let mut value = lookup_ci(map, first)?;
+    for segment in rest.split('.') {
+        let Value::Object(entries) = value else {
+            return None;
+        };
+        value = lookup_ci(&entries, segment)?;
+    }
+    Some(value)
 }
 
 /// A context built from values in memory: what a test uses, and what the view
@@ -145,5 +166,49 @@ impl Context for SimpleContext {
 
     fn random(&self) -> f64 {
         self.random
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lookup_property;
+    use crate::bases::Value;
+    use indexmap::IndexMap;
+
+    fn object(entries: &[(&str, Value)]) -> Value {
+        Value::Object(
+            entries
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), value.clone()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn dotted_names_walk_nested_objects() {
+        let mut map = IndexMap::new();
+        map.insert(
+            "meta".to_owned(),
+            object(&[("status", Value::Str("done".to_owned()))]),
+        );
+        assert_eq!(
+            lookup_property(&map, "meta.status"),
+            Some(Value::Str("done".to_owned()))
+        );
+        assert_eq!(lookup_property(&map, "meta.missing"), None);
+    }
+
+    #[test]
+    fn a_literal_dotted_key_wins_over_traversal() {
+        let mut map = IndexMap::new();
+        map.insert("note.status".to_owned(), Value::Str("literal".to_owned()));
+        map.insert(
+            "note".to_owned(),
+            object(&[("status", Value::Str("nested".to_owned()))]),
+        );
+        assert_eq!(
+            lookup_property(&map, "note.status"),
+            Some(Value::Str("literal".to_owned()))
+        );
     }
 }
