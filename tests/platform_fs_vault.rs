@@ -8,7 +8,9 @@
 use std::fs;
 
 use painit_core::{ContentDigest, NoteContent, NotePath, VaultScanner, VaultStorage};
-use painit_platform::{FileDiagnosticKind, FsVault, PlatformError, VaultLayout};
+#[cfg(unix)]
+use painit_platform::{FileDiagnosticKind, PlatformError};
+use painit_platform::{FsVault, VaultLayout};
 use tempfile::TempDir;
 
 fn note(path: &str) -> NotePath {

@@ -22,8 +22,8 @@ directories = "6.0"
 # painit tracks the latest Zed gpui so Scoria's UI code ports with minimal
 # changes. gpui moved out of the zed repository; both crates come from that
 # split repository at the same pinned revision. Bump deliberately.
-gpui = { git = "https://github.com/zed-industries/gpui", rev = "1595841379ee08c06aa439d4351b5d327e0c0c1e" }
-gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "1595841379ee08c06aa439d4351b5d327e0c0c1e", features = [
+gpui = { version = "0.3.0", git = "https://github.com/zed-industries/gpui", rev = "1595841379ee08c06aa439d4351b5d327e0c0c1e" }
+gpui_platform = { version = "0.3.0", git = "https://github.com/zed-industries/gpui", rev = "1595841379ee08c06aa439d4351b5d327e0c0c1e", features = [
     "font-kit",
     "wayland",
     "x11",

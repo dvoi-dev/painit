@@ -1364,7 +1364,9 @@ mod tests {
     use painit_core::{NoteContent, NotePath, VaultStorage};
     use tempfile::TempDir;
 
-    use super::{FileDiagnosticKind, FsVault, VaultLayout};
+    #[cfg(unix)]
+    use super::FileDiagnosticKind;
+    use super::{FsVault, VaultLayout};
 
     fn note(path: &str) -> NotePath {
         NotePath::parse(path).expect("test note path should parse")
@@ -1499,6 +1501,7 @@ mod tests {
     #[test]
     fn layout_rejects_paths_that_escape_the_vault() {
         let directory = TempDir::new().expect("temporary vault");
+        #[cfg(unix)]
         let outside = TempDir::new().expect("outside directory");
         let layout = VaultLayout::new(directory.path()).expect("layout");
 

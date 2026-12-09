@@ -12,7 +12,6 @@ description = "Operating-system and desktop adapters for painit."
 painit-core.workspace = true
 directories.workspace = true
 notify = "9.0"
-rustix = { version = "1.1", features = ["fs"] }
 serde = "1.0"
 serde_json = "1"
 tempfile = "3.27"
@@ -40,3 +39,6 @@ path = "../../tests/platform_watcher.rs"
 [[test]]
 name = "obsidian_compat_e2e"
 path = "../../tests/obsidian_compat_e2e.rs"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
