@@ -212,6 +212,7 @@ pub fn names_vault(vault: Option<&str>, vault_name: &str) -> bool {
 /// What "Copy Obsidian URL for current file" puts on the clipboard for the
 /// vault-relative `path` in the vault folder `vault_name`. `.md` is dropped
 /// while any other extension stays, as Obsidian does.
+#[cfg(any(unix, test))]
 #[must_use]
 pub fn open_url(vault_name: &str, path: &str) -> String {
     let file = path.strip_suffix(".md").unwrap_or(path);
@@ -224,6 +225,7 @@ pub fn open_url(vault_name: &str, path: &str) -> String {
 
 /// `encodeURIComponent`: every byte of the UTF-8 text escaped as `%XX` in
 /// upper-case hex, bar the letters, digits and `-_.!~*'()`.
+#[cfg(any(unix, test))]
 #[must_use]
 pub fn encode_component(value: &str) -> String {
     let mut out = String::with_capacity(value.len());

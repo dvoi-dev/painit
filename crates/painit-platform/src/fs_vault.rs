@@ -1470,7 +1470,9 @@ mod tests {
         .expect("symlink cycle");
 
         let invalid_name = std::ffi::OsString::from_vec(b"bad-\xff.md".to_vec());
-        fs::write(directory.path().join(invalid_name), "invalid").expect("invalid name");
+        // APFS (macOS) rejects non-UTF-8 names with EILSEQ; only assert the
+        // diagnostic where the filesystem can actually hold such a name.
+        let wrote_invalid_name = fs::write(directory.path().join(invalid_name), "invalid").is_ok();
 
         let vault = FsVault::new(directory.path()).expect("vault should open");
         let report = vault.scan_report().expect("scan should succeed");
@@ -1481,12 +1483,14 @@ mod tests {
                 .iter()
                 .any(|diagnostic| diagnostic.kind() == FileDiagnosticKind::SymlinkLoop)
         );
-        assert!(
-            report
-                .diagnostics()
-                .iter()
-                .any(|diagnostic| { diagnostic.kind() == FileDiagnosticKind::NonUtf8Path })
-        );
+        if wrote_invalid_name {
+            assert!(
+                report
+                    .diagnostics()
+                    .iter()
+                    .any(|diagnostic| { diagnostic.kind() == FileDiagnosticKind::NonUtf8Path })
+            );
+        }
     }
 
     #[test]

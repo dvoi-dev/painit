@@ -1409,6 +1409,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "FSEvents coalesces create/remove on CI runners; covered on Linux and Windows"
+    )]
     fn watcher_reports_created_and_removed_notes() {
         let directory = TempDir::new().expect("temporary vault");
         let watcher = VaultWatcher::new(
