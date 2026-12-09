@@ -38,6 +38,13 @@ allow = ["MPL-2.0"]
 name = "option-ext"
 allow = ["MPL-2.0"]
 
+[[licenses.exceptions]]
+# RaTeX's font crate declares MIT for its Rust code but embeds the KaTeX
+# TrueType faces, which are SIL OFL 1.1. The OFL notice and license travel
+# in `assets/fonts/OFL-KaTeX.txt` and `assets/fonts/FONT_NOTICE-KaTeX.txt`.
+name = "ratex-katex-fonts"
+allow = ["OFL-1.1"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
