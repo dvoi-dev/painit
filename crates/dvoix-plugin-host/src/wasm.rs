@@ -11,10 +11,13 @@
 //! platform-backed vault adapter when vault wiring lands.
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use dvoix_core::{
     Capability, CapabilityGrant, CapabilitySet, CommandId, CommandRegistration, CommandRegistry,
-    DeclarativeUiNode, LifecycleEvent, PluginId, PluginManifest, UiEvent, UiPanel,
+    ContentDigest, DeclarativeUiNode, LifecycleEvent, PluginId, PluginManifest, UiEvent, UiPanel,
 };
 use serde::Deserialize;
 use wasmtime::component::{Component, HasSelf, Linker};
@@ -51,6 +54,121 @@ const MAX_PLUGIN_PANEL_BYTES: usize = 256 * 1024;
 const MAX_PLUGIN_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum matches returned by one index query.
 const MAX_PLUGIN_QUERY_RESULTS: usize = 256;
+/// Cache format revision; bump when the persisted artifact layout changes.
+const COMPONENT_CACHE_FORMAT: &str = "v1";
+/// Maximum accepted size of one serialized component artifact.
+const COMPONENT_CACHE_MAX_BYTES: u64 = 128 * 1024 * 1024;
+/// Maximum number of serialized component artifacts retained on disk.
+const COMPONENT_CACHE_MAX_ENTRIES: usize = 64;
+/// Raw length of a SHA-256 content digest in bytes.
+const DIGEST_BYTES: usize = 32;
+
+/// Per-user cache of compiled component artifacts.
+///
+/// Compiling a Component Model module takes noticeably longer than
+/// deserializing a previously compiled artifact, so plugins that are enabled
+/// on several launches should pay compilation only once. The cache is
+/// best-effort: any read or write failure falls back to compiling from source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ComponentCache {
+    directory: PathBuf,
+}
+
+impl ComponentCache {
+    pub(crate) const fn new(directory: PathBuf) -> Self {
+        Self { directory }
+    }
+
+    fn entry_path(&self, digest: &ContentDigest) -> PathBuf {
+        self.directory
+            .join(format!("component-{COMPONENT_CACHE_FORMAT}-{digest}.cwasm"))
+    }
+
+    /// Loads a cached artifact produced from `digest`, if it is intact.
+    pub(crate) fn load(&self, engine: &Engine, digest: &ContentDigest) -> Option<Component> {
+        let bytes =
+            crate::io::read_bounded_bytes(&self.entry_path(digest), COMPONENT_CACHE_MAX_BYTES)
+                .ok()?;
+        let (checksum, artifact) = bytes.split_at_checked(DIGEST_BYTES)?;
+        let checksum = <[u8; DIGEST_BYTES]>::try_from(checksum).ok()?;
+        if ContentDigest::from_bytes(checksum) != ContentDigest::of(artifact) {
+            return None;
+        }
+        // SAFETY: the artifact was produced by `Engine::precompile_component`
+        // in this process, or read back from the per-user cache after its
+        // SHA-256 checksum above matched. Plugins cannot write to the cache
+        // directory because Wasm instances have no filesystem capability.
+        unsafe { Component::deserialize(engine, artifact) }.ok()
+    }
+
+    /// Stores one precompiled artifact, replacing any previous entry.
+    pub(crate) fn store(&self, digest: &ContentDigest, artifact: &[u8]) {
+        let max_bytes = usize::try_from(COMPONENT_CACHE_MAX_BYTES).unwrap_or(usize::MAX);
+        if artifact.len() > max_bytes {
+            return;
+        }
+        if fs::create_dir_all(&self.directory).is_err() {
+            return;
+        }
+
+        let mut bytes = Vec::with_capacity(DIGEST_BYTES.saturating_add(artifact.len()));
+        bytes.extend_from_slice(ContentDigest::of(artifact).as_bytes());
+        bytes.extend_from_slice(artifact);
+
+        let path = self.entry_path(digest);
+        let temporary = self
+            .directory
+            .join(format!(".component-{}-{digest}.tmp", std::process::id()));
+        if fs::write(&temporary, &bytes).is_err() {
+            let _ = fs::remove_file(&temporary);
+            return;
+        }
+        if fs::rename(&temporary, &path).is_err() {
+            // Windows cannot atomically replace an existing file.
+            let _ = fs::remove_file(&path);
+            if fs::rename(&temporary, &path).is_err() {
+                let _ = fs::remove_file(&temporary);
+                return;
+            }
+        }
+        self.prune();
+    }
+
+    /// Drops the oldest artifacts once the cache exceeds its entry budget.
+    fn prune(&self) {
+        let Ok(entries) = fs::read_dir(&self.directory) else {
+            return;
+        };
+        let mut artifacts: Vec<(SystemTime, PathBuf)> = entries
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                let name = entry.file_name();
+                let name = name.to_str()?;
+                if !name.starts_with("component-")
+                    || !Path::new(name)
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("cwasm"))
+                {
+                    return None;
+                }
+                let modified = entry
+                    .metadata()
+                    .ok()?
+                    .modified()
+                    .unwrap_or(SystemTime::UNIX_EPOCH);
+                Some((modified, entry.path()))
+            })
+            .collect();
+        let excess = artifacts.len().saturating_sub(COMPONENT_CACHE_MAX_ENTRIES);
+        if excess == 0 {
+            return;
+        }
+        artifacts.sort_unstable_by_key(|(modified, _)| *modified);
+        for (_, path) in artifacts.into_iter().take(excess) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
 
 /// Generated `wasmtime` bindings for `wit/dvoix-plugin.wit`.
 #[allow(
@@ -449,17 +567,18 @@ impl std::fmt::Debug for WasmPlugin {
 }
 
 impl WasmPlugin {
-    /// Compiles and instantiates a Wasm component under the supplied grant.
+    /// Instantiates an already resolved Wasm component under the supplied grant.
     ///
     /// # Errors
     ///
-    /// Returns [`PluginHostError`] when the descriptor is not a Wasm plugin, the
-    /// grant belongs to another plugin, the component cannot be read, compiled,
-    /// or instantiated, or the component rejects its store configuration.
+    /// Returns [`PluginHostError`] when the grant belongs to another plugin, the
+    /// component cannot be instantiated, or the component rejects its store
+    /// configuration.
     pub(crate) fn instantiate(
         engine: &Engine,
         linker: &Linker<PluginState>,
         descriptor: &PluginDescriptor,
+        component: Component,
         grant: CapabilityGrant,
         limits: PluginLimits,
     ) -> Result<Self, PluginHostError> {
@@ -482,21 +601,6 @@ impl WasmPlugin {
                 });
             }
         }
-        let entry =
-            descriptor
-                .entry_point()
-                .ok_or_else(|| PluginHostError::MissingManifestField {
-                    plugin: plugin_id.to_string(),
-                    field: "entry_point",
-                    tier: "wasm",
-                })?;
-        let bytes = crate::io::read_bounded_bytes(entry, crate::io::WASM_MAX_BYTES)?;
-        let component = Component::new(engine, &bytes).map_err(|source| PluginHostError::Wasm {
-            plugin: plugin_id.clone(),
-            stage: "compile",
-            source,
-        })?;
-
         let limiter = StoreLimitsBuilder::new()
             .memory_size(limits.max_memory_bytes)
             .instances(limits.max_instances)
@@ -980,7 +1084,7 @@ mod tests {
         STATUS_DENIED, STATUS_INVALID, STATUS_OK, decode_panel, ensure_output_size,
     };
     use crate::error::PluginHostError;
-    use dvoix_core::{Capability, CapabilitySet, DeclarativeUiNode, PluginId};
+    use dvoix_core::{Capability, CapabilitySet, ContentDigest, DeclarativeUiNode, PluginId};
     use wasmtime::StoreLimitsBuilder;
 
     fn plugin_state(capabilities: &[Capability]) -> PluginState {
@@ -1118,6 +1222,40 @@ mod tests {
                 MAX_PLUGIN_MARKDOWN_BYTES
             )
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn precompiled_components_round_trip_through_the_cache() {
+        let directory = tempfile::TempDir::new().expect("temporary cache directory");
+        let cache = super::ComponentCache::new(directory.path().join("components"));
+        let (engine, _linker) = super::build_engine().expect("engine should build");
+        let source = include_str!("../../../tests/fixtures/wasm/sample/component.wat");
+        let wasm = wat::parse_str(source).expect("sample component should compile");
+        let digest = ContentDigest::of(&wasm);
+        let artifact = engine
+            .precompile_component(&wasm)
+            .expect("component should precompile");
+
+        cache.store(&digest, &artifact);
+        assert!(
+            cache.load(&engine, &digest).is_some(),
+            "cached component should deserialize"
+        );
+        assert!(
+            cache
+                .load(&engine, &ContentDigest::of(b"another component"))
+                .is_none()
+        );
+
+        let path = cache.entry_path(&digest);
+        let mut bytes = std::fs::read(&path).expect("cached artifact should exist");
+        let last = bytes.last_mut().expect("artifact should not be empty");
+        *last ^= 0xff;
+        std::fs::write(&path, bytes).expect("tampered artifact should be written");
+        assert!(
+            cache.load(&engine, &digest).is_none(),
+            "checksum mismatch must reject the artifact"
         );
     }
 }

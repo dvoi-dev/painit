@@ -376,7 +376,7 @@ where
     {
         Some("toml") => toml::from_str(text).map_err(|source| PluginHostError::Toml {
             path: path.to_path_buf(),
-            source,
+            source: Box::new(source),
         }),
         Some("json") => serde_json::from_str(text).map_err(|source| PluginHostError::Json {
             path: path.to_path_buf(),

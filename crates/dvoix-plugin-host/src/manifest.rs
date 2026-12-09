@@ -279,7 +279,7 @@ pub fn load_descriptor(manifest_path: &Path) -> Result<PluginDescriptor, PluginH
     let text = crate::io::read_bounded_string(manifest_path, crate::io::MANIFEST_MAX_BYTES)?;
     let raw: ManifestFile = toml::from_str(&text).map_err(|source| PluginHostError::Toml {
         path: manifest_path.to_path_buf(),
-        source,
+        source: Box::new(source),
     })?;
 
     let manifest = PluginManifest {

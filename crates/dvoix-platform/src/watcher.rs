@@ -714,13 +714,16 @@ fn event_path_relevant(root: &Path, path: &Path) -> bool {
     }) {
         return false;
     }
-    if path.is_dir() {
-        return true;
-    }
-    relative
+    // Most events target notes, so check the extension before paying for a
+    // `stat` to distinguish directories from unrelated files.
+    if relative
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+    {
+        return true;
+    }
+    path.is_dir()
 }
 
 fn spawn_watcher_worker(

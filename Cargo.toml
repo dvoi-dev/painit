@@ -73,3 +73,21 @@ print_stderr = "deny"
 cognitive_complexity = "warn"
 indexing_slicing = "warn"
 large_futures = "warn"
+
+# Performance: GPUI, wasmtime and rendering deps are very slow unoptimized.
+# Optimize all dependencies even in dev builds while keeping workspace crates
+# fast to rebuild.
+[profile.dev.package."*"]
+opt-level = 3
+# Full debuginfo on optimized dependencies makes test binaries large enough
+# to crash the linker on CI runners; line tables keep backtraces useful.
+debug = "line-tables-only"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

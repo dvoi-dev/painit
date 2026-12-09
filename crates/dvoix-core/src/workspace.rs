@@ -422,7 +422,10 @@ impl Workspace {
 
     /// Iterates over every open tab in tree order.
     pub fn tabs(&self) -> impl Iterator<Item = &Tab> {
-        self.panes().into_iter().flat_map(|pane| pane.tabs.iter())
+        TabsIter {
+            stack: vec![&self.root],
+            tabs: std::slice::Iter::default(),
+        }
     }
 
     /// Returns a tab by identifier.
@@ -442,7 +445,7 @@ impl Workspace {
     /// Returns the number of open tabs across all panes.
     #[must_use]
     pub fn tab_count(&self) -> usize {
-        self.tabs().count()
+        count_tabs(&self.root)
     }
 
     /// Returns the first tab showing `note` in pane-tree order, if any.
@@ -791,12 +794,7 @@ impl Workspace {
 
     /// Finds the pane hosting a tab and the tab's display index.
     fn tab_location(&self, tab: TabId) -> Option<(PaneId, usize)> {
-        for pane in self.panes() {
-            if let Some(index) = pane.tabs.iter().position(|candidate| candidate.id == tab) {
-                return Some((pane.id, index));
-            }
-        }
-        None
+        find_tab_location(&self.root, tab)
     }
 }
 
@@ -842,6 +840,20 @@ fn find_tab_mut(node: &mut PaneNode, id: TabId) -> Option<&mut Tab> {
     }
 }
 
+/// Finds the leaf pane and display index hosting a tab without allocating.
+fn find_tab_location(node: &PaneNode, id: TabId) -> Option<(PaneId, usize)> {
+    match node {
+        PaneNode::Leaf(pane) => pane
+            .tabs
+            .iter()
+            .position(|candidate| candidate.id == id)
+            .map(|index| (pane.id, index)),
+        PaneNode::Split(split) => {
+            find_tab_location(&split.first, id).or_else(|| find_tab_location(&split.second, id))
+        }
+    }
+}
+
 /// Collects leaf panes in tree order.
 fn collect_panes<'a>(node: &'a PaneNode, panes: &mut Vec<&'a Pane>) {
     match node {
@@ -849,6 +861,41 @@ fn collect_panes<'a>(node: &'a PaneNode, panes: &mut Vec<&'a Pane>) {
         PaneNode::Split(split) => {
             collect_panes(&split.first, panes);
             collect_panes(&split.second, panes);
+        }
+    }
+}
+
+/// Lazily walks every tab in pane-tree order without collecting panes.
+struct TabsIter<'a> {
+    stack: Vec<&'a PaneNode>,
+    tabs: std::slice::Iter<'a, Tab>,
+}
+
+impl<'a> Iterator for TabsIter<'a> {
+    type Item = &'a Tab;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(tab) = self.tabs.next() {
+                return Some(tab);
+            }
+            match self.stack.pop()? {
+                PaneNode::Leaf(pane) => self.tabs = pane.tabs.iter(),
+                PaneNode::Split(split) => {
+                    self.stack.push(&split.second);
+                    self.stack.push(&split.first);
+                }
+            }
+        }
+    }
+}
+
+/// Counts tabs in the pane tree without allocating.
+fn count_tabs(node: &PaneNode) -> usize {
+    match node {
+        PaneNode::Leaf(pane) => pane.tabs.len(),
+        PaneNode::Split(split) => {
+            count_tabs(&split.first).saturating_add(count_tabs(&split.second))
         }
     }
 }

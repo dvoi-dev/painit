@@ -37,7 +37,7 @@ pub enum PluginHostError {
         path: PathBuf,
         /// Parser diagnostic.
         #[source]
-        source: toml::de::Error,
+        source: Box<toml::de::Error>,
     },
 
     /// A JSON declarative extension failed to parse.

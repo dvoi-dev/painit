@@ -94,9 +94,10 @@ pub enum SelectionMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextAreaEvent {
     /// The content changed.
+    ///
+    /// Subscribers that need the new text should read it from the emitting
+    /// [`TextArea`] so large documents are not cloned for every keystroke.
     Changed {
-        /// New content.
-        content: String,
         /// Generation assigned by the last `load_content_with_generation`.
         generation: u64,
     },
@@ -611,6 +612,13 @@ impl<T> LineSlotCache<T> {
         self.slots.get(line_index).and_then(Option::as_ref)
     }
 
+    fn set(&mut self, line_index: usize, value: T) {
+        if let Some(slot) = self.slots.get_mut(line_index) {
+            *slot = Some(value);
+        }
+    }
+
+    #[cfg(test)]
     fn set_all(&mut self, lines: Vec<T>) {
         self.slots = lines.into_iter().map(Some).collect();
     }
@@ -1415,7 +1423,6 @@ impl TextArea {
 
     fn emit_changed(&self, cx: &mut Context<Self>) {
         cx.emit(TextAreaEvent::Changed {
-            content: self.buffer.content.clone(),
             generation: self.generation,
         });
     }
@@ -1700,12 +1707,14 @@ impl TextArea {
         let relative_y = position.y - bounds.top();
         let line_index = usize::try_from_line(relative_y / self.line_height);
         let line_index = line_index.min(self.buffer.line_count().saturating_sub(1));
+        let line_start = self.buffer.line_start_for(line_index);
         let Some(line) = self.buffer.shaped_cache.get(line_index) else {
-            return self.buffer.content.len();
+            // Off-screen lines are shaped lazily; fall back to the line start
+            // instead of the end of the document when one is not cached yet.
+            return line_start;
         };
         let local_x = position.x - bounds.left();
         let column = line.index_for_x(local_x).unwrap_or(line.len());
-        let line_start = self.buffer.line_start_for(line_index);
         self.buffer
             .floor_boundary(line_start.saturating_add(column))
     }
@@ -1928,9 +1937,11 @@ impl IntoElement for TextAreaElement {
 }
 
 struct TextAreaPrepaint {
+    lines_start: usize,
     lines: Vec<gpui::ShapedLine>,
     quads: Vec<PaintQuad>,
     shape_style: ShapeStyle,
+    style_changed: bool,
 }
 
 impl Element for TextAreaElement {
@@ -1983,8 +1994,9 @@ impl Element for TextAreaElement {
         };
         let style_matches = input.shape_style.as_ref() == Some(&style);
         let line_count = input.buffer.line_count();
-        let mut lines = Vec::with_capacity(line_count);
-        for line_index in 0..line_count {
+        let visible = visible_line_range(bounds, input.line_height, line_count, window);
+        let mut lines = Vec::with_capacity(visible.len());
+        for line_index in visible.clone() {
             if style_matches && let Some(cached) = input.buffer.shaped_cache.get(line_index) {
                 lines.push(cached.clone());
                 continue;
@@ -2007,18 +2019,20 @@ impl Element for TextAreaElement {
             lines.push(line);
         }
 
-        let quads = build_editor_quads(input, &lines, bounds, window);
+        let quads = build_editor_quads(input, visible.start, &lines, bounds, window);
 
         if input.buffer.reveal == RevealRequest::EnsureCaretVisible {
-            reveal_caret_in_viewport(input, &lines, bounds, window);
+            reveal_caret_in_viewport(input, line_count, bounds, window);
             self.input
                 .update(cx, |input, _cx| input.buffer.reveal = RevealRequest::None);
         }
 
         TextAreaPrepaint {
+            lines_start: visible.start,
             lines,
             quads,
             shape_style: style,
+            style_changed: !style_matches,
         }
     }
 
@@ -2039,7 +2053,8 @@ impl Element for TextAreaElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        for (index, line) in prepaint.lines.iter().enumerate() {
+        for (offset, line) in prepaint.lines.iter().enumerate() {
+            let index = prepaint.lines_start.saturating_add(offset);
             let origin = bounds.origin + point(px(0.0), line_height * index);
             let paint_result = line.paint(origin, line_height, window, cx);
             if let Err(error) = paint_result {
@@ -2049,10 +2064,22 @@ impl Element for TextAreaElement {
         for quad in prepaint.quads.drain(..) {
             window.paint_quad(quad);
         }
+        let lines_start = prepaint.lines_start;
         let lines = std::mem::take(&mut prepaint.lines);
         let shape_style = prepaint.shape_style.clone();
+        let style_changed = prepaint.style_changed;
         self.input.update(cx, |input, _cx| {
-            input.buffer.shaped_cache.set_all(lines);
+            if style_changed {
+                // Off-screen entries were shaped with the previous font or
+                // color; drop them instead of reusing stale glyph runs.
+                input.buffer.shaped_cache.invalidate_all();
+            }
+            for (offset, line) in lines.into_iter().enumerate() {
+                input
+                    .buffer
+                    .shaped_cache
+                    .set(lines_start.saturating_add(offset), line);
+            }
             input.shape_style = Some(shape_style);
             input.last_bounds = Some(bounds);
         });
@@ -2061,49 +2088,62 @@ impl Element for TextAreaElement {
 
 fn build_editor_quads(
     input: &TextArea,
+    lines_start: usize,
     lines: &[gpui::ShapedLine],
     bounds: Bounds<Pixels>,
     window: &Window,
 ) -> Vec<PaintQuad> {
     let mut quads = Vec::new();
+    let line_at = |line_index: usize| {
+        line_index
+            .checked_sub(lines_start)
+            .and_then(|offset| lines.get(offset))
+    };
     let selection = input.selection_range();
     if !selection.is_empty() {
         let (start_line, start_column) = input.buffer.line_column(selection.start);
         let (end_line, end_column) = input.buffer.line_column(selection.end);
-        for line_index in start_line..=end_line {
-            let Some(line) = lines.get(line_index) else {
-                break;
-            };
-            let start = if line_index == start_line {
-                start_column
-            } else {
-                0
-            };
-            let end = if line_index == end_line {
-                end_column
-            } else {
-                line.len()
-            };
-            let x = line.x_for_index(start);
-            let width = line.x_for_index(end) - x;
-            if width > px(0.0) {
-                quads.push(fill(
-                    Bounds::new(
-                        point(
-                            bounds.left() + x,
-                            bounds.top() + input.line_height * line_index,
+        // A selection can span thousands of off-screen lines; only the visible
+        // intersection needs quads.
+        let visible_end = lines_start.saturating_add(lines.len()).saturating_sub(1);
+        let first_visible = start_line.max(lines_start);
+        let last_visible = end_line.min(visible_end);
+        if first_visible <= last_visible {
+            for line_index in first_visible..=last_visible {
+                let Some(line) = line_at(line_index) else {
+                    break;
+                };
+                let start = if line_index == start_line {
+                    start_column
+                } else {
+                    0
+                };
+                let end = if line_index == end_line {
+                    end_column
+                } else {
+                    line.len()
+                };
+                let x = line.x_for_index(start);
+                let width = line.x_for_index(end) - x;
+                if width > px(0.0) {
+                    quads.push(fill(
+                        Bounds::new(
+                            point(
+                                bounds.left() + x,
+                                bounds.top() + input.line_height * line_index,
+                            ),
+                            size(width, input.line_height),
                         ),
-                        size(width, input.line_height),
-                    ),
-                    input.colors.selection,
-                ));
+                        input.colors.selection,
+                    ));
+                }
             }
         }
     }
 
     if input.focus_handle.is_focused(window) {
         let (line_index, column) = input.buffer.line_column(input.buffer.cursor);
-        if let Some(line) = lines.get(line_index) {
+        if let Some(line) = line_at(line_index) {
             let x = line.x_for_index(column);
             quads.push(fill(
                 Bounds::new(
@@ -2121,9 +2161,35 @@ fn build_editor_quads(
     quads
 }
 
+/// Returns the absolute line range that intersects the current paint clip.
+fn visible_line_range(
+    bounds: Bounds<Pixels>,
+    line_height: Pixels,
+    line_count: usize,
+    window: &Window,
+) -> Range<usize> {
+    if line_count == 0 || line_height <= px(0.0) {
+        return 0..line_count;
+    }
+    let mask = window.content_mask();
+    let visible_top = (mask.bounds.top() - bounds.top()).max(px(0.0));
+    let visible_bottom = (mask.bounds.bottom() - bounds.top()).min(bounds.size.height);
+    if visible_bottom <= visible_top {
+        return 0..0;
+    }
+    // One line of overscan on each side keeps scrolling smooth while bounding
+    // shaping and painting to what is actually on screen.
+    let first = usize::try_from_line(visible_top / line_height).saturating_sub(1);
+    let last = usize::try_from_line(visible_bottom / line_height)
+        .saturating_add(2)
+        .min(line_count);
+    let first = first.min(line_count);
+    if last <= first { 0..0 } else { first..last }
+}
+
 fn reveal_caret_in_viewport(
     input: &TextArea,
-    lines: &[gpui::ShapedLine],
+    line_count: usize,
     bounds: Bounds<Pixels>,
     window: &Window,
 ) {
@@ -2136,14 +2202,14 @@ fn reveal_caret_in_viewport(
     let content_height = if max_scroll > px(0.0) {
         viewport_height + max_scroll
     } else {
-        input.line_height * lines.len() + padding_top * 2.0
+        input.line_height * line_count + padding_top * 2.0
     };
     let caret_y = if caret_line == 0 {
         px(0.0)
     } else {
         padding_top + input.line_height * caret_line
     };
-    let reveal_height = if caret_line.saturating_add(1) == lines.len() {
+    let reveal_height = if caret_line.saturating_add(1) == line_count {
         input.line_height + padding_top
     } else {
         input.line_height

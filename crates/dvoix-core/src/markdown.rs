@@ -5,6 +5,7 @@
 //! inline code spans are masked so their contents never produce phantom links or
 //! tags. Everything else stays untouched so raw editing remains lossless.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use crate::frontmatter::{Frontmatter, parse_yaml, split_document};
@@ -198,6 +199,7 @@ impl Document {
         let mut headings = Vec::new();
         let mut links = Vec::new();
         let mut inline_tags = Vec::new();
+        let mut scanned = Vec::new();
         let mut fence: Option<Fence> = None;
 
         for (index, raw_line) in split.body.split('\n').enumerate() {
@@ -222,23 +224,30 @@ impl Document {
             }
 
             let masked = mask_inline_code(line);
-            let mut links_on_line = scan_links(line, &masked, line_number);
+            scanned.clear();
+            scan_links_into(line, &masked, line_number, &mut scanned);
             // `split.body` has any leading BOM stripped, so spans found on the
             // first body line are shifted back to match the raw note content.
             // Tag masking below must keep operating on the unshifted spans.
-            let tag_mask = mask_link_spans(&masked, &links_on_line);
+            let tag_mask = mask_link_spans(&masked, &scanned);
             if line_number == 1 && split.bom_bytes > 0 {
-                for parsed in &mut links_on_line {
+                for parsed in &mut scanned {
                     parsed.link.span.start = parsed.link.span.start.saturating_add(split.bom_bytes);
                     parsed.link.span.end = parsed.link.span.end.saturating_add(split.bom_bytes);
                 }
             }
-            links.extend(links_on_line.iter().map(|parsed| parsed.link.clone()));
-            for parsed in &links_on_line {
-                warnings.extend(parsed.warnings.iter().cloned());
+            for parsed in &mut scanned {
+                warnings.append(&mut parsed.warnings);
             }
+            #[allow(
+                clippy::iter_with_drain,
+                reason = "draining reuses the per-line scan buffer instead of reallocating it"
+            )]
+            links.extend(scanned.drain(..).map(|parsed| parsed.link));
 
-            inline_tags.extend(scan_tags(&tag_mask, line_number));
+            if tag_mask.contains('#') {
+                scan_tags_into(&tag_mask, line_number, &mut inline_tags);
+            }
         }
 
         let tags = merge_tags(&inline_tags, &frontmatter);
@@ -375,7 +384,13 @@ fn closes_fence(line: &str, fence: Fence) -> bool {
 }
 
 /// Replaces inline code spans with spaces while preserving byte offsets.
-fn mask_inline_code(line: &str) -> String {
+///
+/// Lines without a backtick are returned borrowed so parsing prose does not
+/// allocate a masked copy per line.
+fn mask_inline_code(line: &str) -> Cow<'_, str> {
+    if !line.as_bytes().contains(&b'`') {
+        return Cow::Borrowed(line);
+    }
     let bytes = line.as_bytes();
     let mut masked = bytes.to_vec();
     let mut cursor = 0;
@@ -418,11 +433,14 @@ fn mask_inline_code(line: &str) -> String {
         }
     }
 
-    String::from_utf8(masked).unwrap_or_else(|_| line.to_owned())
+    Cow::Owned(String::from_utf8(masked).unwrap_or_else(|_| line.to_owned()))
 }
 
 /// Replaces parsed link spans with spaces so tags cannot be read from links.
-fn mask_link_spans(line: &str, links: &[ScannedLink]) -> String {
+fn mask_link_spans<'a>(line: &'a str, links: &[ScannedLink]) -> Cow<'a, str> {
+    if links.is_empty() {
+        return Cow::Borrowed(line);
+    }
     let mut masked = String::with_capacity(line.len());
     let mut cursor = 0;
     for link in links {
@@ -440,12 +458,11 @@ fn mask_link_spans(line: &str, links: &[ScannedLink]) -> String {
     if let Some(suffix) = line.get(cursor..) {
         masked.push_str(suffix);
     }
-    masked
+    Cow::Owned(masked)
 }
 
 /// Scans one masked line for wikilinks.
-fn scan_links(line: &str, masked: &str, line_number: u32) -> Vec<ScannedLink> {
-    let mut scanned = Vec::new();
+fn scan_links_into(line: &str, masked: &str, line_number: u32, scanned: &mut Vec<ScannedLink>) {
     let mut search_from = 0;
 
     while let Some(relative) = masked.get(search_from..).and_then(|rest| rest.find("[[")) {
@@ -513,8 +530,6 @@ fn scan_links(line: &str, masked: &str, line_number: u32) -> Vec<ScannedLink> {
             }),
         }
     }
-
-    scanned
 }
 
 /// Builds a placeholder link used to retain spans for malformed links.
@@ -568,8 +583,7 @@ fn column_of(line: &str, byte_offset: usize) -> u32 {
 }
 
 /// Scans a masked line for inline `#tags`.
-fn scan_tags(masked: &str, line_number: u32) -> Vec<Tag> {
-    let mut tags = Vec::new();
+fn scan_tags_into(masked: &str, line_number: u32, tags: &mut Vec<Tag>) {
     let mut characters = masked.char_indices().peekable();
     let mut previous: Option<char> = None;
 
@@ -608,8 +622,6 @@ fn scan_tags(masked: &str, line_number: u32) -> Vec<Tag> {
             });
         }
     }
-
-    tags
 }
 
 /// Returns whether `character` may follow the start of a tag.

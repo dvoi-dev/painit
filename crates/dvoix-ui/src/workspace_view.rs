@@ -15,7 +15,7 @@ use dvoix_core::{
 use gpui::{
     AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable, IntoElement,
     ParentElement, SharedString, Styled, Subscription, Task, Timer, Window, actions, div,
-    prelude::*, px, rgba,
+    prelude::*, px, rgba, uniform_list,
 };
 
 use crate::backend::{PluginTier, PluginToggle, UiBackend};
@@ -337,7 +337,18 @@ impl IndexCacheKey {
 #[derive(Debug, Default)]
 struct FileTreeCache {
     key: Option<IndexCacheKey>,
-    groups: Vec<(String, Vec<NotePath>)>,
+    rows: Vec<FileTreeRow>,
+}
+
+/// One row in the virtualized file tree.
+#[derive(Debug, Clone)]
+enum FileTreeRow {
+    Directory(String),
+    Note {
+        path: NotePath,
+        note: NoteId,
+        title: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -359,11 +370,36 @@ struct TagsCache {
     tags: Vec<(String, usize)>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BacklinkCacheKey {
+    index: IndexCacheKey,
+    note: NoteId,
+}
+
+#[derive(Debug, Default)]
+struct BacklinkCache {
+    key: Option<BacklinkCacheKey>,
+    backlinks: Vec<Backlink>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LinkCompletionCacheKey {
+    index: Option<IndexCacheKey>,
+    query: String,
+}
+
+#[derive(Debug, Default)]
+struct LinkCompletionCache {
+    key: Option<LinkCompletionCacheKey>,
+    completions: Vec<NoteId>,
+}
+
 #[derive(Debug, Default)]
 struct SidebarCache {
     file_tree: FileTreeCache,
     search: SearchCache,
     tags: TagsCache,
+    backlinks: BacklinkCache,
 }
 
 #[derive(Debug, Clone)]
@@ -422,6 +458,8 @@ pub struct WorkspaceView {
     preview_cache: HashMap<NoteId, CachedPreview>,
     palette_cache: PaletteCache,
     sidebar_cache: SidebarCache,
+    link_cache: LinkCompletionCache,
+    pending_link: Option<(String, usize)>,
     search_debounce_task: Option<Task<()>>,
     resync_state: ResyncState,
 }
@@ -496,9 +534,10 @@ impl WorkspaceView {
         ));
         subscriptions.push(cx.subscribe(
             &search_input,
-            |this: &mut Self, _entity, event: &TextAreaEvent, cx| match event {
-                TextAreaEvent::Changed { content, .. } => {
-                    this.schedule_search_debounce(content.clone(), cx);
+            |this: &mut Self, entity, event: &TextAreaEvent, cx| match event {
+                TextAreaEvent::Changed { .. } => {
+                    let content = entity.read(cx).content().to_owned();
+                    this.schedule_search_debounce(content, cx);
                 }
                 TextAreaEvent::Submitted { content } => {
                     this.commit_search_query(content.clone(), cx);
@@ -583,6 +622,8 @@ impl WorkspaceView {
             preview_cache: HashMap::new(),
             palette_cache: PaletteCache::default(),
             sidebar_cache: SidebarCache::default(),
+            link_cache: LinkCompletionCache::default(),
+            pending_link: None,
             search_debounce_task: None,
             resync_state: ResyncState::Idle,
         }
@@ -656,6 +697,8 @@ impl WorkspaceView {
                 self.preview_cache.clear();
                 self.palette_cache = PaletteCache::default();
                 self.sidebar_cache = SidebarCache::default();
+                self.link_cache = LinkCompletionCache::default();
+                self.pending_link = None;
                 self.search_debounce_task = None;
                 self.loaded_note = None;
                 self.loaded_tab = None;
@@ -891,11 +934,7 @@ impl WorkspaceView {
     }
 
     fn on_editor_event(&mut self, event: &TextAreaEvent, cx: &mut Context<Self>) {
-        if let TextAreaEvent::Changed {
-            content,
-            generation,
-        } = event
-        {
+        if let TextAreaEvent::Changed { generation } = event {
             if *generation != self.editor_generation {
                 return;
             }
@@ -905,14 +944,28 @@ impl WorkspaceView {
             if self.session.active_note() != Some(&loaded) {
                 return;
             }
-            self.session.set_note_content(&loaded, content.clone());
-            self.status = if self.session.is_dirty(&loaded) {
-                "Unsaved changes".to_owned()
+            let content = self.editor.read(cx).content().to_owned();
+            let modified = self.session.set_note_content(&loaded, content);
+            let next_status = if modified {
+                "Unsaved changes"
             } else {
-                self.session.status().to_owned()
+                self.session.status()
             };
+            let status_changed = self.status != next_status;
+            if status_changed {
+                self.status = next_status.to_owned();
+            }
             self.link_index = 0;
-            cx.notify();
+            // The editor repaints itself. Notify the workspace only when it has
+            // something new to show, avoiding a full shell render per keystroke.
+            let link_active = self.pending_link_query(cx).is_some();
+            if status_changed
+                || link_active
+                || self.pending_link.is_some()
+                || self.has_visible_preview()
+            {
+                cx.notify();
+            }
         }
     }
 
@@ -1862,12 +1915,13 @@ impl WorkspaceView {
             let plugin_id = plugin.clone();
             let subscription = cx.subscribe(
                 &entity,
-                move |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
-                    if let TextAreaEvent::Changed { content, .. } = event {
+                move |this: &mut Self, entity, event: &TextAreaEvent, cx| {
+                    if let TextAreaEvent::Changed { .. } = event {
+                        let content = entity.read(cx).content().to_owned();
                         this.dispatch_plugin_input(
                             plugin_id.clone(),
                             input_id.clone(),
-                            content.clone(),
+                            content,
                             cx,
                         );
                     }
@@ -2063,6 +2117,32 @@ impl WorkspaceView {
     /// root when the focused tab renders a non-editable preview.
     fn note_focus_target(&self) -> FocusTarget {
         focus_target_for_view(self.session.workspace().focused_tab().map(Tab::view))
+    }
+
+    /// Returns whether any pane currently renders parsed Markdown.
+    ///
+    /// Source editing does not need a workspace repaint per keystroke unless a
+    /// preview (focused or in an unfocused split) is on screen.
+    fn has_visible_preview(&self) -> bool {
+        let workspace = self.session.workspace();
+        let focused = workspace.focused_pane_id();
+        let mut stack = vec![workspace.root()];
+        while let Some(node) = stack.pop() {
+            match node {
+                PaneNode::Leaf(pane) => {
+                    if let Some(tab) = pane.active_tab()
+                        && (pane.id() != focused || tab.view() == ViewMode::Preview)
+                    {
+                        return true;
+                    }
+                }
+                PaneNode::Split(split) => {
+                    stack.push(&split.first);
+                    stack.push(&split.second);
+                }
+            }
+        }
+        false
     }
 
     fn toggle_right(
@@ -2408,13 +2488,40 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn pending_link_query(&self, cx: &mut Context<Self>) -> Option<(String, usize)> {
+    fn pending_link_query(&self, cx: &App) -> Option<(String, usize)> {
         if self.session.workspace().focused_tab().map(Tab::view) != Some(ViewMode::Source) {
             return None;
         }
         let editor = self.editor.read(cx);
         extract_pending_link_query(editor.content(), editor.cursor_offset())
             .map(|(query, start)| (query.to_owned(), start))
+    }
+
+    /// Refreshes the cached wikilink completion list for the current query.
+    ///
+    /// Rendering previously re-ran `quick_switch` on every frame while a
+    /// `[[wikilink` was being typed, which scanned the whole note index.
+    fn refresh_link_completions(&mut self, cx: &Context<Self>) {
+        let Some((query, start)) = self.pending_link_query(cx) else {
+            self.pending_link = None;
+            if self.link_cache.key.is_some() {
+                self.link_cache.key = None;
+                self.link_cache.completions.clear();
+            }
+            return;
+        };
+        let key = LinkCompletionCacheKey {
+            index: self
+                .session
+                .index()
+                .map(|_| IndexCacheKey::from_vault_key(self.session.cache_key())),
+            query: query.clone(),
+        };
+        if self.link_cache.key.as_ref() != Some(&key) {
+            self.link_cache.completions = self.session.quick_switch(&key.query, 8);
+            self.link_cache.key = Some(key);
+        }
+        self.pending_link = Some((query, start));
     }
 
     fn link_completions(&self, query: &str) -> Vec<NoteId> {
@@ -2823,41 +2930,51 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn note_row(&self, path: &NotePath, cx: &mut Context<Self>) -> AnyElement {
+    fn file_tree_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let note = NoteId::from_path(path);
-        let title = self
-            .session
-            .index()
-            .and_then(|index| index.note(&note))
-            .map_or_else(
-                || path.file_stem().to_owned(),
-                |indexed| indexed.title().to_owned(),
-            );
-        let target = note.clone();
-        let selected = self.file_selection.as_ref() == Some(&note);
-        div()
-            .id(SharedString::from(format!("file-{}", path.as_str())))
-            .px(px(8.0))
-            .py(px(3.0))
-            .pl(px(14.0))
-            .rounded_sm()
-            .text_sm()
-            .text_color(theme.foreground)
-            .bg(if selected {
-                theme.selection
-            } else {
-                theme.panel
-            })
-            .cursor_pointer()
-            .hover(|style| style.bg(theme.selection))
-            .on_click(cx.listener(move |this, _event, window, cx| {
-                this.file_selection = Some(target.clone());
-                window.focus(&this.file_tree_focus);
-                this.open_note(target.clone(), cx);
-            }))
-            .child(title)
-            .into_any_element()
+        let Some(row) = self.sidebar_cache.file_tree.rows.get(index) else {
+            return div().into_any_element();
+        };
+        match row {
+            FileTreeRow::Directory(directory) => div()
+                .id(SharedString::from(format!("file-dir-{directory}")))
+                .h(px(22.0))
+                .flex()
+                .items_center()
+                .px(px(6.0))
+                .text_xs()
+                .text_color(theme.muted)
+                .child(directory.clone())
+                .into_any_element(),
+            FileTreeRow::Note { path, note, title } => {
+                let target = note.clone();
+                let selected = self.file_selection.as_ref() == Some(note);
+                div()
+                    .id(SharedString::from(format!("file-{}", path.as_str())))
+                    .h(px(22.0))
+                    .flex()
+                    .items_center()
+                    .pl(px(14.0))
+                    .pr(px(8.0))
+                    .rounded_sm()
+                    .text_sm()
+                    .text_color(theme.foreground)
+                    .bg(if selected {
+                        theme.selection
+                    } else {
+                        theme.panel
+                    })
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.selection))
+                    .on_click(cx.listener(move |this, _event, window, cx| {
+                        this.file_selection = Some(target.clone());
+                        window.focus(&this.file_tree_focus);
+                        this.open_note(target.clone(), cx);
+                    }))
+                    .child(title.clone())
+                    .into_any_element()
+            }
+        }
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -3034,38 +3151,76 @@ impl WorkspaceView {
 
     fn refresh_sidebar_cache(&mut self) {
         let index_key = IndexCacheKey::from_vault_key(self.session.cache_key());
-        match self.sidebar_tab {
-            SidebarTab::Files => {
-                if self.sidebar_cache.file_tree.key != Some(index_key) {
-                    let mut groups: BTreeMap<String, Vec<NotePath>> = BTreeMap::new();
-                    for path in self.session.note_paths() {
-                        let parent = path.parent().unwrap_or_default().to_owned();
-                        groups.entry(parent).or_default().push(path);
+        if self.left_visible {
+            match self.sidebar_tab {
+                SidebarTab::Files => {
+                    if self.sidebar_cache.file_tree.key != Some(index_key) {
+                        let mut groups: BTreeMap<String, Vec<NotePath>> = BTreeMap::new();
+                        for path in self.session.note_paths() {
+                            let parent = path.parent().unwrap_or_default().to_owned();
+                            groups.entry(parent).or_default().push(path);
+                        }
+                        let mut rows = Vec::new();
+                        for (directory, paths) in groups {
+                            if !directory.is_empty() {
+                                rows.push(FileTreeRow::Directory(directory));
+                            }
+                            for path in paths {
+                                let note = NoteId::from_path(&path);
+                                let title = self
+                                    .session
+                                    .index()
+                                    .and_then(|index| index.note(&note))
+                                    .map_or_else(
+                                        || path.file_stem().to_owned(),
+                                        |indexed| indexed.title().to_owned(),
+                                    );
+                                rows.push(FileTreeRow::Note { path, note, title });
+                            }
+                        }
+                        self.sidebar_cache.file_tree.rows = rows;
+                        self.sidebar_cache.file_tree.key = Some(index_key);
                     }
-                    self.sidebar_cache.file_tree.groups = groups.into_iter().collect();
-                    self.sidebar_cache.file_tree.key = Some(index_key);
+                }
+                SidebarTab::Search => {
+                    let search_key = SearchCacheKey {
+                        index: index_key,
+                        query: self.search_query.clone(),
+                        tag_filter: self.tag_filter.clone(),
+                    };
+                    if self.sidebar_cache.search.key.as_ref() != Some(&search_key) {
+                        let mut query = SearchQuery::new(search_key.query.clone()).with_limit(50);
+                        if let Some(tag) = &search_key.tag_filter {
+                            query = query.with_tag(tag);
+                        }
+                        self.sidebar_cache.search.hits = self.session.search(&query);
+                        self.sidebar_cache.search.key = Some(search_key);
+                    }
+                }
+                SidebarTab::Tags => {
+                    if self.sidebar_cache.tags.key != Some(index_key) {
+                        self.sidebar_cache.tags.tags = self.session.tags();
+                        self.sidebar_cache.tags.key = Some(index_key);
+                    }
                 }
             }
-            SidebarTab::Search => {
-                let search_key = SearchCacheKey {
+        }
+
+        let active = self.session.active_note().cloned();
+        match active {
+            Some(note) => {
+                let key = BacklinkCacheKey {
                     index: index_key,
-                    query: self.search_query.clone(),
-                    tag_filter: self.tag_filter.clone(),
+                    note: note.clone(),
                 };
-                if self.sidebar_cache.search.key.as_ref() != Some(&search_key) {
-                    let mut query = SearchQuery::new(search_key.query.clone()).with_limit(50);
-                    if let Some(tag) = &search_key.tag_filter {
-                        query = query.with_tag(tag);
-                    }
-                    self.sidebar_cache.search.hits = self.session.search(&query);
-                    self.sidebar_cache.search.key = Some(search_key);
+                if self.sidebar_cache.backlinks.key.as_ref() != Some(&key) {
+                    self.sidebar_cache.backlinks.backlinks = self.session.backlinks(&note);
+                    self.sidebar_cache.backlinks.key = Some(key);
                 }
             }
-            SidebarTab::Tags => {
-                if self.sidebar_cache.tags.key != Some(index_key) {
-                    self.sidebar_cache.tags.tags = self.session.tags();
-                    self.sidebar_cache.tags.key = Some(index_key);
-                }
+            None => {
+                self.sidebar_cache.backlinks.key = None;
+                self.sidebar_cache.backlinks.backlinks.clear();
             }
         }
     }
@@ -3094,7 +3249,7 @@ impl WorkspaceView {
 
     fn render_file_tree(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let groups = &self.sidebar_cache.file_tree.groups;
+        let rows = &self.sidebar_cache.file_tree.rows;
         let mut tree = div()
             .id("file-tree")
             .track_focus(&self.file_tree_focus)
@@ -3102,9 +3257,9 @@ impl WorkspaceView {
             .flex()
             .flex_col()
             .flex_1()
-            .overflow_y_scroll()
+            .min_h(px(0.0))
             .p(px(4.0));
-        if groups.is_empty() {
+        if rows.is_empty() {
             tree = tree.child(
                 div()
                     .p(px(8.0))
@@ -3112,21 +3267,25 @@ impl WorkspaceView {
                     .text_color(theme.muted)
                     .child("No Markdown notes"),
             );
-        }
-        for (directory, paths) in groups {
-            if !directory.is_empty() {
-                tree = tree.child(
-                    div()
-                        .px(px(6.0))
-                        .py(px(3.0))
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .child(directory.clone()),
-                );
-            }
-            for path in paths {
-                tree = tree.child(self.note_row(path, cx));
-            }
+        } else {
+            let row_count = rows.len();
+            tree = tree.child(
+                uniform_list(
+                    "file-tree-list",
+                    row_count,
+                    cx.processor(
+                        |this: &mut Self, range: std::ops::Range<usize>, _window, cx| {
+                            let mut items = Vec::with_capacity(range.len());
+                            for index in range {
+                                items.push(this.file_tree_row(index, cx));
+                            }
+                            items
+                        },
+                    ),
+                )
+                .flex_1()
+                .min_h(px(0.0)),
+            );
         }
         tree.into_any_element()
     }
@@ -3280,7 +3439,7 @@ impl WorkspaceView {
 
         let active = self.session.active_note().cloned();
         if let Some(note) = &active {
-            let backlinks = self.session.backlinks(note);
+            let backlinks = &self.sidebar_cache.backlinks.backlinks;
             sidebar = sidebar.child(
                 div()
                     .text_xs()
@@ -3297,7 +3456,7 @@ impl WorkspaceView {
                 );
             }
             for backlink in backlinks {
-                sidebar = sidebar.child(self.backlink_row(&backlink, cx));
+                sidebar = sidebar.child(self.backlink_row(backlink, cx));
             }
             if let Some(indexed) = self.session.index().and_then(|index| index.note(note)) {
                 if !indexed.tags().is_empty() {
@@ -3638,18 +3797,15 @@ impl WorkspaceView {
             }
         };
         let mut content = content;
-        if let Some((query, _start)) = self.pending_link_query(cx) {
-            let completions = self.link_completions(&query);
-            if !completions.is_empty() {
-                content = div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .child(content)
-                    .child(self.render_link_completions(&completions, cx))
-                    .into_any_element();
-            }
+        if self.pending_link.is_some() && !self.link_cache.completions.is_empty() {
+            content = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.0))
+                .child(content)
+                .child(self.render_link_completions(&self.link_cache.completions, cx))
+                .into_any_element();
         }
         area.child(content).into_any_element()
     }
@@ -4404,11 +4560,10 @@ impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.flush_focus(window, cx);
         if self.session.vault().is_some() {
-            if self.left_visible {
-                self.refresh_sidebar_cache();
-            }
+            self.refresh_sidebar_cache();
             self.refresh_preview_cache();
         }
+        self.refresh_link_completions(cx);
         if matches!(self.overlay, Overlay::Palette(_)) {
             let _entries = self.ensure_palette_entries(cx);
         }
@@ -4556,11 +4711,23 @@ fn prune_plugin_input_maps<V, S>(
     subscriptions.retain(|key, _| !key.starts_with(&prefix) || active_keys.contains(key));
 }
 
+/// Maximum bytes scanned backwards for an open `[[wikilink`.
+///
+/// Real link targets are short; bounding the scan keeps cursor and frame work
+/// independent of document size.
+const LINK_QUERY_LOOKBACK: usize = 256;
+
 /// Extracts the active `[[query` slice immediately before `cursor`.
 fn extract_pending_link_query(content: &str, cursor: usize) -> Option<(&str, usize)> {
     let before = content.get(..cursor)?;
-    let start = before.rfind("[[")?;
-    let between = before.get(start.saturating_add(2)..)?;
+    let mut window_start = before.len().saturating_sub(LINK_QUERY_LOOKBACK);
+    while window_start > 0 && !before.is_char_boundary(window_start) {
+        window_start = window_start.saturating_sub(1);
+    }
+    let window = before.get(window_start..)?;
+    let offset = window.rfind("[[")?;
+    let start = window_start.saturating_add(offset);
+    let between = window.get(offset.saturating_add(2)..)?;
     if between.contains(']') || between.contains('\n') {
         return None;
     }
@@ -4673,8 +4840,8 @@ mod tests {
     use dvoix_core::{PluginId, SplitAxis, ViewMode, Workspace};
 
     use super::{
-        CoreCommand, DialogMode, FocusTarget, IndexCacheKey, NoteId, Overlay, PaletteAction,
-        PaletteCacheKey, PaletteEntry, PaletteMode, SearchCacheKey, VaultCacheKey,
+        CoreCommand, DialogMode, FocusTarget, IndexCacheKey, LINK_QUERY_LOOKBACK, NoteId, Overlay,
+        PaletteAction, PaletteCacheKey, PaletteEntry, PaletteMode, SearchCacheKey, VaultCacheKey,
         collect_preview_notes, extract_pending_link_query, focus_target_for_view, fuzzy_score,
         overlay_focus_target, plugin_panel_epoch_matches, prune_plugin_input_maps,
         rank_command_entries, resolve_file_selection,
@@ -4797,6 +4964,17 @@ mod tests {
         assert_eq!(extract_pending_link_query(emoji, 1), None);
         assert_eq!(extract_pending_link_query("[[done]] ", 9), None);
         assert_eq!(extract_pending_link_query("[[line\nbreak", 12), None);
+    }
+
+    #[test]
+    fn pending_link_query_ignores_brackets_outside_the_lookback_window() {
+        let mut content = "[[stale".to_owned();
+        content.push_str(&"x".repeat(LINK_QUERY_LOOKBACK));
+        assert_eq!(
+            extract_pending_link_query(&content, content.len()),
+            None,
+            "an unterminated link prefix far from the cursor must not trigger completions"
+        );
     }
 
     #[test]
