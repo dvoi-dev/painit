@@ -1,0 +1,6 @@
+{
+	"nodes":[
+		{"id":"n1","type":"text","text":"Idea","x":0,"y":0,"width":250,"height":60}
+	],
+	"edges":[]
+}

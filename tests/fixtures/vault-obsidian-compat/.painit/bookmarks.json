@@ -1,0 +1,17 @@
+{
+  "items": [
+    {
+      "type": "file",
+      "path": "Notes/Alpha.md",
+      "title": "Alpha",
+      "ctime": 1700000000000
+    },
+    {
+      "type": "folder",
+      "path": "Notes",
+      "title": "Notes",
+      "ctime": 1700000001000
+    }
+  ],
+  "unknownBookmarkKey": "kept"
+}
