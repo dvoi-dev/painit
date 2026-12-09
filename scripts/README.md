@@ -1,6 +1,6 @@
 # Repository Scripts
 
-This directory contains automation and repository hygiene scripts for `dvoix`.
+This directory contains automation and repository hygiene scripts for `painit`.
 
 ## Available Scripts
 
