@@ -101,6 +101,7 @@ pub struct Args {
 
 impl Args {
     /// Whether this run takes part in the one-window-per-vault handover.
+    #[cfg(unix)]
     #[must_use]
     pub fn single_instance(&self) -> bool {
         !self.new_window

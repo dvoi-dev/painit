@@ -594,6 +594,7 @@ pub(crate) fn global_plugin_root(data_dir: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::fs;
 
     use tempfile::TempDir;

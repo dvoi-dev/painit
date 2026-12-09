@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use painit_core::PlatformPaths as _;
+#[cfg(unix)]
 use painit_ui::StartupRequest;
 use painit_ui::backend::UiBackend;
 use tracing_subscriber::EnvFilter;
