@@ -1,0 +1,121 @@
+# Keyboard shortcuts
+
+painit distinguishes two layers:
+
+1. The **built-in keys** the desktop shell binds directly. These are listed
+   first and always work in the context shown.
+2. The **Obsidian-compatible command catalog** in `painit-core::commands`,
+   whose default bindings are applied when painit implements the matching
+   action. The Settings → Hotkeys tab lists every named command and its
+   effective binding.
+
+`Mod` means `Ctrl` on Linux and Windows and `Cmd` on macOS. `Ctrl` in a
+binding below is the physical Ctrl key on every platform.
+
+## Editing
+
+| Key | Action |
+| --- | --- |
+| `Mod+Z` | Undo |
+| `Mod+Shift+Z`, `Mod+Y` | Redo |
+| `Mod+A` | Select all |
+| `Mod+C`, `Mod+X`, `Mod+V` | Copy, cut, paste |
+| `Backspace`, `Delete` | Delete backwards or forwards |
+| `Arrow` keys, `Shift+Arrow` | Move or extend the selection |
+| `Home`, `End` | Line start or end |
+| `Enter` | New line, continuing a list or quote |
+| `Tab`, `Shift+Tab` | Indent or outdent |
+| `Esc` | Close an overlay, or leave Vim insert mode |
+
+The suggestion popover takes `Enter` to accept, `Tab` to accept and stay in
+the suggestion, `Shift+Enter` to keep what was typed, and `Up`/`Down` to move.
+With Vim mode on, normal-mode keys are handled by the Vim state machine; see
+[Editing notes](editing.md).
+
+## Workspace
+
+| Key | Action |
+| --- | --- |
+| `Mod+P` | Command palette |
+| `Mod+K` | Quick switcher |
+| `Mod+O` | Quick switcher, when the catalog binding is active |
+| `Mod+N` | New note |
+| `Mod+S` | Save current file |
+| `Mod+E` | Toggle Reading view |
+| `Mod+F` | Find in note |
+| `Mod+H` | Find and replace in note |
+| `Mod+,` | Open Settings |
+| `Mod+W` | Close current tab |
+| `Mod+Shift+O` | Open another vault |
+| `Mod+Shift+P` | Toggle the plugin manager |
+| `Mod+B` | Toggle left sidebar |
+| `Ctrl+Alt+B` | Toggle right sidebar |
+| `Ctrl+\` | Split right |
+| `Ctrl+Shift+\` | Split down |
+| `Ctrl+Tab`, `Ctrl+PageDown` | Next tab |
+| `Ctrl+Shift+Tab`, `Ctrl+PageUp` | Previous tab |
+| `F2` | Rename the active file |
+| `Mod+G` | Open graph view |
+| `Esc` | Close the active overlay |
+
+## Sidebar, settings, and dialogs
+
+| Context | Key | Action |
+| --- | --- | --- |
+| File tree | `Up`, `Down` | Move between files |
+| File tree | `Enter` | Open the selected file |
+| Settings | `Up`, `Down` | Move between settings |
+| Settings | `Enter` | Toggle the selected plugin |
+| Palette | `Up`, `Down` | Move between rows |
+| Conflict notice | `Mod+1` | Reload the file from disk |
+| Conflict notice | `Mod+2` | Keep the local version |
+| Conflict notice | `Mod+3` | Save a copy |
+
+## Command defaults
+
+These bindings come from `painit_core::commands::default_hotkeys()` and apply
+when the desktop shell registers the action:
+
+| Key | Command |
+| --- | --- |
+| `Mod+P` | `command-palette:open` |
+| `Mod+O` | `switcher:open` |
+| `Mod+G` | `graph:open` |
+| `Mod+N` | `file-explorer:new-file` |
+| `Mod+S` | `editor:save-file` |
+| `Mod+F` | `editor:open-search` |
+| `Mod+H` | `editor:open-search-replace` |
+| `Mod+E` | `markdown:toggle-preview` |
+| `Mod+W` | `workspace:close` |
+| `Mod+,` | `app:open-settings` |
+| `F2` | `workspace:edit-file-title` |
+| `Ctrl+Tab`, `Ctrl+PageDown` | `workspace:next-tab` |
+| `Ctrl+Shift+Tab`, `Ctrl+PageUp` | `workspace:previous-tab` |
+
+The catalog also contains Obsidian commands painit has not wired to the
+desktop shell yet, such as some formatting, mobile, sync, and export actions.
+The palette lists only commands whose action exists.
+
+## Overriding a binding
+
+Edit `.painit/hotkeys.json`. The file maps a command id to a list of bindings:
+
+```json
+{
+  "editor:save-file": [{ "modifiers": ["Mod"], "key": "S" }],
+  "workspace:next-tab": [{ "modifiers": ["Alt"], "key": "J" }],
+  "editor:toggle-bold": []
+}
+```
+
+- `modifiers` may contain `Mod`, `Ctrl`, `Meta`, `Shift`, and `Alt`.
+- `key` is a `KeyboardEvent.key` name such as `P`, `Enter`, `F2`, or
+  `ArrowLeft`.
+- An empty list unbinds the command.
+- The file is written in the order entries were added; deleting an override
+  restores the default binding the next time painit loads.
+
+The Settings → Hotkeys tab reads the same registry, so it shows both catalog
+defaults and your overrides. If a key is claimed by a built-in shell binding
+and a command binding, the command binding loaded after the built-ins wins in
+the workspace context.

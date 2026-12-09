@@ -60,3 +60,18 @@ cargo deny check
 ```
 
 Plus manual Linux Wayland/X11 smoke test opening Global & Local Graph on a multi-note vault and clicking nodes to open notes.
+
+## Core graph logic (Wave 2 port)
+
+The graph view's non-UI half now lives in `painit-core::graph`: `.painit/graph.json` settings, global/local node-and-edge building with filters, the Barnes-Hut force layout, and the timelapse schedule. The first-party graph plugin consumes these types and owns only rendering, input, and panel chrome.
+
+### Graph view UI (Wave 2 port)
+
+`painit-ui/src/graph_view` is the GPUI canvas shell over the core graph:
+force-simulated nodes and directed edges with degree-sized radii, node
+dragging, hover neighborhood highlighting, cursor-anchored pan/zoom, click to
+open a note, global/local toggles, a filters/display/forces settings panel, and
+debounced `.painit/graph.json` writes that merge into the existing document.
+`WorkspaceView` owns the overlay lifecycle and maps `GraphEvent::OpenNote` /
+`GraphEvent::Close`; the future first-party plugin can reuse the same core
+types without this UI.

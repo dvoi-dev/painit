@@ -7,7 +7,7 @@
 **Language Standard:** All repository documentation, code comments, commit messages, issues, and PRs MUST be written in clear English.
 
 > [!IMPORTANT]
-> **Architecture Decisions Locked:** [SPEC-0001](docs/specs/0001-core-note-app-and-plugin-platform.md) is **Approved**, [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md) (**GPUI**) is **Accepted**, and [ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**) is **Accepted**. The Phase 2 workspace bootstrap (`Cargo.toml` + the 5 crates in [docs/architecture/overview.md](docs/architecture/overview.md)) is complete, and Phase 3 implementation is in progress. Do NOT introduce alternative GUI or plugin frameworks without an accepted superseding ADR.
+> **Architecture Decisions Locked:** [SPEC-0001](docs/specs/0001-core-note-app-and-plugin-platform.md) is **Approved**, [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md) (**GPUI**) is **Accepted**, [ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**) is **Accepted**, and [ADR-0005](docs/adr/0005-rich-content-rendering-dependencies.md) (**rich content in `painit-rich`**) is **Accepted**. The Phase 2 workspace bootstrap (`Cargo.toml` + the crates in [docs/architecture/overview.md](docs/architecture/overview.md)) is complete, and Phase 3 implementation is in progress. Do NOT introduce alternative GUI, plugin, or rich-content rendering frameworks without an accepted superseding ADR.
 
 ---
 
@@ -30,6 +30,7 @@ Read these documents in order before making changes:
 | :--- | :--- | :--- |
 | `/` | Root governance, metadata, and toolchain configs | [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md), [rustfmt.toml](rustfmt.toml), [clippy.toml](clippy.toml), [deny.toml](deny.toml), [.editorconfig](.editorconfig), [.gitattributes](.gitattributes), [.gitignore](.gitignore) |
 | `docs/rules/` | Binding engineering, git, DoD, and agent rules | [engineering-standards.md](docs/rules/engineering-standards.md), [workflow-and-git.md](docs/rules/workflow-and-git.md), [definition-of-done.md](docs/rules/definition-of-done.md), [agent-workflow.md](docs/rules/agent-workflow.md) |
+| `docs/user/` | End-user guide to vaults, editing, Markdown, search, graph, canvas, Bases, PDF, and keys | [docs/user/README.md](docs/user/README.md) |
 | `docs/` | Roadmap, architecture, ADRs, and specs | [docs/README.md](docs/README.md), [docs/roadmap.md](docs/roadmap.md), [docs/architecture/overview.md](docs/architecture/overview.md), [docs/adr/README.md](docs/adr/README.md), [docs/specs/README.md](docs/specs/README.md) |
 | `crates/` | Rust workspace crates | [crates/README.md](crates/README.md) |
 | `vendor/` | Legacy compatibility shims for upstream crate breakages (currently unused) | [vendor/xattr/README.md](vendor/xattr/README.md) |

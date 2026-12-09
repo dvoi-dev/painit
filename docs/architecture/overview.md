@@ -19,7 +19,8 @@ All workspace crates live under [`crates/`](../../crates/README.md):
 | `painit-core` | `crates/painit-core` | Vault & note domain models, Markdown/frontmatter/`[[wikilink]]`/`#tag` parser, incremental search & backlink index, workspace pane/tab state, plugin host trait ports & capability policy | *None* (zero UI, OS-GUI, or `wasmtime` dependencies) |
 | `painit-platform` | `crates/painit-platform` | OS-specific desktop integration (XDG/Windows/macOS standard paths, filesystem watcher, atomic persistence adapters, clipboard/file dialogs where non-GUI) | `painit-core` |
 | `painit-plugin-host` | `crates/painit-plugin-host` | Hybrid plugin runtime: declarative `TOML`/`JSON` theme/keymap/snippet loaders plus sandboxed WebAssembly Component Model (`wasmtime` + WIT) host enforcing `painit-core` capabilities ([ADR-0003](../adr/0003-plugin-architecture-and-runtime.md)) | `painit-core` |
-| `painit-ui` | `crates/painit-ui` | Pure-Rust GPUI views (editor, live preview, explorer, split panes, command palette, backlinks), declarative plugin UI primitive renderer, styling/theming ([ADR-0002](../adr/0002-desktop-gui-framework-selection.md)) | `painit-core` |
+| `painit-rich` | `crates/painit-rich` | Rich-content engines behind `math`, `mermaid` and `pdf` features: TeX typeset to a display list, Mermaid fences to a scene, and PDF pages to bitmaps ([ADR-0005](../adr/0005-rich-content-rendering-dependencies.md)) | *None* (no `gpui`, no `painit-core`) |
+| `painit-ui` | `crates/painit-ui` | Pure-Rust GPUI views (editor, live preview, explorer, split panes, command palette, backlinks), declarative plugin UI primitive renderer, styling/theming, and painting of `painit-rich` display lists ([ADR-0002](../adr/0002-desktop-gui-framework-selection.md)) | `painit-core`, `painit-rich` |
 | `painit-app` | `crates/painit-app` | Thin binary crate (`main`), startup configuration, tracing/logging setup, concrete platform + `painit-plugin-host` + GPUI composition root | `painit-core`, `painit-platform`, `painit-plugin-host`, `painit-ui` |
 
 ### Dependency Direction Diagram
@@ -57,13 +58,17 @@ All workspace crates live under [`crates/`](../../crates/README.md):
 - `painit-plugin-host` owns `wasmtime`, WIT host bindings, Wasm sandbox lifecycle, and declarative `TOML`/`JSON` theme/keymap/snippet loaders per [ADR-0003](../adr/0003-plugin-architecture-and-runtime.md).
 - It must never depend on `painit-ui` or `gpui`; plugin UI panels are returned as `painit-core` declarative primitives.
 
-### 4. `painit-ui` Owns Presentation Only (GPUI)
+### 4. `painit-rich` Owns Rich-Content Engines (No GPUI)
+- `painit-rich` owns the TeX, Mermaid and PDF engines behind the `math`, `mermaid` and `pdf` features per [ADR-0005](../adr/0005-rich-content-rendering-dependencies.md). It must never depend on `gpui`, `painit-ui` or `painit-core`: its output is data (glyph runs, rules, paths, raster pages), not toolkit state.
+- Parsing and rasterization are bounded or run off the UI thread. The engines share a `RichError` for degradation, and a failed block renders as its source or an error card, never a panic.
+
+### 5. `painit-ui` Owns Presentation Only (GPUI)
 - `painit-ui` builds on **GPUI** ([ADR-0002](../adr/0002-desktop-gui-framework-selection.md)), renders state exposed by `painit-core` (including declarative plugin UI primitives), and translates user interactions into domain commands/intents. `gpui` and `gpui_platform` are pinned to the same revision of Zed's `zed-industries/gpui` Git repository and are allowed as an explicit Git source in [deny.toml](../../deny.toml).
 - Privileged services (filesystem writes, watchers, plugin execution) are reached through the `UiBackend` trait implemented by `painit-app`; `painit-ui` never links `painit-platform`, `painit-plugin-host`, or `wasmtime`.
 - Long-running I/O or business computations must not execute directly inside UI render/layout callbacks; keep the UI thread responsive.
 - Assets such as icons and fonts are loaded from [`assets/`](../../assets/README.md).
 
-### 5. `painit-app` Is the Composition Root
+### 6. `painit-app` Is the Composition Root
 - `painit-app` instantiates concrete platform and plugin-host implementations, initializes the GPUI runtime, wires channels/handles, and maps top-level failures cleanly to user-facing diagnostics or exit codes without `panic!` or `.unwrap()`.
 
 ## Cross-Cutting Standards

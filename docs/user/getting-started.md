@@ -1,0 +1,134 @@
+# Getting started
+
+## Build and launch
+
+painit is a Cargo workspace. Build the desktop binary with the pinned
+toolchain described in the [README](../../README.md):
+
+```bash
+cargo run -p painit-app --bin painit
+```
+
+A release build is the same command with `--release`. The binary is named
+`painit`; `cargo run -p painit-app --bin painit -- <vault>` opens a vault
+immediately.
+
+On a minimal Linux image where Fontconfig is not visible to `pkg-config`,
+export `RUST_FONTCONFIG_DLOPEN=1` before building or running.
+
+## Open or create a vault
+
+A vault is any folder of Markdown files. painit reads and writes it in place;
+there is no import step and no hidden database.
+
+1. Start painit with no arguments. The welcome screen asks for
+   `/path/to/vault`.
+2. Type the absolute path to a folder and press `Enter`.
+3. A missing folder is created as a new vault. An existing folder is opened
+   and indexed.
+
+To switch vaults later, open the command palette (`Mod+P`) and run **Open
+vault**, or press `Mod+Shift+O`. painit remembers settings per vault; opening
+a second vault does not change the first one's files.
+
+The same can be done from a terminal or a desktop launcher:
+
+```bash
+painit /path/to/vault                 # open a vault
+painit /path/to/vault --note Ideas    # open a note after indexing
+painit --search "project plan"        # open the Search pane
+painit --help                         # list every flag
+```
+
+`painit://` URIs are accepted too (and `obsidian://` is read for
+compatibility). Supported actions are `open`, `new`, `search`, and `daily`;
+for example:
+
+```text
+painit://open?vault=Notes&file=Ideas
+painit://search?vault=Notes&query=meeting
+painit://new?vault=Notes&file=Scratch&content=Hello
+```
+
+A second launch for a vault that is already open hands its arguments to the
+existing window. Pass `--new-window` to start an independent window instead.
+
+## The workspace
+
+The main window is built around a tab strip:
+
+- **Left sidebar:** Files, Search, Tags, and Bookmarks panes.
+- **Editor area:** one or more tabs; tabs can be split right or down into
+  panes.
+- **Right sidebar:** backlinks, outline, tags, properties, and bookmarks,
+  depending on the pane you open.
+- **Status bar:** the current vault, save state, and short messages.
+
+Useful first moves:
+
+| Action | How |
+| --- | --- |
+| New note | `Mod+N` |
+| Quick switcher | `Mod+K` |
+| Command palette | `Mod+P` |
+| Save | `Mod+S` |
+| Toggle Reading view | `Mod+E` |
+| Search inside the note | `Mod+F` |
+| Find and replace in the note | `Mod+H` |
+| Open Settings | `Mod+,` |
+| Close tab | `Mod+W` |
+| Rename file | `F2` |
+
+The full list is in [Keyboard shortcuts](hotkeys.md).
+
+## The `.painit` folder
+
+Each vault gets a `.painit/` directory beside its notes. It never replaces or
+reads `.obsidian/`. Files are written sparsely, in Obsidian-compatible JSON:
+a key appears only when it differs from the default, and keys painit does not
+model are preserved when it saves.
+
+| File | Purpose |
+| --- | --- |
+| `app.json` | Editor, Files and links, and Export to PDF settings |
+| `appearance.json` | Theme name, accent colour, font families, and base font size |
+| `hotkeys.json` | Per-command key overrides |
+| `core-plugins.json` | Which core plugins are enabled |
+| `bookmarks.json` | Bookmarks pane items |
+| `daily-notes.json` | Daily note folder, format, and template |
+| `zk-prefixer.json` | Unique note prefix settings |
+| `file-recovery.json` | Local snapshot interval and retention |
+| `workspaces.json` | Saved workspace layouts |
+
+Common `app.json` keys include `vimMode`, `livePreview`,
+`defaultViewMode` (`source` or `preview`), `showLineNumber`,
+`showIndentGuide`, `foldHeading`, `foldIndent`, `readableLineLength`,
+`strictLineBreaks`, `tabSize`, `useTab`, `autoPairBrackets`,
+`autoPairMarkdown`, `smartIndentList`, `autoConvertHtml`, `promptDelete`,
+`trashOption`, `alwaysUpdateLinks`, `newFileLocation`, `newLinkFormat`, and
+`attachmentFolderPath`.
+
+`appearance.json` accepts `theme` (`obsidian` for dark, `moonstone` for
+light, or `system`), `accentColor`, `baseFontSize`, and the
+`interfaceFontFamily`, `textFontFamily`, and `monospaceFontFamily` lists.
+The **Appearance** tab in Settings adjusts the vault's base font size; themes
+are supplied by declarative theme plugins.
+
+## Settings
+
+Press `Mod+,` (or run **Open settings** in the palette). The tabs are:
+
+- **General** – vault-level options and plugin toggles.
+- **Appearance** – body font size, applied to the editor and Reading view.
+- **Editor** – Live Preview, Vim mode, line numbers, indent guides, folding,
+  right-to-left layout, and editing behaviours.
+- **Files** – delete behaviour, link updates, new-file location, link format,
+  attachment folder, and excluded files.
+- **Hotkeys** – the effective binding of every named command.
+- **Core plugins** and **Community plugins** – plugin state.
+- **Daily notes**, **Unique notes**, and **File recovery** – the matching
+  `.painit` documents.
+
+Settings are written back to the vault as you change them. Unknown keys and
+the rest of each file stay byte-for-byte where possible, so a vault shared
+with Obsidian keeps settings either application does not understand.

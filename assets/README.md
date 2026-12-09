@@ -14,3 +14,15 @@ This directory holds static application assets for **painit**, such as applicati
 
 - `branding/painit-logo.svg` is the canonical **painit** mark and the source for every raster icon.
 - `icons/painit-{16,32,48,64,128,256,512,1024}.png` are RGBA PNG exports generated from that SVG. `painit-256.png` is embedded by `painit-ui` and passed to GPUI as the X11 window icon; the remaining sizes are available for desktop packaging.
+
+## Fonts
+
+- `fonts/Inter-*.ttf` are the interface faces Mermaid diagrams are shaped in, under `fonts/LICENSE-Inter.txt` (SIL OFL 1.1).
+- `fonts/OFL-KaTeX.txt` and `fonts/FONT_NOTICE-KaTeX.txt` carry the SIL OFL 1.1 notice for the KaTeX faces that `painit-rich` embeds from `ratex-katex-fonts` for `$x$` and `$$x$$`.
+
+## Linux desktop entry
+
+- `linux/painit.desktop` is the template for `$XDG_DATA_HOME/applications`: it
+  claims folders, Markdown files, and the `painit://` scheme, and passes its
+  argument to `painit %u`. `linux/README.md` lists the icon and `app_id` values
+  an installer must keep in step.

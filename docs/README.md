@@ -16,6 +16,7 @@ This directory contains all normative rules, architectural records, product spec
 | ADR Template | [adr/0000-template.md](adr/0000-template.md) | Standard template for new Architecture Decision Records |
 | Specs Index | [specs/README.md](specs/README.md) | Product/feature specification process and registry |
 | Spec Template | [specs/0000-template.md](specs/0000-template.md) | Standard template for new feature specifications |
+| User Guide | [user/README.md](user/README.md) | End-user guide to vaults, editing, Markdown, search, graph, canvas, Bases, PDF, and keyboard shortcuts |
 
 ## Document Lifecycle Rules
 

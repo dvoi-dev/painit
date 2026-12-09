@@ -12,6 +12,7 @@
 ## Key Entry Points
 
 - **AI Agents & Contributors Start Here:** [AGENTS.md](AGENTS.md)
+- **User Guide:** [docs/user/README.md](docs/user/README.md)
 - **Documentation Hub:** [docs/README.md](docs/README.md)
 - **Project Roadmap:** [docs/roadmap.md](docs/roadmap.md)
 - **Architecture Overview:** [docs/architecture/overview.md](docs/architecture/overview.md)
@@ -28,7 +29,8 @@
 | `docs/architecture/` | Layered Rust workspace architecture blueprint | [docs/architecture/overview.md](docs/architecture/overview.md) |
 | `docs/adr/` | Architecture Decision Records (ADRs) and templates | [docs/adr/README.md](docs/adr/README.md) |
 | `docs/specs/` | Product and feature specifications | [docs/specs/README.md](docs/specs/README.md) |
-| `crates/` | Rust workspace crates (`painit-core`, `painit-platform`, `painit-plugin-host`, `painit-ui`, `painit-app`) | [crates/README.md](crates/README.md) |
+| `docs/user/` | End-user guide: vaults, editing, Markdown, search, graph, canvas, Bases, PDF, and keys | [docs/user/README.md](docs/user/README.md) |
+| `crates/` | Rust workspace crates (`painit-core`, `painit-platform`, `painit-plugin-host`, `painit-rich`, `painit-ui`, `painit-app`) | [crates/README.md](crates/README.md) |
 | `vendor/` | Legacy compatibility shims for upstream crate breakages (currently unused) | [vendor/xattr/README.md](vendor/xattr/README.md) |
 | `assets/` | Icons, fonts, and desktop application media resources | [assets/README.md](assets/README.md) |
 | `tests/` | Workspace-level end-to-end and cross-crate integration tests | [tests/README.md](tests/README.md) |
@@ -60,6 +62,24 @@ instead:
 ```bash
 RUST_FONTCONFIG_DLOPEN=1 cargo build
 ```
+
+## Command Line and URIs
+
+`painit` takes a vault folder, a file inside one, or a `painit://` URI:
+
+```bash
+painit ~/Vault
+painit ~/Vault/Daily/2026-12-09.md
+painit --note "Daily/2026-12-09"
+painit "painit://open?file=Daily%2F2026-12-09"
+painit --search "tag:project"
+painit --help
+```
+
+A second launch on a vault that is already open hands the note or URI to that
+window and raises it; `--new-window` opts out. `obsidian://` URIs are accepted
+with the same open/new/search grammar. `assets/linux/painit.desktop` is the
+desktop-entry template, including the `painit://` scheme handler.
 
 ## Governance & Engineering Floor
 
