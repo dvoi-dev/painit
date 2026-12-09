@@ -10,7 +10,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use dvoix_plugin_host::{PluginHostError, PluginTier, discover, load_descriptor};
+use painit_plugin_host::{PluginHostError, PluginTier, discover, load_descriptor};
 use tempfile::TempDir;
 
 fn fixture_root() -> PathBuf {

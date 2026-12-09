@@ -1,7 +1,7 @@
 //! Integration tests for XDG-first paths and desktop environment adapters.
 
-use dvoix_core::PlatformPaths as CorePlatformPaths;
-use dvoix_platform::{
+use painit_core::PlatformPaths as CorePlatformPaths;
+use painit_platform::{
     DesktopEnvironment, DesktopServices, PlatformPaths, SessionType, UnavailableClipboard,
     UnavailableFolderPicker, VaultLayout,
 };
@@ -36,8 +36,8 @@ fn vault_layout_resolves_vault_local_metadata_and_plugins() {
     let layout = VaultLayout::new(directory.path()).expect("layout should validate");
     let root = layout.root();
 
-    assert_eq!(layout.metadata_dir(), root.join(".dvoix"));
-    assert_eq!(layout.plugins_dir(), root.join(".dvoix/plugins"));
+    assert_eq!(layout.metadata_dir(), root.join(".painit"));
+    assert_eq!(layout.plugins_dir(), root.join(".painit/plugins"));
 }
 
 #[test]
@@ -65,13 +65,13 @@ fn headless_desktop_services_return_typed_unsupported_errors() {
     assert!(services.set_clipboard_text("text").is_err());
     assert_eq!(
         services.folder_picker().pick_folder(),
-        Err(dvoix_platform::PlatformError::UnsupportedDesktopFeature {
+        Err(painit_platform::PlatformError::UnsupportedDesktopFeature {
             feature: "native folder picker",
         })
     );
     assert_eq!(
         services.clipboard().read_text(),
-        Err(dvoix_platform::PlatformError::UnsupportedDesktopFeature {
+        Err(painit_platform::PlatformError::UnsupportedDesktopFeature {
             feature: "system clipboard",
         })
     );
@@ -79,7 +79,7 @@ fn headless_desktop_services_return_typed_unsupported_errors() {
 
 #[test]
 fn unavailable_adapters_are_exported_for_composition_roots() {
-    use dvoix_platform::{Clipboard, FolderPicker};
+    use painit_platform::{Clipboard, FolderPicker};
 
     assert!(UnavailableFolderPicker.pick_folder().is_err());
     assert!(UnavailableClipboard.read_text().is_err());

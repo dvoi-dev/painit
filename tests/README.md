@@ -6,7 +6,7 @@ This directory holds workspace-level end-to-end and cross-crate integration test
 
 - **Unit tests:** Live alongside the module under test (`#[cfg(test)] mod tests`) inside each crate under [`crates/`](../crates/README.md).
 - **Crate-local integration tests:** Live inside that specific crate's `tests/` directory (`crates/<crate>/tests/`).
-- **Workspace / cross-crate tests (`tests/`):** Live here when verifying end-to-end flows spanning `dvoix-core`, `dvoix-platform`, `dvoix-ui`, and `dvoix-app` (or CLI/binary smoke tests).
+- **Workspace / cross-crate tests (`tests/`):** Live here when verifying end-to-end flows spanning `painit-core`, `painit-platform`, `painit-ui`, and `painit-app` (or CLI/binary smoke tests).
 
 ## Testing Standards
 

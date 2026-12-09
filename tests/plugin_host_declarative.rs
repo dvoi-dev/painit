@@ -10,8 +10,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use dvoix_core::PluginContractError;
-use dvoix_plugin_host::{
+use painit_core::PluginContractError;
+use painit_plugin_host::{
     DeclarativeExtension, PluginHost, PluginHostError, PluginTier, load_descriptor,
 };
 use tempfile::TempDir;

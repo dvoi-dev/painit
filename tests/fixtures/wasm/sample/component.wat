@@ -17,7 +17,7 @@
         (func (param "path" string) (param "content" string) (result u32)))
     )
   )
-  (import "dvoix:plugin/host@1.0.0" (instance $host (type $host-ty)))
+  (import "painit:plugin/host@1.0.0" (instance $host (type $host-ty)))
 
   ;; The environment module owns the linear memory and the canonical ABI
   ;; allocator so the host imports can be lowered before the guest is
@@ -60,11 +60,11 @@
     (import "env" "memory" (memory 1))
     (import "env" "cabi_realloc"
       (func $realloc (param i32 i32 i32 i32) (result i32)))
-    (import "dvoix:plugin/host@1.0.0" "log"
+    (import "painit:plugin/host@1.0.0" "log"
       (func $log (param i32 i32 i32)))
-    (import "dvoix:plugin/host@1.0.0" "register-command"
+    (import "painit:plugin/host@1.0.0" "register-command"
       (func $register (param i32 i32 i32 i32) (result i32)))
-    (import "dvoix:plugin/host@1.0.0" "write-note"
+    (import "painit:plugin/host@1.0.0" "write-note"
       (func $write-note (param i32 i32 i32 i32) (result i32)))
 
     (data (i32.const 0) "ready")
@@ -127,7 +127,7 @@
   (core instance $guest-inst
     (instantiate $guest
       (with "env" (instance $env-inst))
-      (with "dvoix:plugin/host@1.0.0" (instance $host-core))
+      (with "painit:plugin/host@1.0.0" (instance $host-core))
     )
   )
 
