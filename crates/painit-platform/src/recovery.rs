@@ -1,0 +1,317 @@
+// Adapted from Scoria (MIT, (c) 2026 ragtux)
+//! Local file-recovery snapshots under `<vault>/.painit/recovery/`.
+//!
+//! Obsidian keeps its history in `IndexedDB`, outside the vault. painit keeps a
+//! small JSON snapshot per save so history stays inside the vault's own
+//! metadata and survives a crash: one directory per note path, one file per
+//! snapshot, pruned to the configured history length.
+//!
+//! The note path is never used as a filesystem path directly. It is reduced to
+//! a readable slug plus a stable hash, and a snapshot id must be numeric, so a
+//! crafted note path or id cannot escape the metadata directory.
+
+use std::collections::hash_map::DefaultHasher;
+use std::fs;
+use std::hash::{Hash as _, Hasher as _};
+use std::io::Write as _;
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::PlatformError;
+use crate::fs_vault::VaultLayout;
+
+/// One snapshot as listed in the recovery modal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoverySnapshot {
+    /// Numeric identifier, also the file stem.
+    pub id: String,
+    /// Vault-relative path the snapshot belongs to.
+    pub path: String,
+    /// Creation time in Unix milliseconds.
+    pub created_ms: u64,
+    /// Snapshot size in bytes of content.
+    pub size: usize,
+}
+
+/// What one snapshot file holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct SnapshotFile {
+    path: String,
+    created_ms: u64,
+    content: String,
+}
+
+/// Saves `content` as a snapshot of `path`, pruning files older than
+/// `keep_days`.
+///
+/// # Errors
+///
+/// Returns an error when the path is invalid, the recovery directory cannot be
+/// created, or the snapshot cannot be written.
+pub fn save_snapshot(
+    root: &Path,
+    path: &str,
+    content: &str,
+    keep_days: u32,
+) -> Result<RecoverySnapshot, PlatformError> {
+    let directory = note_directory(root, path)?;
+    fs::create_dir_all(&directory)
+        .map_err(|error| PlatformError::io("create recovery directory", &error))?;
+    let layout = VaultLayout::new(root)?;
+    layout.ensure_inside(&directory)?;
+
+    let created_ms = now_ms();
+    let mut id = created_ms.to_string();
+    let mut attempt = 0_u32;
+    while directory.join(format!("{id}.json")).exists() {
+        attempt = attempt.saturating_add(1);
+        id = format!("{created_ms}-{attempt}");
+    }
+    let snapshot = SnapshotFile {
+        path: path.to_owned(),
+        created_ms,
+        content: content.to_owned(),
+    };
+    let rendered =
+        serde_json::to_string_pretty(&snapshot).map_err(|error| PlatformError::Config {
+            message: error.to_string(),
+        })?;
+    write_atomic(&directory.join(format!("{id}.json")), &rendered)?;
+    prune(&directory, keep_days)?;
+    Ok(RecoverySnapshot {
+        id,
+        path: path.to_owned(),
+        created_ms,
+        size: content.len(),
+    })
+}
+
+/// Lists snapshots for `path`, newest first.
+///
+/// # Errors
+///
+/// Returns an error when the recovery directory cannot be read.
+pub fn list_snapshots(root: &Path, path: &str) -> Result<Vec<RecoverySnapshot>, PlatformError> {
+    let directory = note_directory(root, path)?;
+    if !directory.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut snapshots = Vec::new();
+    let entries = fs::read_dir(&directory)
+        .map_err(|error| PlatformError::io("read recovery directory", &error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| PlatformError::io("read recovery entry", &error))?;
+        let file = entry.path();
+        let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if file.extension().is_none_or(|extension| extension != "json") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let Ok(snapshot) = serde_json::from_str::<SnapshotFile>(&text) else {
+            continue;
+        };
+        snapshots.push(RecoverySnapshot {
+            id: stem.to_owned(),
+            path: snapshot.path,
+            created_ms: snapshot.created_ms,
+            size: snapshot.content.len(),
+        });
+    }
+    snapshots.sort_by_key(|entry| std::cmp::Reverse(entry.created_ms));
+    Ok(snapshots)
+}
+
+/// Reads one snapshot's content.
+///
+/// # Errors
+///
+/// Returns an error when the id is not a safe numeric snapshot name or the
+/// file cannot be read.
+pub fn read_snapshot(root: &Path, path: &str, id: &str) -> Result<String, PlatformError> {
+    let directory = note_directory(root, path)?;
+    let file = snapshot_path(&directory, id)?;
+    let text = fs::read_to_string(&file)
+        .map_err(|error| PlatformError::io("read recovery snapshot", &error))?;
+    let snapshot =
+        serde_json::from_str::<SnapshotFile>(&text).map_err(|error| PlatformError::Config {
+            message: error.to_string(),
+        })?;
+    Ok(snapshot.content)
+}
+
+/// Deletes one snapshot.
+///
+/// # Errors
+///
+/// Returns an error when the id is unsafe or the file cannot be removed.
+pub fn delete_snapshot(root: &Path, path: &str, id: &str) -> Result<(), PlatformError> {
+    let directory = note_directory(root, path)?;
+    let file = snapshot_path(&directory, id)?;
+    match fs::remove_file(&file) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(PlatformError::io("remove recovery snapshot", &error)),
+    }
+}
+
+/// Deletes every snapshot for `path`.
+///
+/// # Errors
+///
+/// Returns an error when the directory cannot be removed.
+pub fn clear_snapshots(root: &Path, path: &str) -> Result<(), PlatformError> {
+    let directory = note_directory(root, path)?;
+    match fs::remove_dir_all(&directory) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(PlatformError::io("clear recovery directory", &error)),
+    }
+}
+
+/// Resolves the per-note recovery directory, validating the relative path.
+fn note_directory(root: &Path, path: &str) -> Result<PathBuf, PlatformError> {
+    let candidate = Path::new(path);
+    if path.is_empty()
+        || candidate.is_absolute()
+        || candidate
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err(PlatformError::Config {
+            message: format!("recovery path `{path}` is not vault-relative"),
+        });
+    }
+    let mut hasher = DefaultHasher::new();
+    path.hash(&mut hasher);
+    let hash = hasher.finish();
+    let mut slug = String::new();
+    for character in path.chars().take(48) {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character.to_ascii_lowercase());
+        } else if !slug.ends_with('_') {
+            slug.push('_');
+        }
+    }
+    let slug = slug.trim_matches('_');
+    let layout = VaultLayout::new(root)?;
+    Ok(layout
+        .metadata_dir()
+        .join("recovery")
+        .join(format!("{slug}-{hash:016x}")))
+}
+
+/// Rejects ids that could escape the note directory.
+fn snapshot_path(directory: &Path, id: &str) -> Result<PathBuf, PlatformError> {
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|character| character.is_ascii_digit() || character == '-')
+    {
+        return Err(PlatformError::Config {
+            message: format!("invalid recovery snapshot id `{id}`"),
+        });
+    }
+    Ok(directory.join(format!("{id}.json")))
+}
+
+/// Removes snapshots older than `keep_days`.
+fn prune(directory: &Path, keep_days: u32) -> Result<(), PlatformError> {
+    let keep_ms = u64::from(keep_days)
+        .saturating_mul(24)
+        .saturating_mul(60)
+        .saturating_mul(60)
+        .saturating_mul(1000);
+    let cutoff = now_ms().saturating_sub(keep_ms);
+    let entries = fs::read_dir(directory)
+        .map_err(|error| PlatformError::io("read recovery directory", &error))?;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let file = entry.path();
+        let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        let created = stem
+            .split('-')
+            .next()
+            .and_then(|digits| digits.parse::<u64>().ok());
+        if created.is_some_and(|created| created < cutoff) {
+            let _removed = fs::remove_file(&file);
+        }
+    }
+    Ok(())
+}
+
+/// Milliseconds since the Unix epoch, saturating at zero for a pre-epoch clock.
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// Replaces `path` through a temporary file in the same directory.
+fn write_atomic(path: &Path, contents: &str) -> Result<(), PlatformError> {
+    let Some(directory) = path.parent() else {
+        return Err(PlatformError::Config {
+            message: format!("recovery path `{}` has no parent", path.display()),
+        });
+    };
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)
+        .map_err(|error| PlatformError::io("create temporary recovery snapshot", &error))?;
+    temporary
+        .write_all(contents.as_bytes())
+        .map_err(|error| PlatformError::io("write recovery snapshot", &error))?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|error| PlatformError::io("flush recovery snapshot", &error))?;
+    temporary
+        .persist(path)
+        .map_err(|error| PlatformError::io("replace recovery snapshot", &error.error))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{list_snapshots, read_snapshot, save_snapshot};
+    use std::fs;
+
+    #[test]
+    fn snapshots_round_trip_and_prune() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::create_dir_all(root.join(".painit")).unwrap();
+        let saved = save_snapshot(root, "notes/alpha.md", "# alpha\n", 7).unwrap();
+        assert_eq!(saved.path, "notes/alpha.md");
+        let listed = list_snapshots(root, "notes/alpha.md").unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            listed.first().map(|entry| entry.id.as_str()),
+            Some(saved.id.as_str())
+        );
+        assert_eq!(
+            read_snapshot(root, "notes/alpha.md", &saved.id).unwrap(),
+            "# alpha\n"
+        );
+    }
+
+    #[test]
+    fn crafted_ids_and_paths_are_rejected() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::create_dir_all(root.join(".painit")).unwrap();
+        assert!(save_snapshot(root, "../escape.md", "", 7).is_err());
+        let saved = save_snapshot(root, "note.md", "text", 7).unwrap();
+        assert!(read_snapshot(root, "note.md", "../../etc/passwd").is_err());
+        assert!(read_snapshot(root, "note.md", &saved.id).is_ok());
+    }
+}

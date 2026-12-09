@@ -1332,6 +1332,31 @@ use portable_fs::{
     storage_write,
 };
 
+/// Creates a folder inside a vault, rejecting absolute paths and traversal.
+///
+/// # Errors
+///
+/// Returns [`PlatformError::VaultPathEscape`] when the target escapes the vault,
+/// [`PlatformError::InvalidVaultRoot`] for a bad root, or
+/// [`PlatformError::Io`] when the directory cannot be created.
+pub fn create_folder(root: &Path, relative: &str) -> Result<(), PlatformError> {
+    let layout = VaultLayout::new(root)?;
+    let candidate = Path::new(relative);
+    if relative.is_empty()
+        || candidate.is_absolute()
+        || candidate
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err(PlatformError::VaultPathEscape {
+            path: candidate.to_path_buf(),
+        });
+    }
+    let target = layout.root().join(candidate);
+    layout.ensure_inside(&target)?;
+    fs::create_dir_all(&target).map_err(|error| PlatformError::io("create vault folder", &error))
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;

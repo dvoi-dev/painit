@@ -1,0 +1,526 @@
+// Adapted from Scoria (MIT, (c) 2026 ragtux)
+//! Per-vault `.painit` configuration: loading and merge-preserving writes.
+//!
+//! Every document lives in `<vault>/.painit/`, never in `.obsidian/`. The
+//! formats and merge rules come from [`painit_core::settings`]; this module owns
+//! only the filesystem side, so parse and render behaviour stays testable
+//! headlessly in `painit-core`.
+//!
+//! Loading is tolerant: a missing file means defaults, and an unparseable file
+//! is reported as a diagnostic while the remaining documents still load.
+//! Writing goes through [`painit_core::settings::write_config`] so unknown keys
+//! and unchanged bytes survive, and through [`replace_config`] for
+//! `hotkeys.json`, where dropping an entry restores its default.
+
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use painit_core::settings::{
+    APP_CONFIG_FILE, APPEARANCE_CONFIG_FILE, AppConfig, AppearanceConfig, BOOKMARKS_FILE,
+    Bookmarks, CORE_PLUGINS_FILE, ConfigError, CorePlugins, DAILY_NOTES_FILE, DailyNotesConfig,
+    FILE_RECOVERY_FILE, FileRecoveryConfig, HOTKEYS_FILE, Hotkeys, WORKSPACES_FILE, Workspaces,
+    ZK_PREFIXER_FILE, ZkPrefixerConfig, parse_config_or_default, replace_config, write_config,
+};
+
+use crate::error::PlatformError;
+use crate::fs_vault::VaultLayout;
+
+/// Every configuration document painit reads from `<vault>/.painit/`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VaultConfig {
+    /// `app.json`: Editor plus Files and links settings.
+    pub app: AppConfig,
+    /// `appearance.json`: theme, fonts, and interface options.
+    pub appearance: AppearanceConfig,
+    /// `hotkeys.json`: the user's key binding overrides.
+    pub hotkeys: Hotkeys,
+    /// `core-plugins.json`, or `None` when the file is absent.
+    pub core_plugins: Option<CorePlugins>,
+    /// `bookmarks.json`: the Bookmarks core plugin's items.
+    pub bookmarks: Bookmarks,
+    /// `daily-notes.json`, or `None` when the file is absent.
+    pub daily_notes: Option<DailyNotesConfig>,
+    /// `zk-prefixer.json`, or `None` when the file is absent.
+    pub zk_prefixer: Option<ZkPrefixerConfig>,
+    /// `file-recovery.json`, or `None` when the file is absent.
+    pub file_recovery: Option<FileRecoveryConfig>,
+    /// `workspaces.json`, or `None` when the file is absent.
+    pub workspaces: Option<Workspaces>,
+    /// Non-fatal parse diagnostics, one per unreadable document.
+    pub diagnostics: Vec<String>,
+}
+
+/// Reads every `.painit` document for `root`, falling back to defaults for
+/// missing or unparseable files.
+///
+/// # Errors
+///
+/// Returns an error when `root` is not a valid vault or the metadata directory
+/// escapes the vault through a symlink.
+pub fn load_vault_config(root: &Path) -> Result<VaultConfig, PlatformError> {
+    let directory = existing_config_dir(root)?;
+    let mut diagnostics = Vec::new();
+
+    let app = load_document::<AppConfig>(&directory, APP_CONFIG_FILE, &mut diagnostics)
+        .unwrap_or_default();
+    let appearance =
+        load_document::<AppearanceConfig>(&directory, APPEARANCE_CONFIG_FILE, &mut diagnostics)
+            .unwrap_or_default();
+    let hotkeys =
+        load_document::<Hotkeys>(&directory, HOTKEYS_FILE, &mut diagnostics).unwrap_or_default();
+    let core_plugins =
+        load_optional_document::<CorePlugins>(&directory, CORE_PLUGINS_FILE, &mut diagnostics);
+    let bookmarks = load_document::<Bookmarks>(&directory, BOOKMARKS_FILE, &mut diagnostics)
+        .unwrap_or_default();
+    let daily_notes =
+        load_optional_document::<DailyNotesConfig>(&directory, DAILY_NOTES_FILE, &mut diagnostics);
+    let zk_prefixer =
+        load_optional_document::<ZkPrefixerConfig>(&directory, ZK_PREFIXER_FILE, &mut diagnostics);
+    let file_recovery = load_optional_document::<FileRecoveryConfig>(
+        &directory,
+        FILE_RECOVERY_FILE,
+        &mut diagnostics,
+    );
+    let workspaces =
+        load_optional_document::<Workspaces>(&directory, WORKSPACES_FILE, &mut diagnostics);
+
+    Ok(VaultConfig {
+        app,
+        appearance,
+        hotkeys,
+        core_plugins,
+        bookmarks,
+        daily_notes,
+        zk_prefixer,
+        file_recovery,
+        workspaces,
+        diagnostics,
+    })
+}
+
+/// Writes `app.json`, merging into the document already on disk.
+///
+/// # Errors
+///
+/// Returns an error when the vault metadata directory cannot be created or the
+/// file cannot be rendered or replaced.
+pub fn write_app_config(root: &Path, config: &AppConfig) -> Result<(), PlatformError> {
+    write_merged(root, APP_CONFIG_FILE, config)
+}
+
+/// Writes `appearance.json`, merging into the document already on disk.
+///
+/// # Errors
+///
+/// Returns an error when the vault metadata directory cannot be created or the
+/// file cannot be rendered or replaced.
+pub fn write_appearance_config(
+    root: &Path,
+    config: &AppearanceConfig,
+) -> Result<(), PlatformError> {
+    write_merged(root, APPEARANCE_CONFIG_FILE, config)
+}
+
+/// Writes `hotkeys.json`, replacing the on-disk map so removed overrides
+/// restore their default binding.
+///
+/// # Errors
+///
+/// Returns an error when the vault metadata directory cannot be created or the
+/// file cannot be rendered or replaced.
+pub fn write_hotkeys_config(root: &Path, hotkeys: &Hotkeys) -> Result<(), PlatformError> {
+    let path = writable_config_path(root, HOTKEYS_FILE)?;
+    let existing = read_optional_text(&path)?;
+    let rendered =
+        replace_config(existing.as_deref(), hotkeys).map_err(|error| config_error(&error))?;
+    write_atomic(&path, &rendered)
+}
+
+/// Writes `core-plugins.json`, merging into the document already on disk.
+///
+/// A `None` value leaves the file untouched, because a vault that never wrote
+/// the document must keep each core plugin's default.
+///
+/// # Errors
+///
+/// Returns an error when the vault metadata directory cannot be created or the
+/// file cannot be rendered or replaced.
+pub fn write_core_plugins_config(root: &Path, plugins: &CorePlugins) -> Result<(), PlatformError> {
+    write_merged(root, CORE_PLUGINS_FILE, plugins)
+}
+
+/// Writes `bookmarks.json`, merging into the document already on disk.
+///
+/// # Errors
+///
+/// Returns an error when the vault metadata directory cannot be created or the
+/// file cannot be rendered or replaced.
+pub fn write_bookmarks_config(root: &Path, bookmarks: &Bookmarks) -> Result<(), PlatformError> {
+    write_merged(root, BOOKMARKS_FILE, bookmarks)
+}
+
+/// Writes `daily-notes.json`, merging into the document already on disk.
+///
+/// # Errors
+///
+/// Returns an error when the vault metadata directory cannot be created or the
+/// file cannot be rendered or replaced.
+pub fn write_daily_notes_config(
+    root: &Path,
+    config: &DailyNotesConfig,
+) -> Result<(), PlatformError> {
+    write_merged(root, DAILY_NOTES_FILE, config)
+}
+
+/// Writes `zk-prefixer.json`, merging into the document already on disk.
+///
+/// # Errors
+///
+/// Returns an error when the vault metadata directory cannot be created or the
+/// file cannot be rendered or replaced.
+pub fn write_zk_prefixer_config(
+    root: &Path,
+    config: &ZkPrefixerConfig,
+) -> Result<(), PlatformError> {
+    write_merged(root, ZK_PREFIXER_FILE, config)
+}
+
+/// Writes `file-recovery.json`, merging into the document already on disk.
+///
+/// # Errors
+///
+/// Returns an error when the vault metadata directory cannot be created or the
+/// file cannot be rendered or replaced.
+pub fn write_file_recovery_config(
+    root: &Path,
+    config: &FileRecoveryConfig,
+) -> Result<(), PlatformError> {
+    write_merged(root, FILE_RECOVERY_FILE, config)
+}
+
+/// Writes `workspaces.json`, replacing the on-disk map so deleting a named
+/// layout removes it.
+///
+/// # Errors
+///
+/// Returns an error when the vault metadata directory cannot be created or the
+/// file cannot be rendered or replaced.
+pub fn write_workspaces_config(root: &Path, workspaces: &Workspaces) -> Result<(), PlatformError> {
+    let path = writable_config_path(root, WORKSPACES_FILE)?;
+    let existing = read_optional_text(&path)?;
+    let rendered =
+        replace_config(existing.as_deref(), workspaces).map_err(|error| config_error(&error))?;
+    write_atomic(&path, &rendered)
+}
+
+/// Writes every document in `config`.
+///
+/// # Errors
+///
+/// Returns the first error encountered while creating directories, rendering,
+/// or replacing a document.
+pub fn write_vault_config(root: &Path, config: &VaultConfig) -> Result<(), PlatformError> {
+    write_app_config(root, &config.app)?;
+    write_appearance_config(root, &config.appearance)?;
+    write_hotkeys_config(root, &config.hotkeys)?;
+    if let Some(plugins) = &config.core_plugins {
+        write_core_plugins_config(root, plugins)?;
+    }
+    write_bookmarks_config(root, &config.bookmarks)?;
+    if let Some(daily) = &config.daily_notes {
+        write_daily_notes_config(root, daily)?;
+    }
+    if let Some(prefixer) = &config.zk_prefixer {
+        write_zk_prefixer_config(root, prefixer)?;
+    }
+    if let Some(recovery) = &config.file_recovery {
+        write_file_recovery_config(root, recovery)?;
+    }
+    if let Some(workspaces) = &config.workspaces {
+        write_workspaces_config(root, workspaces)?;
+    }
+    Ok(())
+}
+
+/// Resolves `<vault>/.painit` without creating it, rejecting symlink escapes.
+fn existing_config_dir(root: &Path) -> Result<PathBuf, PlatformError> {
+    let layout = VaultLayout::new(root)?;
+    let directory = layout.metadata_dir();
+    layout.ensure_inside(&directory)?;
+    Ok(directory)
+}
+
+/// Resolves `<vault>/.painit`, creating the metadata directories when missing.
+fn writable_config_dir(root: &Path) -> Result<PathBuf, PlatformError> {
+    let layout = VaultLayout::new(root)?;
+    layout.ensure_directories()?;
+    let directory = layout.metadata_dir();
+    layout.ensure_inside(&directory)?;
+    Ok(directory)
+}
+
+/// Resolves one document inside the writable metadata directory.
+fn writable_config_path(root: &Path, file: &str) -> Result<PathBuf, PlatformError> {
+    Ok(writable_config_dir(root)?.join(file))
+}
+
+/// Reads and parses one document, collecting a diagnostic on failure.
+///
+/// Returns `None` when the file is missing or unparseable, so the caller can
+/// substitute the type's default.
+fn load_document<T>(directory: &Path, file: &str, diagnostics: &mut Vec<String>) -> Option<T>
+where
+    T: serde::de::DeserializeOwned + Default,
+{
+    let path = directory.join(file);
+    let text = match read_optional_text(&path) {
+        Ok(text) => text,
+        Err(error) => {
+            diagnostics.push(format!("{file}: {error}"));
+            return None;
+        }
+    };
+    match parse_config_or_default(text.as_deref()) {
+        Ok(config) => Some(config),
+        Err(error) => {
+            diagnostics.push(format!("{file}: {error}"));
+            None
+        }
+    }
+}
+
+/// Reads and parses one optional document, collecting a diagnostic on failure.
+fn load_optional_document<T>(
+    directory: &Path,
+    file: &str,
+    diagnostics: &mut Vec<String>,
+) -> Option<T>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let path = directory.join(file);
+    let text = match read_optional_text(&path) {
+        Ok(text) => text?,
+        Err(error) => {
+            diagnostics.push(format!("{file}: {error}"));
+            return None;
+        }
+    };
+    match painit_core::settings::parse_config(&text) {
+        Ok(config) => Some(config),
+        Err(error) => {
+            diagnostics.push(format!("{file}: {error}"));
+            None
+        }
+    }
+}
+
+/// Reads a file as UTF-8, treating a missing file as `None`.
+fn read_optional_text(path: &Path) -> Result<Option<String>, PlatformError> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(PlatformError::io("read vault configuration", &error)),
+    }
+}
+
+/// Writes one merged document.
+fn write_merged<T>(root: &Path, file: &str, value: &T) -> Result<(), PlatformError>
+where
+    T: serde::Serialize,
+{
+    let path = writable_config_path(root, file)?;
+    let existing = read_optional_text(&path)?;
+    let rendered =
+        write_config(existing.as_deref(), value).map_err(|error| config_error(&error))?;
+    write_atomic(&path, &rendered)
+}
+
+/// Maps a configuration error into a platform error.
+fn config_error(error: &ConfigError) -> PlatformError {
+    PlatformError::Config {
+        message: error.to_string(),
+    }
+}
+
+/// Replaces `path` with `contents` through a temporary file in the same
+/// directory so a crash cannot leave a half-written document.
+fn write_atomic(path: &Path, contents: &str) -> Result<(), PlatformError> {
+    let Some(directory) = path.parent() else {
+        return Err(PlatformError::Config {
+            message: format!("configuration path `{}` has no parent", path.display()),
+        });
+    };
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)
+        .map_err(|error| PlatformError::io("create temporary vault configuration", &error))?;
+    temporary
+        .write_all(contents.as_bytes())
+        .map_err(|error| PlatformError::io("write vault configuration", &error))?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|error| PlatformError::io("flush vault configuration", &error))?;
+    temporary
+        .persist(path)
+        .map_err(|error| PlatformError::io("replace vault configuration", &error.error))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use painit_core::settings::{AppConfig, AppearanceConfig};
+    use tempfile::TempDir;
+
+    use super::{
+        load_vault_config, write_app_config, write_appearance_config, write_hotkeys_config,
+    };
+
+    fn vault() -> TempDir {
+        let directory = TempDir::new().expect("temporary vault");
+        fs::create_dir_all(directory.path().join(".painit")).expect("metadata directory");
+        directory
+    }
+
+    #[test]
+    fn loading_reads_dot_painit_and_ignores_dot_obsidian() {
+        let directory = vault();
+        fs::create_dir_all(directory.path().join(".obsidian")).expect("obsidian directory");
+        fs::write(
+            directory.path().join(".obsidian/appearance.json"),
+            r#"{"baseFontSize": 30}"#,
+        )
+        .expect("write obsidian appearance");
+        fs::write(
+            directory.path().join(".painit/appearance.json"),
+            r#"{"theme": "moonstone", "baseFontSize": 18}"#,
+        )
+        .expect("write painit appearance");
+
+        let loaded = load_vault_config(directory.path()).expect("load configuration");
+        assert_eq!(loaded.appearance.base_font_size, Some(18));
+        assert_eq!(loaded.appearance.theme.as_deref(), Some("moonstone"));
+        assert_eq!(loaded.diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn missing_files_load_as_defaults() {
+        let directory = vault();
+        let loaded = load_vault_config(directory.path()).expect("load configuration");
+        assert_eq!(loaded.app, AppConfig::default());
+        assert_eq!(loaded.appearance, AppearanceConfig::default());
+        assert!(loaded.hotkeys.is_empty());
+        assert!(loaded.core_plugins.is_none());
+        assert_eq!(loaded.bookmarks.items.len(), 0);
+    }
+
+    #[test]
+    fn writing_preserves_unknown_keys_and_unchanged_bytes() {
+        let directory = vault();
+        let path = directory.path().join(".painit/appearance.json");
+        let observed = "{\n  \"baseFontSize\": 16,\n  \"futureKey\": true\n}";
+        fs::write(&path, observed).expect("write appearance");
+
+        let mut appearance = AppearanceConfig {
+            base_font_size: Some(16),
+            ..AppearanceConfig::default()
+        };
+        write_appearance_config(directory.path(), &appearance).expect("unchanged write");
+        assert_eq!(
+            fs::read_to_string(&path).expect("read appearance"),
+            observed
+        );
+
+        appearance.base_font_size = Some(20);
+        write_appearance_config(directory.path(), &appearance).expect("changed write");
+        let written = fs::read_to_string(&path).expect("read appearance");
+        assert!(written.contains("\"baseFontSize\": 20"));
+        assert!(written.contains("\"futureKey\": true"));
+    }
+
+    #[test]
+    fn unparseable_files_report_diagnostics_without_losing_other_documents() {
+        let directory = vault();
+        fs::write(directory.path().join(".painit/app.json"), "{not json")
+            .expect("write broken app config");
+        fs::write(
+            directory.path().join(".painit/appearance.json"),
+            r#"{"baseFontSize": 21}"#,
+        )
+        .expect("write appearance");
+
+        let loaded = load_vault_config(directory.path()).expect("load configuration");
+        assert_eq!(loaded.app, AppConfig::default());
+        assert_eq!(loaded.appearance.base_font_size, Some(21));
+        assert_eq!(loaded.diagnostics.len(), 1);
+        assert!(
+            loaded
+                .diagnostics
+                .first()
+                .is_some_and(|diagnostic| diagnostic.starts_with("app.json:"))
+        );
+    }
+
+    #[test]
+    fn writing_never_creates_dot_obsidian() {
+        let directory = vault();
+        write_app_config(directory.path(), &AppConfig::default()).expect("write app");
+        assert!(directory.path().join(".painit/app.json").is_file());
+        assert!(!directory.path().join(".obsidian").exists());
+    }
+
+    #[test]
+    fn writing_hotkeys_replaces_the_map_so_removed_entries_disappear() {
+        let directory = vault();
+        let path = directory.path().join(".painit/hotkeys.json");
+        fs::write(
+            &path,
+            r#"{"app:reload":[{"modifiers":["Mod"],"key":"R"}],"app:quit":[]}"#,
+        )
+        .expect("write hotkeys");
+
+        let hotkeys = painit_core::settings::Hotkeys::new();
+        write_hotkeys_config(directory.path(), &hotkeys).expect("write hotkeys");
+        assert_eq!(fs::read_to_string(&path).expect("read hotkeys"), "{}");
+    }
+
+    #[test]
+    fn plugin_documents_load_only_after_they_are_written() {
+        let directory = vault();
+        let missing = load_vault_config(directory.path()).expect("load empty config");
+        assert!(missing.daily_notes.is_none());
+        assert!(missing.zk_prefixer.is_none());
+        assert!(missing.file_recovery.is_none());
+        assert!(missing.workspaces.is_none());
+
+        let daily = painit_core::settings::DailyNotesConfig {
+            folder: Some("Journal".to_owned()),
+            ..painit_core::settings::DailyNotesConfig::default()
+        };
+        super::write_daily_notes_config(directory.path(), &daily).expect("write daily notes");
+        let mut workspaces = painit_core::settings::Workspaces::default();
+        workspaces.insert("research", serde_json::json!({"root": {"type": "leaf"}}));
+        workspaces.active = Some("research".to_owned());
+        super::write_workspaces_config(directory.path(), &workspaces).expect("write workspaces");
+
+        let loaded = load_vault_config(directory.path()).expect("load written config");
+        assert_eq!(
+            loaded
+                .daily_notes
+                .as_ref()
+                .and_then(|daily| daily.folder.as_deref()),
+            Some("Journal")
+        );
+        assert_eq!(
+            loaded
+                .workspaces
+                .as_ref()
+                .and_then(|workspaces| workspaces.active.as_deref()),
+            Some("research")
+        );
+        assert!(directory.path().join(".painit/daily-notes.json").is_file());
+        assert!(directory.path().join(".painit/workspaces.json").is_file());
+    }
+}

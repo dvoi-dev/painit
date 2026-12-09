@@ -37,6 +37,12 @@ pub enum PlatformError {
         /// Operating-system error message.
         message: String,
     },
+    /// A per-vault configuration document could not be parsed or rendered.
+    #[error("invalid vault configuration: {message}")]
+    Config {
+        /// Underlying configuration error message.
+        message: String,
+    },
     /// The operating system watcher could not be created or started.
     #[error("filesystem watcher is unavailable: {message}")]
     WatcherUnavailable {
