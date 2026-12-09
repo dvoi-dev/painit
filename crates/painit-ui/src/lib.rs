@@ -264,7 +264,9 @@ fn bind_keys(cx: &mut App) {
         ToggleSelectedPlugin,
     };
 
-    cx.bind_keys([
+    // A heap-allocated Vec: on Windows `KeyBinding` is large enough that an
+    // inline array of this size trips clippy::large_stack_arrays.
+    cx.bind_keys(vec![
         // Text editing, available in every text area.
         KeyBinding::new("backspace", Backspace, None),
         KeyBinding::new("delete", Delete, None),
