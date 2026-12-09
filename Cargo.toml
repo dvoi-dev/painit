@@ -14,6 +14,7 @@ repository = "https://github.com/dvoi-dev/dvoix"
 painit-core = { version = "0.1.0", path = "crates/painit-core" }
 painit-platform = { version = "0.1.0", path = "crates/painit-platform" }
 painit-plugin-host = { version = "0.1.0", path = "crates/painit-plugin-host" }
+painit-rich = { version = "0.1.0", path = "crates/painit-rich" }
 painit-ui = { version = "0.1.0", path = "crates/painit-ui" }
 
 anyhow = "1.0"
@@ -31,6 +32,32 @@ thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Rich content (ADR-0005): TeX math, Mermaid fences and PDF embeds live in
+# `painit-rich`, behind features, so `painit-core` stays rendering-free and
+# `painit-ui` only paints the display lists these engines return.
+#
+# RaTeX is a KaTeX-compatible TeX math engine in pure Rust. The parser and
+# layout crates hand back a display list in em units; the four crates share a
+# version and must move together. `ratex-katex-fonts` embeds the KaTeX faces
+# (SIL OFL) the metrics belong to.
+ratex-parser = "=0.1.15"
+ratex-layout = "=0.1.15"
+ratex-types = "=0.1.15"
+ratex-font = "=0.1.15"
+ratex-katex-fonts = "=0.1.15"
+# Rasterizes the KaTeX glyphs for `painit-ui` to paint as images: GPUI's font
+# database drops a face with no `m` glyph (every KaTeX size face) and cannot
+# tell the KaTeX italics from the uprights (the files carry no italic flag).
+ab_glyph = "0.2"
+# limu is a Rust port of Pele, the Mermaid renderer Obsidian bundles. Pinned
+# exactly: it is 0.x and its API moves between releases.
+limu = "=0.2.1"
+# Already in the tree through krilla/GPUI; Mermaid labels are shaped with
+# HarfBuzz's Rust port so their measured width matches the browser canvas.
+rustybuzz = "0.20"
+# Pure-Rust PDF parsing and rasterization. The default features embed the 14
+# standard fonts and the CMaps, so a PDF renders without system fonts.
+hayro = "0.8"
 wasmtime = { version = "51.0", default-features = false, features = [
     "component-model",
     "cranelift",
