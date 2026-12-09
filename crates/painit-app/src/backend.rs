@@ -22,7 +22,7 @@ use painit_plugin_host::{
 };
 use painit_ui::backend::{
     ChangeFeed, PluginCatalog, PluginCommand, PluginSummary, PluginTier, PluginToggle,
-    ThemeDefinition, UiBackend,
+    RecoverySnapshot, ThemeDefinition, UiBackend, VaultSettings,
 };
 
 use painit_core::ports::{VaultScanner as _, VaultStorage as _};
@@ -147,6 +147,87 @@ impl DesktopBackend {
 }
 
 impl UiBackend for DesktopBackend {
+    fn load_vault_settings(&self, root: &Path) -> VaultSettings {
+        match painit_platform::load_vault_config(root) {
+            Ok(config) => VaultSettings {
+                app: config.app,
+                appearance: config.appearance,
+                hotkeys: config.hotkeys,
+                core_plugins: config.core_plugins,
+                bookmarks: config.bookmarks,
+                daily_notes: config.daily_notes,
+                zk_prefixer: config.zk_prefixer,
+                file_recovery: config.file_recovery,
+                workspaces: config.workspaces,
+                diagnostics: config.diagnostics,
+            },
+            Err(error) => VaultSettings {
+                diagnostics: vec![error.to_string()],
+                ..VaultSettings::default()
+            },
+        }
+    }
+
+    fn save_vault_settings(&self, root: &Path, settings: &VaultSettings) -> Result<(), String> {
+        let config = painit_platform::VaultConfig {
+            app: settings.app.clone(),
+            appearance: settings.appearance.clone(),
+            hotkeys: settings.hotkeys.clone(),
+            core_plugins: settings.core_plugins.clone(),
+            bookmarks: settings.bookmarks.clone(),
+            daily_notes: settings.daily_notes.clone(),
+            zk_prefixer: settings.zk_prefixer.clone(),
+            file_recovery: settings.file_recovery.clone(),
+            workspaces: settings.workspaces.clone(),
+            diagnostics: Vec::new(),
+        };
+        painit_platform::write_vault_config(root, &config).map_err(|error| error.to_string())
+    }
+
+    fn save_recovery_snapshot(
+        &self,
+        root: &Path,
+        path: &str,
+        content: &str,
+        keep_days: u32,
+    ) -> Result<(), String> {
+        painit_platform::save_snapshot(root, path, content, keep_days)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    fn list_recovery_snapshots(
+        &self,
+        root: &Path,
+        path: &str,
+    ) -> Result<Vec<RecoverySnapshot>, String> {
+        painit_platform::list_snapshots(root, path)
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|entry| RecoverySnapshot {
+                        id: entry.id,
+                        path: entry.path,
+                        created_ms: entry.created_ms,
+                        size: entry.size,
+                    })
+                    .collect()
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    fn read_recovery_snapshot(&self, root: &Path, path: &str, id: &str) -> Result<String, String> {
+        painit_platform::read_snapshot(root, path, id).map_err(|error| error.to_string())
+    }
+
+    fn delete_recovery_snapshot(&self, root: &Path, path: &str, id: &str) -> Result<(), String> {
+        painit_platform::delete_snapshot(root, path, id).map_err(|error| error.to_string())
+    }
+
+    fn create_folder(&self, root: &Path, path: &str) -> Result<(), String> {
+        painit_platform::create_folder(root, path).map_err(|error| error.to_string())
+    }
+
     fn create_vault(&self, root: &Path) -> Result<(), String> {
         Self::initialize_vault(root)
     }

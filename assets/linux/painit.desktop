@@ -1,0 +1,23 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=painit
+GenericName=Knowledge base
+Comment=Open a folder of Markdown notes, compatible with Obsidian vaults
+# One argument, and it may be a URL: %u covers a vault folder, a file inside
+# one, and a painit:// URI. A distribution that installs the binary somewhere
+# other than PATH rewrites this line with that absolute path.
+Exec=painit %u
+Icon=painit
+Terminal=false
+Categories=Office;
+Keywords=notes;markdown;vault;obsidian;wiki;zettelkasten;knowledge;
+# inode/directory puts painit in a file manager's "Open With" for a folder, the
+# shape a vault has; text/markdown does the same for a note. painit owns its own
+# URI scheme; obsidian:// is accepted on the command line too, but the entry
+# does not claim it because Obsidian owns that scheme where it is installed.
+MimeType=inode/directory;text/markdown;x-scheme-handler/painit;
+StartupNotify=true
+# Must equal the Wayland app_id / X11 WM_CLASS set in WindowOptions, so the
+# task bar finds this entry and its icon for a running window.
+StartupWMClass=dev.dvoi.painit

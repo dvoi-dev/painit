@@ -1,17 +1,21 @@
 //! Desktop binary entrypoint and composition root for `painit`.
 
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::Context as _;
 use painit_core::PlatformPaths as _;
+use painit_ui::StartupRequest;
 use painit_ui::backend::UiBackend;
 use tracing_subscriber::EnvFilter;
 
 mod backend;
+mod cli;
 
 use backend::{DesktopBackend, global_plugin_root};
+use cli::{args, target, uri};
 
 fn main() -> ExitCode {
     init_tracing();
@@ -25,7 +29,82 @@ fn main() -> ExitCode {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "startup resolution reads top to bottom: flags, target, handover, launch"
+)]
 fn run() -> anyhow::Result<()> {
+    let options = args::parse(std::env::args_os().skip(1)).map_err(anyhow::Error::msg)?;
+    if options.help {
+        write_stdout(&args::usage())?;
+        return Ok(());
+    }
+    if options.version {
+        write_stdout(&format!("{}\n", args::version()))?;
+        return Ok(());
+    }
+
+    let mut request = options.request();
+    if let Some(path) = options.vault.as_deref() {
+        let resolved = target::resolve(path).map_err(anyhow::Error::msg)?;
+        request.vault = Some(resolved.vault().to_path_buf());
+        if let Some(note) = resolved.note() {
+            request.note = Some(note.to_owned());
+        }
+    }
+    if request.vault.is_none()
+        && let Some(raw) = options.uri.as_deref()
+        && let Ok(parsed) = uri::parse(raw)
+        && let Some(name) = parsed.vault()
+    {
+        request.vault = target::vault_named(name);
+    }
+    if request.vault.is_none()
+        && let Some(path) = std::env::var_os("PAINIT_VAULT").map(PathBuf::from)
+    {
+        let resolved = target::resolve(&path).map_err(anyhow::Error::msg)?;
+        request.vault = Some(resolved.vault().to_path_buf());
+        if let Some(note) = resolved.note() {
+            request.note = Some(note.to_owned());
+        }
+    }
+
+    #[cfg(unix)]
+    let forward = forward_target(&options, &request);
+    #[cfg(unix)]
+    let forwarded = if let Some(forward) = forward.as_deref()
+        && options.single_instance()
+    {
+        matches!(
+            cli::instance::forward(forward, request.vault.as_deref())
+                .map_err(anyhow::Error::msg)?,
+            cli::instance::Forward::Handled
+        )
+    } else {
+        false
+    };
+    #[cfg(unix)]
+    if forwarded {
+        return Ok(());
+    }
+    #[cfg(not(unix))]
+    let forwarded = false;
+    if options.uri.is_some() && request.vault.is_none() && !forwarded {
+        anyhow::bail!("no vault is open for this URI; pass its folder, or set PAINIT_VAULT");
+    }
+
+    // A URI is applied locally only after no running window took it, so a
+    // `new` note is written once, here or there.
+    if let Some(raw) = options.uri.as_deref()
+        && let Some(vault) = request.vault.clone()
+    {
+        let name = vault_name(&vault);
+        if let Some(uri_request) = uri::apply(&vault, &name, raw).map_err(anyhow::Error::msg)? {
+            request.note = uri_request.note.or(request.note);
+            request.search = uri_request.search.or(request.search);
+        }
+    }
+
     let metadata = painit_core::AppMetadata::current();
     let platform_paths = painit_platform::PlatformPaths::detect()
         .context("failed to resolve OS-standard application directories")?;
@@ -35,22 +114,80 @@ fn run() -> anyhow::Result<()> {
         .config_dir()
         .context("failed to resolve the configuration directory")?;
     let global_plugins = plugin_root(platform_paths, &config_dir);
-    let initial_vault = initial_vault_from_environment();
     let desktop = Arc::new(DesktopBackend::new(plugin_host, global_plugins));
     let backend: Arc<dyn UiBackend> = desktop;
+
+    #[cfg(unix)]
+    let server = if options.single_instance() {
+        request
+            .vault
+            .as_deref()
+            .map(cli::instance::InstanceServer::start)
+            .transpose()?
+            .flatten()
+    } else {
+        None
+    };
+    #[cfg(unix)]
+    let requests = server.as_ref().map(cli::instance::InstanceServer::requests);
+    #[cfg(not(unix))]
+    let requests = None;
 
     tracing::info!(
         app = metadata.name(),
         version = metadata.version(),
         config_dir = %config_dir.display(),
-        vault = ?initial_vault.as_ref().map(|path| path.display().to_string()),
+        vault = ?request.vault.as_ref().map(|path| path.display().to_string()),
+        note = ?request.note,
         "starting painit"
     );
 
-    let options = painit_ui::AppOptions { initial_vault };
-    painit_ui::launch_app(metadata, backend, options)
+    // The startup request opens the vault itself, so the window must not open
+    // it a second time through `AppOptions::initial_vault`.
+    let app_options = painit_ui::AppOptions {
+        initial_vault: None,
+    };
+    painit_ui::launch_app_with_startup(metadata, backend, app_options, request, requests)
         .context("failed to launch the desktop interface")?;
+    #[cfg(unix)]
+    drop(server);
+    Ok(())
+}
 
+/// The URI a second launch hands over, if this run asks the window to do
+/// anything at all.
+#[cfg(unix)]
+fn forward_target(options: &args::Args, request: &StartupRequest) -> Option<String> {
+    if let Some(raw) = options.uri.as_deref() {
+        return Some(raw.to_owned());
+    }
+    let vault = request.vault.as_ref().map(|path| vault_name(path));
+    if let Some(note) = request.note.as_deref() {
+        return Some(vault.as_deref().map_or_else(
+            || format!("painit://open?file={}", uri::encode_component(note)),
+            |name| uri::open_url(name, note),
+        ));
+    }
+    if let Some(query) = request.search.as_deref() {
+        return Some(format!(
+            "painit://search?vault={}&query={}",
+            uri::encode_component(vault.as_deref().unwrap_or_default()),
+            uri::encode_component(query)
+        ));
+    }
+    request.vault.as_ref().map(|_| "activate".to_owned())
+}
+
+fn vault_name(vault: &std::path::Path) -> String {
+    vault
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+}
+
+fn write_stdout(text: &str) -> anyhow::Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(text.as_bytes())?;
+    stdout.flush()?;
     Ok(())
 }
 
@@ -65,12 +202,6 @@ fn plugin_root(
     platform_paths
         .plugins_dir()
         .unwrap_or_else(|_| global_plugin_root(config_dir))
-}
-
-/// Resolves an optional vault supplied on the command line or in `PAINIT_VAULT`.
-fn initial_vault_from_environment() -> Option<PathBuf> {
-    let argument = std::env::args_os().nth(1).map(PathBuf::from);
-    argument.or_else(|| std::env::var_os("PAINIT_VAULT").map(PathBuf::from))
 }
 
 fn init_tracing() {
