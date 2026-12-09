@@ -1,0 +1,670 @@
+// Adapted from Scoria (MIT, (c) 2026 ragtux).
+//! Live Preview block widgets: Mermaid diagrams, display math, media embeds,
+//! callouts and tables drawn in place of their source when the caret is
+//! elsewhere.
+//!
+//! Scoria's editor builds a widget list for every line and shapes the source in
+//! Source mode and the widgets in Live Preview. painit paints editor rows by
+//! hand, so this module supplies the other half: a source scan that finds the
+//! blocks Obsidian renders, a row layout that collapses a block to one row of
+//! the widget's height, and an element for each widget. The text area paints
+//! the rows and lets GPUI paint the widget children above them.
+//!
+//! The scan matches Obsidian's block widgets: ```` ```mermaid ```` and
+//! ```` ```math ```` fences, `$$…$$` display math, a lone `![[…]]` or
+//! `![…](…)` image/embed, a `> [!type]` callout, and a pipe table. A block is
+//! a widget only while the caret is outside it: the line holding the caret
+//! always shows its source.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "Geometry is f64 or usize from layout engines and CSS pixels; GPUI takes f32 \
+              device pixels, and every height and width here is non-negative and bounded"
+)]
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Mutex, OnceLock};
+
+use gpui::{AnyElement, IntoElement, ParentElement, Pixels, Styled, div, px};
+
+use crate::media::{self, MediaKind};
+use crate::preview::{self, EmbedResolver, LinkHandler, ParsedMarkdown};
+use crate::theme::{FONT_TEXT, LINE_HEIGHT_NORMAL, Theme};
+
+/// Room above and below a widget, in pixels.
+pub(crate) const WIDGET_MARGIN: f32 = 8.0;
+
+/// How many parsed widget sources are kept.
+const PARSE_CACHE_LIMIT: usize = 128;
+
+/// What kind of block a widget draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WidgetKind {
+    /// A ```` ```mermaid ```` fence.
+    Mermaid,
+    /// Display math: `$$…$$` or a ```` ```math ```` fence.
+    Math,
+    /// A pipe table.
+    Table,
+    /// A `> [!type]` callout.
+    Callout,
+    /// An image, audio, video, PDF or note embed on its own line.
+    Media,
+}
+
+/// One block that Live Preview can draw instead of its source.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Widget {
+    /// First source line the block covers.
+    pub start: usize,
+    /// Last source line the block covers, inclusive.
+    pub end: usize,
+    /// What to draw.
+    pub kind: WidgetKind,
+    /// The fence body for Mermaid and math, the whole block otherwise.
+    pub source: String,
+}
+
+/// One painted row: either a source line or a widget.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Row {
+    /// The source line this row starts at.
+    pub line: usize,
+    /// The widget this row draws, as an index into the frame's widget list.
+    pub widget: Option<usize>,
+    /// Top of the row relative to the text area.
+    pub top: Pixels,
+    /// The row's height.
+    pub height: Pixels,
+}
+
+/// The rows of one frame and their total height.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Rows {
+    /// Rows in document order.
+    pub rows: Vec<Row>,
+    /// Total height of every row.
+    pub height: Pixels,
+}
+
+impl Rows {
+    /// The row holding `line`, if it is visible.
+    #[must_use]
+    pub(crate) fn row_of_line(&self, line: usize) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|row| row.line == line && row.widget.is_none())
+            .or_else(|| self.rows.iter().position(|row| row.line == line))
+    }
+
+    /// The row at `y` pixels from the top.
+    #[must_use]
+    pub(crate) fn row_at(&self, y: Pixels) -> Option<usize> {
+        let y = y.max(px(0.0));
+        self.rows
+            .iter()
+            .position(|row| row.top <= y && y < row.top + row.height.max(px(1.0)))
+    }
+
+    /// The row after `line`, for a line hidden by a widget.
+    #[must_use]
+    pub(crate) fn row_covering(&self, line: usize) -> Option<usize> {
+        self.rows.iter().position(|row| row.line <= line)
+    }
+}
+
+/// Finds the blocks that Live Preview draws, skipping any block that holds
+/// `active_line` (its source is shown while the caret is in it).
+#[must_use]
+pub(crate) fn detect(content: &str, active_line: usize) -> Vec<Widget> {
+    let lines: Vec<&str> = content.split('\n').collect();
+    let mut widgets = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let trimmed = lines.get(index).copied().unwrap_or_default().trim();
+        if let Some((marker, info)) = fence(trimmed) {
+            let end = closing_fence(&lines, index, marker);
+            let language = info
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let kind = match language.as_str() {
+                "mermaid" => Some(WidgetKind::Mermaid),
+                "math" | "latex" | "katex" => Some(WidgetKind::Math),
+                _ => None,
+            };
+            if let Some(kind) = kind
+                && !(index..=end).contains(&active_line)
+            {
+                let source = lines
+                    .get(index.saturating_add(1)..end)
+                    .unwrap_or_default()
+                    .join("\n");
+                widgets.push(Widget {
+                    start: index,
+                    end,
+                    kind,
+                    source,
+                });
+            }
+            index = end.saturating_add(1);
+            continue;
+        }
+        if let Some((kind, end, source)) = block_start(&lines, index) {
+            if !(index..=end).contains(&active_line) {
+                widgets.push(Widget {
+                    start: index,
+                    end,
+                    kind,
+                    source,
+                });
+            }
+            index = end.saturating_add(1);
+        } else {
+            index = index.saturating_add(1);
+        }
+    }
+    widgets
+}
+
+fn block_start(lines: &[&str], index: usize) -> Option<(WidgetKind, usize, String)> {
+    let line = lines.get(index).copied().unwrap_or_default();
+    let trimmed = line.trim();
+    if let Some(widget) = display_math(lines, index, trimmed) {
+        return Some(widget);
+    }
+    if trimmed.starts_with("> [!") {
+        let end = callout_end(lines, index);
+        let source = lines.get(index..=end).unwrap_or_default().join("\n");
+        return Some((WidgetKind::Callout, end, source));
+    }
+    if is_table_start(lines, index) {
+        let end = table_end(lines, index);
+        let source = lines.get(index..=end).unwrap_or_default().join("\n");
+        return Some((WidgetKind::Table, end, source));
+    }
+    if is_media_line(trimmed) {
+        return Some((WidgetKind::Media, index, trimmed.to_owned()));
+    }
+    None
+}
+
+fn fence(line: &str) -> Option<(u8, &str)> {
+    let marker = *line.as_bytes().first()?;
+    if marker != b'`' && marker != b'~' {
+        return None;
+    }
+    let len = line.bytes().take_while(|byte| *byte == marker).count();
+    if len < 3 {
+        return None;
+    }
+    Some((marker, line.get(len..).unwrap_or_default().trim()))
+}
+
+fn closing_fence(lines: &[&str], start: usize, marker: u8) -> usize {
+    let mut index = start.saturating_add(1);
+    while let Some(line) = lines.get(index) {
+        let trimmed = line.trim();
+        let len = trimmed.bytes().take_while(|byte| *byte == marker).count();
+        if len >= 3 && trimmed.get(len..).unwrap_or_default().trim().is_empty() {
+            return index;
+        }
+        index = index.saturating_add(1);
+    }
+    lines.len().saturating_sub(1)
+}
+
+fn display_math(
+    lines: &[&str],
+    index: usize,
+    trimmed: &str,
+) -> Option<(WidgetKind, usize, String)> {
+    let rest = trimmed.strip_prefix("$$")?;
+    if let Some((body, _)) = rest.split_once("$$") {
+        return Some((WidgetKind::Math, index, body.trim().to_owned()));
+    }
+    let mut text = rest.to_owned();
+    let mut cursor = index.saturating_add(1);
+    while let Some(line) = lines.get(cursor) {
+        if let Some((before, _)) = line.split_once("$$") {
+            if !before.trim().is_empty() {
+                text.push('\n');
+                text.push_str(before.trim_end());
+            }
+            return Some((WidgetKind::Math, cursor, text));
+        }
+        text.push('\n');
+        text.push_str(line);
+        cursor = cursor.saturating_add(1);
+    }
+    None
+}
+
+fn callout_end(lines: &[&str], start: usize) -> usize {
+    let mut index = start;
+    let mut end = start;
+    while let Some(line) = lines.get(index.saturating_add(1)) {
+        if !line.trim().starts_with('>') {
+            break;
+        }
+        index = index.saturating_add(1);
+        end = index;
+    }
+    end
+}
+
+fn is_table_start(lines: &[&str], index: usize) -> bool {
+    let header = lines.get(index).copied().unwrap_or_default();
+    let separator = lines.get(index.saturating_add(1)).copied();
+    header.contains('|')
+        && separator.is_some_and(|line| {
+            let cells: Vec<&str> = line.trim().trim_matches('|').split('|').collect();
+            !cells.is_empty()
+                && cells.iter().all(|cell| {
+                    let cell = cell.trim();
+                    !cell.is_empty()
+                        && cell
+                            .chars()
+                            .all(|ch| ch == '-' || ch == ':' || ch.is_whitespace())
+                        && cell.contains('-')
+                })
+        })
+}
+
+fn table_end(lines: &[&str], start: usize) -> usize {
+    let mut index = start;
+    while let Some(line) = lines.get(index.saturating_add(1)) {
+        if !line.contains('|') || line.trim().is_empty() {
+            break;
+        }
+        index = index.saturating_add(1);
+    }
+    index
+}
+
+fn is_media_line(line: &str) -> bool {
+    if line.starts_with("![[") && line.ends_with("]]") {
+        return true;
+    }
+    line.starts_with("![") && line.ends_with(')') && line.contains("](") && !line.contains("![![")
+}
+
+/// Target of a lone `![[alias]]` or `![alt](path)` line.
+fn media_target(source: &str) -> Option<String> {
+    let trimmed = source.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix("![[")
+        .and_then(|rest| rest.strip_suffix("]]"))
+    {
+        return Some(inner.split('|').next().unwrap_or(inner).to_owned());
+    }
+    let open = trimmed.find("](")?;
+    let close = trimmed.rfind(')')?;
+    trimmed
+        .get(open.saturating_add(2)..close)
+        .map(ToOwned::to_owned)
+}
+
+impl Widget {
+    /// The height the widget takes at `width`.
+    #[must_use]
+    pub(crate) fn height(
+        &self,
+        width: Pixels,
+        font_size: f32,
+        line_height: Pixels,
+        theme: &Theme,
+        embed: Option<&dyn EmbedResolver>,
+    ) -> Pixels {
+        let width = f32::from(width).max(1.0);
+        let lines = self.source.split('\n').count().max(1);
+        match self.kind {
+            WidgetKind::Mermaid => match crate::rich::mermaid::render(&self.source, theme) {
+                Ok(diagram) => {
+                    let natural = (diagram.width as f32).max(1.0);
+                    let scale = if natural > width {
+                        width / natural
+                    } else {
+                        1.0
+                    };
+                    px(diagram.height as f32 * scale)
+                        + px(crate::rich::mermaid::BOTTOM_GAP)
+                        + px(WIDGET_MARGIN)
+                }
+                Err(_) => px(font_size * 1.5 * lines as f32) + px(WIDGET_MARGIN),
+            },
+            WidgetKind::Math => painit_rich::math::typeset_block(&self.source).map_or_else(
+                |_| px(font_size * 1.5 * lines as f32) + px(WIDGET_MARGIN),
+                |formula| px(formula.total_height() as f32 * font_size) + px(WIDGET_MARGIN),
+            ),
+            WidgetKind::Table => {
+                let rows = lines.saturating_sub(1);
+                px((rows as f32 + 1.0) * font_size.mul_add(LINE_HEIGHT_NORMAL, 10.0))
+                    + px(2.0_f32.mul_add(WIDGET_MARGIN, 16.0))
+            }
+            WidgetKind::Callout => {
+                px(3.0_f32.mul_add(WIDGET_MARGIN, lines as f32 * font_size * LINE_HEIGHT_NORMAL))
+            }
+            WidgetKind::Media => media_height(&self.source, width, line_height, embed),
+        }
+        .max(line_height)
+    }
+
+    /// The widget as a GPUI element, at the width its row gives it.
+    #[must_use]
+    pub(crate) fn element(
+        &self,
+        theme: &Theme,
+        font_size: f32,
+        embed: Option<&Rc<dyn EmbedResolver>>,
+    ) -> AnyElement {
+        let scale = font_size / FONT_TEXT;
+        match self.kind {
+            WidgetKind::Mermaid => crate::rich::mermaid::block(&self.source, theme, scale),
+            WidgetKind::Math => match painit_rich::math::typeset_block(&self.source) {
+                Ok(formula) => div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(crate::rich::math::FormulaElement::new(
+                        formula,
+                        px(font_size),
+                        theme.foreground,
+                    ))
+                    .into_any_element(),
+                Err(error) => widget_error(&error.message, theme, font_size),
+            },
+            WidgetKind::Table | WidgetKind::Callout | WidgetKind::Media => {
+                let parsed = parsed_source(&self.source);
+                match embed {
+                    Some(resolver) => preview::render_parsed_markdown_with(
+                        &parsed,
+                        theme,
+                        font_size,
+                        &link_handler(),
+                        resolver.as_ref(),
+                    ),
+                    None => preview::render_parsed_markdown_scaled(
+                        &parsed,
+                        theme,
+                        font_size,
+                        &link_handler(),
+                    ),
+                }
+            }
+        }
+    }
+}
+
+/// Lays `visible` source lines out, collapsing each widget to one row.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Layout needs the visible lines, widgets, folds, metrics, width and theme together"
+)]
+#[must_use]
+pub(crate) fn layout(
+    visible: &[usize],
+    widgets: &[Widget],
+    folded: &[usize],
+    line_height: Pixels,
+    width: Pixels,
+    font_size: f32,
+    theme: &Theme,
+    embed: Option<&dyn EmbedResolver>,
+) -> Rows {
+    let starts: HashMap<usize, usize> = widgets
+        .iter()
+        .enumerate()
+        .map(|(index, widget)| (widget.start, index))
+        .collect();
+    let mut rows = Vec::with_capacity(visible.len());
+    let mut top = px(0.0);
+    let mut index = 0;
+    while let Some(&line) = visible.get(index) {
+        if let Some(widget_index) = starts.get(&line).copied() {
+            let widget = widgets.get(widget_index);
+            let skip = widget.map_or(line, |widget| widget.end);
+            let hidden = widget.is_some_and(|widget| {
+                folded.binary_search(&widget.start).is_ok()
+                    || (widget.start..=widget.end).any(|line| folded.binary_search(&line).is_ok())
+            });
+            if !hidden {
+                let height = widget.map_or(line_height, |widget| {
+                    widget.height(width, font_size, line_height, theme, embed)
+                });
+                rows.push(Row {
+                    line,
+                    widget: Some(widget_index),
+                    top,
+                    height,
+                });
+                top += height;
+                while visible.get(index).is_some_and(|line| *line <= skip) {
+                    index = index.saturating_add(1);
+                }
+                continue;
+            }
+        }
+        if folded.binary_search(&line).is_err() {
+            rows.push(Row {
+                line,
+                widget: None,
+                top,
+                height: line_height,
+            });
+            top += line_height;
+        }
+        index = index.saturating_add(1);
+    }
+    Rows { rows, height: top }
+}
+
+fn parsed_source(source: &str) -> ParsedMarkdown {
+    static CACHE: OnceLock<Mutex<HashMap<String, ParsedMarkdown>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let cached = {
+        let guard = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.get(source).cloned()
+    };
+    if let Some(parsed) = cached {
+        return parsed;
+    }
+    let parsed = preview::parse_markdown(source);
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.len() >= PARSE_CACHE_LIMIT {
+        cache.clear();
+    }
+    cache.insert(source.to_owned(), parsed.clone());
+    parsed
+}
+
+fn link_handler() -> LinkHandler {
+    Rc::new(|_, _| {})
+}
+
+fn media_height(
+    source: &str,
+    width: f32,
+    line_height: Pixels,
+    embed: Option<&dyn EmbedResolver>,
+) -> Pixels {
+    let Some(target) = media_target(source) else {
+        return line_height;
+    };
+    let path = target.split('#').next().unwrap_or(&target);
+    match media::kind_for(path) {
+        MediaKind::Image => {
+            let resolved = match embed {
+                Some(resolver) => resolver
+                    .resolve(path)
+                    .and_then(|path| resolver.absolute(&path)),
+                None => Some(PathBuf::from(path)),
+            };
+            let (image_width, image_height) = resolved
+                .as_deref()
+                .and_then(|path| image_size(path))
+                .unwrap_or((width, width * 0.75));
+            let scale = if image_width > width {
+                width / image_width.max(1.0)
+            } else {
+                1.0
+            };
+            (px(image_height * scale) + px(2.0_f32.mul_add(WIDGET_MARGIN, 16.0))).min(px(600.0))
+        }
+        MediaKind::Audio | MediaKind::Video | MediaKind::Pdf => px(220.0),
+        MediaKind::Other => {
+            let lines = embed
+                .and_then(|resolver| resolver.resolve(path).and_then(|path| resolver.read(&path)))
+                .map_or(2, |text| text.split('\n').count());
+            line_height * (lines as f32) + px(3.0 * WIDGET_MARGIN)
+        }
+    }
+}
+
+/// An image's pixel size, read once per path.
+fn image_size(path: &std::path::Path) -> Option<(f32, f32)> {
+    static SIZES: OnceLock<Mutex<HashMap<PathBuf, Option<(f32, f32)>>>> = OnceLock::new();
+    let cache = SIZES.get_or_init(|| Mutex::new(HashMap::new()));
+    let cached = {
+        let guard = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.get(path).copied()
+    };
+    if let Some(size) = cached {
+        return size;
+    }
+    let size = image::image_dimensions(path)
+        .ok()
+        .map(|(width, height)| (width as f32, height as f32));
+    cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(path.to_owned(), size);
+    size
+}
+
+fn widget_error(message: &str, theme: &Theme, font_size: f32) -> AnyElement {
+    let mut text = String::new();
+    for line in message.split('\n') {
+        text.push_str(line);
+        text.push('\n');
+    }
+    div()
+        .w_full()
+        .p(px(8.0))
+        .rounded(px(4.0))
+        .bg(theme.panel_alt)
+        .font_family("monospace")
+        .text_size(px(font_size * 0.8))
+        .text_color(crate::rich::math::error_color())
+        .child(text)
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests;
+
+/// A vault-backed [`EmbedResolver`] for Live Preview widgets.
+///
+/// The reading view resolves embeds through its own source; the editor has no
+/// view model, so this resolver owns the few strings it needs and caches file
+/// reads: a widget element is rebuilt every frame, and a nested note must not
+/// be read from disk every time.
+#[derive(Debug)]
+pub(crate) struct LiveEmbedResolver {
+    root: PathBuf,
+    notes: Vec<String>,
+    attachments: Vec<String>,
+    texts: Mutex<HashMap<String, Option<String>>>,
+}
+
+impl LiveEmbedResolver {
+    /// A resolver over a vault root, its indexed note paths and attachment
+    /// paths (both vault-relative).
+    #[must_use]
+    pub(crate) fn new(root: PathBuf, notes: Vec<String>, attachments: Vec<String>) -> Self {
+        Self {
+            root,
+            notes,
+            attachments,
+            texts: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn note_path(&self, target: &str) -> Option<&str> {
+        let target = target.trim_start_matches('/');
+        let with_extension = format!("{target}.md");
+        self.notes
+            .iter()
+            .find(|path| path.as_str() == target || path.as_str() == with_extension)
+            .map(String::as_str)
+            .or_else(|| {
+                self.notes
+                    .iter()
+                    .find(|path| {
+                        path.rsplit_once('/')
+                            .map_or(path.as_str(), |(_, name)| name)
+                            .trim_end_matches(".md")
+                            == target
+                    })
+                    .map(String::as_str)
+            })
+    }
+
+    fn attachment_path(&self, target: &str) -> Option<&str> {
+        let target = target.trim_start_matches('/');
+        self.attachments
+            .iter()
+            .find(|path| path.as_str() == target)
+            .map(String::as_str)
+            .or_else(|| {
+                self.attachments
+                    .iter()
+                    .find(|path| {
+                        path.rsplit_once('/')
+                            .map_or(path.as_str(), |(_, name)| name)
+                            == target
+                    })
+                    .map(String::as_str)
+            })
+    }
+}
+
+impl EmbedResolver for LiveEmbedResolver {
+    fn resolve(&self, target: &str) -> Option<String> {
+        self.note_path(target)
+            .or_else(|| self.attachment_path(target))
+            .map(ToOwned::to_owned)
+    }
+
+    fn read(&self, path: &str) -> Option<String> {
+        if let Some(text) = self
+            .texts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(path)
+        {
+            return text.clone();
+        }
+        let text = std::fs::read_to_string(self.root.join(path)).ok();
+        self.texts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(path.to_owned(), text.clone());
+        text
+    }
+
+    fn absolute(&self, path: &str) -> Option<PathBuf> {
+        Some(self.root.join(path))
+    }
+}

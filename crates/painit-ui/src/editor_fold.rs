@@ -1,0 +1,432 @@
+// Adapted from Scoria (MIT, (c) 2026 ragtux).
+//! Heading and list folding for the editor.
+//!
+//! Scoria's `fold.rs` parses the note and keeps a fold record outside the
+//! vault. Painit already has a line-oriented text model, so this module reads
+//! the same rules straight from the lines: a heading folds through the line
+//! before the next heading of the same or a higher level, and a list item
+//! folds through the lines indented under it. Folds live only in memory for
+//! now; persisting them alongside the tab is a separate step.
+
+use painit_core::settings::AppConfig;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What kind of line a fold starts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum FoldKind {
+    /// A heading of this level.
+    Heading(u8),
+    /// A list item with lines under it.
+    List,
+}
+
+/// A line that can fold, and the last line its fold hides (inclusive).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Foldable {
+    /// Heading or list item.
+    pub kind: FoldKind,
+    /// Zero-based first line.
+    pub line: usize,
+    /// Zero-based last hidden line, inclusive.
+    pub end: usize,
+    /// Heading text or trimmed first line, used to find the fold after edits.
+    pub text: String,
+}
+
+/// How a fold is remembered across edits that move its line.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FoldKey {
+    /// Heading or list item.
+    pub kind: FoldKind,
+    /// Heading text or trimmed list first line.
+    pub text: String,
+    /// Which of the foldables with this kind and text it is.
+    pub nth: usize,
+}
+
+/// Which of the two `app.json` toggles are on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoldOptions {
+    /// `foldHeading`, default on.
+    pub headings: bool,
+    /// `foldIndent`, default on.
+    pub lists: bool,
+}
+
+impl Default for FoldOptions {
+    fn default() -> Self {
+        Self {
+            headings: true,
+            lists: true,
+        }
+    }
+}
+
+impl FoldOptions {
+    /// The toggles as `.painit/app.json` has them.
+    #[must_use]
+    pub fn from_app(app: &AppConfig) -> Self {
+        let default = Self::default();
+        Self {
+            headings: app.fold_heading.unwrap_or(default.headings),
+            lists: app.fold_indent.unwrap_or(default.lists),
+        }
+    }
+}
+
+/// Every foldable line in `text`, in line order.
+#[must_use]
+pub fn foldables(text: &str, options: FoldOptions) -> Vec<Foldable> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out = Vec::new();
+    if options.headings {
+        headings(&lines, &mut out);
+    }
+    if options.lists {
+        lists(&lines, &mut out);
+    }
+    out.sort_by_key(|foldable| (foldable.line, foldable.kind));
+    out.dedup_by_key(|foldable| foldable.line);
+    out
+}
+
+fn headings(lines: &[&str], out: &mut Vec<Foldable>) {
+    let found: Vec<(usize, u8)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(line, text)| heading_level(text).map(|level| (line, level)))
+        .collect();
+    let last = lines.len().saturating_sub(1);
+    for (index, (line, level)) in found.iter().copied().enumerate() {
+        let end = found
+            .get(index + 1..)
+            .unwrap_or_default()
+            .iter()
+            .find(|(_, next)| *next <= level)
+            .map_or(last, |(next, _)| next.saturating_sub(1));
+        if end > line {
+            out.push(Foldable {
+                kind: FoldKind::Heading(level),
+                line,
+                end,
+                text: heading_text(lines.get(line).copied().unwrap_or_default()),
+            });
+        }
+    }
+}
+
+fn lists(lines: &[&str], out: &mut Vec<Foldable>) {
+    for (line, text) in lines.iter().enumerate() {
+        if !list_item(text) {
+            continue;
+        }
+        let indent = indent_width(text);
+        let mut end = line;
+        for (offset, next) in lines.iter().enumerate().skip(line + 1) {
+            if next.trim().is_empty() {
+                continue;
+            }
+            if indent_width(next) > indent {
+                end = offset;
+            } else {
+                break;
+            }
+        }
+        if end > line {
+            out.push(Foldable {
+                kind: FoldKind::List,
+                line,
+                end,
+                text: text.trim().to_string(),
+            });
+        }
+    }
+}
+
+/// Heading level of a top-level ATX heading, `1..=6`.
+fn heading_level(line: &str) -> Option<u8> {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    if indent > 3 {
+        return None;
+    }
+    let text = &line[indent..];
+    let hashes = text
+        .chars()
+        .take_while(|character| *character == '#')
+        .count();
+    if hashes == 0 || hashes > 6 {
+        return None;
+    }
+    let after = text.get(hashes..).unwrap_or_default();
+    if after.is_empty() || after.starts_with(' ') || after.starts_with('\t') {
+        Some(u8::try_from(hashes).unwrap_or(1))
+    } else {
+        None
+    }
+}
+
+/// Whether a line starts a list item, ordered or unordered.
+fn list_item(line: &str) -> bool {
+    let text = line.trim_start_matches([' ', '\t']);
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if matches!(first, '-' | '*' | '+') {
+        return text[first.len_utf8()..].starts_with(' ');
+    }
+    let digits = text.chars().take_while(char::is_ascii_digit).count();
+    if digits == 0 || digits > 9 {
+        return false;
+    }
+    let after = &text[digits..];
+    after.starts_with(". ") || after.starts_with(") ")
+}
+
+/// Visual width of a line's leading whitespace, tabs counting four columns.
+fn indent_width(line: &str) -> usize {
+    line.chars()
+        .take_while(|character| matches!(character, ' ' | '\t'))
+        .map(|character| if character == '\t' { 4 } else { 1 })
+        .sum()
+}
+
+fn heading_text(line: &str) -> String {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    let text = line.get(indent..).unwrap_or_default();
+    let hashes = text
+        .chars()
+        .take_while(|character| *character == '#')
+        .count();
+    text.get(hashes..)
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches('#')
+        .trim()
+        .to_string()
+}
+
+/// The key of the `index`th foldable.
+#[must_use]
+pub fn key_of(foldables: &[Foldable], index: usize) -> Option<FoldKey> {
+    keys_of(foldables).get(index).cloned()
+}
+
+fn keys_of(foldables: &[Foldable]) -> Vec<FoldKey> {
+    let mut counts: BTreeMap<(FoldKind, String), usize> = BTreeMap::new();
+    let mut keys = Vec::with_capacity(foldables.len());
+    for foldable in foldables {
+        let count = counts
+            .entry((foldable.kind, foldable.text.clone()))
+            .or_default();
+        keys.push(FoldKey {
+            kind: foldable.kind,
+            text: foldable.text.clone(),
+            nth: *count,
+        });
+        *count = count.saturating_add(1);
+    }
+    keys
+}
+
+fn key_for_line(foldables: &[Foldable], line: usize) -> Option<FoldKey> {
+    let index = foldables
+        .iter()
+        .position(|foldable| foldable.line == line)?;
+    key_of(foldables, index)
+}
+
+/// The set of closed folds, remembered by kind and text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Folds {
+    keys: BTreeSet<FoldKey>,
+}
+
+impl Folds {
+    /// Whether the fold starting on `line` is closed.
+    #[must_use]
+    pub fn is_folded(&self, foldables: &[Foldable], line: usize) -> bool {
+        key_for_line(foldables, line).is_some_and(|key| self.keys.contains(&key))
+    }
+
+    /// Toggles `line` when it is foldable and reports the new state.
+    pub fn toggle(&mut self, foldables: &[Foldable], line: usize) -> bool {
+        let Some(key) = key_for_line(foldables, line) else {
+            return false;
+        };
+        if self.keys.remove(&key) {
+            false
+        } else {
+            self.keys.insert(key);
+            true
+        }
+    }
+
+    /// Opens the fold starting on `line`, reporting whether it was closed.
+    pub fn unfold(&mut self, foldables: &[Foldable], line: usize) -> bool {
+        key_for_line(foldables, line).is_some_and(|key| self.keys.remove(&key))
+    }
+
+    /// Closes every foldable line that hides something.
+    pub fn fold_all(&mut self, foldables: &[Foldable]) {
+        self.keys = keys_of(foldables)
+            .iter()
+            .zip(foldables)
+            .filter(|(_, foldable)| foldable.end > foldable.line)
+            .map(|(key, _)| key.clone())
+            .collect();
+    }
+
+    /// Opens every fold.
+    pub fn unfold_all(&mut self) {
+        self.keys.clear();
+    }
+
+    /// Drops folds whose line no longer folds after an edit.
+    pub fn reconcile(&mut self, foldables: &[Foldable]) {
+        let valid: BTreeSet<FoldKey> = keys_of(foldables).into_iter().collect();
+        self.keys.retain(|key| valid.contains(key));
+    }
+
+    fn resolved(&self, foldables: &[Foldable]) -> BTreeMap<usize, FoldKey> {
+        keys_of(foldables)
+            .into_iter()
+            .zip(foldables)
+            .filter_map(|(key, foldable)| self.keys.contains(&key).then_some((foldable.line, key)))
+            .collect()
+    }
+
+    /// The buffer lines hidden by closed folds.
+    #[must_use]
+    pub fn hidden_lines(&self, foldables: &[Foldable], line_count: usize) -> BTreeSet<usize> {
+        let mut hidden = BTreeSet::new();
+        for (line, _) in self.resolved(foldables) {
+            let Some(foldable) = foldables.iter().find(|foldable| foldable.line == line) else {
+                continue;
+            };
+            for line in foldable.line.saturating_add(1)..=foldable.end.min(line_count) {
+                hidden.insert(line);
+            }
+        }
+        hidden
+    }
+
+    /// Maps paint rows to buffer lines, skipping hidden lines.
+    #[must_use]
+    pub fn visible_lines(&self, foldables: &[Foldable], line_count: usize) -> Vec<usize> {
+        let hidden = self.hidden_lines(foldables, line_count);
+        (0..line_count)
+            .filter(|line| !hidden.contains(line))
+            .collect()
+    }
+
+    /// The folded lines, for diagnostics and tests.
+    #[must_use]
+    pub fn folded_lines(&self, foldables: &[Foldable]) -> Vec<usize> {
+        self.resolved(foldables).into_keys().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all(text: &str) -> Vec<Foldable> {
+        foldables(text, FoldOptions::default())
+    }
+
+    #[test]
+    fn heading_folds_to_the_next_same_or_higher() {
+        let found = all("# One\ntext\n## Two\ntext\n# Three\n");
+        assert_eq!(
+            found,
+            vec![
+                Foldable {
+                    kind: FoldKind::Heading(1),
+                    line: 0,
+                    end: 3,
+                    text: "One".to_owned()
+                },
+                Foldable {
+                    kind: FoldKind::Heading(2),
+                    line: 2,
+                    end: 3,
+                    text: "Two".to_owned()
+                },
+                Foldable {
+                    kind: FoldKind::Heading(1),
+                    line: 4,
+                    end: 5,
+                    text: "Three".to_owned()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn trailing_blank_lines_belong_to_a_heading() {
+        let found = all("# One\ntext\n\n# Two\n");
+        assert_eq!(found.first().map(|foldable| foldable.end), Some(2));
+    }
+
+    #[test]
+    fn list_folds_its_indented_lines_but_not_the_blank_after() {
+        let found = all("- one\n  - child\n- two\n");
+        assert_eq!(
+            found,
+            vec![Foldable {
+                kind: FoldKind::List,
+                line: 0,
+                end: 1,
+                text: "- one".to_owned()
+            }]
+        );
+    }
+
+    #[test]
+    fn quoted_headings_do_not_fold() {
+        assert_eq!(all("> # quoted\ntext\n"), Vec::new());
+    }
+
+    #[test]
+    fn folds_toggle_and_hide_lines() {
+        let found = all("# One\ntext\n# Two\ntext\n");
+        let mut folds = Folds::default();
+        assert!(folds.toggle(&found, 0));
+        assert_eq!(folds.hidden_lines(&found, 4).len(), 1);
+        assert_eq!(folds.visible_lines(&found, 4), vec![0, 2, 3]);
+        assert!(!folds.toggle(&found, 0));
+        assert_eq!(folds.visible_lines(&found, 4).len(), 4);
+    }
+
+    #[test]
+    fn fold_all_and_unfold_all() {
+        let found = all("# One\ntext\n# Two\ntext\n");
+        let mut folds = Folds::default();
+        folds.fold_all(&found);
+        assert!(folds.is_folded(&found, 0));
+        assert!(folds.is_folded(&found, 2));
+        folds.unfold_all();
+        assert!(!folds.is_folded(&found, 0));
+    }
+
+    #[test]
+    fn reconciliation_drops_stale_folds() {
+        let found = all("# One\ntext\n");
+        let mut folds = Folds::default();
+        folds.toggle(&found, 0);
+        folds.reconcile(&[]);
+        assert!(!folds.is_folded(&found, 0));
+    }
+
+    #[test]
+    fn a_fold_survives_an_edit_above_it() {
+        let before = all("# One\ntext\n");
+        let mut folds = Folds::default();
+        folds.toggle(&before, 0);
+        let after = all("intro\n# One\ntext\n");
+        folds.reconcile(&after);
+        assert!(folds.is_folded(&after, 1));
+        assert_eq!(folds.hidden_lines(&after, 4), BTreeSet::from([2, 3]));
+    }
+}

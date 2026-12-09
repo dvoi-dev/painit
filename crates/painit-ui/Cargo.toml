@@ -10,11 +10,15 @@ description = "GPUI presentation layer for painit."
 
 [dependencies]
 painit-core.workspace = true
+painit-rich = { workspace = true, features = ["math", "mermaid", "pdf"] }
 gpui.workspace = true
 gpui_platform.workspace = true
 image.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+indexmap = "2"
+serde_json = "1"
 unicode-segmentation = "1.13"
 
 [lints]

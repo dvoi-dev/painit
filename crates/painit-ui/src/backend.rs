@@ -10,10 +10,104 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use painit_core::settings::{
+    AppConfig, AppearanceConfig, Bookmarks, CorePlugins, DailyNotesConfig, FileRecoveryConfig,
+    Hotkeys, Workspaces, ZkPrefixerConfig,
+};
 use painit_core::{
     CapabilitySet, CommandId, ContentDigest, NoteContent, NoteFileMetadata, NotePath, PluginId,
     UiEvent, UiPanel, VaultChangeBatch,
 };
+
+/// Per-vault configuration loaded from `<vault>/.painit/`.
+///
+/// The documents follow Obsidian's shapes, but painit always reads and writes
+/// them from its own metadata directory. Every typed document is sparse: a
+/// missing key means the default, and unknown keys are preserved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VaultSettings {
+    /// `app.json`: Editor plus Files and links settings.
+    pub app: AppConfig,
+    /// `appearance.json`: theme, fonts, and interface options.
+    pub appearance: AppearanceConfig,
+    /// `hotkeys.json`: the user's key binding overrides.
+    pub hotkeys: Hotkeys,
+    /// `core-plugins.json`, or `None` when the file is absent.
+    pub core_plugins: Option<CorePlugins>,
+    /// `bookmarks.json`: the Bookmarks core plugin's items.
+    pub bookmarks: Bookmarks,
+    /// `daily-notes.json`, or `None` when the file is absent.
+    pub daily_notes: Option<DailyNotesConfig>,
+    /// `zk-prefixer.json`, or `None` when the file is absent.
+    pub zk_prefixer: Option<ZkPrefixerConfig>,
+    /// `file-recovery.json`, or `None` when the file is absent.
+    pub file_recovery: Option<FileRecoveryConfig>,
+    /// `workspaces.json`, or `None` when the file is absent.
+    pub workspaces: Option<Workspaces>,
+    /// Non-fatal configuration diagnostics, one per unreadable document.
+    pub diagnostics: Vec<String>,
+}
+
+/// One local-history snapshot shown by the File recovery modal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoverySnapshot {
+    /// Numeric identifier.
+    pub id: String,
+    /// Vault-relative path the snapshot belongs to.
+    pub path: String,
+    /// Creation time in Unix milliseconds.
+    pub created_ms: u64,
+    /// Content size in bytes.
+    pub size: usize,
+}
+
+impl VaultSettings {
+    /// The Daily notes options, or Obsidian's defaults when the file is absent.
+    #[must_use]
+    pub fn daily_notes(&self) -> DailyNotesConfig {
+        self.daily_notes.clone().unwrap_or_default()
+    }
+
+    /// The Unique note creator options, or defaults when the file is absent.
+    #[must_use]
+    pub fn zk_prefixer(&self) -> ZkPrefixerConfig {
+        self.zk_prefixer.clone().unwrap_or_default()
+    }
+
+    /// The File recovery options, or defaults when the file is absent.
+    #[must_use]
+    pub fn file_recovery(&self) -> FileRecoveryConfig {
+        self.file_recovery.clone().unwrap_or_default()
+    }
+
+    /// The saved workspace layouts, empty when the file is absent.
+    #[must_use]
+    pub fn workspaces(&self) -> Workspaces {
+        self.workspaces.clone().unwrap_or_default()
+    }
+
+    /// Returns the configured base font size in pixels, when present.
+    #[must_use]
+    pub fn base_font_size(&self) -> Option<f32> {
+        self.appearance
+            .base_font_size
+            .and_then(|size| u16::try_from(size).ok())
+            .map(f32::from)
+    }
+
+    /// Returns the editor indentation string derived from `app.json`.
+    ///
+    /// `useTab` selects a literal tab; otherwise `tabSize` spaces are used,
+    /// defaulting to four when the document omits both keys.
+    #[must_use]
+    pub fn editor_indent(&self) -> String {
+        if self.app.use_tab == Some(true) {
+            return "\t".to_owned();
+        }
+        let width = self.app.tab_size.map_or(4, |size| size.clamp(1, 8));
+        " ".repeat(usize::from(width))
+    }
+}
 
 /// Tier of an installed plugin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,6 +292,90 @@ pub trait ChangeFeed: Send + Sync {
 /// filesystem methods from event handlers and from GPUI background tasks, never
 /// from render callbacks.
 pub trait UiBackend: Send + Sync + 'static {
+    /// Loads the per-vault `.painit` configuration.
+    ///
+    /// The default returns an empty configuration so test backends and
+    /// read-only compositions keep working without settings support.
+    fn load_vault_settings(&self, _root: &Path) -> VaultSettings {
+        VaultSettings::default()
+    }
+
+    /// Persists the per-vault `.painit` configuration.
+    ///
+    /// Implementations merge into the documents already on disk so unchanged
+    /// keys keep their bytes. The default accepts the write without persisting
+    /// anything.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic when a document cannot be rendered or replaced.
+    fn save_vault_settings(&self, _root: &Path, _settings: &VaultSettings) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Saves a local-history snapshot for `path`.
+    ///
+    /// The default accepts the write without persisting anything, so read-only
+    /// test backends keep working.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic when the snapshot cannot be written.
+    fn save_recovery_snapshot(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _content: &str,
+        _keep_days: u32,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Lists snapshots for `path`, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic when the history cannot be read.
+    fn list_recovery_snapshots(
+        &self,
+        _root: &Path,
+        _path: &str,
+    ) -> Result<Vec<RecoverySnapshot>, String> {
+        Ok(Vec::new())
+    }
+
+    /// Reads one snapshot's content.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic when the snapshot cannot be read.
+    fn read_recovery_snapshot(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _id: &str,
+    ) -> Result<String, String> {
+        Err("file recovery is not available".to_owned())
+    }
+
+    /// Deletes one snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic when the snapshot cannot be removed.
+    fn delete_recovery_snapshot(&self, _root: &Path, _path: &str, _id: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Creates a folder inside the open vault.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic when the directory cannot be created.
+    fn create_folder(&self, _root: &Path, _path: &str) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Creates a vault directory and its `.painit` metadata directory.
     ///
     /// # Errors
@@ -321,4 +499,34 @@ pub trait UiBackend: Send + Sync + 'static {
     ///
     /// Returns a diagnostic when the plugin is not a theme or cannot be loaded.
     fn theme_for(&self, id: &PluginId) -> Result<ThemeDefinition, String>;
+}
+
+#[cfg(test)]
+mod tests {
+    use painit_core::settings::AppConfig;
+
+    use super::VaultSettings;
+
+    #[test]
+    fn editor_indent_prefers_tabs_then_the_configured_space_width() {
+        let mut settings = VaultSettings::default();
+        assert_eq!(settings.editor_indent(), "    ");
+
+        settings.app = AppConfig {
+            tab_size: Some(2),
+            ..AppConfig::default()
+        };
+        assert_eq!(settings.editor_indent(), "  ");
+
+        settings.app.use_tab = Some(true);
+        assert_eq!(settings.editor_indent(), "\t");
+    }
+
+    #[test]
+    fn base_font_size_reports_pixels_only_when_configured() {
+        let mut settings = VaultSettings::default();
+        assert_eq!(settings.base_font_size(), None);
+        settings.appearance.base_font_size = Some(18);
+        assert_eq!(settings.base_font_size(), Some(18.0));
+    }
 }

@@ -338,9 +338,18 @@ pub const HEADINGS: [(f32, f32, f32); 6] = [
 /// height. Levels outside the range use the nearest heading.
 #[must_use]
 pub fn heading_style(level: u8) -> (f32, FontWeight, f32) {
+    heading_style_scaled(level, 1.0)
+}
+
+/// Resolves a heading level at a scale relative to [`FONT_TEXT`].
+///
+/// `scale` is `1.0` for the default body size and grows or shrinks with a
+/// vault's configured `appearance.json` base font size.
+#[must_use]
+pub fn heading_style_scaled(level: u8, scale: f32) -> (f32, FontWeight, f32) {
     let index = usize::from(level.clamp(1, 6)) - 1;
-    let (scale, weight, line_height) = HEADINGS.get(index).copied().unwrap_or((1.0, 600.0, 1.5));
-    (FONT_TEXT * scale, FontWeight(weight), line_height)
+    let (ratio, weight, line_height) = HEADINGS.get(index).copied().unwrap_or((1.0, 600.0, 1.5));
+    (FONT_TEXT * ratio * scale, FontWeight(weight), line_height)
 }
 
 /// Parses `#RRGGBB` and `#RRGGBBAA` color tokens.

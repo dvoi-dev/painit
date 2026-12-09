@@ -4,20 +4,27 @@
 //! conflict tracking, plugin catalog) but contains no GPUI types. It is created
 //! on the UI thread and is thoroughly testable in headless CI.
 
+use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use painit_core::CorePlugins;
+use painit_core::commands::CommandRegistry;
+use painit_core::settings::CORE_PLUGINS;
 use painit_core::{
-    Backlink, ConflictError, ConflictTracker, ContentDigest, Document, IndexError, Note,
-    NoteContent, NoteId, NotePath, NoteUpdate, PluginId, SearchHit, SearchQuery, Tab, TabId,
-    UiEvent, UiPanel, Vault, VaultChange, VaultError, VaultId, VaultIndex, Workspace,
-    WorkspaceError, plan_rename,
+    AppearanceConfig, Backlink, ConflictError, ConflictTracker, ContentDigest, Document,
+    FullTextQuery, IndexError, Note, NoteContent, NoteId, NotePath, NoteUpdate, PluginId,
+    SearchDocument, SearchHit, SearchIndex, SearchQuery, SearchResult, SwitcherCandidate,
+    SwitcherItem, Tab, TabId, UiEvent, UiPanel, Vault, VaultChange, VaultError, VaultId,
+    VaultIndex, Workspace, WorkspaceError, plan_rename, rank_switcher,
 };
 use thiserror::Error;
 
-use crate::backend::{ChangeFeed, PluginCatalog, PluginToggle, ThemeDefinition, UiBackend};
+use crate::backend::{
+    ChangeFeed, PluginCatalog, PluginToggle, ThemeDefinition, UiBackend, VaultSettings,
+};
 
 /// Errors raised by session operations.
 #[derive(Debug, Error)]
@@ -37,6 +44,9 @@ pub enum SessionError {
     /// A note cannot be renamed while an affected note has unsaved edits.
     #[error("save all open notes before renaming `{0}`")]
     DirtyRename(NoteId),
+    /// A note cannot be deleted while it or an open copy has unsaved edits.
+    #[error("save the note before deleting `{0}`")]
+    DirtyDelete(NoteId),
     /// The backend reported a filesystem-level failure.
     #[error("vault I/O error: {0}")]
     Backend(String),
@@ -159,6 +169,8 @@ pub struct VaultSnapshot {
     pub index: VaultIndex,
     /// Discovered plugin catalog for the vault and global plugin roots.
     pub plugins: PluginCatalog,
+    /// Configuration loaded from `<vault>/.painit/`.
+    pub settings: VaultSettings,
     /// Non-fatal notes that could not be read.
     pub diagnostics: Vec<String>,
 }
@@ -170,6 +182,7 @@ impl std::fmt::Debug for VaultSnapshot {
             .field("vault", &self.vault)
             .field("note_count", &self.index.len())
             .field("plugin_count", &self.plugins.plugins.len())
+            .field("settings_diagnostics", &self.settings.diagnostics)
             .field("diagnostics", &self.diagnostics)
             .finish()
     }
@@ -228,7 +241,16 @@ struct VaultContext {
     drafts: BTreeMap<NoteId, Draft>,
     conflicts: ConflictTracker,
     feed: Option<Arc<dyn ChangeFeed>>,
+    settings: VaultSettings,
+    search: RefCell<SearchCache>,
     diagnostics: Vec<String>,
+}
+
+/// Prepared full-text index and the index generation it was built from.
+#[derive(Debug, Default)]
+struct SearchCache {
+    generation: u64,
+    index: SearchIndex,
 }
 
 /// Presentation-facing application session.
@@ -237,6 +259,7 @@ pub struct Session {
     vault: Option<VaultContext>,
     workspace: Workspace,
     plugins: PluginCatalog,
+    commands: CommandRegistry,
     theme: ThemeDefinition,
     status: String,
     vault_epoch: u64,
@@ -269,6 +292,7 @@ impl Session {
             vault: None,
             workspace: Workspace::new(),
             plugins,
+            commands: CommandRegistry::with_known_ids(),
             theme,
             status: "Ready".to_owned(),
             vault_epoch: 0,
@@ -292,6 +316,21 @@ impl Session {
     #[must_use]
     pub fn vault_root(&self) -> Option<&Path> {
         self.vault.as_ref().map(|context| context.vault.root())
+    }
+
+    /// Returns the vault-relative path of an indexed note.
+    #[must_use]
+    pub fn note_path(&self, note: &NoteId) -> Option<&NotePath> {
+        self.vault
+            .as_ref()
+            .and_then(|context| context.index.note(note))
+            .map(painit_core::index::IndexedNote::path)
+    }
+
+    /// Replaces the workspace layout, keeping the vault and its drafts.
+    pub fn replace_workspace(&mut self, workspace: Workspace) {
+        self.workspace = workspace;
+        self.status = "Workspace loaded".to_owned();
     }
 
     /// Returns the active workspace.
@@ -472,6 +511,7 @@ impl Session {
             }
         };
         let mut diagnostics = snapshot.diagnostics;
+        diagnostics.extend(snapshot.settings.diagnostics.iter().cloned());
         if feed.is_none() {
             diagnostics.push("external change watching is unavailable for this vault".to_owned());
         }
@@ -482,10 +522,13 @@ impl Session {
             drafts: BTreeMap::new(),
             conflicts: ConflictTracker::new(),
             feed,
+            settings: snapshot.settings,
+            search: RefCell::new(SearchCache::default()),
             diagnostics,
         });
         self.vault_epoch = self.vault_epoch.wrapping_add(1);
         self.apply_plugin_catalog(snapshot.plugins);
+        self.rebuild_commands();
         let note_count = self.vault.as_ref().map_or(0, |context| context.index.len());
         self.status = format!("Opened vault with {note_count} notes");
         Ok(())
@@ -509,6 +552,9 @@ impl Session {
         update
             .diagnostics
             .extend(snapshot.diagnostics.iter().cloned());
+        update
+            .diagnostics
+            .extend(snapshot.settings.diagnostics.iter().cloned());
 
         let incoming: Vec<(NoteId, Note, Document)> = snapshot
             .index
@@ -573,6 +619,10 @@ impl Session {
                 .collect();
             feed.reseed_known_notes(&paths);
         }
+        if let Some(context) = self.vault.as_mut() {
+            context.settings = snapshot.settings.clone();
+        }
+        self.rebuild_commands();
         if !update.is_empty() {
             self.status = "Resynced vault from disk".to_owned();
         }
@@ -980,6 +1030,21 @@ impl Session {
     /// Returns [`SessionError::NoteExists`] when the path is already indexed and
     /// [`SessionError::Backend`] when the write fails.
     pub fn create_note(&mut self, path: NotePath) -> Result<NoteId, SessionError> {
+        let source = format!("# {}\n", path.title());
+        self.create_note_with_content(path, source)
+    }
+
+    /// Creates a new note with exactly `source` and opens it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoteExists`] when the path is already indexed and
+    /// [`SessionError::Backend`] when the write fails.
+    pub fn create_note_with_content(
+        &mut self,
+        path: NotePath,
+        source: String,
+    ) -> Result<NoteId, SessionError> {
         let root = self
             .vault
             .as_ref()
@@ -994,7 +1059,6 @@ impl Session {
         {
             return Err(SessionError::NoteExists(path.as_str().to_owned()));
         }
-        let source = format!("# {}\n", path.title());
         let content = NoteContent::new(source);
         self.backend
             .write_note(&root, &path, &content)
@@ -1014,6 +1078,21 @@ impl Session {
             .open_note(note_id.clone(), document.title.clone())?;
         self.status = format!("Created {}", path.as_str());
         Ok(note_id)
+    }
+
+    /// Creates a folder inside the open vault.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] without a vault and
+    /// [`SessionError::Backend`] when the directory cannot be created.
+    pub fn create_folder(&mut self, path: &str) -> Result<(), SessionError> {
+        let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+        self.backend
+            .create_folder(context.vault.root(), path)
+            .map_err(SessionError::Backend)?;
+        self.status = format!("Created folder {path}");
+        Ok(())
     }
 
     /// Renames a note and rewrites incoming `[[wikilinks]]` atomically.
@@ -1197,6 +1276,96 @@ impl Session {
         Ok(new_id)
     }
 
+    /// Deletes a note and closes every tab that showed it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::DirtyDelete`] when the note has unsaved edits,
+    /// [`SessionError::NoteNotFound`] for an unindexed note, and
+    /// [`SessionError::Backend`] when the file cannot be removed.
+    pub fn delete_note(&mut self, note: &NoteId) -> Result<NotePath, SessionError> {
+        let path = self
+            .note_path(note)
+            .cloned()
+            .ok_or_else(|| SessionError::NoteNotFound(note.clone()))?;
+        if self.is_dirty(note) {
+            return Err(SessionError::DirtyDelete(note.clone()));
+        }
+        let root = self
+            .vault
+            .as_ref()
+            .ok_or(SessionError::NoVault)?
+            .vault
+            .root()
+            .to_path_buf();
+        self.backend
+            .remove_note(&root, &path)
+            .map_err(SessionError::Backend)?;
+        if let Some(context) = self.vault.as_mut() {
+            context.index.remove_note(note)?;
+            let _draft = context.drafts.remove(note);
+            let _forgotten = context.conflicts.forget(note);
+        }
+        let tabs = self.workspace.find_tabs_by_note(note);
+        for tab in tabs {
+            let _closed = self.workspace.close_tab(tab);
+        }
+        self.status = format!("Deleted {}", path.as_str());
+        Ok(path)
+    }
+
+    /// Copies a note to `path` and opens the copy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoteExists`] when `path` is already indexed,
+    /// [`SessionError::NoteNotFound`] for an unindexed source, and
+    /// [`SessionError::Backend`] when the copy cannot be written.
+    pub fn duplicate_note(
+        &mut self,
+        note: &NoteId,
+        path: NotePath,
+    ) -> Result<NoteId, SessionError> {
+        if self
+            .vault
+            .as_ref()
+            .is_some_and(|context| context.index.contains_path(&path))
+        {
+            return Err(SessionError::NoteExists(path.as_str().to_owned()));
+        }
+        let content = self
+            .note_content(note)
+            .or_else(|| self.saved_content(note))
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| SessionError::NoteNotFound(note.clone()))?;
+        let root = self
+            .vault
+            .as_ref()
+            .ok_or(SessionError::NoVault)?
+            .vault
+            .root()
+            .to_path_buf();
+        let content = NoteContent::new(content);
+        self.backend
+            .write_note(&root, &path, &content)
+            .map_err(SessionError::Backend)?;
+        let document = Document::parse(content.as_str(), path.title());
+        let copied = Note::new(path.clone(), content);
+        let copied_id = copied.id().clone();
+        {
+            let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
+            context.index.upsert_note(&copied, &document)?;
+            context
+                .drafts
+                .insert(copied_id.clone(), Draft::new(copied.content().clone()));
+            context.conflicts.record_loaded(&copied_id, copied.digest());
+        }
+        self.workspace
+            .open_note(copied_id.clone(), document.title.clone())?;
+        self.status = format!("Duplicated to {}", path.as_str());
+        Ok(copied_id)
+    }
+
     fn rollback_rename(
         &self,
         root: &Path,
@@ -1264,9 +1433,292 @@ impl Session {
     /// Returns quick-switcher matches.
     #[must_use]
     pub fn quick_switch(&self, query: &str, limit: usize) -> Vec<NoteId> {
-        self.vault
+        let mut seen = BTreeSet::new();
+        self.quick_switch_items(query, limit)
+            .into_iter()
+            .filter_map(|item| {
+                let path = NotePath::parse(item.path.as_str()).ok()?;
+                let note = NoteId::from_path(&path);
+                seen.insert(note.clone()).then_some(note)
+            })
+            .collect()
+    }
+
+    /// Returns ordered quick-switcher rows for `query`.
+    ///
+    /// File names and frontmatter aliases are ranked by
+    /// [`painit_core::rank_switcher`]; an empty query lists the notes open in
+    /// the workspace first. Each row carries the byte ranges to highlight in its
+    /// label.
+    #[must_use]
+    pub fn quick_switch_items(&self, query: &str, limit: usize) -> Vec<SwitcherItem> {
+        let Some(context) = self.vault.as_ref() else {
+            return Vec::new();
+        };
+        let candidates: Vec<SwitcherCandidate> = context
+            .index
+            .notes()
+            .flat_map(|note| {
+                let path = note.path().as_str();
+                let mut rows = Vec::with_capacity(note.aliases().len().saturating_add(1));
+                rows.push(SwitcherCandidate::file(path));
+                rows.extend(
+                    note.aliases()
+                        .iter()
+                        .map(|alias| SwitcherCandidate::alias(path, alias.clone())),
+                );
+                rows
+            })
+            .collect();
+        let mut seen = BTreeSet::new();
+        let mut recent: Vec<String> = self
+            .workspace
+            .tabs()
+            .filter(|tab| seen.insert(tab.note().clone()))
+            .map(|tab| tab.note().as_str().to_owned())
+            .collect();
+        if query.trim().is_empty() {
+            for note in context.index.notes() {
+                if seen.insert(note.id().clone()) {
+                    recent.push(note.path().as_str().to_owned());
+                }
+            }
+        }
+        rank_switcher(&candidates, &recent, query, limit)
+    }
+
+    /// Runs a full-text query against the prepared [`SearchIndex`].
+    ///
+    /// The index is rebuilt lazily when the vault index changes, so repeated
+    /// keystrokes do not re-fold note bodies.
+    #[must_use]
+    pub fn search_full_text(&self, query: &FullTextQuery) -> Vec<SearchResult> {
+        self.full_text_index()
+            .map_or_else(Vec::new, |index| index.search(query))
+    }
+
+    /// Returns the prepared full-text index, rebuilding it when stale.
+    fn full_text_index(&self) -> Option<Ref<'_, SearchIndex>> {
+        let context = self.vault.as_ref()?;
+        let generation = context.index.generation();
+        let stale = {
+            let cache = context.search.borrow();
+            cache.generation != generation
+        };
+        if stale {
+            let mut prepared = SearchIndex::new();
+            for note in context.index.notes() {
+                prepared.upsert(
+                    SearchDocument::new(
+                        note.id().clone(),
+                        note.title(),
+                        note.path().as_str(),
+                        note.content().as_str(),
+                    )
+                    .with_aliases(note.aliases().to_vec())
+                    .with_tags(note.tags().iter().cloned()),
+                );
+            }
+            let mut cache = context.search.borrow_mut();
+            cache.index = prepared;
+            cache.generation = generation;
+        }
+        Some(Ref::map(context.search.borrow(), |cache| &cache.index))
+    }
+
+    /// Returns the loaded per-vault configuration.
+    #[must_use]
+    pub fn vault_settings(&self) -> Option<&VaultSettings> {
+        self.vault.as_ref().map(|context| &context.settings)
+    }
+
+    /// Returns the command registry built from the active vault's
+    /// `.painit/hotkeys.json` and `core-plugins.json`.
+    #[must_use]
+    pub const fn commands(&self) -> &CommandRegistry {
+        &self.commands
+    }
+
+    /// Rebuilds the command registry after the settings change.
+    fn rebuild_commands(&mut self) {
+        let hotkeys = self
+            .vault
             .as_ref()
-            .map_or_else(Vec::new, |context| context.index.quick_switch(query, limit))
+            .map(|context| context.settings.hotkeys.clone())
+            .unwrap_or_default();
+        let mut commands = CommandRegistry::with_overrides(&hotkeys);
+        if let Some(plugins) = self
+            .vault
+            .as_ref()
+            .and_then(|context| context.settings.core_plugins.as_ref())
+        {
+            commands.retain_enabled(|plugin_id| {
+                CORE_PLUGINS
+                    .iter()
+                    .find(|plugin| plugin.id == plugin_id)
+                    .is_some_and(|plugin| CorePlugins::is_enabled_or_default(Some(plugins), plugin))
+            });
+        }
+        self.commands = commands;
+    }
+
+    /// Replaces the in-memory per-vault configuration and writes it back.
+    ///
+    /// Writes merge into `<vault>/.painit/*.json`, so unknown keys and
+    /// unchanged values keep their bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] without an open vault and
+    /// [`SessionError::Backend`] when the write fails.
+    pub fn update_vault_settings(&mut self, settings: VaultSettings) -> Result<(), SessionError> {
+        let root = self
+            .vault
+            .as_ref()
+            .ok_or(SessionError::NoVault)?
+            .vault
+            .root()
+            .to_path_buf();
+        self.backend
+            .save_vault_settings(&root, &settings)
+            .map_err(SessionError::Backend)?;
+        if let Some(context) = self.vault.as_mut() {
+            context.settings = settings;
+        }
+        self.rebuild_commands();
+        self.status = "Saved vault settings".to_owned();
+        Ok(())
+    }
+
+    /// Updates the appearance document and writes it back.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] without an open vault and
+    /// [`SessionError::Backend`] when the write fails.
+    pub fn update_appearance(&mut self, appearance: AppearanceConfig) -> Result<(), SessionError> {
+        let mut settings = self
+            .vault_settings()
+            .cloned()
+            .ok_or(SessionError::NoVault)?;
+        settings.appearance = appearance;
+        self.update_vault_settings(settings)
+    }
+
+    /// Updates the `app.json` document and writes it back.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] without an open vault and
+    /// [`SessionError::Backend`] when the write fails.
+    pub fn update_app(
+        &mut self,
+        app: painit_core::settings::AppConfig,
+    ) -> Result<(), SessionError> {
+        let mut settings = self
+            .vault_settings()
+            .cloned()
+            .ok_or(SessionError::NoVault)?;
+        settings.app = app;
+        self.update_vault_settings(settings)
+    }
+
+    /// Saves a local-history snapshot of a note when the configured interval
+    /// has elapsed since the latest one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] without a vault,
+    /// [`SessionError::NoteNotFound`] for an unindexed note, and
+    /// [`SessionError::Backend`] when the snapshot cannot be written.
+    pub fn save_recovery_snapshot(&self, note: &NoteId) -> Result<bool, SessionError> {
+        let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+        let indexed = context
+            .index
+            .note(note)
+            .ok_or_else(|| SessionError::NoteNotFound(note.clone()))?;
+        let path = indexed.path().as_str().to_owned();
+        let content = self
+            .note_content(note)
+            .or_else(|| self.saved_content(note))
+            .unwrap_or_default()
+            .to_owned();
+        let config = self
+            .vault_settings()
+            .map(crate::backend::VaultSettings::file_recovery)
+            .unwrap_or_default();
+        let interval_ms = u64::try_from(
+            std::time::Duration::from_secs_f64((config.interval_minutes() * 60.0).max(0.001))
+                .as_millis(),
+        )
+        .unwrap_or(1);
+        let now = unix_millis();
+        if self
+            .recovery_snapshots(note)
+            .ok()
+            .and_then(|snapshots| snapshots.first().map(|snapshot| snapshot.created_ms))
+            .is_some_and(|created| now.saturating_sub(created) < interval_ms)
+        {
+            return Ok(false);
+        }
+        self.backend
+            .save_recovery_snapshot(context.vault.root(), &path, &content, config.keep_days())
+            .map_err(SessionError::Backend)?;
+        Ok(true)
+    }
+
+    /// Lists local-history snapshots for a note, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] or [`SessionError::NoteNotFound`], or
+    /// [`SessionError::Backend`] when the history cannot be read.
+    pub fn recovery_snapshots(
+        &self,
+        note: &NoteId,
+    ) -> Result<Vec<crate::backend::RecoverySnapshot>, SessionError> {
+        let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+        let indexed = context
+            .index
+            .note(note)
+            .ok_or_else(|| SessionError::NoteNotFound(note.clone()))?;
+        self.backend
+            .list_recovery_snapshots(context.vault.root(), indexed.path().as_str())
+            .map_err(SessionError::Backend)
+    }
+
+    /// Reads one local-history snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] or [`SessionError::NoteNotFound`], or
+    /// [`SessionError::Backend`] when the snapshot cannot be read.
+    pub fn read_recovery_snapshot(&self, note: &NoteId, id: &str) -> Result<String, SessionError> {
+        let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+        let indexed = context
+            .index
+            .note(note)
+            .ok_or_else(|| SessionError::NoteNotFound(note.clone()))?;
+        self.backend
+            .read_recovery_snapshot(context.vault.root(), indexed.path().as_str(), id)
+            .map_err(SessionError::Backend)
+    }
+
+    /// Deletes one local-history snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] or [`SessionError::NoteNotFound`], or
+    /// [`SessionError::Backend`] when the snapshot cannot be removed.
+    pub fn delete_recovery_snapshot(&self, note: &NoteId, id: &str) -> Result<(), SessionError> {
+        let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+        let indexed = context
+            .index
+            .note(note)
+            .ok_or_else(|| SessionError::NoteNotFound(note.clone()))?;
+        self.backend
+            .delete_recovery_snapshot(context.vault.root(), indexed.path().as_str(), id)
+            .map_err(SessionError::Backend)
     }
 
     /// Returns known tags and their note counts.
@@ -1582,10 +2034,21 @@ pub fn load_vault(backend: &dyn UiBackend, root: PathBuf) -> Result<VaultSnapsho
     }
     let roots = backend.plugin_roots(Some(&root));
     let plugins = backend.discover_plugins(&roots);
+    let settings = backend.load_vault_settings(&root);
     Ok(VaultSnapshot {
         vault,
         index,
         plugins,
+        settings,
         diagnostics,
     })
+}
+
+/// Milliseconds since the Unix epoch, saturating at zero for a pre-epoch clock.
+fn unix_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        })
 }

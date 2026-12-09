@@ -31,11 +31,27 @@
 //! domain state.
 
 pub mod backend;
+pub mod bases_view;
+pub mod canvas_view;
 pub mod declarative;
+pub mod editor_fold;
+pub mod editor_preview;
+pub mod editor_widgets;
+pub mod graph_view;
+pub mod help;
+pub mod inline_field;
+pub mod media;
+pub mod panes;
+pub mod popout;
 pub mod preview;
+pub mod rich;
 pub mod session;
+pub mod slides_view;
+pub mod startup;
+pub mod suggest_popover;
 pub mod text_area;
 pub mod theme;
+pub mod title_field;
 pub mod workspace_view;
 
 use std::sync::{Arc, Mutex};
@@ -45,6 +61,7 @@ use gpui::{
     App, AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, px,
     size,
 };
+use painit_core::commands::{self, CommandRegistry};
 use thiserror::Error;
 
 use crate::backend::UiBackend;
@@ -56,6 +73,7 @@ pub use crate::session::{
     ConflictKind, ConflictNotice, ConflictResolution, ExternalUpdate, SaveMode, SaveOutcome,
     Session, SessionError, VaultSnapshot,
 };
+pub use crate::startup::StartupRequest;
 pub use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
 pub use crate::theme::Theme;
 pub use crate::workspace_view::{AppOptions, WorkspaceView};
@@ -101,11 +119,37 @@ pub fn launch_app(
     backend: Arc<dyn UiBackend>,
     options: AppOptions,
 ) -> Result<(), UiError> {
+    launch_app_with_startup(metadata, backend, options, StartupRequest::default(), None)
+}
+
+/// Launches the desktop interface with a startup request and the queue a
+/// second launch hands over.
+///
+/// The request is applied once the window exists. A request already queued is
+/// applied as the UI thread drains it, and the window is raised for each one.
+///
+/// # Errors
+///
+/// Returns [`UiError::WindowOpen`] when GPUI cannot create the main window.
+///
+/// # Panics
+///
+/// GPUI's platform initialization may panic when no display server or usable
+/// GPU backend is available. That panic originates inside GPUI and cannot be
+/// recovered from this wrapper.
+pub fn launch_app_with_startup(
+    metadata: painit_core::AppMetadata,
+    backend: Arc<dyn UiBackend>,
+    options: AppOptions,
+    startup: StartupRequest,
+    requests: Option<crate::startup::RequestQueue>,
+) -> Result<(), UiError> {
     let startup_error = Arc::new(Mutex::new(None::<UiError>));
     let error_slot = Arc::clone(&startup_error);
     let title = metadata.name();
 
     gpui_platform::application().run(move |cx| {
+        crate::rich::mermaid::register_fonts(cx);
         bind_keys(cx);
         cx.on_window_closed(|cx, _window_id| {
             if cx.windows().is_empty() {
@@ -149,12 +193,43 @@ pub fn launch_app(
                     if let Some(path) = initial_vault {
                         view.update(cx, |view, cx| view.open_initial_vault(path, cx));
                     }
+                    if !startup.is_empty() {
+                        view.update(cx, |view, cx| view.apply_startup_request(startup, cx));
+                    }
                     view
                 })
                 .await;
 
             match result {
-                Ok(_handle) => cx.update(|cx| cx.activate(false)),
+                Ok(handle) => {
+                    if let Some(requests) = requests {
+                        cx.spawn(async move |cx| {
+                            loop {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(200))
+                                    .await;
+                                let queued = crate::startup::drain(&requests);
+                                if queued.is_empty() {
+                                    continue;
+                                }
+                                let mut alive = true;
+                                for request in queued {
+                                    alive &= handle
+                                        .update(cx, |view, _window, cx| {
+                                            view.apply_startup_request(request, cx);
+                                        })
+                                        .is_ok();
+                                }
+                                if !alive {
+                                    break;
+                                }
+                                cx.update(|cx| cx.activate(false));
+                            }
+                        })
+                        .detach();
+                    }
+                    cx.update(|cx| cx.activate(false));
+                }
                 Err(error) => {
                     store_error(
                         &error_slot,
@@ -180,11 +255,12 @@ fn bind_keys(cx: &mut App) {
         Undo,
     };
     use workspace_view::{
-        AcceptLink, CloseOverlay, CloseTab, CommandPalette, ConflictKeepLocal, ConflictReload,
+        CloseOverlay, CloseTab, CommandPalette, ConflictKeepLocal, ConflictReload,
         ConflictSaveCopy, FileTreeDown, FileTreeOpen, FileTreeUp, FindInNote, FocusFileTree,
         NewNote, NextTab, OpenSettings, OpenVault, PaletteDown, PaletteUp, PreviousTab,
         QuickSwitch, RenameActiveNote, ReplaceInNote, SaveNote, SettingsDown, SettingsUp,
-        SplitDown, SplitRight, ToggleLeftSidebar, TogglePlugins, TogglePreview, ToggleRightSidebar,
+        SplitDown, SplitRight, SuggestAccept, SuggestAcceptInside, SuggestDown, SuggestTyped,
+        SuggestUp, ToggleLeftSidebar, TogglePlugins, TogglePreview, ToggleRightSidebar,
         ToggleSelectedPlugin,
     };
 
@@ -216,8 +292,12 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-z", Redo, None),
         KeyBinding::new("cmd-shift-z", Redo, None),
         KeyBinding::new("ctrl-y", Redo, None),
-        // Tab accepts a wikilink completion in the editor.
-        KeyBinding::new("tab", AcceptLink, Some("Editor")),
+        // The editor suggester owns Enter, Tab, Shift+Enter, and the arrows.
+        KeyBinding::new("enter", SuggestAccept, Some("Editor")),
+        KeyBinding::new("tab", SuggestAcceptInside, Some("Editor")),
+        KeyBinding::new("shift-enter", SuggestTyped, Some("Editor")),
+        KeyBinding::new("up", SuggestUp, Some("Editor")),
+        KeyBinding::new("down", SuggestDown, Some("Editor")),
         KeyBinding::new("tab", InsertTab, None),
         // Workspace shortcuts.
         KeyBinding::new("ctrl-p", CommandPalette, Some("Workspace")),
@@ -274,6 +354,100 @@ fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// Replaces the keymap with the built-in bindings plus every supported command
+/// from the vault's [`CommandRegistry`].
+///
+/// The registry already holds defaults folded together with
+/// `.painit/hotkeys.json`, so a user override is bound here and takes
+/// precedence over the built-ins. Commands painit does not implement and keys
+/// GPUI cannot name are skipped.
+pub(crate) fn bind_vault_hotkeys(cx: &mut App, commands: Option<&CommandRegistry>) {
+    cx.clear_key_bindings();
+    bind_keys(cx);
+    let Some(commands) = commands else {
+        return;
+    };
+    let bindings: Vec<KeyBinding> = {
+        let app: &App = cx;
+        commands
+            .iter()
+            .flat_map(|command| {
+                command
+                    .hotkeys
+                    .iter()
+                    .filter_map(move |hotkey| command_binding(&command.id, hotkey, app))
+            })
+            .collect()
+    };
+    if !bindings.is_empty() {
+        cx.bind_keys(bindings);
+    }
+}
+
+/// Builds one GPUI binding from a registered command and its binding.
+fn command_binding(command: &str, hotkey: &painit_core::Hotkey, cx: &App) -> Option<KeyBinding> {
+    let action = command_action(command)?;
+    let stroke = commands::keystroke(hotkey)?;
+    let context = gpui::KeyBindingContextPredicate::parse("Workspace")
+        .ok()
+        .map(Into::into);
+    KeyBinding::load(&stroke, action, context, false, None, cx).ok()
+}
+
+/// Maps a supported command id to its workspace action.
+fn command_action(command: &str) -> Option<Box<dyn gpui::Action>> {
+    use workspace_view::{
+        BookmarkActive, CloseTab, CommandPalette, FindInNote, FocusFileTree, GotoTab1, GotoTab2,
+        GotoTab3, GotoTab4, GotoTab5, GotoTab6, GotoTab7, GotoTab8, NewNote, NextTab, OpenGraph,
+        OpenHelp, OpenSettings, OpenVault, PreviousTab, QuickSwitch, RemoveBookmark,
+        RenameActiveNote, ReplaceInNote, SaveNote, ShowBacklinks, ShowBookmarks, ShowOutline,
+        ShowProperties, ShowTags, SplitDown, SplitRight, ToggleLeftSidebar, TogglePin,
+        TogglePreview, ToggleRightSidebar, ToggleStackedTabs,
+    };
+
+    let action: Box<dyn gpui::Action> = match command {
+        "switcher:open" => Box::new(QuickSwitch),
+        "command-palette:open" => Box::new(CommandPalette),
+        "editor:save-file" => Box::new(SaveNote),
+        "markdown:toggle-preview" => Box::new(TogglePreview),
+        "app:open-vault" => Box::new(OpenVault),
+        "app:open-settings" => Box::new(OpenSettings),
+        "app:toggle-left-sidebar" => Box::new(ToggleLeftSidebar),
+        "app:toggle-right-sidebar" => Box::new(ToggleRightSidebar),
+        "editor:open-search" => Box::new(FindInNote),
+        "editor:open-search-replace" => Box::new(ReplaceInNote),
+        "file-explorer:focus" => Box::new(FocusFileTree),
+        "file-explorer:new-file" => Box::new(NewNote),
+        "workspace:close" => Box::new(CloseTab),
+        "workspace:next-tab" => Box::new(NextTab),
+        "workspace:previous-tab" => Box::new(PreviousTab),
+        "workspace:split-vertical" => Box::new(SplitRight),
+        "workspace:split-horizontal" => Box::new(SplitDown),
+        "workspace:edit-file-title" => Box::new(RenameActiveNote),
+        "bookmarks:bookmark-current-view" => Box::new(BookmarkActive),
+        "bookmarks:unbookmark-current-view" => Box::new(RemoveBookmark),
+        "backlink:open" | "backlink:open-backlinks" => Box::new(ShowBacklinks),
+        "outline:open" | "outline:open-for-current" => Box::new(ShowOutline),
+        "tag-pane:open" => Box::new(ShowTags),
+        "properties:open" | "properties:open-local" => Box::new(ShowProperties),
+        "bookmarks:open" => Box::new(ShowBookmarks),
+        "graph:open" => Box::new(OpenGraph),
+        "workspace:toggle-pin" => Box::new(TogglePin),
+        "workspace:toggle-stacked-tabs" => Box::new(ToggleStackedTabs),
+        "app:open-help" => Box::new(OpenHelp),
+        "workspace:goto-tab-1" => Box::new(GotoTab1),
+        "workspace:goto-tab-2" => Box::new(GotoTab2),
+        "workspace:goto-tab-3" => Box::new(GotoTab3),
+        "workspace:goto-tab-4" => Box::new(GotoTab4),
+        "workspace:goto-tab-5" => Box::new(GotoTab5),
+        "workspace:goto-tab-6" => Box::new(GotoTab6),
+        "workspace:goto-tab-7" => Box::new(GotoTab7),
+        "workspace:goto-tab-8" => Box::new(GotoTab8),
+        _ => return None,
+    };
+    Some(action)
+}
+
 /// Delay before requesting quit after the last window closes.
 ///
 /// GPUI 0.2.2's X11 backend can still hold a `RefCell` borrow while dispatching
@@ -307,5 +481,19 @@ fn take_error(slot: &Mutex<Option<UiError>>) -> Option<UiError> {
     match slot.lock() {
         Ok(mut guard) => guard.take(),
         Err(poisoned) => poisoned.into_inner().take(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::command_action;
+
+    #[test]
+    fn supported_command_ids_map_to_actions() {
+        assert!(command_action("switcher:open").is_some());
+        assert!(command_action("workspace:split-vertical").is_some());
+        assert!(command_action("bookmarks:open").is_some());
+        assert!(command_action("editor:toggle-bold").is_none());
+        assert!(command_action("unknown:command").is_none());
     }
 }

@@ -2,33 +2,48 @@
 //! Command Palette, plugin manager, and conflict resolution.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use chrono::{Datelike as _, Timelike as _};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable, IntoElement,
-    ParentElement, SharedString, Styled, Subscription, Task, Window, actions, div, prelude::*, px,
-    rgba, uniform_list,
+    AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable,
+    HighlightStyle, IntoElement, ParentElement, SharedString, Styled, StyledText, Subscription,
+    Task, Window, actions, div, prelude::*, px, rgba, uniform_list,
+};
+use painit_core::suggest::{
+    self, Accept as SuggestAcceptKind, LinkFormat, Options as SuggestOptions, Suggestion,
+    Vault as SuggestVault,
 };
 use painit_core::{
-    Backlink, CommandId, DeclarativeUiNode, NoteId, NotePath, Pane, PaneId, PaneNode, PluginId,
-    ResyncRequirement, SearchHit, SearchQuery, SplitAxis, Tab, TabDirection, TabId, UiEvent,
-    UiPanel, VaultChangeBatch, ViewMode, Workspace,
+    Backlink, CommandId, DeclarativeUiNode, FullTextQuery, NoteId, NotePath, Pane, PaneId,
+    PaneNode, PluginId, ResyncRequirement, SearchField, SearchResult, SplitAxis, Tab, TabDirection,
+    TabId, UiEvent, UiPanel, VaultChangeBatch, ViewMode, Workspace,
 };
+use serde_json::{Value, json};
 
 use crate::backend::{PluginTier, PluginToggle, UiBackend};
 use crate::declarative::{DeclarativeCallbacks, render_node};
-use crate::preview::{LinkHandler, ParsedMarkdown, parse_markdown, render_parsed_markdown};
+use crate::panes::{
+    BookmarkRow, MentionMatch, MentionSection, OutlineEntry, PropertyRow, TagNode, bookmark_icon,
+    bookmark_rows, outline, property_rows, tag_tree, unlinked_incoming, unlinked_outgoing,
+};
+use crate::preview::{
+    EmbedResolver, LinkHandler, ParsedMarkdown, parse_markdown, render_parsed_markdown_scaled,
+    render_parsed_markdown_with,
+};
 use crate::session::{
     ConflictKind, ConflictNotice, ConflictResolution, SaveMode, SaveOutcome, Session, SessionError,
     VaultCacheKey, VaultSnapshot, load_vault,
 };
+use crate::suggest_popover::SuggestPopover;
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent, TextAreaHistory};
 use crate::theme::{
-    FONT_UI_SMALL, FONT_UI_SMALLER, HEADER_HEIGHT, RADIUS_M, RADIUS_S, ROW_GAP, ROW_HEIGHT,
-    SIDEBAR_WIDTH, TAB_CURVE, TAB_HEIGHT, Theme,
+    FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, HEADER_HEIGHT, LINE_HEIGHT_NORMAL, RADIUS_M,
+    RADIUS_S, ROW_GAP, ROW_HEIGHT, SIDEBAR_WIDTH, TAB_CURVE, TAB_HEIGHT, Theme,
 };
 
 actions!(
@@ -53,7 +68,19 @@ actions!(
         PreviousTab,
         PaletteUp,
         PaletteDown,
-        AcceptLink,
+        SuggestAccept,
+        SuggestAcceptInside,
+        SuggestTyped,
+        SuggestUp,
+        SuggestDown,
+        BookmarkActive,
+        RemoveBookmark,
+        ShowBacklinks,
+        ShowOutline,
+        ShowTags,
+        ShowProperties,
+        ShowBookmarks,
+        OpenGraph,
         RenameActiveNote,
         TogglePlugins,
         ConflictReload,
@@ -66,6 +93,17 @@ actions!(
         FileTreeUp,
         FileTreeDown,
         FileTreeOpen,
+        TogglePin,
+        ToggleStackedTabs,
+        OpenHelp,
+        GotoTab1,
+        GotoTab2,
+        GotoTab3,
+        GotoTab4,
+        GotoTab5,
+        GotoTab6,
+        GotoTab7,
+        GotoTab8,
     ]
 );
 
@@ -82,6 +120,412 @@ enum SidebarTab {
     Files,
     Search,
     Tags,
+    Bookmarks,
+}
+
+/// Settings navigation tabs that map to `.painit` configuration painit models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    General,
+    Appearance,
+    Editor,
+    Files,
+    Hotkeys,
+    CorePlugins,
+    CommunityPlugins,
+    DailyNotes,
+    UniqueNotes,
+    FileRecovery,
+}
+
+/// An enabled/disabled state without a boolean parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnOff {
+    On,
+    Off,
+}
+
+impl OnOff {
+    const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+}
+
+impl From<bool> for OnOff {
+    fn from(enabled: bool) -> Self {
+        if enabled { Self::On } else { Self::Off }
+    }
+}
+
+/// Direction for daily-note stepping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DailyStep {
+    Next,
+    Previous,
+}
+
+/// A note being dragged from the file explorer.
+#[derive(Debug, Clone)]
+struct FileDrag {
+    note: NoteId,
+    label: SharedString,
+}
+
+/// The floating label shown while a note is dragged.
+#[derive(Debug)]
+struct FileDragGhost {
+    label: SharedString,
+    theme: Theme,
+}
+
+impl gpui::Render for FileDragGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(RADIUS_S))
+            .bg(self.theme.panel)
+            .border_1()
+            .border_color(self.theme.accent)
+            .text_size(px(FONT_UI_SMALL))
+            .text_color(self.theme.foreground)
+            .child(self.label.clone())
+    }
+}
+
+/// Resolves reading-view embeds against the open vault.
+struct PreviewEmbedResolver<'a> {
+    index: &'a painit_core::VaultIndex,
+    root: &'a std::path::Path,
+    source: Option<&'a str>,
+}
+
+impl EmbedResolver for PreviewEmbedResolver<'_> {
+    fn resolve(&self, target: &str) -> Option<String> {
+        self.source
+            .and_then(|source| NotePath::parse(source).ok())
+            .and_then(|source| self.index.resolve_link_from(target, &source))
+            .map(|resolved| resolved.path().to_owned())
+            .or_else(|| (self.root.join(target).is_file()).then(|| target.to_owned()))
+    }
+
+    fn read(&self, path: &str) -> Option<String> {
+        std::fs::read_to_string(self.root.join(path)).ok()
+    }
+
+    fn absolute(&self, path: &str) -> Option<PathBuf> {
+        Some(self.root.join(path))
+    }
+
+    fn render_pdf_embed(&self, target: &str, theme: &Theme) -> Option<AnyElement> {
+        Some(crate::rich::pdf_view::embed_in_vault(
+            self.root.to_path_buf(),
+            target,
+            *theme,
+        ))
+    }
+}
+
+impl SettingsTab {
+    const ALL: [Self; 10] = [
+        Self::General,
+        Self::Appearance,
+        Self::Editor,
+        Self::Files,
+        Self::Hotkeys,
+        Self::CorePlugins,
+        Self::CommunityPlugins,
+        Self::DailyNotes,
+        Self::UniqueNotes,
+        Self::FileRecovery,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Appearance => "Appearance",
+            Self::Editor => "Editor",
+            Self::Files => "Files and links",
+            Self::Hotkeys => "Hotkeys",
+            Self::CorePlugins => "Core plugins",
+            Self::CommunityPlugins => "Community plugins",
+            Self::DailyNotes => "Daily notes",
+            Self::UniqueNotes => "Unique note creator",
+            Self::FileRecovery => "File recovery",
+        }
+    }
+}
+
+/// Boolean `app.json` settings rendered by the Editor and Files tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppToggle {
+    AutoPairBrackets,
+    AutoPairMarkdown,
+    SmartIndentList,
+    VimMode,
+    ShowInlineTitle,
+    ReadableLineLength,
+    StrictLineBreaks,
+    FoldHeading,
+    FoldIndent,
+    ShowLineNumber,
+    ShowIndentGuide,
+    RightToLeft,
+    LivePreview,
+    FocusNewTab,
+    PromptDelete,
+    AlwaysUpdateLinks,
+    UseMarkdownLinks,
+    ShowUnsupportedFiles,
+}
+
+impl AppToggle {
+    const EDITOR: [Self; 14] = [
+        Self::AutoPairBrackets,
+        Self::AutoPairMarkdown,
+        Self::SmartIndentList,
+        Self::VimMode,
+        Self::ShowInlineTitle,
+        Self::ReadableLineLength,
+        Self::StrictLineBreaks,
+        Self::FoldHeading,
+        Self::FoldIndent,
+        Self::ShowLineNumber,
+        Self::ShowIndentGuide,
+        Self::RightToLeft,
+        Self::LivePreview,
+        Self::FocusNewTab,
+    ];
+
+    const FILES: [Self; 4] = [
+        Self::PromptDelete,
+        Self::AlwaysUpdateLinks,
+        Self::UseMarkdownLinks,
+        Self::ShowUnsupportedFiles,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::AutoPairBrackets => "Auto pair brackets",
+            Self::AutoPairMarkdown => "Auto pair Markdown syntax",
+            Self::SmartIndentList => "Smart indent lists",
+            Self::VimMode => "Vim key bindings",
+            Self::ShowInlineTitle => "Show inline title",
+            Self::ReadableLineLength => "Readable line length",
+            Self::StrictLineBreaks => "Strict line breaks",
+            Self::FoldHeading => "Fold headings",
+            Self::FoldIndent => "Fold indented lines",
+            Self::ShowLineNumber => "Show line numbers",
+            Self::ShowIndentGuide => "Show indentation guides",
+            Self::RightToLeft => "Right-to-left text direction",
+            Self::LivePreview => "Live Preview",
+            Self::FocusNewTab => "Focus new tabs",
+            Self::PromptDelete => "Confirm before deleting",
+            Self::AlwaysUpdateLinks => "Update links on rename",
+            Self::UseMarkdownLinks => "Use Markdown links",
+            Self::ShowUnsupportedFiles => "Show unsupported files",
+        }
+    }
+
+    fn value(self, app: &painit_core::settings::AppConfig) -> bool {
+        match self {
+            Self::AutoPairBrackets => app.auto_pair_brackets.unwrap_or(true),
+            Self::AutoPairMarkdown => app.auto_pair_markdown.unwrap_or(true),
+            Self::SmartIndentList => app.smart_indent_list.unwrap_or(true),
+            Self::VimMode => app.vim_mode.unwrap_or(false),
+            Self::ShowInlineTitle => app.show_inline_title.unwrap_or(true),
+            Self::ReadableLineLength => app.readable_line_length.unwrap_or(true),
+            Self::StrictLineBreaks => app.strict_line_breaks.unwrap_or(false),
+            Self::FoldHeading => app.fold_heading.unwrap_or(true),
+            Self::FoldIndent => app.fold_indent.unwrap_or(true),
+            Self::ShowLineNumber => app.show_line_number.unwrap_or(false),
+            Self::ShowIndentGuide => app.show_indent_guide.unwrap_or(true),
+            Self::RightToLeft => app.right_to_left.unwrap_or(false),
+            Self::LivePreview => app.live_preview.unwrap_or(true),
+            Self::FocusNewTab => app.focus_new_tab.unwrap_or(false),
+            Self::PromptDelete => app.prompt_delete.unwrap_or(true),
+            Self::AlwaysUpdateLinks => app.always_update_links.unwrap_or(true),
+            Self::UseMarkdownLinks => app.use_markdown_links.unwrap_or(false),
+            Self::ShowUnsupportedFiles => app.show_unsupported_files.unwrap_or(false),
+        }
+    }
+
+    fn set(self, app: &mut painit_core::settings::AppConfig, state: OnOff) {
+        let enabled = state.is_on();
+        match self {
+            Self::AutoPairBrackets => app.auto_pair_brackets = Some(enabled),
+            Self::AutoPairMarkdown => app.auto_pair_markdown = Some(enabled),
+            Self::SmartIndentList => app.smart_indent_list = Some(enabled),
+            Self::VimMode => app.vim_mode = Some(enabled),
+            Self::ShowInlineTitle => app.show_inline_title = Some(enabled),
+            Self::ReadableLineLength => app.readable_line_length = Some(enabled),
+            Self::StrictLineBreaks => app.strict_line_breaks = Some(enabled),
+            Self::FoldHeading => app.fold_heading = Some(enabled),
+            Self::FoldIndent => app.fold_indent = Some(enabled),
+            Self::ShowLineNumber => app.show_line_number = Some(enabled),
+            Self::ShowIndentGuide => app.show_indent_guide = Some(enabled),
+            Self::RightToLeft => app.right_to_left = Some(enabled),
+            Self::LivePreview => app.live_preview = Some(enabled),
+            Self::FocusNewTab => app.focus_new_tab = Some(enabled),
+            Self::PromptDelete => app.prompt_delete = Some(enabled),
+            Self::AlwaysUpdateLinks => app.always_update_links = Some(enabled),
+            Self::UseMarkdownLinks => app.use_markdown_links = Some(enabled),
+            Self::ShowUnsupportedFiles => app.show_unsupported_files = Some(enabled),
+        }
+    }
+}
+
+/// String-valued `app.json` settings rendered as radio choices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppChoice {
+    DefaultViewMode,
+    PropertiesInDocument,
+    NewFileLocation,
+    TrashOption,
+    NewLinkFormat,
+}
+
+impl AppChoice {
+    const FILES: [Self; 3] = [
+        Self::NewFileLocation,
+        Self::TrashOption,
+        Self::NewLinkFormat,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::DefaultViewMode => "Default view",
+            Self::PropertiesInDocument => "Properties in document",
+            Self::NewFileLocation => "Default location for new notes",
+            Self::TrashOption => "Deleted files",
+            Self::NewLinkFormat => "New link format",
+        }
+    }
+
+    const fn options(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::DefaultViewMode => &[("source", "Editing view"), ("preview", "Reading view")],
+            Self::PropertiesInDocument => &[
+                ("visible", "Visible"),
+                ("hidden", "Hidden"),
+                ("source", "Source"),
+            ],
+            Self::NewFileLocation => &[
+                ("root", "Vault root"),
+                ("current", "Same folder as current file"),
+                ("folder", "In the folder specified below"),
+            ],
+            Self::TrashOption => &[
+                ("system", "Move to system trash"),
+                ("local", "Move to vault trash"),
+                ("none", "Permanently delete"),
+            ],
+            Self::NewLinkFormat => &[
+                ("shortest", "Shortest path when possible"),
+                ("relative", "Relative path to file"),
+                ("absolute", "Absolute path in vault"),
+            ],
+        }
+    }
+
+    fn value(self, app: &painit_core::settings::AppConfig) -> &'static str {
+        let configured = match self {
+            Self::DefaultViewMode => app.default_view_mode.as_deref(),
+            Self::PropertiesInDocument => app.properties_in_document.as_deref(),
+            Self::NewFileLocation => app.new_file_location.as_deref(),
+            Self::TrashOption => app.trash_option.as_deref(),
+            Self::NewLinkFormat => app.new_link_format.as_deref(),
+        };
+        configured
+            .and_then(|value| {
+                self.options()
+                    .iter()
+                    .find(|(key, _)| *key == value)
+                    .map(|(key, _)| *key)
+            })
+            .or_else(|| self.options().first().map(|(key, _)| *key))
+            .unwrap_or_default()
+    }
+
+    fn set(self, app: &mut painit_core::settings::AppConfig, value: &str) {
+        match self {
+            Self::DefaultViewMode => app.default_view_mode = Some(value.to_owned()),
+            Self::PropertiesInDocument => app.properties_in_document = Some(value.to_owned()),
+            Self::NewFileLocation => app.new_file_location = Some(value.to_owned()),
+            Self::TrashOption => app.trash_option = Some(value.to_owned()),
+            Self::NewLinkFormat => app.new_link_format = Some(value.to_owned()),
+        }
+    }
+}
+
+/// A text-valued plugin setting edited through the shared dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingText {
+    DailyFormat,
+    DailyFolder,
+    DailyTemplate,
+    UniqueFormat,
+    UniqueFolder,
+    UniqueTemplate,
+}
+
+impl SettingText {
+    const DAILY: [Self; 3] = [Self::DailyFormat, Self::DailyFolder, Self::DailyTemplate];
+    const UNIQUE: [Self; 3] = [Self::UniqueFormat, Self::UniqueFolder, Self::UniqueTemplate];
+    const fn label(self) -> &'static str {
+        match self {
+            Self::DailyFormat => "Date format",
+            Self::DailyFolder | Self::UniqueFolder => "New file location",
+            Self::UniqueFormat => "Unique prefix format",
+            Self::DailyTemplate | Self::UniqueTemplate => "Template file location",
+        }
+    }
+
+    fn value(self, settings: &crate::backend::VaultSettings) -> String {
+        match self {
+            Self::DailyFormat => settings.daily_notes().format().to_owned(),
+            Self::DailyFolder => settings.daily_notes().folder().to_owned(),
+            Self::DailyTemplate => settings.daily_notes().template().to_owned(),
+            Self::UniqueFormat => settings.zk_prefixer().format().to_owned(),
+            Self::UniqueFolder => settings.zk_prefixer().folder().to_owned(),
+            Self::UniqueTemplate => settings.zk_prefixer().template().to_owned(),
+        }
+    }
+
+    fn apply(self, settings: &mut crate::backend::VaultSettings, value: String) {
+        match self {
+            Self::DailyFormat => {
+                let mut config = settings.daily_notes();
+                config.format = Some(value);
+                settings.daily_notes = Some(config);
+            }
+            Self::DailyFolder => {
+                let mut config = settings.daily_notes();
+                config.folder = Some(value);
+                settings.daily_notes = Some(config);
+            }
+            Self::DailyTemplate => {
+                let mut config = settings.daily_notes();
+                config.template = Some(value);
+                settings.daily_notes = Some(config);
+            }
+            Self::UniqueFormat => {
+                let mut config = settings.zk_prefixer();
+                config.format = Some(value);
+                settings.zk_prefixer = Some(config);
+            }
+            Self::UniqueFolder => {
+                let mut config = settings.zk_prefixer();
+                config.folder = Some(value);
+                settings.zk_prefixer = Some(config);
+            }
+            Self::UniqueTemplate => {
+                let mut config = settings.zk_prefixer();
+                config.template = Some(value);
+                settings.zk_prefixer = Some(config);
+            }
+        }
+    }
 }
 
 /// Palette query mode.
@@ -97,11 +541,17 @@ enum Overlay {
     None,
     Welcome,
     Palette(PaletteMode),
+    Graph,
     Settings,
     Conflict,
     Dialog(DialogMode),
     CreateLink(String),
     ConfirmUnsaved(UnsavedAction),
+    FileMenu(NoteId),
+    ConfirmDelete(NoteId),
+    Recovery,
+    Slides,
+    Help,
 }
 
 /// Pending file action that required an unsaved-changes confirmation.
@@ -116,7 +566,11 @@ enum UnsavedAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DialogMode {
     NewNote,
+    NewFolder,
     Rename(NoteId),
+    Move(NoteId),
+    Duplicate(NoteId),
+    SettingText(SettingText),
 }
 
 /// Where keyboard focus should move after the next render.
@@ -134,6 +588,9 @@ enum FocusTarget {
     Conflict,
     ConfirmUnsaved,
     FileTree,
+    Graph,
+    External,
+    Slides,
 }
 
 /// Maximum retained watcher diagnostics.
@@ -218,69 +675,88 @@ enum CoreCommand {
     Settings,
     RenameActiveNote,
     FocusFileTree,
+    BookmarkActive,
+    RemoveActiveBookmark,
+    ShowBacklinks,
+    ShowOutline,
+    ShowTags,
+    ShowProperties,
+    ShowBookmarks,
+    OpenGraph,
+    TogglePin,
+    ToggleStackedTabs,
+    SaveWorkspace,
+    LoadWorkspace,
+    DailyNote,
+    DailyPrevious,
+    DailyNext,
+    RandomNote,
+    UniqueNote,
+    FileRecovery,
+    SlidesStart,
+    PopoutActive,
+    NewFolder,
+    MoveFile,
+    DuplicateFile,
+    Help,
+    GotoTab(usize),
 }
 
-impl CoreCommand {
-    const ALL: [Self; 16] = [
-        Self::OpenVault,
-        Self::NewNote,
-        Self::SaveNote,
-        Self::TogglePreview,
-        Self::Find,
-        Self::Replace,
-        Self::ToggleLeftSidebar,
-        Self::ToggleRightSidebar,
-        Self::SplitRight,
-        Self::SplitDown,
-        Self::CloseTab,
-        Self::NextTab,
-        Self::PreviousTab,
-        Self::Settings,
-        Self::RenameActiveNote,
-        Self::FocusFileTree,
-    ];
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::OpenVault => "Vault: Open or create",
-            Self::NewNote => "Note: New",
-            Self::SaveNote => "Note: Save",
-            Self::TogglePreview => "View: Toggle preview",
-            Self::Find => "Find in note",
-            Self::Replace => "Find and replace",
-            Self::ToggleLeftSidebar => "View: Toggle left sidebar",
-            Self::ToggleRightSidebar => "View: Toggle right sidebar",
-            Self::SplitRight => "Pane: Split right",
-            Self::SplitDown => "Pane: Split down",
-            Self::CloseTab => "Tab: Close",
-            Self::NextTab => "Tab: Next",
-            Self::PreviousTab => "Tab: Previous",
-            Self::Settings => "Settings: Plugins",
-            Self::RenameActiveNote => "Note: Rename",
-            Self::FocusFileTree => "Focus: Files",
-        }
+/// Maps an Obsidian command id to the workspace command painit implements.
+fn core_command_for(command: &str) -> Option<CoreCommand> {
+    if command == "app:open-help" {
+        return Some(CoreCommand::Help);
     }
-
-    const fn detail(self) -> &'static str {
-        match self {
-            Self::OpenVault => "Ctrl+Shift+O",
-            Self::NewNote => "Ctrl+N",
-            Self::SaveNote => "Ctrl+S",
-            Self::TogglePreview => "Ctrl+E",
-            Self::Find => "Ctrl+F",
-            Self::Replace => "Ctrl+H",
-            Self::ToggleLeftSidebar => "Ctrl+B",
-            Self::ToggleRightSidebar => "Ctrl+Alt+B",
-            Self::SplitRight => "Ctrl+\\",
-            Self::SplitDown => "Ctrl+Shift+\\",
-            Self::CloseTab => "Ctrl+W",
-            Self::NextTab => "Ctrl+Tab",
-            Self::PreviousTab => "Ctrl+Shift+Tab",
-            Self::Settings => "Ctrl+,",
-            Self::RenameActiveNote => "F2",
-            Self::FocusFileTree => "Ctrl+G",
-        }
+    if let Some(rest) = command.strip_prefix("workspace:goto-tab-")
+        && let Ok(index) = rest.parse::<usize>()
+        && (1..=8).contains(&index)
+    {
+        return Some(CoreCommand::GotoTab(index));
     }
+    Some(match command {
+        "app:open-vault" => CoreCommand::OpenVault,
+        "file-explorer:new-file" => CoreCommand::NewNote,
+        "editor:save-file" => CoreCommand::SaveNote,
+        "markdown:toggle-preview" => CoreCommand::TogglePreview,
+        "editor:open-search" => CoreCommand::Find,
+        "editor:open-search-replace" => CoreCommand::Replace,
+        "app:toggle-left-sidebar" => CoreCommand::ToggleLeftSidebar,
+        "app:toggle-right-sidebar" => CoreCommand::ToggleRightSidebar,
+        "workspace:split-vertical" => CoreCommand::SplitRight,
+        "workspace:split-horizontal" => CoreCommand::SplitDown,
+        "workspace:close" => CoreCommand::CloseTab,
+        "workspace:next-tab" => CoreCommand::NextTab,
+        "workspace:previous-tab" => CoreCommand::PreviousTab,
+        "app:open-settings" => CoreCommand::Settings,
+        "workspace:edit-file-title" => CoreCommand::RenameActiveNote,
+        "file-explorer:focus" => CoreCommand::FocusFileTree,
+        "bookmarks:bookmark-current-view" => CoreCommand::BookmarkActive,
+        "bookmarks:unbookmark-current-view" => CoreCommand::RemoveActiveBookmark,
+        "backlink:open" | "backlink:open-backlinks" => CoreCommand::ShowBacklinks,
+        "outline:open" | "outline:open-for-current" => CoreCommand::ShowOutline,
+        "tag-pane:open" => CoreCommand::ShowTags,
+        "properties:open" | "properties:open-local" => CoreCommand::ShowProperties,
+        "bookmarks:open" => CoreCommand::ShowBookmarks,
+        "graph:open" => CoreCommand::OpenGraph,
+        "workspace:toggle-pin" => CoreCommand::TogglePin,
+        "workspace:toggle-stacked-tabs" => CoreCommand::ToggleStackedTabs,
+        "workspaces:save" => CoreCommand::SaveWorkspace,
+        "workspaces:load" => CoreCommand::LoadWorkspace,
+        "daily-notes" => CoreCommand::DailyNote,
+        "daily-notes:goto-prev" => CoreCommand::DailyPrevious,
+        "daily-notes:goto-next" => CoreCommand::DailyNext,
+        "random-note" => CoreCommand::RandomNote,
+        "zk-prefixer" => CoreCommand::UniqueNote,
+        "file-recovery:open" => CoreCommand::FileRecovery,
+        "slides:start" => CoreCommand::SlidesStart,
+        "workspace:open-in-new-window" | "editor:open-link-in-new-window" => {
+            CoreCommand::PopoutActive
+        }
+        "file-explorer:new-folder" => CoreCommand::NewFolder,
+        "file-explorer:move-file" => CoreCommand::MoveFile,
+        "file-explorer:duplicate-file" => CoreCommand::DuplicateFile,
+        _ => return None,
+    })
 }
 
 /// Command Palette entry.
@@ -289,6 +765,7 @@ struct PaletteEntry {
     title: String,
     detail: String,
     action: PaletteAction,
+    ranges: Vec<Range<usize>>,
 }
 
 /// Action selected in the Command Palette.
@@ -352,6 +829,12 @@ enum FileTreeRow {
         note: NoteId,
         title: String,
     },
+    External {
+        path: String,
+        note: NoteId,
+        title: String,
+        canvas: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -364,13 +847,28 @@ struct SearchCacheKey {
 #[derive(Debug, Default)]
 struct SearchCache {
     key: Option<SearchCacheKey>,
-    hits: Vec<SearchHit>,
+    hits: Vec<SearchResult>,
 }
 
 #[derive(Debug, Default)]
 struct TagsCache {
     key: Option<IndexCacheKey>,
     tags: Vec<(String, usize)>,
+    tree: Vec<TagNode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MentionCacheKey {
+    index: IndexCacheKey,
+    note: NoteId,
+    revision: u64,
+}
+
+#[derive(Debug, Default)]
+struct MentionCache {
+    key: Option<MentionCacheKey>,
+    incoming: MentionSection,
+    outgoing: Vec<MentionMatch>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -385,24 +883,22 @@ struct BacklinkCache {
     backlinks: Vec<Backlink>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct LinkCompletionCacheKey {
-    index: Option<IndexCacheKey>,
-    query: String,
-}
-
-#[derive(Debug, Default)]
-struct LinkCompletionCache {
-    key: Option<LinkCompletionCacheKey>,
-    completions: Vec<NoteId>,
-}
-
 #[derive(Debug, Default)]
 struct SidebarCache {
     file_tree: FileTreeCache,
     search: SearchCache,
     tags: TagsCache,
     backlinks: BacklinkCache,
+    mentions: MentionCache,
+}
+
+/// Parsed active note used by the properties and outline panes.
+#[derive(Debug, Clone)]
+struct PaneDocument {
+    note: NoteId,
+    revision: u64,
+    rows: Vec<PropertyRow>,
+    outline: Vec<OutlineEntry>,
 }
 
 #[derive(Debug, Clone)]
@@ -434,7 +930,7 @@ pub struct WorkspaceView {
     search_query: String,
     tag_filter: Option<String>,
     palette_selection: usize,
-    link_index: usize,
+    suggest_popover: SuggestPopover,
     find_visible: bool,
     loading: bool,
     status: String,
@@ -461,10 +957,29 @@ pub struct WorkspaceView {
     preview_cache: HashMap<NoteId, CachedPreview>,
     palette_cache: PaletteCache,
     sidebar_cache: SidebarCache,
-    link_cache: LinkCompletionCache,
-    pending_link: Option<(String, usize)>,
     search_debounce_task: Option<Task<()>>,
     resync_state: ResyncState,
+    text_scale: f32,
+    bookmark_collapsed: BTreeSet<String>,
+    pane_document: Option<PaneDocument>,
+    graph_view: Option<Entity<crate::graph_view::GraphView>>,
+    graph_subscription: Option<Subscription>,
+    slides_view: Option<Entity<crate::slides_view::SlidesView>>,
+    slides_subscription: Option<Subscription>,
+    canvas_views: HashMap<NoteId, Entity<crate::canvas_view::CanvasView>>,
+    bases_views: HashMap<NoteId, Entity<crate::bases_view::BasesView>>,
+    pdf_views: HashMap<NoteId, Entity<crate::rich::pdf_view::PdfView>>,
+    external_subscriptions: HashMap<NoteId, Subscription>,
+    dirty_externals: BTreeSet<NoteId>,
+    pinned_tabs: BTreeSet<TabId>,
+    stacked_tabs: bool,
+    settings_tab: SettingsTab,
+    pending_startup: Option<crate::startup::StartupRequest>,
+    pending_note: Option<String>,
+    recovery_note: Option<NoteId>,
+    recovery_entries: Vec<crate::backend::RecoverySnapshot>,
+    recovery_selection: usize,
+    recovery_preview: String,
 }
 
 impl std::fmt::Debug for WorkspaceView {
@@ -598,7 +1113,7 @@ impl WorkspaceView {
             search_query: String::new(),
             tag_filter: None,
             palette_selection: 0,
-            link_index: 0,
+            suggest_popover: SuggestPopover::new(),
             find_visible: false,
             loading: false,
             status: "Ready".to_owned(),
@@ -625,10 +1140,29 @@ impl WorkspaceView {
             preview_cache: HashMap::new(),
             palette_cache: PaletteCache::default(),
             sidebar_cache: SidebarCache::default(),
-            link_cache: LinkCompletionCache::default(),
-            pending_link: None,
             search_debounce_task: None,
             resync_state: ResyncState::Idle,
+            text_scale: 1.0,
+            bookmark_collapsed: BTreeSet::new(),
+            pane_document: None,
+            graph_view: None,
+            graph_subscription: None,
+            slides_view: None,
+            slides_subscription: None,
+            canvas_views: HashMap::new(),
+            bases_views: HashMap::new(),
+            pdf_views: HashMap::new(),
+            external_subscriptions: HashMap::new(),
+            dirty_externals: BTreeSet::new(),
+            pinned_tabs: BTreeSet::new(),
+            stacked_tabs: false,
+            settings_tab: SettingsTab::General,
+            pending_startup: None,
+            pending_note: None,
+            recovery_note: None,
+            recovery_entries: Vec::new(),
+            recovery_selection: 0,
+            recovery_preview: String::new(),
         }
     }
 
@@ -641,13 +1175,93 @@ impl WorkspaceView {
         self.begin_open_vault(path, cx);
     }
 
+    /// Applies a CLI, URI, or single-instance startup request.
+    pub fn apply_startup_request(
+        &mut self,
+        request: crate::startup::StartupRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let vault_matches = request.vault.as_ref().is_none_or(|root| {
+            self.session
+                .vault_root()
+                .is_some_and(|current| current == root.as_path())
+        });
+        if !vault_matches {
+            if let Some(root) = request.vault.clone() {
+                self.pending_startup = Some(request);
+                self.begin_open_vault(root, cx);
+                return;
+            }
+        }
+        self.apply_startup_action(request, cx);
+    }
+
+    fn apply_startup_action(
+        &mut self,
+        request: crate::startup::StartupRequest,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(note) = request.note {
+            self.open_note_at_path(&note, cx);
+        }
+        if let Some(search) = request.search {
+            self.left_visible = true;
+            self.sidebar_tab = SidebarTab::Search;
+            self.search_query.clone_from(&search);
+            self.search_input
+                .update(cx, |input, cx| input.set_content(search, cx));
+            self.pending_focus = Some(FocusTarget::Search);
+            cx.notify();
+        }
+    }
+
+    /// Opens a vault-relative note path, or a note name the index resolves.
+    ///
+    /// When no vault is loaded yet the path is remembered and applied once the
+    /// initial vault finishes loading.
+    pub fn open_note_at_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        if self.session.index().is_none() {
+            self.pending_note = Some(path.to_owned());
+            return;
+        }
+        let trimmed = path.trim().trim_start_matches('/');
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Ok(note_path) = NotePath::parse(trimmed) {
+            let note = NoteId::from_path(&note_path);
+            if self
+                .session
+                .index()
+                .is_some_and(|index| index.contains(&note))
+            {
+                self.open_note(note, cx);
+                return;
+            }
+        }
+        let resolved = self
+            .session
+            .index()
+            .and_then(|index| index.resolve_link(trimmed));
+        if let Some(note) = resolved {
+            self.open_note(note, cx);
+            return;
+        }
+        if external_kind(std::path::Path::new(trimmed)).is_some() {
+            self.open_external(PathBuf::from(trimmed), cx);
+            return;
+        }
+        self.status = format!("No note found for {trimmed}");
+        cx.notify();
+    }
+
     fn begin_open_vault(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if path.as_os_str().is_empty() {
             self.status = "Enter a vault directory".to_owned();
             cx.notify();
             return;
         }
-        if self.session.has_dirty_notes() {
+        if self.has_unsaved_changes() {
             self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::OpenVault(path));
             self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
             self.status = "Save changes before switching vaults?".to_owned();
@@ -700,14 +1314,14 @@ impl WorkspaceView {
                 self.preview_cache.clear();
                 self.palette_cache = PaletteCache::default();
                 self.sidebar_cache = SidebarCache::default();
-                self.link_cache = LinkCompletionCache::default();
-                self.pending_link = None;
+                self.suggest_popover.clear();
                 self.search_debounce_task = None;
                 self.loaded_note = None;
                 self.loaded_tab = None;
                 self.plugin_catalog_epoch = self.plugin_catalog_epoch.wrapping_add(1);
                 self.plugin_event_epochs.clear();
                 self.theme = Theme::from_definition(self.session.theme());
+                self.apply_vault_settings(cx);
                 self.apply_theme_to_inputs(cx);
                 self.left_visible = true;
                 self.right_visible = true;
@@ -721,6 +1335,19 @@ impl WorkspaceView {
                     self.prepare_file_tree_focus(cx);
                 }
                 self.start_watcher(cx);
+                let saved_workspace = self
+                    .session
+                    .vault_settings()
+                    .and_then(|settings| settings.workspaces.as_ref())
+                    .is_some_and(|workspaces| workspaces.active.is_some());
+                if saved_workspace && self.session.workspace().tab_count() == 0 {
+                    self.load_workspace(cx);
+                }
+                if let Some(request) = self.pending_startup.take() {
+                    self.apply_startup_action(request, cx);
+                } else if let Some(note) = self.pending_note.take() {
+                    self.open_note_at_path(&note, cx);
+                }
             }
             Err(error) => {
                 self.status = format!("Could not open vault: {error}");
@@ -729,6 +1356,79 @@ impl WorkspaceView {
             }
         }
         cx.notify();
+    }
+
+    /// Applies the configuration loaded from `<vault>/.painit/`.
+    ///
+    /// `appearance.json` controls the editor body size, `app.json` controls
+    /// indentation, and a non-empty `hotkeys.json` becomes a user keymap layer
+    /// added after the built-in bindings so it takes precedence.
+    fn apply_vault_settings(&mut self, cx: &mut Context<Self>) {
+        let settings = self.session.vault_settings().cloned();
+        for diagnostic in settings
+            .as_ref()
+            .map_or_else(Vec::new, |settings| settings.diagnostics.clone())
+        {
+            self.record_watcher_diagnostic(format!("Settings: {diagnostic}"));
+        }
+        let (base_font_size, indent) = settings.as_ref().map_or_else(
+            || (FONT_TEXT, "    ".to_owned()),
+            |settings| {
+                let base = settings
+                    .base_font_size()
+                    .filter(|size| (10.0..=32.0).contains(size))
+                    .unwrap_or(FONT_TEXT);
+                (base, settings.editor_indent())
+            },
+        );
+        self.text_scale = base_font_size / FONT_TEXT;
+        let vim = settings
+            .as_ref()
+            .and_then(|settings| settings.app.vim_mode)
+            .unwrap_or(false);
+        let app = settings.as_ref().map(|settings| &settings.app);
+        let chrome = app
+            .map(crate::editor_preview::EditorChrome::from_app)
+            .unwrap_or_default();
+        let live_preview = app.is_some_and(crate::editor_preview::EditorChrome::live_preview);
+        let fold_options = app
+            .map(crate::editor_fold::FoldOptions::from_app)
+            .unwrap_or_default();
+        let editor = self.editor.clone();
+        let theme = self.theme;
+        let resolver = self.live_embed_resolver();
+        editor.update(cx, |area, cx| {
+            area.set_font_metrics(
+                px(base_font_size),
+                px(base_font_size * LINE_HEIGHT_NORMAL),
+                cx,
+            );
+            area.set_indent(indent, cx);
+            area.set_vim_enabled(vim, cx);
+            area.set_chrome(chrome, cx);
+            area.set_live_preview(live_preview, cx);
+            area.set_fold_options(fold_options, cx);
+            area.set_theme(theme, cx);
+            area.set_embed_source(resolver, cx);
+        });
+        crate::bind_vault_hotkeys(cx, Some(self.session.commands()));
+    }
+
+    /// The vault-backed embed resolver Live Preview widgets read images and
+    /// nested notes through.
+    fn live_embed_resolver(&self) -> Option<Rc<dyn crate::preview::EmbedResolver>> {
+        let root = self.session.vault_root()?.to_path_buf();
+        let index = self.session.index()?;
+        let notes = index
+            .notes()
+            .map(|note| note.path().as_str().to_owned())
+            .collect();
+        let attachments = index.attachments().map(ToOwned::to_owned).collect();
+        Some(Rc::new(crate::editor_widgets::LiveEmbedResolver::new(
+            root,
+            notes,
+            attachments,
+        )))
     }
 
     fn start_watcher(&mut self, cx: &mut Context<Self>) {
@@ -958,15 +1658,10 @@ impl WorkspaceView {
             if status_changed {
                 self.status = next_status.to_owned();
             }
-            self.link_index = 0;
             // The editor repaints itself. Notify the workspace only when it has
             // something new to show, avoiding a full shell render per keystroke.
-            let link_active = self.pending_link_query(cx).is_some();
-            if status_changed
-                || link_active
-                || self.pending_link.is_some()
-                || self.has_visible_preview()
-            {
+            self.refresh_suggestions(cx);
+            if status_changed || !self.suggest_popover.is_empty() || self.has_visible_preview() {
                 cx.notify();
             }
         }
@@ -1058,6 +1753,16 @@ impl WorkspaceView {
         for input in self.plugin_inputs.values() {
             input.update(cx, |area, cx| area.set_colors(colors, cx));
         }
+        let theme = self.theme;
+        for view in self.canvas_views.values() {
+            view.update(cx, |view, cx| view.set_theme(theme, cx));
+        }
+        for view in self.bases_views.values() {
+            view.update(cx, |view, cx| view.set_theme(theme, cx));
+        }
+        for view in self.pdf_views.values() {
+            view.update(cx, |view, cx| view.set_theme(theme, cx));
+        }
     }
 
     fn open_note(&mut self, note: NoteId, cx: &mut Context<Self>) {
@@ -1067,7 +1772,8 @@ impl WorkspaceView {
         self.commit_active_preedit(cx);
         let selection = note.clone();
         match self.session.open_note(note) {
-            Ok(_tab) => {
+            Ok(tab) => {
+                self.apply_default_view(tab);
                 self.file_selection = Some(selection);
                 self.overlay = Overlay::None;
                 self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
@@ -1130,13 +1836,26 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
+        if self.pinned_tabs.contains(&tab) {
+            self.status = "Unpin the tab before closing it".to_owned();
+            cx.notify();
+            return;
+        }
         let closed_kind = if self.loaded_tab == Some(tab) {
             self.commit_active_preedit(cx);
             ClosedTabKind::Active
         } else {
             ClosedTabKind::Background
         };
-        if self.session.is_dirty(note)
+        let external_dirty = self
+            .canvas_views
+            .get(note)
+            .is_some_and(|view| view.read(cx).is_dirty())
+            || self
+                .bases_views
+                .get(note)
+                .is_some_and(|view| view.read(cx).is_dirty());
+        if (external_dirty || self.session.is_dirty(note))
             && self.session.workspace().find_tabs_by_note(note).len() <= 1
         {
             self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::CloseTab {
@@ -1151,6 +1870,7 @@ impl WorkspaceView {
         if let Err(error) = self.session.close_tab(tab) {
             self.status = error.to_string();
         } else {
+            self.pinned_tabs.remove(&tab);
             self.finish_close_tab(note, closed_kind, cx);
             self.status = "Tab closed".to_owned();
         }
@@ -1171,6 +1891,11 @@ impl WorkspaceView {
         if !still_open {
             self.note_histories.remove(note);
             self.preview_cache.remove(note);
+            self.canvas_views.remove(note);
+            self.bases_views.remove(note);
+            self.pdf_views.remove(note);
+            self.external_subscriptions.remove(note);
+            self.dirty_externals.remove(note);
         }
         if closed_kind == ClosedTabKind::Active {
             self.loaded_tab = None;
@@ -1196,8 +1921,19 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
+        if self.canvas_views.contains_key(&note) || self.bases_views.contains_key(&note) {
+            let _saved = self.save_external(&note, cx);
+            cx.notify();
+            return;
+        }
+        if self.pdf_views.contains_key(&note) {
+            self.status = "PDF is read-only".to_owned();
+            cx.notify();
+            return;
+        }
         // Commit any open IME composition before the draft is written.
         self.editor.update(cx, TextArea::commit_preedit);
+        let _snapshotted = self.session.save_recovery_snapshot(&note);
         match self.session.save_note(&note, SaveMode::CheckConflict) {
             Ok(SaveOutcome::Saved(_digest)) => {
                 self.status = self.session.status().to_owned();
@@ -1294,6 +2030,9 @@ impl WorkspaceView {
         self.commit_active_preedit(cx);
         match self.session.create_note(path) {
             Ok(note) => {
+                if let Some(tab) = self.session.workspace().focused_tab().map(Tab::id) {
+                    self.apply_default_view(tab);
+                }
                 self.file_selection = Some(note);
                 self.overlay = Overlay::None;
                 self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
@@ -1326,12 +2065,126 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    fn duplicate_note(&mut self, note: &NoteId, path: NotePath, cx: &mut Context<Self>) {
+        self.commit_active_preedit(cx);
+        match self.session.duplicate_note(note, path) {
+            Ok(copy) => {
+                if let Some(tab) = self.session.workspace().focused_tab().map(Tab::id) {
+                    self.apply_default_view(tab);
+                }
+                self.file_selection = Some(copy);
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn delete_note(&mut self, note: &NoteId, cx: &mut Context<Self>) {
+        self.commit_active_preedit(cx);
+        match self.session.delete_note(note) {
+            Ok(path) => {
+                self.note_histories.remove(note);
+                self.preview_cache.remove(note);
+                if self.loaded_note.as_ref() == Some(note) {
+                    self.loaded_note = None;
+                    self.loaded_tab = None;
+                }
+                if self.file_selection.as_ref() == Some(note) {
+                    self.file_selection = None;
+                }
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.sync_file_selection();
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = format!("Deleted {}", path.as_str());
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn toggle_task_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        let Some(content) = self
+            .session
+            .note_content(&note)
+            .or_else(|| self.session.saved_content(&note))
+            .map(ToOwned::to_owned)
+        else {
+            return;
+        };
+        let Some(index) = line.checked_sub(1) else {
+            return;
+        };
+        let mut lines: Vec<String> = content
+            .split_inclusive('\n')
+            .map(ToOwned::to_owned)
+            .collect();
+        let Some(target) = lines.get_mut(index) else {
+            self.status = format!("No line {line} in the active note");
+            cx.notify();
+            return;
+        };
+        if let Some(position) = target.find("[ ]") {
+            target.replace_range(position..position + 3, "[x]");
+        } else if let Some(position) = target.find("[x]").or_else(|| target.find("[X]")) {
+            target.replace_range(position..position + 3, "[ ]");
+        } else {
+            return;
+        }
+        let updated = lines.concat();
+        let _modified = self.session.set_note_content(&note, updated);
+        self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+        self.save_active(cx);
+    }
+
+    fn move_note_to_directory(&mut self, note: &NoteId, directory: &str, cx: &mut Context<Self>) {
+        let Some(current) = self.session.note_path(note).cloned() else {
+            self.status = "Select a note to move".to_owned();
+            cx.notify();
+            return;
+        };
+        if current.parent() == Some(directory) {
+            return;
+        }
+        let stem = current.file_stem();
+        let candidate = if directory.is_empty() {
+            format!("{stem}.md")
+        } else {
+            format!("{directory}/{stem}.md")
+        };
+        match NotePath::parse(&candidate) {
+            Ok(path) => self.rename_note(note, path, cx),
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+            }
+        }
+    }
+
     fn open_link(&mut self, target: String, cx: &mut Context<Self>) {
         if self.block_for_overlay(cx) {
             return;
         }
-        let target = target.split('#').next().unwrap_or_default().trim();
+        if let Some(line) = crate::preview::task_toggle_line(target.trim()) {
+            self.toggle_task_line(line, cx);
+            return;
+        }
+        let full = target.trim();
+        let target = full.split('#').next().unwrap_or_default();
         if target.is_empty() {
+            return;
+        }
+        if crate::rich::pdf_view::handles(std::path::Path::new(target)) {
+            self.open_external(PathBuf::from(full), cx);
             return;
         }
         let resolved = self
@@ -1379,6 +2232,513 @@ impl WorkspaceView {
         self.close_tab(tab.id(), tab.note(), cx);
     }
 
+    fn open_daily_note(&mut self, day_offset: i64, cx: &mut Context<Self>) {
+        let path = match self.daily_note_path(day_offset) {
+            Ok(path) => path,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        let note = NoteId::from_path(&path);
+        if self
+            .session
+            .index()
+            .is_some_and(|index| index.contains(&note))
+        {
+            self.open_note(note, cx);
+            return;
+        }
+        let template = self
+            .session
+            .vault_settings()
+            .map(crate::backend::VaultSettings::daily_notes)
+            .unwrap_or_default()
+            .template()
+            .to_owned();
+        let source = self.expand_template(&template, path.title());
+        match self.session.create_note_with_content(path, source) {
+            Ok(note) => {
+                self.file_selection = Some(note.clone());
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn open_daily_step(&mut self, step: DailyStep, cx: &mut Context<Self>) {
+        let Some(index) = self.session.index() else {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        };
+        for distance in 1..=3660_i64 {
+            let offset = if step == DailyStep::Next {
+                distance
+            } else {
+                -distance
+            };
+            let Ok(path) = self.daily_note_path(offset) else {
+                break;
+            };
+            if index.contains(&NoteId::from_path(&path)) {
+                self.open_note(NoteId::from_path(&path), cx);
+                return;
+            }
+        }
+        self.status = match step {
+            DailyStep::Next => "No next daily note".to_owned(),
+            DailyStep::Previous => "No previous daily note".to_owned(),
+        };
+        cx.notify();
+    }
+
+    fn daily_note_path(&self, day_offset: i64) -> Result<NotePath, String> {
+        let options = self
+            .session
+            .vault_settings()
+            .map(crate::backend::VaultSettings::daily_notes)
+            .unwrap_or_default();
+        let at = chrono::Local::now() + chrono::Duration::days(day_offset);
+        let stamp = stamp_from(&at);
+        let name = painit_core::templates::format(options.format(), &stamp);
+        let folder = options.folder().trim_matches('/');
+        let candidate = if folder.is_empty() {
+            format!("{name}.md")
+        } else {
+            format!("{folder}/{name}.md")
+        };
+        NotePath::parse(&candidate).map_err(|error| error.to_string())
+    }
+
+    fn expand_template(&self, template: &str, title: &str) -> String {
+        if template.is_empty() {
+            return String::new();
+        }
+        let template_path = if template.ends_with(".md") {
+            template.to_owned()
+        } else {
+            format!("{template}.md")
+        };
+        let Some(content) = NoteId::new(template_path.clone())
+            .ok()
+            .and_then(|note| self.session.index()?.note(&note))
+            .map(|indexed| indexed.content().as_str().to_owned())
+        else {
+            return String::new();
+        };
+        let stamp = stamp_from(&chrono::Local::now());
+        painit_core::templates::expand(
+            &content,
+            &painit_core::templates::Context {
+                at: stamp,
+                date_format: painit_core::templates::DEFAULT_DATE_FORMAT,
+                time_format: painit_core::templates::DEFAULT_TIME_FORMAT,
+                title,
+            },
+        )
+    }
+
+    fn open_random_note(&mut self, cx: &mut Context<Self>) {
+        let paths = self.session.note_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let active = self.session.active_note().cloned();
+        let candidates: Vec<NotePath> = paths
+            .into_iter()
+            .filter(|path| active.as_ref() != Some(&NoteId::from_path(path)))
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.subsec_nanos());
+        let index = usize::try_from(seed).unwrap_or(0) % candidates.len();
+        let Some(path) = candidates.into_iter().nth(index) else {
+            return;
+        };
+        self.open_note(NoteId::from_path(&path), cx);
+    }
+
+    fn create_unique_note(&mut self, cx: &mut Context<Self>) {
+        let options = self
+            .session
+            .vault_settings()
+            .map(crate::backend::VaultSettings::zk_prefixer)
+            .unwrap_or_default();
+        let folder = options.folder().trim_matches('/');
+        let template = options.template().to_owned();
+        let Some(index) = self.session.index() else {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut created = None;
+        for offset in 0..=1440_i64 {
+            let at = chrono::Local::now() + chrono::Duration::minutes(offset);
+            let name = painit_core::templates::format(options.format(), &stamp_from(&at));
+            let candidate = if folder.is_empty() {
+                format!("{name}.md")
+            } else {
+                format!("{folder}/{name}.md")
+            };
+            let Ok(path) = NotePath::parse(&candidate) else {
+                continue;
+            };
+            if !index.contains(&NoteId::from_path(&path)) {
+                created = Some(path);
+                break;
+            }
+        }
+        let Some(path) = created else {
+            self.status = "Could not find a free unique note name".to_owned();
+            cx.notify();
+            return;
+        };
+        let source = self.expand_template(&template, path.title());
+        match self.session.create_note_with_content(path, source) {
+            Ok(note) => {
+                self.file_selection = Some(note);
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn open_slides(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "Open a note to start slides".to_owned();
+            cx.notify();
+            return;
+        };
+        let path = self
+            .session
+            .note_path(&note)
+            .map_or_else(|| note.as_str().to_owned(), |path| path.as_str().to_owned());
+        let source = self
+            .session
+            .note_content(&note)
+            .or_else(|| self.session.saved_content(&note))
+            .unwrap_or_default()
+            .to_owned();
+        if source.trim().is_empty() {
+            self.status = "The active note is empty".to_owned();
+            cx.notify();
+            return;
+        }
+        self.slides_view = None;
+        self.slides_subscription = None;
+        let theme = self.theme;
+        let view = cx.new(|cx| crate::slides_view::SlidesView::new(&source, path, theme, cx));
+        let subscription = cx.subscribe(
+            &view,
+            |this: &mut Self,
+             _entity,
+             event: &crate::slides_view::SlidesEvent,
+             cx: &mut Context<Self>| match event {
+                crate::slides_view::SlidesEvent::Close => {
+                    this.overlay = Overlay::None;
+                    this.slides_view = None;
+                    this.slides_subscription = None;
+                    this.pending_focus = Some(this.note_focus_target());
+                    cx.notify();
+                }
+            },
+        );
+        self.slides_view = Some(view);
+        self.slides_subscription = Some(subscription);
+        self.overlay = Overlay::Slides;
+        self.pending_focus = Some(FocusTarget::Slides);
+        self.status = "Slides started".to_owned();
+        cx.notify();
+    }
+
+    fn open_popout(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "Open a note to pop it out".to_owned();
+            cx.notify();
+            return;
+        };
+        let title = self
+            .session
+            .note_title(&note)
+            .map_or_else(|| note.as_str().to_owned(), ToOwned::to_owned);
+        let source = self
+            .session
+            .note_content(&note)
+            .or_else(|| self.session.saved_content(&note))
+            .unwrap_or_default()
+            .to_owned();
+        let theme = self.theme;
+        cx.defer(move |cx| {
+            crate::popout::open_note_window(cx, title, source, theme);
+        });
+        self.status = "Opened note in a new window".to_owned();
+        cx.notify();
+    }
+
+    fn open_recovery(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "Open a note to see its local history".to_owned();
+            cx.notify();
+            return;
+        };
+        match self.session.recovery_snapshots(&note) {
+            Ok(entries) => {
+                self.recovery_note = Some(note.clone());
+                self.recovery_entries = entries;
+                self.recovery_selection = 0;
+                self.recovery_preview = self
+                    .recovery_entries
+                    .first()
+                    .and_then(|entry| self.session.read_recovery_snapshot(&note, &entry.id).ok())
+                    .unwrap_or_default();
+                self.overlay = Overlay::Recovery;
+                self.pending_focus = Some(FocusTarget::Workspace);
+                if self.recovery_entries.is_empty() {
+                    self.status = "No local history for this note yet".to_owned();
+                }
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn select_recovery(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(note) = self.recovery_note.clone() else {
+            return;
+        };
+        let Some(entry) = self.recovery_entries.get(index) else {
+            return;
+        };
+        self.recovery_selection = index;
+        self.recovery_preview = self
+            .session
+            .read_recovery_snapshot(&note, &entry.id)
+            .unwrap_or_default();
+        cx.notify();
+    }
+
+    fn restore_recovery(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.recovery_note.clone() else {
+            return;
+        };
+        let Some(entry) = self.recovery_entries.get(self.recovery_selection) else {
+            return;
+        };
+        match self.session.read_recovery_snapshot(&note, &entry.id) {
+            Ok(content) => {
+                let _modified = self.session.set_note_content(&note, content);
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = "Restored local history into the editor".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn delete_recovery(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.recovery_note.clone() else {
+            return;
+        };
+        let Some(entry) = self.recovery_entries.get(self.recovery_selection).cloned() else {
+            return;
+        };
+        match self.session.delete_recovery_snapshot(&note, &entry.id) {
+            Ok(()) => {
+                match self.session.recovery_snapshots(&note) {
+                    Ok(entries) => {
+                        self.recovery_entries = entries;
+                        self.recovery_selection = self
+                            .recovery_selection
+                            .min(self.recovery_entries.len().saturating_sub(1));
+                        self.recovery_preview = self
+                            .recovery_entries
+                            .get(self.recovery_selection)
+                            .and_then(|entry| {
+                                self.session.read_recovery_snapshot(&note, &entry.id).ok()
+                            })
+                            .unwrap_or_default();
+                    }
+                    Err(error) => self.status = error.to_string(),
+                }
+                self.status = "Snapshot deleted".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn toggle_active_pin(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.session.workspace().focused_tab().map(Tab::id) else {
+            self.status = "No tab is focused".to_owned();
+            cx.notify();
+            return;
+        };
+        if self.pinned_tabs.contains(&tab) {
+            self.pinned_tabs.remove(&tab);
+            self.status = "Tab unpinned".to_owned();
+        } else {
+            self.pinned_tabs.insert(tab);
+            self.status = "Tab pinned".to_owned();
+        }
+        cx.notify();
+    }
+
+    fn save_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(mut settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to save a workspace".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut saved = settings.workspaces.clone().unwrap_or_default();
+        let name = saved.active.clone().unwrap_or_else(|| "default".to_owned());
+        let pinned: Vec<String> = self
+            .pinned_tabs
+            .iter()
+            .filter_map(|tab| self.session.workspace().tab(*tab))
+            .map(|tab| tab.note().as_str().to_owned())
+            .collect();
+        let layout = json!({
+            "root": workspace_node_value(self.session.workspace().root()),
+            "stacked": self.stacked_tabs,
+            "pinned": pinned,
+        });
+        saved.insert(name.clone(), layout);
+        saved.active = Some(name.clone());
+        settings.workspaces = Some(saved);
+        match self.session.update_vault_settings(settings) {
+            Ok(()) => self.status = format!("Saved workspace {name}"),
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn load_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to load a workspace".to_owned();
+            cx.notify();
+            return;
+        };
+        let saved = settings.workspaces.clone().unwrap_or_default();
+        let name = saved.active.clone().unwrap_or_else(|| "default".to_owned());
+        let Some(layout) = saved.get(&name).cloned() else {
+            self.status = format!("No saved workspace named {name}");
+            cx.notify();
+            return;
+        };
+        let Some(root) = layout.get("root") else {
+            self.status = "Saved workspace has no layout".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut workspace = Workspace::new();
+        let first = workspace.focused_pane_id();
+        if let Err(error) = restore_workspace_node(&mut workspace, first, root) {
+            self.status = error;
+            cx.notify();
+            return;
+        }
+        self.stacked_tabs = layout
+            .get("stacked")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.pinned_tabs.clear();
+        if let Some(pinned) = layout.get("pinned").and_then(Value::as_array) {
+            for note in pinned.iter().filter_map(Value::as_str) {
+                if let Ok(note) = NoteId::new(note.to_owned()) {
+                    self.pinned_tabs.extend(workspace.find_tabs_by_note(&note));
+                }
+            }
+        }
+        let notes: Vec<NoteId> = workspace.tabs().map(|tab| tab.note().clone()).collect();
+        self.session.replace_workspace(workspace);
+        for note in notes {
+            self.session.ensure_draft(&note);
+        }
+        self.loaded_note = None;
+        self.loaded_tab = None;
+        self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+        self.pending_focus = Some(self.note_focus_target());
+        self.status = format!("Loaded workspace {name}");
+        cx.notify();
+    }
+
+    fn toggle_stacked_tabs(&mut self, cx: &mut Context<Self>) {
+        self.stacked_tabs = !self.stacked_tabs;
+        self.status = if self.stacked_tabs {
+            "Stacked tabs".to_owned()
+        } else {
+            "Tabs".to_owned()
+        };
+        cx.notify();
+    }
+
+    fn toggle_pin_action(&mut self, _: &TogglePin, _window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_active_pin(cx);
+    }
+
+    fn toggle_stacked_action(
+        &mut self,
+        _: &ToggleStackedTabs,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_stacked_tabs(cx);
+    }
+
+    fn open_help_action(&mut self, _: &OpenHelp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_help(cx);
+    }
+
+    fn goto_tab1_action(&mut self, _: &GotoTab1, _window: &mut Window, cx: &mut Context<Self>) {
+        self.goto_tab(1, cx);
+    }
+
+    fn goto_tab2_action(&mut self, _: &GotoTab2, _window: &mut Window, cx: &mut Context<Self>) {
+        self.goto_tab(2, cx);
+    }
+
+    fn goto_tab3_action(&mut self, _: &GotoTab3, _window: &mut Window, cx: &mut Context<Self>) {
+        self.goto_tab(3, cx);
+    }
+
+    fn goto_tab4_action(&mut self, _: &GotoTab4, _window: &mut Window, cx: &mut Context<Self>) {
+        self.goto_tab(4, cx);
+    }
+
+    fn goto_tab5_action(&mut self, _: &GotoTab5, _window: &mut Window, cx: &mut Context<Self>) {
+        self.goto_tab(5, cx);
+    }
+
+    fn goto_tab6_action(&mut self, _: &GotoTab6, _window: &mut Window, cx: &mut Context<Self>) {
+        self.goto_tab(6, cx);
+    }
+
+    fn goto_tab7_action(&mut self, _: &GotoTab7, _window: &mut Window, cx: &mut Context<Self>) {
+        self.goto_tab(7, cx);
+    }
+
+    fn goto_tab8_action(&mut self, _: &GotoTab8, _window: &mut Window, cx: &mut Context<Self>) {
+        self.goto_tab(8, cx);
+    }
+
     fn cycle_tab(&mut self, direction: TabDirection, cx: &mut Context<Self>) {
         if self.session.workspace().tab_count() == 0 {
             self.status = "No tab is open".to_owned();
@@ -1403,6 +2763,7 @@ impl WorkspaceView {
             return;
         }
         self.palette_selection = 0;
+        self.palette_cache.key = None;
         self.palette_input
             .update(cx, |input, cx| input.load_content(String::new(), cx));
         self.overlay = Overlay::Palette(mode);
@@ -1447,26 +2808,39 @@ impl WorkspaceView {
         match mode {
             PaletteMode::Notes => self
                 .session
-                .quick_switch(query, 40)
+                .quick_switch_items(query, 40)
                 .into_iter()
-                .filter_map(|note| {
-                    let indexed = self.session.index()?.note(&note)?;
+                .filter_map(|item| {
+                    let path = NotePath::parse(item.path.as_str()).ok()?;
+                    let note = NoteId::from_path(&path);
                     Some(PaletteEntry {
-                        title: indexed.title().to_owned(),
-                        detail: indexed.path().as_str().to_owned(),
+                        title: item.label,
+                        detail: item.path,
                         action: PaletteAction::OpenNote(note),
+                        ranges: item.ranges,
                     })
                 })
                 .collect(),
             PaletteMode::Commands => {
-                let mut entries: Vec<PaletteEntry> = Vec::new();
-                for command in CoreCommand::ALL {
-                    entries.push(PaletteEntry {
-                        title: command.label().to_owned(),
-                        detail: command.detail().to_owned(),
-                        action: PaletteAction::Core(command),
-                    });
-                }
+                let mut entries: Vec<PaletteEntry> = self
+                    .session
+                    .commands()
+                    .named()
+                    .filter_map(|command| {
+                        let action = core_command_for(&command.id)?;
+                        let detail = command
+                            .hotkeys
+                            .first()
+                            .map(painit_core::commands::hotkey_label)
+                            .unwrap_or_default();
+                        Some(PaletteEntry {
+                            title: command.name.clone(),
+                            detail,
+                            action: PaletteAction::Core(action),
+                            ranges: Vec::new(),
+                        })
+                    })
+                    .collect();
                 for plugin in self
                     .session
                     .plugins()
@@ -1482,6 +2856,7 @@ impl WorkspaceView {
                                 plugin: plugin.id.clone(),
                                 command: command.id.clone(),
                             },
+                            ranges: Vec::new(),
                         });
                     }
                 }
@@ -1580,6 +2955,51 @@ impl WorkspaceView {
             CoreCommand::Settings => self.open_settings(cx),
             CoreCommand::RenameActiveNote => self.open_rename_dialog(cx),
             CoreCommand::FocusFileTree => self.prepare_file_tree_focus(cx),
+            CoreCommand::BookmarkActive => self.bookmark_active_note(cx),
+            CoreCommand::RemoveActiveBookmark => self.remove_active_bookmark(cx),
+            CoreCommand::ShowBacklinks | CoreCommand::ShowOutline | CoreCommand::ShowProperties => {
+                self.right_visible = true;
+                self.status = "Side panes are shown on the right".to_owned();
+                cx.notify();
+            }
+            CoreCommand::ShowTags => {
+                self.left_visible = true;
+                self.sidebar_tab = SidebarTab::Tags;
+                self.pending_focus = Some(FocusTarget::Workspace);
+                cx.notify();
+            }
+            CoreCommand::ShowBookmarks => {
+                self.left_visible = true;
+                self.sidebar_tab = SidebarTab::Bookmarks;
+                self.pending_focus = Some(FocusTarget::Workspace);
+                cx.notify();
+            }
+            CoreCommand::OpenGraph => self.open_graph(cx),
+            CoreCommand::TogglePin => self.toggle_active_pin(cx),
+            CoreCommand::ToggleStackedTabs => self.toggle_stacked_tabs(cx),
+            CoreCommand::SaveWorkspace => self.save_workspace(cx),
+            CoreCommand::LoadWorkspace => self.load_workspace(cx),
+            CoreCommand::DailyNote => self.open_daily_note(0, cx),
+            CoreCommand::DailyPrevious => self.open_daily_step(DailyStep::Previous, cx),
+            CoreCommand::DailyNext => self.open_daily_step(DailyStep::Next, cx),
+            CoreCommand::RandomNote => self.open_random_note(cx),
+            CoreCommand::UniqueNote => self.create_unique_note(cx),
+            CoreCommand::FileRecovery => self.open_recovery(cx),
+            CoreCommand::SlidesStart => self.open_slides(cx),
+            CoreCommand::PopoutActive => self.open_popout(cx),
+            CoreCommand::NewFolder => self.open_dialog(DialogMode::NewFolder, cx),
+            CoreCommand::MoveFile => {
+                if let Some(note) = self.session.active_note().cloned() {
+                    self.open_dialog(DialogMode::Move(note), cx);
+                }
+            }
+            CoreCommand::DuplicateFile => {
+                if let Some(note) = self.session.active_note().cloned() {
+                    self.open_dialog(DialogMode::Duplicate(note), cx);
+                }
+            }
+            CoreCommand::Help => self.open_help(cx),
+            CoreCommand::GotoTab(index) => self.goto_tab(index, cx),
         }
     }
 
@@ -1605,11 +3025,31 @@ impl WorkspaceView {
         }
         let initial = match &mode {
             DialogMode::NewNote => "Untitled.md".to_owned(),
+            DialogMode::NewFolder => "New folder".to_owned(),
             DialogMode::Rename(note) => self
                 .session
                 .index()
                 .and_then(|index| index.note(note))
                 .map_or_else(String::new, |indexed| indexed.path().file_stem().to_owned()),
+            DialogMode::Move(note) => self
+                .session
+                .note_path(note)
+                .map_or_else(String::new, |path| path.as_str().to_owned()),
+            DialogMode::Duplicate(note) => {
+                self.session
+                    .note_path(note)
+                    .map_or_else(String::new, |path| {
+                        let stem = format!("{} copy", path.file_stem());
+                        path.with_file_stem(&stem).map_or_else(
+                            |_| path.as_str().to_owned(),
+                            |copy| copy.as_str().to_owned(),
+                        )
+                    })
+            }
+            DialogMode::SettingText(field) => self
+                .session
+                .vault_settings()
+                .map_or_else(String::new, |settings| field.value(settings)),
         };
         self.dialog_input
             .update(cx, |input, cx| input.load_content(initial, cx));
@@ -1625,6 +3065,67 @@ impl WorkspaceView {
             return;
         };
         self.open_dialog(DialogMode::Rename(note), cx);
+    }
+
+    fn apply_default_view(&mut self, tab: TabId) {
+        let view = if self
+            .session
+            .vault_settings()
+            .and_then(|settings| settings.app.default_view_mode.as_deref())
+            == Some("preview")
+        {
+            ViewMode::Preview
+        } else {
+            ViewMode::Source
+        };
+        if let Some(tab) = self.session.workspace_mut().tab_mut(tab) {
+            tab.set_view(view);
+        }
+    }
+
+    fn open_help(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
+        self.overlay = Overlay::Help;
+        self.pending_focus = Some(FocusTarget::Workspace);
+        cx.notify();
+    }
+
+    fn goto_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        let pane = self.session.workspace().focused_pane();
+        let Some(tab) = pane
+            .and_then(|pane| pane.tabs().get(index.saturating_sub(1)))
+            .map(Tab::id)
+        else {
+            self.status = format!("No tab #{index}");
+            cx.notify();
+            return;
+        };
+        let Some(note) = self
+            .session
+            .workspace()
+            .tab(tab)
+            .map(|tab| tab.note().clone())
+        else {
+            return;
+        };
+        self.activate_tab(tab, note, cx);
+    }
+
+    fn render_help(&self, cx: &mut Context<Self>) -> AnyElement {
+        let weak = cx.weak_entity();
+        let handler: crate::help::HelpHandler = Rc::new(move |target: String, app: &mut App| {
+            let _ = weak.update(app, move |this: &mut Self, cx| {
+                this.status = if target == crate::help::SANDBOX_TARGET {
+                    "Sandbox vaults are not implemented yet".to_owned()
+                } else {
+                    format!("Help: {target}")
+                };
+                cx.notify();
+            });
+        });
+        crate::help::render_help(&self.theme, &handler)
     }
 
     fn open_settings(&mut self, cx: &mut Context<Self>) {
@@ -1656,6 +3157,261 @@ impl WorkspaceView {
         })
         .detach();
         cx.notify();
+    }
+
+    fn open_graph(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        self.graph_view = None;
+        self.graph_subscription = None;
+        let Some(index) = self.session.index() else {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        };
+        let source = painit_core::graph::GraphSource::capture(index);
+        let root = self.session.vault_root().map(std::path::Path::to_path_buf);
+        let current = self
+            .session
+            .active_note()
+            .and_then(|note| index.note(note))
+            .map(|note| note.path().as_str().to_owned());
+        let theme = self.theme;
+        let view = cx.new(|cx| {
+            crate::graph_view::GraphView::new(cx, source, root.as_deref(), current, theme)
+        });
+        let subscription = cx.subscribe(
+            &view,
+            |this: &mut Self,
+             _entity,
+             event: &crate::graph_view::GraphEvent,
+             cx: &mut Context<Self>| match event {
+                crate::graph_view::GraphEvent::OpenNote(path) => {
+                    this.overlay = Overlay::None;
+                    match NotePath::parse(path) {
+                        Ok(path) => this.open_note(NoteId::from_path(&path), cx),
+                        Err(error) => {
+                            this.status = error.to_string();
+                            cx.notify();
+                        }
+                    }
+                }
+                crate::graph_view::GraphEvent::Close => {
+                    this.overlay = Overlay::None;
+                    this.pending_focus = Some(this.note_focus_target());
+                    this.status = this.session.status().to_owned();
+                    cx.notify();
+                }
+            },
+        );
+        self.graph_view = Some(view);
+        self.graph_subscription = Some(subscription);
+        self.overlay = Overlay::Graph;
+        self.pending_focus = Some(FocusTarget::Graph);
+        cx.notify();
+    }
+
+    fn open_graph_action(&mut self, _: &OpenGraph, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_graph(cx);
+    }
+
+    fn open_external(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf) else {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        };
+        let raw = path.to_string_lossy();
+        let file = raw.split_once('#').map_or_else(
+            || raw.as_ref().to_owned(),
+            |(file, _fragment)| file.to_owned(),
+        );
+        let file_path = PathBuf::from(&file);
+        let Some(kind) = external_kind(&file_path) else {
+            self.status = "Unsupported file type".to_owned();
+            cx.notify();
+            return;
+        };
+        let note = match NoteId::new(file.clone()) {
+            Ok(note) => note,
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        let title = file_path.file_stem().map_or_else(
+            || note.as_str().to_owned(),
+            |stem| stem.to_string_lossy().into_owned(),
+        );
+        let tab = match self.session.workspace_mut().open_note(note.clone(), title) {
+            Ok(tab) => tab,
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        match kind {
+            ExternalKind::Canvas => {
+                if !self.canvas_views.contains_key(&note) {
+                    let event_note = note.clone();
+                    let entity = cx.new(|cx| {
+                        crate::canvas_view::CanvasView::new(cx, file_path.clone(), root.clone())
+                    });
+                    let subscription = cx.subscribe(
+                        &entity,
+                        move |this: &mut Self,
+                              _entity,
+                              event: &crate::canvas_view::CanvasEvent,
+                              cx: &mut Context<Self>| match event {
+                            crate::canvas_view::CanvasEvent::Dirty(dirty) => {
+                                let change = TabDirty::from(*dirty);
+                                this.set_note_tabs_dirty(&event_note, change);
+                                this.track_external_dirty(&event_note, change);
+                                cx.notify();
+                            }
+                            crate::canvas_view::CanvasEvent::RequestSave => {
+                                let _saved = this.save_external(&event_note, cx);
+                            }
+                            crate::canvas_view::CanvasEvent::Close => {
+                                this.close_tab(tab, &event_note, cx);
+                            }
+                        },
+                    );
+                    self.canvas_views.insert(note.clone(), entity);
+                    self.external_subscriptions
+                        .insert(note.clone(), subscription);
+                }
+            }
+            ExternalKind::Bases => {
+                if !self.bases_views.contains_key(&note) {
+                    let event_note = note.clone();
+                    let entity = cx.new(|cx| {
+                        crate::bases_view::BasesView::new(cx, file_path.clone(), root.clone())
+                    });
+                    let subscription = cx.subscribe(
+                        &entity,
+                        move |this: &mut Self,
+                              _entity,
+                              event: &crate::bases_view::BasesEvent,
+                              cx: &mut Context<Self>| match event {
+                            crate::bases_view::BasesEvent::Dirty(dirty) => {
+                                let change = TabDirty::from(*dirty);
+                                this.set_note_tabs_dirty(&event_note, change);
+                                this.track_external_dirty(&event_note, change);
+                                cx.notify();
+                            }
+                            crate::bases_view::BasesEvent::RequestSave => {
+                                let _saved = this.save_external(&event_note, cx);
+                            }
+                            crate::bases_view::BasesEvent::Close => {
+                                this.close_tab(tab, &event_note, cx);
+                            }
+                        },
+                    );
+                    self.bases_views.insert(note.clone(), entity);
+                    self.external_subscriptions
+                        .insert(note.clone(), subscription);
+                }
+            }
+            ExternalKind::Pdf => {
+                if !self.pdf_views.contains_key(&note) {
+                    let entity = cx.new(|cx| {
+                        crate::rich::pdf_view::PdfView::new(cx, path.clone(), root.clone())
+                    });
+                    self.pdf_views.insert(note.clone(), entity);
+                }
+                if let Some(view) = self.pdf_views.get(&note).cloned()
+                    && let Some((_, fragment)) = path.to_string_lossy().split_once('#')
+                    && let Some(page) = painit_rich::pdf::parse_subpath(fragment).page
+                {
+                    view.update(cx, |view, cx| view.goto_page(page, cx));
+                }
+            }
+        }
+        self.file_selection = Some(note.clone());
+        self.overlay = Overlay::None;
+        self.pending_focus = Some(FocusTarget::External);
+        self.status = match kind {
+            ExternalKind::Canvas => "Canvas opened".to_owned(),
+            ExternalKind::Bases => "Base opened".to_owned(),
+            ExternalKind::Pdf => "PDF opened".to_owned(),
+        };
+        cx.notify();
+    }
+
+    fn save_external(&mut self, note: &NoteId, cx: &mut Context<Self>) -> bool {
+        let result = if let Some(view) = self.canvas_views.get(note) {
+            view.update(cx, crate::canvas_view::CanvasView::save)
+        } else if let Some(view) = self.bases_views.get(note) {
+            view.update(cx, crate::bases_view::BasesView::save)
+        } else {
+            return false;
+        };
+        match result {
+            Ok(()) => {
+                self.set_note_tabs_dirty(note, TabDirty::Clean);
+                self.track_external_dirty(note, TabDirty::Clean);
+                self.status = "Saved".to_owned();
+                true
+            }
+            Err(error) => {
+                self.status = error;
+                false
+            }
+        }
+    }
+
+    fn set_note_tabs_dirty(&mut self, note: &NoteId, change: TabDirty) {
+        let tab_ids = self.session.workspace().find_tabs_by_note(note);
+        for tab in tab_ids {
+            if let Some(tab) = self.session.workspace_mut().tab_mut(tab) {
+                if change.is_dirty() {
+                    tab.mark_modified();
+                } else {
+                    tab.mark_clean();
+                }
+            }
+        }
+    }
+
+    fn track_external_dirty(&mut self, note: &NoteId, change: TabDirty) {
+        if change.is_dirty() {
+            self.dirty_externals.insert(note.clone());
+        } else {
+            self.dirty_externals.remove(note);
+        }
+    }
+
+    fn render_external(&self, note: &NoteId) -> Option<AnyElement> {
+        self.canvas_views
+            .get(note)
+            .map(|view| view.clone().into_any_element())
+            .or_else(|| {
+                self.bases_views
+                    .get(note)
+                    .map(|view| view.clone().into_any_element())
+            })
+            .or_else(|| {
+                self.pdf_views
+                    .get(note)
+                    .map(|view| view.clone().into_any_element())
+            })
+            .map(|content| {
+                div()
+                    .id(SharedString::from(format!("external-{}", note.as_str())))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(content)
+                    .into_any_element()
+            })
     }
 
     fn submit_dialog(&mut self, content: String, cx: &mut Context<Self>) {
@@ -1694,12 +3450,58 @@ impl WorkspaceView {
                     }
                 }
             }
+            Overlay::Dialog(DialogMode::NewFolder) => {
+                self.overlay = Overlay::None;
+                match self.session.create_folder(&value) {
+                    Ok(()) => {
+                        self.status = format!("Created folder {value}");
+                        self.pending_focus = Some(self.note_focus_target());
+                    }
+                    Err(error) => self.status = error.to_string(),
+                }
+                cx.notify();
+            }
+            Overlay::Dialog(DialogMode::Move(note)) => match NotePath::parse(&value) {
+                Ok(path) => self.rename_note(&note, path, cx),
+                Err(error) => {
+                    self.status = error.to_string();
+                    cx.notify();
+                }
+            },
+            Overlay::Dialog(DialogMode::Duplicate(note)) => match NotePath::parse(&value) {
+                Ok(path) => self.duplicate_note(&note, path, cx),
+                Err(error) => {
+                    self.status = error.to_string();
+                    cx.notify();
+                }
+            },
+            Overlay::Dialog(DialogMode::SettingText(field)) => {
+                self.overlay = Overlay::None;
+                let Some(mut settings) = self.session.vault_settings().cloned() else {
+                    self.status = "Open a vault to change settings".to_owned();
+                    cx.notify();
+                    return;
+                };
+                field.apply(&mut settings, value);
+                match self.session.update_vault_settings(settings) {
+                    Ok(()) => self.status = "Settings saved".to_owned(),
+                    Err(error) => self.status = error.to_string(),
+                }
+                self.pending_focus = Some(self.note_focus_target());
+                cx.notify();
+            }
             Overlay::None
             | Overlay::Welcome
             | Overlay::Palette(_)
+            | Overlay::Graph
             | Overlay::Settings
             | Overlay::Conflict
-            | Overlay::ConfirmUnsaved(_) => {}
+            | Overlay::ConfirmUnsaved(_)
+            | Overlay::FileMenu(_)
+            | Overlay::ConfirmDelete(_)
+            | Overlay::Recovery
+            | Overlay::Slides
+            | Overlay::Help => {}
         }
     }
 
@@ -2059,6 +3861,33 @@ impl WorkspaceView {
             FocusTarget::Settings => self.settings_focus.clone(),
             FocusTarget::Conflict => self.conflict_focus.clone(),
             FocusTarget::FileTree => self.file_tree_focus.clone(),
+            FocusTarget::Graph => self.graph_view.as_ref().map_or_else(
+                || self.workspace_focus.clone(),
+                |view| view.read(cx).focus_handle(cx),
+            ),
+            FocusTarget::External => self
+                .session
+                .active_note()
+                .and_then(|note| {
+                    self.canvas_views
+                        .get(note)
+                        .map(|view| view.read(cx).focus_handle(cx))
+                        .or_else(|| {
+                            self.bases_views
+                                .get(note)
+                                .map(|view| view.read(cx).focus_handle(cx))
+                        })
+                        .or_else(|| {
+                            self.pdf_views
+                                .get(note)
+                                .map(|view| view.read(cx).focus_handle(cx))
+                        })
+                })
+                .unwrap_or_else(|| self.workspace_focus.clone()),
+            FocusTarget::Slides => self.slides_view.as_ref().map_or_else(
+                || self.workspace_focus.clone(),
+                |view| view.read(cx).focus_handle(cx),
+            ),
         };
         window.focus(&handle, cx);
     }
@@ -2119,6 +3948,13 @@ impl WorkspaceView {
     /// Focus target for the active note: the source editor, or the workspace
     /// root when the focused tab renders a non-editable preview.
     fn note_focus_target(&self) -> FocusTarget {
+        if self
+            .session
+            .active_note()
+            .is_some_and(|note| external_kind(std::path::Path::new(note.as_str())).is_some())
+        {
+            return FocusTarget::External;
+        }
         focus_target_for_view(self.session.workspace().focused_tab().map(Tab::view))
     }
 
@@ -2346,7 +4182,11 @@ impl WorkspaceView {
             .clone()
             .or_else(|| self.session.active_note().cloned());
         if let Some(note) = note {
-            self.open_note(note, cx);
+            if external_kind(std::path::Path::new(note.as_str())).is_some() {
+                self.open_external(PathBuf::from(note.as_str()), cx);
+            } else {
+                self.open_note(note, cx);
+            }
         }
     }
 
@@ -2434,101 +4274,242 @@ impl WorkspaceView {
         self.open_settings(cx);
     }
 
-    fn accept_link(&mut self, _: &AcceptLink, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.block_for_overlay(cx) {
-            return;
-        }
-        let Some((query, start)) = self.pending_link_query(cx) else {
-            self.editor
-                .update(cx, |editor, cx| editor.insert_text("    ", cx));
-            return;
-        };
-        let completions = self.link_completions(&query);
-        let Some(note) = completions.get(self.link_index).cloned() else {
-            self.editor
-                .update(cx, |editor, cx| editor.insert_text("    ", cx));
-            return;
-        };
-        let Some(target) = self
-            .session
-            .index()
-            .and_then(|index| index.note(&note))
-            .map(|indexed| indexed.path().link_target().to_owned())
-        else {
-            return;
-        };
-        let cursor = self.editor.read(cx).cursor_offset();
-        let replacement = format!("[[{target}]]");
-        self.editor.update(cx, |editor, cx| {
-            editor.replace_text_at(start..cursor, &replacement, cx);
-        });
-        self.link_index = 0;
-        cx.notify();
+    fn suggest_accept(&mut self, _: &SuggestAccept, _window: &mut Window, cx: &mut Context<Self>) {
+        self.accept_suggestion(SuggestAcceptKind::Whole, cx);
     }
 
-    fn accept_link_at(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some((query, start)) = self.pending_link_query(cx) else {
-            return;
-        };
-        let completions = self.link_completions(&query);
-        let Some(note) = completions.get(index).cloned() else {
-            return;
-        };
-        let Some(target) = self
-            .session
-            .index()
-            .and_then(|index| index.note(&note))
-            .map(|indexed| indexed.path().link_target().to_owned())
-        else {
-            return;
-        };
-        let cursor = self.editor.read(cx).cursor_offset();
-        let replacement = format!("[[{target}]]");
-        self.editor.update(cx, |editor, cx| {
-            editor.replace_text_at(start..cursor, &replacement, cx);
-        });
-        self.link_index = 0;
-        cx.notify();
+    fn suggest_accept_inside(
+        &mut self,
+        _: &SuggestAcceptInside,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.accept_suggestion(SuggestAcceptKind::Inside, cx);
     }
 
-    fn pending_link_query(&self, cx: &App) -> Option<(String, usize)> {
+    fn suggest_typed(&mut self, _: &SuggestTyped, _window: &mut Window, cx: &mut Context<Self>) {
+        self.accept_suggestion(SuggestAcceptKind::Typed, cx);
+    }
+
+    fn suggest_up(&mut self, _: &SuggestUp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_suggestion(-1, cx);
+    }
+
+    fn suggest_down(&mut self, _: &SuggestDown, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_suggestion(1, cx);
+    }
+
+    fn bookmark_active_action(
+        &mut self,
+        _: &BookmarkActive,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.bookmark_active_note(cx);
+    }
+
+    fn remove_bookmark_action(
+        &mut self,
+        _: &RemoveBookmark,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.remove_active_bookmark(cx);
+    }
+
+    fn show_backlinks_action(
+        &mut self,
+        _: &ShowBacklinks,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.execute_core(CoreCommand::ShowBacklinks, cx);
+    }
+
+    fn show_outline_action(
+        &mut self,
+        _: &ShowOutline,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.execute_core(CoreCommand::ShowOutline, cx);
+    }
+
+    fn show_tags_action(&mut self, _: &ShowTags, _window: &mut Window, cx: &mut Context<Self>) {
+        self.execute_core(CoreCommand::ShowTags, cx);
+    }
+
+    fn show_properties_action(
+        &mut self,
+        _: &ShowProperties,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.execute_core(CoreCommand::ShowProperties, cx);
+    }
+
+    fn show_bookmarks_action(
+        &mut self,
+        _: &ShowBookmarks,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.execute_core(CoreCommand::ShowBookmarks, cx);
+    }
+
+    /// Returns the cursor's line, its byte offset in the note, and the cursor
+    /// column on that line.
+    fn suggest_line(&self, cx: &App) -> Option<(String, usize, usize)> {
         if self.session.workspace().focused_tab().map(Tab::view) != Some(ViewMode::Source) {
             return None;
         }
         let editor = self.editor.read(cx);
-        extract_pending_link_query(editor.content(), editor.cursor_offset())
-            .map(|(query, start)| (query.to_owned(), start))
+        let content = editor.content();
+        let cursor = editor.cursor_offset();
+        let line_start = content
+            .get(..cursor)
+            .and_then(|before| before.rfind('\n'))
+            .map_or(0, |index| index.saturating_add(1));
+        let line_end = content
+            .get(cursor..)
+            .and_then(|after| after.find('\n'))
+            .map_or(content.len(), |index| cursor.saturating_add(index));
+        let line = content.get(line_start..line_end)?.to_owned();
+        Some((line, line_start, cursor.saturating_sub(line_start)))
     }
 
-    /// Refreshes the cached wikilink completion list for the current query.
-    ///
-    /// Rendering previously re-ran `quick_switch` on every frame while a
-    /// `[[wikilink` was being typed, which scanned the whole note index.
-    fn refresh_link_completions(&mut self, cx: &Context<Self>) {
-        let Some((query, start)) = self.pending_link_query(cx) else {
-            self.pending_link = None;
-            if self.link_cache.key.is_some() {
-                self.link_cache.key = None;
-                self.link_cache.completions.clear();
-            }
+    /// Recomputes the `[[`, `![[` or `#` suggestion list for the caret.
+    fn refresh_suggestions(&mut self, cx: &Context<Self>) {
+        match self.compute_suggestions(cx) {
+            Some(next) => self.suggest_popover.set_rows(next),
+            None => self.suggest_popover.clear(),
+        }
+    }
+
+    /// Returns the suggestion rows for the caret, if a suggester fired.
+    fn compute_suggestions(&self, cx: &Context<Self>) -> Option<Vec<Suggestion>> {
+        let (line, _, column) = self.suggest_line(cx)?;
+        let triggered = suggest::trigger(&line, column)?;
+        let index = self.session.index()?;
+        let source = self
+            .session
+            .active_note()
+            .and_then(|note| index.note(note))
+            .map(|note| note.path().clone())?;
+        let vault = SuggestVault {
+            index,
+            source: &source,
+        };
+        Some(suggest::suggestions(&triggered, &vault))
+    }
+
+    /// Accepts the selected suggestion, or performs the key's normal editor
+    /// action when no suggestion popup is open.
+    fn accept_suggestion(&mut self, accept: SuggestAcceptKind, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        if self.suggest_popover.is_empty() {
+            let text = match accept {
+                SuggestAcceptKind::Inside => self.session.vault_settings().map_or_else(
+                    || "    ".to_owned(),
+                    crate::backend::VaultSettings::editor_indent,
+                ),
+                SuggestAcceptKind::Whole | SuggestAcceptKind::Typed => "\n".to_owned(),
+            };
+            self.editor
+                .update(cx, |editor, cx| editor.insert_text(&text, cx));
+            return;
+        }
+        self.accept_suggestion_at(self.suggest_popover.selected(), accept, cx);
+    }
+
+    /// Accepts the suggestion at `index`.
+    fn accept_suggestion_at(
+        &mut self,
+        index: usize,
+        accept: SuggestAcceptKind,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((line, line_start, column)) = self.suggest_line(cx) else {
             return;
         };
-        let key = LinkCompletionCacheKey {
-            index: self
-                .session
-                .index()
-                .map(|_| IndexCacheKey::from_vault_key(self.session.cache_key())),
-            query: query.clone(),
+        let Some(triggered) = suggest::trigger(&line, column) else {
+            return;
         };
-        if self.link_cache.key.as_ref() != Some(&key) {
-            self.link_cache.completions = self.session.quick_switch(&key.query, 8);
-            self.link_cache.key = Some(key);
-        }
-        self.pending_link = Some((query, start));
+        let Some(item) = self.suggest_popover.row(index).map(|row| row.item.clone()) else {
+            return;
+        };
+        let Some(vault_index) = self.session.index() else {
+            return;
+        };
+        let Some(source) = self
+            .session
+            .active_note()
+            .and_then(|note| vault_index.note(note))
+            .map(|note| note.path().clone())
+        else {
+            return;
+        };
+        let settings = self.session.vault_settings();
+        let options = SuggestOptions {
+            format: LinkFormat::from_config(
+                settings.and_then(|settings| settings.app.new_link_format.as_deref()),
+            ),
+            markdown_links: settings
+                .and_then(|settings| settings.app.use_markdown_links)
+                .unwrap_or(false),
+        };
+        let vault = SuggestVault {
+            index: vault_index,
+            source: &source,
+        };
+        let insertion = suggest::insert(&triggered, &item, accept, &vault, options);
+        let start = line_start.saturating_add(triggered.range.start);
+        let end = line_start
+            .saturating_add(triggered.range.end)
+            .saturating_add(insertion.consume);
+        let cursor = start.saturating_add(insertion.cursor);
+        self.editor.update(cx, |editor, cx| {
+            editor.replace_text_at(start..end, &insertion.text, cx);
+            editor.set_selection(cursor, cursor, cx);
+        });
+        self.suggest_popover.clear();
+        cx.notify();
     }
 
-    fn link_completions(&self, query: &str) -> Vec<NoteId> {
-        self.session.quick_switch(query, 8)
+    /// Moves the selected suggestion, or the caret when no popup is open.
+    fn move_suggestion(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if self.suggest_popover.is_empty() {
+            self.move_caret_vertically(delta, cx);
+            return;
+        }
+        self.suggest_popover.select(delta);
+        cx.notify();
+    }
+
+    /// Moves the caret one line up or down.
+    fn move_caret_vertically(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let position = editor.cursor_position();
+        let content = editor.content();
+        let line_count = u32::try_from(content.lines().count().max(1)).unwrap_or(u32::MAX);
+        let line = if delta < 0 {
+            position.line.saturating_sub(1).max(1)
+        } else {
+            position.line.saturating_add(1).min(line_count)
+        };
+        let target = content
+            .lines()
+            .nth(usize::try_from(line.saturating_sub(1)).unwrap_or(0))
+            .unwrap_or_default();
+        let column = u32::try_from(target.chars().count().saturating_add(1))
+            .unwrap_or(u32::MAX)
+            .min(position.column.max(1));
+        self.editor.update(cx, |editor, cx| {
+            editor.set_cursor_position(painit_core::CursorPosition { line, column }, cx);
+        });
+        cx.notify();
     }
 
     // ------------------------------------------------------------------
@@ -2610,6 +4591,17 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    fn sidebar_bookmarks_clicked(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_tab = SidebarTab::Bookmarks;
+        self.redirect_sidebar_focus(window, cx);
+        cx.notify();
+    }
+
     fn close_settings_clicked(
         &mut self,
         _: &ClickEvent,
@@ -2645,6 +4637,24 @@ impl WorkspaceView {
         self.overlay = Overlay::None;
         match action {
             UnsavedAction::CloseTab { tab, note } => {
+                if self.canvas_views.contains_key(&note) || self.bases_views.contains_key(&note) {
+                    if self.save_external(&note, cx) {
+                        let closed_kind = if self.loaded_tab == Some(tab) {
+                            ClosedTabKind::Active
+                        } else {
+                            ClosedTabKind::Background
+                        };
+                        let _removed = self.session.close_tab(tab);
+                        self.finish_close_tab(&note, closed_kind, cx);
+                        self.status = "Saved and closed tab".to_owned();
+                    }
+                    if self.pending_focus.is_none() {
+                        self.pending_focus = Some(self.note_focus_target());
+                    }
+                    cx.notify();
+                    return;
+                }
+                let _snapshotted = self.session.save_recovery_snapshot(&note);
                 match self.session.save_note(&note, SaveMode::CheckConflict) {
                     Ok(SaveOutcome::Saved(_)) => {
                         let closed_kind = if self.loaded_tab == Some(tab) {
@@ -2694,7 +4704,25 @@ impl WorkspaceView {
     }
 
     fn save_all_dirty_notes(&mut self, cx: &mut Context<Self>) -> bool {
+        let dirty_external: Vec<NoteId> = self
+            .canvas_views
+            .iter()
+            .filter(|(_, view)| view.read(cx).is_dirty())
+            .map(|(note, _)| note.clone())
+            .chain(
+                self.bases_views
+                    .iter()
+                    .filter(|(_, view)| view.read(cx).is_dirty())
+                    .map(|(note, _)| note.clone()),
+            )
+            .collect();
+        for note in dirty_external {
+            if !self.save_external(&note, cx) {
+                return false;
+            }
+        }
         for note in self.session.dirty_notes() {
+            let _snapshotted = self.session.save_recovery_snapshot(&note);
             match self.session.save_note(&note, SaveMode::CheckConflict) {
                 Ok(SaveOutcome::Saved(_)) => {}
                 Ok(SaveOutcome::Conflict {
@@ -2721,7 +4749,7 @@ impl WorkspaceView {
                 }
             }
         }
-        !self.session.has_dirty_notes()
+        !self.has_unsaved_changes()
     }
 
     fn confirm_unsaved_discard(
@@ -2794,7 +4822,7 @@ impl WorkspaceView {
     /// Returns whether any open draft has unsaved edits.
     #[must_use]
     pub fn has_unsaved_changes(&self) -> bool {
-        self.session.has_dirty_notes()
+        self.session.has_dirty_notes() || !self.dirty_externals.is_empty()
     }
 
     /// Returns whether an external-edit conflict dialog is currently active.
@@ -2808,7 +4836,7 @@ impl WorkspaceView {
         if self.block_for_conflict(cx) {
             return;
         }
-        if !self.session.has_dirty_notes() {
+        if !self.has_unsaved_changes() {
             return;
         }
         self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::CloseWindow);
@@ -2937,22 +4965,31 @@ impl WorkspaceView {
             return div().into_any_element();
         };
         match row {
-            FileTreeRow::Directory(directory) => div()
-                .id(SharedString::from(format!("file-dir-{directory}")))
-                .min_h(px(ROW_HEIGHT))
-                .mb(px(ROW_GAP))
-                .flex()
-                .items_center()
-                .py(px(4.0))
-                .px(px(8.0))
-                .rounded(px(RADIUS_M))
-                .text_size(px(FONT_UI_SMALL))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme.muted)
-                .child(directory.clone())
-                .into_any_element(),
+            FileTreeRow::Directory(directory) => {
+                let target = directory.clone();
+                div()
+                    .id(SharedString::from(format!("file-dir-{directory}")))
+                    .min_h(px(ROW_HEIGHT))
+                    .mb(px(ROW_GAP))
+                    .flex()
+                    .items_center()
+                    .py(px(4.0))
+                    .px(px(8.0))
+                    .rounded(px(RADIUS_M))
+                    .text_size(px(FONT_UI_SMALL))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.muted)
+                    .on_drop(cx.listener(move |this, drag: &FileDrag, _window, cx| {
+                        this.move_note_to_directory(&drag.note, &target, cx);
+                    }))
+                    .drag_over::<FileDrag>(move |style, _drag, _window, _cx| style.bg(theme.hover))
+                    .child(directory.clone())
+                    .into_any_element()
+            }
             FileTreeRow::Note { path, note, title } => {
                 let target = note.clone();
+                let menu_target = note.clone();
+                let drag_target = note.clone();
                 let selected = self.file_selection.as_ref() == Some(note);
                 div()
                     .id(SharedString::from(format!("file-{}", path.as_str())))
@@ -2982,7 +5019,73 @@ impl WorkspaceView {
                         window.focus(&this.file_tree_focus, cx);
                         this.open_note(target.clone(), cx);
                     }))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.file_selection = Some(menu_target.clone());
+                            this.overlay = Overlay::FileMenu(menu_target.clone());
+                            this.pending_focus = Some(FocusTarget::Workspace);
+                            cx.notify();
+                        }),
+                    )
+                    .on_drag(
+                        FileDrag {
+                            note: drag_target,
+                            label: title.clone().into(),
+                        },
+                        move |drag, _offset, _window, cx| {
+                            cx.new(|_| FileDragGhost {
+                                label: drag.label.clone(),
+                                theme,
+                            })
+                        },
+                    )
                     .child(title.clone())
+                    .into_any_element()
+            }
+            FileTreeRow::External {
+                path,
+                note,
+                title,
+                canvas,
+            } => {
+                let target = note.clone();
+                let file = PathBuf::from(path);
+                let selected = self.file_selection.as_ref() == Some(note);
+                let label = if *canvas {
+                    format!("▦ {title}")
+                } else {
+                    format!("▤ {title}")
+                };
+                div()
+                    .id(SharedString::from(format!("file-{path}")))
+                    .min_h(px(ROW_HEIGHT))
+                    .mb(px(ROW_GAP))
+                    .flex()
+                    .items_center()
+                    .pl(px(24.0))
+                    .pr(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(RADIUS_M))
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(if selected {
+                        theme.foreground
+                    } else {
+                        theme.muted
+                    })
+                    .bg(if selected {
+                        theme.selected
+                    } else {
+                        theme.panel
+                    })
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    .on_click(cx.listener(move |this, _event, window, cx| {
+                        this.file_selection = Some(target.clone());
+                        window.focus(&this.file_tree_focus, cx);
+                        this.open_external(file.clone(), cx);
+                    }))
+                    .child(label)
                     .into_any_element()
             }
         }
@@ -3138,12 +5241,23 @@ impl WorkspaceView {
                             TabState::Inactive
                         },
                         cx.listener(Self::sidebar_tags_clicked),
+                    ))
+                    .child(self.sidebar_tab_button(
+                        "sidebar-bookmarks",
+                        "Marks",
+                        if self.sidebar_tab == SidebarTab::Bookmarks {
+                            TabState::Active
+                        } else {
+                            TabState::Inactive
+                        },
+                        cx.listener(Self::sidebar_bookmarks_clicked),
                     )),
             );
         let content = match self.sidebar_tab {
             SidebarTab::Files => self.render_file_tree(cx),
             SidebarTab::Search => self.render_search(cx),
             SidebarTab::Tags => self.render_tags(cx),
+            SidebarTab::Bookmarks => self.render_bookmarks(cx),
         };
         sidebar = sidebar.child(content);
         sidebar.into_any_element()
@@ -3178,28 +5292,59 @@ impl WorkspaceView {
             match self.sidebar_tab {
                 SidebarTab::Files => {
                     if self.sidebar_cache.file_tree.key != Some(index_key) {
-                        let mut groups: BTreeMap<String, Vec<NotePath>> = BTreeMap::new();
+                        let mut groups: BTreeMap<String, Vec<FileTreeRow>> = BTreeMap::new();
                         for path in self.session.note_paths() {
                             let parent = path.parent().unwrap_or_default().to_owned();
-                            groups.entry(parent).or_default().push(path);
+                            let note = NoteId::from_path(&path);
+                            let title = self
+                                .session
+                                .index()
+                                .and_then(|index| index.note(&note))
+                                .map_or_else(
+                                    || path.file_stem().to_owned(),
+                                    |indexed| indexed.title().to_owned(),
+                                );
+                            groups.entry(parent).or_default().push(FileTreeRow::Note {
+                                path,
+                                note,
+                                title,
+                            });
+                        }
+                        if let Some(index) = self.session.index() {
+                            for attachment in index.attachments() {
+                                let path = std::path::Path::new(attachment);
+                                let Some(kind) = external_kind(path) else {
+                                    continue;
+                                };
+                                let Ok(note) = NoteId::new(attachment.to_owned()) else {
+                                    continue;
+                                };
+                                let title = path.file_stem().map_or_else(
+                                    || attachment.to_owned(),
+                                    |stem| stem.to_string_lossy().into_owned(),
+                                );
+                                let parent = path
+                                    .parent()
+                                    .map(|parent| parent.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                groups
+                                    .entry(parent)
+                                    .or_default()
+                                    .push(FileTreeRow::External {
+                                        path: attachment.to_owned(),
+                                        note,
+                                        title,
+                                        canvas: kind == ExternalKind::Canvas,
+                                    });
+                            }
                         }
                         let mut rows = Vec::new();
-                        for (directory, paths) in groups {
+                        for (directory, mut entries) in groups {
+                            entries.sort_by_key(file_tree_row_title);
                             if !directory.is_empty() {
                                 rows.push(FileTreeRow::Directory(directory));
                             }
-                            for path in paths {
-                                let note = NoteId::from_path(&path);
-                                let title = self
-                                    .session
-                                    .index()
-                                    .and_then(|index| index.note(&note))
-                                    .map_or_else(
-                                        || path.file_stem().to_owned(),
-                                        |indexed| indexed.title().to_owned(),
-                                    );
-                                rows.push(FileTreeRow::Note { path, note, title });
-                            }
+                            rows.extend(entries);
                         }
                         self.sidebar_cache.file_tree.rows = rows;
                         self.sidebar_cache.file_tree.key = Some(index_key);
@@ -3212,38 +5357,75 @@ impl WorkspaceView {
                         tag_filter: self.tag_filter.clone(),
                     };
                     if self.sidebar_cache.search.key.as_ref() != Some(&search_key) {
-                        let mut query = SearchQuery::new(search_key.query.clone()).with_limit(50);
+                        let mut query = FullTextQuery::new(search_key.query.clone()).with_limit(50);
                         if let Some(tag) = &search_key.tag_filter {
                             query = query.with_tag(tag);
                         }
-                        self.sidebar_cache.search.hits = self.session.search(&query);
+                        self.sidebar_cache.search.hits = self.session.search_full_text(&query);
                         self.sidebar_cache.search.key = Some(search_key);
                     }
                 }
                 SidebarTab::Tags => {
                     if self.sidebar_cache.tags.key != Some(index_key) {
-                        self.sidebar_cache.tags.tags = self.session.tags();
+                        let tags = self.session.tags();
+                        self.sidebar_cache.tags.tree = tag_tree(tags.iter().cloned());
+                        self.sidebar_cache.tags.tags = tags;
                         self.sidebar_cache.tags.key = Some(index_key);
                     }
                 }
+                SidebarTab::Bookmarks => {}
             }
         }
 
         let active = self.session.active_note().cloned();
-        match active {
+        match active.as_ref() {
             Some(note) => {
                 let key = BacklinkCacheKey {
                     index: index_key,
                     note: note.clone(),
                 };
                 if self.sidebar_cache.backlinks.key.as_ref() != Some(&key) {
-                    self.sidebar_cache.backlinks.backlinks = self.session.backlinks(&note);
+                    self.sidebar_cache.backlinks.backlinks = self.session.backlinks(note);
                     self.sidebar_cache.backlinks.key = Some(key);
+                }
+                let revision = self.session.note_revision(note);
+                let mention_key = MentionCacheKey {
+                    index: index_key,
+                    note: note.clone(),
+                    revision,
+                };
+                if self.sidebar_cache.mentions.key.as_ref() != Some(&mention_key) {
+                    if let Some(index) = self.session.index() {
+                        self.sidebar_cache.mentions.incoming = unlinked_incoming(index, note);
+                        self.sidebar_cache.mentions.outgoing = unlinked_outgoing(index, note);
+                    }
+                    self.sidebar_cache.mentions.key = Some(mention_key);
+                }
+                let stale_document = self
+                    .pane_document
+                    .as_ref()
+                    .is_none_or(|cached| cached.note != *note || cached.revision != revision);
+                if stale_document && let Some(content) = self.session.note_content(note) {
+                    let title = self
+                        .session
+                        .note_title(note)
+                        .unwrap_or_else(|| note.as_str());
+                    let document = painit_core::Document::parse(content, title);
+                    self.pane_document = Some(PaneDocument {
+                        note: note.clone(),
+                        revision,
+                        rows: property_rows(&document.frontmatter),
+                        outline: outline(&document),
+                    });
                 }
             }
             None => {
                 self.sidebar_cache.backlinks.key = None;
                 self.sidebar_cache.backlinks.backlinks.clear();
+                self.sidebar_cache.mentions.key = None;
+                self.sidebar_cache.mentions.incoming = MentionSection::default();
+                self.sidebar_cache.mentions.outgoing.clear();
+                self.pane_document = None;
             }
         }
     }
@@ -3375,37 +5557,48 @@ impl WorkspaceView {
             );
         }
         for hit in hits {
-            let note = hit.note.clone();
+            let note = hit.id.clone();
             let title = hit.title.clone();
-            let detail = hit
-                .snippet
-                .clone()
-                .unwrap_or_else(|| format!("{:?}", hit.matched_field));
-            results = results.child(
-                div()
-                    .id(SharedString::from(format!("search-{}", note.as_str())))
-                    .flex()
-                    .flex_col()
-                    .p(px(5.0))
-                    .rounded(px(RADIUS_M))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover))
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        this.open_note(note.clone(), cx);
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(FONT_UI_SMALL))
-                            .text_color(theme.foreground)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(FONT_UI_SMALLER))
-                            .text_color(theme.muted)
-                            .child(detail),
-                    ),
-            );
+            let name_ranges = hit.name_ranges.clone();
+            let lines = hit.lines.clone();
+            let field = search_field_label(hit.matched_field);
+            let mut row = div()
+                .id(SharedString::from(format!("search-{}", note.as_str())))
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .p(px(5.0))
+                .rounded(px(RADIUS_M))
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.hover))
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.open_note(note.clone(), cx);
+                }))
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SMALL))
+                        .text_color(theme.foreground)
+                        .child(highlighted_text(&title, &name_ranges, theme.accent)),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.muted)
+                        .child(field),
+                );
+            for line in lines {
+                row = row.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(4.0))
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.muted)
+                        .child(format!("{}:", line.line))
+                        .child(highlighted_text(&line.snippet, &line.ranges, theme.link)),
+                );
+            }
+            results = results.child(row);
         }
         panel = panel.child(results);
         panel.into_any_element()
@@ -3413,7 +5606,7 @@ impl WorkspaceView {
 
     fn render_tags(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let tags = &self.sidebar_cache.tags.tags;
+        let tree = &self.sidebar_cache.tags.tree;
         let mut list = div()
             .id("tag-list")
             .flex()
@@ -3422,7 +5615,7 @@ impl WorkspaceView {
             .overflow_y_scroll()
             .p(px(6.0))
             .gap(px(2.0));
-        if tags.is_empty() {
+        if tree.is_empty() {
             list = list.child(
                 div()
                     .text_size(px(FONT_UI_SMALL))
@@ -3430,39 +5623,295 @@ impl WorkspaceView {
                     .child("No tags yet"),
             );
         }
-        for (tag, count) in tags {
-            let filter = tag.clone();
-            list = list.child(
+        for node in tree {
+            list = list.children(self.render_tag_node(node, 0, cx));
+        }
+        list.into_any_element()
+    }
+
+    /// Renders one tag tree node and its children.
+    fn render_tag_node(
+        &self,
+        node: &TagNode,
+        depth: usize,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let theme = self.theme;
+        let full = node.full.clone();
+        let mut rows = vec![
+            div()
+                .id(SharedString::from(format!("tag-{}", node.full)))
+                .flex()
+                .flex_row()
+                .justify_between()
+                .pl(px(f32::mul_add(
+                    f32::from(u16::try_from(depth).unwrap_or(0)),
+                    12.0,
+                    6.0,
+                )))
+                .pr(px(6.0))
+                .py(px(3.0))
+                .rounded(px(RADIUS_M))
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.hover))
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.tag_filter = Some(full.clone());
+                    this.sidebar_tab = SidebarTab::Search;
+                    this.pending_focus = Some(FocusTarget::Search);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SMALL))
+                        .text_color(theme.accent)
+                        .child(format!("#{}", node.name)),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.muted)
+                        .child(node.count.to_string()),
+                )
+                .into_any_element(),
+        ];
+        for child in &node.children {
+            rows.extend(self.render_tag_node(child, depth.saturating_add(1), cx));
+        }
+        rows
+    }
+
+    fn render_bookmarks(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let items = self
+            .session
+            .vault_settings()
+            .map_or_else(Vec::new, |settings| settings.bookmarks.items.clone());
+        let rows = bookmark_rows(&items, &self.bookmark_collapsed, "");
+        let mut list = div()
+            .id("bookmark-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .p(px(6.0))
+            .gap(px(1.0))
+            .child(
                 div()
-                    .id(SharedString::from(format!("tag-{tag}")))
                     .flex()
                     .flex_row()
+                    .items_center()
                     .justify_between()
-                    .px(px(6.0))
-                    .py(px(3.0))
-                    .rounded(px(RADIUS_M))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover))
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        this.tag_filter = Some(filter.clone());
-                        this.sidebar_tab = SidebarTab::Search;
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(FONT_UI_SMALL))
-                            .text_color(theme.accent)
-                            .child(format!("#{tag}")),
-                    )
+                    .pb(px(4.0))
                     .child(
                         div()
                             .text_size(px(FONT_UI_SMALLER))
                             .text_color(theme.muted)
-                            .child(count.to_string()),
-                    ),
+                            .child("Bookmarks"),
+                    )
+                    .child(self.action_button(
+                        "bookmark-active",
+                        "Bookmark note",
+                        cx.listener(|this, _event, _window, cx| {
+                            this.bookmark_active_note(cx);
+                        }),
+                    )),
+            );
+        if rows.is_empty() {
+            list = list.child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child("Bookmark the active note to keep it here"),
             );
         }
+        for row in &rows {
+            list = list.child(self.render_bookmark_row(row, cx));
+        }
         list.into_any_element()
+    }
+
+    /// Renders one bookmark row.
+    fn render_bookmark_row(&self, row: &BookmarkRow, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let depth = f32::from(u16::try_from(row.depth).unwrap_or(0));
+        let item = row.item.clone();
+        let at = row.at.clone();
+        let key = row.key.clone();
+        let group = item.kind() == "group";
+        let label = item.display_title();
+        let mut line = div()
+            .id(SharedString::from(format!("bookmark-{}", row.key)))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .pl(px(f32::mul_add(depth, 12.0, 6.0)))
+            .pr(px(4.0))
+            .py(px(3.0))
+            .rounded(px(RADIUS_M))
+            .text_size(px(FONT_UI_SMALL))
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover));
+        line = line.child(div().w(px(12.0)).text_color(theme.muted).child(if group {
+            if row.collapsed { "▸" } else { "▾" }
+        } else {
+            bookmark_icon(item.kind())
+        }));
+        if group {
+            line = line
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    if this.bookmark_collapsed.contains(&key) {
+                        this.bookmark_collapsed.remove(&key);
+                    } else {
+                        this.bookmark_collapsed.insert(key.clone());
+                    }
+                    cx.notify();
+                }))
+                .child(div().flex_1().text_color(theme.foreground).child(label));
+        } else {
+            line = line.child(
+                div()
+                    .id(SharedString::from(format!("bookmark-open-{}", row.key)))
+                    .flex_1()
+                    .text_color(theme.foreground)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.open_bookmark(&item, cx);
+                    }))
+                    .child(label),
+            );
+            line = line.child(
+                div()
+                    .id(SharedString::from(format!("bookmark-remove-{}", row.key)))
+                    .px(px(4.0))
+                    .text_color(theme.faint)
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(theme.danger))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.remove_bookmark_at(&at, cx);
+                    }))
+                    .child("×"),
+            );
+        }
+        line.into_any_element()
+    }
+
+    /// Adds the active note to `bookmarks.json`.
+    fn bookmark_active_note(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        let Some(path) = self
+            .session
+            .index()
+            .and_then(|index| index.note(&note))
+            .map(|index| index.path().as_str().to_owned())
+        else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        if self
+            .session
+            .vault_settings()
+            .is_some_and(|settings| settings.bookmarks.has_file(&path))
+        {
+            self.status = "This note is already bookmarked".to_owned();
+            cx.notify();
+            return;
+        }
+        let bookmark = painit_core::Bookmark::file(&path, None, None, now_millis());
+        self.mutate_bookmarks(move |bookmarks| bookmarks.push(bookmark), cx);
+    }
+
+    /// Removes the active note's bookmark.
+    fn remove_active_bookmark(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .session
+            .active_note()
+            .and_then(|note| self.session.index().and_then(|index| index.note(note)))
+            .map(|index| index.path().as_str().to_owned())
+        else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        self.mutate_bookmarks(
+            move |bookmarks| {
+                let _removed = bookmarks.remove_last_file(&path);
+            },
+            cx,
+        );
+    }
+
+    /// Removes the bookmark at an index path.
+    fn remove_bookmark_at(&mut self, at: &[usize], cx: &mut Context<Self>) {
+        let at = at.to_vec();
+        self.mutate_bookmarks(
+            move |bookmarks| {
+                let _removed = bookmarks.remove_at(&at);
+            },
+            cx,
+        );
+    }
+
+    /// Applies one bookmark change and writes `bookmarks.json`.
+    fn mutate_bookmarks(
+        &mut self,
+        mutate: impl FnOnce(&mut painit_core::Bookmarks),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        };
+        mutate(&mut settings.bookmarks);
+        match self.session.update_vault_settings(settings) {
+            Ok(()) => self.status = "Saved bookmarks".to_owned(),
+            Err(error) => self.status = format!("Could not save bookmarks: {error}"),
+        }
+        cx.notify();
+    }
+
+    /// Opens a bookmark's target.
+    fn open_bookmark(&mut self, bookmark: &painit_core::Bookmark, cx: &mut Context<Self>) {
+        match bookmark.kind() {
+            "file" => {
+                let Some(path) = bookmark.path().and_then(|path| NotePath::parse(path).ok()) else {
+                    self.status = "Bookmark path is invalid".to_owned();
+                    cx.notify();
+                    return;
+                };
+                self.open_note(NoteId::from_path(&path), cx);
+            }
+            "search" => {
+                let query = bookmark.query().unwrap_or_default().to_owned();
+                self.search_input
+                    .update(cx, |input, cx| input.load_content(query.clone(), cx));
+                self.search_query = query;
+                self.sidebar_tab = SidebarTab::Search;
+                self.left_visible = true;
+                self.pending_focus = Some(FocusTarget::Search);
+                cx.notify();
+            }
+            "url" => {
+                self.status = format!("Bookmarked URL: {}", bookmark.url().unwrap_or_default());
+                cx.notify();
+            }
+            "folder" => {
+                self.status = format!("Bookmarked folder: {}", bookmark.path().unwrap_or_default());
+                cx.notify();
+            }
+            "graph" => {
+                self.status = "Graph view is not available yet".to_owned();
+                cx.notify();
+            }
+            _ => {}
+        }
     }
 
     fn render_right_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -3481,52 +5930,10 @@ impl WorkspaceView {
             .p(px(8.0))
             .gap(px(8.0));
 
-        let active = self.session.active_note().cloned();
-        if let Some(note) = &active {
-            let backlinks = &self.sidebar_cache.backlinks.backlinks;
-            sidebar = sidebar.child(
-                div()
-                    .text_size(px(FONT_UI_SMALLER))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.muted)
-                    .child(format!("Backlinks ({})", backlinks.len())),
-            );
-            if backlinks.is_empty() {
-                sidebar = sidebar.child(
-                    div()
-                        .text_size(px(FONT_UI_SMALL))
-                        .text_color(theme.muted)
-                        .child("No incoming links"),
-                );
-            }
-            for backlink in backlinks {
-                sidebar = sidebar.child(self.backlink_row(backlink, cx));
-            }
-            if let Some(indexed) = self.session.index().and_then(|index| index.note(note)) {
-                if !indexed.tags().is_empty() {
-                    sidebar = sidebar.child(
-                        div()
-                            .mt(px(6.0))
-                            .text_size(px(FONT_UI_SMALLER))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.muted)
-                            .child("Tags"),
-                    );
-                    sidebar =
-                        sidebar.child(div().flex().flex_row().flex_wrap().gap(px(4.0)).children(
-                            indexed.tags().iter().map(|tag| {
-                                div()
-                                    .px(px(4.0))
-                                    .rounded(px(RADIUS_S))
-                                    .bg(theme.panel_alt)
-                                    .text_size(px(FONT_UI_SMALLER))
-                                    .text_color(theme.accent)
-                                    .child(format!("#{tag}"))
-                            }),
-                        ));
-                }
-            }
-        }
+        sidebar = sidebar
+            .child(self.render_properties())
+            .child(self.render_outline(cx))
+            .child(self.render_backlink_sections(cx));
 
         for panel in &self.plugin_panels {
             sidebar = sidebar.child(self.render_plugin_panel(panel, cx));
@@ -3559,6 +5966,259 @@ impl WorkspaceView {
                 ));
         }
         sidebar.into_any_element()
+    }
+
+    fn render_properties(&self) -> AnyElement {
+        let theme = self.theme;
+        let rows = self
+            .pane_document
+            .as_ref()
+            .map_or(&[][..], |document| document.rows.as_slice());
+        if rows.is_empty() {
+            return div().into_any_element();
+        }
+        let mut section = div()
+            .id("properties-pane")
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.muted)
+                    .child("Properties"),
+            );
+        for row in rows {
+            section = section.child(
+                div()
+                    .id(SharedString::from(format!("property-{}", row.key)))
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(6.0))
+                    .px(px(4.0))
+                    .py(px(2.0))
+                    .rounded(px(RADIUS_S))
+                    .hover(|style| style.bg(theme.hover))
+                    .child(
+                        div()
+                            .w(px(82.0))
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.muted)
+                            .child(row.key.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.foreground)
+                            .child(row.value.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.faint)
+                            .child(row.kind),
+                    ),
+            );
+        }
+        section.into_any_element()
+    }
+
+    fn render_outline(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let entries = self
+            .pane_document
+            .as_ref()
+            .map_or(&[][..], |document| document.outline.as_slice());
+        if entries.is_empty() {
+            return div().into_any_element();
+        }
+        let mut section = div()
+            .id("outline-pane")
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.muted)
+                    .child("Outline"),
+            );
+        for entry in entries {
+            let line = entry.line;
+            let indent = f32::from(entry.level.saturating_sub(1)) * 12.0;
+            section = section.child(
+                div()
+                    .id(SharedString::from(format!("outline-{line}")))
+                    .pl(px(4.0 + indent))
+                    .pr(px(4.0))
+                    .py(px(2.0))
+                    .rounded(px(RADIUS_S))
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(if entry.level <= 1 {
+                        theme.foreground
+                    } else {
+                        theme.muted
+                    })
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.jump_to_heading(line, cx);
+                    }))
+                    .child(entry.text.clone()),
+            );
+        }
+        section.into_any_element()
+    }
+
+    /// Moves the editor caret to a one-based source line.
+    fn jump_to_heading(&mut self, line: u32, cx: &mut Context<Self>) {
+        if let Some(tab) = self.session.workspace().focused_tab().map(Tab::id)
+            && let Some(tab) = self.session.workspace_mut().tab_mut(tab)
+            && tab.view() != ViewMode::Source
+        {
+            tab.set_view(ViewMode::Source);
+        }
+        self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+        self.editor.update(cx, |editor, cx| {
+            editor.set_cursor_position(painit_core::CursorPosition { line, column: 1 }, cx);
+        });
+        self.pending_focus = Some(FocusTarget::Editor);
+        cx.notify();
+    }
+
+    fn render_backlink_sections(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let Some(note) = self.session.active_note().cloned() else {
+            return div().into_any_element();
+        };
+        let backlinks = self.sidebar_cache.backlinks.backlinks.clone();
+        let mentions = self.sidebar_cache.mentions.incoming.clone();
+        let outgoing_unlinked = self.sidebar_cache.mentions.outgoing.clone();
+        let links = self
+            .session
+            .index()
+            .and_then(|index| index.outgoing_links(&note).ok())
+            .unwrap_or_default();
+        let mut section = div().id("backlink-pane").flex().flex_col().gap(px(2.0));
+
+        section = section.child(section_header(
+            &format!("Linked mentions ({})", backlinks.len()),
+            &theme,
+        ));
+        if backlinks.is_empty() {
+            section = section.child(empty_hint("No incoming links", &theme));
+        }
+        for backlink in &backlinks {
+            section = section.child(self.backlink_row(backlink, cx));
+        }
+
+        section = section.child(section_header(
+            &format!("Unlinked mentions ({})", mentions.count),
+            &theme,
+        ));
+        if mentions.groups.is_empty() {
+            section = section.child(empty_hint("No unlinked mentions", &theme));
+        }
+        for group in &mentions.groups {
+            section = section.child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.accent)
+                    .child(group.label.clone()),
+            );
+            for mention in &group.matches {
+                section = section.child(self.mention_row(&group.note, mention, cx));
+            }
+        }
+
+        section = section.child(section_header(&format!("Links ({})", links.len()), &theme));
+        if links.is_empty() {
+            section = section.child(empty_hint("No outgoing links", &theme));
+        }
+        for (link, target) in links {
+            let written = link_written(link);
+            let resolved = target.and_then(|note| {
+                self.session
+                    .index()
+                    .and_then(|index| index.note(note))
+                    .map(|note| note.path().as_str().to_owned())
+            });
+            let label = resolved.unwrap_or_else(|| written.clone());
+            section = section.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "outgoing-{}:{}",
+                        link.line, link.column
+                    )))
+                    .flex()
+                    .flex_col()
+                    .px(px(4.0))
+                    .py(px(2.0))
+                    .rounded(px(RADIUS_S))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.open_link(written.clone(), cx);
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.link)
+                            .child(label),
+                    ),
+            );
+        }
+
+        section = section.child(section_header(
+            &format!("Unlinked outgoing ({})", outgoing_unlinked.len()),
+            &theme,
+        ));
+        for mention in &outgoing_unlinked {
+            if let Some(target) = &mention.target {
+                section = section.child(self.mention_row(target, mention, cx));
+            }
+        }
+        section.into_any_element()
+    }
+
+    /// One unlinked mention row.
+    fn mention_row(
+        &self,
+        source: &NoteId,
+        mention: &MentionMatch,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let note = source.clone();
+        div()
+            .id(SharedString::from(format!(
+                "mention-{}:{}",
+                source.as_str(),
+                mention.offset
+            )))
+            .px(px(4.0))
+            .py(px(2.0))
+            .rounded(px(RADIUS_S))
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.open_note(note.clone(), cx);
+            }))
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child(highlighted_text(
+                        &mention.text,
+                        &mention.ranges,
+                        theme.accent,
+                    )),
+            )
+            .into_any_element()
     }
 
     fn backlink_row(&self, backlink: &Backlink, cx: &mut Context<Self>) -> AnyElement {
@@ -3687,7 +6347,9 @@ impl WorkspaceView {
         let focused = pane.id() == self.session.workspace().focused_pane_id();
         let pane_id = pane.id();
         let tabs = self.render_tabs(pane, cx);
-        let content = if focused {
+        let content = if self.stacked_tabs {
+            self.render_stacked_pane(pane, cx)
+        } else if focused {
             self.render_editor_area(cx)
         } else {
             self.render_static_pane(pane, cx)
@@ -3713,6 +6375,70 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    fn render_stacked_pane(&self, pane: &Pane, cx: &mut Context<Self>) -> AnyElement {
+        let focused = pane.id() == self.session.workspace().focused_pane_id();
+        let theme = self.theme;
+        if pane.tabs().is_empty() {
+            return div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_color(theme.muted)
+                .child("Empty pane")
+                .into_any_element();
+        }
+        let active = pane.active_tab_id();
+        let mut row = div()
+            .id(SharedString::from(format!("stacked-{}", pane.id().value())))
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_x_scroll();
+        for tab in pane.tabs() {
+            let is_active = active == Some(tab.id());
+            let body = if focused && is_active {
+                self.render_editor_area(cx)
+            } else {
+                self.render_static_tab(tab, cx)
+            };
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "stacked-tab-{}",
+                        tab.id().value()
+                    )))
+                    .flex()
+                    .flex_col()
+                    .w(px(380.0))
+                    .min_w(px(260.0))
+                    .min_h(px(0.0))
+                    .border_r_1()
+                    .border_color(theme.divider)
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(if is_active {
+                                theme.foreground
+                            } else {
+                                theme.muted
+                            })
+                            .bg(if is_active {
+                                theme.selected
+                            } else {
+                                theme.panel
+                            })
+                            .child(tab.title().to_owned()),
+                    )
+                    .child(body),
+            );
+        }
+        row.into_any_element()
+    }
+
     fn render_tabs(&self, pane: &Pane, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let mut bar = div()
@@ -3731,6 +6457,7 @@ impl WorkspaceView {
             let tab_id = tab.id();
             let note = tab.note().clone();
             let close_note = note.clone();
+            let pinned = self.pinned_tabs.contains(&tab_id);
             let title = if tab.is_dirty() {
                 format!("● {}", tab.title())
             } else {
@@ -3764,20 +6491,40 @@ impl WorkspaceView {
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.activate_tab(tab_id, note.clone(), cx);
                     }))
-                    .child(title)
                     .child(
                         div()
-                            .id(SharedString::from(format!("close-{}", tab_id.value())))
+                            .id(SharedString::from(format!("pin-{}", tab_id.value())))
                             .px(px(2.0))
                             .text_size(px(FONT_UI_SMALLER))
-                            .text_color(theme.muted)
-                            .hover(|style| style.text_color(theme.foreground))
+                            .text_color(if pinned { theme.accent } else { theme.faint })
                             .cursor_pointer()
+                            .hover(|style| style.text_color(theme.foreground))
                             .on_click(cx.listener(move |this, _event, _window, cx| {
-                                this.close_tab(tab_id, &close_note, cx);
+                                if this.pinned_tabs.contains(&tab_id) {
+                                    this.pinned_tabs.remove(&tab_id);
+                                } else {
+                                    this.pinned_tabs.insert(tab_id);
+                                }
+                                cx.notify();
                             }))
-                            .child("×"),
-                    ),
+                            .child(if pinned { "⚲" } else { "·" }),
+                    )
+                    .child(title)
+                    .when(!pinned, |tab| {
+                        tab.child(
+                            div()
+                                .id(SharedString::from(format!("close-{}", tab_id.value())))
+                                .px(px(2.0))
+                                .text_size(px(FONT_UI_SMALLER))
+                                .text_color(theme.muted)
+                                .hover(|style| style.text_color(theme.foreground))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _event, _window, cx| {
+                                    this.close_tab(tab_id, &close_note, cx);
+                                }))
+                                .child("×"),
+                        )
+                    }),
             );
         }
         bar = bar.child(
@@ -3811,6 +6558,9 @@ impl WorkspaceView {
                 .child("Select a note or create a new one")
                 .into_any_element();
         };
+        if let Some(external) = self.render_external(&note) {
+            return external;
+        }
         let view = self
             .session
             .workspace()
@@ -3852,19 +6602,26 @@ impl WorkspaceView {
                     .flex_1()
                     .min_h(px(0.0))
                     .overflow_y_scroll()
-                    .child(render_parsed_markdown(parsed, &theme, &on_link))
+                    .child(self.render_preview_markdown(parsed, &note, &theme, &on_link))
                     .into_any_element()
             }
         };
         let mut content = content;
-        if self.pending_link.is_some() && !self.link_cache.completions.is_empty() {
+        if !self.suggest_popover.is_empty() {
             content = div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h(px(0.0))
                 .child(content)
-                .child(self.render_link_completions(&self.link_cache.completions, cx))
+                .child(self.suggest_popover.render(&self.theme, {
+                    let weak = cx.weak_entity();
+                    Rc::new(move |index: usize, app: &mut App| {
+                        let _ = weak.update(app, move |this: &mut Self, cx| {
+                            this.accept_suggestion_at(index, SuggestAcceptKind::Whole, cx);
+                        });
+                    })
+                }))
                 .into_any_element();
         }
         area.child(content).into_any_element()
@@ -3882,6 +6639,14 @@ impl WorkspaceView {
                 .child("Empty pane")
                 .into_any_element();
         };
+        self.render_static_tab(tab, cx)
+    }
+
+    fn render_static_tab(&self, tab: &Tab, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        if let Some(external) = self.render_external(tab.note()) {
+            return external;
+        }
         let weak = cx.weak_entity();
         let on_link: LinkHandler = Rc::new(move |target, app| {
             let _ = weak.update(app, |this: &mut Self, cx| this.open_link(target, cx));
@@ -3892,82 +6657,37 @@ impl WorkspaceView {
             .get(tab.note())
             .map_or(&empty, |cached| &cached.parsed);
         div()
-            .id("static-pane")
+            .id(SharedString::from(format!(
+                "static-pane-{}",
+                tab.id().value()
+            )))
             .flex()
             .flex_col()
             .flex_1()
             .min_h(px(0.0))
             .overflow_y_scroll()
             .p(px(8.0))
-            .child(render_parsed_markdown(parsed, &theme, &on_link))
+            .child(self.render_preview_markdown(parsed, tab.note(), &theme, &on_link))
             .into_any_element()
     }
 
-    fn render_link_completions(
+    fn render_preview_markdown(
         &self,
-        completions: &[NoteId],
-        cx: &mut Context<Self>,
+        parsed: &ParsedMarkdown,
+        note: &NoteId,
+        theme: &Theme,
+        on_link: &LinkHandler,
     ) -> AnyElement {
-        let theme = self.theme;
-        let mut list = div()
-            .id("link-completions")
-            .flex()
-            .flex_col()
-            .max_h(px(180.0))
-            .overflow_y_scroll()
-            .bg(theme.panel)
-            .border_1()
-            .border_color(theme.border)
-            .p(px(4.0))
-            .gap(px(1.0));
-        for (index, note) in completions.iter().enumerate() {
-            let selected = index == self.link_index;
-            let title = self
-                .session
-                .index()
-                .and_then(|by_id| by_id.note(note))
-                .map_or_else(
-                    || note.as_str().to_owned(),
-                    |indexed| indexed.title().to_owned(),
-                );
-            let detail = self
-                .session
-                .index()
-                .and_then(|by_id| by_id.note(note))
-                .map_or_else(String::new, |indexed| indexed.path().as_str().to_owned());
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("link-completion-{index}")))
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .px(px(6.0))
-                    .py(px(3.0))
-                    .rounded(px(RADIUS_S))
-                    .bg(if selected {
-                        theme.selected
-                    } else {
-                        theme.panel
-                    })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        this.accept_link_at(index, cx);
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(FONT_UI_SMALL))
-                            .text_color(theme.foreground)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(FONT_UI_SMALLER))
-                            .text_color(theme.muted)
-                            .child(detail),
-                    ),
-            );
-        }
-        list.into_any_element()
+        let body_size = FONT_TEXT * self.text_scale;
+        let (Some(index), Some(root)) = (self.session.index(), self.session.vault_root()) else {
+            return render_parsed_markdown_scaled(parsed, theme, body_size, on_link);
+        };
+        let resolver = PreviewEmbedResolver {
+            index,
+            root,
+            source: Some(note.as_str()),
+        };
+        render_parsed_markdown_with(parsed, theme, body_size, on_link, &resolver)
     }
 
     fn render_find_bar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -4036,6 +6756,36 @@ impl WorkspaceView {
 
     fn render_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
         let overlay = self.overlay.clone();
+        if matches!(overlay, Overlay::Graph) {
+            return self.graph_view.clone().map_or_else(
+                || div().into_any_element(),
+                |view| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .occlude()
+                        .child(view)
+                        .into_any_element()
+                },
+            );
+        }
+        if matches!(overlay, Overlay::Slides) {
+            return self.slides_view.clone().map_or_else(
+                || div().into_any_element(),
+                |view| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .occlude()
+                        .child(view)
+                        .into_any_element()
+                },
+            );
+        }
         let content = match overlay {
             Overlay::None => return div().into_any_element(),
             Overlay::Welcome if self.session.vault().is_none() => return div().into_any_element(),
@@ -4046,6 +6796,11 @@ impl WorkspaceView {
             Overlay::ConfirmUnsaved(action) => self.render_confirm_unsaved(&action, cx),
             Overlay::Dialog(mode) => self.render_dialog(&mode, cx),
             Overlay::CreateLink(target) => self.render_create_link(&target, cx),
+            Overlay::Graph | Overlay::Slides => div().into_any_element(),
+            Overlay::FileMenu(note) => self.render_file_menu(&note, cx),
+            Overlay::ConfirmDelete(note) => self.render_confirm_delete(&note, cx),
+            Overlay::Recovery => self.render_recovery(cx),
+            Overlay::Help => self.render_help(cx),
         };
         div()
             .absolute()
@@ -4167,7 +6922,7 @@ impl WorkspaceView {
                         div()
                             .text_size(px(FONT_UI_SMALL))
                             .text_color(theme.foreground)
-                            .child(entry.title.clone()),
+                            .child(highlighted_text(&entry.title, &entry.ranges, theme.accent)),
                     )
                     .child(
                         div()
@@ -4205,13 +6960,461 @@ impl WorkspaceView {
 
     fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        let mut nav = div()
+            .flex()
+            .flex_col()
+            .w(px(170.0))
+            .gap(px(2.0))
+            .pr(px(8.0))
+            .border_r_1()
+            .border_color(theme.divider);
+        for tab in SettingsTab::ALL {
+            let active = self.settings_tab == tab;
+            nav = nav.child(
+                div()
+                    .id(SharedString::from(format!("settings-tab-{}", tab.label())))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(RADIUS_S))
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(if active {
+                        theme.foreground
+                    } else {
+                        theme.muted
+                    })
+                    .bg(if active {
+                        theme.selected
+                    } else {
+                        theme.background
+                    })
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.settings_tab = tab;
+                        cx.notify();
+                    }))
+                    .child(tab.label()),
+            );
+        }
+        let body = match self.settings_tab {
+            SettingsTab::General => self.render_general_settings(cx),
+            SettingsTab::Appearance => self.render_appearance_settings(cx),
+            SettingsTab::Editor => self.render_editor_settings(cx),
+            SettingsTab::Files => self.render_files_settings(cx),
+            SettingsTab::Hotkeys => self.render_hotkey_settings(cx),
+            SettingsTab::CorePlugins => self.render_core_plugin_settings(cx),
+            SettingsTab::CommunityPlugins => self.render_community_plugins(cx),
+            SettingsTab::DailyNotes => self.render_text_settings(&SettingText::DAILY, cx),
+            SettingsTab::UniqueNotes => self.render_text_settings(&SettingText::UNIQUE, cx),
+            SettingsTab::FileRecovery => self.render_recovery_settings(cx),
+        };
+        div()
+            .id("settings-card")
+            .track_focus(&self.settings_focus)
+            .key_context("Settings")
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .w(px(860.0))
+            .h(px(620.0))
+            .p(px(16.0))
+            .rounded_lg()
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.divider)
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(theme.foreground)
+                            .child(format!("Settings · {}", self.settings_tab.label())),
+                    )
+                    .child(self.action_button(
+                        "settings-close",
+                        "Close",
+                        cx.listener(Self::close_settings_clicked),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(nav)
+                    .child(
+                        div()
+                            .id("settings-body")
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .ml(px(12.0))
+                            .pr(px(4.0))
+                            .gap(px(6.0))
+                            .overflow_y_scroll()
+                            .child(body),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_general_settings(&self, _cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let vault = self
+            .session
+            .vault()
+            .map_or_else(|| "No vault".to_owned(), |vault| vault.name().to_owned());
+        let root = self
+            .session
+            .vault_root()
+            .map_or_else(String::new, |root| root.display().to_string());
+        let mut rows = div().flex().flex_col().gap(px(6.0));
+        rows = rows
+            .child(self.settings_text_row("Vault", &vault))
+            .child(self.settings_text_row("Location", &root))
+            .child(self.settings_text_row("Notes", &self.session.note_paths().len().to_string()))
+            .child(self.settings_text_row(
+                "Open tabs",
+                &self.session.workspace().tab_count().to_string(),
+            ));
+        let mut diagnostics = div().flex().flex_col().gap(px(2.0));
+        for diagnostic in self
+            .session
+            .vault_settings()
+            .map_or_else(Vec::new, |settings| settings.diagnostics.clone())
+        {
+            diagnostics = diagnostics.child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.danger)
+                    .child(diagnostic),
+            );
+        }
+        rows.child(diagnostics).into_any_element()
+    }
+
+    fn render_editor_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut pane = div().flex().flex_col().gap(px(4.0));
+        for toggle in AppToggle::EDITOR {
+            pane = pane.child(self.settings_toggle_row(toggle, cx));
+        }
+        pane = pane
+            .child(self.settings_choice_row(AppChoice::DefaultViewMode, cx))
+            .child(self.settings_choice_row(AppChoice::PropertiesInDocument, cx))
+            .child(self.render_tab_size_settings(cx));
+        pane.into_any_element()
+    }
+
+    fn render_files_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let app = self
+            .session
+            .vault_settings()
+            .map_or_else(painit_core::settings::AppConfig::default, |settings| {
+                settings.app.clone()
+            });
+        let mut pane = div().flex().flex_col().gap(px(4.0));
+        for toggle in AppToggle::FILES {
+            pane = pane.child(self.settings_toggle_row(toggle, cx));
+        }
+        for choice in AppChoice::FILES {
+            pane = pane.child(self.settings_choice_row(choice, cx));
+        }
+        if let Some(folder) = app
+            .new_file_folder_path
+            .as_deref()
+            .filter(|path| !path.is_empty())
+        {
+            pane = pane.child(self.settings_text_row("New note folder", folder));
+        }
+        if let Some(folder) = app
+            .attachment_folder_path
+            .as_deref()
+            .filter(|path| !path.is_empty())
+        {
+            pane = pane.child(self.settings_text_row("Attachment folder", folder));
+        }
+        pane.child(self.settings_text_row(
+            "Excluded files",
+            &format!("{} rule(s)", app.ignore_filters().len()),
+        ))
+        .into_any_element()
+    }
+
+    fn render_text_settings(&self, fields: &[SettingText], cx: &mut Context<Self>) -> AnyElement {
+        let Some(settings) = self.session.vault_settings() else {
+            return div()
+                .text_size(px(FONT_UI_SMALLER))
+                .text_color(self.theme.muted)
+                .child("Open a vault to change settings")
+                .into_any_element();
+        };
+        let mut pane = div().flex().flex_col().gap(px(4.0));
+        for field in fields {
+            let value = field.value(settings);
+            let field = *field;
+            pane = pane.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .py(px(5.0))
+                    .border_b_1()
+                    .border_color(self.theme.divider)
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(self.theme.muted)
+                            .child(field.label()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SMALLER))
+                                    .text_color(self.theme.foreground)
+                                    .child(if value.is_empty() {
+                                        "(empty)".to_owned()
+                                    } else {
+                                        value
+                                    }),
+                            )
+                            .child(self.action_button(
+                                SharedString::from(format!("setting-edit-{field:?}")),
+                                "Edit",
+                                cx.listener(move |this, _event, _window, cx| {
+                                    this.overlay = Overlay::None;
+                                    this.open_dialog(DialogMode::SettingText(field), cx);
+                                }),
+                            )),
+                    ),
+            );
+        }
+        pane.into_any_element()
+    }
+
+    fn render_recovery_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let config = self
+            .session
+            .vault_settings()
+            .map(crate::backend::VaultSettings::file_recovery)
+            .unwrap_or_default();
+        let theme = self.theme;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .py(px(5.0))
+                    .border_b_1()
+                    .border_color(theme.divider)
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.foreground)
+                            .child(format!(
+                                "Snapshot interval: {:.1} min",
+                                config.interval_minutes()
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(4.0))
+                            .child(self.action_button(
+                                "recovery-interval-smaller",
+                                "-",
+                                cx.listener(|this, _event, _window, cx| {
+                                    this.adjust_recovery(-1.0, 0, cx);
+                                }),
+                            ))
+                            .child(self.action_button(
+                                "recovery-interval-larger",
+                                "+",
+                                cx.listener(|this, _event, _window, cx| {
+                                    this.adjust_recovery(1.0, 0, cx);
+                                }),
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .py(px(5.0))
+                    .border_b_1()
+                    .border_color(theme.divider)
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.foreground)
+                            .child(format!("History length: {} days", config.keep_days())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(4.0))
+                            .child(self.action_button(
+                                "recovery-days-smaller",
+                                "-",
+                                cx.listener(|this, _event, _window, cx| {
+                                    this.adjust_recovery(0.0, -1, cx);
+                                }),
+                            ))
+                            .child(self.action_button(
+                                "recovery-days-larger",
+                                "+",
+                                cx.listener(|this, _event, _window, cx| {
+                                    this.adjust_recovery(0.0, 1, cx);
+                                }),
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child("Snapshots are stored under .painit/recovery and pruned to this history length."),
+            )
+            .into_any_element()
+    }
+
+    fn render_hotkey_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let mut list = div().flex().flex_col().gap(px(2.0));
+        let commands: Vec<(String, String)> = self
+            .session
+            .commands()
+            .named()
+            .filter(|command| command.is_named())
+            .map(|command| {
+                let keys = if command.hotkeys.is_empty() {
+                    "Unbound".to_owned()
+                } else {
+                    command
+                        .hotkeys
+                        .iter()
+                        .map(painit_core::commands::hotkey_label)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                (command.name.clone(), keys)
+            })
+            .collect();
+        for (index, (name, keys)) in commands.into_iter().enumerate() {
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("hotkey-row-{index}")))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .py(px(3.0))
+                    .border_b_1()
+                    .border_color(theme.divider)
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.foreground)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.muted)
+                            .child(keys),
+                    ),
+            );
+        }
+        let _ = cx;
+        list.into_any_element()
+    }
+
+    fn render_core_plugin_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let settings = self
+            .session
+            .vault_settings()
+            .and_then(|settings| settings.core_plugins.as_ref());
+        let mut list = div().flex().flex_col().gap(px(4.0));
+        for plugin in painit_core::settings::CORE_PLUGINS {
+            let enabled =
+                painit_core::settings::CorePlugins::is_enabled_or_default(settings, plugin);
+            let id = plugin.id;
+            let mut row = div()
+                .id(SharedString::from(format!("core-plugin-{id}")))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .p(px(6.0))
+                .rounded(px(RADIUS_S))
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(FONT_UI_SMALL))
+                                .text_color(theme.foreground)
+                                .child(plugin.name),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FONT_UI_SMALLER))
+                                .text_color(theme.muted)
+                                .child(plugin.description),
+                        ),
+                )
+                .child(self.action_button(
+                    SharedString::from(format!("core-plugin-toggle-{id}")),
+                    if enabled { "Disable" } else { "Enable" },
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.set_core_plugin(id, OnOff::from(!enabled), cx);
+                    }),
+                ));
+            if enabled {
+                row = row.border_color(theme.accent);
+            }
+            list = list.child(row);
+        }
+        list.into_any_element()
+    }
+
+    fn render_community_plugins(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
         let mut list = div()
             .id("plugin-list")
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .max_h(px(440.0))
-            .overflow_y_scroll()
             .p(px(4.0));
         if self.session.plugins().plugins.is_empty() {
             list = list.child(
@@ -4345,50 +7548,401 @@ impl WorkspaceView {
             );
         }
         div()
-            .id("settings-card")
-            .track_focus(&self.settings_focus)
-            .key_context("Settings")
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .w(px(720.0))
-            .p(px(16.0))
-            .rounded_lg()
-            .bg(theme.background)
-            .border_1()
+            .child(list)
+            .child(diagnostics)
+            .into_any_element()
+    }
+
+    fn settings_text_row(&self, label: &str, value: &str) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .py(px(5.0))
+            .border_b_1()
             .border_color(theme.divider)
-            .shadow_lg()
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(theme.foreground)
-                            .child("Plugins & Settings"),
-                    )
-                    .child(self.action_button(
-                        "settings-close",
-                        "Close",
-                        cx.listener(Self::close_settings_clicked),
-                    )),
-            )
             .child(
                 div()
                     .text_size(px(FONT_UI_SMALLER))
                     .text_color(theme.muted)
-                    .child(
-                        "Declarative themes, keymaps, snippets, and sandboxed WebAssembly plugins. \
-                     Enabling a plugin grants the capabilities listed on its card.",
-                    ),
+                    .child(label.to_owned()),
             )
-            .child(list)
-            .child(diagnostics)
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.foreground)
+                    .child(value.to_owned()),
+            )
             .into_any_element()
+    }
+
+    fn settings_toggle_row(&self, toggle: AppToggle, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let app = self
+            .session
+            .vault_settings()
+            .map_or_else(painit_core::settings::AppConfig::default, |settings| {
+                settings.app.clone()
+            });
+        let enabled = toggle.value(&app);
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .py(px(4.0))
+            .border_b_1()
+            .border_color(theme.divider)
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.foreground)
+                    .child(toggle.label()),
+            )
+            .child(self.action_button(
+                SharedString::from(format!("setting-{toggle:?}")),
+                if enabled { "On" } else { "Off" },
+                cx.listener(move |this, _event, _window, cx| {
+                    this.set_app_toggle(toggle, cx);
+                }),
+            ))
+            .into_any_element()
+    }
+
+    fn settings_choice_row(&self, choice: AppChoice, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let app = self
+            .session
+            .vault_settings()
+            .map_or_else(painit_core::settings::AppConfig::default, |settings| {
+                settings.app.clone()
+            });
+        let current = choice.value(&app);
+        let mut buttons = div().flex().flex_row().flex_wrap().gap(px(4.0));
+        for (value, label) in choice.options() {
+            let value = *value;
+            let active = current == value;
+            buttons = buttons.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "setting-choice-{choice:?}-{value}"
+                    )))
+                    .px(px(6.0))
+                    .py(px(3.0))
+                    .rounded(px(RADIUS_S))
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(if active {
+                        theme.foreground
+                    } else {
+                        theme.muted
+                    })
+                    .bg(if active { theme.selected } else { theme.panel })
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.set_app_choice(choice, value, cx);
+                    }))
+                    .child(*label),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .py(px(5.0))
+            .border_b_1()
+            .border_color(theme.divider)
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.foreground)
+                    .child(choice.label()),
+            )
+            .child(buttons)
+            .into_any_element()
+    }
+
+    fn render_tab_size_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let app = self
+            .session
+            .vault_settings()
+            .map_or_else(painit_core::settings::AppConfig::default, |settings| {
+                settings.app.clone()
+            });
+        let size = app.tab_size.map_or(4, |size| size.clamp(1, 8));
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .py(px(4.0))
+            .border_b_1()
+            .border_color(theme.divider)
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.foreground)
+                    .child(format!("Tab size: {size}")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(4.0))
+                    .child(self.action_button(
+                        "setting-tab-smaller",
+                        "-",
+                        cx.listener(|this, _event, _window, cx| {
+                            this.adjust_tab_size(-1, cx);
+                        }),
+                    ))
+                    .child(self.action_button(
+                        "setting-tab-larger",
+                        "+",
+                        cx.listener(|this, _event, _window, cx| {
+                            this.adjust_tab_size(1, cx);
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn set_app_toggle(&mut self, toggle: AppToggle, cx: &mut Context<Self>) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut app = settings.app.clone();
+        let enabled = !toggle.value(&app);
+        toggle.set(&mut app, OnOff::from(enabled));
+        match self.session.update_app(app.clone()) {
+            Ok(()) => {
+                self.apply_app_settings(&app, cx);
+                self.status = "Settings saved".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn set_app_choice(&mut self, choice: AppChoice, value: &str, cx: &mut Context<Self>) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut app = settings.app.clone();
+        choice.set(&mut app, value);
+        match self.session.update_app(app.clone()) {
+            Ok(()) => {
+                self.apply_app_settings(&app, cx);
+                self.status = "Settings saved".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn adjust_recovery(&mut self, interval_delta: f64, days_delta: i32, cx: &mut Context<Self>) {
+        let Some(mut settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut config = settings.file_recovery();
+        if interval_delta.abs() > f64::EPSILON {
+            let next = (config.interval_minutes() + interval_delta).clamp(1.0, 120.0);
+            config.interval_minutes = serde_json::Number::from_f64(next);
+        }
+        if days_delta != 0 {
+            let next = if days_delta < 0 {
+                config.keep_days().saturating_sub(days_delta.unsigned_abs())
+            } else {
+                config.keep_days().saturating_add(days_delta.unsigned_abs())
+            }
+            .clamp(1, 365);
+            config.keep_days = Some(serde_json::Number::from(next));
+        }
+        settings.file_recovery = Some(config);
+        match self.session.update_vault_settings(settings) {
+            Ok(()) => self.status = "Settings saved".to_owned(),
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn adjust_tab_size(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let current = settings.app.tab_size.map_or(4, |size| size.clamp(1, 8));
+        let step = u8::try_from(delta.unsigned_abs().min(u32::from(u8::MAX))).unwrap_or(u8::MAX);
+        let next = if delta < 0 {
+            current.saturating_sub(step)
+        } else {
+            current.saturating_add(step)
+        }
+        .clamp(1, 8);
+        if next == current {
+            return;
+        }
+        let mut app = settings.app.clone();
+        app.tab_size = Some(next);
+        match self.session.update_app(app.clone()) {
+            Ok(()) => self.apply_app_settings(&app, cx),
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn apply_app_settings(
+        &mut self,
+        app: &painit_core::settings::AppConfig,
+        cx: &mut Context<Self>,
+    ) {
+        let indent = if app.use_tab == Some(true) {
+            "\t".to_owned()
+        } else {
+            " ".repeat(usize::from(app.tab_size.unwrap_or(4).clamp(1, 8)))
+        };
+        let vim = app.vim_mode.unwrap_or(false);
+        self.editor.update(cx, |area, cx| {
+            area.set_indent(indent, cx);
+            area.set_vim_enabled(vim, cx);
+        });
+    }
+
+    fn set_core_plugin(&mut self, id: &str, state: OnOff, cx: &mut Context<Self>) {
+        let Some(mut settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut map = match settings.core_plugins.take() {
+            Some(painit_core::settings::CorePlugins::Map(map)) => map,
+            Some(painit_core::settings::CorePlugins::List(list)) => {
+                painit_core::settings::CORE_PLUGINS
+                    .iter()
+                    .map(|plugin| {
+                        (
+                            plugin.id.to_owned(),
+                            list.iter().any(|enabled| enabled == plugin.id),
+                        )
+                    })
+                    .collect()
+            }
+            None => painit_core::settings::CORE_PLUGINS
+                .iter()
+                .map(|plugin| (plugin.id.to_owned(), plugin.default_on))
+                .collect(),
+        };
+        map.insert(id.to_owned(), state.is_on());
+        settings.core_plugins = Some(painit_core::settings::CorePlugins::Map(map));
+        match self.session.update_vault_settings(settings) {
+            Ok(()) => self.status = format!("Core plugin {id} updated"),
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    /// Renders the per-vault appearance controls.
+    fn render_appearance_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let base = self
+            .session
+            .vault_settings()
+            .and_then(crate::backend::VaultSettings::base_font_size)
+            .unwrap_or(FONT_TEXT);
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .p(px(8.0))
+            .rounded(px(RADIUS_M))
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child("Appearance"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.foreground)
+                    .child(format!("Base font size: {base:.0}px")),
+            )
+            .child(self.action_button(
+                "appearance-font-smaller",
+                "A-",
+                cx.listener(|this, _event, _window, cx| {
+                    this.adjust_base_font_size(-1, cx);
+                }),
+            ))
+            .child(self.action_button(
+                "appearance-font-larger",
+                "A+",
+                cx.listener(|this, _event, _window, cx| {
+                    this.adjust_base_font_size(1, cx);
+                }),
+            ))
+            .into_any_element()
+    }
+
+    /// Changes the vault base font size and writes `appearance.json`.
+    fn adjust_base_font_size(&mut self, delta: i32, cx: &mut Context<Self>) {
+        const DEFAULT_BASE_FONT_SIZE: u32 = 16;
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change appearance settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let current = settings
+            .appearance
+            .base_font_size
+            .unwrap_or(DEFAULT_BASE_FONT_SIZE);
+        let magnitude = delta.unsigned_abs();
+        let next = if delta < 0 {
+            current.saturating_sub(magnitude)
+        } else {
+            current.saturating_add(magnitude)
+        }
+        .clamp(10, 32);
+        if next == current {
+            return;
+        }
+        let appearance = painit_core::AppearanceConfig {
+            base_font_size: Some(next),
+            ..settings.appearance.clone()
+        };
+        match self.session.update_appearance(appearance) {
+            Ok(()) => {
+                let base = f32::from(u16::try_from(next).unwrap_or(16));
+                self.text_scale = base / FONT_TEXT;
+                let editor = self.editor.clone();
+                editor.update(cx, |area, cx| {
+                    area.set_font_metrics(px(base), px(base * LINE_HEIGHT_NORMAL), cx);
+                });
+                self.status = format!("Base font size set to {next}px");
+            }
+            Err(error) => self.status = format!("Could not save appearance: {error}"),
+        }
+        cx.notify();
     }
 
     fn render_conflict(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -4473,6 +8027,269 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    fn render_file_menu(&self, note: &NoteId, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let path = self
+            .session
+            .note_path(note)
+            .map_or_else(String::new, |path| path.as_str().to_owned());
+        let target = note.clone();
+        let rename = note.clone();
+        let move_note = note.clone();
+        let duplicate = note.clone();
+        let delete = note.clone();
+        div()
+            .id("file-menu-card")
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .w(px(260.0))
+            .p(px(12.0))
+            .rounded_lg()
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.divider)
+            .shadow_lg()
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child(path),
+            )
+            .child(self.action_button(
+                "file-menu-open",
+                "Open",
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.open_note(target.clone(), cx);
+                }),
+            ))
+            .child(self.action_button(
+                "file-menu-rename",
+                "Rename",
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.open_dialog(DialogMode::Rename(rename.clone()), cx);
+                }),
+            ))
+            .child(self.action_button(
+                "file-menu-move",
+                "Move to...",
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.open_dialog(DialogMode::Move(move_note.clone()), cx);
+                }),
+            ))
+            .child(self.action_button(
+                "file-menu-duplicate",
+                "Duplicate",
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.open_dialog(DialogMode::Duplicate(duplicate.clone()), cx);
+                }),
+            ))
+            .child(self.action_button(
+                "file-menu-delete",
+                "Delete",
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::ConfirmDelete(delete.clone());
+                    this.pending_focus = Some(FocusTarget::Workspace);
+                    cx.notify();
+                }),
+            ))
+            .child(self.action_button(
+                "file-menu-cancel",
+                "Cancel",
+                cx.listener(|this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.pending_focus = Some(this.note_focus_target());
+                    cx.notify();
+                }),
+            ))
+            .into_any_element()
+    }
+
+    fn render_recovery(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let note = self
+            .recovery_note
+            .as_ref()
+            .map_or_else(String::new, |note| note.as_str().to_owned());
+        let mut list = div()
+            .id("recovery-list")
+            .flex()
+            .flex_col()
+            .w(px(260.0))
+            .gap(px(2.0))
+            .pr(px(8.0))
+            .border_r_1()
+            .border_color(theme.divider)
+            .overflow_y_scroll();
+        if self.recovery_entries.is_empty() {
+            list = list.child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child("No snapshots yet. Save a note to start its history."),
+            );
+        }
+        for (index, entry) in self.recovery_entries.iter().enumerate() {
+            let active = index == self.recovery_selection;
+            let row = div()
+                .id(SharedString::from(format!("recovery-{}", entry.id)))
+                .px(px(6.0))
+                .py(px(4.0))
+                .rounded(px(RADIUS_S))
+                .bg(if active { theme.selected } else { theme.panel })
+                .text_size(px(FONT_UI_SMALLER))
+                .text_color(if active {
+                    theme.foreground
+                } else {
+                    theme.muted
+                })
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.hover))
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.select_recovery(index, cx);
+                }))
+                .child(recovery_time(entry.created_ms));
+            list = list.child(row);
+        }
+        let preview = div()
+            .id("recovery-preview")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .ml(px(10.0))
+            .overflow_y_scroll()
+            .text_size(px(FONT_UI_SMALLER))
+            .text_color(theme.foreground)
+            .child(self.recovery_preview.clone());
+        div()
+            .id("recovery-card")
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .w(px(860.0))
+            .h(px(560.0))
+            .p(px(16.0))
+            .rounded_lg()
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.divider)
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(theme.foreground)
+                            .child(format!("File recovery · {note}")),
+                    )
+                    .child(self.action_button(
+                        "recovery-close",
+                        "Close",
+                        cx.listener(|this, _event, _window, cx| {
+                            this.overlay = Overlay::None;
+                            this.pending_focus = Some(this.note_focus_target());
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(list)
+                    .child(preview),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(self.action_button(
+                        "recovery-delete",
+                        "Delete snapshot",
+                        cx.listener(|this, _event, _window, cx| this.delete_recovery(cx)),
+                    ))
+                    .child(self.action_button(
+                        "recovery-restore",
+                        "Restore",
+                        cx.listener(|this, _event, _window, cx| this.restore_recovery(cx)),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_confirm_delete(&self, note: &NoteId, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let path = self
+            .session
+            .note_path(note)
+            .map_or_else(|| note.as_str().to_owned(), |path| path.as_str().to_owned());
+        let target = note.clone();
+        div()
+            .id("confirm-delete-card")
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .w(px(460.0))
+            .p(px(18.0))
+            .rounded_lg()
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.divider)
+            .shadow_lg()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.foreground)
+                    .child("Delete note?"),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child(format!("{path} will be removed from the vault.")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(self.action_button(
+                        "confirm-delete-cancel",
+                        "Cancel",
+                        cx.listener(|this, _event, _window, cx| {
+                            this.overlay = Overlay::None;
+                            this.pending_focus = Some(this.note_focus_target());
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.action_button(
+                        "confirm-delete-yes",
+                        "Delete",
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.delete_note(&target, cx);
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
     fn render_confirm_unsaved(&self, action: &UnsavedAction, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let description = match action {
@@ -4546,7 +8363,11 @@ impl WorkspaceView {
                 "New note",
                 "Path relative to the vault (for example notes/idea.md)",
             ),
+            DialogMode::NewFolder => ("New folder", "Folder path relative to the vault"),
             DialogMode::Rename(_) => ("Rename note", "New file stem for the active note"),
+            DialogMode::Move(_) => ("Move note", "New vault-relative path for the note"),
+            DialogMode::Duplicate(_) => ("Duplicate note", "Vault-relative path for the copy"),
+            DialogMode::SettingText(field) => (field.label(), "Leave empty to use the default"),
         };
         div()
             .id("dialog-card")
@@ -4589,7 +8410,11 @@ impl WorkspaceView {
                         "dialog-confirm",
                         match mode {
                             DialogMode::NewNote => "Create",
+                            DialogMode::NewFolder => "Create folder",
                             DialogMode::Rename(_) => "Rename",
+                            DialogMode::Move(_) => "Move",
+                            DialogMode::Duplicate(_) => "Duplicate",
+                            DialogMode::SettingText(_) => "Save",
                         },
                         cx.listener(Self::confirm_dialog_clicked),
                     )),
@@ -4652,7 +8477,7 @@ impl Render for WorkspaceView {
             self.refresh_sidebar_cache();
             self.refresh_preview_cache();
         }
-        self.refresh_link_completions(cx);
+        self.refresh_suggestions(cx);
         if matches!(self.overlay, Overlay::Palette(_)) {
             let _entries = self.ensure_palette_entries(cx);
         }
@@ -4685,7 +8510,30 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::previous_tab_action))
             .on_action(cx.listener(Self::palette_up))
             .on_action(cx.listener(Self::palette_down))
-            .on_action(cx.listener(Self::accept_link))
+            .on_action(cx.listener(Self::suggest_accept))
+            .on_action(cx.listener(Self::suggest_accept_inside))
+            .on_action(cx.listener(Self::suggest_typed))
+            .on_action(cx.listener(Self::suggest_up))
+            .on_action(cx.listener(Self::suggest_down))
+            .on_action(cx.listener(Self::bookmark_active_action))
+            .on_action(cx.listener(Self::remove_bookmark_action))
+            .on_action(cx.listener(Self::show_backlinks_action))
+            .on_action(cx.listener(Self::show_outline_action))
+            .on_action(cx.listener(Self::show_tags_action))
+            .on_action(cx.listener(Self::show_properties_action))
+            .on_action(cx.listener(Self::show_bookmarks_action))
+            .on_action(cx.listener(Self::open_graph_action))
+            .on_action(cx.listener(Self::toggle_pin_action))
+            .on_action(cx.listener(Self::toggle_stacked_action))
+            .on_action(cx.listener(Self::open_help_action))
+            .on_action(cx.listener(Self::goto_tab1_action))
+            .on_action(cx.listener(Self::goto_tab2_action))
+            .on_action(cx.listener(Self::goto_tab3_action))
+            .on_action(cx.listener(Self::goto_tab4_action))
+            .on_action(cx.listener(Self::goto_tab5_action))
+            .on_action(cx.listener(Self::goto_tab6_action))
+            .on_action(cx.listener(Self::goto_tab7_action))
+            .on_action(cx.listener(Self::goto_tab8_action))
             .on_action(cx.listener(Self::rename_active_note))
             .on_action(cx.listener(Self::toggle_plugins))
             .on_action(cx.listener(Self::conflict_reload_action))
@@ -4800,60 +8648,101 @@ fn prune_plugin_input_maps<V, S>(
     subscriptions.retain(|key, _| !key.starts_with(&prefix) || active_keys.contains(key));
 }
 
-/// Maximum bytes scanned backwards for an open `[[wikilink`.
+/// Scores a fuzzy subsequence match with the shared `painit-core` matcher.
 ///
-/// Real link targets are short; bounding the scan keeps cursor and frame work
-/// independent of document size.
-const LINK_QUERY_LOOKBACK: usize = 256;
-
-/// Extracts the active `[[query` slice immediately before `cursor`.
-fn extract_pending_link_query(content: &str, cursor: usize) -> Option<(&str, usize)> {
-    let before = content.get(..cursor)?;
-    let mut window_start = before.len().saturating_sub(LINK_QUERY_LOOKBACK);
-    while window_start > 0 && !before.is_char_boundary(window_start) {
-        window_start = window_start.saturating_sub(1);
-    }
-    let window = before.get(window_start..)?;
-    let offset = window.rfind("[[")?;
-    let start = window_start.saturating_add(offset);
-    let between = window.get(offset.saturating_add(2)..)?;
-    if between.contains(']') || between.contains('\n') {
-        return None;
-    }
-    Some((between, start))
+/// Higher is better and `None` means no match. Delegating here keeps command
+/// palette ranking aligned with the quick switcher and link completion.
+fn fuzzy_score(needle: &str, haystack: &str) -> Option<f64> {
+    painit_core::fuzzy_match(needle.trim(), haystack).map(|matched| matched.score)
 }
 
-/// Scores a fuzzy subsequence match without heap allocations; higher is better
-/// and `None` means no match.
-fn fuzzy_score(needle: &str, haystack: &str) -> Option<u32> {
-    let needle = needle.trim();
-    if needle.is_empty() {
-        return Some(0);
+/// Returns the label shown under a full-text result.
+fn search_field_label(field: SearchField) -> &'static str {
+    match field {
+        SearchField::Title => "Title",
+        SearchField::Alias => "Alias",
+        SearchField::Tag => "Tag",
+        SearchField::Path => "Path",
+        SearchField::Content => "Content",
+        SearchField::All => "Every note",
     }
-    let mut score = 0_u32;
-    let mut haystack_chars = haystack.chars().flat_map(char::to_lowercase).enumerate();
-    let mut last_match: Option<usize> = None;
-    let mut matched = 0_u32;
-    for needle_char in needle.chars().flat_map(char::to_lowercase) {
-        let mut found: Option<usize> = None;
-        for (index, haystack_char) in haystack_chars.by_ref() {
-            if haystack_char == needle_char {
-                found = Some(index);
-                break;
-            }
-        }
-        let index = found?;
-        score = score.saturating_add(10);
-        if last_match.is_some_and(|last| last.saturating_add(1) == index) {
-            score = score.saturating_add(8);
-        }
-        if index == 0 {
-            score = score.saturating_add(20);
-        }
-        last_match = Some(index);
-        matched = matched.saturating_add(1);
+}
+
+/// Renders a side-pane section heading.
+fn section_header(label: &str, theme: &Theme) -> AnyElement {
+    div()
+        .mt(px(4.0))
+        .text_size(px(FONT_UI_SMALLER))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(theme.muted)
+        .child(SharedString::from(label.to_owned()))
+        .into_any_element()
+}
+
+/// Renders a muted empty-section hint.
+fn empty_hint(label: &str, theme: &Theme) -> AnyElement {
+    div()
+        .px(px(4.0))
+        .text_size(px(FONT_UI_SMALLER))
+        .text_color(theme.faint)
+        .child(SharedString::from(label.to_owned()))
+        .into_any_element()
+}
+
+/// Renders a wikilink as it was written in the note.
+fn link_written(link: &painit_core::WikiLink) -> String {
+    let mut out = link.target.clone();
+    if let Some(heading) = &link.heading {
+        out.push('#');
+        out.push_str(heading);
     }
-    Some(score.saturating_add(matched))
+    if let Some(alias) = &link.alias {
+        out.push('|');
+        out.push_str(alias);
+    }
+    out
+}
+
+/// Returns the current Unix time in milliseconds for bookmark `ctime`.
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
+/// Renders `text` with `ranges` highlighted in `color`.
+///
+/// Ranges outside the text or on a non-character boundary are dropped rather
+/// than handed to GPUI, whose debug assertions reject them.
+fn highlighted_text(text: &str, ranges: &[Range<usize>], color: gpui::Hsla) -> AnyElement {
+    let highlights: Vec<(Range<usize>, HighlightStyle)> = ranges
+        .iter()
+        .filter(|range| {
+            range.start < range.end
+                && range.end <= text.len()
+                && text.is_char_boundary(range.start)
+                && text.is_char_boundary(range.end)
+        })
+        .map(|range| {
+            (
+                range.clone(),
+                HighlightStyle {
+                    color: Some(color),
+                    ..HighlightStyle::default()
+                },
+            )
+        })
+        .collect();
+    if highlights.is_empty() {
+        return div()
+            .child(SharedString::from(text.to_owned()))
+            .into_any_element();
+    }
+    StyledText::new(text.to_owned())
+        .with_highlights(highlights)
+        .into_any_element()
 }
 
 /// Decorates each matching palette entry with its fuzzy score once, sorts by
@@ -4863,13 +8752,13 @@ fn rank_command_entries(query: &str, entries: Vec<PaletteEntry>) -> Vec<PaletteE
     if trimmed.is_empty() {
         return entries;
     }
-    let mut scored: Vec<(u32, PaletteEntry)> = entries
+    let mut scored: Vec<(f64, PaletteEntry)> = entries
         .into_iter()
         .filter_map(|entry| {
             let title_score = fuzzy_score(trimmed, &entry.title);
             let detail_score = fuzzy_score(trimmed, &entry.detail);
             let best = match (title_score, detail_score) {
-                (Some(title), Some(detail)) => title.saturating_add(4).max(detail),
+                (Some(title), Some(detail)) => (title + 4.0).max(detail),
                 (Some(title), None) => title,
                 (None, Some(detail)) => detail,
                 (None, None) => return None,
@@ -4880,7 +8769,7 @@ fn rank_command_entries(query: &str, entries: Vec<PaletteEntry>) -> Vec<PaletteE
     scored.sort_by(|left, right| {
         right
             .0
-            .cmp(&left.0)
+            .total_cmp(&left.0)
             .then_with(|| left.1.title.cmp(&right.1.title))
     });
     scored.into_iter().map(|(_, entry)| entry).collect()
@@ -4908,17 +8797,195 @@ fn focus_target_for_view(view: Option<ViewMode>) -> FocusTarget {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExternalKind {
+    Canvas,
+    Bases,
+    Pdf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabDirty {
+    Clean,
+    Dirty,
+}
+
+impl TabDirty {
+    const fn is_dirty(self) -> bool {
+        matches!(self, Self::Dirty)
+    }
+}
+
+impl From<bool> for TabDirty {
+    fn from(dirty: bool) -> Self {
+        if dirty { Self::Dirty } else { Self::Clean }
+    }
+}
+
+fn recovery_time(created_ms: u64) -> String {
+    let millis = i64::try_from(created_ms).unwrap_or(i64::MAX);
+    chrono::DateTime::from_timestamp_millis(millis).map_or_else(
+        || format!("{created_ms} ms"),
+        |at| {
+            at.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        },
+    )
+}
+
+fn stamp_from(at: &chrono::DateTime<chrono::Local>) -> painit_core::templates::Stamp {
+    painit_core::templates::Stamp {
+        year: i64::from(at.year()),
+        month: at.month(),
+        day: at.day(),
+        hour: at.hour(),
+        minute: at.minute(),
+        second: at.second(),
+    }
+}
+
+fn workspace_node_value(node: &PaneNode) -> Value {
+    match node {
+        PaneNode::Leaf(pane) => {
+            let active = pane
+                .active_tab_id()
+                .and_then(|id| pane.tabs().iter().position(|tab| tab.id() == id));
+            let tabs: Vec<Value> = pane
+                .tabs()
+                .iter()
+                .map(|tab| {
+                    json!({
+                        "note": tab.note().as_str(),
+                        "title": tab.title(),
+                        "view": match tab.view() {
+                            ViewMode::Source => "source",
+                            ViewMode::Preview => "preview",
+                        },
+                    })
+                })
+                .collect();
+            json!({"type": "leaf", "active": active, "tabs": tabs})
+        }
+        PaneNode::Split(split) => json!({
+            "type": "split",
+            "axis": match split.direction {
+                SplitAxis::Horizontal => "horizontal",
+                SplitAxis::Vertical => "vertical",
+            },
+            "first": workspace_node_value(&split.first),
+            "second": workspace_node_value(&split.second),
+        }),
+    }
+}
+
+fn restore_workspace_node(
+    workspace: &mut Workspace,
+    pane: PaneId,
+    value: &Value,
+) -> Result<(), String> {
+    let kind = value
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if kind == "split" {
+        let axis = match value.get("axis").and_then(Value::as_str) {
+            Some("horizontal") => SplitAxis::Horizontal,
+            Some("vertical") => SplitAxis::Vertical,
+            _ => return Err("Saved workspace has an invalid split axis".to_owned()),
+        };
+        workspace
+            .focus_pane(pane)
+            .map_err(|error| error.to_string())?;
+        let second = workspace
+            .split(axis, None)
+            .map_err(|error| error.to_string())?;
+        let (Some(first_value), Some(second_value)) = (value.get("first"), value.get("second"))
+        else {
+            return Err("Saved workspace split has no children".to_owned());
+        };
+        restore_workspace_node(workspace, pane, first_value)?;
+        restore_workspace_node(workspace, second, second_value)?;
+        return Ok(());
+    }
+    let Some(tabs) = value.get("tabs").and_then(Value::as_array) else {
+        return Err("Saved workspace leaf has no tabs".to_owned());
+    };
+    let mut tab_ids = Vec::new();
+    for tab in tabs {
+        let Some(note) = tab.get("note").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(note_id) = NoteId::new(note.to_owned()) else {
+            continue;
+        };
+        let title = tab
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or(note)
+            .to_owned();
+        if let Ok(tab_id) = workspace.open_note_in_pane(pane, note_id, title.clone()) {
+            if let Some(saved) = workspace.tab_mut(tab_id) {
+                saved.set_view(
+                    if tab.get("view").and_then(Value::as_str) == Some("preview") {
+                        ViewMode::Preview
+                    } else {
+                        ViewMode::Source
+                    },
+                );
+            }
+            tab_ids.push(tab_id);
+        }
+    }
+    if let Some(active) = value
+        .get("active")
+        .and_then(Value::as_u64)
+        .and_then(|index| usize::try_from(index).ok())
+        .and_then(|index| tab_ids.get(index))
+    {
+        let _already_active = workspace.activate_tab(*active);
+    }
+    Ok(())
+}
+
+fn file_tree_row_title(row: &FileTreeRow) -> String {
+    match row {
+        FileTreeRow::Directory(directory) => directory.to_lowercase(),
+        FileTreeRow::Note { title, .. } | FileTreeRow::External { title, .. } => {
+            title.to_lowercase()
+        }
+    }
+}
+
+fn external_kind(path: &std::path::Path) -> Option<ExternalKind> {
+    if crate::canvas_view::handles(path) {
+        Some(ExternalKind::Canvas)
+    } else if crate::bases_view::handles(path) {
+        Some(ExternalKind::Bases)
+    } else if crate::rich::pdf_view::handles(path) {
+        Some(ExternalKind::Pdf)
+    } else {
+        None
+    }
+}
+
 /// Returns the focus target that keeps an open overlay keyboard-modal.
 fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
     match overlay {
         Overlay::None => None,
         Overlay::Welcome => Some(FocusTarget::Welcome),
         Overlay::Palette(_) => Some(FocusTarget::Palette),
+        Overlay::Graph => Some(FocusTarget::Graph),
         Overlay::Settings => Some(FocusTarget::Settings),
         Overlay::Conflict => Some(FocusTarget::Conflict),
         Overlay::ConfirmUnsaved(_) => Some(FocusTarget::ConfirmUnsaved),
         Overlay::Dialog(_) => Some(FocusTarget::Dialog),
-        Overlay::CreateLink(_) => Some(FocusTarget::Workspace),
+        Overlay::CreateLink(_)
+        | Overlay::FileMenu(_)
+        | Overlay::ConfirmDelete(_)
+        | Overlay::Recovery
+        | Overlay::Help => Some(FocusTarget::Workspace),
+        Overlay::Slides => Some(FocusTarget::Slides),
     }
 }
 
@@ -4929,9 +8996,9 @@ mod tests {
     use painit_core::{PluginId, SplitAxis, ViewMode, Workspace};
 
     use super::{
-        CoreCommand, DialogMode, FocusTarget, IndexCacheKey, LINK_QUERY_LOOKBACK, NoteId, Overlay,
+        CoreCommand, DialogMode, ExternalKind, FocusTarget, IndexCacheKey, NoteId, Overlay,
         PaletteAction, PaletteCacheKey, PaletteEntry, PaletteMode, SearchCacheKey, VaultCacheKey,
-        collect_preview_notes, extract_pending_link_query, focus_target_for_view, fuzzy_score,
+        collect_preview_notes, core_command_for, external_kind, focus_target_for_view, fuzzy_score,
         overlay_focus_target, plugin_panel_epoch_matches, prune_plugin_input_maps,
         rank_command_entries, resolve_file_selection,
     };
@@ -4939,8 +9006,8 @@ mod tests {
     #[test]
     fn fuzzy_matching_prefers_prefix_and_consecutive_runs() {
         assert!(fuzzy_score("sv", "Save Note").is_some());
-        let prefix = fuzzy_score("save", "Save Note").unwrap_or(0);
-        let scattered = fuzzy_score("save", "Something about a very exciting note").unwrap_or(0);
+        let prefix = fuzzy_score("save", "Save Note").unwrap_or(0.0);
+        let scattered = fuzzy_score("save", "saxvxe").unwrap_or(0.0);
         assert!(prefix > scattered);
         assert!(fuzzy_score("zzz", "Save Note").is_none());
         assert!(fuzzy_score("", "anything").is_some());
@@ -4954,16 +9021,19 @@ mod tests {
                 title: "View: Toggle preview".to_owned(),
                 detail: "Ctrl+E".to_owned(),
                 action: PaletteAction::Core(CoreCommand::TogglePreview),
+                ranges: Vec::new(),
             },
             PaletteEntry {
                 title: "Note: Save".to_owned(),
                 detail: "Ctrl+S".to_owned(),
                 action: PaletteAction::Core(CoreCommand::SaveNote),
+                ranges: Vec::new(),
             },
             PaletteEntry {
                 title: "Pane: Split down".to_owned(),
                 detail: "Ctrl+Shift+\\".to_owned(),
                 action: PaletteAction::Core(CoreCommand::SplitDown),
+                ranges: Vec::new(),
             },
         ];
         let ranked = rank_command_entries("ctrl+s", entries);
@@ -5036,37 +9106,6 @@ mod tests {
     }
 
     #[test]
-    fn pending_link_query_handles_multibyte_cjk_and_emoji_offsets() {
-        let cjk = "笔记 [[项目计划";
-        assert_eq!(
-            extract_pending_link_query(cjk, cjk.len()),
-            Some(("项目计划", "笔记 ".len()))
-        );
-
-        let emoji = "📝🚀 [[note✨";
-        assert_eq!(
-            extract_pending_link_query(emoji, emoji.len()),
-            Some(("note✨", "📝🚀 ".len()))
-        );
-
-        // Mid-character byte index must safely return None rather than panicking.
-        assert_eq!(extract_pending_link_query(emoji, 1), None);
-        assert_eq!(extract_pending_link_query("[[done]] ", 9), None);
-        assert_eq!(extract_pending_link_query("[[line\nbreak", 12), None);
-    }
-
-    #[test]
-    fn pending_link_query_ignores_brackets_outside_the_lookback_window() {
-        let mut content = "[[stale".to_owned();
-        content.push_str(&"x".repeat(LINK_QUERY_LOOKBACK));
-        assert_eq!(
-            extract_pending_link_query(&content, content.len()),
-            None,
-            "an unterminated link prefix far from the cursor must not trigger completions"
-        );
-    }
-
-    #[test]
     fn plugin_epoch_and_input_pruning_reject_stale_renders_and_removed_inputs() {
         assert!(plugin_panel_epoch_matches(3, Some(5), 3, 5));
         assert!(!plugin_panel_epoch_matches(4, Some(5), 3, 5));
@@ -5129,11 +9168,31 @@ mod tests {
     }
 
     #[test]
-    fn core_commands_expose_labels_and_shortcuts() {
-        for command in CoreCommand::ALL {
-            assert_ne!(command.label(), "");
-            assert_ne!(command.detail(), "");
-        }
+    fn registered_command_ids_map_to_workspace_commands() {
+        assert!(core_command_for("editor:save-file").is_some());
+        assert!(core_command_for("backlink:open").is_some());
+        assert!(core_command_for("outline:open").is_some());
+        assert!(core_command_for("tag-pane:open").is_some());
+        assert!(core_command_for("bookmarks:open").is_some());
+        assert_eq!(core_command_for("graph:open"), Some(CoreCommand::OpenGraph));
+        assert!(core_command_for("unimplemented:command").is_none());
+    }
+
+    #[test]
+    fn external_kind_detects_canvas_bases_and_pdf() {
+        assert_eq!(
+            external_kind(std::path::Path::new("boards/idea.canvas")),
+            Some(ExternalKind::Canvas)
+        );
+        assert_eq!(
+            external_kind(std::path::Path::new("tasks/Tasks.base")),
+            Some(ExternalKind::Bases)
+        );
+        assert_eq!(
+            external_kind(std::path::Path::new("papers/doc.pdf")),
+            Some(ExternalKind::Pdf)
+        );
+        assert_eq!(external_kind(std::path::Path::new("notes/alpha.md")), None);
     }
 
     #[test]
@@ -5192,6 +9251,10 @@ mod tests {
         assert_eq!(
             overlay_focus_target(&Overlay::Settings),
             Some(FocusTarget::Settings)
+        );
+        assert_eq!(
+            overlay_focus_target(&Overlay::Graph),
+            Some(FocusTarget::Graph)
         );
     }
 }
