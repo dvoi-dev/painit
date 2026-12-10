@@ -134,6 +134,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added `CC0-1.0` and `NCSA` to the [deny.toml](deny.toml) allowlist and scoped `MPL-2.0` exceptions for the unmodified GPUI transitive crates `option-ext`, `dwrote`, and build-only `cbindgen`.
 - Updated the CI `rust-checks` job to install the Linux font, Wayland, X11/XCB, `xkbcommon`, Vulkan, and `nasm` development packages required to build GPUI.
+- CI now lints and tests with a separate unoptimized `ci` Cargo profile, keeps Cargo artifacts smaller, saves the cache from `main` only (also when a run fails), installs a prebuilt `cargo-audit` instead of compiling it, cancels superseded pull request runs, and skips the Rust checks when a pull request changes documentation only.
 
 ### Fixed
 

@@ -116,6 +116,21 @@ debug = "line-tables-only"
 [profile.dev]
 opt-level = 1
 
+# CI only proves that the code compiles, lints, and passes its tests. Debug
+# info, incremental state, and optimized dependencies make CI artifacts large
+# and slow to compile without changing the result, and the optimized dev
+# dependencies above are what exhaust the runner's disk. `dev` still optimizes
+# for local app builds.
+[profile.ci]
+inherits = "dev"
+opt-level = 0
+debug = false
+incremental = false
+
+[profile.ci.package."*"]
+opt-level = 0
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

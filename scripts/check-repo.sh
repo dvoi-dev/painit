@@ -72,6 +72,7 @@ required_files=(
   "tests/README.md"
   "scripts/README.md"
   "scripts/check-repo.sh"
+  "scripts/detect-docs-only.sh"
   ".github/CODEOWNERS"
   ".github/PULL_REQUEST_TEMPLATE.md"
   ".github/dependabot.yml"
