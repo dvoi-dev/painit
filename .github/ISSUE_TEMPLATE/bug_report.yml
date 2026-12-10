@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         Thank you for reporting a bug in **painit**. Please fill out all relevant sections so maintainers can reproduce and diagnose the issue.
-        For security vulnerabilities, do **not** open a public issue—use [GitHub Security Advisories](https://github.com/dvoi-dev/dvoix/security/advisories/new) instead.
+        For security vulnerabilities, do **not** open a public issue—use [GitHub Security Advisories](https://github.com/dvoi-dev/painit/security/advisories/new) instead.
 
   - type: textarea
     id: summary

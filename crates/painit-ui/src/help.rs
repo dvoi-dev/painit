@@ -32,11 +32,11 @@ pub fn bind_keys(cx: &mut App) {
 
 /// The project manual: painit's README, which is the closest equivalent to
 /// Obsidian's help site for a repository-first project.
-pub const MANUAL_URL: &str = "https://github.com/dvoi-dev/dvoix#readme";
+pub const MANUAL_URL: &str = "https://github.com/dvoi-dev/painit#readme";
 /// The source repository.
-pub const SOURCE_URL: &str = "https://github.com/dvoi-dev/dvoix";
+pub const SOURCE_URL: &str = "https://github.com/dvoi-dev/painit";
 /// The issue tracker.
-pub const ISSUES_URL: &str = "https://github.com/dvoi-dev/dvoix/issues";
+pub const ISSUES_URL: &str = "https://github.com/dvoi-dev/painit/issues";
 /// The handler value that asks the host to make a sandbox vault.
 pub const SANDBOX_TARGET: &str = "painit:sandbox";
 

@@ -1,7 +1,6 @@
 # Architecture Overview
 
-> **Status: Accepted Blueprint — Phase 3 UI Implemented.**
-> [ADR-0001](../adr/0001-repository-structure-and-governance.md), [ADR-0002](../adr/0002-desktop-gui-framework-selection.md) (**GPUI**), [ADR-0003](../adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**), and [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md) are approved. The Phase 2 workspace is bootstrapped, and the Phase 3 GPUI workspace and composition root are implemented with manual Linux smoke verification pending.
+The crates, what they are responsible for, and what they may depend on. The decisions behind this are in the [ADRs](../adr/README.md).
 
 ## Architectural Goals
 
@@ -23,25 +22,17 @@ All workspace crates live under [`crates/`](../../crates/README.md):
 | `painit-ui` | `crates/painit-ui` | Pure-Rust GPUI views (editor, live preview, explorer, split panes, command palette, backlinks), declarative plugin UI primitive renderer, styling/theming, and painting of `painit-rich` display lists ([ADR-0002](../adr/0002-desktop-gui-framework-selection.md)) | `painit-core`, `painit-rich` |
 | `painit-app` | `crates/painit-app` | Thin binary crate (`main`), startup configuration, tracing/logging setup, concrete platform + `painit-plugin-host` + GPUI composition root | `painit-core`, `painit-platform`, `painit-plugin-host`, `painit-ui` |
 
-### Dependency Direction Diagram
+### Dependency Direction
 
 ```text
-                 +---------------------+
-                 |      painit-app     |  (binary entrypoint & composition root)
-                 +----+-----+-----+----+
-                     /      |      \
-                    v       v       v
-    +----------------+ +-----------------+ +------------------+
-    |   painit-ui    | |  painit-plugin  | | painit-platform  |
-    |     (GPUI)     | |      -host      | +--------+---------+
-    +-------+--------+ +--------+--------+          |
-            |                   |                   |
-            +------------------>|<------------------+
-                                v
-                    +----------------------+
-                    |      painit-core     |  (pure domain; zero UI/OS-GUI/VM deps)
-                    +----------------------+
+painit-app ──▶ painit-ui ──────────▶ painit-rich
+    │              └───────────────▶ painit-core
+    ├────────▶ painit-platform ────▶ painit-core
+    ├────────▶ painit-plugin-host ─▶ painit-core
+    └──────────────────────────────▶ painit-core
 ```
+
+`painit-core` and `painit-rich` depend on no other workspace crate. Graph View, Canvas, and Bases are native views in `painit-ui`, not plugins.
 
 ## Layer Boundaries & Rules
 
@@ -70,9 +61,3 @@ All workspace crates live under [`crates/`](../../crates/README.md):
 
 ### 6. `painit-app` Is the Composition Root
 - `painit-app` instantiates concrete platform and plugin-host implementations, initializes the GPUI runtime, wires channels/handles, and maps top-level failures cleanly to user-facing diagnostics or exit codes without `panic!` or `.unwrap()`.
-
-## Cross-Cutting Standards
-
-- **Lint & safety floor:** Governed by [docs/rules/engineering-standards.md](../rules/engineering-standards.md), enforced via `[workspace.lints]` and `clippy.toml`.
-- **Cross-crate testing:** End-to-end and cross-crate integration suites live in [`tests/`](../../tests/README.md).
-- **Roadmap alignment:** See [docs/roadmap.md](../roadmap.md) for the transition from Phase 2 (Workspace Bootstrap, complete) to Phase 3 (Desktop MVP, in progress).

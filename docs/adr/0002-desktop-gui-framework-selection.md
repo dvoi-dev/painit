@@ -3,11 +3,11 @@
 - **Status:** Accepted
 - **Date:** 2026-12-06
 - **Deciders:** `@dvoi-dev`
-- **Related Issues / Specs:** [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md); [ADR-0001](0001-repository-structure-and-governance.md); [ADR-0003](0003-plugin-architecture-and-runtime.md)
+- **Related Issues / Specs:** SPEC-0001; [ADR-0001](0001-repository-structure-and-governance.md); [ADR-0003](0003-plugin-architecture-and-runtime.md)
 
 ## Context
 
-**painit** is a local-first, plugin-based, pure-Rust desktop Markdown note-taking application ([SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md)). Per [ADR-0001](0001-repository-structure-and-governance.md) and [docs/roadmap.md](../roadmap.md), the desktop GUI stack shapes `crates/painit-ui`, `crates/painit-app`, Markdown editor rendering, split-pane layout, plugin-contributed views, asset bundling, accessibility, and cross-platform packaging.
+**painit** is a local-first, plugin-based, pure-Rust desktop Markdown note-taking application (SPEC-0001). Per [ADR-0001](0001-repository-structure-and-governance.md) and [docs/roadmap.md](../roadmap.md), the desktop GUI stack shapes `crates/painit-ui`, `crates/painit-app`, Markdown editor rendering, split-pane layout, plugin-contributed views, asset bundling, accessibility, and cross-platform packaging.
 
 > **Decision Recorded:** **GPUI** (`Apache-2.0`) is accepted as the desktop GUI framework for **painit**, unblocking Phase 2 workspace bootstrapping. All GPUI types remain isolated inside `crates/painit-ui` and `crates/painit-app` so `crates/painit-core` stays 100% UI-free.
 
@@ -41,7 +41,7 @@ Each candidate selected for prototyping in Phase 1 is scored against the criteri
 
 ## Candidate Evaluation Matrix (Phase 1 Assessment)
 
-No candidate is selected or locked in yet. The matrix below summarizes the current architectural trade-offs for **painit** ([SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md)):
+No candidate is selected or locked in yet. The matrix below summarizes the current architectural trade-offs for **painit** (SPEC-0001):
 
 | Candidate | Architecture Model | Pure-Rust & Packaging | License Check (`deny.toml`) | Linux (Wayland/X11) & Win/macOS | Text Editing, Markdown & Plugin UI Fit | Key Risks / Trade-Offs |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -58,7 +58,7 @@ No candidate is selected or locked in yet. The matrix below summarizes the curre
 
 ### Rationale
 
-1. **Purpose-built for text-heavy editor workspaces:** Originating in the Zed editor, GPUI is engineered around high-FPS text rendering, smooth scrolling on large files, split panes, tabs, and keyboard-driven Command Palettes—matching [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md) directly.
+1. **Purpose-built for text-heavy editor workspaces:** Originating in the Zed editor, GPUI is engineered around high-FPS text rendering, smooth scrolling on large files, split panes, tabs, and keyboard-driven Command Palettes—matching SPEC-0001 directly.
 2. **Linux Wayland & X11 primary focus + cross-platform reach:** GPUI targets native Linux Wayland and X11 via Vulkan alongside Metal on macOS and DirectX on Windows without any browser/WebView runtime.
 3. **Clean license compatibility:** Upstream `gpui` is `Apache-2.0`, matching the permissive allowlist in [deny.toml](../../deny.toml).
 4. **Architecture isolation:** GPUI integrates cleanly within `crates/painit-ui` and `crates/painit-app`, while `crates/painit-core` remains 100% free of windowing, graphics, and widget dependencies.
@@ -101,7 +101,7 @@ GPUI pulls three unmodified `MPL-2.0` crates that cannot be replaced without aba
 - Declarative host UI primitives from [ADR-0003](0003-plugin-architecture-and-runtime.md) must be mapped cleanly to GPUI views inside `painit-ui` so plugins never couple to GPUI internals.
 
 ### Follow-Up Actions
-- [x] Review and approve [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md).
+- [x] Review and approve SPEC-0001.
 - [x] Align this decision with [ADR-0003](0003-plugin-architecture-and-runtime.md) (declarative plugin UI primitive rendering).
 - [x] Bootstrap `crates/painit-ui` and `crates/painit-app` with `gpui` in Phase 2, select single GPUI crate line (`gpui` vs. `gpui-component`), and verify `cargo deny check` against [deny.toml](../../deny.toml).
 - [x] Run Linux Wayland and X11 launch smoke checks during Phase 2 (window opens, closes, exit `0`).

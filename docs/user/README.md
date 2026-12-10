@@ -37,7 +37,5 @@ decisions, see the [documentation hub](../README.md) and [ADR-0005](../adr/0005-
 
 ## Status
 
-painit is under active development. Features described here are implemented
-in the MVP branch and covered by tests, but defaults and command coverage can
-still change before the first packaged release. The
-[roadmap](../roadmap.md) tracks the remaining Phase 3 work.
+painit has no packaged release yet, so defaults and command coverage can still
+change. The [roadmap](../roadmap.md) lists what is still to come.

@@ -3,11 +3,11 @@
 - **Status:** Accepted
 - **Date:** 2026-12-06
 - **Deciders:** `@dvoi-dev`
-- **Related Issues / Specs:** [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md); [ADR-0001](0001-repository-structure-and-governance.md); [ADR-0002](0002-desktop-gui-framework-selection.md)
+- **Related Issues / Specs:** SPEC-0001; [ADR-0001](0001-repository-structure-and-governance.md); [ADR-0002](0002-desktop-gui-framework-selection.md)
 
 ## Context
 
-Per [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md), **painit** is designed from day one as a **plugin-based, pure-Rust Markdown desktop application**. Unlike web-based note apps (such as Obsidian, which executes JavaScript plugins inside an Electron/Chromium DOM), **painit** uses GPUI ([ADR-0002](0002-desktop-gui-framework-selection.md)) and has no JavaScript runtime or WebView.
+Per SPEC-0001, **painit** is designed from day one as a **plugin-based, pure-Rust Markdown desktop application**. Unlike web-based note apps (such as Obsidian, which executes JavaScript plugins inside an Electron/Chromium DOM), **painit** uses GPUI ([ADR-0002](0002-desktop-gui-framework-selection.md)) and has no JavaScript runtime or WebView.
 
 Because plugin boundaries affect `painit-core` trait ports, `painit-ui` declarative view rendering, cross-OS distribution (Linux, Windows, macOS), and application safety (preventing third-party plugins from panicking or corrupting a user's vault), the plugin extension contract and execution model are finalized here alongside [ADR-0002](0002-desktop-gui-framework-selection.md).
 
@@ -66,7 +66,7 @@ Regardless of the execution runtime chosen below, `painit-core` will define a st
 - Requires maintaining two documented extension tiers (declarative manifests vs. WIT-typed `.wasm` components).
 
 ### Follow-Up Actions
-- [x] Review trade-offs of Options A–D alongside [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md) and [ADR-0002](0002-desktop-gui-framework-selection.md).
+- [x] Review trade-offs of Options A–D alongside SPEC-0001 and [ADR-0002](0002-desktop-gui-framework-selection.md).
 - [x] Add `crates/painit-plugin-host` to [docs/architecture/overview.md](../architecture/overview.md) and [crates/README.md](../../crates/README.md).
 - [x] Verify transitive license compatibility of `wasmtime` against [deny.toml](../../deny.toml) via `cargo deny check` during Phase 2 bootstrap.
 - [ ] Define initial WIT interface files and capability permission schema during Phase 2/3.

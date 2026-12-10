@@ -44,7 +44,7 @@ body:
     id: affected_scope
     attributes:
       label: Affected Crates, Docs, or ADRs
-      description: Which crates, specs, or existing ADRs (e.g., ADR-0001, ADR-0002) are impacted?
+      description: Which crates or existing ADRs (e.g., ADR-0001, ADR-0002) are impacted?
       placeholder: "e.g., docs/adr/0002-desktop-gui-framework-selection.md, crates/painit-ui"
     validations:
       required: true

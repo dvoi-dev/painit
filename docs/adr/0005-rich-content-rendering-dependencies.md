@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-09
 - **Deciders:** `@dvoi-dev`
-- **Related Issues / Specs:** [SPEC-0001](../specs/0001-core-note-app-and-plugin-platform.md); [ADR-0002](0002-desktop-gui-framework-selection.md); [ADR-0003](0003-plugin-architecture-and-runtime.md)
+- **Related Issues / Specs:** SPEC-0001; [ADR-0002](0002-desktop-gui-framework-selection.md); [ADR-0003](0003-plugin-architecture-and-runtime.md)
 
 ## Context
 

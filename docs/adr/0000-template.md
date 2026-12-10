@@ -3,7 +3,7 @@
 - **Status:** Proposed <!-- Proposed | Accepted | Rejected | Superseded by ADR-XXXX | Deprecated -->
 - **Date:** YYYY-MM-DD
 - **Deciders:** `@dvoi-dev` (and relevant maintainers)
-- **Related Issues / Specs:** `#<issue-number>` / `docs/specs/NNNN-spec-name.md` (or `None`)
+- **Related:** `#<issue-number>` or other ADRs (or `None`)
 
 ## Context
 
@@ -49,5 +49,5 @@ Explain why the chosen option satisfies the decision drivers better than the alt
 
 ### Follow-Up Actions
 - [ ] Update [docs/architecture/overview.md](../architecture/overview.md) if crate boundaries or dependencies change.
-- [ ] Update affected specs in [docs/specs/](../specs/README.md) or rules in [docs/rules/engineering-standards.md](../rules/engineering-standards.md).
+- [ ] Update affected rules in [docs/rules/engineering-standards.md](../rules/engineering-standards.md).
 - [ ] Run `./scripts/check-repo.sh` before requesting review.

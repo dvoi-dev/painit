@@ -4,7 +4,7 @@ ignore = [
     # rustybuzz is unmaintained; required by limu (Mermaid layout, ADR-0005). Track a harfrust migration.
     { id = "RUSTSEC-2026-0206", reason = "rustybuzz needed by limu for Mermaid text shaping; no maintained drop-in yet" },
     # chrono unmaintained advisory; used by Bases date functions and templates.
-    { id = "RUSTSEC-2026-0543", reason = "chrono used for Bases/template date math; migration to jiff tracked in .plans/13" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono used for Bases/template date math; migration to jiff tracked in docs/roadmap.md" },
 ]
 yanked = "warn"
 

@@ -5,7 +5,7 @@
 //! capability violation is converted into a typed [`PluginHostError`] and the
 //! offending plugin is quarantined without unwinding into the host process.
 //!
-//! Phase 3 uses a per-instance in-memory vault view for the capability-checked
+//! The host uses a per-instance in-memory vault view for the capability-checked
 //! `read-note`, `write-note`, and `query-index` imports. It is deliberately not
 //! a persistence layer; the composition root will replace this view with the
 //! platform-backed vault adapter when vault wiring lands.

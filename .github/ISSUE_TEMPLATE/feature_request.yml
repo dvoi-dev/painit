@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         Use this form to propose a new feature or user-facing capability.
-        Significant features require an accepted specification (see `docs/specs/README.md`) and, if they introduce architectural trade-offs, an ADR (see `docs/adr/README.md`).
+        Features that need an architecture decision also need an ADR (see `docs/adr/README.md`).
 
   - type: textarea
     id: problem
@@ -40,9 +40,9 @@ body:
   - type: input
     id: related_docs
     attributes:
-      label: Related Spec, ADR, or Issues
-      description: Reference any existing specification, ADR, or roadmap phase.
-      placeholder: "e.g., Phase 3 MVP, docs/specs/0001-..."
+      label: Related ADR or Issues
+      description: Reference any existing ADR or issue.
+      placeholder: "e.g., ADR-0003, #42"
 
   - type: textarea
     id: alternatives

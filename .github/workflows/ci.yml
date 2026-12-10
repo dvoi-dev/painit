@@ -64,8 +64,7 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-      # Tests run on Linux only (owner decision 2026-12-10); Windows and macOS
-      # still build, format-check and lint the full workspace.
+      # CI runs on Linux only (owner decision 2026-12-10).
       - name: Run tests
         if: runner.os == 'Linux'
         run: cargo test --workspace --all-targets
