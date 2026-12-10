@@ -8107,7 +8107,7 @@ impl WorkspaceView {
                 CONTEXT_MENU_WIDTH,
                 220.0,
             );
-            return self.render_context_menu_layer(
+            return Self::render_context_menu_layer(
                 menu_x,
                 menu_y,
                 self.render_file_menu(note, cx),
@@ -8122,7 +8122,7 @@ impl WorkspaceView {
                 CONTEXT_MENU_WIDTH,
                 menu_height,
             );
-            return self.render_context_menu_layer(
+            return Self::render_context_menu_layer(
                 menu_x,
                 menu_y,
                 self.render_sidebar_menu(folder.as_deref(), cx),
@@ -8164,7 +8164,6 @@ impl WorkspaceView {
     }
 
     fn render_context_menu_layer(
-        &self,
         menu_x: f32,
         menu_y: f32,
         menu: AnyElement,
