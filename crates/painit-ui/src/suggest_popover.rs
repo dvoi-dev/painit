@@ -8,10 +8,10 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, ParentElement, SharedString, Styled, div, prelude::*, px};
+use gpui::{AnyElement, App, FontWeight, ParentElement, SharedString, Styled, div, prelude::*, px};
 use painit_core::suggest::Suggestion;
 
-use crate::theme::{FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_S, Theme};
+use crate::theme::{FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_M, RADIUS_S, Theme};
 
 /// Maximum rows shown at once.
 pub const VISIBLE_ROWS: usize = 10;
@@ -85,48 +85,50 @@ impl SuggestPopover {
             .flex_col()
             .max_h(px(180.0))
             .overflow_y_scroll()
-            .bg(theme.panel)
+            .bg(theme.surface_high)
             .border_1()
             .border_color(theme.border)
+            .rounded(px(RADIUS_M))
+            .shadow_lg()
             .p(px(4.0))
-            .gap(px(1.0));
+            .gap(px(2.0));
         for (index, suggestion) in self.rows.iter().enumerate() {
             let selected = index == self.selected;
             let label = suggestion.label.clone();
             let detail = suggestion.detail.clone().unwrap_or_default();
             let ranges = suggestion.ranges.clone();
             let handler = Rc::clone(&on_accept);
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("editor-suggestion-{index}")))
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .gap(px(6.0))
-                    .px(px(6.0))
-                    .py(px(3.0))
-                    .rounded(px(RADIUS_S))
-                    .bg(if selected {
-                        theme.selected
-                    } else {
-                        theme.panel
-                    })
-                    .cursor_pointer()
-                    .on_click(move |_event, _window, cx| handler(index, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(FONT_UI_SMALL))
-                            .text_color(theme.foreground)
-                            .child(highlighted(label, &ranges, theme)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(FONT_UI_SMALLER))
-                            .text_color(theme.muted)
-                            .child(detail),
-                    ),
-            );
+            let mut row = div()
+                .id(SharedString::from(format!("editor-suggestion-{index}")))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded(px(RADIUS_S))
+                .cursor_pointer()
+                .on_click(move |_event, _window, cx| handler(index, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(FONT_UI_SMALL))
+                        .text_color(theme.foreground)
+                        .child(highlighted(label, &ranges, theme)),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.muted)
+                        .child(detail),
+                );
+            row = if selected {
+                row.bg(theme.secondary_container)
+            } else {
+                row.hover(|style| style.bg(theme.hover))
+            };
+            list = list.child(row);
         }
         list.into_any_element()
     }
@@ -146,7 +148,8 @@ fn highlighted(text: String, ranges: &[std::ops::Range<usize>], theme: &Theme) -
             (
                 range.clone(),
                 gpui::HighlightStyle {
-                    color: Some(theme.accent),
+                    color: Some(theme.primary),
+                    font_weight: Some(FontWeight::SEMIBOLD),
                     ..gpui::HighlightStyle::default()
                 },
             )

@@ -14,7 +14,7 @@ use gpui::{
 };
 
 use crate::preview::{LinkHandler, render_markdown};
-use crate::theme::Theme;
+use crate::theme::{CONTENT_MAX_WIDTH, FONT_UI_SMALLER, RADIUS_S, TAB_HEIGHT, Theme};
 
 /// The inner size a popout opens at, in logical pixels.
 pub const POPOUT_SIZE: (f32, f32) = (1024.0, 800.0);
@@ -120,25 +120,26 @@ impl gpui::Render for PopoutView {
                     window.focus(&this.focus_handle, cx);
                 }),
             )
-            .relative()
+            .flex()
+            .flex_col()
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(
                 div()
-                    .h(px(34.0))
+                    .h(px(TAB_HEIGHT))
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap_2()
                     .px_3()
                     .border_b_1()
-                    .border_color(theme.border)
-                    .bg(theme.panel)
+                    .border_color(theme.divider)
+                    .bg(theme.surface_lowest)
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(12.0))
+                            .text_size(px(FONT_UI_SMALLER))
                             .text_color(theme.muted)
                             .child(self.title.clone()),
                     )
@@ -146,9 +147,11 @@ impl gpui::Render for PopoutView {
                         div()
                             .id("popout-close")
                             .px_2()
+                            .py(px(2.0))
+                            .rounded(px(RADIUS_S))
                             .cursor_pointer()
                             .text_color(theme.muted)
-                            .hover(|style| style.text_color(theme.foreground))
+                            .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
                             .on_click(cx.listener(|_this, _event, window, _cx| {
                                 window.remove_window();
                             }))
@@ -158,14 +161,21 @@ impl gpui::Render for PopoutView {
             .child(
                 div()
                     .id("popout-body")
-                    .absolute()
-                    .top(px(34.0))
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
                     .overflow_y_scroll()
-                    .p_6()
-                    .child(render_markdown(&self.source, &theme, &on_link)),
+                    .bg(theme.background)
+                    .child(
+                        div().w_full().flex().flex_col().items_center().child(
+                            div()
+                                .w_full()
+                                .max_w(px(CONTENT_MAX_WIDTH))
+                                .child(render_markdown(&self.source, &theme, &on_link)),
+                        ),
+                    ),
             )
     }
 }
