@@ -83,6 +83,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Tabs no longer draw an accent underline or an unlabeled pin dot: the active tab is marked by its filled, outlined pill, pinned tabs show a pin icon, and a tab's right-click menu offers **Pin tab**/**Unpin tab**. The activity rail, sidebar, and pane headers now share their row heights and divider colour, so their lines meet.
 - The project, crates, binary, window app id, XDG directories, `.painit/` vault metadata folder, environment variables, and plugin WIT package were renamed from `dvoix` to `painit`; the GitHub remote URL is unchanged. The Painit logo (`assets/branding/painit-logo.svg`, with generated PNG sizes under `assets/icons/`) is now the README header mark and the X11 window icon.
 - GPUI now tracks Zed's split `zed-industries/gpui` repository at a pinned Git revision (`gpui` + `gpui_platform`) instead of the crates.io `0.2.2` release, matching the framework the Scoria theme port targets. [deny.toml](deny.toml) allows that Git source, and the workspace pins Rust `1.100` in `rust-toolchain.toml` for GPUI's MSRV.
 - Updated agent Git permissions in [AGENTS.md](AGENTS.md) and [docs/rules/agent-workflow.md](docs/rules/agent-workflow.md): automated agents may autonomously create branches, commit changes, push non-`main` branches, and open Pull Requests, while autonomous PR merges remain forbidden without explicit permission.

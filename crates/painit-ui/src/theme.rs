@@ -388,6 +388,9 @@ pub const FONT_TEXT: f32 = 16.;
 
 /// The height of the toolbar, tab strip, and sidebar headers.
 pub const HEADER_HEIGHT: f32 = 40.;
+/// The height of the second header row: the explorer strip and the pane
+/// header, which share it so their bottom dividers form one line.
+pub const SUBHEADER_HEIGHT: f32 = 30.;
 /// The height of one tab, before its strip padding.
 pub const TAB_HEIGHT: f32 = 34.;
 /// The radius of a tab's top corners and its feet.

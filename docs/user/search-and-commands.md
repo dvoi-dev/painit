@@ -58,7 +58,8 @@ Useful entries include:
   **Split down**, **Next tab**, **Previous tab**;
 - **Open graph view**, **Open backlinks**, **Open outline**, **Open tags**,
   **Open properties**, **Open bookmarks**;
-- **Toggle pin**, **Toggle stacked tabs**.
+- **Toggle pin** (also **Pin tab** in a tab's right-click menu), **Toggle
+  stacked tabs**.
 
 Commands that the desktop shell does not implement are not listed. The
 Obsidian-compatible catalog is larger than the current palette; see

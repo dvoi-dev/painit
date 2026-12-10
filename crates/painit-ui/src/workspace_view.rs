@@ -45,7 +45,7 @@ use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent, TextA
 use crate::theme::{
     CONTENT_MAX_WIDTH, FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, HEADER_HEIGHT,
     LINE_HEIGHT_NORMAL, RADIUS_L, RADIUS_M, RADIUS_S, RAIL_WIDTH, ROW_GAP, ROW_HEIGHT,
-    SIDEBAR_WIDTH, TAB_HEIGHT, TREE_INDENT, Theme,
+    SIDEBAR_WIDTH, SUBHEADER_HEIGHT, TAB_HEIGHT, TREE_INDENT, Theme,
 };
 
 actions!(
@@ -551,6 +551,8 @@ enum Overlay {
     ConfirmUnsaved(UnsavedAction),
     FileMenu {
         note: NoteId,
+        /// The tab the menu was opened from, or `None` for a file-tree row.
+        tab: Option<TabId>,
         position: gpui::Point<gpui::Pixels>,
     },
     SidebarMenu {
@@ -2851,8 +2853,11 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        if self.pinned_tabs.contains(&tab) {
-            self.pinned_tabs.remove(&tab);
+        self.toggle_tab_pin(tab, cx);
+    }
+
+    fn toggle_tab_pin(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        if self.pinned_tabs.remove(&tab) {
             self.status = "Tab unpinned".to_owned();
         } else {
             self.pinned_tabs.insert(tab);
@@ -5931,6 +5936,7 @@ impl WorkspaceView {
                     this.file_selection = Some(menu_target.clone());
                     this.overlay = Overlay::FileMenu {
                         note: menu_target.clone(),
+                        tab: None,
                         position: event.position,
                     };
                     this.pending_focus = Some(FocusTarget::Workspace);
@@ -6070,6 +6076,10 @@ impl WorkspaceView {
                 div()
                     .w_full()
                     .h(px(HEADER_HEIGHT))
+                    .flex_shrink_0()
+                    .mb(px(4.0))
+                    .border_b_1()
+                    .border_color(theme.divider)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -6088,7 +6098,6 @@ impl WorkspaceView {
                         }),
                     )),
             )
-            .child(div().w(px(20.0)).h(px(1.0)).mb(px(4.0)).bg(theme.divider))
             .child(self.rail_button(
                 "rail-quick-switch",
                 IconName::QuickSwitch,
@@ -6347,6 +6356,7 @@ impl WorkspaceView {
             .items_center()
             .gap(px(4.0))
             .h(px(HEADER_HEIGHT))
+            .flex_shrink_0()
             .px(px(8.0))
             .border_b_1()
             .border_color(theme.divider)
@@ -6423,7 +6433,8 @@ impl WorkspaceView {
             .flex_row()
             .items_center()
             .gap(px(4.0))
-            .h(px(28.0))
+            .h(px(SUBHEADER_HEIGHT))
+            .flex_shrink_0()
             .px(px(8.0))
             .border_b_1()
             .border_color(theme.divider)
@@ -7937,11 +7948,12 @@ impl WorkspaceView {
                     )),
             );
         div()
-            .h(px(30.0))
+            .h(px(SUBHEADER_HEIGHT))
+            .flex_shrink_0()
             .px(px(16.0))
             .bg(theme.background)
             .border_b_1()
-            .border_color(theme.divider.opacity(0.45))
+            .border_color(theme.divider)
             .flex()
             .flex_row()
             .items_center()
@@ -8026,6 +8038,7 @@ impl WorkspaceView {
             .items_center()
             .gap(px(4.0))
             .h(px(HEADER_HEIGHT))
+            .flex_shrink_0()
             .px(px(8.0))
             .bg(theme.panel)
             .border_b_1()
@@ -8059,6 +8072,7 @@ impl WorkspaceView {
                         cx.stop_propagation();
                         this.overlay = Overlay::FileMenu {
                             note: menu_note.clone(),
+                            tab: Some(tab_id),
                             position: event.position,
                         };
                         this.pending_focus = Some(FocusTarget::Workspace);
@@ -8071,48 +8085,28 @@ impl WorkspaceView {
                     .border_1()
                     .border_color(theme.border)
                     .text_color(theme.foreground)
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left(px(6.0))
-                            .right(px(6.0))
-                            .h(px(2.0))
-                            .rounded_full()
-                            .bg(theme.accent),
-                    );
+                    .font_weight(gpui::FontWeight::MEDIUM);
             } else {
                 pill = pill
                     .text_color(theme.muted)
                     .hover(|style| style.bg(theme.hover).text_color(theme.foreground));
             }
-            pill = pill.child(
-                div()
-                    .id(SharedString::from(format!("pin-{}", tab_id.value())))
-                    .size(px(14.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        if this.pinned_tabs.contains(&tab_id) {
-                            this.pinned_tabs.remove(&tab_id);
-                        } else {
-                            this.pinned_tabs.insert(tab_id);
-                        }
-                        cx.notify();
-                    }))
-                    .child(if pinned {
-                        icon(IconName::Pin, 11.0, theme.accent).into_any_element()
-                    } else {
-                        div()
-                            .size(px(4.0))
-                            .rounded_full()
-                            .bg(theme.faint)
-                            .into_any_element()
-                    }),
-            );
+            if pinned {
+                pill = pill.child(
+                    div()
+                        .id(SharedString::from(format!("pin-{}", tab_id.value())))
+                        .size(px(14.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            cx.stop_propagation();
+                            this.toggle_tab_pin(tab_id, cx);
+                        }))
+                        .child(icon(IconName::Pin, 11.0, theme.primary)),
+                );
+            }
             if dirty {
                 pill = pill.child(div().size(px(6.0)).rounded_full().bg(theme.accent));
             }
@@ -8486,17 +8480,23 @@ impl WorkspaceView {
                 },
             );
         }
-        if let Overlay::FileMenu { note, position } = &overlay {
+        if let Overlay::FileMenu {
+            note,
+            tab,
+            position,
+        } = &overlay
+        {
+            let menu_height = if tab.is_some() { 258.0 } else { 220.0 };
             let (menu_x, menu_y) = clamp_context_menu_position(
                 *position,
                 window.viewport_size(),
                 CONTEXT_MENU_WIDTH,
-                220.0,
+                menu_height,
             );
             return Self::render_context_menu_layer(
                 menu_x,
                 menu_y,
-                self.render_file_menu(note, cx),
+                self.render_file_menu(note, *tab, cx),
                 cx,
             );
         }
@@ -10061,7 +10061,12 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn render_file_menu(&self, note: &NoteId, cx: &mut Context<Self>) -> AnyElement {
+    fn render_file_menu(
+        &self,
+        note: &NoteId,
+        tab: Option<TabId>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let path = self
             .session
             .note_path(note)
@@ -10077,77 +10082,92 @@ impl WorkspaceView {
         let move_note = note.clone();
         let duplicate = note.clone();
         let delete = note.clone();
-        self.context_menu_card("file-menu-card", path)
-            .child(self.context_menu_item(
-                "file-menu-new-note",
-                IconName::FilePlus,
-                "New note",
-                MenuItemTone::Normal,
-                cx.listener(move |this, _event, _window, cx| {
-                    this.overlay = Overlay::None;
-                    let mode = match &parent {
-                        Some(dir) => DialogMode::NewNoteIn(dir.clone()),
-                        None => DialogMode::NewNote,
-                    };
-                    this.open_dialog(mode, cx);
-                }),
-            ))
-            .child(self.context_menu_item(
-                "file-menu-open",
-                IconName::FileText,
-                "Open",
-                MenuItemTone::Normal,
-                cx.listener(move |this, _event, _window, cx| {
-                    this.overlay = Overlay::None;
-                    this.open_note(target.clone(), cx);
-                }),
-            ))
-            .child(self.context_menu_item(
-                "file-menu-rename",
-                IconName::Pencil,
-                "Rename",
-                MenuItemTone::Normal,
-                cx.listener(move |this, _event, _window, cx| {
-                    this.start_inline_rename_note(
-                        rename.clone(),
-                        InlineRenameLocation::FileTree,
-                        cx,
-                    );
-                }),
-            ))
-            .child(self.context_menu_item(
-                "file-menu-move",
-                IconName::Folder,
-                "Move to...",
-                MenuItemTone::Normal,
-                cx.listener(move |this, _event, _window, cx| {
-                    this.overlay = Overlay::None;
-                    this.open_dialog(DialogMode::Move(move_note.clone()), cx);
-                }),
-            ))
-            .child(self.context_menu_item(
-                "file-menu-duplicate",
-                IconName::Plus,
-                "Duplicate",
-                MenuItemTone::Normal,
-                cx.listener(move |this, _event, _window, cx| {
-                    this.overlay = Overlay::None;
-                    this.open_dialog(DialogMode::Duplicate(duplicate.clone()), cx);
-                }),
-            ))
-            .child(self.context_menu_divider())
-            .child(self.context_menu_item(
-                "file-menu-delete",
-                IconName::X,
-                "Delete",
-                MenuItemTone::Danger,
-                cx.listener(move |this, _event, _window, cx| {
-                    this.overlay = Overlay::ConfirmDelete(delete.clone());
-                    this.pending_focus = Some(FocusTarget::Workspace);
-                    cx.notify();
-                }),
-            ))
-            .into_any_element()
+        let mut card = self.context_menu_card("file-menu-card", path);
+        if let Some(tab) = tab {
+            let label = if self.pinned_tabs.contains(&tab) {
+                "Unpin tab"
+            } else {
+                "Pin tab"
+            };
+            card = card
+                .child(self.context_menu_item(
+                    "file-menu-pin",
+                    IconName::Pin,
+                    label,
+                    MenuItemTone::Normal,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.overlay = Overlay::None;
+                        this.toggle_tab_pin(tab, cx);
+                    }),
+                ))
+                .child(self.context_menu_divider());
+        }
+        card.child(self.context_menu_item(
+            "file-menu-new-note",
+            IconName::FilePlus,
+            "New note",
+            MenuItemTone::Normal,
+            cx.listener(move |this, _event, _window, cx| {
+                this.overlay = Overlay::None;
+                let mode = match &parent {
+                    Some(dir) => DialogMode::NewNoteIn(dir.clone()),
+                    None => DialogMode::NewNote,
+                };
+                this.open_dialog(mode, cx);
+            }),
+        ))
+        .child(self.context_menu_item(
+            "file-menu-open",
+            IconName::FileText,
+            "Open",
+            MenuItemTone::Normal,
+            cx.listener(move |this, _event, _window, cx| {
+                this.overlay = Overlay::None;
+                this.open_note(target.clone(), cx);
+            }),
+        ))
+        .child(self.context_menu_item(
+            "file-menu-rename",
+            IconName::Pencil,
+            "Rename",
+            MenuItemTone::Normal,
+            cx.listener(move |this, _event, _window, cx| {
+                this.start_inline_rename_note(rename.clone(), InlineRenameLocation::FileTree, cx);
+            }),
+        ))
+        .child(self.context_menu_item(
+            "file-menu-move",
+            IconName::Folder,
+            "Move to...",
+            MenuItemTone::Normal,
+            cx.listener(move |this, _event, _window, cx| {
+                this.overlay = Overlay::None;
+                this.open_dialog(DialogMode::Move(move_note.clone()), cx);
+            }),
+        ))
+        .child(self.context_menu_item(
+            "file-menu-duplicate",
+            IconName::Plus,
+            "Duplicate",
+            MenuItemTone::Normal,
+            cx.listener(move |this, _event, _window, cx| {
+                this.overlay = Overlay::None;
+                this.open_dialog(DialogMode::Duplicate(duplicate.clone()), cx);
+            }),
+        ))
+        .child(self.context_menu_divider())
+        .child(self.context_menu_item(
+            "file-menu-delete",
+            IconName::X,
+            "Delete",
+            MenuItemTone::Danger,
+            cx.listener(move |this, _event, _window, cx| {
+                this.overlay = Overlay::ConfirmDelete(delete.clone());
+                this.pending_focus = Some(FocusTarget::Workspace);
+                cx.notify();
+            }),
+        ))
+        .into_any_element()
     }
 
     fn render_sidebar_menu(&self, folder: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
