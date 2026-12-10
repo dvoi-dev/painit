@@ -40,10 +40,12 @@ fn watcher_delivers_create_modify_rename_and_delete_events() {
     vault
         .write_atomically(&source, &painit_core::NoteContent::new("two"))
         .expect("modify note");
+    // An atomic write replaces the file; Windows reports that as a fresh
+    // create rather than a modify, which is an equally valid signal.
     wait_until(&watcher, Duration::from_secs(10), &|changes| {
-        changes
-            .iter()
-            .any(|change| matches!(change, VaultChange::Modified { path } if path == &source))
+        changes.iter().any(|change| {
+            matches!(change, VaultChange::Modified { path } | VaultChange::Created { path } if path == &source)
+        })
     });
 
     vault.rename(&source, &target).expect("rename note");
