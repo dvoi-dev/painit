@@ -401,6 +401,53 @@ pub fn render_parsed_markdown_with(
     render_blocks(&parsed.blocks, &ctx)
 }
 
+/// Renders a parsed note without outer document margins or `CONTENT_MAX_WIDTH`
+/// centering, for inline live-preview widgets inside the editor.
+#[must_use]
+pub(crate) fn render_parsed_markdown_embedded(
+    parsed: &ParsedMarkdown,
+    theme: &Theme,
+    body_size: f32,
+    on_link: &LinkHandler,
+) -> AnyElement {
+    let ids = RenderIds::default();
+    let ctx = RenderCtx {
+        theme,
+        body_size,
+        on_link,
+        folds: &parsed.folded_callouts,
+        resolver: None,
+        ids: &ids,
+        depth: 0,
+        surface: SurfaceKind::Nested,
+    };
+    render_blocks(&parsed.blocks, &ctx)
+}
+
+/// Renders a parsed note with an embed resolver and without outer document
+/// margins or `CONTENT_MAX_WIDTH` centering, for inline live-preview widgets.
+#[must_use]
+pub(crate) fn render_parsed_markdown_embedded_with(
+    parsed: &ParsedMarkdown,
+    theme: &Theme,
+    body_size: f32,
+    on_link: &LinkHandler,
+    resolver: &dyn EmbedResolver,
+) -> AnyElement {
+    let ids = RenderIds::default();
+    let ctx = RenderCtx {
+        theme,
+        body_size,
+        on_link,
+        folds: &parsed.folded_callouts,
+        resolver: Some(resolver),
+        ids: &ids,
+        depth: 0,
+        surface: SurfaceKind::Nested,
+    };
+    render_blocks(&parsed.blocks, &ctx)
+}
+
 /// Parses and renders a Markdown source string into a block-level GPUI element.
 #[must_use]
 pub fn render_markdown(source: &str, theme: &Theme, on_link: &LinkHandler) -> AnyElement {
