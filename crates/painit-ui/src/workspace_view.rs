@@ -6378,7 +6378,9 @@ impl WorkspaceView {
                     .hover(|style| style.bg(theme.hover))
                     .child(
                         div()
-                            .w(px(82.0))
+                            .w(px(72.0))
+                            .flex_shrink_0()
+                            .overflow_hidden()
                             .text_size(px(FONT_UI_SMALLER))
                             .text_color(theme.muted)
                             .child(row.key.clone()),
@@ -6386,12 +6388,16 @@ impl WorkspaceView {
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
                             .text_size(px(FONT_UI_SMALLER))
                             .text_color(theme.foreground)
                             .child(row.value.clone()),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
+                            .ml(px(4.0))
                             .text_size(px(10.0))
                             .text_color(theme.outline)
                             .child(row.kind),
