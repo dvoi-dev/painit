@@ -352,7 +352,12 @@ impl UiBackend for DesktopBackend {
             }
         }
         for (id, message) in failures {
-            runtime.diagnostics.entry(id).or_default().push(message);
+            let diagnostics = runtime.diagnostics.entry(id).or_default();
+            // Rediscovery retries a broken declarative plugin every time; keep
+            // one copy of each error instead of growing the list forever.
+            if !diagnostics.contains(&message) {
+                diagnostics.push(message);
+            }
         }
         runtime.descriptors = descriptors.clone();
 
