@@ -549,8 +549,14 @@ enum Overlay {
     Dialog(DialogMode),
     CreateLink(String),
     ConfirmUnsaved(UnsavedAction),
-    FileMenu(NoteId),
-    SidebarMenu(Option<String>),
+    FileMenu {
+        note: NoteId,
+        position: gpui::Point<gpui::Pixels>,
+    },
+    SidebarMenu {
+        folder: Option<String>,
+        position: gpui::Point<gpui::Pixels>,
+    },
     ConfirmDelete(NoteId),
     ConfirmDeleteFolder(String),
     Recovery,
@@ -612,7 +618,17 @@ const MIN_SIDEBAR_WIDTH: f32 = 180.0;
 const MAX_SIDEBAR_WIDTH: f32 = 560.0;
 
 /// Interactive hit-target width for sidebar resize dividers.
-const SIDEBAR_RESIZE_HANDLE_WIDTH: f32 = 5.0;
+const SIDEBAR_RESIZE_HANDLE_WIDTH: f32 = 6.0;
+
+/// Width of compact cursor-anchored context menus.
+const CONTEXT_MENU_WIDTH: f32 = 210.0;
+
+/// Visual tone for a compact context-menu action row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuItemTone {
+    Normal,
+    Danger,
+}
 
 /// Which sidebar edge a resize handle controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -639,6 +655,20 @@ fn resized_sidebar_width(edge: SidebarEdge, start_width: f32, delta_x: f32) -> f
         SidebarEdge::Right => start_width - delta_x,
     };
     clamp_sidebar_width(raw)
+}
+
+fn clamp_context_menu_position(
+    position: gpui::Point<gpui::Pixels>,
+    viewport: gpui::Size<gpui::Pixels>,
+    menu_width: f32,
+    menu_height: f32,
+) -> (f32, f32) {
+    let margin = 8.0;
+    let max_x = (f32::from(viewport.width) - menu_width - margin).max(margin);
+    let max_y = (f32::from(viewport.height) - menu_height - margin).max(margin);
+    let x = f32::from(position.x).clamp(margin, max_x);
+    let y = f32::from(position.y).clamp(margin, max_y);
+    (x, y)
 }
 
 /// Which plugin panels a refresh should rebuild.
@@ -3648,8 +3678,8 @@ impl WorkspaceView {
             | Overlay::Settings
             | Overlay::Conflict
             | Overlay::ConfirmUnsaved(_)
-            | Overlay::FileMenu(_)
-            | Overlay::SidebarMenu(_)
+            | Overlay::FileMenu { .. }
+            | Overlay::SidebarMenu { .. }
             | Overlay::ConfirmDelete(_)
             | Overlay::ConfirmDeleteFolder(_)
             | Overlay::Recovery
@@ -5505,9 +5535,12 @@ impl WorkspaceView {
             }))
             .on_mouse_down(
                 gpui::MouseButton::Right,
-                cx.listener(move |this, _event, _window, cx| {
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
                     cx.stop_propagation();
-                    this.overlay = Overlay::SidebarMenu(Some(menu_target.clone()));
+                    this.overlay = Overlay::SidebarMenu {
+                        folder: Some(menu_target.clone()),
+                        position: event.position,
+                    };
                     this.pending_focus = Some(FocusTarget::Workspace);
                     cx.notify();
                 }),
@@ -5587,10 +5620,13 @@ impl WorkspaceView {
             }))
             .on_mouse_down(
                 gpui::MouseButton::Right,
-                cx.listener(move |this, _event, _window, cx| {
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
                     cx.stop_propagation();
                     this.file_selection = Some(menu_target.clone());
-                    this.overlay = Overlay::FileMenu(menu_target.clone());
+                    this.overlay = Overlay::FileMenu {
+                        note: menu_target.clone(),
+                        position: event.position,
+                    };
                     this.pending_focus = Some(FocusTarget::Workspace);
                     cx.notify();
                 }),
@@ -5849,9 +5885,7 @@ impl WorkspaceView {
             .bg(theme.background)
             .child(self.render_activity_rail(cx));
         if self.left_visible {
-            body = body
-                .child(self.render_left_sidebar(cx))
-                .child(self.render_sidebar_resize_handle(SidebarEdge::Left, cx));
+            body = body.child(self.render_left_sidebar(cx));
         }
         body = body.child(
             div()
@@ -5863,9 +5897,7 @@ impl WorkspaceView {
                 .child(self.render_pane_tree(cx)),
         );
         if self.right_visible {
-            body = body
-                .child(self.render_sidebar_resize_handle(SidebarEdge::Right, cx))
-                .child(self.render_right_sidebar(cx));
+            body = body.child(self.render_right_sidebar(cx));
         }
         body.into_any_element()
     }
@@ -5915,17 +5947,23 @@ impl WorkspaceView {
             SidebarEdge::Right => "right-sidebar-resize",
         };
         let active = self.sidebar_resize.is_some_and(|drag| drag.edge == edge);
-        div()
+        let mut handle = div()
             .id(id)
+            .absolute()
+            .top_0()
+            .bottom_0()
             .w(px(SIDEBAR_RESIZE_HANDLE_WIDTH))
-            .h_full()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor(gpui::CursorStyle::ResizeLeftRight)
-            .bg(theme.background)
-            .hover(|style| style.bg(theme.accent.opacity(0.25)))
+            .cursor(gpui::CursorStyle::ResizeLeftRight);
+        handle = match edge {
+            SidebarEdge::Left => handle.right_0(),
+            SidebarEdge::Right => handle.left_0(),
+        };
+        if active {
+            handle = handle.bg(theme.accent.opacity(0.35));
+        } else {
+            handle = handle.hover(|style| style.bg(theme.accent.opacity(0.28)));
+        }
+        handle
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
@@ -5950,18 +5988,16 @@ impl WorkspaceView {
                     cx.notify();
                 }),
             )
-            .child(
-                div()
-                    .w(px(if active { 2.0 } else { 1.0 }))
-                    .h_full()
-                    .bg(if active { theme.accent } else { theme.divider }),
-            )
             .into_any_element()
     }
 
     fn render_left_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        let active_left_drag = self
+            .sidebar_resize
+            .is_some_and(|drag| drag.edge == SidebarEdge::Left);
         let mut sidebar = div()
+            .relative()
             .flex()
             .flex_col()
             .w(px(self.left_sidebar_width))
@@ -5971,6 +6007,12 @@ impl WorkspaceView {
             .h_full()
             .overflow_hidden()
             .bg(theme.panel)
+            .border_r_1()
+            .border_color(if active_left_drag {
+                theme.accent
+            } else {
+                theme.divider
+            })
             .child(self.render_left_sidebar_header(cx));
         if self.sidebar_tab == SidebarTab::Files {
             sidebar = sidebar.child(self.render_explorer_strip(cx));
@@ -5984,6 +6026,7 @@ impl WorkspaceView {
         sidebar
             .child(content)
             .child(self.render_vault_footer(cx))
+            .child(self.render_sidebar_resize_handle(SidebarEdge::Left, cx))
             .into_any_element()
     }
 
@@ -6390,8 +6433,11 @@ impl WorkspaceView {
             .py(px(6.0))
             .on_mouse_down(
                 gpui::MouseButton::Right,
-                cx.listener(|this, _event, _window, cx| {
-                    this.overlay = Overlay::SidebarMenu(None);
+                cx.listener(|this, event: &gpui::MouseDownEvent, _window, cx| {
+                    this.overlay = Overlay::SidebarMenu {
+                        folder: None,
+                        position: event.position,
+                    };
                     this.pending_focus = Some(FocusTarget::Workspace);
                     cx.notify();
                 }),
@@ -6878,30 +6924,30 @@ impl WorkspaceView {
 
     fn render_right_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let mut sidebar = div()
+        let active_right_drag = self
+            .sidebar_resize
+            .is_some_and(|drag| drag.edge == SidebarEdge::Right);
+        let mut content = div()
             .id("right-sidebar")
             .flex()
             .flex_col()
-            .w(px(self.right_sidebar_width))
-            .min_w(px(MIN_SIDEBAR_WIDTH))
-            .max_w(px(MAX_SIDEBAR_WIDTH))
-            .flex_shrink_0()
-            .h_full()
-            .bg(theme.panel)
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
             .overflow_y_scroll()
             .p(px(10.0))
             .gap(px(10.0));
 
-        sidebar = sidebar
+        content = content
             .child(self.render_properties())
             .child(self.render_outline(cx))
             .child(self.render_backlink_sections(cx));
 
         for panel in &self.plugin_panels {
-            sidebar = sidebar.child(self.render_plugin_panel(panel, cx));
+            content = content.child(self.render_plugin_panel(panel, cx));
         }
         if !self.plugin_diagnostics.is_empty() {
-            sidebar = sidebar.child(div().flex().flex_col().gap(px(2.0)).children(
+            content = content.child(div().flex().flex_col().gap(px(2.0)).children(
                 self.plugin_diagnostics.iter().map(|diagnostic| {
                     div()
                         .text_size(px(FONT_UI_SMALLER))
@@ -6911,7 +6957,7 @@ impl WorkspaceView {
             ));
         }
         if !self.watcher_diagnostics.is_empty() {
-            sidebar = sidebar
+            content = content
                 .child(
                     div()
                         .text_size(px(FONT_UI_SMALLER))
@@ -6927,7 +6973,26 @@ impl WorkspaceView {
                     }),
                 ));
         }
-        sidebar.into_any_element()
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .w(px(self.right_sidebar_width))
+            .min_w(px(MIN_SIDEBAR_WIDTH))
+            .max_w(px(MAX_SIDEBAR_WIDTH))
+            .flex_shrink_0()
+            .h_full()
+            .overflow_hidden()
+            .bg(theme.panel)
+            .border_l_1()
+            .border_color(if active_right_drag {
+                theme.accent
+            } else {
+                theme.divider
+            })
+            .child(content)
+            .child(self.render_sidebar_resize_handle(SidebarEdge::Right, cx))
+            .into_any_element()
     }
 
     fn render_properties(&self) -> AnyElement {
@@ -7352,8 +7417,6 @@ impl WorkspaceView {
             .min_w(px(160.0))
             .min_h(px(0.0))
             .bg(theme.background)
-            .border_1()
-            .border_color(if focused { theme.divider } else { theme.border })
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
@@ -8005,7 +8068,7 @@ impl WorkspaceView {
     // Overlays
     // ------------------------------------------------------------------
 
-    fn render_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let overlay = self.overlay.clone();
         if matches!(overlay, Overlay::Graph) {
             return self.graph_view.clone().map_or_else(
@@ -8037,6 +8100,35 @@ impl WorkspaceView {
                 },
             );
         }
+        if let Overlay::FileMenu { note, position } = &overlay {
+            let (menu_x, menu_y) = clamp_context_menu_position(
+                *position,
+                window.viewport_size(),
+                CONTEXT_MENU_WIDTH,
+                220.0,
+            );
+            return self.render_context_menu_layer(
+                menu_x,
+                menu_y,
+                self.render_file_menu(note, cx),
+                cx,
+            );
+        }
+        if let Overlay::SidebarMenu { folder, position } = &overlay {
+            let menu_height = if folder.is_some() { 160.0 } else { 130.0 };
+            let (menu_x, menu_y) = clamp_context_menu_position(
+                *position,
+                window.viewport_size(),
+                CONTEXT_MENU_WIDTH,
+                menu_height,
+            );
+            return self.render_context_menu_layer(
+                menu_x,
+                menu_y,
+                self.render_sidebar_menu(folder.as_deref(), cx),
+                cx,
+            );
+        }
         let content = match overlay {
             Overlay::None => return div().into_any_element(),
             Overlay::Welcome if self.session.vault().is_none() => return div().into_any_element(),
@@ -8047,9 +8139,10 @@ impl WorkspaceView {
             Overlay::ConfirmUnsaved(action) => self.render_confirm_unsaved(&action, cx),
             Overlay::Dialog(mode) => self.render_dialog(&mode, cx),
             Overlay::CreateLink(target) => self.render_create_link(&target, cx),
-            Overlay::Graph | Overlay::Slides => div().into_any_element(),
-            Overlay::FileMenu(note) => self.render_file_menu(&note, cx),
-            Overlay::SidebarMenu(folder) => self.render_sidebar_menu(folder.as_deref(), cx),
+            Overlay::Graph
+            | Overlay::Slides
+            | Overlay::FileMenu { .. }
+            | Overlay::SidebarMenu { .. } => div().into_any_element(),
             Overlay::ConfirmDelete(note) => self.render_confirm_delete(&note, cx),
             Overlay::ConfirmDeleteFolder(folder) => self.render_confirm_delete_folder(&folder, cx),
             Overlay::Recovery => self.render_recovery(cx),
@@ -8067,6 +8160,56 @@ impl WorkspaceView {
             .pt(px(70.0))
             .bg(rgba(0x180B_08B8))
             .child(content)
+            .into_any_element()
+    }
+
+    fn render_context_menu_layer(
+        &self,
+        menu_x: f32,
+        menu_y: f32,
+        menu: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id("context-menu-dismiss")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    cx.stop_propagation();
+                    this.overlay = Overlay::None;
+                    this.pending_focus = Some(this.note_focus_target());
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|this, _event, _window, cx| {
+                    cx.stop_propagation();
+                    this.overlay = Overlay::None;
+                    this.pending_focus = Some(this.note_focus_target());
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(menu_x))
+                    .top(px(menu_y))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|_this, _event, _window, cx| cx.stop_propagation()),
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(|_this, _event, _window, cx| cx.stop_propagation()),
+                    )
+                    .child(menu),
+            )
             .into_any_element()
     }
 
@@ -9451,8 +9594,89 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn render_file_menu(&self, note: &NoteId, cx: &mut Context<Self>) -> AnyElement {
+    fn context_menu_card(
+        &self,
+        id: impl Into<ElementId>,
+        header: impl Into<SharedString>,
+    ) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme;
+        div()
+            .id(id)
+            .flex()
+            .flex_col()
+            .w(px(CONTEXT_MENU_WIDTH))
+            .p(px(4.0))
+            .gap(px(2.0))
+            .rounded(px(RADIUS_M))
+            .bg(theme.surface_high)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .border_b_1()
+                    .border_color(theme.divider)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(11.0))
+                    .text_color(theme.outline)
+                    .child(header.into()),
+            )
+    }
+
+    fn context_menu_divider(&self) -> AnyElement {
+        div()
+            .h(px(1.0))
+            .my(px(2.0))
+            .bg(self.theme.divider)
+            .into_any_element()
+    }
+
+    fn context_menu_item(
+        &self,
+        id: impl Into<ElementId>,
+        glyph: IconName,
+        label: impl Into<SharedString>,
+        tone: MenuItemTone,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let (text_color, icon_color, hover_bg) = match tone {
+            MenuItemTone::Normal => (theme.foreground, theme.muted, theme.hover),
+            MenuItemTone::Danger => (theme.danger, theme.danger, theme.danger.opacity(0.14)),
+        };
+        div()
+            .id(id)
+            .px(px(8.0))
+            .py(px(5.0))
+            .rounded(px(RADIUS_S))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .text_size(px(FONT_UI_SMALL))
+            .text_color(text_color)
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover_bg))
+            .on_click(handler)
+            .child(icon(glyph, 14.0, icon_color))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(label.into()),
+            )
+            .into_any_element()
+    }
+
+    fn render_file_menu(&self, note: &NoteId, cx: &mut Context<Self>) -> AnyElement {
         let path = self
             .session
             .note_path(note)
@@ -9468,26 +9692,12 @@ impl WorkspaceView {
         let move_note = note.clone();
         let duplicate = note.clone();
         let delete = note.clone();
-        self.style_modal_card(div().id("file-menu-card"), 260.0)
-            .gap(px(4.0))
-            .p(px(12.0))
-            .child(
-                div()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .pb(px(4.0))
-                    .border_b_1()
-                    .border_color(theme.divider)
-                    .text_size(px(FONT_UI_SMALL))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.foreground)
-                    .child(path),
-            )
-            .child(self.action_button(
+        self.context_menu_card("file-menu-card", path)
+            .child(self.context_menu_item(
                 "file-menu-new-note",
+                IconName::FilePlus,
                 "New note",
+                MenuItemTone::Normal,
                 cx.listener(move |this, _event, _window, cx| {
                     this.overlay = Overlay::None;
                     let mode = match &parent {
@@ -9497,55 +9707,55 @@ impl WorkspaceView {
                     this.open_dialog(mode, cx);
                 }),
             ))
-            .child(self.action_button(
+            .child(self.context_menu_item(
                 "file-menu-open",
+                IconName::FileText,
                 "Open",
+                MenuItemTone::Normal,
                 cx.listener(move |this, _event, _window, cx| {
                     this.overlay = Overlay::None;
                     this.open_note(target.clone(), cx);
                 }),
             ))
-            .child(self.action_button(
+            .child(self.context_menu_item(
                 "file-menu-rename",
+                IconName::Pencil,
                 "Rename",
+                MenuItemTone::Normal,
                 cx.listener(move |this, _event, _window, cx| {
                     this.overlay = Overlay::None;
                     this.open_dialog(DialogMode::Rename(rename.clone()), cx);
                 }),
             ))
-            .child(self.action_button(
+            .child(self.context_menu_item(
                 "file-menu-move",
+                IconName::Folder,
                 "Move to...",
+                MenuItemTone::Normal,
                 cx.listener(move |this, _event, _window, cx| {
                     this.overlay = Overlay::None;
                     this.open_dialog(DialogMode::Move(move_note.clone()), cx);
                 }),
             ))
-            .child(self.action_button(
+            .child(self.context_menu_item(
                 "file-menu-duplicate",
+                IconName::Plus,
                 "Duplicate",
+                MenuItemTone::Normal,
                 cx.listener(move |this, _event, _window, cx| {
                     this.overlay = Overlay::None;
                     this.open_dialog(DialogMode::Duplicate(duplicate.clone()), cx);
                 }),
             ))
-            .child(self.styled_button(
+            .child(self.context_menu_divider())
+            .child(self.context_menu_item(
                 "file-menu-delete",
+                IconName::X,
                 "Delete",
-                ButtonTone::Danger,
+                MenuItemTone::Danger,
                 cx.listener(move |this, _event, _window, cx| {
                     this.overlay = Overlay::ConfirmDelete(delete.clone());
                     this.pending_focus = Some(FocusTarget::Workspace);
-                    cx.notify();
-                }),
-            ))
-            .child(self.styled_button(
-                "file-menu-cancel",
-                "Cancel",
-                ButtonTone::Secondary,
-                cx.listener(|this, _event, _window, cx| {
-                    this.overlay = Overlay::None;
-                    this.pending_focus = Some(this.note_focus_target());
                     cx.notify();
                 }),
             ))
@@ -9553,66 +9763,56 @@ impl WorkspaceView {
     }
 
     fn render_sidebar_menu(&self, folder: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
-        let theme = self.theme;
         let header = folder.unwrap_or("Vault").to_owned();
-        let mut card = self
-            .style_modal_card(div().id("sidebar-menu-card"), 260.0)
-            .gap(px(4.0))
-            .p(px(12.0))
-            .child(
-                div()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .pb(px(4.0))
-                    .border_b_1()
-                    .border_color(theme.divider)
-                    .text_size(px(FONT_UI_SMALL))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.foreground)
-                    .child(header),
-            );
+        let mut card = self.context_menu_card("sidebar-menu-card", header);
         if let Some(dir) = folder {
             let note_dir = dir.to_owned();
             let folder_dir = dir.to_owned();
             let toggle_dir = dir.to_owned();
             let delete_dir = dir.to_owned();
-            let toggle_label = if self.expanded_folders.contains(dir) {
-                "Collapse"
+            let (toggle_label, toggle_icon) = if self.expanded_folders.contains(dir) {
+                ("Collapse", IconName::ChevronDown)
             } else {
-                "Expand"
+                ("Expand", IconName::ChevronRight)
             };
             card = card
-                .child(self.action_button(
+                .child(self.context_menu_item(
                     "sidebar-menu-new-note",
+                    IconName::FilePlus,
                     "New note",
+                    MenuItemTone::Normal,
                     cx.listener(move |this, _event, _window, cx| {
                         this.overlay = Overlay::None;
                         this.open_dialog(DialogMode::NewNoteIn(note_dir.clone()), cx);
                     }),
                 ))
-                .child(self.action_button(
+                .child(self.context_menu_item(
                     "sidebar-menu-new-folder",
+                    IconName::FolderPlus,
                     "New folder",
+                    MenuItemTone::Normal,
                     cx.listener(move |this, _event, _window, cx| {
                         this.overlay = Overlay::None;
                         this.open_dialog(DialogMode::NewFolderIn(folder_dir.clone()), cx);
                     }),
                 ))
-                .child(self.action_button(
+                .child(self.context_menu_item(
                     "sidebar-menu-toggle-folder",
+                    toggle_icon,
                     toggle_label,
+                    MenuItemTone::Normal,
                     cx.listener(move |this, _event, _window, cx| {
                         this.overlay = Overlay::None;
                         this.pending_focus = Some(this.note_focus_target());
                         this.toggle_folder_expanded(&toggle_dir, cx);
                     }),
                 ))
-                .child(self.styled_button(
+                .child(self.context_menu_divider())
+                .child(self.context_menu_item(
                     "sidebar-menu-delete-folder",
+                    IconName::X,
                     "Delete folder",
-                    ButtonTone::Danger,
+                    MenuItemTone::Danger,
                     cx.listener(move |this, _event, _window, cx| {
                         this.overlay = Overlay::ConfirmDeleteFolder(delete_dir.clone());
                         this.pending_focus = Some(FocusTarget::Workspace);
@@ -9620,31 +9820,37 @@ impl WorkspaceView {
                     }),
                 ));
         } else {
-            let toggle_label = if self.any_folder_expanded() {
-                "Collapse all folders"
+            let (toggle_label, toggle_icon) = if self.any_folder_expanded() {
+                ("Collapse all folders", IconName::ChevronsDownUp)
             } else {
-                "Expand all folders"
+                ("Expand all folders", IconName::ChevronsUpDown)
             };
             card = card
-                .child(self.action_button(
+                .child(self.context_menu_item(
                     "sidebar-menu-new-note",
+                    IconName::FilePlus,
                     "New note",
+                    MenuItemTone::Normal,
                     cx.listener(|this, _event, _window, cx| {
                         this.overlay = Overlay::None;
                         this.open_dialog(DialogMode::NewNote, cx);
                     }),
                 ))
-                .child(self.action_button(
+                .child(self.context_menu_item(
                     "sidebar-menu-new-folder",
+                    IconName::FolderPlus,
                     "New folder",
+                    MenuItemTone::Normal,
                     cx.listener(|this, _event, _window, cx| {
                         this.overlay = Overlay::None;
                         this.open_dialog(DialogMode::NewFolder, cx);
                     }),
                 ))
-                .child(self.action_button(
+                .child(self.context_menu_item(
                     "sidebar-menu-toggle-all",
+                    toggle_icon,
                     toggle_label,
+                    MenuItemTone::Normal,
                     cx.listener(|this, _event, _window, cx| {
                         this.overlay = Overlay::None;
                         this.pending_focus = Some(this.note_focus_target());
@@ -9652,17 +9858,7 @@ impl WorkspaceView {
                     }),
                 ));
         }
-        card.child(self.styled_button(
-            "sidebar-menu-cancel",
-            "Cancel",
-            ButtonTone::Secondary,
-            cx.listener(|this, _event, _window, cx| {
-                this.overlay = Overlay::None;
-                this.pending_focus = Some(this.note_focus_target());
-                cx.notify();
-            }),
-        ))
-        .into_any_element()
+        card.into_any_element()
     }
 
     fn render_recovery(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -10194,7 +10390,7 @@ impl Render for WorkspaceView {
             );
         }
 
-        root.child(self.render_overlay(cx))
+        root.child(self.render_overlay(window, cx))
     }
 }
 
@@ -10814,8 +11010,8 @@ fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         Overlay::ConfirmUnsaved(_) => Some(FocusTarget::ConfirmUnsaved),
         Overlay::Dialog(_) => Some(FocusTarget::Dialog),
         Overlay::CreateLink(_)
-        | Overlay::FileMenu(_)
-        | Overlay::SidebarMenu(_)
+        | Overlay::FileMenu { .. }
+        | Overlay::SidebarMenu { .. }
         | Overlay::ConfirmDelete(_)
         | Overlay::ConfirmDeleteFolder(_)
         | Overlay::Recovery
@@ -10834,10 +11030,11 @@ mod tests {
         CoreCommand, DialogMode, ExternalKind, FileTreeCacheKey, FileTreeRow, FocusTarget,
         IndexCacheKey, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, NoteId, NotePath, Overlay,
         PaletteAction, PaletteCacheKey, PaletteEntry, PaletteMode, SearchCacheKey, SidebarEdge,
-        VaultCacheKey, build_file_tree_rows, clamp_sidebar_width, collect_preview_notes,
-        core_command_for, external_kind, focus_target_for_view, fuzzy_score, is_hidden_vault_path,
-        natural_cmp, overlay_focus_target, plugin_panel_epoch_matches, prune_plugin_input_maps,
-        rank_command_entries, resized_sidebar_width, resolve_file_selection,
+        VaultCacheKey, build_file_tree_rows, clamp_context_menu_position, clamp_sidebar_width,
+        collect_preview_notes, core_command_for, external_kind, focus_target_for_view, fuzzy_score,
+        is_hidden_vault_path, natural_cmp, overlay_focus_target, plugin_panel_epoch_matches,
+        prune_plugin_input_maps, rank_command_entries, resized_sidebar_width,
+        resolve_file_selection,
     };
 
     #[test]
@@ -11094,11 +11291,17 @@ mod tests {
             Some(FocusTarget::Graph)
         );
         assert_eq!(
-            overlay_focus_target(&Overlay::SidebarMenu(None)),
+            overlay_focus_target(&Overlay::SidebarMenu {
+                folder: None,
+                position: gpui::Point::default(),
+            }),
             Some(FocusTarget::Workspace)
         );
         assert_eq!(
-            overlay_focus_target(&Overlay::SidebarMenu(Some("projects".to_owned()))),
+            overlay_focus_target(&Overlay::SidebarMenu {
+                folder: Some("projects".to_owned()),
+                position: gpui::Point::default(),
+            }),
             Some(FocusTarget::Workspace)
         );
         assert_eq!(
@@ -11389,5 +11592,31 @@ mod tests {
             (resized_sidebar_width(SidebarEdge::Right, 300.0, -500.0) - MAX_SIDEBAR_WIDTH).abs()
                 < f32::EPSILON
         );
+    }
+
+    #[test]
+    fn context_menu_position_preserves_normal_and_clamps_bottom_right() {
+        let viewport = gpui::size(gpui::px(1280.0), gpui::px(800.0));
+        let normal = gpui::point(gpui::px(140.0), gpui::px(220.0));
+        let (x, y) = clamp_context_menu_position(normal, viewport, 210.0, 200.0);
+        assert!((x - 140.0).abs() < f32::EPSILON);
+        assert!((y - 220.0).abs() < f32::EPSILON);
+
+        let bottom_right = gpui::point(gpui::px(1250.0), gpui::px(770.0));
+        let (clamped_x, clamped_y) =
+            clamp_context_menu_position(bottom_right, viewport, 210.0, 200.0);
+        assert!((clamped_x - 1062.0).abs() < f32::EPSILON);
+        assert!((clamped_y - 592.0).abs() < f32::EPSILON);
+
+        let top_left = gpui::point(gpui::px(0.0), gpui::px(2.0));
+        let (min_x, min_y) = clamp_context_menu_position(top_left, viewport, 210.0, 200.0);
+        assert!((min_x - 8.0).abs() < f32::EPSILON);
+        assert!((min_y - 8.0).abs() < f32::EPSILON);
+
+        let tiny_viewport = gpui::size(gpui::px(100.0), gpui::px(100.0));
+        let (tiny_x, tiny_y) =
+            clamp_context_menu_position(bottom_right, tiny_viewport, 210.0, 200.0);
+        assert!((tiny_x - 8.0).abs() < f32::EPSILON);
+        assert!((tiny_y - 8.0).abs() < f32::EPSILON);
     }
 }
