@@ -6,12 +6,22 @@ on:
       - main
   pull_request:
 
+# A new push to a pull request cancels that pull request's older run. Runs on
+# main are never cancelled, because they save the cache for pull requests.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
 jobs:
   repo-hygiene:
     name: Repository Hygiene
     runs-on: ubuntu-latest
     outputs:
       has_cargo: ${{ steps.check-cargo.outputs.has_cargo }}
+      docs_only: ${{ steps.docs-only.outputs.docs_only }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -28,10 +38,28 @@ jobs:
             echo "has_cargo=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Detect documentation-only pull request
+        id: docs-only
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          docs_only=false
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" && -n "$BASE_REF" ]]; then
+            if git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" \
+              && changed="$(git diff --name-only "refs/remotes/origin/${BASE_REF}" HEAD)" \
+              && docs_only="$(printf '%s\n' "$changed" | ./scripts/detect-docs-only.sh)"; then
+              :
+            else
+              # Detection failed or is unclear: run the Rust checks.
+              docs_only=false
+            fi
+          fi
+          echo "docs_only=${docs_only}" >> "$GITHUB_OUTPUT"
+
   rust-checks:
     name: Rust Checks
     needs: repo-hygiene
-    if: needs.repo-hygiene.outputs.has_cargo == 'true'
+    if: needs.repo-hygiene.outputs.has_cargo == 'true' && (needs.repo-hygiene.outputs.docs_only != 'true' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -57,21 +85,24 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: cargo clippy --profile ci --workspace --all-targets --all-features -- -D warnings
 
       # CI runs on Linux only (owner decision 2026-12-10).
       - name: Run tests
         if: runner.os == 'Linux'
-        run: cargo test --workspace --all-targets
+        run: cargo test --profile ci --workspace --all-targets
 
       - name: Run doc tests
         if: runner.os == 'Linux'
-        run: cargo test --workspace --doc
+        run: cargo test --profile ci --workspace --doc
 
       # Container action: only runs on Linux runners.
       - name: Run cargo-deny check
@@ -89,7 +120,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Audit RustSec advisories
-        uses: rustsec/audit-check@v2
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # Prebuilt binary instead of compiling cargo-audit on every run.
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          tool: cargo-audit
+
+      - name: Audit RustSec advisories
+        run: cargo audit
