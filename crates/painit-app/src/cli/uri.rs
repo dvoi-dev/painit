@@ -17,6 +17,7 @@
 //! line argument, so a second launch hands it to the window already showing
 //! the vault.
 
+#[cfg(any(unix, test))]
 use std::fmt::Write as _;
 use std::path::Path;
 
