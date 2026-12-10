@@ -66,6 +66,7 @@ Full details live in [docs/rules/workflow-and-git.md](docs/rules/workflow-and-gi
 - **Branch naming:** `<type>/<short-kebab-description>` (e.g., `feat/audio-capture`, `docs/adr-gui-stack`, `chore/repo-setup`).
 - **Conventional Commits (exact 11 allowed types):** `feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `ci`, `build`, `perf`, `style`, `revert`.
 - **PR titles & merges:** PR titles must match Conventional Commits (enforced by [.github/workflows/pr-hygiene.yml](.github/workflows/pr-hygiene.yml)) and are squash-merged into `main`.
+- **Agent Git autonomy:** Automated agents are allowed to create branches, commit changes, push non-`main` branches, and open Pull Requests autonomously. Merging Pull Requests autonomously is **forbidden** and requires explicit permission from the human user/coordinator.
 - **Versioning & releases:** Lockstep workspace SemVer (`[workspace.package].version`) with an independent plugin `api_version` contract; releases require a dedicated `chore/release-vX.Y.Z` PR and post-merge annotated tag per [docs/rules/workflow-and-git.md](docs/rules/workflow-and-git.md) §7.
 
 ---
@@ -97,6 +98,6 @@ Before finishing any task or opening a PR:
 - **Do NOT** introduce alternative GUI or plugin runtimes outside the accepted [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md) (**GPUI**) and [ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md) (**Hybrid Wasm + Declarative**) decisions without a new accepted ADR.
 - **Do NOT** leak `gpui`, OS-GUI, or `wasmtime` dependencies into `crates/painit-core`.
 - **Do NOT** commit or push directly to `main`, force-push shared history, or bypass CI/review gates.
-- **Do NOT** run `git commit` or `git push` as an automated agent unless explicitly instructed by the human user/coordinator.
+- **Do NOT** merge Pull Requests autonomously as an automated agent; merging is allowed **only** with explicit permission from the human user/coordinator (creating branches, committing, pushing non-`main` branches, and opening PRs autonomously are permitted).
 - **Do NOT** introduce `.unwrap()`, `.expect()`, `panic!`, `dbg!()`, boolean parameters, undocumented `unsafe`, unreasoned `#[allow(...)]`, or stacked `RUSTC_WRAPPER`s.
 - **Do NOT** modify files outside your assigned task scope or fabricate verification results.
