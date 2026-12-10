@@ -1,0 +1,378 @@
+// Adapted from Scoria (MIT, (c) 2026 ragtux)
+//! `app.json`: the Editor and Files and links settings.
+//!
+//! Obsidian writes the file sparsely, so every field is optional and unknown
+//! keys survive in [`AppConfig::extra`]. Serde field names are the exact keys
+//! Obsidian uses.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// `app.json`: Editor plus Files and links settings.
+///
+/// Each field is `None` when the file does not mention its key, which is
+/// Obsidian's way of saying "use the default".
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "mirrors Obsidian's app.json, one toggle per named key"
+)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppConfig {
+    // Editor
+    /// Whether spellcheck is on in the editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spellcheck: Option<bool>,
+    /// Whether brackets and quotes are paired while typing.
+    #[serde(
+        default,
+        rename = "autoPairBrackets",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub auto_pair_brackets: Option<bool>,
+    /// Whether Markdown syntax is paired while typing.
+    #[serde(
+        default,
+        rename = "autoPairMarkdown",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub auto_pair_markdown: Option<bool>,
+    /// Whether list indentation is added automatically.
+    #[serde(
+        default,
+        rename = "smartIndentList",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub smart_indent_list: Option<bool>,
+    /// Whether Tab inserts a tab character instead of spaces.
+    #[serde(default, rename = "useTab", skip_serializing_if = "Option::is_none")]
+    pub use_tab: Option<bool>,
+    /// Number of spaces one indentation level uses.
+    #[serde(default, rename = "tabSize", skip_serializing_if = "Option::is_none")]
+    pub tab_size: Option<u8>,
+    /// Whether pasted HTML is converted to Markdown.
+    #[serde(
+        default,
+        rename = "autoConvertHtml",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub auto_convert_html: Option<bool>,
+    /// Whether Vim key bindings are active.
+    #[serde(default, rename = "vimMode", skip_serializing_if = "Option::is_none")]
+    pub vim_mode: Option<bool>,
+    /// Whether the note title is shown above the editor.
+    #[serde(
+        default,
+        rename = "showInlineTitle",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub show_inline_title: Option<bool>,
+    /// Whether the readable line length is capped.
+    #[serde(
+        default,
+        rename = "readableLineLength",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub readable_line_length: Option<bool>,
+    /// Whether a single line break is rendered as a break.
+    #[serde(
+        default,
+        rename = "strictLineBreaks",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub strict_line_breaks: Option<bool>,
+    /// How properties are shown: `visible`, `hidden`, or `source`.
+    #[serde(
+        default,
+        rename = "propertiesInDocument",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub properties_in_document: Option<String>,
+    /// Whether headings are foldable.
+    #[serde(
+        default,
+        rename = "foldHeading",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fold_heading: Option<bool>,
+    /// Whether indented lines are foldable.
+    #[serde(
+        default,
+        rename = "foldIndent",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fold_indent: Option<bool>,
+    /// Whether line numbers are shown.
+    #[serde(
+        default,
+        rename = "showLineNumber",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub show_line_number: Option<bool>,
+    /// Whether indentation guides are shown.
+    #[serde(
+        default,
+        rename = "showIndentGuide",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub show_indent_guide: Option<bool>,
+    /// Whether the editor is laid out right to left.
+    #[serde(
+        default,
+        rename = "rightToLeft",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub right_to_left: Option<bool>,
+    /// The view a note opens in: `source` or `preview`.
+    #[serde(
+        default,
+        rename = "defaultViewMode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_view_mode: Option<String>,
+    /// Whether Live Preview is used in source mode.
+    #[serde(
+        default,
+        rename = "livePreview",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub live_preview: Option<bool>,
+    /// Whether a newly opened tab receives focus.
+    #[serde(
+        default,
+        rename = "focusNewTab",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub focus_new_tab: Option<bool>,
+    // Files and links
+    /// Whether deleting a file asks for confirmation.
+    #[serde(
+        default,
+        rename = "promptDelete",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub prompt_delete: Option<bool>,
+    /// What deleting does: `system`, `local`, or `none`.
+    #[serde(
+        default,
+        rename = "trashOption",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub trash_option: Option<String>,
+    /// Whether links are updated when a file is renamed.
+    #[serde(
+        default,
+        rename = "alwaysUpdateLinks",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub always_update_links: Option<bool>,
+    /// Where new files go: `root`, `current`, or `folder`.
+    #[serde(
+        default,
+        rename = "newFileLocation",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub new_file_location: Option<String>,
+    /// Folder new files go in, when `new_file_location` is `folder`.
+    #[serde(
+        default,
+        rename = "newFileFolderPath",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub new_file_folder_path: Option<String>,
+    /// Whether internal links are written as Markdown links.
+    #[serde(
+        default,
+        rename = "useMarkdownLinks",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub use_markdown_links: Option<bool>,
+    /// How new links are formed: `shortest`, `relative`, or `absolute`.
+    #[serde(
+        default,
+        rename = "newLinkFormat",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub new_link_format: Option<String>,
+    /// Whether unsupported file types are shown in the explorer.
+    #[serde(
+        default,
+        rename = "showUnsupportedFiles",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub show_unsupported_files: Option<bool>,
+    /// Vault root, a folder path, or `./subfolder` under the current folder.
+    #[serde(
+        default,
+        rename = "attachmentFolderPath",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub attachment_folder_path: Option<String>,
+    /// The Excluded files rules.
+    ///
+    /// The outer `None` means the key is missing; `Some(None)` is the `null`
+    /// Obsidian writes when the last rule is deleted, kept apart from a missing
+    /// key and from `[]` so each comes back as it was read.
+    #[allow(
+        clippy::option_option,
+        reason = "distinguishes a missing key from the null Obsidian writes"
+    )]
+    #[serde(
+        default,
+        rename = "userIgnoreFilters",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub user_ignore_filters: Option<Option<Vec<String>>>,
+    /// The last values used by Export to PDF.
+    #[serde(
+        default,
+        rename = "pdfExportSettings",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pdf_export_settings: Option<PdfExportSettings>,
+    /// Keys this crate does not model, kept for the round trip.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl AppConfig {
+    /// The Excluded files rules, none when the key is missing or `null`.
+    #[must_use]
+    pub fn ignore_filters(&self) -> &[String] {
+        self.user_ignore_filters
+            .as_ref()
+            .and_then(Option::as_deref)
+            .unwrap_or(&[])
+    }
+
+    /// Replaces the Excluded files rules the way Obsidian's settings do:
+    /// deleting the last one leaves the key as `null`, not `[]`.
+    pub fn set_ignore_filters(&mut self, filters: Vec<String>) {
+        self.user_ignore_filters = Some((!filters.is_empty()).then_some(filters));
+    }
+}
+
+/// A key that is present, `null` included: `Some(None)` for `null`, so a double
+/// option tells it from a missing key (which `default` makes `None`).
+#[allow(
+    clippy::option_option,
+    reason = "a missing key and Obsidian's explicit null must stay distinguishable"
+)]
+fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// `app.json`'s `pdfExportSettings`, in the key order Obsidian writes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PdfExportSettings {
+    /// Whether the note name is printed.
+    #[serde(
+        default,
+        rename = "includeName",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub include_name: Option<bool>,
+    /// Paper size, such as `A4`.
+    #[serde(default, rename = "pageSize", skip_serializing_if = "Option::is_none")]
+    pub page_size: Option<String>,
+    /// Whether the page is landscape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landscape: Option<bool>,
+    /// Margin preset: a string such as `"0"`, `"1"`, or `"2"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin: Option<String>,
+    /// Image downscale percentage.
+    #[serde(
+        default,
+        rename = "downscalePercent",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub downscale_percent: Option<u32>,
+    /// Keys this crate does not model, kept for the round trip.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::assert_is_empty,
+    reason = "tests index fixed fixtures and show an empty filter list explicitly"
+)]
+mod tests {
+    use super::{AppConfig, PdfExportSettings};
+    use crate::settings::parse_config;
+
+    #[test]
+    fn app_json_reads_obsidians_camel_case_keys() {
+        let config: AppConfig = parse_config(
+            r#"{"autoPairBrackets":true,"tabSize":4,"propertiesInDocument":"source","trashOption":"system","userIgnoreFilters":["Archive/"],"pdfExportSettings":{"includeName":true,"pageSize":"A4","margin":"1"}}"#,
+        )
+        .unwrap();
+        assert_eq!(config.auto_pair_brackets, Some(true));
+        assert_eq!(config.tab_size, Some(4));
+        assert_eq!(config.properties_in_document.as_deref(), Some("source"));
+        assert_eq!(config.trash_option.as_deref(), Some("system"));
+        assert_eq!(config.ignore_filters(), ["Archive/"]);
+        let pdf = config.pdf_export_settings.unwrap();
+        assert_eq!(pdf.include_name, Some(true));
+        assert_eq!(pdf.page_size.as_deref(), Some("A4"));
+        assert_eq!(pdf.margin.as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn unknown_keys_round_trip() {
+        let config: AppConfig =
+            parse_config(r#"{"vimMode":true,"someFutureKey":{"nested":[1,2]}}"#).unwrap();
+        assert_eq!(
+            config.extra["someFutureKey"],
+            serde_json::json!({"nested": [1, 2]})
+        );
+        let back = serde_json::to_value(&config).unwrap();
+        assert_eq!(
+            back,
+            serde_json::json!({"vimMode": true, "someFutureKey": {"nested": [1, 2]}})
+        );
+    }
+
+    #[test]
+    fn the_last_ignore_filter_leaves_null_rather_than_an_empty_list() {
+        let mut config = AppConfig::default();
+        config.set_ignore_filters(vec!["Drafts/".into()]);
+        assert_eq!(
+            serde_json::to_value(&config).unwrap(),
+            serde_json::json!({"userIgnoreFilters": ["Drafts/"]})
+        );
+        config.set_ignore_filters(Vec::new());
+        assert_eq!(
+            serde_json::to_value(&config).unwrap(),
+            serde_json::json!({"userIgnoreFilters": null})
+        );
+        assert!(config.ignore_filters().is_empty());
+        // A file that never had the key keeps it out of the output.
+        let untouched = AppConfig::default();
+        assert_eq!(
+            serde_json::to_value(&untouched).unwrap(),
+            serde_json::json!({})
+        );
+    }
+
+    #[test]
+    fn pdf_settings_round_trip() {
+        let settings: PdfExportSettings = parse_config(
+            r#"{"pageSize":"Letter","landscape":true,"margin":"2","downscalePercent":80,"futureKey":1}"#,
+        )
+        .unwrap();
+        assert_eq!(settings.page_size.as_deref(), Some("Letter"));
+        assert_eq!(settings.landscape, Some(true));
+        assert_eq!(settings.downscale_percent, Some(80));
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap(),
+            serde_json::json!({"pageSize":"Letter","landscape":true,"margin":"2","downscalePercent":80,"futureKey":1})
+        );
+    }
+}

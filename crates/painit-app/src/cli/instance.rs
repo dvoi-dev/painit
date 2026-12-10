@@ -1,0 +1,412 @@
+// Adapted from Scoria (MIT, (c) 2026 ragtux)
+//! One window per vault: the handover a second `painit` makes.
+//!
+//! Each run that opens a vault binds a Unix socket named after that vault. A
+//! later run finds it, sends the URI it was asked to open, and exits, so a file
+//! manager, a second terminal, or a followed `painit://` link raises the window
+//! already showing the vault instead of starting a second copy.
+//!
+//! The Unix socket lives in a folder only this user can write to:
+//! `$XDG_RUNTIME_DIR` on Linux and `$TMPDIR` on macOS. A machine with neither
+//! gets no handover rather than a socket in shared `/tmp`. Other platforms
+//! start a window per launch for now. Once connected, the protocol is one URI
+//! line and an `ok` answer; the window's UI thread drains the requests and
+//! applies them in order.
+
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+use painit_ui::startup::RequestQueue;
+
+use super::uri;
+
+/// What [`forward`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Forward {
+    /// A running painit took the request; this process is finished.
+    Handled,
+    /// Nothing was listening for this vault: carry on and open a window.
+    NoInstance,
+}
+
+/// The folder per-vault sockets live in, or `None` when the platform offers no
+/// per-user one.
+#[must_use]
+pub fn socket_dir() -> Option<PathBuf> {
+    if let Some(directory) = std::env::var_os("PAINIT_INSTANCE_DIR") {
+        return Some(PathBuf::from(directory));
+    }
+    if cfg!(windows) {
+        Some(std::env::temp_dir().join("painit"))
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("TMPDIR").map(|tmp| PathBuf::from(tmp).join("painit"))
+    } else {
+        std::env::var_os("XDG_RUNTIME_DIR").map(|runtime| PathBuf::from(runtime).join("painit"))
+    }
+}
+
+/// The socket a painit showing `vault` listens on.
+#[must_use]
+pub fn socket_for(vault: &Path) -> Option<PathBuf> {
+    let path = socket_dir()?.join(format!("{:016x}.sock", vault_hash(vault)));
+    (path.as_os_str().len() <= 100).then_some(path)
+}
+
+/// Creates the socket folder, kept to this user on Unix.
+///
+/// # Errors
+///
+/// Returns an I/O error when the folder cannot be created.
+pub fn prepare(vault: &Path) -> std::io::Result<Option<PathBuf>> {
+    let Some(path) = socket_for(vault) else {
+        return Ok(None);
+    };
+    let Some(directory) = path.parent() else {
+        return Ok(None);
+    };
+    std::fs::create_dir_all(directory)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(Some(path))
+}
+
+fn vault_hash(vault: &Path) -> u64 {
+    let path = std::fs::canonicalize(vault).unwrap_or_else(|_| vault.to_path_buf());
+    let text = path.to_string_lossy();
+    let text = if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text.into_owned()
+    };
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// The socket of the window showing a vault whose folder name is `name`.
+#[must_use]
+pub fn socket_for_name(name: &str) -> Option<PathBuf> {
+    let directory = socket_dir()?;
+    for entry in std::fs::read_dir(directory).ok()? {
+        let entry = entry.ok()?;
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("name") {
+            continue;
+        }
+        let Ok(folder) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if folder.trim().eq_ignore_ascii_case(name) {
+            let socket = path.with_extension("sock");
+            if socket.exists() {
+                return Some(socket);
+            }
+        }
+    }
+    None
+}
+
+/// The most recently touched live socket, for a launch that named no vault.
+#[must_use]
+pub fn most_recent_socket() -> Option<PathBuf> {
+    let directory = socket_dir()?;
+    let mut sockets: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(directory)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("sock"))
+        .filter_map(|path| {
+            let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+            Some((modified, path))
+        })
+        .collect();
+    sockets.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    sockets.into_iter().next().map(|(_, path)| path)
+}
+
+/// Hands `uri` to the painit already showing `vault`, or says none is running.
+///
+/// # Errors
+///
+/// Returns a diagnostic when a socket is found but the running window refuses
+/// or cannot take the request.
+pub fn forward(uri: &str, vault: Option<&Path>) -> Result<Forward, String> {
+    let socket = vault
+        .and_then(socket_for)
+        .or_else(|| {
+            uri::parse(uri)
+                .ok()
+                .and_then(|parsed| parsed.vault().and_then(socket_for_name))
+        })
+        .or_else(most_recent_socket);
+    let Some(socket) = socket else {
+        return Ok(Forward::NoInstance);
+    };
+    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&socket) else {
+        return Ok(Forward::NoInstance);
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let line = format!("{}\n", uri.replace(['\n', '\r'], ""));
+    stream
+        .write_all(line.as_bytes())
+        .map_err(|error| format!("could not hand the request over: {error}"))?;
+    let mut answer = String::new();
+    BufReader::new(stream)
+        .read_line(&mut answer)
+        .map_err(|error| format!("the open painit did not answer: {error}"))?;
+    let answer = answer.trim();
+    if answer == "ok" || answer.is_empty() {
+        Ok(Forward::Handled)
+    } else {
+        Err(answer.strip_prefix("error: ").unwrap_or(answer).to_owned())
+    }
+}
+
+/// A listening instance for one vault.
+#[derive(Debug)]
+pub struct InstanceServer {
+    socket: PathBuf,
+    name_file: PathBuf,
+    requests: RequestQueue,
+    stop: Arc<AtomicBool>,
+}
+
+impl InstanceServer {
+    /// Binds the vault's socket and starts the accepting thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when the socket cannot be bound or the thread
+    /// cannot be spawned.
+    pub fn start(vault: &Path) -> std::io::Result<Option<Self>> {
+        let Some(socket) = prepare(vault)? else {
+            return Ok(None);
+        };
+        let listener = match std::os::unix::net::UnixListener::bind(&socket) {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        listener.set_nonblocking(true)?;
+        let name_file = socket.with_extension("name");
+        let folder = vault
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let _ = std::fs::write(&name_file, folder);
+        let requests: RequestQueue = Arc::new(Mutex::new(VecDeque::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_requests = Arc::clone(&requests);
+        let worker_stop = Arc::clone(&stop);
+        let vault = vault.to_path_buf();
+        let fallback_name = vault
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        std::thread::Builder::new()
+            .name("painit-instance".to_owned())
+            .spawn(move || {
+                while !worker_stop.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((stream, _address)) => {
+                            accept_one(stream, &vault, &fallback_name, &worker_requests);
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })?;
+        Ok(Some(Self {
+            socket,
+            name_file,
+            requests,
+            stop,
+        }))
+    }
+
+    /// The queue the UI thread drains.
+    #[must_use]
+    pub fn requests(&self) -> RequestQueue {
+        Arc::clone(&self.requests)
+    }
+}
+
+impl Drop for InstanceServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = std::fs::remove_file(&self.socket);
+        let _ = std::fs::remove_file(&self.name_file);
+    }
+}
+
+fn accept_one(
+    stream: std::os::unix::net::UnixStream,
+    vault: &Path,
+    fallback_name: &str,
+    requests: &RequestQueue,
+) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut line = String::new();
+    if BufReader::new(&stream).read_line(&mut line).is_err() {
+        return;
+    }
+    let answer = match super::uri::apply(vault, fallback_name, line.trim()) {
+        Ok(Some(request)) => {
+            let mut queue = match requests.lock() {
+                Ok(queue) => queue,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            queue.push_back(request);
+            drop(queue);
+            "ok".to_owned()
+        }
+        Ok(None) => "ok".to_owned(),
+        Err(error) => format!("error: {error}"),
+    };
+    let mut writer = stream;
+    let _ = writer.write_all(format!("{answer}\n").as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{prepare, socket_for_name};
+    use crate::cli::uri;
+    use painit_ui::StartupRequest;
+    use painit_ui::startup::{self, RequestQueue};
+
+    #[test]
+    fn open_and_search_become_startup_requests() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let vault = directory.path().join("Notes");
+        std::fs::create_dir_all(&vault).expect("a vault");
+        let request = uri::apply(&vault, "Notes", "painit://open?file=Daily")
+            .expect("resolves")
+            .expect("a request");
+        assert_eq!(request.note.as_deref(), Some("Daily.md"));
+        let request = uri::apply(&vault, "Notes", "obsidian://search?query=tag%3Ap")
+            .expect("resolves")
+            .expect("a request");
+        assert_eq!(request.search.as_deref(), Some("tag:p"));
+    }
+
+    #[test]
+    fn another_vault_is_refused() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        assert!(
+            uri::apply(
+                directory.path(),
+                "Notes",
+                "painit://open?file=A&vault=Other"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_new_note_is_written_and_silent_still_writes() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let vault = directory.path().join("Notes");
+        std::fs::create_dir_all(&vault).expect("a vault");
+        assert!(
+            uri::apply(
+                &vault,
+                "Notes",
+                "painit://new?path=Sub%2FNew.md&content=hi&silent"
+            )
+            .expect("resolves")
+            .is_none()
+        );
+        assert_eq!(
+            std::fs::read_to_string(vault.join("Sub/New.md")).expect("written"),
+            "hi"
+        );
+        let request = uri::apply(
+            &vault,
+            "Notes",
+            "painit://new?path=Sub%2FNew.md&content=+more&append",
+        )
+        .expect("resolves")
+        .expect("a request");
+        assert_eq!(request.note.as_deref(), Some("Sub/New.md"));
+        assert_eq!(
+            std::fs::read_to_string(vault.join("Sub/New.md")).expect("written"),
+            "hi+more"
+        );
+    }
+
+    #[test]
+    fn a_parent_directory_escape_is_refused() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        assert!(
+            uri::apply(
+                directory.path(),
+                "Notes",
+                "painit://new?path=..%2FOutside.md&content=x"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn sockets_are_named_after_the_vault_and_can_be_found_by_name() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let vault = directory.path().join("Probe Vault");
+        std::fs::create_dir_all(&vault).expect("a vault");
+        let Some(socket) = prepare(&vault).expect("prepare the socket folder") else {
+            return;
+        };
+        assert!(socket.to_string_lossy().ends_with(".sock"));
+        std::fs::write(&socket, b"probe").expect("socket placeholder");
+        let name = socket.with_extension("name");
+        std::fs::write(&name, "Probe Vault").expect("name file");
+        assert_eq!(
+            socket_for_name("probe vault").as_deref(),
+            Some(socket.as_path())
+        );
+        let _ = std::fs::remove_file(name);
+        let _ = std::fs::remove_file(socket);
+    }
+
+    #[test]
+    fn a_second_launch_hands_a_uri_to_the_listening_window() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let vault = directory.path().join("Notes");
+        std::fs::create_dir_all(&vault).expect("a vault");
+        let Some(server) = super::InstanceServer::start(&vault).expect("the socket binds") else {
+            return;
+        };
+        let forwarded = super::forward("painit://open?file=Daily", Some(&vault)).expect("sends");
+        assert_eq!(forwarded, super::Forward::Handled);
+        let queued = startup::drain(&server.requests());
+        assert_eq!(queued.len(), 1);
+        assert_eq!(
+            queued.first().and_then(|request| request.note.as_deref()),
+            Some("Daily.md")
+        );
+    }
+
+    #[test]
+    fn draining_returns_every_request_in_order() {
+        let queue = RequestQueue::default();
+        queue
+            .lock()
+            .expect("queue")
+            .push_back(StartupRequest::new(None, Some("A".into()), None));
+        queue
+            .lock()
+            .expect("queue")
+            .push_back(StartupRequest::new(None, Some("B".into()), None));
+        assert_eq!(startup::drain(&queue).len(), 2);
+        assert_eq!(startup::drain(&queue), Vec::new());
+    }
+}

@@ -12,11 +12,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use dvoix_core::{
+use painit_core::{
     Capability, CapabilityGrant, CapabilitySet, CommandId, DeclarativeUiNode, LifecycleEvent,
     NoteId, TextRole, UiEvent,
 };
-use dvoix_plugin_host::{
+use painit_plugin_host::{
     EpochWatchdog, LogLevel, PluginHost, PluginHostError, PluginLimits, PluginStatus, WasmPlugin,
     load_descriptor,
 };
@@ -26,7 +26,7 @@ fn fixture_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/wasm/sample")
 }
 
-fn sample_plugin() -> (TempDir, dvoix_plugin_host::PluginDescriptor) {
+fn sample_plugin() -> (TempDir, painit_plugin_host::PluginDescriptor) {
     let directory = TempDir::new().expect("temporary plugin directory");
     let manifest = fs::read_to_string(fixture_root().join("plugin.toml"))
         .expect("sample manifest should be readable");
@@ -51,7 +51,7 @@ fn sample_capabilities() -> CapabilitySet {
 }
 
 fn grant(
-    descriptor: &dvoix_plugin_host::PluginDescriptor,
+    descriptor: &painit_plugin_host::PluginDescriptor,
     capabilities: CapabilitySet,
 ) -> CapabilityGrant {
     CapabilityGrant::new(descriptor.id().clone(), capabilities)
@@ -59,7 +59,7 @@ fn grant(
 
 fn load_plugin(
     host: &PluginHost,
-    descriptor: &dvoix_plugin_host::PluginDescriptor,
+    descriptor: &painit_plugin_host::PluginDescriptor,
     capabilities: CapabilitySet,
     limits: PluginLimits,
 ) -> WasmPlugin {
@@ -233,7 +233,7 @@ fn fuel_exhaustion_is_isolated_and_quarantined() {
 fn capability_grant_must_match_the_plugin() {
     let host = PluginHost::new().expect("plugin host should initialize");
     let (_directory, descriptor) = sample_plugin();
-    let other_id = dvoix_core::PluginId::new("com.example.other").expect("valid id");
+    let other_id = painit_core::PluginId::new("com.example.other").expect("valid id");
     let grant = CapabilityGrant::new(other_id, sample_capabilities());
 
     let error = host

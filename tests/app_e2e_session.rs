@@ -14,16 +14,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use dvoix_core::VaultStorage as _;
-use dvoix_core::{
+use painit_core::VaultStorage as _;
+use painit_core::{
     CapabilitySet, ContentDigest, NoteContent, NoteFileMetadata, NoteId, NotePath, PluginId,
     SplitAxis, Tab, UiEvent, UiPanel, VaultChange, VaultChangeBatch,
 };
-use dvoix_platform::{FsVault, VaultLayout};
-use dvoix_ui::backend::{
+use painit_platform::{FsVault, VaultLayout};
+use painit_ui::backend::{
     ChangeFeed, PluginCatalog, PluginSummary, PluginTier, PluginToggle, ThemeDefinition, UiBackend,
 };
-use dvoix_ui::session::{
+use painit_ui::session::{
     ConflictKind, ConflictResolution, SaveMode, SaveOutcome, Session, SessionError, VaultCacheKey,
     load_vault,
 };
@@ -41,7 +41,7 @@ impl UiBackend for TestBackend {
 
     fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, String> {
         let vault = FsVault::new(root).map_err(|error| error.to_string())?;
-        dvoix_core::VaultScanner::scan(&vault).map_err(|error| error.to_string())
+        painit_core::VaultScanner::scan(&vault).map_err(|error| error.to_string())
     }
 
     fn read_note(&self, root: &Path, path: &NotePath) -> Result<NoteContent, String> {
@@ -87,7 +87,7 @@ impl UiBackend for TestBackend {
             .metadata(path)
         {
             Ok(metadata) => Ok(Some(metadata)),
-            Err(dvoix_core::VaultError::NotFound { .. }) => Ok(None),
+            Err(painit_core::VaultError::NotFound { .. }) => Ok(None),
             Err(error) => Err(error.to_string()),
         }
     }
@@ -97,9 +97,7 @@ impl UiBackend for TestBackend {
     }
 
     fn plugin_roots(&self, vault_root: Option<&Path>) -> Vec<PathBuf> {
-        vault_root
-            .map(|root| vec![root.join(".dvoix").join("plugins")])
-            .unwrap_or_default()
+        vault_root.map_or_default(|root| vec![root.join(".painit").join("plugins")])
     }
 
     fn discover_plugins(&self, _roots: &[PathBuf]) -> PluginCatalog {
@@ -113,7 +111,7 @@ impl UiBackend for TestBackend {
     fn run_plugin_command(
         &self,
         _id: &PluginId,
-        _command: &dvoix_core::CommandId,
+        _command: &painit_core::CommandId,
     ) -> Result<(), String> {
         Err("plugins are not available in this test backend".to_owned())
     }
@@ -211,7 +209,7 @@ impl UiBackend for FailingWriteBackend {
     fn run_plugin_command(
         &self,
         id: &PluginId,
-        command: &dvoix_core::CommandId,
+        command: &painit_core::CommandId,
     ) -> Result<(), String> {
         TestBackend.run_plugin_command(id, command)
     }
@@ -271,7 +269,7 @@ fn vault_session_covers_edit_save_search_backlinks_and_rename() {
 
     assert_eq!(session.index().expect("index").len(), 2);
     assert_eq!(
-        session.search(&dvoix_core::SearchQuery::new("tag")).len(),
+        session.search(&painit_core::SearchQuery::new("tag")).len(),
         1
     );
     assert_eq!(session.quick_switch("bet", 4), vec![beta]);
@@ -694,7 +692,7 @@ fn create_vault_rejects_escaped_metadata_symlink() {
     let outside = TempDir::new().expect("outside directory");
     let root = directory.path().join("vault");
     fs::create_dir(&root).expect("vault root");
-    symlink(outside.path(), root.join(".dvoix")).expect("escape symlink");
+    symlink(outside.path(), root.join(".painit")).expect("escape symlink");
 
     assert!(TestBackend.create_vault(&root).is_err());
     assert_eq!(
@@ -804,7 +802,7 @@ impl UiBackend for CountingPluginBackend {
     fn run_plugin_command(
         &self,
         id: &PluginId,
-        command: &dvoix_core::CommandId,
+        command: &painit_core::CommandId,
     ) -> Result<(), String> {
         TestBackend.run_plugin_command(id, command)
     }
@@ -942,7 +940,7 @@ fn load_vault_discovers_plugins_into_snapshot_and_apply_plugin_catalog_updates_s
         load_vault(backend_dyn.as_ref(), directory.path().to_path_buf()).expect("load snapshot");
     assert_eq!(backend.discover_calls.load(Ordering::SeqCst), 2);
     assert_eq!(snapshot.plugins.plugins.len(), 1);
-    assert_eq!(session.theme().name, "dvoix dark");
+    assert_eq!(session.theme().name, "painit dark");
 
     session.apply_snapshot(snapshot).expect("apply snapshot");
     assert_eq!(backend.discover_calls.load(Ordering::SeqCst), 2);
@@ -965,6 +963,6 @@ fn load_vault_discovers_plugins_into_snapshot_and_apply_plugin_catalog_updates_s
     let gen_before_catalog = session.cache_key().plugin_generation;
     session.apply_plugin_catalog(PluginCatalog::default());
     assert_eq!(session.plugins(), &PluginCatalog::default());
-    assert_eq!(session.theme().name, "dvoix dark");
+    assert_eq!(session.theme().name, "painit dark");
     assert!(session.cache_key().plugin_generation > gen_before_catalog);
 }

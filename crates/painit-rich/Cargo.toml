@@ -1,0 +1,54 @@
+[package]
+name = "painit-rich"
+description = "Rich-content engines for painit: TeX math, Mermaid diagrams and PDF pages, with no GPUI dependency."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ab_glyph = { workspace = true, optional = true }
+hayro = { workspace = true, optional = true }
+limu = { workspace = true, optional = true }
+ratex-font = { workspace = true, optional = true }
+ratex-katex-fonts = { workspace = true, optional = true }
+ratex-layout = { workspace = true, optional = true }
+ratex-parser = { workspace = true, optional = true }
+ratex-types = { workspace = true, optional = true }
+rustybuzz = { workspace = true, optional = true }
+thiserror.workspace = true
+
+[features]
+default = ["math"]
+# TeX math in `$x$` and `$$x$$`: RaTeX parse and layout, KaTeX faces, and
+# glyph rasterization. See ADR-0005.
+math = [
+    "dep:ab_glyph",
+    "dep:ratex-font",
+    "dep:ratex-katex-fonts",
+    "dep:ratex-layout",
+    "dep:ratex-parser",
+    "dep:ratex-types",
+]
+# Mermaid fences: limu lays the diagram out and rustybuzz measures its
+# labels in the bundled Inter faces. See ADR-0005.
+mermaid = ["dep:limu", "dep:rustybuzz"]
+# `![[document.pdf]]` rasterized by hayro. Dependencies are added with the
+# module.
+pdf = ["dep:hayro"]
+
+[dev-dependencies]
+serde_json = "1"
+
+[[test]]
+name = "pdf"
+required-features = ["pdf"]
+
+[[test]]
+name = "pdf_probe"
+required-features = ["pdf"]
+
+[lints]
+workspace = true

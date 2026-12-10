@@ -1,0 +1,39 @@
+[package]
+name = "painit-plugin-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Sandboxed WebAssembly plugin host for painit."
+
+[dependencies]
+painit-core.workspace = true
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror.workspace = true
+toml = "0.8"
+wasmtime.workspace = true
+
+[dev-dependencies]
+tempfile = "3.27"
+wat = "=1.263.0"
+
+[lints]
+workspace = true
+
+# Workspace-level integration tests live in the repository `tests/` directory
+# per `tests/README.md`. Cargo requires each external test target to be declared
+# explicitly when it lives outside the crate root.
+[[test]]
+name = "plugin_host_declarative"
+path = "../../tests/plugin_host_declarative.rs"
+
+[[test]]
+name = "plugin_host_discovery"
+path = "../../tests/plugin_host_discovery.rs"
+
+[[test]]
+name = "plugin_host_wasm"
+path = "../../tests/plugin_host_wasm.rs"

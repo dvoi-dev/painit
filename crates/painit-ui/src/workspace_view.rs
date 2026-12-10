@@ -1,0 +1,9260 @@
+//! GPUI workspace shell: vault flow, sidebars, tabs, split panes, editor,
+//! Command Palette, plugin manager, and conflict resolution.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::ops::Range;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use chrono::{Datelike as _, Timelike as _};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable,
+    HighlightStyle, IntoElement, ParentElement, SharedString, Styled, StyledText, Subscription,
+    Task, Window, actions, div, prelude::*, px, rgba, uniform_list,
+};
+use painit_core::suggest::{
+    self, Accept as SuggestAcceptKind, LinkFormat, Options as SuggestOptions, Suggestion,
+    Vault as SuggestVault,
+};
+use painit_core::{
+    Backlink, CommandId, DeclarativeUiNode, FullTextQuery, NoteId, NotePath, Pane, PaneId,
+    PaneNode, PluginId, ResyncRequirement, SearchField, SearchResult, SplitAxis, Tab, TabDirection,
+    TabId, UiEvent, UiPanel, VaultChangeBatch, ViewMode, Workspace,
+};
+use serde_json::{Value, json};
+
+use crate::backend::{PluginTier, PluginToggle, UiBackend};
+use crate::declarative::{DeclarativeCallbacks, render_node};
+use crate::panes::{
+    BookmarkRow, MentionMatch, MentionSection, OutlineEntry, PropertyRow, TagNode, bookmark_icon,
+    bookmark_rows, outline, property_rows, tag_tree, unlinked_incoming, unlinked_outgoing,
+};
+use crate::preview::{
+    EmbedResolver, LinkHandler, ParsedMarkdown, parse_markdown, render_parsed_markdown_scaled,
+    render_parsed_markdown_with,
+};
+use crate::session::{
+    ConflictKind, ConflictNotice, ConflictResolution, SaveMode, SaveOutcome, Session, SessionError,
+    VaultCacheKey, VaultSnapshot, load_vault,
+};
+use crate::suggest_popover::SuggestPopover;
+use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent, TextAreaHistory};
+use crate::theme::{
+    FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, HEADER_HEIGHT, LINE_HEIGHT_NORMAL, RADIUS_M,
+    RADIUS_S, ROW_GAP, ROW_HEIGHT, SIDEBAR_WIDTH, TAB_CURVE, TAB_HEIGHT, Theme,
+};
+
+actions!(
+    painit_workspace,
+    [
+        CommandPalette,
+        QuickSwitch,
+        SaveNote,
+        TogglePreview,
+        ToggleLeftSidebar,
+        ToggleRightSidebar,
+        NewNote,
+        SplitRight,
+        SplitDown,
+        CloseTab,
+        OpenSettings,
+        FindInNote,
+        ReplaceInNote,
+        CloseOverlay,
+        OpenVault,
+        NextTab,
+        PreviousTab,
+        PaletteUp,
+        PaletteDown,
+        SuggestAccept,
+        SuggestAcceptInside,
+        SuggestTyped,
+        SuggestUp,
+        SuggestDown,
+        BookmarkActive,
+        RemoveBookmark,
+        ShowBacklinks,
+        ShowOutline,
+        ShowTags,
+        ShowProperties,
+        ShowBookmarks,
+        OpenGraph,
+        RenameActiveNote,
+        TogglePlugins,
+        ConflictReload,
+        ConflictKeepLocal,
+        ConflictSaveCopy,
+        SettingsUp,
+        SettingsDown,
+        ToggleSelectedPlugin,
+        FocusFileTree,
+        FileTreeUp,
+        FileTreeDown,
+        FileTreeOpen,
+        TogglePin,
+        ToggleStackedTabs,
+        OpenHelp,
+        GotoTab1,
+        GotoTab2,
+        GotoTab3,
+        GotoTab4,
+        GotoTab5,
+        GotoTab6,
+        GotoTab7,
+        GotoTab8,
+    ]
+);
+
+/// Window startup options owned by the composition root.
+#[derive(Debug, Clone, Default)]
+pub struct AppOptions {
+    /// Vault opened automatically after the window appears.
+    pub initial_vault: Option<PathBuf>,
+}
+
+/// Sidebar pane currently displayed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SidebarTab {
+    Files,
+    Search,
+    Tags,
+    Bookmarks,
+}
+
+/// Settings navigation tabs that map to `.painit` configuration painit models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    General,
+    Appearance,
+    Editor,
+    Files,
+    Hotkeys,
+    CorePlugins,
+    CommunityPlugins,
+    DailyNotes,
+    UniqueNotes,
+    FileRecovery,
+}
+
+/// An enabled/disabled state without a boolean parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnOff {
+    On,
+    Off,
+}
+
+impl OnOff {
+    const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+}
+
+impl From<bool> for OnOff {
+    fn from(enabled: bool) -> Self {
+        if enabled { Self::On } else { Self::Off }
+    }
+}
+
+/// Direction for daily-note stepping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DailyStep {
+    Next,
+    Previous,
+}
+
+/// A note being dragged from the file explorer.
+#[derive(Debug, Clone)]
+struct FileDrag {
+    note: NoteId,
+    label: SharedString,
+}
+
+/// The floating label shown while a note is dragged.
+#[derive(Debug)]
+struct FileDragGhost {
+    label: SharedString,
+    theme: Theme,
+}
+
+impl gpui::Render for FileDragGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(RADIUS_S))
+            .bg(self.theme.panel)
+            .border_1()
+            .border_color(self.theme.accent)
+            .text_size(px(FONT_UI_SMALL))
+            .text_color(self.theme.foreground)
+            .child(self.label.clone())
+    }
+}
+
+/// Resolves reading-view embeds against the open vault.
+struct PreviewEmbedResolver<'a> {
+    index: &'a painit_core::VaultIndex,
+    root: &'a std::path::Path,
+    source: Option<&'a str>,
+}
+
+impl EmbedResolver for PreviewEmbedResolver<'_> {
+    fn resolve(&self, target: &str) -> Option<String> {
+        self.source
+            .and_then(|source| NotePath::parse(source).ok())
+            .and_then(|source| self.index.resolve_link_from(target, &source))
+            .map(|resolved| resolved.path().to_owned())
+            .or_else(|| (self.root.join(target).is_file()).then(|| target.to_owned()))
+    }
+
+    fn read(&self, path: &str) -> Option<String> {
+        std::fs::read_to_string(self.root.join(path)).ok()
+    }
+
+    fn absolute(&self, path: &str) -> Option<PathBuf> {
+        Some(self.root.join(path))
+    }
+
+    fn render_pdf_embed(&self, target: &str, theme: &Theme) -> Option<AnyElement> {
+        Some(crate::rich::pdf_view::embed_in_vault(
+            self.root.to_path_buf(),
+            target,
+            *theme,
+        ))
+    }
+}
+
+impl SettingsTab {
+    const ALL: [Self; 10] = [
+        Self::General,
+        Self::Appearance,
+        Self::Editor,
+        Self::Files,
+        Self::Hotkeys,
+        Self::CorePlugins,
+        Self::CommunityPlugins,
+        Self::DailyNotes,
+        Self::UniqueNotes,
+        Self::FileRecovery,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Appearance => "Appearance",
+            Self::Editor => "Editor",
+            Self::Files => "Files and links",
+            Self::Hotkeys => "Hotkeys",
+            Self::CorePlugins => "Core plugins",
+            Self::CommunityPlugins => "Community plugins",
+            Self::DailyNotes => "Daily notes",
+            Self::UniqueNotes => "Unique note creator",
+            Self::FileRecovery => "File recovery",
+        }
+    }
+}
+
+/// Boolean `app.json` settings rendered by the Editor and Files tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppToggle {
+    AutoPairBrackets,
+    AutoPairMarkdown,
+    SmartIndentList,
+    VimMode,
+    ShowInlineTitle,
+    ReadableLineLength,
+    StrictLineBreaks,
+    FoldHeading,
+    FoldIndent,
+    ShowLineNumber,
+    ShowIndentGuide,
+    RightToLeft,
+    LivePreview,
+    FocusNewTab,
+    PromptDelete,
+    AlwaysUpdateLinks,
+    UseMarkdownLinks,
+    ShowUnsupportedFiles,
+}
+
+impl AppToggle {
+    const EDITOR: [Self; 14] = [
+        Self::AutoPairBrackets,
+        Self::AutoPairMarkdown,
+        Self::SmartIndentList,
+        Self::VimMode,
+        Self::ShowInlineTitle,
+        Self::ReadableLineLength,
+        Self::StrictLineBreaks,
+        Self::FoldHeading,
+        Self::FoldIndent,
+        Self::ShowLineNumber,
+        Self::ShowIndentGuide,
+        Self::RightToLeft,
+        Self::LivePreview,
+        Self::FocusNewTab,
+    ];
+
+    const FILES: [Self; 4] = [
+        Self::PromptDelete,
+        Self::AlwaysUpdateLinks,
+        Self::UseMarkdownLinks,
+        Self::ShowUnsupportedFiles,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::AutoPairBrackets => "Auto pair brackets",
+            Self::AutoPairMarkdown => "Auto pair Markdown syntax",
+            Self::SmartIndentList => "Smart indent lists",
+            Self::VimMode => "Vim key bindings",
+            Self::ShowInlineTitle => "Show inline title",
+            Self::ReadableLineLength => "Readable line length",
+            Self::StrictLineBreaks => "Strict line breaks",
+            Self::FoldHeading => "Fold headings",
+            Self::FoldIndent => "Fold indented lines",
+            Self::ShowLineNumber => "Show line numbers",
+            Self::ShowIndentGuide => "Show indentation guides",
+            Self::RightToLeft => "Right-to-left text direction",
+            Self::LivePreview => "Live Preview",
+            Self::FocusNewTab => "Focus new tabs",
+            Self::PromptDelete => "Confirm before deleting",
+            Self::AlwaysUpdateLinks => "Update links on rename",
+            Self::UseMarkdownLinks => "Use Markdown links",
+            Self::ShowUnsupportedFiles => "Show unsupported files",
+        }
+    }
+
+    fn value(self, app: &painit_core::settings::AppConfig) -> bool {
+        match self {
+            Self::AutoPairBrackets => app.auto_pair_brackets.unwrap_or(true),
+            Self::AutoPairMarkdown => app.auto_pair_markdown.unwrap_or(true),
+            Self::SmartIndentList => app.smart_indent_list.unwrap_or(true),
+            Self::VimMode => app.vim_mode.unwrap_or(false),
+            Self::ShowInlineTitle => app.show_inline_title.unwrap_or(true),
+            Self::ReadableLineLength => app.readable_line_length.unwrap_or(true),
+            Self::StrictLineBreaks => app.strict_line_breaks.unwrap_or(false),
+            Self::FoldHeading => app.fold_heading.unwrap_or(true),
+            Self::FoldIndent => app.fold_indent.unwrap_or(true),
+            Self::ShowLineNumber => app.show_line_number.unwrap_or(false),
+            Self::ShowIndentGuide => app.show_indent_guide.unwrap_or(true),
+            Self::RightToLeft => app.right_to_left.unwrap_or(false),
+            Self::LivePreview => app.live_preview.unwrap_or(true),
+            Self::FocusNewTab => app.focus_new_tab.unwrap_or(false),
+            Self::PromptDelete => app.prompt_delete.unwrap_or(true),
+            Self::AlwaysUpdateLinks => app.always_update_links.unwrap_or(true),
+            Self::UseMarkdownLinks => app.use_markdown_links.unwrap_or(false),
+            Self::ShowUnsupportedFiles => app.show_unsupported_files.unwrap_or(false),
+        }
+    }
+
+    fn set(self, app: &mut painit_core::settings::AppConfig, state: OnOff) {
+        let enabled = state.is_on();
+        match self {
+            Self::AutoPairBrackets => app.auto_pair_brackets = Some(enabled),
+            Self::AutoPairMarkdown => app.auto_pair_markdown = Some(enabled),
+            Self::SmartIndentList => app.smart_indent_list = Some(enabled),
+            Self::VimMode => app.vim_mode = Some(enabled),
+            Self::ShowInlineTitle => app.show_inline_title = Some(enabled),
+            Self::ReadableLineLength => app.readable_line_length = Some(enabled),
+            Self::StrictLineBreaks => app.strict_line_breaks = Some(enabled),
+            Self::FoldHeading => app.fold_heading = Some(enabled),
+            Self::FoldIndent => app.fold_indent = Some(enabled),
+            Self::ShowLineNumber => app.show_line_number = Some(enabled),
+            Self::ShowIndentGuide => app.show_indent_guide = Some(enabled),
+            Self::RightToLeft => app.right_to_left = Some(enabled),
+            Self::LivePreview => app.live_preview = Some(enabled),
+            Self::FocusNewTab => app.focus_new_tab = Some(enabled),
+            Self::PromptDelete => app.prompt_delete = Some(enabled),
+            Self::AlwaysUpdateLinks => app.always_update_links = Some(enabled),
+            Self::UseMarkdownLinks => app.use_markdown_links = Some(enabled),
+            Self::ShowUnsupportedFiles => app.show_unsupported_files = Some(enabled),
+        }
+    }
+}
+
+/// String-valued `app.json` settings rendered as radio choices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppChoice {
+    DefaultViewMode,
+    PropertiesInDocument,
+    NewFileLocation,
+    TrashOption,
+    NewLinkFormat,
+}
+
+impl AppChoice {
+    const FILES: [Self; 3] = [
+        Self::NewFileLocation,
+        Self::TrashOption,
+        Self::NewLinkFormat,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::DefaultViewMode => "Default view",
+            Self::PropertiesInDocument => "Properties in document",
+            Self::NewFileLocation => "Default location for new notes",
+            Self::TrashOption => "Deleted files",
+            Self::NewLinkFormat => "New link format",
+        }
+    }
+
+    const fn options(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::DefaultViewMode => &[("source", "Editing view"), ("preview", "Reading view")],
+            Self::PropertiesInDocument => &[
+                ("visible", "Visible"),
+                ("hidden", "Hidden"),
+                ("source", "Source"),
+            ],
+            Self::NewFileLocation => &[
+                ("root", "Vault root"),
+                ("current", "Same folder as current file"),
+                ("folder", "In the folder specified below"),
+            ],
+            Self::TrashOption => &[
+                ("system", "Move to system trash"),
+                ("local", "Move to vault trash"),
+                ("none", "Permanently delete"),
+            ],
+            Self::NewLinkFormat => &[
+                ("shortest", "Shortest path when possible"),
+                ("relative", "Relative path to file"),
+                ("absolute", "Absolute path in vault"),
+            ],
+        }
+    }
+
+    fn value(self, app: &painit_core::settings::AppConfig) -> &'static str {
+        let configured = match self {
+            Self::DefaultViewMode => app.default_view_mode.as_deref(),
+            Self::PropertiesInDocument => app.properties_in_document.as_deref(),
+            Self::NewFileLocation => app.new_file_location.as_deref(),
+            Self::TrashOption => app.trash_option.as_deref(),
+            Self::NewLinkFormat => app.new_link_format.as_deref(),
+        };
+        configured
+            .and_then(|value| {
+                self.options()
+                    .iter()
+                    .find(|(key, _)| *key == value)
+                    .map(|(key, _)| *key)
+            })
+            .or_else(|| self.options().first().map(|(key, _)| *key))
+            .unwrap_or_default()
+    }
+
+    fn set(self, app: &mut painit_core::settings::AppConfig, value: &str) {
+        match self {
+            Self::DefaultViewMode => app.default_view_mode = Some(value.to_owned()),
+            Self::PropertiesInDocument => app.properties_in_document = Some(value.to_owned()),
+            Self::NewFileLocation => app.new_file_location = Some(value.to_owned()),
+            Self::TrashOption => app.trash_option = Some(value.to_owned()),
+            Self::NewLinkFormat => app.new_link_format = Some(value.to_owned()),
+        }
+    }
+}
+
+/// A text-valued plugin setting edited through the shared dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingText {
+    DailyFormat,
+    DailyFolder,
+    DailyTemplate,
+    UniqueFormat,
+    UniqueFolder,
+    UniqueTemplate,
+}
+
+impl SettingText {
+    const DAILY: [Self; 3] = [Self::DailyFormat, Self::DailyFolder, Self::DailyTemplate];
+    const UNIQUE: [Self; 3] = [Self::UniqueFormat, Self::UniqueFolder, Self::UniqueTemplate];
+    const fn label(self) -> &'static str {
+        match self {
+            Self::DailyFormat => "Date format",
+            Self::DailyFolder | Self::UniqueFolder => "New file location",
+            Self::UniqueFormat => "Unique prefix format",
+            Self::DailyTemplate | Self::UniqueTemplate => "Template file location",
+        }
+    }
+
+    fn value(self, settings: &crate::backend::VaultSettings) -> String {
+        match self {
+            Self::DailyFormat => settings.daily_notes().format().to_owned(),
+            Self::DailyFolder => settings.daily_notes().folder().to_owned(),
+            Self::DailyTemplate => settings.daily_notes().template().to_owned(),
+            Self::UniqueFormat => settings.zk_prefixer().format().to_owned(),
+            Self::UniqueFolder => settings.zk_prefixer().folder().to_owned(),
+            Self::UniqueTemplate => settings.zk_prefixer().template().to_owned(),
+        }
+    }
+
+    fn apply(self, settings: &mut crate::backend::VaultSettings, value: String) {
+        match self {
+            Self::DailyFormat => {
+                let mut config = settings.daily_notes();
+                config.format = Some(value);
+                settings.daily_notes = Some(config);
+            }
+            Self::DailyFolder => {
+                let mut config = settings.daily_notes();
+                config.folder = Some(value);
+                settings.daily_notes = Some(config);
+            }
+            Self::DailyTemplate => {
+                let mut config = settings.daily_notes();
+                config.template = Some(value);
+                settings.daily_notes = Some(config);
+            }
+            Self::UniqueFormat => {
+                let mut config = settings.zk_prefixer();
+                config.format = Some(value);
+                settings.zk_prefixer = Some(config);
+            }
+            Self::UniqueFolder => {
+                let mut config = settings.zk_prefixer();
+                config.folder = Some(value);
+                settings.zk_prefixer = Some(config);
+            }
+            Self::UniqueTemplate => {
+                let mut config = settings.zk_prefixer();
+                config.template = Some(value);
+                settings.zk_prefixer = Some(config);
+            }
+        }
+    }
+}
+
+/// Palette query mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaletteMode {
+    Commands,
+    Notes,
+}
+
+/// Modal overlay currently displayed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Overlay {
+    None,
+    Welcome,
+    Palette(PaletteMode),
+    Graph,
+    Settings,
+    Conflict,
+    Dialog(DialogMode),
+    CreateLink(String),
+    ConfirmUnsaved(UnsavedAction),
+    FileMenu(NoteId),
+    ConfirmDelete(NoteId),
+    Recovery,
+    Slides,
+    Help,
+}
+
+/// Pending file action that required an unsaved-changes confirmation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UnsavedAction {
+    CloseTab { tab: TabId, note: NoteId },
+    CloseWindow,
+    OpenVault(PathBuf),
+}
+
+/// Input dialog purpose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DialogMode {
+    NewNote,
+    NewFolder,
+    Rename(NoteId),
+    Move(NoteId),
+    Duplicate(NoteId),
+    SettingText(SettingText),
+}
+
+/// Where keyboard focus should move after the next render.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusTarget {
+    Workspace,
+    Editor,
+    Welcome,
+    Palette,
+    Dialog,
+    Search,
+    Find,
+    Replace,
+    Settings,
+    Conflict,
+    ConfirmUnsaved,
+    FileTree,
+    Graph,
+    External,
+    Slides,
+}
+
+/// Maximum retained watcher diagnostics.
+const MAX_WATCHER_DIAGNOSTICS: usize = 32;
+
+/// Debounce interval for sidebar search input updates.
+const SEARCH_DEBOUNCE_DELAY: Duration = Duration::from_millis(150);
+
+/// Which plugin panels a refresh should rebuild.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PanelRefreshScope {
+    All,
+    Plugin(PluginId),
+}
+
+/// How [`WorkspaceView::sync_editor`] should treat the currently loaded note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditorSyncMode {
+    PreserveIfUnchanged,
+    ForceReloadActive,
+}
+
+/// Whether a closed tab was currently loaded in the shared editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClosedTabKind {
+    Active,
+    Background,
+}
+
+/// Status update mode when an async plugin UI event completes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PluginEventFeedback {
+    SilentOnOk,
+    StatusOnOk,
+}
+
+/// State of the resync state machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResyncState {
+    Idle,
+    Running,
+    PendingFollowup,
+}
+
+/// Direction of file-tree selection movement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileTreeStep {
+    Next,
+    Previous,
+}
+
+/// Which find/replace input should receive focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FindFocus {
+    Find,
+    Replace,
+}
+
+/// Visual state of a sidebar tab button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabState {
+    Active,
+    Inactive,
+}
+
+/// Built-in workspace commands exposed in the Command Palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CoreCommand {
+    OpenVault,
+    NewNote,
+    SaveNote,
+    TogglePreview,
+    Find,
+    Replace,
+    ToggleLeftSidebar,
+    ToggleRightSidebar,
+    SplitRight,
+    SplitDown,
+    CloseTab,
+    NextTab,
+    PreviousTab,
+    Settings,
+    RenameActiveNote,
+    FocusFileTree,
+    BookmarkActive,
+    RemoveActiveBookmark,
+    ShowBacklinks,
+    ShowOutline,
+    ShowTags,
+    ShowProperties,
+    ShowBookmarks,
+    OpenGraph,
+    TogglePin,
+    ToggleStackedTabs,
+    SaveWorkspace,
+    LoadWorkspace,
+    DailyNote,
+    DailyPrevious,
+    DailyNext,
+    RandomNote,
+    UniqueNote,
+    FileRecovery,
+    SlidesStart,
+    PopoutActive,
+    NewFolder,
+    MoveFile,
+    DuplicateFile,
+    Help,
+    GotoTab(usize),
+}
+
+/// Maps an Obsidian command id to the workspace command painit implements.
+fn core_command_for(command: &str) -> Option<CoreCommand> {
+    if command == "app:open-help" {
+        return Some(CoreCommand::Help);
+    }
+    if let Some(rest) = command.strip_prefix("workspace:goto-tab-")
+        && let Ok(index) = rest.parse::<usize>()
+        && (1..=8).contains(&index)
+    {
+        return Some(CoreCommand::GotoTab(index));
+    }
+    Some(match command {
+        "app:open-vault" => CoreCommand::OpenVault,
+        "file-explorer:new-file" => CoreCommand::NewNote,
+        "editor:save-file" => CoreCommand::SaveNote,
+        "markdown:toggle-preview" => CoreCommand::TogglePreview,
+        "editor:open-search" => CoreCommand::Find,
+        "editor:open-search-replace" => CoreCommand::Replace,
+        "app:toggle-left-sidebar" => CoreCommand::ToggleLeftSidebar,
+        "app:toggle-right-sidebar" => CoreCommand::ToggleRightSidebar,
+        "workspace:split-vertical" => CoreCommand::SplitRight,
+        "workspace:split-horizontal" => CoreCommand::SplitDown,
+        "workspace:close" => CoreCommand::CloseTab,
+        "workspace:next-tab" => CoreCommand::NextTab,
+        "workspace:previous-tab" => CoreCommand::PreviousTab,
+        "app:open-settings" => CoreCommand::Settings,
+        "workspace:edit-file-title" => CoreCommand::RenameActiveNote,
+        "file-explorer:focus" => CoreCommand::FocusFileTree,
+        "bookmarks:bookmark-current-view" => CoreCommand::BookmarkActive,
+        "bookmarks:unbookmark-current-view" => CoreCommand::RemoveActiveBookmark,
+        "backlink:open" | "backlink:open-backlinks" => CoreCommand::ShowBacklinks,
+        "outline:open" | "outline:open-for-current" => CoreCommand::ShowOutline,
+        "tag-pane:open" => CoreCommand::ShowTags,
+        "properties:open" | "properties:open-local" => CoreCommand::ShowProperties,
+        "bookmarks:open" => CoreCommand::ShowBookmarks,
+        "graph:open" => CoreCommand::OpenGraph,
+        "workspace:toggle-pin" => CoreCommand::TogglePin,
+        "workspace:toggle-stacked-tabs" => CoreCommand::ToggleStackedTabs,
+        "workspaces:save" => CoreCommand::SaveWorkspace,
+        "workspaces:load" => CoreCommand::LoadWorkspace,
+        "daily-notes" => CoreCommand::DailyNote,
+        "daily-notes:goto-prev" => CoreCommand::DailyPrevious,
+        "daily-notes:goto-next" => CoreCommand::DailyNext,
+        "random-note" => CoreCommand::RandomNote,
+        "zk-prefixer" => CoreCommand::UniqueNote,
+        "file-recovery:open" => CoreCommand::FileRecovery,
+        "slides:start" => CoreCommand::SlidesStart,
+        "workspace:open-in-new-window" | "editor:open-link-in-new-window" => {
+            CoreCommand::PopoutActive
+        }
+        "file-explorer:new-folder" => CoreCommand::NewFolder,
+        "file-explorer:move-file" => CoreCommand::MoveFile,
+        "file-explorer:duplicate-file" => CoreCommand::DuplicateFile,
+        _ => return None,
+    })
+}
+
+/// Command Palette entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PaletteEntry {
+    title: String,
+    detail: String,
+    action: PaletteAction,
+    ranges: Vec<Range<usize>>,
+}
+
+/// Action selected in the Command Palette.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PaletteAction {
+    Core(CoreCommand),
+    OpenNote(NoteId),
+    Plugin {
+        plugin: PluginId,
+        command: CommandId,
+    },
+}
+
+/// One rendered declarative plugin panel.
+#[derive(Debug, Clone)]
+struct PanelState {
+    plugin: PluginId,
+    panel: UiPanel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PaletteCacheKey {
+    vault: VaultCacheKey,
+    mode: PaletteMode,
+    query: String,
+}
+
+#[derive(Debug, Default)]
+struct PaletteCache {
+    key: Option<PaletteCacheKey>,
+    entries: Vec<PaletteEntry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IndexCacheKey {
+    vault_epoch: u64,
+    index_generation: u64,
+}
+
+impl IndexCacheKey {
+    const fn from_vault_key(key: VaultCacheKey) -> Self {
+        Self {
+            vault_epoch: key.vault_epoch,
+            index_generation: key.index_generation,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct FileTreeCache {
+    key: Option<IndexCacheKey>,
+    rows: Vec<FileTreeRow>,
+}
+
+/// One row in the virtualized file tree.
+#[derive(Debug, Clone)]
+enum FileTreeRow {
+    Directory(String),
+    Note {
+        path: NotePath,
+        note: NoteId,
+        title: String,
+    },
+    External {
+        path: String,
+        note: NoteId,
+        title: String,
+        canvas: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SearchCacheKey {
+    index: IndexCacheKey,
+    query: String,
+    tag_filter: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct SearchCache {
+    key: Option<SearchCacheKey>,
+    hits: Vec<SearchResult>,
+}
+
+#[derive(Debug, Default)]
+struct TagsCache {
+    key: Option<IndexCacheKey>,
+    tags: Vec<(String, usize)>,
+    tree: Vec<TagNode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MentionCacheKey {
+    index: IndexCacheKey,
+    note: NoteId,
+    revision: u64,
+}
+
+#[derive(Debug, Default)]
+struct MentionCache {
+    key: Option<MentionCacheKey>,
+    incoming: MentionSection,
+    outgoing: Vec<MentionMatch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BacklinkCacheKey {
+    index: IndexCacheKey,
+    note: NoteId,
+}
+
+#[derive(Debug, Default)]
+struct BacklinkCache {
+    key: Option<BacklinkCacheKey>,
+    backlinks: Vec<Backlink>,
+}
+
+#[derive(Debug, Default)]
+struct SidebarCache {
+    file_tree: FileTreeCache,
+    search: SearchCache,
+    tags: TagsCache,
+    backlinks: BacklinkCache,
+    mentions: MentionCache,
+}
+
+/// Parsed active note used by the properties and outline panes.
+#[derive(Debug, Clone)]
+struct PaneDocument {
+    note: NoteId,
+    revision: u64,
+    rows: Vec<PropertyRow>,
+    outline: Vec<OutlineEntry>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedPreview {
+    revision: u64,
+    parsed: ParsedMarkdown,
+}
+
+/// Root GPUI view for the painit desktop application.
+pub struct WorkspaceView {
+    backend: Arc<dyn UiBackend>,
+    session: Session,
+    theme: Theme,
+    editor: Entity<TextArea>,
+    welcome_input: Entity<TextArea>,
+    search_input: Entity<TextArea>,
+    palette_input: Entity<TextArea>,
+    dialog_input: Entity<TextArea>,
+    find_input: Entity<TextArea>,
+    replace_input: Entity<TextArea>,
+    plugin_inputs: BTreeMap<String, Entity<TextArea>>,
+    plugin_subscriptions: BTreeMap<String, Subscription>,
+    _subscriptions: Vec<Subscription>,
+    overlay: Overlay,
+    pending_focus: Option<FocusTarget>,
+    left_visible: bool,
+    right_visible: bool,
+    sidebar_tab: SidebarTab,
+    search_query: String,
+    tag_filter: Option<String>,
+    palette_selection: usize,
+    suggest_popover: SuggestPopover,
+    find_visible: bool,
+    loading: bool,
+    status: String,
+    conflict: Option<ConflictNotice>,
+    pending_conflicts: VecDeque<ConflictNotice>,
+    settings_focus: FocusHandle,
+    conflict_focus: FocusHandle,
+    file_tree_focus: FocusHandle,
+    workspace_focus: FocusHandle,
+    file_selection: Option<NoteId>,
+    plugin_selection: usize,
+    plugin_panels: Vec<PanelState>,
+    plugin_diagnostics: Vec<String>,
+    watcher_diagnostics: VecDeque<SharedString>,
+    watcher_generation: u64,
+    plugin_epoch: u64,
+    plugin_catalog_epoch: u64,
+    plugin_panel_epochs: BTreeMap<PluginId, u64>,
+    plugin_event_epochs: BTreeMap<PluginId, u64>,
+    loaded_note: Option<NoteId>,
+    loaded_tab: Option<TabId>,
+    editor_generation: u64,
+    note_histories: HashMap<NoteId, TextAreaHistory>,
+    preview_cache: HashMap<NoteId, CachedPreview>,
+    palette_cache: PaletteCache,
+    sidebar_cache: SidebarCache,
+    search_debounce_task: Option<Task<()>>,
+    resync_state: ResyncState,
+    text_scale: f32,
+    bookmark_collapsed: BTreeSet<String>,
+    pane_document: Option<PaneDocument>,
+    graph_view: Option<Entity<crate::graph_view::GraphView>>,
+    graph_subscription: Option<Subscription>,
+    slides_view: Option<Entity<crate::slides_view::SlidesView>>,
+    slides_subscription: Option<Subscription>,
+    canvas_views: HashMap<NoteId, Entity<crate::canvas_view::CanvasView>>,
+    bases_views: HashMap<NoteId, Entity<crate::bases_view::BasesView>>,
+    pdf_views: HashMap<NoteId, Entity<crate::rich::pdf_view::PdfView>>,
+    external_subscriptions: HashMap<NoteId, Subscription>,
+    dirty_externals: BTreeSet<NoteId>,
+    pinned_tabs: BTreeSet<TabId>,
+    stacked_tabs: bool,
+    settings_tab: SettingsTab,
+    pending_startup: Option<crate::startup::StartupRequest>,
+    pending_note: Option<String>,
+    recovery_note: Option<NoteId>,
+    recovery_entries: Vec<crate::backend::RecoverySnapshot>,
+    recovery_selection: usize,
+    recovery_preview: String,
+}
+
+impl std::fmt::Debug for WorkspaceView {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WorkspaceView")
+            .field("vault", &self.session.vault().map(painit_core::Vault::name))
+            .field("overlay", &self.overlay)
+            .field("tabs", &self.session.workspace().tab_count())
+            .finish_non_exhaustive()
+    }
+}
+
+impl WorkspaceView {
+    /// Creates the workspace root view.
+    pub fn new(cx: &mut Context<Self>, backend: Arc<dyn UiBackend>) -> Self {
+        let session = Session::new(Arc::clone(&backend));
+        let theme = Theme::from_definition(session.theme());
+        let colors = TextAreaColors::from_theme(&theme);
+        let editor = cx.new(|cx| {
+            let mut area =
+                TextArea::new(cx, InputMode::MultiLine, "Start writing Markdown…", colors);
+            area.set_key_context("Editor");
+            area
+        });
+        let welcome_input = cx.new(|cx| {
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "/path/to/vault", colors);
+            area.set_key_context("DialogInput");
+            area
+        });
+        let search_input = cx.new(|cx| {
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "Search notes…", colors);
+            area.set_key_context("SearchInput");
+            area
+        });
+        let palette_input = cx.new(|cx| {
+            let mut area =
+                TextArea::new(cx, InputMode::SingleLine, "Type a command or note…", colors);
+            area.set_key_context("PaletteInput");
+            area
+        });
+        let dialog_input = cx.new(|cx| {
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "Name", colors);
+            area.set_key_context("DialogInput");
+            area
+        });
+        let find_input = cx.new(|cx| {
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "Find", colors);
+            area.set_key_context("FindInput");
+            area
+        });
+        let replace_input = cx.new(|cx| {
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "Replace", colors);
+            area.set_key_context("FindInput");
+            area
+        });
+
+        let mut subscriptions = Vec::new();
+        subscriptions.push(cx.subscribe(
+            &editor,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| this.on_editor_event(event, cx),
+        ));
+        subscriptions.push(cx.subscribe(
+            &welcome_input,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
+                if let TextAreaEvent::Submitted { content } = event {
+                    this.begin_open_vault(PathBuf::from(content), cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &search_input,
+            |this: &mut Self, entity, event: &TextAreaEvent, cx| match event {
+                TextAreaEvent::Changed { .. } => {
+                    let content = entity.read(cx).content().to_owned();
+                    this.schedule_search_debounce(content, cx);
+                }
+                TextAreaEvent::Submitted { content } => {
+                    this.commit_search_query(content.clone(), cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &palette_input,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| this.on_palette_event(event, cx),
+        ));
+        subscriptions.push(cx.subscribe(
+            &dialog_input,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
+                if let TextAreaEvent::Submitted { content } = event {
+                    this.submit_dialog(content.clone(), cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &find_input,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
+                if let TextAreaEvent::Submitted { .. } = event {
+                    this.find_next(cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &replace_input,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
+                if let TextAreaEvent::Submitted { .. } = event {
+                    this.replace_current(cx);
+                }
+            },
+        ));
+
+        Self {
+            backend,
+            session,
+            theme,
+            editor,
+            welcome_input,
+            search_input,
+            palette_input,
+            dialog_input,
+            find_input,
+            replace_input,
+            plugin_inputs: BTreeMap::new(),
+            plugin_subscriptions: BTreeMap::new(),
+            _subscriptions: subscriptions,
+            overlay: Overlay::Welcome,
+            pending_focus: Some(FocusTarget::Welcome),
+            left_visible: true,
+            right_visible: true,
+            sidebar_tab: SidebarTab::Files,
+            search_query: String::new(),
+            tag_filter: None,
+            palette_selection: 0,
+            suggest_popover: SuggestPopover::new(),
+            find_visible: false,
+            loading: false,
+            status: "Ready".to_owned(),
+            conflict: None,
+            pending_conflicts: VecDeque::new(),
+            settings_focus: cx.focus_handle(),
+            conflict_focus: cx.focus_handle(),
+            file_tree_focus: cx.focus_handle(),
+            workspace_focus: cx.focus_handle(),
+            file_selection: None,
+            plugin_selection: 0,
+            plugin_panels: Vec::new(),
+            plugin_diagnostics: Vec::new(),
+            watcher_diagnostics: VecDeque::new(),
+            watcher_generation: 0,
+            plugin_epoch: 0,
+            plugin_catalog_epoch: 0,
+            plugin_panel_epochs: BTreeMap::new(),
+            plugin_event_epochs: BTreeMap::new(),
+            loaded_note: None,
+            loaded_tab: None,
+            editor_generation: 0,
+            note_histories: HashMap::new(),
+            preview_cache: HashMap::new(),
+            palette_cache: PaletteCache::default(),
+            sidebar_cache: SidebarCache::default(),
+            search_debounce_task: None,
+            resync_state: ResyncState::Idle,
+            text_scale: 1.0,
+            bookmark_collapsed: BTreeSet::new(),
+            pane_document: None,
+            graph_view: None,
+            graph_subscription: None,
+            slides_view: None,
+            slides_subscription: None,
+            canvas_views: HashMap::new(),
+            bases_views: HashMap::new(),
+            pdf_views: HashMap::new(),
+            external_subscriptions: HashMap::new(),
+            dirty_externals: BTreeSet::new(),
+            pinned_tabs: BTreeSet::new(),
+            stacked_tabs: false,
+            settings_tab: SettingsTab::General,
+            pending_startup: None,
+            pending_note: None,
+            recovery_note: None,
+            recovery_entries: Vec::new(),
+            recovery_selection: 0,
+            recovery_preview: String::new(),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Session and vault flow
+    // ------------------------------------------------------------------
+
+    /// Opens a vault supplied by the composition root at startup.
+    pub fn open_initial_vault(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.begin_open_vault(path, cx);
+    }
+
+    /// Applies a CLI, URI, or single-instance startup request.
+    pub fn apply_startup_request(
+        &mut self,
+        request: crate::startup::StartupRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let vault_matches = request.vault.as_ref().is_none_or(|root| {
+            self.session
+                .vault_root()
+                .is_some_and(|current| current == root.as_path())
+        });
+        if !vault_matches {
+            if let Some(root) = request.vault.clone() {
+                self.pending_startup = Some(request);
+                self.begin_open_vault(root, cx);
+                return;
+            }
+        }
+        self.apply_startup_action(request, cx);
+    }
+
+    fn apply_startup_action(
+        &mut self,
+        request: crate::startup::StartupRequest,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(note) = request.note {
+            self.open_note_at_path(&note, cx);
+        }
+        if let Some(search) = request.search {
+            self.left_visible = true;
+            self.sidebar_tab = SidebarTab::Search;
+            self.search_query.clone_from(&search);
+            self.search_input
+                .update(cx, |input, cx| input.set_content(search, cx));
+            self.pending_focus = Some(FocusTarget::Search);
+            cx.notify();
+        }
+    }
+
+    /// Opens a vault-relative note path, or a note name the index resolves.
+    ///
+    /// When no vault is loaded yet the path is remembered and applied once the
+    /// initial vault finishes loading.
+    pub fn open_note_at_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        if self.session.index().is_none() {
+            self.pending_note = Some(path.to_owned());
+            return;
+        }
+        let trimmed = path.trim().trim_start_matches('/');
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Ok(note_path) = NotePath::parse(trimmed) {
+            let note = NoteId::from_path(&note_path);
+            if self
+                .session
+                .index()
+                .is_some_and(|index| index.contains(&note))
+            {
+                self.open_note(note, cx);
+                return;
+            }
+        }
+        let resolved = self
+            .session
+            .index()
+            .and_then(|index| index.resolve_link(trimmed));
+        if let Some(note) = resolved {
+            self.open_note(note, cx);
+            return;
+        }
+        if external_kind(std::path::Path::new(trimmed)).is_some() {
+            self.open_external(PathBuf::from(trimmed), cx);
+            return;
+        }
+        self.status = format!("No note found for {trimmed}");
+        cx.notify();
+    }
+
+    fn begin_open_vault(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if path.as_os_str().is_empty() {
+            self.status = "Enter a vault directory".to_owned();
+            cx.notify();
+            return;
+        }
+        if self.has_unsaved_changes() {
+            self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::OpenVault(path));
+            self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
+            self.status = "Save changes before switching vaults?".to_owned();
+            cx.notify();
+            return;
+        }
+        self.start_open_vault(path, cx);
+    }
+
+    fn start_open_vault(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !path.exists()
+            && let Err(error) = self.backend.create_vault(&path)
+        {
+            self.status = format!("Could not create vault: {error}");
+            self.overlay = Overlay::Welcome;
+            self.pending_focus = Some(FocusTarget::Welcome);
+            cx.notify();
+            return;
+        }
+        self.loading = true;
+        self.status = format!("Opening {}…", path.display());
+        self.overlay = Overlay::None;
+        let backend = Arc::clone(&self.backend);
+        let task = cx.background_spawn(async move { load_vault(backend.as_ref(), path) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| this.finish_open_vault(result, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_open_vault(
+        &mut self,
+        result: Result<VaultSnapshot, SessionError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.loading = false;
+        self.watcher_diagnostics.clear();
+        match result {
+            Ok(snapshot) => {
+                if let Err(error) = self.session.apply_snapshot(snapshot) {
+                    self.status = format!("Could not initialize vault: {error}");
+                    self.overlay = Overlay::Welcome;
+                    self.pending_focus = Some(FocusTarget::Welcome);
+                    cx.notify();
+                    return;
+                }
+                self.note_histories.clear();
+                self.preview_cache.clear();
+                self.palette_cache = PaletteCache::default();
+                self.sidebar_cache = SidebarCache::default();
+                self.suggest_popover.clear();
+                self.search_debounce_task = None;
+                self.loaded_note = None;
+                self.loaded_tab = None;
+                self.plugin_catalog_epoch = self.plugin_catalog_epoch.wrapping_add(1);
+                self.plugin_event_epochs.clear();
+                self.theme = Theme::from_definition(self.session.theme());
+                self.apply_vault_settings(cx);
+                self.apply_theme_to_inputs(cx);
+                self.left_visible = true;
+                self.right_visible = true;
+                self.sidebar_tab = SidebarTab::Files;
+                self.status = self.session.status().to_owned();
+                self.refresh_plugin_panels(PanelRefreshScope::All, cx);
+                self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+                if self.session.active_note().is_some() {
+                    self.pending_focus = Some(self.note_focus_target());
+                } else {
+                    self.prepare_file_tree_focus(cx);
+                }
+                self.start_watcher(cx);
+                let saved_workspace = self
+                    .session
+                    .vault_settings()
+                    .and_then(|settings| settings.workspaces.as_ref())
+                    .is_some_and(|workspaces| workspaces.active.is_some());
+                if saved_workspace && self.session.workspace().tab_count() == 0 {
+                    self.load_workspace(cx);
+                }
+                if let Some(request) = self.pending_startup.take() {
+                    self.apply_startup_action(request, cx);
+                } else if let Some(note) = self.pending_note.take() {
+                    self.open_note_at_path(&note, cx);
+                }
+            }
+            Err(error) => {
+                self.status = format!("Could not open vault: {error}");
+                self.overlay = Overlay::Welcome;
+                self.pending_focus = Some(FocusTarget::Welcome);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Applies the configuration loaded from `<vault>/.painit/`.
+    ///
+    /// `appearance.json` controls the editor body size, `app.json` controls
+    /// indentation, and a non-empty `hotkeys.json` becomes a user keymap layer
+    /// added after the built-in bindings so it takes precedence.
+    fn apply_vault_settings(&mut self, cx: &mut Context<Self>) {
+        let settings = self.session.vault_settings().cloned();
+        for diagnostic in settings
+            .as_ref()
+            .map_or_else(Vec::new, |settings| settings.diagnostics.clone())
+        {
+            self.record_watcher_diagnostic(format!("Settings: {diagnostic}"));
+        }
+        let (base_font_size, indent) = settings.as_ref().map_or_else(
+            || (FONT_TEXT, "    ".to_owned()),
+            |settings| {
+                let base = settings
+                    .base_font_size()
+                    .filter(|size| (10.0..=32.0).contains(size))
+                    .unwrap_or(FONT_TEXT);
+                (base, settings.editor_indent())
+            },
+        );
+        self.text_scale = base_font_size / FONT_TEXT;
+        let vim = settings
+            .as_ref()
+            .and_then(|settings| settings.app.vim_mode)
+            .unwrap_or(false);
+        let app = settings.as_ref().map(|settings| &settings.app);
+        let chrome = app
+            .map(crate::editor_preview::EditorChrome::from_app)
+            .unwrap_or_default();
+        let live_preview = app.is_some_and(crate::editor_preview::EditorChrome::live_preview);
+        let fold_options = app
+            .map(crate::editor_fold::FoldOptions::from_app)
+            .unwrap_or_default();
+        let editor = self.editor.clone();
+        let theme = self.theme;
+        let resolver = self.live_embed_resolver();
+        editor.update(cx, |area, cx| {
+            area.set_font_metrics(
+                px(base_font_size),
+                px(base_font_size * LINE_HEIGHT_NORMAL),
+                cx,
+            );
+            area.set_indent(indent, cx);
+            area.set_vim_enabled(vim, cx);
+            area.set_chrome(chrome, cx);
+            area.set_live_preview(live_preview, cx);
+            area.set_fold_options(fold_options, cx);
+            area.set_theme(theme, cx);
+            area.set_embed_source(resolver, cx);
+        });
+        crate::bind_vault_hotkeys(cx, Some(self.session.commands()));
+    }
+
+    /// The vault-backed embed resolver Live Preview widgets read images and
+    /// nested notes through.
+    fn live_embed_resolver(&self) -> Option<Rc<dyn crate::preview::EmbedResolver>> {
+        let root = self.session.vault_root()?.to_path_buf();
+        let index = self.session.index()?;
+        let notes = index
+            .notes()
+            .map(|note| note.path().as_str().to_owned())
+            .collect();
+        let attachments = index.attachments().map(ToOwned::to_owned).collect();
+        Some(Rc::new(crate::editor_widgets::LiveEmbedResolver::new(
+            root,
+            notes,
+            attachments,
+        )))
+    }
+
+    fn start_watcher(&mut self, cx: &mut Context<Self>) {
+        // Invalidate older watcher tasks before the feed lookup can fail so a
+        // stale task never keeps polling the previous vault.
+        self.watcher_generation = self.watcher_generation.wrapping_add(1);
+        let generation = self.watcher_generation;
+        let Some(feed) = self.session.change_feed() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            loop {
+                let feed = Arc::clone(&feed);
+                let drained = cx
+                    .background_spawn(async move { feed.wait_changed(Duration::from_secs(30)) })
+                    .await;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        if this.watcher_generation != generation {
+                            return false;
+                        }
+                        match drained {
+                            Ok(batch) => this.handle_change_batch(batch, cx),
+                            Err(error) => {
+                                this.record_watcher_diagnostic(format!("Watcher error: {error}"));
+                                this.status = format!("Watcher error: {error}");
+                                cx.notify();
+                            }
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn handle_change_batch(&mut self, batch: VaultChangeBatch, cx: &mut Context<Self>) {
+        let resync = batch.resync == ResyncRequirement::Required;
+        let had_errors = !batch.errors.is_empty();
+        for diagnostic in batch.errors {
+            self.record_watcher_diagnostic(diagnostic);
+        }
+        let update = self.session.apply_external_changes(batch.changes);
+        if update.is_empty() {
+            if had_errors {
+                self.status = "Vault watcher reported an issue".to_owned();
+                cx.notify();
+            }
+            if resync {
+                self.request_resync(cx);
+            }
+            return;
+        }
+        for diagnostic in update.diagnostics {
+            self.record_watcher_diagnostic(diagnostic);
+        }
+        self.status = self.session.status().to_owned();
+        for note in update.reloaded.iter().chain(&update.removed) {
+            self.note_histories.remove(note);
+            self.preview_cache.remove(note);
+        }
+        let active = self.session.active_note().cloned();
+        if active
+            .as_ref()
+            .is_some_and(|note| update.reloaded.contains(note) || update.removed.contains(note))
+        {
+            self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+        } else if self.loaded_note.as_ref() != active.as_ref() {
+            self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+        }
+        self.sync_file_selection();
+        for conflict in update.conflicts {
+            self.queue_conflict(conflict, cx);
+        }
+        if resync {
+            self.request_resync(cx);
+        }
+        cx.notify();
+    }
+
+    fn request_resync(&mut self, cx: &mut Context<Self>) {
+        if self.resync_state == ResyncState::Running {
+            self.resync_state = ResyncState::PendingFollowup;
+            return;
+        }
+        let Some(root) = self.session.vault().map(|vault| vault.root().to_path_buf()) else {
+            self.resync_state = ResyncState::Idle;
+            return;
+        };
+        self.resync_state = ResyncState::Running;
+        let backend = Arc::clone(&self.backend);
+        let task = cx.background_spawn(async move { load_vault(backend.as_ref(), root) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| this.finish_resync(result, cx));
+        })
+        .detach();
+    }
+
+    fn finish_resync(
+        &mut self,
+        result: Result<VaultSnapshot, SessionError>,
+        cx: &mut Context<Self>,
+    ) {
+        let followup = self.resync_state == ResyncState::PendingFollowup;
+        self.resync_state = ResyncState::Idle;
+        match result {
+            Ok(snapshot) => match self.session.apply_resync_snapshot(snapshot) {
+                Ok(update) => {
+                    for diagnostic in update.diagnostics {
+                        self.record_watcher_diagnostic(diagnostic);
+                    }
+                    self.status = self.session.status().to_owned();
+                    for note in update.reloaded.iter().chain(&update.removed) {
+                        self.note_histories.remove(note);
+                        self.preview_cache.remove(note);
+                    }
+                    let active = self.session.active_note().cloned();
+                    if active.as_ref().is_some_and(|note| {
+                        update.reloaded.contains(note) || update.removed.contains(note)
+                    }) {
+                        self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+                    } else if self.loaded_note.as_ref() != active.as_ref() {
+                        self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                    }
+                    self.sync_file_selection();
+                    for conflict in update.conflicts {
+                        self.queue_conflict(conflict, cx);
+                    }
+                }
+                Err(error) => self.record_watcher_diagnostic(format!("Resync failed: {error}")),
+            },
+            Err(error) => self.record_watcher_diagnostic(format!("Resync failed: {error}")),
+        }
+        if followup {
+            self.request_resync(cx);
+        }
+        cx.notify();
+    }
+
+    /// Records one watcher diagnostic, deduplicating and capping the history.
+    fn record_watcher_diagnostic(&mut self, message: impl Into<SharedString>) {
+        let message = message.into();
+        if self.watcher_diagnostics.contains(&message) {
+            return;
+        }
+        if self.watcher_diagnostics.len() >= MAX_WATCHER_DIAGNOSTICS {
+            let _dropped = self.watcher_diagnostics.pop_front();
+        }
+        self.watcher_diagnostics.push_back(message);
+    }
+
+    fn queue_conflict(&mut self, conflict: ConflictNotice, cx: &mut Context<Self>) {
+        self.pending_conflicts.push_back(conflict);
+        self.show_next_conflict(cx);
+    }
+
+    fn block_for_conflict(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.conflict.is_some() {
+            self.overlay = Overlay::Conflict;
+            self.pending_focus = Some(FocusTarget::Conflict);
+            self.status = "Resolve the external edit first".to_owned();
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Blocks workspace-level shortcuts while an overlay owns the window,
+    /// restoring focus to the overlay's input so the key cannot act behind it.
+    fn block_for_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.conflict.is_some() {
+            return self.block_for_conflict(cx);
+        }
+        let Some(target) = overlay_focus_target(&self.overlay) else {
+            return false;
+        };
+        self.pending_focus = Some(target);
+        cx.notify();
+        true
+    }
+
+    fn show_next_conflict(&mut self, cx: &mut Context<Self>) {
+        if self.conflict.is_some() {
+            return;
+        }
+        if let Some(next) = self.pending_conflicts.pop_front() {
+            self.status = format!("External edit detected in {}", next.path.as_str());
+            self.conflict = Some(next);
+            self.overlay = Overlay::Conflict;
+            self.pending_focus = Some(FocusTarget::Conflict);
+        } else {
+            self.overlay = Overlay::None;
+            self.sync_file_selection();
+            if self.session.active_note().is_some() {
+                self.pending_focus = Some(self.note_focus_target());
+            } else {
+                self.prepare_file_tree_focus(cx);
+            }
+        }
+    }
+
+    fn on_editor_event(&mut self, event: &TextAreaEvent, cx: &mut Context<Self>) {
+        if let TextAreaEvent::Changed { generation } = event {
+            if *generation != self.editor_generation {
+                return;
+            }
+            let Some(loaded) = self.loaded_note.clone() else {
+                return;
+            };
+            if self.session.active_note() != Some(&loaded) {
+                return;
+            }
+            let content = self.editor.read(cx).content().to_owned();
+            let modified = self.session.set_note_content(&loaded, content);
+            let next_status = if modified {
+                "Unsaved changes"
+            } else {
+                self.session.status()
+            };
+            let status_changed = self.status != next_status;
+            if status_changed {
+                self.status = next_status.to_owned();
+            }
+            // The editor repaints itself. Notify the workspace only when it has
+            // something new to show, avoiding a full shell render per keystroke.
+            self.refresh_suggestions(cx);
+            if status_changed || !self.suggest_popover.is_empty() || self.has_visible_preview() {
+                cx.notify();
+            }
+        }
+    }
+
+    fn commit_active_preedit(&mut self, cx: &mut Context<Self>) {
+        if self.loaded_note.is_some() {
+            self.editor.update(cx, TextArea::commit_preedit);
+        }
+    }
+
+    fn sync_editor(&mut self, mode: EditorSyncMode, cx: &mut Context<Self>) {
+        if let Some(tab_id) = self.loaded_tab
+            && let Some(tab) = self.session.workspace_mut().tab_mut(tab_id)
+        {
+            let cursor = self.editor.read(cx).cursor_position();
+            tab.set_cursor(Some(cursor));
+        }
+        let next_tab = self
+            .session
+            .workspace()
+            .focused_tab()
+            .map(|tab| (tab.id(), tab.cursor()));
+        let next_tab_id = next_tab.map(|(tab, _)| tab);
+        let next_note = self.session.active_note().cloned();
+
+        if mode == EditorSyncMode::PreserveIfUnchanged {
+            if self.loaded_tab == next_tab_id && self.loaded_note == next_note {
+                return;
+            }
+            if self.loaded_note == next_note {
+                self.loaded_tab = next_tab_id;
+                if let Some((_, Some(cursor))) = next_tab {
+                    self.editor
+                        .update(cx, |editor, cx| editor.set_cursor_position(cursor, cx));
+                }
+                return;
+            }
+            if let Some(outgoing) = self.loaded_note.take() {
+                let history = self.editor.update(cx, |editor, _cx| editor.take_history());
+                if history.is_empty() {
+                    self.note_histories.remove(&outgoing);
+                } else {
+                    self.note_histories.insert(outgoing, history);
+                }
+            }
+        } else if let Some(active) = &next_note {
+            self.note_histories.remove(active);
+            self.preview_cache.remove(active);
+        }
+
+        let content = next_note
+            .as_ref()
+            .and_then(|note| self.session.note_content(note).map(ToOwned::to_owned))
+            .unwrap_or_default();
+        self.loaded_note = next_note.clone();
+        self.loaded_tab = next_tab_id;
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        let generation = self.editor_generation;
+        let restored_history = next_note
+            .as_ref()
+            .and_then(|note| self.note_histories.remove(note));
+        let colors = TextAreaColors::from_theme(&self.theme);
+        self.editor.update(cx, |editor, cx| {
+            editor.set_colors(colors, cx);
+            editor.load_content_with_generation(content, generation, cx);
+            if let Some(history) = restored_history {
+                editor.restore_history(history);
+            }
+            if let Some((_, Some(cursor))) = next_tab {
+                editor.set_cursor_position(cursor, cx);
+            }
+        });
+    }
+
+    fn apply_theme_to_inputs(&mut self, cx: &mut Context<Self>) {
+        let colors = TextAreaColors::from_theme(&self.theme);
+        for input in [
+            self.editor.clone(),
+            self.welcome_input.clone(),
+            self.search_input.clone(),
+            self.palette_input.clone(),
+            self.dialog_input.clone(),
+            self.find_input.clone(),
+            self.replace_input.clone(),
+        ] {
+            input.update(cx, |area, cx| area.set_colors(colors, cx));
+        }
+        for input in self.plugin_inputs.values() {
+            input.update(cx, |area, cx| area.set_colors(colors, cx));
+        }
+        let theme = self.theme;
+        for view in self.canvas_views.values() {
+            view.update(cx, |view, cx| view.set_theme(theme, cx));
+        }
+        for view in self.bases_views.values() {
+            view.update(cx, |view, cx| view.set_theme(theme, cx));
+        }
+        for view in self.pdf_views.values() {
+            view.update(cx, |view, cx| view.set_theme(theme, cx));
+        }
+    }
+
+    fn open_note(&mut self, note: NoteId, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        self.commit_active_preedit(cx);
+        let selection = note.clone();
+        match self.session.open_note(note) {
+            Ok(tab) => {
+                self.apply_default_view(tab);
+                self.file_selection = Some(selection);
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn activate_tab(&mut self, tab: TabId, note: NoteId, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        if self.loaded_tab == Some(tab) && self.loaded_note.as_ref() == Some(&note) {
+            self.overlay = Overlay::None;
+            self.pending_focus = Some(self.note_focus_target());
+            cx.notify();
+            return;
+        }
+        self.commit_active_preedit(cx);
+        if let Err(error) = self.session.workspace_mut().activate_tab(tab) {
+            self.status = error.to_string();
+            cx.notify();
+            return;
+        }
+        self.session.ensure_draft(&note);
+        self.file_selection = Some(note);
+        self.overlay = Overlay::None;
+        self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+        self.pending_focus = Some(self.note_focus_target());
+        self.status = self.session.status().to_owned();
+        cx.notify();
+    }
+
+    fn focus_pane(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        if self.session.workspace().focused_pane_id() == pane_id {
+            return;
+        }
+        self.commit_active_preedit(cx);
+        if let Err(error) = self.session.workspace_mut().focus_pane(pane_id) {
+            self.status = error.to_string();
+            cx.notify();
+            return;
+        }
+        if let Some(note) = self.session.active_note().cloned() {
+            self.session.ensure_draft(&note);
+        }
+        self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+        self.sync_file_selection();
+        self.pending_focus = Some(self.note_focus_target());
+        cx.notify();
+    }
+
+    fn close_tab(&mut self, tab: TabId, note: &NoteId, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        if self.pinned_tabs.contains(&tab) {
+            self.status = "Unpin the tab before closing it".to_owned();
+            cx.notify();
+            return;
+        }
+        let closed_kind = if self.loaded_tab == Some(tab) {
+            self.commit_active_preedit(cx);
+            ClosedTabKind::Active
+        } else {
+            ClosedTabKind::Background
+        };
+        let external_dirty = self
+            .canvas_views
+            .get(note)
+            .is_some_and(|view| view.read(cx).is_dirty())
+            || self
+                .bases_views
+                .get(note)
+                .is_some_and(|view| view.read(cx).is_dirty());
+        if (external_dirty || self.session.is_dirty(note))
+            && self.session.workspace().find_tabs_by_note(note).len() <= 1
+        {
+            self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::CloseTab {
+                tab,
+                note: note.clone(),
+            });
+            self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
+            self.status = "Save changes before closing?".to_owned();
+            cx.notify();
+            return;
+        }
+        if let Err(error) = self.session.close_tab(tab) {
+            self.status = error.to_string();
+        } else {
+            self.pinned_tabs.remove(&tab);
+            self.finish_close_tab(note, closed_kind, cx);
+            self.status = "Tab closed".to_owned();
+        }
+        cx.notify();
+    }
+
+    fn finish_close_tab(
+        &mut self,
+        note: &NoteId,
+        closed_kind: ClosedTabKind,
+        cx: &mut Context<Self>,
+    ) {
+        let still_open = self
+            .session
+            .workspace()
+            .tabs()
+            .any(|candidate| candidate.note() == note);
+        if !still_open {
+            self.note_histories.remove(note);
+            self.preview_cache.remove(note);
+            self.canvas_views.remove(note);
+            self.bases_views.remove(note);
+            self.pdf_views.remove(note);
+            self.external_subscriptions.remove(note);
+            self.dirty_externals.remove(note);
+        }
+        if closed_kind == ClosedTabKind::Active {
+            self.loaded_tab = None;
+            if !still_open {
+                self.loaded_note = None;
+            }
+            self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+            if self.session.active_note().is_some() {
+                self.pending_focus = Some(self.note_focus_target());
+            } else {
+                self.prepare_file_tree_focus(cx);
+            }
+        }
+        self.sync_file_selection();
+    }
+
+    fn save_active(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        if self.canvas_views.contains_key(&note) || self.bases_views.contains_key(&note) {
+            let _saved = self.save_external(&note, cx);
+            cx.notify();
+            return;
+        }
+        if self.pdf_views.contains_key(&note) {
+            self.status = "PDF is read-only".to_owned();
+            cx.notify();
+            return;
+        }
+        // Commit any open IME composition before the draft is written.
+        self.editor.update(cx, TextArea::commit_preedit);
+        let _snapshotted = self.session.save_recovery_snapshot(&note);
+        match self.session.save_note(&note, SaveMode::CheckConflict) {
+            Ok(SaveOutcome::Saved(_digest)) => {
+                self.status = self.session.status().to_owned();
+            }
+            Ok(SaveOutcome::Conflict {
+                path,
+                kind,
+                expected,
+                observed,
+            }) => {
+                self.queue_conflict(
+                    ConflictNotice {
+                        note,
+                        path,
+                        kind,
+                        expected,
+                        observed,
+                    },
+                    cx,
+                );
+                self.status = match kind {
+                    ConflictKind::Modified => "The note changed on disk".to_owned(),
+                    ConflictKind::Deleted => "The note was deleted on disk".to_owned(),
+                };
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn resolve_conflict(&mut self, resolution: ConflictResolution, cx: &mut Context<Self>) {
+        let Some(conflict) = self.conflict.take() else {
+            self.overlay = Overlay::None;
+            cx.notify();
+            return;
+        };
+        match self
+            .session
+            .resolve_conflict(&conflict.note, resolution, conflict.kind)
+        {
+            Ok(copy) => {
+                self.status = self.session.status().to_owned();
+                if let Some(copy) = copy {
+                    self.status = format!("Preserved conflict copy at {}", copy.as_str());
+                }
+                let mutating_content = !matches!(resolution, ConflictResolution::KeepLocal);
+                if mutating_content {
+                    self.note_histories.remove(&conflict.note);
+                    self.preview_cache.remove(&conflict.note);
+                }
+                if mutating_content && self.loaded_note.as_ref() == Some(&conflict.note) {
+                    self.loaded_note = None;
+                    self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+                } else if self.loaded_note.as_ref() != self.session.active_note() {
+                    self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                }
+                self.show_next_conflict(cx);
+            }
+            Err(error) => {
+                self.status = error.to_string();
+                self.conflict = Some(conflict);
+            }
+        }
+        cx.notify();
+    }
+
+    fn toggle_preview(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(tab) = self.session.workspace().focused_tab().map(Tab::id) else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        let Some(tab) = self.session.workspace_mut().tab_mut(tab) else {
+            return;
+        };
+        let next = match tab.view() {
+            ViewMode::Source => ViewMode::Preview,
+            ViewMode::Preview => ViewMode::Source,
+        };
+        tab.set_view(next);
+        if matches!(self.overlay, Overlay::None) {
+            self.pending_focus = Some(match next {
+                ViewMode::Source => FocusTarget::Editor,
+                ViewMode::Preview => FocusTarget::Workspace,
+            });
+        }
+        cx.notify();
+    }
+
+    fn create_note(&mut self, path: NotePath, cx: &mut Context<Self>) {
+        self.commit_active_preedit(cx);
+        match self.session.create_note(path) {
+            Ok(note) => {
+                if let Some(tab) = self.session.workspace().focused_tab().map(Tab::id) {
+                    self.apply_default_view(tab);
+                }
+                self.file_selection = Some(note);
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn rename_note(&mut self, note: &NoteId, path: NotePath, cx: &mut Context<Self>) {
+        self.commit_active_preedit(cx);
+        match self.session.rename_note(note, path) {
+            Ok(new_id) => {
+                self.preview_cache.remove(note);
+                if self.loaded_note.as_ref() == Some(note) {
+                    self.loaded_note = Some(new_id.clone());
+                } else if let Some(history) = self.note_histories.remove(note) {
+                    self.note_histories.insert(new_id.clone(), history);
+                }
+                self.file_selection = Some(new_id);
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn duplicate_note(&mut self, note: &NoteId, path: NotePath, cx: &mut Context<Self>) {
+        self.commit_active_preedit(cx);
+        match self.session.duplicate_note(note, path) {
+            Ok(copy) => {
+                if let Some(tab) = self.session.workspace().focused_tab().map(Tab::id) {
+                    self.apply_default_view(tab);
+                }
+                self.file_selection = Some(copy);
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn delete_note(&mut self, note: &NoteId, cx: &mut Context<Self>) {
+        self.commit_active_preedit(cx);
+        match self.session.delete_note(note) {
+            Ok(path) => {
+                self.note_histories.remove(note);
+                self.preview_cache.remove(note);
+                if self.loaded_note.as_ref() == Some(note) {
+                    self.loaded_note = None;
+                    self.loaded_tab = None;
+                }
+                if self.file_selection.as_ref() == Some(note) {
+                    self.file_selection = None;
+                }
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.sync_file_selection();
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = format!("Deleted {}", path.as_str());
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn toggle_task_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        let Some(content) = self
+            .session
+            .note_content(&note)
+            .or_else(|| self.session.saved_content(&note))
+            .map(ToOwned::to_owned)
+        else {
+            return;
+        };
+        let Some(index) = line.checked_sub(1) else {
+            return;
+        };
+        let mut lines: Vec<String> = content
+            .split_inclusive('\n')
+            .map(ToOwned::to_owned)
+            .collect();
+        let Some(target) = lines.get_mut(index) else {
+            self.status = format!("No line {line} in the active note");
+            cx.notify();
+            return;
+        };
+        if let Some(position) = target.find("[ ]") {
+            target.replace_range(position..position + 3, "[x]");
+        } else if let Some(position) = target.find("[x]").or_else(|| target.find("[X]")) {
+            target.replace_range(position..position + 3, "[ ]");
+        } else {
+            return;
+        }
+        let updated = lines.concat();
+        let _modified = self.session.set_note_content(&note, updated);
+        self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+        self.save_active(cx);
+    }
+
+    fn move_note_to_directory(&mut self, note: &NoteId, directory: &str, cx: &mut Context<Self>) {
+        let Some(current) = self.session.note_path(note).cloned() else {
+            self.status = "Select a note to move".to_owned();
+            cx.notify();
+            return;
+        };
+        if current.parent() == Some(directory) {
+            return;
+        }
+        let stem = current.file_stem();
+        let candidate = if directory.is_empty() {
+            format!("{stem}.md")
+        } else {
+            format!("{directory}/{stem}.md")
+        };
+        match NotePath::parse(&candidate) {
+            Ok(path) => self.rename_note(note, path, cx),
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+            }
+        }
+    }
+
+    fn open_link(&mut self, target: String, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        if let Some(line) = crate::preview::task_toggle_line(target.trim()) {
+            self.toggle_task_line(line, cx);
+            return;
+        }
+        let full = target.trim();
+        let target = full.split('#').next().unwrap_or_default();
+        if target.is_empty() {
+            return;
+        }
+        if crate::rich::pdf_view::handles(std::path::Path::new(target)) {
+            self.open_external(PathBuf::from(full), cx);
+            return;
+        }
+        let resolved = self
+            .session
+            .index()
+            .and_then(|index| index.resolve_link(target));
+        match resolved {
+            Some(note) => self.open_note(note, cx),
+            None => {
+                self.overlay = Overlay::CreateLink(target.to_owned());
+                self.pending_focus = Some(FocusTarget::Workspace);
+                self.status = format!("No note matches [[{target}]]");
+                cx.notify();
+            }
+        }
+    }
+
+    fn split_pane(&mut self, axis: SplitAxis, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        self.commit_active_preedit(cx);
+        let note = self.session.active_note().and_then(|note| {
+            self.session
+                .note_title(note)
+                .map(|title| (note.clone(), title.to_owned()))
+        });
+        match self.session.workspace_mut().split(axis, note) {
+            Ok(_pane) => {
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = "Pane split".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn close_focused_tab(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.session.workspace().focused_tab().cloned() else {
+            self.status = "No tab is focused".to_owned();
+            cx.notify();
+            return;
+        };
+        self.close_tab(tab.id(), tab.note(), cx);
+    }
+
+    fn open_daily_note(&mut self, day_offset: i64, cx: &mut Context<Self>) {
+        let path = match self.daily_note_path(day_offset) {
+            Ok(path) => path,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        let note = NoteId::from_path(&path);
+        if self
+            .session
+            .index()
+            .is_some_and(|index| index.contains(&note))
+        {
+            self.open_note(note, cx);
+            return;
+        }
+        let template = self
+            .session
+            .vault_settings()
+            .map(crate::backend::VaultSettings::daily_notes)
+            .unwrap_or_default()
+            .template()
+            .to_owned();
+        let source = self.expand_template(&template, path.title());
+        match self.session.create_note_with_content(path, source) {
+            Ok(note) => {
+                self.file_selection = Some(note.clone());
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn open_daily_step(&mut self, step: DailyStep, cx: &mut Context<Self>) {
+        let Some(index) = self.session.index() else {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        };
+        for distance in 1..=3660_i64 {
+            let offset = if step == DailyStep::Next {
+                distance
+            } else {
+                -distance
+            };
+            let Ok(path) = self.daily_note_path(offset) else {
+                break;
+            };
+            if index.contains(&NoteId::from_path(&path)) {
+                self.open_note(NoteId::from_path(&path), cx);
+                return;
+            }
+        }
+        self.status = match step {
+            DailyStep::Next => "No next daily note".to_owned(),
+            DailyStep::Previous => "No previous daily note".to_owned(),
+        };
+        cx.notify();
+    }
+
+    fn daily_note_path(&self, day_offset: i64) -> Result<NotePath, String> {
+        let options = self
+            .session
+            .vault_settings()
+            .map(crate::backend::VaultSettings::daily_notes)
+            .unwrap_or_default();
+        let at = chrono::Local::now() + chrono::Duration::days(day_offset);
+        let stamp = stamp_from(&at);
+        let name = painit_core::templates::format(options.format(), &stamp);
+        let folder = options.folder().trim_matches('/');
+        let candidate = if folder.is_empty() {
+            format!("{name}.md")
+        } else {
+            format!("{folder}/{name}.md")
+        };
+        NotePath::parse(&candidate).map_err(|error| error.to_string())
+    }
+
+    fn expand_template(&self, template: &str, title: &str) -> String {
+        if template.is_empty() {
+            return String::new();
+        }
+        let template_path = if template.ends_with(".md") {
+            template.to_owned()
+        } else {
+            format!("{template}.md")
+        };
+        let Some(content) = NoteId::new(template_path.clone())
+            .ok()
+            .and_then(|note| self.session.index()?.note(&note))
+            .map(|indexed| indexed.content().as_str().to_owned())
+        else {
+            return String::new();
+        };
+        let stamp = stamp_from(&chrono::Local::now());
+        painit_core::templates::expand(
+            &content,
+            &painit_core::templates::Context {
+                at: stamp,
+                date_format: painit_core::templates::DEFAULT_DATE_FORMAT,
+                time_format: painit_core::templates::DEFAULT_TIME_FORMAT,
+                title,
+            },
+        )
+    }
+
+    fn open_random_note(&mut self, cx: &mut Context<Self>) {
+        let paths = self.session.note_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let active = self.session.active_note().cloned();
+        let candidates: Vec<NotePath> = paths
+            .into_iter()
+            .filter(|path| active.as_ref() != Some(&NoteId::from_path(path)))
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.subsec_nanos());
+        let index = usize::try_from(seed).unwrap_or(0) % candidates.len();
+        let Some(path) = candidates.into_iter().nth(index) else {
+            return;
+        };
+        self.open_note(NoteId::from_path(&path), cx);
+    }
+
+    fn create_unique_note(&mut self, cx: &mut Context<Self>) {
+        let options = self
+            .session
+            .vault_settings()
+            .map(crate::backend::VaultSettings::zk_prefixer)
+            .unwrap_or_default();
+        let folder = options.folder().trim_matches('/');
+        let template = options.template().to_owned();
+        let Some(index) = self.session.index() else {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut created = None;
+        for offset in 0..=1440_i64 {
+            let at = chrono::Local::now() + chrono::Duration::minutes(offset);
+            let name = painit_core::templates::format(options.format(), &stamp_from(&at));
+            let candidate = if folder.is_empty() {
+                format!("{name}.md")
+            } else {
+                format!("{folder}/{name}.md")
+            };
+            let Ok(path) = NotePath::parse(&candidate) else {
+                continue;
+            };
+            if !index.contains(&NoteId::from_path(&path)) {
+                created = Some(path);
+                break;
+            }
+        }
+        let Some(path) = created else {
+            self.status = "Could not find a free unique note name".to_owned();
+            cx.notify();
+            return;
+        };
+        let source = self.expand_template(&template, path.title());
+        match self.session.create_note_with_content(path, source) {
+            Ok(note) => {
+                self.file_selection = Some(note);
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn open_slides(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "Open a note to start slides".to_owned();
+            cx.notify();
+            return;
+        };
+        let path = self
+            .session
+            .note_path(&note)
+            .map_or_else(|| note.as_str().to_owned(), |path| path.as_str().to_owned());
+        let source = self
+            .session
+            .note_content(&note)
+            .or_else(|| self.session.saved_content(&note))
+            .unwrap_or_default()
+            .to_owned();
+        if source.trim().is_empty() {
+            self.status = "The active note is empty".to_owned();
+            cx.notify();
+            return;
+        }
+        self.slides_view = None;
+        self.slides_subscription = None;
+        let theme = self.theme;
+        let view = cx.new(|cx| crate::slides_view::SlidesView::new(&source, path, theme, cx));
+        let subscription = cx.subscribe(
+            &view,
+            |this: &mut Self,
+             _entity,
+             event: &crate::slides_view::SlidesEvent,
+             cx: &mut Context<Self>| match event {
+                crate::slides_view::SlidesEvent::Close => {
+                    this.overlay = Overlay::None;
+                    this.slides_view = None;
+                    this.slides_subscription = None;
+                    this.pending_focus = Some(this.note_focus_target());
+                    cx.notify();
+                }
+            },
+        );
+        self.slides_view = Some(view);
+        self.slides_subscription = Some(subscription);
+        self.overlay = Overlay::Slides;
+        self.pending_focus = Some(FocusTarget::Slides);
+        self.status = "Slides started".to_owned();
+        cx.notify();
+    }
+
+    fn open_popout(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "Open a note to pop it out".to_owned();
+            cx.notify();
+            return;
+        };
+        let title = self
+            .session
+            .note_title(&note)
+            .map_or_else(|| note.as_str().to_owned(), ToOwned::to_owned);
+        let source = self
+            .session
+            .note_content(&note)
+            .or_else(|| self.session.saved_content(&note))
+            .unwrap_or_default()
+            .to_owned();
+        let theme = self.theme;
+        cx.defer(move |cx| {
+            crate::popout::open_note_window(cx, title, source, theme);
+        });
+        self.status = "Opened note in a new window".to_owned();
+        cx.notify();
+    }
+
+    fn open_recovery(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "Open a note to see its local history".to_owned();
+            cx.notify();
+            return;
+        };
+        match self.session.recovery_snapshots(&note) {
+            Ok(entries) => {
+                self.recovery_note = Some(note.clone());
+                self.recovery_entries = entries;
+                self.recovery_selection = 0;
+                self.recovery_preview = self
+                    .recovery_entries
+                    .first()
+                    .and_then(|entry| self.session.read_recovery_snapshot(&note, &entry.id).ok())
+                    .unwrap_or_default();
+                self.overlay = Overlay::Recovery;
+                self.pending_focus = Some(FocusTarget::Workspace);
+                if self.recovery_entries.is_empty() {
+                    self.status = "No local history for this note yet".to_owned();
+                }
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn select_recovery(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(note) = self.recovery_note.clone() else {
+            return;
+        };
+        let Some(entry) = self.recovery_entries.get(index) else {
+            return;
+        };
+        self.recovery_selection = index;
+        self.recovery_preview = self
+            .session
+            .read_recovery_snapshot(&note, &entry.id)
+            .unwrap_or_default();
+        cx.notify();
+    }
+
+    fn restore_recovery(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.recovery_note.clone() else {
+            return;
+        };
+        let Some(entry) = self.recovery_entries.get(self.recovery_selection) else {
+            return;
+        };
+        match self.session.read_recovery_snapshot(&note, &entry.id) {
+            Ok(content) => {
+                let _modified = self.session.set_note_content(&note, content);
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = "Restored local history into the editor".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn delete_recovery(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.recovery_note.clone() else {
+            return;
+        };
+        let Some(entry) = self.recovery_entries.get(self.recovery_selection).cloned() else {
+            return;
+        };
+        match self.session.delete_recovery_snapshot(&note, &entry.id) {
+            Ok(()) => {
+                match self.session.recovery_snapshots(&note) {
+                    Ok(entries) => {
+                        self.recovery_entries = entries;
+                        self.recovery_selection = self
+                            .recovery_selection
+                            .min(self.recovery_entries.len().saturating_sub(1));
+                        self.recovery_preview = self
+                            .recovery_entries
+                            .get(self.recovery_selection)
+                            .and_then(|entry| {
+                                self.session.read_recovery_snapshot(&note, &entry.id).ok()
+                            })
+                            .unwrap_or_default();
+                    }
+                    Err(error) => self.status = error.to_string(),
+                }
+                self.status = "Snapshot deleted".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn toggle_active_pin(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.session.workspace().focused_tab().map(Tab::id) else {
+            self.status = "No tab is focused".to_owned();
+            cx.notify();
+            return;
+        };
+        if self.pinned_tabs.contains(&tab) {
+            self.pinned_tabs.remove(&tab);
+            self.status = "Tab unpinned".to_owned();
+        } else {
+            self.pinned_tabs.insert(tab);
+            self.status = "Tab pinned".to_owned();
+        }
+        cx.notify();
+    }
+
+    fn save_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(mut settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to save a workspace".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut saved = settings.workspaces.clone().unwrap_or_default();
+        let name = saved.active.clone().unwrap_or_else(|| "default".to_owned());
+        let pinned: Vec<String> = self
+            .pinned_tabs
+            .iter()
+            .filter_map(|tab| self.session.workspace().tab(*tab))
+            .map(|tab| tab.note().as_str().to_owned())
+            .collect();
+        let layout = json!({
+            "root": workspace_node_value(self.session.workspace().root()),
+            "stacked": self.stacked_tabs,
+            "pinned": pinned,
+        });
+        saved.insert(name.clone(), layout);
+        saved.active = Some(name.clone());
+        settings.workspaces = Some(saved);
+        match self.session.update_vault_settings(settings) {
+            Ok(()) => self.status = format!("Saved workspace {name}"),
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn load_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to load a workspace".to_owned();
+            cx.notify();
+            return;
+        };
+        let saved = settings.workspaces.clone().unwrap_or_default();
+        let name = saved.active.clone().unwrap_or_else(|| "default".to_owned());
+        let Some(layout) = saved.get(&name).cloned() else {
+            self.status = format!("No saved workspace named {name}");
+            cx.notify();
+            return;
+        };
+        let Some(root) = layout.get("root") else {
+            self.status = "Saved workspace has no layout".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut workspace = Workspace::new();
+        let first = workspace.focused_pane_id();
+        if let Err(error) = restore_workspace_node(&mut workspace, first, root) {
+            self.status = error;
+            cx.notify();
+            return;
+        }
+        self.stacked_tabs = layout
+            .get("stacked")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.pinned_tabs.clear();
+        if let Some(pinned) = layout.get("pinned").and_then(Value::as_array) {
+            for note in pinned.iter().filter_map(Value::as_str) {
+                if let Ok(note) = NoteId::new(note.to_owned()) {
+                    self.pinned_tabs.extend(workspace.find_tabs_by_note(&note));
+                }
+            }
+        }
+        let notes: Vec<NoteId> = workspace.tabs().map(|tab| tab.note().clone()).collect();
+        self.session.replace_workspace(workspace);
+        for note in notes {
+            self.session.ensure_draft(&note);
+        }
+        self.loaded_note = None;
+        self.loaded_tab = None;
+        self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+        self.pending_focus = Some(self.note_focus_target());
+        self.status = format!("Loaded workspace {name}");
+        cx.notify();
+    }
+
+    fn toggle_stacked_tabs(&mut self, cx: &mut Context<Self>) {
+        self.stacked_tabs = !self.stacked_tabs;
+        self.status = if self.stacked_tabs {
+            "Stacked tabs".to_owned()
+        } else {
+            "Tabs".to_owned()
+        };
+        cx.notify();
+    }
+
+    fn toggle_pin_action(&mut self, _: &TogglePin, _window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_active_pin(cx);
+    }
+
+    fn toggle_stacked_action(
+        &mut self,
+        _: &ToggleStackedTabs,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_stacked_tabs(cx);
+    }
+
+    fn open_help_action(&mut self, _: &OpenHelp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_help(cx);
+    }
+
+    fn goto_tab1_action(&mut self, _: &GotoTab1, _window: &mut Window, cx: &mut Context<Self>) {
+        self.goto_tab(1, cx);
+    }
+
+    fn goto_tab2_action(&mut self, _: &GotoTab2, _window: &mut Window, cx: &mut Context<Self>) {
+        self.goto_tab(2, cx);
+    }
+
+    fn goto_tab3_action(&mut self, _: &GotoTab3, _window: &mut Window, cx: &mut Context<Self>) {
+        self.goto_tab(3, cx);
+    }
+
+    fn goto_tab4_action(&mut self, _: &GotoTab4, _window: &mut Window, cx: &mut Context<Self>) {
+        self.goto_tab(4, cx);
+    }
+
+    fn goto_tab5_action(&mut self, _: &GotoTab5, _window: &mut Window, cx: &mut Context<Self>) {
+        self.goto_tab(5, cx);
+    }
+
+    fn goto_tab6_action(&mut self, _: &GotoTab6, _window: &mut Window, cx: &mut Context<Self>) {
+        self.goto_tab(6, cx);
+    }
+
+    fn goto_tab7_action(&mut self, _: &GotoTab7, _window: &mut Window, cx: &mut Context<Self>) {
+        self.goto_tab(7, cx);
+    }
+
+    fn goto_tab8_action(&mut self, _: &GotoTab8, _window: &mut Window, cx: &mut Context<Self>) {
+        self.goto_tab(8, cx);
+    }
+
+    fn cycle_tab(&mut self, direction: TabDirection, cx: &mut Context<Self>) {
+        if self.session.workspace().tab_count() == 0 {
+            self.status = "No tab is open".to_owned();
+            cx.notify();
+            return;
+        }
+        let workspace = self.session.workspace();
+        let Some(tab) = workspace.adjacent_tab(direction) else {
+            return;
+        };
+        if let Some(note) = workspace.tab(tab).map(|tab| tab.note().clone()) {
+            self.activate_tab(tab, note, cx);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Palette and dialogs
+    // ------------------------------------------------------------------
+
+    fn open_palette(&mut self, mode: PaletteMode, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        self.palette_selection = 0;
+        self.palette_cache.key = None;
+        self.palette_input
+            .update(cx, |input, cx| input.load_content(String::new(), cx));
+        self.overlay = Overlay::Palette(mode);
+        self.pending_focus = Some(FocusTarget::Palette);
+        cx.notify();
+    }
+
+    fn on_palette_event(&mut self, event: &TextAreaEvent, cx: &mut Context<Self>) {
+        match event {
+            TextAreaEvent::Changed { .. } => {
+                self.palette_selection = 0;
+                cx.notify();
+            }
+            TextAreaEvent::Submitted { .. } => self.execute_palette_selection(cx),
+        }
+    }
+
+    fn ensure_palette_entries(&mut self, cx: &Context<Self>) -> &[PaletteEntry] {
+        let mode = match self.overlay {
+            Overlay::Palette(mode) => mode,
+            _ => {
+                self.palette_cache.key = None;
+                self.palette_cache.entries.clear();
+                return &self.palette_cache.entries;
+            }
+        };
+        let query = self.palette_input.read(cx).content().trim().to_owned();
+        let key = PaletteCacheKey {
+            vault: self.session.cache_key(),
+            mode,
+            query,
+        };
+        if self.palette_cache.key.as_ref() != Some(&key) {
+            let entries = self.build_palette_entries(mode, &key.query);
+            self.palette_cache.key = Some(key);
+            self.palette_cache.entries = entries;
+        }
+        &self.palette_cache.entries
+    }
+
+    fn build_palette_entries(&self, mode: PaletteMode, query: &str) -> Vec<PaletteEntry> {
+        match mode {
+            PaletteMode::Notes => self
+                .session
+                .quick_switch_items(query, 40)
+                .into_iter()
+                .filter_map(|item| {
+                    let path = NotePath::parse(item.path.as_str()).ok()?;
+                    let note = NoteId::from_path(&path);
+                    Some(PaletteEntry {
+                        title: item.label,
+                        detail: item.path,
+                        action: PaletteAction::OpenNote(note),
+                        ranges: item.ranges,
+                    })
+                })
+                .collect(),
+            PaletteMode::Commands => {
+                let mut entries: Vec<PaletteEntry> = self
+                    .session
+                    .commands()
+                    .named()
+                    .filter_map(|command| {
+                        let action = core_command_for(&command.id)?;
+                        let detail = command
+                            .hotkeys
+                            .first()
+                            .map(painit_core::commands::hotkey_label)
+                            .unwrap_or_default();
+                        Some(PaletteEntry {
+                            title: command.name.clone(),
+                            detail,
+                            action: PaletteAction::Core(action),
+                            ranges: Vec::new(),
+                        })
+                    })
+                    .collect();
+                for plugin in self
+                    .session
+                    .plugins()
+                    .plugins
+                    .iter()
+                    .filter(|plugin| plugin.enabled)
+                {
+                    for command in &plugin.commands {
+                        entries.push(PaletteEntry {
+                            title: command.title.clone(),
+                            detail: format!("{} · {}", plugin.name, command.id.as_str()),
+                            action: PaletteAction::Plugin {
+                                plugin: plugin.id.clone(),
+                                command: command.id.clone(),
+                            },
+                            ranges: Vec::new(),
+                        });
+                    }
+                }
+                rank_command_entries(query, entries)
+            }
+        }
+    }
+
+    fn execute_palette_selection(&mut self, cx: &mut Context<Self>) {
+        let selection = self.palette_selection;
+        let entry = {
+            let entries = self.ensure_palette_entries(cx);
+            if entries.is_empty() {
+                return;
+            }
+            let index = selection.min(entries.len().saturating_sub(1));
+            entries.get(index).cloned()
+        };
+        if let Some(entry) = entry {
+            self.overlay = Overlay::None;
+            self.execute_action(entry.action, cx);
+        }
+    }
+
+    fn execute_palette_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        let entry = self.ensure_palette_entries(cx).get(index).cloned();
+        if let Some(entry) = entry {
+            self.overlay = Overlay::None;
+            self.execute_action(entry.action, cx);
+        }
+    }
+
+    fn execute_action(&mut self, action: PaletteAction, cx: &mut Context<Self>) {
+        match action {
+            PaletteAction::Core(command) => self.execute_core(command, cx),
+            PaletteAction::OpenNote(note) => self.open_note(note, cx),
+            PaletteAction::Plugin { plugin, command } => {
+                let epoch = self.plugin_epoch;
+                let catalog_epoch = self.plugin_catalog_epoch;
+                let backend = Arc::clone(&self.backend);
+                let task_plugin = plugin.clone();
+                let task_command = command.clone();
+                self.status = format!("Running {}…", command.as_str());
+                self.pending_focus = Some(self.note_focus_target());
+                let task = cx.background_spawn(async move {
+                    backend.run_plugin_command(&task_plugin, &task_command)
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = task.await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.plugin_epoch != epoch || this.plugin_catalog_epoch != catalog_epoch
+                        {
+                            return;
+                        }
+                        match result {
+                            Ok(()) => {
+                                this.status = format!("Ran {}", command.as_str());
+                                this.refresh_plugin_panels(PanelRefreshScope::Plugin(plugin), cx);
+                            }
+                            Err(error) => {
+                                this.status = error;
+                                cx.notify();
+                            }
+                        }
+                    });
+                })
+                .detach();
+                cx.notify();
+            }
+        }
+    }
+
+    fn execute_core(&mut self, command: CoreCommand, cx: &mut Context<Self>) {
+        match command {
+            CoreCommand::OpenVault => self.open_welcome(cx),
+            CoreCommand::NewNote => self.open_dialog(DialogMode::NewNote, cx),
+            CoreCommand::SaveNote => self.save_active(cx),
+            CoreCommand::TogglePreview => self.toggle_preview(cx),
+            CoreCommand::Find => self.open_find(FindFocus::Find, cx),
+            CoreCommand::Replace => self.open_find(FindFocus::Replace, cx),
+            CoreCommand::ToggleLeftSidebar => {
+                self.left_visible = !self.left_visible;
+                self.pending_focus = Some(self.note_focus_target());
+                cx.notify();
+            }
+            CoreCommand::ToggleRightSidebar => {
+                self.right_visible = !self.right_visible;
+                self.pending_focus = Some(self.note_focus_target());
+                cx.notify();
+            }
+            CoreCommand::SplitRight => self.split_pane(SplitAxis::Horizontal, cx),
+            CoreCommand::SplitDown => self.split_pane(SplitAxis::Vertical, cx),
+            CoreCommand::CloseTab => self.close_focused_tab(cx),
+            CoreCommand::NextTab => self.cycle_tab(TabDirection::Next, cx),
+            CoreCommand::PreviousTab => self.cycle_tab(TabDirection::Previous, cx),
+            CoreCommand::Settings => self.open_settings(cx),
+            CoreCommand::RenameActiveNote => self.open_rename_dialog(cx),
+            CoreCommand::FocusFileTree => self.prepare_file_tree_focus(cx),
+            CoreCommand::BookmarkActive => self.bookmark_active_note(cx),
+            CoreCommand::RemoveActiveBookmark => self.remove_active_bookmark(cx),
+            CoreCommand::ShowBacklinks | CoreCommand::ShowOutline | CoreCommand::ShowProperties => {
+                self.right_visible = true;
+                self.status = "Side panes are shown on the right".to_owned();
+                cx.notify();
+            }
+            CoreCommand::ShowTags => {
+                self.left_visible = true;
+                self.sidebar_tab = SidebarTab::Tags;
+                self.pending_focus = Some(FocusTarget::Workspace);
+                cx.notify();
+            }
+            CoreCommand::ShowBookmarks => {
+                self.left_visible = true;
+                self.sidebar_tab = SidebarTab::Bookmarks;
+                self.pending_focus = Some(FocusTarget::Workspace);
+                cx.notify();
+            }
+            CoreCommand::OpenGraph => self.open_graph(cx),
+            CoreCommand::TogglePin => self.toggle_active_pin(cx),
+            CoreCommand::ToggleStackedTabs => self.toggle_stacked_tabs(cx),
+            CoreCommand::SaveWorkspace => self.save_workspace(cx),
+            CoreCommand::LoadWorkspace => self.load_workspace(cx),
+            CoreCommand::DailyNote => self.open_daily_note(0, cx),
+            CoreCommand::DailyPrevious => self.open_daily_step(DailyStep::Previous, cx),
+            CoreCommand::DailyNext => self.open_daily_step(DailyStep::Next, cx),
+            CoreCommand::RandomNote => self.open_random_note(cx),
+            CoreCommand::UniqueNote => self.create_unique_note(cx),
+            CoreCommand::FileRecovery => self.open_recovery(cx),
+            CoreCommand::SlidesStart => self.open_slides(cx),
+            CoreCommand::PopoutActive => self.open_popout(cx),
+            CoreCommand::NewFolder => self.open_dialog(DialogMode::NewFolder, cx),
+            CoreCommand::MoveFile => {
+                if let Some(note) = self.session.active_note().cloned() {
+                    self.open_dialog(DialogMode::Move(note), cx);
+                }
+            }
+            CoreCommand::DuplicateFile => {
+                if let Some(note) = self.session.active_note().cloned() {
+                    self.open_dialog(DialogMode::Duplicate(note), cx);
+                }
+            }
+            CoreCommand::Help => self.open_help(cx),
+            CoreCommand::GotoTab(index) => self.goto_tab(index, cx),
+        }
+    }
+
+    fn open_welcome(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let current = self
+            .session
+            .vault_root()
+            .map(|root| root.display().to_string())
+            .unwrap_or_default();
+        self.welcome_input
+            .update(cx, |input, cx| input.load_content(current, cx));
+        self.overlay = Overlay::Welcome;
+        self.pending_focus = Some(FocusTarget::Welcome);
+        cx.notify();
+    }
+
+    fn open_dialog(&mut self, mode: DialogMode, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let initial = match &mode {
+            DialogMode::NewNote => "Untitled.md".to_owned(),
+            DialogMode::NewFolder => "New folder".to_owned(),
+            DialogMode::Rename(note) => self
+                .session
+                .index()
+                .and_then(|index| index.note(note))
+                .map_or_else(String::new, |indexed| indexed.path().file_stem().to_owned()),
+            DialogMode::Move(note) => self
+                .session
+                .note_path(note)
+                .map_or_else(String::new, |path| path.as_str().to_owned()),
+            DialogMode::Duplicate(note) => {
+                self.session
+                    .note_path(note)
+                    .map_or_else(String::new, |path| {
+                        let stem = format!("{} copy", path.file_stem());
+                        path.with_file_stem(&stem).map_or_else(
+                            |_| path.as_str().to_owned(),
+                            |copy| copy.as_str().to_owned(),
+                        )
+                    })
+            }
+            DialogMode::SettingText(field) => self
+                .session
+                .vault_settings()
+                .map_or_else(String::new, |settings| field.value(settings)),
+        };
+        self.dialog_input
+            .update(cx, |input, cx| input.load_content(initial, cx));
+        self.overlay = Overlay::Dialog(mode);
+        self.pending_focus = Some(FocusTarget::Dialog);
+        cx.notify();
+    }
+
+    fn open_rename_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        self.open_dialog(DialogMode::Rename(note), cx);
+    }
+
+    fn apply_default_view(&mut self, tab: TabId) {
+        let view = if self
+            .session
+            .vault_settings()
+            .and_then(|settings| settings.app.default_view_mode.as_deref())
+            == Some("preview")
+        {
+            ViewMode::Preview
+        } else {
+            ViewMode::Source
+        };
+        if let Some(tab) = self.session.workspace_mut().tab_mut(tab) {
+            tab.set_view(view);
+        }
+    }
+
+    fn open_help(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
+        self.overlay = Overlay::Help;
+        self.pending_focus = Some(FocusTarget::Workspace);
+        cx.notify();
+    }
+
+    fn goto_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        let pane = self.session.workspace().focused_pane();
+        let Some(tab) = pane
+            .and_then(|pane| pane.tabs().get(index.saturating_sub(1)))
+            .map(Tab::id)
+        else {
+            self.status = format!("No tab #{index}");
+            cx.notify();
+            return;
+        };
+        let Some(note) = self
+            .session
+            .workspace()
+            .tab(tab)
+            .map(|tab| tab.note().clone())
+        else {
+            return;
+        };
+        self.activate_tab(tab, note, cx);
+    }
+
+    fn render_help(&self, cx: &mut Context<Self>) -> AnyElement {
+        let weak = cx.weak_entity();
+        let handler: crate::help::HelpHandler = Rc::new(move |target: String, app: &mut App| {
+            let _ = weak.update(app, move |this: &mut Self, cx| {
+                this.status = if target == crate::help::SANDBOX_TARGET {
+                    "Sandbox vaults are not implemented yet".to_owned()
+                } else {
+                    format!("Help: {target}")
+                };
+                cx.notify();
+            });
+        });
+        crate::help::render_help(&self.theme, &handler)
+    }
+
+    fn open_settings(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
+        let plugin_count = self.session.plugins().plugins.len();
+        self.plugin_selection = self.plugin_selection.min(plugin_count.saturating_sub(1));
+        self.overlay = Overlay::Settings;
+        self.pending_focus = Some(FocusTarget::Settings);
+        self.plugin_catalog_epoch = self.plugin_catalog_epoch.wrapping_add(1);
+        let catalog_epoch = self.plugin_catalog_epoch;
+        let roots = self.session.plugin_roots();
+        let backend = Arc::clone(&self.backend);
+        let task = cx.background_spawn(async move { backend.discover_plugins(&roots) });
+        cx.spawn(async move |this, cx| {
+            let catalog = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.plugin_catalog_epoch != catalog_epoch {
+                    return;
+                }
+                this.session.apply_plugin_catalog(catalog);
+                let count = this.session.plugins().plugins.len();
+                this.plugin_selection = this.plugin_selection.min(count.saturating_sub(1));
+                this.theme = Theme::from_definition(this.session.theme());
+                this.apply_theme_to_inputs(cx);
+                this.refresh_plugin_panels(PanelRefreshScope::All, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_graph(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        self.graph_view = None;
+        self.graph_subscription = None;
+        let Some(index) = self.session.index() else {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        };
+        let source = painit_core::graph::GraphSource::capture(index);
+        let root = self.session.vault_root().map(std::path::Path::to_path_buf);
+        let current = self
+            .session
+            .active_note()
+            .and_then(|note| index.note(note))
+            .map(|note| note.path().as_str().to_owned());
+        let theme = self.theme;
+        let view = cx.new(|cx| {
+            crate::graph_view::GraphView::new(cx, source, root.as_deref(), current, theme)
+        });
+        let subscription = cx.subscribe(
+            &view,
+            |this: &mut Self,
+             _entity,
+             event: &crate::graph_view::GraphEvent,
+             cx: &mut Context<Self>| match event {
+                crate::graph_view::GraphEvent::OpenNote(path) => {
+                    this.overlay = Overlay::None;
+                    match NotePath::parse(path) {
+                        Ok(path) => this.open_note(NoteId::from_path(&path), cx),
+                        Err(error) => {
+                            this.status = error.to_string();
+                            cx.notify();
+                        }
+                    }
+                }
+                crate::graph_view::GraphEvent::Close => {
+                    this.overlay = Overlay::None;
+                    this.pending_focus = Some(this.note_focus_target());
+                    this.status = this.session.status().to_owned();
+                    cx.notify();
+                }
+            },
+        );
+        self.graph_view = Some(view);
+        self.graph_subscription = Some(subscription);
+        self.overlay = Overlay::Graph;
+        self.pending_focus = Some(FocusTarget::Graph);
+        cx.notify();
+    }
+
+    fn open_graph_action(&mut self, _: &OpenGraph, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_graph(cx);
+    }
+
+    fn open_external(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf) else {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        };
+        let raw = path.to_string_lossy();
+        let file = raw.split_once('#').map_or_else(
+            || raw.as_ref().to_owned(),
+            |(file, _fragment)| file.to_owned(),
+        );
+        let file_path = PathBuf::from(&file);
+        let Some(kind) = external_kind(&file_path) else {
+            self.status = "Unsupported file type".to_owned();
+            cx.notify();
+            return;
+        };
+        let note = match NoteId::new(file.clone()) {
+            Ok(note) => note,
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        let title = file_path.file_stem().map_or_else(
+            || note.as_str().to_owned(),
+            |stem| stem.to_string_lossy().into_owned(),
+        );
+        let tab = match self.session.workspace_mut().open_note(note.clone(), title) {
+            Ok(tab) => tab,
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        match kind {
+            ExternalKind::Canvas => {
+                if !self.canvas_views.contains_key(&note) {
+                    let event_note = note.clone();
+                    let entity = cx.new(|cx| {
+                        crate::canvas_view::CanvasView::new(cx, file_path.clone(), root.clone())
+                    });
+                    let subscription = cx.subscribe(
+                        &entity,
+                        move |this: &mut Self,
+                              _entity,
+                              event: &crate::canvas_view::CanvasEvent,
+                              cx: &mut Context<Self>| match event {
+                            crate::canvas_view::CanvasEvent::Dirty(dirty) => {
+                                let change = TabDirty::from(*dirty);
+                                this.set_note_tabs_dirty(&event_note, change);
+                                this.track_external_dirty(&event_note, change);
+                                cx.notify();
+                            }
+                            crate::canvas_view::CanvasEvent::RequestSave => {
+                                let _saved = this.save_external(&event_note, cx);
+                            }
+                            crate::canvas_view::CanvasEvent::Close => {
+                                this.close_tab(tab, &event_note, cx);
+                            }
+                        },
+                    );
+                    self.canvas_views.insert(note.clone(), entity);
+                    self.external_subscriptions
+                        .insert(note.clone(), subscription);
+                }
+            }
+            ExternalKind::Bases => {
+                if !self.bases_views.contains_key(&note) {
+                    let event_note = note.clone();
+                    let entity = cx.new(|cx| {
+                        crate::bases_view::BasesView::new(cx, file_path.clone(), root.clone())
+                    });
+                    let subscription = cx.subscribe(
+                        &entity,
+                        move |this: &mut Self,
+                              _entity,
+                              event: &crate::bases_view::BasesEvent,
+                              cx: &mut Context<Self>| match event {
+                            crate::bases_view::BasesEvent::Dirty(dirty) => {
+                                let change = TabDirty::from(*dirty);
+                                this.set_note_tabs_dirty(&event_note, change);
+                                this.track_external_dirty(&event_note, change);
+                                cx.notify();
+                            }
+                            crate::bases_view::BasesEvent::RequestSave => {
+                                let _saved = this.save_external(&event_note, cx);
+                            }
+                            crate::bases_view::BasesEvent::Close => {
+                                this.close_tab(tab, &event_note, cx);
+                            }
+                        },
+                    );
+                    self.bases_views.insert(note.clone(), entity);
+                    self.external_subscriptions
+                        .insert(note.clone(), subscription);
+                }
+            }
+            ExternalKind::Pdf => {
+                if !self.pdf_views.contains_key(&note) {
+                    let entity = cx.new(|cx| {
+                        crate::rich::pdf_view::PdfView::new(cx, path.clone(), root.clone())
+                    });
+                    self.pdf_views.insert(note.clone(), entity);
+                }
+                if let Some(view) = self.pdf_views.get(&note).cloned()
+                    && let Some((_, fragment)) = path.to_string_lossy().split_once('#')
+                    && let Some(page) = painit_rich::pdf::parse_subpath(fragment).page
+                {
+                    view.update(cx, |view, cx| view.goto_page(page, cx));
+                }
+            }
+        }
+        self.file_selection = Some(note.clone());
+        self.overlay = Overlay::None;
+        self.pending_focus = Some(FocusTarget::External);
+        self.status = match kind {
+            ExternalKind::Canvas => "Canvas opened".to_owned(),
+            ExternalKind::Bases => "Base opened".to_owned(),
+            ExternalKind::Pdf => "PDF opened".to_owned(),
+        };
+        cx.notify();
+    }
+
+    fn save_external(&mut self, note: &NoteId, cx: &mut Context<Self>) -> bool {
+        let result = if let Some(view) = self.canvas_views.get(note) {
+            view.update(cx, crate::canvas_view::CanvasView::save)
+        } else if let Some(view) = self.bases_views.get(note) {
+            view.update(cx, crate::bases_view::BasesView::save)
+        } else {
+            return false;
+        };
+        match result {
+            Ok(()) => {
+                self.set_note_tabs_dirty(note, TabDirty::Clean);
+                self.track_external_dirty(note, TabDirty::Clean);
+                self.status = "Saved".to_owned();
+                true
+            }
+            Err(error) => {
+                self.status = error;
+                false
+            }
+        }
+    }
+
+    fn set_note_tabs_dirty(&mut self, note: &NoteId, change: TabDirty) {
+        let tab_ids = self.session.workspace().find_tabs_by_note(note);
+        for tab in tab_ids {
+            if let Some(tab) = self.session.workspace_mut().tab_mut(tab) {
+                if change.is_dirty() {
+                    tab.mark_modified();
+                } else {
+                    tab.mark_clean();
+                }
+            }
+        }
+    }
+
+    fn track_external_dirty(&mut self, note: &NoteId, change: TabDirty) {
+        if change.is_dirty() {
+            self.dirty_externals.insert(note.clone());
+        } else {
+            self.dirty_externals.remove(note);
+        }
+    }
+
+    fn render_external(&self, note: &NoteId) -> Option<AnyElement> {
+        self.canvas_views
+            .get(note)
+            .map(|view| view.clone().into_any_element())
+            .or_else(|| {
+                self.bases_views
+                    .get(note)
+                    .map(|view| view.clone().into_any_element())
+            })
+            .or_else(|| {
+                self.pdf_views
+                    .get(note)
+                    .map(|view| view.clone().into_any_element())
+            })
+            .map(|content| {
+                div()
+                    .id(SharedString::from(format!("external-{}", note.as_str())))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(content)
+                    .into_any_element()
+            })
+    }
+
+    fn submit_dialog(&mut self, content: String, cx: &mut Context<Self>) {
+        let value = content.trim().to_owned();
+        if value.is_empty() {
+            self.status = "Enter a name".to_owned();
+            cx.notify();
+            return;
+        }
+        match self.overlay.clone() {
+            Overlay::Dialog(DialogMode::NewNote) | Overlay::CreateLink(_) => {
+                let candidate = if value.ends_with(".md") {
+                    value
+                } else {
+                    format!("{value}.md")
+                };
+                match NotePath::parse(&candidate) {
+                    Ok(path) => self.create_note(path, cx),
+                    Err(error) => {
+                        self.status = error.to_string();
+                        cx.notify();
+                    }
+                }
+            }
+            Overlay::Dialog(DialogMode::Rename(note)) => {
+                let path = self
+                    .session
+                    .index()
+                    .and_then(|index| index.note(&note))
+                    .and_then(|indexed| indexed.path().with_file_stem(&value).ok());
+                match path {
+                    Some(path) => self.rename_note(&note, path, cx),
+                    None => {
+                        self.status = "Invalid note name".to_owned();
+                        cx.notify();
+                    }
+                }
+            }
+            Overlay::Dialog(DialogMode::NewFolder) => {
+                self.overlay = Overlay::None;
+                match self.session.create_folder(&value) {
+                    Ok(()) => {
+                        self.status = format!("Created folder {value}");
+                        self.pending_focus = Some(self.note_focus_target());
+                    }
+                    Err(error) => self.status = error.to_string(),
+                }
+                cx.notify();
+            }
+            Overlay::Dialog(DialogMode::Move(note)) => match NotePath::parse(&value) {
+                Ok(path) => self.rename_note(&note, path, cx),
+                Err(error) => {
+                    self.status = error.to_string();
+                    cx.notify();
+                }
+            },
+            Overlay::Dialog(DialogMode::Duplicate(note)) => match NotePath::parse(&value) {
+                Ok(path) => self.duplicate_note(&note, path, cx),
+                Err(error) => {
+                    self.status = error.to_string();
+                    cx.notify();
+                }
+            },
+            Overlay::Dialog(DialogMode::SettingText(field)) => {
+                self.overlay = Overlay::None;
+                let Some(mut settings) = self.session.vault_settings().cloned() else {
+                    self.status = "Open a vault to change settings".to_owned();
+                    cx.notify();
+                    return;
+                };
+                field.apply(&mut settings, value);
+                match self.session.update_vault_settings(settings) {
+                    Ok(()) => self.status = "Settings saved".to_owned(),
+                    Err(error) => self.status = error.to_string(),
+                }
+                self.pending_focus = Some(self.note_focus_target());
+                cx.notify();
+            }
+            Overlay::None
+            | Overlay::Welcome
+            | Overlay::Palette(_)
+            | Overlay::Graph
+            | Overlay::Settings
+            | Overlay::Conflict
+            | Overlay::ConfirmUnsaved(_)
+            | Overlay::FileMenu(_)
+            | Overlay::ConfirmDelete(_)
+            | Overlay::Recovery
+            | Overlay::Slides
+            | Overlay::Help => {}
+        }
+    }
+
+    fn open_find(&mut self, focus: FindFocus, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        self.find_visible = true;
+        self.pending_focus = Some(match focus {
+            FindFocus::Find => FocusTarget::Find,
+            FindFocus::Replace => FocusTarget::Replace,
+        });
+        cx.notify();
+    }
+
+    fn find_next(&mut self, cx: &mut Context<Self>) {
+        let query = self.find_input.read(cx).content().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        self.editor
+            .update(cx, |editor, cx| editor.select_next_match(&query, cx));
+        cx.notify();
+    }
+
+    fn replace_current(&mut self, cx: &mut Context<Self>) {
+        let replacement = self.replace_input.read(cx).content().to_owned();
+        self.editor
+            .update(cx, |editor, cx| editor.replace_selection(&replacement, cx));
+        cx.notify();
+    }
+
+    fn replace_all(&mut self, cx: &mut Context<Self>) {
+        let query = self.find_input.read(cx).content().to_owned();
+        let replacement = self.replace_input.read(cx).content().to_owned();
+        let count = self.editor.update(cx, |editor, cx| {
+            editor.replace_all(&query, &replacement, cx)
+        });
+        self.status = format!("Replaced {count} occurrences");
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------
+    // Plugin panels
+    // ------------------------------------------------------------------
+
+    fn refresh_plugin_panels(&mut self, scope: PanelRefreshScope, cx: &mut Context<Self>) {
+        let targets: Vec<(PluginId, u64)> = match scope {
+            PanelRefreshScope::All => {
+                self.plugin_panels.clear();
+                self.plugin_diagnostics.clear();
+                self.plugin_inputs.clear();
+                self.plugin_subscriptions.clear();
+                self.plugin_panel_epochs.clear();
+                self.plugin_epoch = self.plugin_epoch.wrapping_add(1);
+                let targets: Vec<(PluginId, u64)> = self
+                    .session
+                    .plugins()
+                    .plugins
+                    .iter()
+                    .filter(|plugin| plugin.enabled && plugin.tier == PluginTier::Wasm)
+                    .map(|plugin| (plugin.id.clone(), 1))
+                    .collect();
+                for (id, per_plugin_epoch) in &targets {
+                    self.plugin_panel_epochs
+                        .insert(id.clone(), *per_plugin_epoch);
+                }
+                targets
+            }
+            PanelRefreshScope::Plugin(id) => {
+                let enabled_wasm = self
+                    .session
+                    .plugins()
+                    .plugin(&id)
+                    .is_some_and(|plugin| plugin.enabled && plugin.tier == PluginTier::Wasm);
+                if enabled_wasm {
+                    let next_per_plugin = self
+                        .plugin_panel_epochs
+                        .get(&id)
+                        .copied()
+                        .unwrap_or(0)
+                        .wrapping_add(1);
+                    self.plugin_panel_epochs.insert(id.clone(), next_per_plugin);
+                    vec![(id, next_per_plugin)]
+                } else {
+                    self.remove_plugin_panel_state(&id);
+                    Vec::new()
+                }
+            }
+        };
+        let epoch = self.plugin_epoch;
+        for (id, per_plugin_epoch) in targets {
+            self.spawn_plugin_panel(id, epoch, per_plugin_epoch, cx);
+        }
+        cx.notify();
+    }
+
+    fn remove_plugin_panel_state(&mut self, plugin: &PluginId) {
+        self.plugin_panels.retain(|panel| &panel.plugin != plugin);
+        let prefix = format!("{}:", plugin.as_str());
+        self.plugin_diagnostics
+            .retain(|diagnostic| !diagnostic.starts_with(&prefix));
+        self.plugin_panel_epochs.remove(plugin);
+        prune_plugin_input_maps(
+            &mut self.plugin_inputs,
+            &mut self.plugin_subscriptions,
+            plugin,
+            &BTreeSet::new(),
+        );
+    }
+
+    fn spawn_plugin_panel(
+        &self,
+        plugin: PluginId,
+        epoch: u64,
+        per_plugin_epoch: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let backend = Arc::clone(&self.backend);
+        let task_id = plugin.clone();
+        let task = cx.background_spawn(async move { backend.render_plugin_panel(&task_id) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.apply_plugin_panel(plugin, epoch, per_plugin_epoch, result, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn apply_plugin_panel(
+        &mut self,
+        plugin: PluginId,
+        epoch: u64,
+        per_plugin_epoch: u64,
+        result: Result<UiPanel, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !plugin_panel_epoch_matches(
+            self.plugin_epoch,
+            self.plugin_panel_epochs.get(&plugin).copied(),
+            epoch,
+            per_plugin_epoch,
+        ) {
+            return;
+        }
+        let still_enabled = self
+            .session
+            .plugins()
+            .plugin(&plugin)
+            .is_some_and(|summary| summary.enabled && summary.tier == PluginTier::Wasm);
+        if !still_enabled {
+            self.remove_plugin_panel_state(&plugin);
+            cx.notify();
+            return;
+        }
+        self.plugin_panels.retain(|panel| panel.plugin != plugin);
+        let prefix = format!("{}:", plugin.as_str());
+        self.plugin_diagnostics
+            .retain(|diagnostic| !diagnostic.starts_with(&prefix));
+        match result {
+            Ok(panel) => {
+                let theme = self.theme;
+                self.ensure_plugin_inputs(&plugin, &panel.root, &theme, cx);
+                self.plugin_panels.push(PanelState { plugin, panel });
+            }
+            Err(error) => {
+                prune_plugin_input_maps(
+                    &mut self.plugin_inputs,
+                    &mut self.plugin_subscriptions,
+                    &plugin,
+                    &BTreeSet::new(),
+                );
+                self.plugin_diagnostics.push(format!("{prefix} {error}"));
+            }
+        }
+        cx.notify();
+    }
+
+    fn ensure_plugin_inputs(
+        &mut self,
+        plugin: &PluginId,
+        node: &DeclarativeUiNode,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) {
+        let mut inputs = Vec::new();
+        collect_text_inputs(node, &mut inputs);
+        let active_keys: BTreeSet<String> = inputs
+            .iter()
+            .map(|(input_id, _, _)| format!("{}:{input_id}", plugin.as_str()))
+            .collect();
+        prune_plugin_input_maps(
+            &mut self.plugin_inputs,
+            &mut self.plugin_subscriptions,
+            plugin,
+            &active_keys,
+        );
+        for (input_id, value, placeholder) in inputs {
+            let key = format!("{}:{input_id}", plugin.as_str());
+            if self.plugin_inputs.contains_key(&key) {
+                continue;
+            }
+            let colors = TextAreaColors::from_theme(theme);
+            let entity = cx.new(|cx| {
+                let mut area = TextArea::new(
+                    cx,
+                    InputMode::SingleLine,
+                    placeholder.unwrap_or_default(),
+                    colors,
+                );
+                area.set_key_context("PluginInput");
+                area.load_content(value, cx);
+                area
+            });
+            let plugin_id = plugin.clone();
+            let subscription = cx.subscribe(
+                &entity,
+                move |this: &mut Self, entity, event: &TextAreaEvent, cx| {
+                    if let TextAreaEvent::Changed { .. } = event {
+                        let content = entity.read(cx).content().to_owned();
+                        this.dispatch_plugin_input(
+                            plugin_id.clone(),
+                            input_id.clone(),
+                            content,
+                            cx,
+                        );
+                    }
+                },
+            );
+            self.plugin_subscriptions.insert(key.clone(), subscription);
+            self.plugin_inputs.insert(key, entity);
+        }
+    }
+
+    fn dispatch_plugin_input(
+        &mut self,
+        plugin: PluginId,
+        input_id: String,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        let event = UiEvent::TextInputChanged {
+            id: input_id,
+            value,
+        };
+        self.spawn_plugin_event(plugin, event, PluginEventFeedback::SilentOnOk, cx);
+    }
+
+    fn handle_plugin_event(&mut self, plugin: PluginId, event: UiEvent, cx: &mut Context<Self>) {
+        self.spawn_plugin_event(plugin, event, PluginEventFeedback::StatusOnOk, cx);
+    }
+
+    fn spawn_plugin_event(
+        &mut self,
+        plugin: PluginId,
+        event: UiEvent,
+        feedback: PluginEventFeedback,
+        cx: &mut Context<Self>,
+    ) {
+        let epoch = self.plugin_epoch;
+        let catalog_epoch = self.plugin_catalog_epoch;
+        let event_seq = self
+            .plugin_event_epochs
+            .get(&plugin)
+            .copied()
+            .unwrap_or(0)
+            .wrapping_add(1);
+        self.plugin_event_epochs.insert(plugin.clone(), event_seq);
+        let backend = Arc::clone(&self.backend);
+        let task_plugin = plugin.clone();
+        let task =
+            cx.background_spawn(async move { backend.dispatch_plugin_event(&task_plugin, &event) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.plugin_epoch != epoch || this.plugin_catalog_epoch != catalog_epoch {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        if this.plugin_event_epochs.get(&plugin).copied() == Some(event_seq) {
+                            if feedback == PluginEventFeedback::StatusOnOk {
+                                this.status =
+                                    format!("Plugin {} handled an interaction", plugin.as_str());
+                            }
+                            this.refresh_plugin_panels(PanelRefreshScope::Plugin(plugin), cx);
+                        }
+                    }
+                    Err(error) => {
+                        this.status = error;
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_plugin(&mut self, plugin: PluginId, toggle: PluginToggle, cx: &mut Context<Self>) {
+        self.plugin_catalog_epoch = self.plugin_catalog_epoch.wrapping_add(1);
+        let catalog_epoch = self.plugin_catalog_epoch;
+        let roots = self.session.plugin_roots();
+        let backend = Arc::clone(&self.backend);
+        let task_plugin = plugin.clone();
+        self.status = match toggle {
+            PluginToggle::Enable => format!("Enabling plugin {plugin}…"),
+            PluginToggle::Disable => format!("Disabling plugin {plugin}…"),
+        };
+        let task = cx.background_spawn(async move {
+            backend.toggle_plugin_and_discover(&task_plugin, toggle, &roots)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.plugin_catalog_epoch != catalog_epoch {
+                    return;
+                }
+                match result {
+                    Ok(catalog) => {
+                        this.session.finish_plugin_toggle(&plugin, toggle, catalog);
+                        this.status = this.session.status().to_owned();
+                        let count = this.session.plugins().plugins.len();
+                        this.plugin_selection = this.plugin_selection.min(count.saturating_sub(1));
+                        this.theme = Theme::from_definition(this.session.theme());
+                        this.apply_theme_to_inputs(cx);
+                        this.refresh_plugin_panels(PanelRefreshScope::All, cx);
+                    }
+                    Err(error) => {
+                        this.status = error;
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------
+    // Focus and key actions
+    // ------------------------------------------------------------------
+
+    fn flush_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.pending_focus.take() else {
+            return;
+        };
+        let handle = match target {
+            FocusTarget::Workspace | FocusTarget::ConfirmUnsaved => self.workspace_focus.clone(),
+            FocusTarget::Editor => self.editor.read(cx).focus_handle(cx),
+            FocusTarget::Welcome => self.welcome_input.read(cx).focus_handle(cx),
+            FocusTarget::Palette => self.palette_input.read(cx).focus_handle(cx),
+            FocusTarget::Dialog => self.dialog_input.read(cx).focus_handle(cx),
+            FocusTarget::Search => self.search_input.read(cx).focus_handle(cx),
+            FocusTarget::Find => self.find_input.read(cx).focus_handle(cx),
+            FocusTarget::Replace => self.replace_input.read(cx).focus_handle(cx),
+            FocusTarget::Settings => self.settings_focus.clone(),
+            FocusTarget::Conflict => self.conflict_focus.clone(),
+            FocusTarget::FileTree => self.file_tree_focus.clone(),
+            FocusTarget::Graph => self.graph_view.as_ref().map_or_else(
+                || self.workspace_focus.clone(),
+                |view| view.read(cx).focus_handle(cx),
+            ),
+            FocusTarget::External => self
+                .session
+                .active_note()
+                .and_then(|note| {
+                    self.canvas_views
+                        .get(note)
+                        .map(|view| view.read(cx).focus_handle(cx))
+                        .or_else(|| {
+                            self.bases_views
+                                .get(note)
+                                .map(|view| view.read(cx).focus_handle(cx))
+                        })
+                        .or_else(|| {
+                            self.pdf_views
+                                .get(note)
+                                .map(|view| view.read(cx).focus_handle(cx))
+                        })
+                })
+                .unwrap_or_else(|| self.workspace_focus.clone()),
+            FocusTarget::Slides => self.slides_view.as_ref().map_or_else(
+                || self.workspace_focus.clone(),
+                |view| view.read(cx).focus_handle(cx),
+            ),
+        };
+        window.focus(&handle, cx);
+    }
+
+    fn command_palette(
+        &mut self,
+        _: &CommandPalette,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_palette(PaletteMode::Commands, cx);
+    }
+
+    fn quick_switch(&mut self, _: &QuickSwitch, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(PaletteMode::Notes, cx);
+    }
+
+    fn save_note_action(&mut self, _: &SaveNote, _window: &mut Window, cx: &mut Context<Self>) {
+        self.save_active(cx);
+    }
+
+    fn toggle_preview_action(
+        &mut self,
+        _: &TogglePreview,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_preview(cx);
+    }
+
+    fn toggle_left(&mut self, _: &ToggleLeftSidebar, window: &mut Window, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        self.left_visible = !self.left_visible;
+        self.redirect_sidebar_focus(window, cx);
+        cx.notify();
+    }
+
+    /// Moves focus out of a sidebar pane that stopped rendering so that
+    /// workspace shortcuts keep dispatching.
+    fn redirect_sidebar_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(focused) = window.focused(cx) else {
+            self.pending_focus = Some(self.note_focus_target());
+            return;
+        };
+        let file_tree_hidden = !self.left_visible || self.sidebar_tab != SidebarTab::Files;
+        let search_hidden = !self.left_visible || self.sidebar_tab != SidebarTab::Search;
+        let search_focus = self.search_input.read(cx).focus_handle(cx);
+        if (file_tree_hidden && focused == self.file_tree_focus)
+            || (search_hidden && focused == search_focus)
+        {
+            self.sync_file_selection();
+            self.pending_focus = Some(self.note_focus_target());
+        }
+    }
+
+    /// Focus target for the active note: the source editor, or the workspace
+    /// root when the focused tab renders a non-editable preview.
+    fn note_focus_target(&self) -> FocusTarget {
+        if self
+            .session
+            .active_note()
+            .is_some_and(|note| external_kind(std::path::Path::new(note.as_str())).is_some())
+        {
+            return FocusTarget::External;
+        }
+        focus_target_for_view(self.session.workspace().focused_tab().map(Tab::view))
+    }
+
+    /// Returns whether any pane currently renders parsed Markdown.
+    ///
+    /// Source editing does not need a workspace repaint per keystroke unless a
+    /// preview (focused or in an unfocused split) is on screen.
+    fn has_visible_preview(&self) -> bool {
+        let workspace = self.session.workspace();
+        let focused = workspace.focused_pane_id();
+        let mut stack = vec![workspace.root()];
+        while let Some(node) = stack.pop() {
+            match node {
+                PaneNode::Leaf(pane) => {
+                    if let Some(tab) = pane.active_tab()
+                        && (pane.id() != focused || tab.view() == ViewMode::Preview)
+                    {
+                        return true;
+                    }
+                }
+                PaneNode::Split(split) => {
+                    stack.push(&split.first);
+                    stack.push(&split.second);
+                }
+            }
+        }
+        false
+    }
+
+    fn toggle_right(
+        &mut self,
+        _: &ToggleRightSidebar,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        self.right_visible = !self.right_visible;
+        self.redirect_right_sidebar_focus(window, cx);
+        cx.notify();
+    }
+
+    /// Moves focus out of plugin controls that stop rendering with the right
+    /// sidebar.
+    fn redirect_right_sidebar_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.right_visible {
+            return;
+        }
+        let Some(focused) = window.focused(cx) else {
+            self.pending_focus = Some(self.note_focus_target());
+            return;
+        };
+        let plugin_focused = self
+            .plugin_inputs
+            .values()
+            .any(|input| input.read(cx).focus_handle(cx) == focused);
+        if plugin_focused {
+            self.pending_focus = Some(self.note_focus_target());
+        }
+    }
+
+    fn new_note_action(&mut self, _: &NewNote, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_dialog(DialogMode::NewNote, cx);
+    }
+
+    fn split_right(&mut self, _: &SplitRight, _window: &mut Window, cx: &mut Context<Self>) {
+        self.split_pane(SplitAxis::Horizontal, cx);
+    }
+
+    fn split_down(&mut self, _: &SplitDown, _window: &mut Window, cx: &mut Context<Self>) {
+        self.split_pane(SplitAxis::Vertical, cx);
+    }
+
+    fn close_tab_action(&mut self, _: &CloseTab, _window: &mut Window, cx: &mut Context<Self>) {
+        self.close_focused_tab(cx);
+    }
+
+    fn open_settings_action(
+        &mut self,
+        _: &OpenSettings,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        self.open_settings(cx);
+    }
+
+    fn find_action(&mut self, _: &FindInNote, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find(FindFocus::Find, cx);
+    }
+
+    fn replace_action(&mut self, _: &ReplaceInNote, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find(FindFocus::Replace, cx);
+    }
+
+    fn close_overlay_action(
+        &mut self,
+        _: &CloseOverlay,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.overlay, Overlay::Conflict) {
+            self.pending_focus = Some(FocusTarget::Conflict);
+            self.status = "Choose how to resolve the external edit".to_owned();
+            cx.notify();
+            return;
+        }
+        if !matches!(self.overlay, Overlay::None) {
+            if self.conflict.is_some() {
+                let _ = self.block_for_conflict(cx);
+                return;
+            }
+            self.overlay = Overlay::None;
+            self.pending_focus = Some(self.note_focus_target());
+            cx.notify();
+        }
+    }
+
+    fn conflict_reload_action(
+        &mut self,
+        _: &ConflictReload,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.overlay, Overlay::Conflict) {
+            self.resolve_conflict(ConflictResolution::ReloadDisk, cx);
+        }
+    }
+
+    fn conflict_keep_local_action(
+        &mut self,
+        _: &ConflictKeepLocal,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.overlay, Overlay::Conflict) {
+            self.resolve_conflict(ConflictResolution::KeepLocal, cx);
+        }
+    }
+
+    fn conflict_save_copy_action(
+        &mut self,
+        _: &ConflictSaveCopy,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.overlay, Overlay::Conflict) {
+            self.resolve_conflict(ConflictResolution::SaveCopy, cx);
+        }
+    }
+
+    fn settings_up(&mut self, _: &SettingsUp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.plugin_selection = self.plugin_selection.saturating_sub(1);
+        cx.notify();
+    }
+
+    fn settings_down(&mut self, _: &SettingsDown, _window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.session.plugins().plugins.len();
+        if count > 0 {
+            self.plugin_selection = (self.plugin_selection + 1).min(count.saturating_sub(1));
+        }
+        cx.notify();
+    }
+
+    fn toggle_selected_plugin(
+        &mut self,
+        _: &ToggleSelectedPlugin,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(plugin) = self.session.plugins().plugins.get(self.plugin_selection) else {
+            self.status = "No plugin is selected".to_owned();
+            cx.notify();
+            return;
+        };
+        let id = plugin.id.clone();
+        let toggle = if plugin.enabled {
+            PluginToggle::Disable
+        } else {
+            PluginToggle::Enable
+        };
+        self.toggle_plugin(id, toggle, cx);
+    }
+
+    fn focus_file_tree(&mut self, _: &FocusFileTree, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        self.prepare_file_tree_focus(cx);
+    }
+
+    fn prepare_file_tree_focus(&mut self, cx: &mut Context<Self>) {
+        self.left_visible = true;
+        self.sidebar_tab = SidebarTab::Files;
+        self.sync_file_selection();
+        self.pending_focus = Some(FocusTarget::FileTree);
+        cx.notify();
+    }
+
+    fn file_tree_up(&mut self, _: &FileTreeUp, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        self.move_file_selection(FileTreeStep::Previous);
+        cx.notify();
+    }
+
+    fn file_tree_down(&mut self, _: &FileTreeDown, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        self.move_file_selection(FileTreeStep::Next);
+        cx.notify();
+    }
+
+    fn file_tree_open(&mut self, _: &FileTreeOpen, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let note = self
+            .file_selection
+            .clone()
+            .or_else(|| self.session.active_note().cloned());
+        if let Some(note) = note {
+            if external_kind(std::path::Path::new(note.as_str())).is_some() {
+                self.open_external(PathBuf::from(note.as_str()), cx);
+            } else {
+                self.open_note(note, cx);
+            }
+        }
+    }
+
+    fn ordered_note_ids(&self) -> Vec<NoteId> {
+        self.session
+            .note_paths()
+            .iter()
+            .map(NoteId::from_path)
+            .collect()
+    }
+
+    fn sync_file_selection(&mut self) {
+        let notes = self.ordered_note_ids();
+        let selected = self.file_selection.clone();
+        self.file_selection =
+            resolve_file_selection(selected.as_ref(), self.session.active_note(), &notes);
+    }
+
+    fn move_file_selection(&mut self, step: FileTreeStep) {
+        let notes = self.ordered_note_ids();
+        if notes.is_empty() {
+            self.file_selection = None;
+            return;
+        }
+        let current = self
+            .file_selection
+            .as_ref()
+            .and_then(|selected| notes.iter().position(|note| note == selected))
+            .or_else(|| {
+                self.session
+                    .active_note()
+                    .and_then(|active| notes.iter().position(|note| note == active))
+            })
+            .unwrap_or(0);
+        let next = match step {
+            FileTreeStep::Next => (current + 1) % notes.len(),
+            FileTreeStep::Previous => (current + notes.len() - 1) % notes.len(),
+        };
+        self.file_selection = notes.get(next).cloned();
+    }
+
+    fn open_vault_action(&mut self, _: &OpenVault, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_welcome(cx);
+    }
+
+    fn next_tab_action(&mut self, _: &NextTab, _window: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_tab(TabDirection::Next, cx);
+    }
+
+    fn previous_tab_action(
+        &mut self,
+        _: &PreviousTab,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cycle_tab(TabDirection::Previous, cx);
+    }
+
+    fn palette_up(&mut self, _: &PaletteUp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.palette_selection = self.palette_selection.saturating_sub(1);
+        cx.notify();
+    }
+
+    fn palette_down(&mut self, _: &PaletteDown, _window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.ensure_palette_entries(cx).len();
+        if count > 0 {
+            self.palette_selection = (self.palette_selection + 1).min(count.saturating_sub(1));
+        }
+        cx.notify();
+    }
+
+    fn rename_active_note(
+        &mut self,
+        _: &RenameActiveNote,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_rename_dialog(cx);
+    }
+
+    fn toggle_plugins(&mut self, _: &TogglePlugins, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        self.open_settings(cx);
+    }
+
+    fn suggest_accept(&mut self, _: &SuggestAccept, _window: &mut Window, cx: &mut Context<Self>) {
+        self.accept_suggestion(SuggestAcceptKind::Whole, cx);
+    }
+
+    fn suggest_accept_inside(
+        &mut self,
+        _: &SuggestAcceptInside,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.accept_suggestion(SuggestAcceptKind::Inside, cx);
+    }
+
+    fn suggest_typed(&mut self, _: &SuggestTyped, _window: &mut Window, cx: &mut Context<Self>) {
+        self.accept_suggestion(SuggestAcceptKind::Typed, cx);
+    }
+
+    fn suggest_up(&mut self, _: &SuggestUp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_suggestion(-1, cx);
+    }
+
+    fn suggest_down(&mut self, _: &SuggestDown, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_suggestion(1, cx);
+    }
+
+    fn bookmark_active_action(
+        &mut self,
+        _: &BookmarkActive,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.bookmark_active_note(cx);
+    }
+
+    fn remove_bookmark_action(
+        &mut self,
+        _: &RemoveBookmark,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.remove_active_bookmark(cx);
+    }
+
+    fn show_backlinks_action(
+        &mut self,
+        _: &ShowBacklinks,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.execute_core(CoreCommand::ShowBacklinks, cx);
+    }
+
+    fn show_outline_action(
+        &mut self,
+        _: &ShowOutline,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.execute_core(CoreCommand::ShowOutline, cx);
+    }
+
+    fn show_tags_action(&mut self, _: &ShowTags, _window: &mut Window, cx: &mut Context<Self>) {
+        self.execute_core(CoreCommand::ShowTags, cx);
+    }
+
+    fn show_properties_action(
+        &mut self,
+        _: &ShowProperties,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.execute_core(CoreCommand::ShowProperties, cx);
+    }
+
+    fn show_bookmarks_action(
+        &mut self,
+        _: &ShowBookmarks,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.execute_core(CoreCommand::ShowBookmarks, cx);
+    }
+
+    /// Returns the cursor's line, its byte offset in the note, and the cursor
+    /// column on that line.
+    fn suggest_line(&self, cx: &App) -> Option<(String, usize, usize)> {
+        if self.session.workspace().focused_tab().map(Tab::view) != Some(ViewMode::Source) {
+            return None;
+        }
+        let editor = self.editor.read(cx);
+        let content = editor.content();
+        let cursor = editor.cursor_offset();
+        let line_start = content
+            .get(..cursor)
+            .and_then(|before| before.rfind('\n'))
+            .map_or(0, |index| index.saturating_add(1));
+        let line_end = content
+            .get(cursor..)
+            .and_then(|after| after.find('\n'))
+            .map_or(content.len(), |index| cursor.saturating_add(index));
+        let line = content.get(line_start..line_end)?.to_owned();
+        Some((line, line_start, cursor.saturating_sub(line_start)))
+    }
+
+    /// Recomputes the `[[`, `![[` or `#` suggestion list for the caret.
+    fn refresh_suggestions(&mut self, cx: &Context<Self>) {
+        match self.compute_suggestions(cx) {
+            Some(next) => self.suggest_popover.set_rows(next),
+            None => self.suggest_popover.clear(),
+        }
+    }
+
+    /// Returns the suggestion rows for the caret, if a suggester fired.
+    fn compute_suggestions(&self, cx: &Context<Self>) -> Option<Vec<Suggestion>> {
+        let (line, _, column) = self.suggest_line(cx)?;
+        let triggered = suggest::trigger(&line, column)?;
+        let index = self.session.index()?;
+        let source = self
+            .session
+            .active_note()
+            .and_then(|note| index.note(note))
+            .map(|note| note.path().clone())?;
+        let vault = SuggestVault {
+            index,
+            source: &source,
+        };
+        Some(suggest::suggestions(&triggered, &vault))
+    }
+
+    /// Accepts the selected suggestion, or performs the key's normal editor
+    /// action when no suggestion popup is open.
+    fn accept_suggestion(&mut self, accept: SuggestAcceptKind, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        if self.suggest_popover.is_empty() {
+            let text = match accept {
+                SuggestAcceptKind::Inside => self.session.vault_settings().map_or_else(
+                    || "    ".to_owned(),
+                    crate::backend::VaultSettings::editor_indent,
+                ),
+                SuggestAcceptKind::Whole | SuggestAcceptKind::Typed => "\n".to_owned(),
+            };
+            self.editor
+                .update(cx, |editor, cx| editor.insert_text(&text, cx));
+            return;
+        }
+        self.accept_suggestion_at(self.suggest_popover.selected(), accept, cx);
+    }
+
+    /// Accepts the suggestion at `index`.
+    fn accept_suggestion_at(
+        &mut self,
+        index: usize,
+        accept: SuggestAcceptKind,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((line, line_start, column)) = self.suggest_line(cx) else {
+            return;
+        };
+        let Some(triggered) = suggest::trigger(&line, column) else {
+            return;
+        };
+        let Some(item) = self.suggest_popover.row(index).map(|row| row.item.clone()) else {
+            return;
+        };
+        let Some(vault_index) = self.session.index() else {
+            return;
+        };
+        let Some(source) = self
+            .session
+            .active_note()
+            .and_then(|note| vault_index.note(note))
+            .map(|note| note.path().clone())
+        else {
+            return;
+        };
+        let settings = self.session.vault_settings();
+        let options = SuggestOptions {
+            format: LinkFormat::from_config(
+                settings.and_then(|settings| settings.app.new_link_format.as_deref()),
+            ),
+            markdown_links: settings
+                .and_then(|settings| settings.app.use_markdown_links)
+                .unwrap_or(false),
+        };
+        let vault = SuggestVault {
+            index: vault_index,
+            source: &source,
+        };
+        let insertion = suggest::insert(&triggered, &item, accept, &vault, options);
+        let start = line_start.saturating_add(triggered.range.start);
+        let end = line_start
+            .saturating_add(triggered.range.end)
+            .saturating_add(insertion.consume);
+        let cursor = start.saturating_add(insertion.cursor);
+        self.editor.update(cx, |editor, cx| {
+            editor.replace_text_at(start..end, &insertion.text, cx);
+            editor.set_selection(cursor, cursor, cx);
+        });
+        self.suggest_popover.clear();
+        cx.notify();
+    }
+
+    /// Moves the selected suggestion, or the caret when no popup is open.
+    fn move_suggestion(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if self.suggest_popover.is_empty() {
+            self.move_caret_vertically(delta, cx);
+            return;
+        }
+        self.suggest_popover.select(delta);
+        cx.notify();
+    }
+
+    /// Moves the caret one line up or down.
+    fn move_caret_vertically(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let position = editor.cursor_position();
+        let content = editor.content();
+        let line_count = u32::try_from(content.lines().count().max(1)).unwrap_or(u32::MAX);
+        let line = if delta < 0 {
+            position.line.saturating_sub(1).max(1)
+        } else {
+            position.line.saturating_add(1).min(line_count)
+        };
+        let target = content
+            .lines()
+            .nth(usize::try_from(line.saturating_sub(1)).unwrap_or(0))
+            .unwrap_or_default();
+        let column = u32::try_from(target.chars().count().saturating_add(1))
+            .unwrap_or(u32::MAX)
+            .min(position.column.max(1));
+        self.editor.update(cx, |editor, cx| {
+            editor.set_cursor_position(painit_core::CursorPosition { line, column }, cx);
+        });
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------
+    // Click handlers
+    // ------------------------------------------------------------------
+
+    fn open_vault_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.welcome_input.read(cx).content().to_owned();
+        self.begin_open_vault(PathBuf::from(path), cx);
+    }
+
+    fn save_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.save_active(cx);
+    }
+
+    fn preview_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_preview(cx);
+    }
+
+    fn palette_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(PaletteMode::Commands, cx);
+    }
+
+    fn quick_switch_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_palette(PaletteMode::Notes, cx);
+    }
+
+    fn settings_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(cx);
+    }
+
+    fn new_note_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_dialog(DialogMode::NewNote, cx);
+    }
+
+    fn find_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find(FindFocus::Find, cx);
+    }
+
+    fn replace_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find(FindFocus::Replace, cx);
+    }
+
+    fn sidebar_files_clicked(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_tab = SidebarTab::Files;
+        self.redirect_sidebar_focus(window, cx);
+        cx.notify();
+    }
+
+    fn sidebar_search_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_tab = SidebarTab::Search;
+        self.pending_focus = Some(FocusTarget::Search);
+        cx.notify();
+    }
+
+    fn sidebar_tags_clicked(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_tab = SidebarTab::Tags;
+        self.redirect_sidebar_focus(window, cx);
+        cx.notify();
+    }
+
+    fn sidebar_bookmarks_clicked(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_tab = SidebarTab::Bookmarks;
+        self.redirect_sidebar_focus(window, cx);
+        cx.notify();
+    }
+
+    fn close_settings_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlay = Overlay::None;
+        self.pending_focus = Some(self.note_focus_target());
+        cx.notify();
+    }
+
+    fn cancel_dialog_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlay = Overlay::None;
+        self.pending_focus = Some(self.note_focus_target());
+        cx.notify();
+    }
+
+    fn confirm_unsaved_save(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(action) = self.pending_unsaved_action() else {
+            return;
+        };
+        self.commit_active_preedit(cx);
+        self.overlay = Overlay::None;
+        match action {
+            UnsavedAction::CloseTab { tab, note } => {
+                if self.canvas_views.contains_key(&note) || self.bases_views.contains_key(&note) {
+                    if self.save_external(&note, cx) {
+                        let closed_kind = if self.loaded_tab == Some(tab) {
+                            ClosedTabKind::Active
+                        } else {
+                            ClosedTabKind::Background
+                        };
+                        let _removed = self.session.close_tab(tab);
+                        self.finish_close_tab(&note, closed_kind, cx);
+                        self.status = "Saved and closed tab".to_owned();
+                    }
+                    if self.pending_focus.is_none() {
+                        self.pending_focus = Some(self.note_focus_target());
+                    }
+                    cx.notify();
+                    return;
+                }
+                let _snapshotted = self.session.save_recovery_snapshot(&note);
+                match self.session.save_note(&note, SaveMode::CheckConflict) {
+                    Ok(SaveOutcome::Saved(_)) => {
+                        let closed_kind = if self.loaded_tab == Some(tab) {
+                            ClosedTabKind::Active
+                        } else {
+                            ClosedTabKind::Background
+                        };
+                        let _removed = self.session.close_tab(tab);
+                        self.finish_close_tab(&note, closed_kind, cx);
+                        self.status = "Saved and closed tab".to_owned();
+                    }
+                    Ok(SaveOutcome::Conflict {
+                        path,
+                        kind,
+                        expected,
+                        observed,
+                    }) => {
+                        self.queue_conflict(
+                            ConflictNotice {
+                                note,
+                                path,
+                                kind,
+                                expected,
+                                observed,
+                            },
+                            cx,
+                        );
+                    }
+                    Err(error) => self.status = error.to_string(),
+                }
+            }
+            UnsavedAction::CloseWindow => {
+                if self.save_all_dirty_notes(cx) {
+                    window.remove_window();
+                }
+            }
+            UnsavedAction::OpenVault(path) => {
+                if self.save_all_dirty_notes(cx) {
+                    self.start_open_vault(path, cx);
+                }
+            }
+        }
+        if self.conflict.is_none() && self.pending_focus.is_none() {
+            self.pending_focus = Some(self.note_focus_target());
+        }
+        cx.notify();
+    }
+
+    fn save_all_dirty_notes(&mut self, cx: &mut Context<Self>) -> bool {
+        let dirty_external: Vec<NoteId> = self
+            .canvas_views
+            .iter()
+            .filter(|(_, view)| view.read(cx).is_dirty())
+            .map(|(note, _)| note.clone())
+            .chain(
+                self.bases_views
+                    .iter()
+                    .filter(|(_, view)| view.read(cx).is_dirty())
+                    .map(|(note, _)| note.clone()),
+            )
+            .collect();
+        for note in dirty_external {
+            if !self.save_external(&note, cx) {
+                return false;
+            }
+        }
+        for note in self.session.dirty_notes() {
+            let _snapshotted = self.session.save_recovery_snapshot(&note);
+            match self.session.save_note(&note, SaveMode::CheckConflict) {
+                Ok(SaveOutcome::Saved(_)) => {}
+                Ok(SaveOutcome::Conflict {
+                    path,
+                    kind,
+                    expected,
+                    observed,
+                }) => {
+                    self.queue_conflict(
+                        ConflictNotice {
+                            note,
+                            path,
+                            kind,
+                            expected,
+                            observed,
+                        },
+                        cx,
+                    );
+                    return false;
+                }
+                Err(error) => {
+                    self.status = error.to_string();
+                    return false;
+                }
+            }
+        }
+        !self.has_unsaved_changes()
+    }
+
+    fn confirm_unsaved_discard(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(action) = self.pending_unsaved_action() else {
+            return;
+        };
+        self.overlay = Overlay::None;
+        match action {
+            UnsavedAction::CloseTab { tab, note } => {
+                self.session.discard_draft(&note);
+                self.note_histories.remove(&note);
+                self.preview_cache.remove(&note);
+                let closed_kind = if self.loaded_tab == Some(tab) {
+                    ClosedTabKind::Active
+                } else {
+                    ClosedTabKind::Background
+                };
+                let _removed = self.session.close_tab(tab);
+                self.finish_close_tab(&note, closed_kind, cx);
+                self.status = "Discarded changes and closed tab".to_owned();
+            }
+            UnsavedAction::CloseWindow => {
+                self.session.discard_all_drafts();
+                self.note_histories.clear();
+                self.preview_cache.clear();
+                self.conflict = None;
+                self.pending_conflicts.clear();
+                window.remove_window();
+            }
+            UnsavedAction::OpenVault(path) => {
+                self.session.discard_all_drafts();
+                self.note_histories.clear();
+                self.preview_cache.clear();
+                self.start_open_vault(path, cx);
+            }
+        }
+        if self.conflict.is_none() && self.pending_focus.is_none() {
+            self.pending_focus = Some(self.note_focus_target());
+        }
+        cx.notify();
+    }
+
+    fn confirm_unsaved_cancel(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
+        self.overlay = Overlay::None;
+        self.pending_focus = Some(self.note_focus_target());
+        self.status = self.session.status().to_owned();
+        cx.notify();
+    }
+
+    fn pending_unsaved_action(&self) -> Option<UnsavedAction> {
+        match self.overlay.clone() {
+            Overlay::ConfirmUnsaved(action) => Some(action),
+            _ => None,
+        }
+    }
+
+    /// Returns whether any open draft has unsaved edits.
+    #[must_use]
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.session.has_dirty_notes() || !self.dirty_externals.is_empty()
+    }
+
+    /// Returns whether an external-edit conflict dialog is currently active.
+    #[must_use]
+    pub const fn has_active_conflict(&self) -> bool {
+        self.conflict.is_some()
+    }
+
+    /// Shows the confirmation dialog before the window is closed.
+    pub fn request_close_window(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
+        if !self.has_unsaved_changes() {
+            return;
+        }
+        self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::CloseWindow);
+        self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
+        self.status = "Save changes before closing?".to_owned();
+        cx.notify();
+    }
+
+    fn confirm_dialog_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let content = self.dialog_input.read(cx).content().to_owned();
+        self.submit_dialog(content, cx);
+    }
+
+    fn confirm_create_link_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = match self.overlay.clone() {
+            Overlay::CreateLink(target) => target,
+            _ => return,
+        };
+        let candidate = if target.ends_with(".md") {
+            target
+        } else {
+            format!("{target}.md")
+        };
+        match NotePath::parse(&candidate) {
+            Ok(path) => self.create_note(path, cx),
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+            }
+        }
+    }
+
+    fn close_find_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.find_visible = false;
+        self.pending_focus = Some(self.note_focus_target());
+        cx.notify();
+    }
+
+    fn find_next_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.find_next(cx);
+    }
+
+    fn replace_one_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_current(cx);
+    }
+
+    fn replace_all_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_all(cx);
+    }
+
+    // ------------------------------------------------------------------
+    // Rendering helpers
+    // ------------------------------------------------------------------
+
+    fn action_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .id(id)
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(RADIUS_S))
+            .text_size(px(FONT_UI_SMALL))
+            .text_color(theme.muted)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+            .on_click(handler)
+            .child(label.into())
+            .into_any_element()
+    }
+
+    fn sidebar_tab_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        state: TabState,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let active = state == TabState::Active;
+        div()
+            .id(id)
+            .px(px(8.0))
+            .py(px(3.0))
+            .rounded(px(RADIUS_S))
+            .text_size(px(FONT_UI_SMALL))
+            .text_color(if active {
+                theme.foreground
+            } else {
+                theme.muted
+            })
+            .bg(if active { theme.panel_alt } else { theme.panel })
+            .cursor_pointer()
+            .on_click(handler)
+            .child(label)
+            .into_any_element()
+    }
+
+    fn file_tree_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let Some(row) = self.sidebar_cache.file_tree.rows.get(index) else {
+            return div().into_any_element();
+        };
+        match row {
+            FileTreeRow::Directory(directory) => {
+                let target = directory.clone();
+                div()
+                    .id(SharedString::from(format!("file-dir-{directory}")))
+                    .min_h(px(ROW_HEIGHT))
+                    .mb(px(ROW_GAP))
+                    .flex()
+                    .items_center()
+                    .py(px(4.0))
+                    .px(px(8.0))
+                    .rounded(px(RADIUS_M))
+                    .text_size(px(FONT_UI_SMALL))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.muted)
+                    .on_drop(cx.listener(move |this, drag: &FileDrag, _window, cx| {
+                        this.move_note_to_directory(&drag.note, &target, cx);
+                    }))
+                    .drag_over::<FileDrag>(move |style, _drag, _window, _cx| style.bg(theme.hover))
+                    .child(directory.clone())
+                    .into_any_element()
+            }
+            FileTreeRow::Note { path, note, title } => {
+                let target = note.clone();
+                let menu_target = note.clone();
+                let drag_target = note.clone();
+                let selected = self.file_selection.as_ref() == Some(note);
+                div()
+                    .id(SharedString::from(format!("file-{}", path.as_str())))
+                    .min_h(px(ROW_HEIGHT))
+                    .mb(px(ROW_GAP))
+                    .flex()
+                    .items_center()
+                    .pl(px(24.0))
+                    .pr(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(RADIUS_M))
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(if selected {
+                        theme.foreground
+                    } else {
+                        theme.muted
+                    })
+                    .bg(if selected {
+                        theme.selected
+                    } else {
+                        theme.panel
+                    })
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    .on_click(cx.listener(move |this, _event, window, cx| {
+                        this.file_selection = Some(target.clone());
+                        window.focus(&this.file_tree_focus, cx);
+                        this.open_note(target.clone(), cx);
+                    }))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.file_selection = Some(menu_target.clone());
+                            this.overlay = Overlay::FileMenu(menu_target.clone());
+                            this.pending_focus = Some(FocusTarget::Workspace);
+                            cx.notify();
+                        }),
+                    )
+                    .on_drag(
+                        FileDrag {
+                            note: drag_target,
+                            label: title.clone().into(),
+                        },
+                        move |drag, _offset, _window, cx| {
+                            cx.new(|_| FileDragGhost {
+                                label: drag.label.clone(),
+                                theme,
+                            })
+                        },
+                    )
+                    .child(title.clone())
+                    .into_any_element()
+            }
+            FileTreeRow::External {
+                path,
+                note,
+                title,
+                canvas,
+            } => {
+                let target = note.clone();
+                let file = PathBuf::from(path);
+                let selected = self.file_selection.as_ref() == Some(note);
+                let label = if *canvas {
+                    format!("▦ {title}")
+                } else {
+                    format!("▤ {title}")
+                };
+                div()
+                    .id(SharedString::from(format!("file-{path}")))
+                    .min_h(px(ROW_HEIGHT))
+                    .mb(px(ROW_GAP))
+                    .flex()
+                    .items_center()
+                    .pl(px(24.0))
+                    .pr(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(RADIUS_M))
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(if selected {
+                        theme.foreground
+                    } else {
+                        theme.muted
+                    })
+                    .bg(if selected {
+                        theme.selected
+                    } else {
+                        theme.panel
+                    })
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    .on_click(cx.listener(move |this, _event, window, cx| {
+                        this.file_selection = Some(target.clone());
+                        window.focus(&this.file_tree_focus, cx);
+                        this.open_external(file.clone(), cx);
+                    }))
+                    .child(label)
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let vault = self
+            .session
+            .vault()
+            .map_or_else(|| "No vault".to_owned(), |vault| vault.name().to_owned());
+        let note = self
+            .session
+            .active_note()
+            .and_then(|note| self.session.index().and_then(|index| index.note(note)))
+            .map_or_else(String::new, |note| note.path().as_str().to_owned());
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .h(px(HEADER_HEIGHT))
+            .px(px(12.0))
+            .bg(theme.panel)
+            .border_b_1()
+            .border_color(theme.divider)
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.accent)
+                    .child("painit"),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child(vault),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.faint)
+                    .child(note),
+            )
+            .child(self.action_button("tool-open", "Open", cx.listener(Self::open_vault_clicked)))
+            .child(self.action_button("tool-new", "New", cx.listener(Self::new_note_clicked)))
+            .child(self.action_button("tool-save", "Save", cx.listener(Self::save_clicked)))
+            .child(self.action_button(
+                "tool-preview",
+                "Preview",
+                cx.listener(Self::preview_clicked),
+            ))
+            .child(self.action_button(
+                "tool-palette",
+                "Palette",
+                cx.listener(Self::palette_clicked),
+            ))
+            .child(self.action_button(
+                "tool-switch",
+                "Switch",
+                cx.listener(Self::quick_switch_clicked),
+            ))
+            .child(self.action_button("tool-find", "Find", cx.listener(Self::find_clicked)))
+            .child(self.action_button(
+                "tool-replace",
+                "Replace",
+                cx.listener(Self::replace_clicked),
+            ))
+            .child(self.action_button(
+                "tool-settings",
+                "Settings",
+                cx.listener(Self::settings_clicked),
+            ))
+            .into_any_element()
+    }
+
+    fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let mut body = div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .bg(theme.background);
+        if self.left_visible {
+            body = body.child(self.render_left_sidebar(cx));
+        }
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(200.0))
+                .min_h(px(0.0))
+                .child(self.render_pane_tree(cx)),
+        );
+        if self.right_visible {
+            body = body.child(self.render_right_sidebar(cx));
+        }
+        body.into_any_element()
+    }
+
+    fn render_left_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let mut sidebar = div()
+            .flex()
+            .flex_col()
+            .w(px(SIDEBAR_WIDTH))
+            .min_w(px(200.0))
+            .h_full()
+            .bg(theme.panel)
+            .border_r_1()
+            .border_color(theme.divider)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(2.0))
+                    .h(px(HEADER_HEIGHT))
+                    .px(px(8.0))
+                    .border_b_1()
+                    .border_color(theme.divider)
+                    .child(self.sidebar_tab_button(
+                        "sidebar-files",
+                        "Files",
+                        if self.sidebar_tab == SidebarTab::Files {
+                            TabState::Active
+                        } else {
+                            TabState::Inactive
+                        },
+                        cx.listener(Self::sidebar_files_clicked),
+                    ))
+                    .child(self.sidebar_tab_button(
+                        "sidebar-search",
+                        "Search",
+                        if self.sidebar_tab == SidebarTab::Search {
+                            TabState::Active
+                        } else {
+                            TabState::Inactive
+                        },
+                        cx.listener(Self::sidebar_search_clicked),
+                    ))
+                    .child(self.sidebar_tab_button(
+                        "sidebar-tags",
+                        "Tags",
+                        if self.sidebar_tab == SidebarTab::Tags {
+                            TabState::Active
+                        } else {
+                            TabState::Inactive
+                        },
+                        cx.listener(Self::sidebar_tags_clicked),
+                    ))
+                    .child(self.sidebar_tab_button(
+                        "sidebar-bookmarks",
+                        "Marks",
+                        if self.sidebar_tab == SidebarTab::Bookmarks {
+                            TabState::Active
+                        } else {
+                            TabState::Inactive
+                        },
+                        cx.listener(Self::sidebar_bookmarks_clicked),
+                    )),
+            );
+        let content = match self.sidebar_tab {
+            SidebarTab::Files => self.render_file_tree(cx),
+            SidebarTab::Search => self.render_search(cx),
+            SidebarTab::Tags => self.render_tags(cx),
+            SidebarTab::Bookmarks => self.render_bookmarks(cx),
+        };
+        sidebar = sidebar.child(content);
+        sidebar.into_any_element()
+    }
+
+    fn schedule_search_debounce(&mut self, query: String, cx: &mut Context<Self>) {
+        if query.is_empty() {
+            self.commit_search_query(query, cx);
+            return;
+        }
+        self.search_debounce_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEARCH_DEBOUNCE_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                this.search_query = query;
+                this.search_debounce_task = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn commit_search_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.search_debounce_task = None;
+        if self.search_query != query {
+            self.search_query = query;
+            cx.notify();
+        }
+    }
+
+    fn refresh_sidebar_cache(&mut self) {
+        let index_key = IndexCacheKey::from_vault_key(self.session.cache_key());
+        if self.left_visible {
+            match self.sidebar_tab {
+                SidebarTab::Files => {
+                    if self.sidebar_cache.file_tree.key != Some(index_key) {
+                        let mut groups: BTreeMap<String, Vec<FileTreeRow>> = BTreeMap::new();
+                        for path in self.session.note_paths() {
+                            let parent = path.parent().unwrap_or_default().to_owned();
+                            let note = NoteId::from_path(&path);
+                            let title = self
+                                .session
+                                .index()
+                                .and_then(|index| index.note(&note))
+                                .map_or_else(
+                                    || path.file_stem().to_owned(),
+                                    |indexed| indexed.title().to_owned(),
+                                );
+                            groups.entry(parent).or_default().push(FileTreeRow::Note {
+                                path,
+                                note,
+                                title,
+                            });
+                        }
+                        if let Some(index) = self.session.index() {
+                            for attachment in index.attachments() {
+                                let path = std::path::Path::new(attachment);
+                                let Some(kind) = external_kind(path) else {
+                                    continue;
+                                };
+                                let Ok(note) = NoteId::new(attachment.to_owned()) else {
+                                    continue;
+                                };
+                                let title = path.file_stem().map_or_else(
+                                    || attachment.to_owned(),
+                                    |stem| stem.to_string_lossy().into_owned(),
+                                );
+                                let parent = path
+                                    .parent()
+                                    .map(|parent| parent.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                groups
+                                    .entry(parent)
+                                    .or_default()
+                                    .push(FileTreeRow::External {
+                                        path: attachment.to_owned(),
+                                        note,
+                                        title,
+                                        canvas: kind == ExternalKind::Canvas,
+                                    });
+                            }
+                        }
+                        let mut rows = Vec::new();
+                        for (directory, mut entries) in groups {
+                            entries.sort_by_key(file_tree_row_title);
+                            if !directory.is_empty() {
+                                rows.push(FileTreeRow::Directory(directory));
+                            }
+                            rows.extend(entries);
+                        }
+                        self.sidebar_cache.file_tree.rows = rows;
+                        self.sidebar_cache.file_tree.key = Some(index_key);
+                    }
+                }
+                SidebarTab::Search => {
+                    let search_key = SearchCacheKey {
+                        index: index_key,
+                        query: self.search_query.clone(),
+                        tag_filter: self.tag_filter.clone(),
+                    };
+                    if self.sidebar_cache.search.key.as_ref() != Some(&search_key) {
+                        let mut query = FullTextQuery::new(search_key.query.clone()).with_limit(50);
+                        if let Some(tag) = &search_key.tag_filter {
+                            query = query.with_tag(tag);
+                        }
+                        self.sidebar_cache.search.hits = self.session.search_full_text(&query);
+                        self.sidebar_cache.search.key = Some(search_key);
+                    }
+                }
+                SidebarTab::Tags => {
+                    if self.sidebar_cache.tags.key != Some(index_key) {
+                        let tags = self.session.tags();
+                        self.sidebar_cache.tags.tree = tag_tree(tags.iter().cloned());
+                        self.sidebar_cache.tags.tags = tags;
+                        self.sidebar_cache.tags.key = Some(index_key);
+                    }
+                }
+                SidebarTab::Bookmarks => {}
+            }
+        }
+
+        let active = self.session.active_note().cloned();
+        match active.as_ref() {
+            Some(note) => {
+                let key = BacklinkCacheKey {
+                    index: index_key,
+                    note: note.clone(),
+                };
+                if self.sidebar_cache.backlinks.key.as_ref() != Some(&key) {
+                    self.sidebar_cache.backlinks.backlinks = self.session.backlinks(note);
+                    self.sidebar_cache.backlinks.key = Some(key);
+                }
+                let revision = self.session.note_revision(note);
+                let mention_key = MentionCacheKey {
+                    index: index_key,
+                    note: note.clone(),
+                    revision,
+                };
+                if self.sidebar_cache.mentions.key.as_ref() != Some(&mention_key) {
+                    if let Some(index) = self.session.index() {
+                        self.sidebar_cache.mentions.incoming = unlinked_incoming(index, note);
+                        self.sidebar_cache.mentions.outgoing = unlinked_outgoing(index, note);
+                    }
+                    self.sidebar_cache.mentions.key = Some(mention_key);
+                }
+                let stale_document = self
+                    .pane_document
+                    .as_ref()
+                    .is_none_or(|cached| cached.note != *note || cached.revision != revision);
+                if stale_document && let Some(content) = self.session.note_content(note) {
+                    let title = self
+                        .session
+                        .note_title(note)
+                        .unwrap_or_else(|| note.as_str());
+                    let document = painit_core::Document::parse(content, title);
+                    self.pane_document = Some(PaneDocument {
+                        note: note.clone(),
+                        revision,
+                        rows: property_rows(&document.frontmatter),
+                        outline: outline(&document),
+                    });
+                }
+            }
+            None => {
+                self.sidebar_cache.backlinks.key = None;
+                self.sidebar_cache.backlinks.backlinks.clear();
+                self.sidebar_cache.mentions.key = None;
+                self.sidebar_cache.mentions.incoming = MentionSection::default();
+                self.sidebar_cache.mentions.outgoing.clear();
+                self.pane_document = None;
+            }
+        }
+    }
+
+    fn refresh_preview_cache(&mut self) {
+        self.preview_cache
+            .retain(|note, _| self.session.note_revision(note) != 0);
+        let mut visible_notes = Vec::new();
+        collect_preview_notes(self.session.workspace(), &mut visible_notes);
+        for note in visible_notes {
+            let revision = self.session.note_revision(&note);
+            if revision == 0 {
+                continue;
+            }
+            let needs_parse = self
+                .preview_cache
+                .get(&note)
+                .is_none_or(|cached| cached.revision != revision);
+            if needs_parse && let Some(content) = self.session.note_content(&note) {
+                let parsed = parse_markdown(content);
+                self.preview_cache
+                    .insert(note, CachedPreview { revision, parsed });
+            }
+        }
+    }
+
+    fn render_file_tree(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let rows = &self.sidebar_cache.file_tree.rows;
+        let mut tree = div()
+            .id("file-tree")
+            .track_focus(&self.file_tree_focus)
+            .key_context("FileTree")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .px(px(8.0))
+            .py(px(6.0));
+        if rows.is_empty() {
+            tree = tree.child(
+                div()
+                    .p(px(8.0))
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child("No Markdown notes"),
+            );
+        } else {
+            let row_count = rows.len();
+            tree = tree.child(
+                uniform_list(
+                    "file-tree-list",
+                    row_count,
+                    cx.processor(
+                        |this: &mut Self, range: std::ops::Range<usize>, _window, cx| {
+                            let mut items = Vec::with_capacity(range.len());
+                            for index in range {
+                                items.push(this.file_tree_row(index, cx));
+                            }
+                            items
+                        },
+                    ),
+                )
+                .flex_1()
+                .min_h(px(0.0)),
+            );
+        }
+        tree.into_any_element()
+    }
+
+    fn render_search(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let hits = &self.sidebar_cache.search.hits;
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .p(px(6.0))
+            .gap(px(4.0))
+            .child(self.search_input.clone());
+        if let Some(tag) = &self.tag_filter {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.accent)
+                            .child(format!("#{tag}")),
+                    )
+                    .child(
+                        div()
+                            .id("clear-tag")
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.muted)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.tag_filter = None;
+                                cx.notify();
+                            }))
+                            .child("clear"),
+                    ),
+            );
+        }
+        let mut results = div()
+            .id("search-results")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .gap(px(2.0));
+        if hits.is_empty() {
+            results = results.child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child(
+                        if self.search_query.is_empty() && self.tag_filter.is_none() {
+                            "Type to search the vault"
+                        } else {
+                            "No matches"
+                        },
+                    ),
+            );
+        }
+        for hit in hits {
+            let note = hit.id.clone();
+            let title = hit.title.clone();
+            let name_ranges = hit.name_ranges.clone();
+            let lines = hit.lines.clone();
+            let field = search_field_label(hit.matched_field);
+            let mut row = div()
+                .id(SharedString::from(format!("search-{}", note.as_str())))
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .p(px(5.0))
+                .rounded(px(RADIUS_M))
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.hover))
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.open_note(note.clone(), cx);
+                }))
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SMALL))
+                        .text_color(theme.foreground)
+                        .child(highlighted_text(&title, &name_ranges, theme.accent)),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.muted)
+                        .child(field),
+                );
+            for line in lines {
+                row = row.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(4.0))
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.muted)
+                        .child(format!("{}:", line.line))
+                        .child(highlighted_text(&line.snippet, &line.ranges, theme.link)),
+                );
+            }
+            results = results.child(row);
+        }
+        panel = panel.child(results);
+        panel.into_any_element()
+    }
+
+    fn render_tags(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let tree = &self.sidebar_cache.tags.tree;
+        let mut list = div()
+            .id("tag-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .overflow_y_scroll()
+            .p(px(6.0))
+            .gap(px(2.0));
+        if tree.is_empty() {
+            list = list.child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child("No tags yet"),
+            );
+        }
+        for node in tree {
+            list = list.children(self.render_tag_node(node, 0, cx));
+        }
+        list.into_any_element()
+    }
+
+    /// Renders one tag tree node and its children.
+    fn render_tag_node(
+        &self,
+        node: &TagNode,
+        depth: usize,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let theme = self.theme;
+        let full = node.full.clone();
+        let mut rows = vec![
+            div()
+                .id(SharedString::from(format!("tag-{}", node.full)))
+                .flex()
+                .flex_row()
+                .justify_between()
+                .pl(px(f32::mul_add(
+                    f32::from(u16::try_from(depth).unwrap_or(0)),
+                    12.0,
+                    6.0,
+                )))
+                .pr(px(6.0))
+                .py(px(3.0))
+                .rounded(px(RADIUS_M))
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.hover))
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.tag_filter = Some(full.clone());
+                    this.sidebar_tab = SidebarTab::Search;
+                    this.pending_focus = Some(FocusTarget::Search);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SMALL))
+                        .text_color(theme.accent)
+                        .child(format!("#{}", node.name)),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.muted)
+                        .child(node.count.to_string()),
+                )
+                .into_any_element(),
+        ];
+        for child in &node.children {
+            rows.extend(self.render_tag_node(child, depth.saturating_add(1), cx));
+        }
+        rows
+    }
+
+    fn render_bookmarks(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let items = self
+            .session
+            .vault_settings()
+            .map_or_else(Vec::new, |settings| settings.bookmarks.items.clone());
+        let rows = bookmark_rows(&items, &self.bookmark_collapsed, "");
+        let mut list = div()
+            .id("bookmark-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .p(px(6.0))
+            .gap(px(1.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .pb(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.muted)
+                            .child("Bookmarks"),
+                    )
+                    .child(self.action_button(
+                        "bookmark-active",
+                        "Bookmark note",
+                        cx.listener(|this, _event, _window, cx| {
+                            this.bookmark_active_note(cx);
+                        }),
+                    )),
+            );
+        if rows.is_empty() {
+            list = list.child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child("Bookmark the active note to keep it here"),
+            );
+        }
+        for row in &rows {
+            list = list.child(self.render_bookmark_row(row, cx));
+        }
+        list.into_any_element()
+    }
+
+    /// Renders one bookmark row.
+    fn render_bookmark_row(&self, row: &BookmarkRow, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let depth = f32::from(u16::try_from(row.depth).unwrap_or(0));
+        let item = row.item.clone();
+        let at = row.at.clone();
+        let key = row.key.clone();
+        let group = item.kind() == "group";
+        let label = item.display_title();
+        let mut line = div()
+            .id(SharedString::from(format!("bookmark-{}", row.key)))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .pl(px(f32::mul_add(depth, 12.0, 6.0)))
+            .pr(px(4.0))
+            .py(px(3.0))
+            .rounded(px(RADIUS_M))
+            .text_size(px(FONT_UI_SMALL))
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover));
+        line = line.child(div().w(px(12.0)).text_color(theme.muted).child(if group {
+            if row.collapsed { "▸" } else { "▾" }
+        } else {
+            bookmark_icon(item.kind())
+        }));
+        if group {
+            line = line
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    if this.bookmark_collapsed.contains(&key) {
+                        this.bookmark_collapsed.remove(&key);
+                    } else {
+                        this.bookmark_collapsed.insert(key.clone());
+                    }
+                    cx.notify();
+                }))
+                .child(div().flex_1().text_color(theme.foreground).child(label));
+        } else {
+            line = line.child(
+                div()
+                    .id(SharedString::from(format!("bookmark-open-{}", row.key)))
+                    .flex_1()
+                    .text_color(theme.foreground)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.open_bookmark(&item, cx);
+                    }))
+                    .child(label),
+            );
+            line = line.child(
+                div()
+                    .id(SharedString::from(format!("bookmark-remove-{}", row.key)))
+                    .px(px(4.0))
+                    .text_color(theme.faint)
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(theme.danger))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.remove_bookmark_at(&at, cx);
+                    }))
+                    .child("×"),
+            );
+        }
+        line.into_any_element()
+    }
+
+    /// Adds the active note to `bookmarks.json`.
+    fn bookmark_active_note(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        let Some(path) = self
+            .session
+            .index()
+            .and_then(|index| index.note(&note))
+            .map(|index| index.path().as_str().to_owned())
+        else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        if self
+            .session
+            .vault_settings()
+            .is_some_and(|settings| settings.bookmarks.has_file(&path))
+        {
+            self.status = "This note is already bookmarked".to_owned();
+            cx.notify();
+            return;
+        }
+        let bookmark = painit_core::Bookmark::file(&path, None, None, now_millis());
+        self.mutate_bookmarks(move |bookmarks| bookmarks.push(bookmark), cx);
+    }
+
+    /// Removes the active note's bookmark.
+    fn remove_active_bookmark(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .session
+            .active_note()
+            .and_then(|note| self.session.index().and_then(|index| index.note(note)))
+            .map(|index| index.path().as_str().to_owned())
+        else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        self.mutate_bookmarks(
+            move |bookmarks| {
+                let _removed = bookmarks.remove_last_file(&path);
+            },
+            cx,
+        );
+    }
+
+    /// Removes the bookmark at an index path.
+    fn remove_bookmark_at(&mut self, at: &[usize], cx: &mut Context<Self>) {
+        let at = at.to_vec();
+        self.mutate_bookmarks(
+            move |bookmarks| {
+                let _removed = bookmarks.remove_at(&at);
+            },
+            cx,
+        );
+    }
+
+    /// Applies one bookmark change and writes `bookmarks.json`.
+    fn mutate_bookmarks(
+        &mut self,
+        mutate: impl FnOnce(&mut painit_core::Bookmarks),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        };
+        mutate(&mut settings.bookmarks);
+        match self.session.update_vault_settings(settings) {
+            Ok(()) => self.status = "Saved bookmarks".to_owned(),
+            Err(error) => self.status = format!("Could not save bookmarks: {error}"),
+        }
+        cx.notify();
+    }
+
+    /// Opens a bookmark's target.
+    fn open_bookmark(&mut self, bookmark: &painit_core::Bookmark, cx: &mut Context<Self>) {
+        match bookmark.kind() {
+            "file" => {
+                let Some(path) = bookmark.path().and_then(|path| NotePath::parse(path).ok()) else {
+                    self.status = "Bookmark path is invalid".to_owned();
+                    cx.notify();
+                    return;
+                };
+                self.open_note(NoteId::from_path(&path), cx);
+            }
+            "search" => {
+                let query = bookmark.query().unwrap_or_default().to_owned();
+                self.search_input
+                    .update(cx, |input, cx| input.load_content(query.clone(), cx));
+                self.search_query = query;
+                self.sidebar_tab = SidebarTab::Search;
+                self.left_visible = true;
+                self.pending_focus = Some(FocusTarget::Search);
+                cx.notify();
+            }
+            "url" => {
+                self.status = format!("Bookmarked URL: {}", bookmark.url().unwrap_or_default());
+                cx.notify();
+            }
+            "folder" => {
+                self.status = format!("Bookmarked folder: {}", bookmark.path().unwrap_or_default());
+                cx.notify();
+            }
+            "graph" => {
+                self.status = "Graph view is not available yet".to_owned();
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    fn render_right_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let mut sidebar = div()
+            .id("right-sidebar")
+            .flex()
+            .flex_col()
+            .w(px(SIDEBAR_WIDTH))
+            .min_w(px(220.0))
+            .h_full()
+            .bg(theme.panel)
+            .border_l_1()
+            .border_color(theme.divider)
+            .overflow_y_scroll()
+            .p(px(8.0))
+            .gap(px(8.0));
+
+        sidebar = sidebar
+            .child(self.render_properties())
+            .child(self.render_outline(cx))
+            .child(self.render_backlink_sections(cx));
+
+        for panel in &self.plugin_panels {
+            sidebar = sidebar.child(self.render_plugin_panel(panel, cx));
+        }
+        if !self.plugin_diagnostics.is_empty() {
+            sidebar = sidebar.child(div().flex().flex_col().gap(px(2.0)).children(
+                self.plugin_diagnostics.iter().map(|diagnostic| {
+                    div()
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.danger)
+                        .child(diagnostic.clone())
+                }),
+            ));
+        }
+        if !self.watcher_diagnostics.is_empty() {
+            sidebar = sidebar
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.danger)
+                        .child("Vault watcher"),
+                )
+                .child(div().flex().flex_col().gap(px(2.0)).children(
+                    self.watcher_diagnostics.iter().map(|diagnostic| {
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.danger)
+                            .child(diagnostic.clone())
+                    }),
+                ));
+        }
+        sidebar.into_any_element()
+    }
+
+    fn render_properties(&self) -> AnyElement {
+        let theme = self.theme;
+        let rows = self
+            .pane_document
+            .as_ref()
+            .map_or(&[][..], |document| document.rows.as_slice());
+        if rows.is_empty() {
+            return div().into_any_element();
+        }
+        let mut section = div()
+            .id("properties-pane")
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.muted)
+                    .child("Properties"),
+            );
+        for row in rows {
+            section = section.child(
+                div()
+                    .id(SharedString::from(format!("property-{}", row.key)))
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(6.0))
+                    .px(px(4.0))
+                    .py(px(2.0))
+                    .rounded(px(RADIUS_S))
+                    .hover(|style| style.bg(theme.hover))
+                    .child(
+                        div()
+                            .w(px(82.0))
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.muted)
+                            .child(row.key.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.foreground)
+                            .child(row.value.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.faint)
+                            .child(row.kind),
+                    ),
+            );
+        }
+        section.into_any_element()
+    }
+
+    fn render_outline(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let entries = self
+            .pane_document
+            .as_ref()
+            .map_or(&[][..], |document| document.outline.as_slice());
+        if entries.is_empty() {
+            return div().into_any_element();
+        }
+        let mut section = div()
+            .id("outline-pane")
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.muted)
+                    .child("Outline"),
+            );
+        for entry in entries {
+            let line = entry.line;
+            let indent = f32::from(entry.level.saturating_sub(1)) * 12.0;
+            section = section.child(
+                div()
+                    .id(SharedString::from(format!("outline-{line}")))
+                    .pl(px(4.0 + indent))
+                    .pr(px(4.0))
+                    .py(px(2.0))
+                    .rounded(px(RADIUS_S))
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(if entry.level <= 1 {
+                        theme.foreground
+                    } else {
+                        theme.muted
+                    })
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.jump_to_heading(line, cx);
+                    }))
+                    .child(entry.text.clone()),
+            );
+        }
+        section.into_any_element()
+    }
+
+    /// Moves the editor caret to a one-based source line.
+    fn jump_to_heading(&mut self, line: u32, cx: &mut Context<Self>) {
+        if let Some(tab) = self.session.workspace().focused_tab().map(Tab::id)
+            && let Some(tab) = self.session.workspace_mut().tab_mut(tab)
+            && tab.view() != ViewMode::Source
+        {
+            tab.set_view(ViewMode::Source);
+        }
+        self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+        self.editor.update(cx, |editor, cx| {
+            editor.set_cursor_position(painit_core::CursorPosition { line, column: 1 }, cx);
+        });
+        self.pending_focus = Some(FocusTarget::Editor);
+        cx.notify();
+    }
+
+    fn render_backlink_sections(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let Some(note) = self.session.active_note().cloned() else {
+            return div().into_any_element();
+        };
+        let backlinks = self.sidebar_cache.backlinks.backlinks.clone();
+        let mentions = self.sidebar_cache.mentions.incoming.clone();
+        let outgoing_unlinked = self.sidebar_cache.mentions.outgoing.clone();
+        let links = self
+            .session
+            .index()
+            .and_then(|index| index.outgoing_links(&note).ok())
+            .unwrap_or_default();
+        let mut section = div().id("backlink-pane").flex().flex_col().gap(px(2.0));
+
+        section = section.child(section_header(
+            &format!("Linked mentions ({})", backlinks.len()),
+            &theme,
+        ));
+        if backlinks.is_empty() {
+            section = section.child(empty_hint("No incoming links", &theme));
+        }
+        for backlink in &backlinks {
+            section = section.child(self.backlink_row(backlink, cx));
+        }
+
+        section = section.child(section_header(
+            &format!("Unlinked mentions ({})", mentions.count),
+            &theme,
+        ));
+        if mentions.groups.is_empty() {
+            section = section.child(empty_hint("No unlinked mentions", &theme));
+        }
+        for group in &mentions.groups {
+            section = section.child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.accent)
+                    .child(group.label.clone()),
+            );
+            for mention in &group.matches {
+                section = section.child(self.mention_row(&group.note, mention, cx));
+            }
+        }
+
+        section = section.child(section_header(&format!("Links ({})", links.len()), &theme));
+        if links.is_empty() {
+            section = section.child(empty_hint("No outgoing links", &theme));
+        }
+        for (link, target) in links {
+            let written = link_written(link);
+            let resolved = target.and_then(|note| {
+                self.session
+                    .index()
+                    .and_then(|index| index.note(note))
+                    .map(|note| note.path().as_str().to_owned())
+            });
+            let label = resolved.unwrap_or_else(|| written.clone());
+            section = section.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "outgoing-{}:{}",
+                        link.line, link.column
+                    )))
+                    .flex()
+                    .flex_col()
+                    .px(px(4.0))
+                    .py(px(2.0))
+                    .rounded(px(RADIUS_S))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.open_link(written.clone(), cx);
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.link)
+                            .child(label),
+                    ),
+            );
+        }
+
+        section = section.child(section_header(
+            &format!("Unlinked outgoing ({})", outgoing_unlinked.len()),
+            &theme,
+        ));
+        for mention in &outgoing_unlinked {
+            if let Some(target) = &mention.target {
+                section = section.child(self.mention_row(target, mention, cx));
+            }
+        }
+        section.into_any_element()
+    }
+
+    /// One unlinked mention row.
+    fn mention_row(
+        &self,
+        source: &NoteId,
+        mention: &MentionMatch,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let note = source.clone();
+        div()
+            .id(SharedString::from(format!(
+                "mention-{}:{}",
+                source.as_str(),
+                mention.offset
+            )))
+            .px(px(4.0))
+            .py(px(2.0))
+            .rounded(px(RADIUS_S))
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.open_note(note.clone(), cx);
+            }))
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child(highlighted_text(
+                        &mention.text,
+                        &mention.ranges,
+                        theme.accent,
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn backlink_row(&self, backlink: &Backlink, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let note = backlink.source.clone();
+        div()
+            .id(SharedString::from(format!(
+                "backlink-{}",
+                backlink.source.as_str()
+            )))
+            .flex()
+            .flex_col()
+            .p(px(4.0))
+            .rounded(px(RADIUS_M))
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.open_note(note.clone(), cx);
+            }))
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.accent)
+                    .child(format!(
+                        "{}:{}",
+                        backlink.source_path.as_str(),
+                        backlink.line
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child(backlink.snippet.clone()),
+            )
+            .into_any_element()
+    }
+
+    fn render_plugin_panel(&self, panel: &PanelState, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let weak = cx.weak_entity();
+        let plugin = panel.plugin.clone();
+        let on_event: Rc<dyn Fn(UiEvent, &mut App)> = Rc::new(move |event, app| {
+            let plugin = plugin.clone();
+            let _ = weak.update(app, move |this: &mut Self, cx| {
+                this.handle_plugin_event(plugin.clone(), event.clone(), cx);
+            });
+        });
+        let inputs = self.plugin_inputs.clone();
+        let prefix = format!("{}:", panel.plugin.as_str());
+        let render_input: Rc<dyn Fn(&str, &str, Option<&str>) -> AnyElement> =
+            Rc::new(move |id, value, _placeholder| {
+                let key = format!("{prefix}{id}");
+                inputs.get(&key).map_or_else(
+                    || {
+                        div()
+                            .child(SharedString::from(value.to_owned()))
+                            .into_any_element()
+                    },
+                    |entity| entity.clone().into_any_element(),
+                )
+            });
+        let callbacks = DeclarativeCallbacks {
+            on_event,
+            render_input,
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .border_t_1()
+            .border_color(theme.border)
+            .pt(px(6.0))
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.muted)
+                    .child(panel.panel.title.clone()),
+            )
+            .child(render_node(&panel.panel.root, &theme, &callbacks))
+            .into_any_element()
+    }
+
+    // ------------------------------------------------------------------
+    // Panes, tabs, and editor
+    // ------------------------------------------------------------------
+
+    fn render_pane_tree(&self, cx: &mut Context<Self>) -> AnyElement {
+        self.render_pane_node(self.session.workspace().root(), cx)
+    }
+
+    fn render_pane_node(&self, node: &PaneNode, cx: &mut Context<Self>) -> AnyElement {
+        match node {
+            PaneNode::Leaf(pane) => self.render_leaf_pane(pane, cx),
+            PaneNode::Split(split) => {
+                let theme = self.theme;
+                let first = self.render_pane_node(&split.first, cx);
+                let second = self.render_pane_node(&split.second, cx);
+                let container = div()
+                    .flex()
+                    .flex_1()
+                    .size_full()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .gap(px(1.0))
+                    .bg(theme.divider);
+                match split.direction {
+                    SplitAxis::Horizontal => container
+                        .flex_row()
+                        .child(first)
+                        .child(second)
+                        .into_any_element(),
+                    SplitAxis::Vertical => container
+                        .flex_col()
+                        .child(first)
+                        .child(second)
+                        .into_any_element(),
+                }
+            }
+        }
+    }
+
+    fn render_leaf_pane(&self, pane: &Pane, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let focused = pane.id() == self.session.workspace().focused_pane_id();
+        let pane_id = pane.id();
+        let tabs = self.render_tabs(pane, cx);
+        let content = if self.stacked_tabs {
+            self.render_stacked_pane(pane, cx)
+        } else if focused {
+            self.render_editor_area(cx)
+        } else {
+            self.render_static_pane(pane, cx)
+        };
+        div()
+            .id(SharedString::from(format!("pane-{}", pane.id().value())))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(160.0))
+            .min_h(px(0.0))
+            .bg(theme.background)
+            .border_1()
+            .border_color(if focused { theme.divider } else { theme.border })
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
+                    this.focus_pane(pane_id, cx);
+                }),
+            )
+            .child(tabs)
+            .child(content)
+            .into_any_element()
+    }
+
+    fn render_stacked_pane(&self, pane: &Pane, cx: &mut Context<Self>) -> AnyElement {
+        let focused = pane.id() == self.session.workspace().focused_pane_id();
+        let theme = self.theme;
+        if pane.tabs().is_empty() {
+            return div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_color(theme.muted)
+                .child("Empty pane")
+                .into_any_element();
+        }
+        let active = pane.active_tab_id();
+        let mut row = div()
+            .id(SharedString::from(format!("stacked-{}", pane.id().value())))
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_x_scroll();
+        for tab in pane.tabs() {
+            let is_active = active == Some(tab.id());
+            let body = if focused && is_active {
+                self.render_editor_area(cx)
+            } else {
+                self.render_static_tab(tab, cx)
+            };
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "stacked-tab-{}",
+                        tab.id().value()
+                    )))
+                    .flex()
+                    .flex_col()
+                    .w(px(380.0))
+                    .min_w(px(260.0))
+                    .min_h(px(0.0))
+                    .border_r_1()
+                    .border_color(theme.divider)
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(if is_active {
+                                theme.foreground
+                            } else {
+                                theme.muted
+                            })
+                            .bg(if is_active {
+                                theme.selected
+                            } else {
+                                theme.panel
+                            })
+                            .child(tab.title().to_owned()),
+                    )
+                    .child(body),
+            );
+        }
+        row.into_any_element()
+    }
+
+    fn render_tabs(&self, pane: &Pane, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let mut bar = div()
+            .flex()
+            .flex_row()
+            .items_end()
+            .gap(px(2.0))
+            .h(px(HEADER_HEIGHT))
+            .pt(px(6.0))
+            .px(px(8.0))
+            .bg(theme.panel)
+            .border_b_1()
+            .border_color(theme.divider);
+        for tab in pane.tabs() {
+            let active = pane.active_tab_id() == Some(tab.id());
+            let tab_id = tab.id();
+            let note = tab.note().clone();
+            let close_note = note.clone();
+            let pinned = self.pinned_tabs.contains(&tab_id);
+            let title = if tab.is_dirty() {
+                format!("● {}", tab.title())
+            } else {
+                tab.title().to_owned()
+            };
+            bar = bar.child(
+                div()
+                    .id(SharedString::from(format!("tab-{}", tab_id.value())))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .h(px(TAB_HEIGHT))
+                    .px(px(8.0))
+                    .rounded_t(px(TAB_CURVE))
+                    .bg(if active {
+                        theme.background
+                    } else {
+                        theme.panel
+                    })
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(if active {
+                        theme.foreground
+                    } else {
+                        theme.faint
+                    })
+                    .cursor_pointer()
+                    .when(!active, |tab| {
+                        tab.hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    })
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.activate_tab(tab_id, note.clone(), cx);
+                    }))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("pin-{}", tab_id.value())))
+                            .px(px(2.0))
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(if pinned { theme.accent } else { theme.faint })
+                            .cursor_pointer()
+                            .hover(|style| style.text_color(theme.foreground))
+                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                                if this.pinned_tabs.contains(&tab_id) {
+                                    this.pinned_tabs.remove(&tab_id);
+                                } else {
+                                    this.pinned_tabs.insert(tab_id);
+                                }
+                                cx.notify();
+                            }))
+                            .child(if pinned { "⚲" } else { "·" }),
+                    )
+                    .child(title)
+                    .when(!pinned, |tab| {
+                        tab.child(
+                            div()
+                                .id(SharedString::from(format!("close-{}", tab_id.value())))
+                                .px(px(2.0))
+                                .text_size(px(FONT_UI_SMALLER))
+                                .text_color(theme.muted)
+                                .hover(|style| style.text_color(theme.foreground))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _event, _window, cx| {
+                                    this.close_tab(tab_id, &close_note, cx);
+                                }))
+                                .child("×"),
+                        )
+                    }),
+            );
+        }
+        bar = bar.child(
+            div()
+                .id("new-tab")
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(28.0))
+                .mb(px(3.0))
+                .rounded(px(RADIUS_S))
+                .text_size(px(FONT_UI_SMALL))
+                .text_color(theme.muted)
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                .on_click(cx.listener(Self::new_note_clicked))
+                .child("+"),
+        );
+        bar.into_any_element()
+    }
+
+    fn render_editor_area(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let Some(note) = self.session.active_note().cloned() else {
+            return div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_color(theme.muted)
+                .child("Select a note or create a new one")
+                .into_any_element();
+        };
+        if let Some(external) = self.render_external(&note) {
+            return external;
+        }
+        let view = self
+            .session
+            .workspace()
+            .focused_tab()
+            .map_or(ViewMode::Source, Tab::view);
+        let mut area = div().flex().flex_col().flex_1().min_h(px(0.0));
+        if self.find_visible {
+            area = area.child(self.render_find_bar(cx));
+        }
+        let content = match view {
+            ViewMode::Source => {
+                let scroll = self.editor.read(cx).scroll_handle().clone();
+                div()
+                    .id("editor-scroll")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .p(px(16.0))
+                    .child(self.editor.clone())
+                    .into_any_element()
+            }
+            ViewMode::Preview => {
+                let weak = cx.weak_entity();
+                let on_link: LinkHandler = Rc::new(move |target, app| {
+                    let _ = weak.update(app, |this: &mut Self, cx| this.open_link(target, cx));
+                });
+                let empty = ParsedMarkdown::default();
+                let parsed = self
+                    .preview_cache
+                    .get(&note)
+                    .map_or(&empty, |cached| &cached.parsed);
+                div()
+                    .id("preview-scroll")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .child(self.render_preview_markdown(parsed, &note, &theme, &on_link))
+                    .into_any_element()
+            }
+        };
+        let mut content = content;
+        if !self.suggest_popover.is_empty() {
+            content = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.0))
+                .child(content)
+                .child(self.suggest_popover.render(&self.theme, {
+                    let weak = cx.weak_entity();
+                    Rc::new(move |index: usize, app: &mut App| {
+                        let _ = weak.update(app, move |this: &mut Self, cx| {
+                            this.accept_suggestion_at(index, SuggestAcceptKind::Whole, cx);
+                        });
+                    })
+                }))
+                .into_any_element();
+        }
+        area.child(content).into_any_element()
+    }
+
+    fn render_static_pane(&self, pane: &Pane, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let Some(tab) = pane.active_tab() else {
+            return div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_color(theme.muted)
+                .child("Empty pane")
+                .into_any_element();
+        };
+        self.render_static_tab(tab, cx)
+    }
+
+    fn render_static_tab(&self, tab: &Tab, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        if let Some(external) = self.render_external(tab.note()) {
+            return external;
+        }
+        let weak = cx.weak_entity();
+        let on_link: LinkHandler = Rc::new(move |target, app| {
+            let _ = weak.update(app, |this: &mut Self, cx| this.open_link(target, cx));
+        });
+        let empty = ParsedMarkdown::default();
+        let parsed = self
+            .preview_cache
+            .get(tab.note())
+            .map_or(&empty, |cached| &cached.parsed);
+        div()
+            .id(SharedString::from(format!(
+                "static-pane-{}",
+                tab.id().value()
+            )))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .p(px(8.0))
+            .child(self.render_preview_markdown(parsed, tab.note(), &theme, &on_link))
+            .into_any_element()
+    }
+
+    fn render_preview_markdown(
+        &self,
+        parsed: &ParsedMarkdown,
+        note: &NoteId,
+        theme: &Theme,
+        on_link: &LinkHandler,
+    ) -> AnyElement {
+        let body_size = FONT_TEXT * self.text_scale;
+        let (Some(index), Some(root)) = (self.session.index(), self.session.vault_root()) else {
+            return render_parsed_markdown_scaled(parsed, theme, body_size, on_link);
+        };
+        let resolver = PreviewEmbedResolver {
+            index,
+            root,
+            source: Some(note.as_str()),
+        };
+        render_parsed_markdown_with(parsed, theme, body_size, on_link, &resolver)
+    }
+
+    fn render_find_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .p(px(6.0))
+            .bg(theme.panel)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().w(px(200.0)).child(self.find_input.clone()))
+            .child(div().w(px(200.0)).child(self.replace_input.clone()))
+            .child(self.action_button("find-next", "Next", cx.listener(Self::find_next_clicked)))
+            .child(self.action_button(
+                "replace-one",
+                "Replace",
+                cx.listener(Self::replace_one_clicked),
+            ))
+            .child(self.action_button("replace-all", "All", cx.listener(Self::replace_all_clicked)))
+            .child(div().flex_1())
+            .child(self.action_button("find-close", "Close", cx.listener(Self::close_find_clicked)))
+            .into_any_element()
+    }
+
+    fn render_status_bar(&self, _cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let vault = self
+            .session
+            .vault()
+            .map_or_else(|| "No vault".to_owned(), |vault| vault.name().to_owned());
+        let note_count = self.session.index().map_or(0, painit_core::VaultIndex::len);
+        let view = self
+            .session
+            .workspace()
+            .focused_tab()
+            .map_or("—", |tab| match tab.view() {
+                ViewMode::Source => "source",
+                ViewMode::Preview => "preview",
+            });
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .h(px(24.0))
+            .px(px(10.0))
+            .bg(theme.panel)
+            .border_t_1()
+            .border_color(theme.divider)
+            .text_size(px(FONT_UI_SMALLER))
+            .text_color(theme.muted)
+            .child(self.status.clone())
+            .child(div().flex_1())
+            .child(format!("{note_count} notes"))
+            .child(format!("view: {view}"))
+            .child(vault)
+            .into_any_element()
+    }
+
+    // ------------------------------------------------------------------
+    // Overlays
+    // ------------------------------------------------------------------
+
+    fn render_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+        let overlay = self.overlay.clone();
+        if matches!(overlay, Overlay::Graph) {
+            return self.graph_view.clone().map_or_else(
+                || div().into_any_element(),
+                |view| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .occlude()
+                        .child(view)
+                        .into_any_element()
+                },
+            );
+        }
+        if matches!(overlay, Overlay::Slides) {
+            return self.slides_view.clone().map_or_else(
+                || div().into_any_element(),
+                |view| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .occlude()
+                        .child(view)
+                        .into_any_element()
+                },
+            );
+        }
+        let content = match overlay {
+            Overlay::None => return div().into_any_element(),
+            Overlay::Welcome if self.session.vault().is_none() => return div().into_any_element(),
+            Overlay::Welcome => self.render_welcome(cx),
+            Overlay::Palette(mode) => self.render_palette(mode, cx),
+            Overlay::Settings => self.render_settings(cx),
+            Overlay::Conflict => self.render_conflict(cx),
+            Overlay::ConfirmUnsaved(action) => self.render_confirm_unsaved(&action, cx),
+            Overlay::Dialog(mode) => self.render_dialog(&mode, cx),
+            Overlay::CreateLink(target) => self.render_create_link(&target, cx),
+            Overlay::Graph | Overlay::Slides => div().into_any_element(),
+            Overlay::FileMenu(note) => self.render_file_menu(&note, cx),
+            Overlay::ConfirmDelete(note) => self.render_confirm_delete(&note, cx),
+            Overlay::Recovery => self.render_recovery(cx),
+            Overlay::Help => self.render_help(cx),
+        };
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(70.0))
+            .bg(rgba(0x0000_0080))
+            .child(content)
+            .into_any_element()
+    }
+
+    fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let current = self
+            .session
+            .vault()
+            .map_or_else(String::new, |vault| vault.name().to_owned());
+        div()
+            .id("welcome-card")
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .w(px(560.0))
+            .p(px(24.0))
+            .rounded_lg()
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.divider)
+            .shadow_lg()
+            .child(
+                div()
+                    .text_2xl()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.accent)
+                    .child("painit"),
+            )
+            .child(div().text_size(px(FONT_UI_SMALL)).text_color(theme.muted).child(
+                "Local-first Markdown notes. Open an existing vault folder or create a new one.",
+            ))
+            .child(div().h(px(4.0)))
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child(if current.is_empty() {
+                        "Vault directory".to_owned()
+                    } else {
+                        format!("Current vault: {current}")
+                    }),
+            )
+            .child(self.welcome_input.clone())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(self.action_button(
+                        "welcome-open",
+                        "Open or Create Vault",
+                        cx.listener(Self::open_vault_clicked),
+                    ))
+                    .child(self.action_button(
+                        "welcome-settings",
+                        "Plugins",
+                        cx.listener(Self::settings_clicked),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_palette(&self, mode: PaletteMode, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let entries = &self.palette_cache.entries;
+        let selected = self.palette_selection.min(entries.len().saturating_sub(1));
+        let mut list = div()
+            .id("palette-list")
+            .flex()
+            .flex_col()
+            .max_h(px(360.0))
+            .overflow_y_scroll()
+            .gap(px(1.0));
+        if entries.is_empty() {
+            list = list.child(
+                div()
+                    .p(px(10.0))
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child("No matches"),
+            );
+        }
+        for (index, entry) in entries.iter().enumerate() {
+            let active = index == selected;
+            let action_index = index;
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("palette-entry-{index}")))
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(RADIUS_M))
+                    .bg(if active {
+                        theme.selected
+                    } else {
+                        theme.background
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.execute_palette_index(action_index, cx);
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALL))
+                            .text_color(theme.foreground)
+                            .child(highlighted_text(&entry.title, &entry.ranges, theme.accent)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.muted)
+                            .child(entry.detail.clone()),
+                    ),
+            );
+        }
+        div()
+            .id("palette-card")
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .w(px(640.0))
+            .p(px(10.0))
+            .rounded_lg()
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.divider)
+            .shadow_lg()
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child(match mode {
+                        PaletteMode::Commands => "Command Palette",
+                        PaletteMode::Notes => "Quick Note Switcher",
+                    }),
+            )
+            .child(self.palette_input.clone())
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let mut nav = div()
+            .flex()
+            .flex_col()
+            .w(px(170.0))
+            .gap(px(2.0))
+            .pr(px(8.0))
+            .border_r_1()
+            .border_color(theme.divider);
+        for tab in SettingsTab::ALL {
+            let active = self.settings_tab == tab;
+            nav = nav.child(
+                div()
+                    .id(SharedString::from(format!("settings-tab-{}", tab.label())))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(RADIUS_S))
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(if active {
+                        theme.foreground
+                    } else {
+                        theme.muted
+                    })
+                    .bg(if active {
+                        theme.selected
+                    } else {
+                        theme.background
+                    })
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.settings_tab = tab;
+                        cx.notify();
+                    }))
+                    .child(tab.label()),
+            );
+        }
+        let body = match self.settings_tab {
+            SettingsTab::General => self.render_general_settings(cx),
+            SettingsTab::Appearance => self.render_appearance_settings(cx),
+            SettingsTab::Editor => self.render_editor_settings(cx),
+            SettingsTab::Files => self.render_files_settings(cx),
+            SettingsTab::Hotkeys => self.render_hotkey_settings(cx),
+            SettingsTab::CorePlugins => self.render_core_plugin_settings(cx),
+            SettingsTab::CommunityPlugins => self.render_community_plugins(cx),
+            SettingsTab::DailyNotes => self.render_text_settings(&SettingText::DAILY, cx),
+            SettingsTab::UniqueNotes => self.render_text_settings(&SettingText::UNIQUE, cx),
+            SettingsTab::FileRecovery => self.render_recovery_settings(cx),
+        };
+        div()
+            .id("settings-card")
+            .track_focus(&self.settings_focus)
+            .key_context("Settings")
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .w(px(860.0))
+            .h(px(620.0))
+            .p(px(16.0))
+            .rounded_lg()
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.divider)
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(theme.foreground)
+                            .child(format!("Settings · {}", self.settings_tab.label())),
+                    )
+                    .child(self.action_button(
+                        "settings-close",
+                        "Close",
+                        cx.listener(Self::close_settings_clicked),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(nav)
+                    .child(
+                        div()
+                            .id("settings-body")
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .ml(px(12.0))
+                            .pr(px(4.0))
+                            .gap(px(6.0))
+                            .overflow_y_scroll()
+                            .child(body),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_general_settings(&self, _cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let vault = self
+            .session
+            .vault()
+            .map_or_else(|| "No vault".to_owned(), |vault| vault.name().to_owned());
+        let root = self
+            .session
+            .vault_root()
+            .map_or_else(String::new, |root| root.display().to_string());
+        let mut rows = div().flex().flex_col().gap(px(6.0));
+        rows = rows
+            .child(self.settings_text_row("Vault", &vault))
+            .child(self.settings_text_row("Location", &root))
+            .child(self.settings_text_row("Notes", &self.session.note_paths().len().to_string()))
+            .child(self.settings_text_row(
+                "Open tabs",
+                &self.session.workspace().tab_count().to_string(),
+            ));
+        let mut diagnostics = div().flex().flex_col().gap(px(2.0));
+        for diagnostic in self
+            .session
+            .vault_settings()
+            .map_or_else(Vec::new, |settings| settings.diagnostics.clone())
+        {
+            diagnostics = diagnostics.child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.danger)
+                    .child(diagnostic),
+            );
+        }
+        rows.child(diagnostics).into_any_element()
+    }
+
+    fn render_editor_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut pane = div().flex().flex_col().gap(px(4.0));
+        for toggle in AppToggle::EDITOR {
+            pane = pane.child(self.settings_toggle_row(toggle, cx));
+        }
+        pane = pane
+            .child(self.settings_choice_row(AppChoice::DefaultViewMode, cx))
+            .child(self.settings_choice_row(AppChoice::PropertiesInDocument, cx))
+            .child(self.render_tab_size_settings(cx));
+        pane.into_any_element()
+    }
+
+    fn render_files_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let app = self
+            .session
+            .vault_settings()
+            .map_or_else(painit_core::settings::AppConfig::default, |settings| {
+                settings.app.clone()
+            });
+        let mut pane = div().flex().flex_col().gap(px(4.0));
+        for toggle in AppToggle::FILES {
+            pane = pane.child(self.settings_toggle_row(toggle, cx));
+        }
+        for choice in AppChoice::FILES {
+            pane = pane.child(self.settings_choice_row(choice, cx));
+        }
+        if let Some(folder) = app
+            .new_file_folder_path
+            .as_deref()
+            .filter(|path| !path.is_empty())
+        {
+            pane = pane.child(self.settings_text_row("New note folder", folder));
+        }
+        if let Some(folder) = app
+            .attachment_folder_path
+            .as_deref()
+            .filter(|path| !path.is_empty())
+        {
+            pane = pane.child(self.settings_text_row("Attachment folder", folder));
+        }
+        pane.child(self.settings_text_row(
+            "Excluded files",
+            &format!("{} rule(s)", app.ignore_filters().len()),
+        ))
+        .into_any_element()
+    }
+
+    fn render_text_settings(&self, fields: &[SettingText], cx: &mut Context<Self>) -> AnyElement {
+        let Some(settings) = self.session.vault_settings() else {
+            return div()
+                .text_size(px(FONT_UI_SMALLER))
+                .text_color(self.theme.muted)
+                .child("Open a vault to change settings")
+                .into_any_element();
+        };
+        let mut pane = div().flex().flex_col().gap(px(4.0));
+        for field in fields {
+            let value = field.value(settings);
+            let field = *field;
+            pane = pane.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .py(px(5.0))
+                    .border_b_1()
+                    .border_color(self.theme.divider)
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(self.theme.muted)
+                            .child(field.label()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SMALLER))
+                                    .text_color(self.theme.foreground)
+                                    .child(if value.is_empty() {
+                                        "(empty)".to_owned()
+                                    } else {
+                                        value
+                                    }),
+                            )
+                            .child(self.action_button(
+                                SharedString::from(format!("setting-edit-{field:?}")),
+                                "Edit",
+                                cx.listener(move |this, _event, _window, cx| {
+                                    this.overlay = Overlay::None;
+                                    this.open_dialog(DialogMode::SettingText(field), cx);
+                                }),
+                            )),
+                    ),
+            );
+        }
+        pane.into_any_element()
+    }
+
+    fn render_recovery_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let config = self
+            .session
+            .vault_settings()
+            .map(crate::backend::VaultSettings::file_recovery)
+            .unwrap_or_default();
+        let theme = self.theme;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .py(px(5.0))
+                    .border_b_1()
+                    .border_color(theme.divider)
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.foreground)
+                            .child(format!(
+                                "Snapshot interval: {:.1} min",
+                                config.interval_minutes()
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(4.0))
+                            .child(self.action_button(
+                                "recovery-interval-smaller",
+                                "-",
+                                cx.listener(|this, _event, _window, cx| {
+                                    this.adjust_recovery(-1.0, 0, cx);
+                                }),
+                            ))
+                            .child(self.action_button(
+                                "recovery-interval-larger",
+                                "+",
+                                cx.listener(|this, _event, _window, cx| {
+                                    this.adjust_recovery(1.0, 0, cx);
+                                }),
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .py(px(5.0))
+                    .border_b_1()
+                    .border_color(theme.divider)
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.foreground)
+                            .child(format!("History length: {} days", config.keep_days())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(4.0))
+                            .child(self.action_button(
+                                "recovery-days-smaller",
+                                "-",
+                                cx.listener(|this, _event, _window, cx| {
+                                    this.adjust_recovery(0.0, -1, cx);
+                                }),
+                            ))
+                            .child(self.action_button(
+                                "recovery-days-larger",
+                                "+",
+                                cx.listener(|this, _event, _window, cx| {
+                                    this.adjust_recovery(0.0, 1, cx);
+                                }),
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child("Snapshots are stored under .painit/recovery and pruned to this history length."),
+            )
+            .into_any_element()
+    }
+
+    fn render_hotkey_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let mut list = div().flex().flex_col().gap(px(2.0));
+        let commands: Vec<(String, String)> = self
+            .session
+            .commands()
+            .named()
+            .filter(|command| command.is_named())
+            .map(|command| {
+                let keys = if command.hotkeys.is_empty() {
+                    "Unbound".to_owned()
+                } else {
+                    command
+                        .hotkeys
+                        .iter()
+                        .map(painit_core::commands::hotkey_label)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                (command.name.clone(), keys)
+            })
+            .collect();
+        for (index, (name, keys)) in commands.into_iter().enumerate() {
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("hotkey-row-{index}")))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .py(px(3.0))
+                    .border_b_1()
+                    .border_color(theme.divider)
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.foreground)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.muted)
+                            .child(keys),
+                    ),
+            );
+        }
+        let _ = cx;
+        list.into_any_element()
+    }
+
+    fn render_core_plugin_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let settings = self
+            .session
+            .vault_settings()
+            .and_then(|settings| settings.core_plugins.as_ref());
+        let mut list = div().flex().flex_col().gap(px(4.0));
+        for plugin in painit_core::settings::CORE_PLUGINS {
+            let enabled =
+                painit_core::settings::CorePlugins::is_enabled_or_default(settings, plugin);
+            let id = plugin.id;
+            let mut row = div()
+                .id(SharedString::from(format!("core-plugin-{id}")))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .p(px(6.0))
+                .rounded(px(RADIUS_S))
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(FONT_UI_SMALL))
+                                .text_color(theme.foreground)
+                                .child(plugin.name),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FONT_UI_SMALLER))
+                                .text_color(theme.muted)
+                                .child(plugin.description),
+                        ),
+                )
+                .child(self.action_button(
+                    SharedString::from(format!("core-plugin-toggle-{id}")),
+                    if enabled { "Disable" } else { "Enable" },
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.set_core_plugin(id, OnOff::from(!enabled), cx);
+                    }),
+                ));
+            if enabled {
+                row = row.border_color(theme.accent);
+            }
+            list = list.child(row);
+        }
+        list.into_any_element()
+    }
+
+    fn render_community_plugins(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let mut list = div()
+            .id("plugin-list")
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .p(px(4.0));
+        if self.session.plugins().plugins.is_empty() {
+            list = list.child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child("No plugins discovered in the vault or user plugin directory."),
+            );
+        }
+        for (index, plugin) in self.session.plugins().plugins.iter().enumerate() {
+            let id = plugin.id.clone();
+            let enabled = plugin.enabled;
+            let toggle = if enabled {
+                PluginToggle::Disable
+            } else {
+                PluginToggle::Enable
+            };
+            let mut row = div()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .p(px(8.0))
+                .rounded(px(RADIUS_M))
+                .bg(if index == self.plugin_selection {
+                    theme.selected
+                } else {
+                    theme.background
+                })
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(FONT_UI_SMALL))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child(format!("{} {}", plugin.name, plugin.version)),
+                        )
+                        .child(
+                            div()
+                                .px(px(4.0))
+                                .rounded(px(RADIUS_S))
+                                .bg(theme.panel)
+                                .text_size(px(FONT_UI_SMALLER))
+                                .text_color(theme.muted)
+                                .child(plugin.tier.label()),
+                        )
+                        .child(div().flex_1())
+                        .child(self.action_button(
+                            SharedString::from(format!("plugin-toggle-{}", id.as_str())),
+                            if enabled { "Disable" } else { "Enable" },
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.toggle_plugin(id.clone(), toggle, cx);
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.muted)
+                        .child(plugin.id.as_str().to_owned()),
+                );
+            if let Some(description) = &plugin.description {
+                row = row.child(
+                    div()
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.muted)
+                        .child(description.clone()),
+                );
+            }
+            if !plugin.capabilities.is_empty() {
+                let caps = plugin
+                    .capabilities
+                    .iter()
+                    .map(painit_core::Capability::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                row = row.child(
+                    div()
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.accent)
+                        .child(format!("capabilities: {caps}")),
+                );
+            }
+            for detail in &plugin.details {
+                row = row.child(
+                    div()
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.muted)
+                        .child(detail.clone()),
+                );
+            }
+            for diagnostic in &plugin.diagnostics {
+                row = row.child(
+                    div()
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.danger)
+                        .child(diagnostic.clone()),
+                );
+            }
+            list = list.child(row);
+        }
+        let mut diagnostics = div().flex().flex_col().gap(px(2.0));
+        for diagnostic in &self.session.plugins().diagnostics {
+            diagnostics = diagnostics.child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.danger)
+                    .child(diagnostic.clone()),
+            );
+        }
+        for diagnostic in &self.plugin_diagnostics {
+            diagnostics = diagnostics.child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.danger)
+                    .child(diagnostic.clone()),
+            );
+        }
+        for diagnostic in &self.watcher_diagnostics {
+            diagnostics = diagnostics.child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.danger)
+                    .child(diagnostic.clone()),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(list)
+            .child(diagnostics)
+            .into_any_element()
+    }
+
+    fn settings_text_row(&self, label: &str, value: &str) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .py(px(5.0))
+            .border_b_1()
+            .border_color(theme.divider)
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child(label.to_owned()),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.foreground)
+                    .child(value.to_owned()),
+            )
+            .into_any_element()
+    }
+
+    fn settings_toggle_row(&self, toggle: AppToggle, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let app = self
+            .session
+            .vault_settings()
+            .map_or_else(painit_core::settings::AppConfig::default, |settings| {
+                settings.app.clone()
+            });
+        let enabled = toggle.value(&app);
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .py(px(4.0))
+            .border_b_1()
+            .border_color(theme.divider)
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.foreground)
+                    .child(toggle.label()),
+            )
+            .child(self.action_button(
+                SharedString::from(format!("setting-{toggle:?}")),
+                if enabled { "On" } else { "Off" },
+                cx.listener(move |this, _event, _window, cx| {
+                    this.set_app_toggle(toggle, cx);
+                }),
+            ))
+            .into_any_element()
+    }
+
+    fn settings_choice_row(&self, choice: AppChoice, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let app = self
+            .session
+            .vault_settings()
+            .map_or_else(painit_core::settings::AppConfig::default, |settings| {
+                settings.app.clone()
+            });
+        let current = choice.value(&app);
+        let mut buttons = div().flex().flex_row().flex_wrap().gap(px(4.0));
+        for (value, label) in choice.options() {
+            let value = *value;
+            let active = current == value;
+            buttons = buttons.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "setting-choice-{choice:?}-{value}"
+                    )))
+                    .px(px(6.0))
+                    .py(px(3.0))
+                    .rounded(px(RADIUS_S))
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(if active {
+                        theme.foreground
+                    } else {
+                        theme.muted
+                    })
+                    .bg(if active { theme.selected } else { theme.panel })
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.set_app_choice(choice, value, cx);
+                    }))
+                    .child(*label),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .py(px(5.0))
+            .border_b_1()
+            .border_color(theme.divider)
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.foreground)
+                    .child(choice.label()),
+            )
+            .child(buttons)
+            .into_any_element()
+    }
+
+    fn render_tab_size_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let app = self
+            .session
+            .vault_settings()
+            .map_or_else(painit_core::settings::AppConfig::default, |settings| {
+                settings.app.clone()
+            });
+        let size = app.tab_size.map_or(4, |size| size.clamp(1, 8));
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .py(px(4.0))
+            .border_b_1()
+            .border_color(theme.divider)
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.foreground)
+                    .child(format!("Tab size: {size}")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(4.0))
+                    .child(self.action_button(
+                        "setting-tab-smaller",
+                        "-",
+                        cx.listener(|this, _event, _window, cx| {
+                            this.adjust_tab_size(-1, cx);
+                        }),
+                    ))
+                    .child(self.action_button(
+                        "setting-tab-larger",
+                        "+",
+                        cx.listener(|this, _event, _window, cx| {
+                            this.adjust_tab_size(1, cx);
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn set_app_toggle(&mut self, toggle: AppToggle, cx: &mut Context<Self>) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut app = settings.app.clone();
+        let enabled = !toggle.value(&app);
+        toggle.set(&mut app, OnOff::from(enabled));
+        match self.session.update_app(app.clone()) {
+            Ok(()) => {
+                self.apply_app_settings(&app, cx);
+                self.status = "Settings saved".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn set_app_choice(&mut self, choice: AppChoice, value: &str, cx: &mut Context<Self>) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut app = settings.app.clone();
+        choice.set(&mut app, value);
+        match self.session.update_app(app.clone()) {
+            Ok(()) => {
+                self.apply_app_settings(&app, cx);
+                self.status = "Settings saved".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn adjust_recovery(&mut self, interval_delta: f64, days_delta: i32, cx: &mut Context<Self>) {
+        let Some(mut settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut config = settings.file_recovery();
+        if interval_delta.abs() > f64::EPSILON {
+            let next = (config.interval_minutes() + interval_delta).clamp(1.0, 120.0);
+            config.interval_minutes = serde_json::Number::from_f64(next);
+        }
+        if days_delta != 0 {
+            let next = if days_delta < 0 {
+                config.keep_days().saturating_sub(days_delta.unsigned_abs())
+            } else {
+                config.keep_days().saturating_add(days_delta.unsigned_abs())
+            }
+            .clamp(1, 365);
+            config.keep_days = Some(serde_json::Number::from(next));
+        }
+        settings.file_recovery = Some(config);
+        match self.session.update_vault_settings(settings) {
+            Ok(()) => self.status = "Settings saved".to_owned(),
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn adjust_tab_size(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let current = settings.app.tab_size.map_or(4, |size| size.clamp(1, 8));
+        let step = u8::try_from(delta.unsigned_abs().min(u32::from(u8::MAX))).unwrap_or(u8::MAX);
+        let next = if delta < 0 {
+            current.saturating_sub(step)
+        } else {
+            current.saturating_add(step)
+        }
+        .clamp(1, 8);
+        if next == current {
+            return;
+        }
+        let mut app = settings.app.clone();
+        app.tab_size = Some(next);
+        match self.session.update_app(app.clone()) {
+            Ok(()) => self.apply_app_settings(&app, cx),
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn apply_app_settings(
+        &mut self,
+        app: &painit_core::settings::AppConfig,
+        cx: &mut Context<Self>,
+    ) {
+        let indent = if app.use_tab == Some(true) {
+            "\t".to_owned()
+        } else {
+            " ".repeat(usize::from(app.tab_size.unwrap_or(4).clamp(1, 8)))
+        };
+        let vim = app.vim_mode.unwrap_or(false);
+        self.editor.update(cx, |area, cx| {
+            area.set_indent(indent, cx);
+            area.set_vim_enabled(vim, cx);
+        });
+    }
+
+    fn set_core_plugin(&mut self, id: &str, state: OnOff, cx: &mut Context<Self>) {
+        let Some(mut settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut map = match settings.core_plugins.take() {
+            Some(painit_core::settings::CorePlugins::Map(map)) => map,
+            Some(painit_core::settings::CorePlugins::List(list)) => {
+                painit_core::settings::CORE_PLUGINS
+                    .iter()
+                    .map(|plugin| {
+                        (
+                            plugin.id.to_owned(),
+                            list.iter().any(|enabled| enabled == plugin.id),
+                        )
+                    })
+                    .collect()
+            }
+            None => painit_core::settings::CORE_PLUGINS
+                .iter()
+                .map(|plugin| (plugin.id.to_owned(), plugin.default_on))
+                .collect(),
+        };
+        map.insert(id.to_owned(), state.is_on());
+        settings.core_plugins = Some(painit_core::settings::CorePlugins::Map(map));
+        match self.session.update_vault_settings(settings) {
+            Ok(()) => self.status = format!("Core plugin {id} updated"),
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    /// Renders the per-vault appearance controls.
+    fn render_appearance_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let base = self
+            .session
+            .vault_settings()
+            .and_then(crate::backend::VaultSettings::base_font_size)
+            .unwrap_or(FONT_TEXT);
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .p(px(8.0))
+            .rounded(px(RADIUS_M))
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child("Appearance"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.foreground)
+                    .child(format!("Base font size: {base:.0}px")),
+            )
+            .child(self.action_button(
+                "appearance-font-smaller",
+                "A-",
+                cx.listener(|this, _event, _window, cx| {
+                    this.adjust_base_font_size(-1, cx);
+                }),
+            ))
+            .child(self.action_button(
+                "appearance-font-larger",
+                "A+",
+                cx.listener(|this, _event, _window, cx| {
+                    this.adjust_base_font_size(1, cx);
+                }),
+            ))
+            .into_any_element()
+    }
+
+    /// Changes the vault base font size and writes `appearance.json`.
+    fn adjust_base_font_size(&mut self, delta: i32, cx: &mut Context<Self>) {
+        const DEFAULT_BASE_FONT_SIZE: u32 = 16;
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change appearance settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let current = settings
+            .appearance
+            .base_font_size
+            .unwrap_or(DEFAULT_BASE_FONT_SIZE);
+        let magnitude = delta.unsigned_abs();
+        let next = if delta < 0 {
+            current.saturating_sub(magnitude)
+        } else {
+            current.saturating_add(magnitude)
+        }
+        .clamp(10, 32);
+        if next == current {
+            return;
+        }
+        let appearance = painit_core::AppearanceConfig {
+            base_font_size: Some(next),
+            ..settings.appearance.clone()
+        };
+        match self.session.update_appearance(appearance) {
+            Ok(()) => {
+                let base = f32::from(u16::try_from(next).unwrap_or(16));
+                self.text_scale = base / FONT_TEXT;
+                let editor = self.editor.clone();
+                editor.update(cx, |area, cx| {
+                    area.set_font_metrics(px(base), px(base * LINE_HEIGHT_NORMAL), cx);
+                });
+                self.status = format!("Base font size set to {next}px");
+            }
+            Err(error) => self.status = format!("Could not save appearance: {error}"),
+        }
+        cx.notify();
+    }
+
+    fn render_conflict(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let Some(conflict) = self.conflict.clone() else {
+            return div().into_any_element();
+        };
+        let (title, description, reload_label, keep_label) = match conflict.kind {
+            ConflictKind::Modified => (
+                "External modification detected",
+                format!(
+                    "{} changed on disk while local edits were unsaved. Choose how to preserve both versions.",
+                    conflict.path.as_str()
+                ),
+                "Reload disk version (Ctrl+1)",
+                "Keep local and overwrite (Ctrl+2)",
+            ),
+            ConflictKind::Deleted => (
+                "External deletion detected",
+                format!(
+                    "{} was deleted on disk while local edits were unsaved. Choose how to preserve the local draft.",
+                    conflict.path.as_str()
+                ),
+                "Discard local draft (Ctrl+1)",
+                "Recreate local version (Ctrl+2)",
+            ),
+        };
+        div()
+            .id("conflict-card")
+            .track_focus(&self.conflict_focus)
+            .key_context("Conflict")
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .w(px(560.0))
+            .p(px(18.0))
+            .rounded_lg()
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.danger)
+            .shadow_lg()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.danger)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.foreground)
+                    .child(description),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(self.action_button(
+                        "conflict-reload",
+                        reload_label,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.resolve_conflict(ConflictResolution::ReloadDisk, cx);
+                        }),
+                    ))
+                    .child(self.action_button(
+                        "conflict-keep",
+                        keep_label,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.resolve_conflict(ConflictResolution::KeepLocal, cx);
+                        }),
+                    ))
+                    .child(self.action_button(
+                        "conflict-copy",
+                        "Save conflict copy (Ctrl+3)",
+                        cx.listener(|this, _event, _window, cx| {
+                            this.resolve_conflict(ConflictResolution::SaveCopy, cx);
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_file_menu(&self, note: &NoteId, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let path = self
+            .session
+            .note_path(note)
+            .map_or_else(String::new, |path| path.as_str().to_owned());
+        let target = note.clone();
+        let rename = note.clone();
+        let move_note = note.clone();
+        let duplicate = note.clone();
+        let delete = note.clone();
+        div()
+            .id("file-menu-card")
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .w(px(260.0))
+            .p(px(12.0))
+            .rounded_lg()
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.divider)
+            .shadow_lg()
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child(path),
+            )
+            .child(self.action_button(
+                "file-menu-open",
+                "Open",
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.open_note(target.clone(), cx);
+                }),
+            ))
+            .child(self.action_button(
+                "file-menu-rename",
+                "Rename",
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.open_dialog(DialogMode::Rename(rename.clone()), cx);
+                }),
+            ))
+            .child(self.action_button(
+                "file-menu-move",
+                "Move to...",
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.open_dialog(DialogMode::Move(move_note.clone()), cx);
+                }),
+            ))
+            .child(self.action_button(
+                "file-menu-duplicate",
+                "Duplicate",
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.open_dialog(DialogMode::Duplicate(duplicate.clone()), cx);
+                }),
+            ))
+            .child(self.action_button(
+                "file-menu-delete",
+                "Delete",
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::ConfirmDelete(delete.clone());
+                    this.pending_focus = Some(FocusTarget::Workspace);
+                    cx.notify();
+                }),
+            ))
+            .child(self.action_button(
+                "file-menu-cancel",
+                "Cancel",
+                cx.listener(|this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.pending_focus = Some(this.note_focus_target());
+                    cx.notify();
+                }),
+            ))
+            .into_any_element()
+    }
+
+    fn render_recovery(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let note = self
+            .recovery_note
+            .as_ref()
+            .map_or_else(String::new, |note| note.as_str().to_owned());
+        let mut list = div()
+            .id("recovery-list")
+            .flex()
+            .flex_col()
+            .w(px(260.0))
+            .gap(px(2.0))
+            .pr(px(8.0))
+            .border_r_1()
+            .border_color(theme.divider)
+            .overflow_y_scroll();
+        if self.recovery_entries.is_empty() {
+            list = list.child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child("No snapshots yet. Save a note to start its history."),
+            );
+        }
+        for (index, entry) in self.recovery_entries.iter().enumerate() {
+            let active = index == self.recovery_selection;
+            let row = div()
+                .id(SharedString::from(format!("recovery-{}", entry.id)))
+                .px(px(6.0))
+                .py(px(4.0))
+                .rounded(px(RADIUS_S))
+                .bg(if active { theme.selected } else { theme.panel })
+                .text_size(px(FONT_UI_SMALLER))
+                .text_color(if active {
+                    theme.foreground
+                } else {
+                    theme.muted
+                })
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.hover))
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.select_recovery(index, cx);
+                }))
+                .child(recovery_time(entry.created_ms));
+            list = list.child(row);
+        }
+        let preview = div()
+            .id("recovery-preview")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .ml(px(10.0))
+            .overflow_y_scroll()
+            .text_size(px(FONT_UI_SMALLER))
+            .text_color(theme.foreground)
+            .child(self.recovery_preview.clone());
+        div()
+            .id("recovery-card")
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .w(px(860.0))
+            .h(px(560.0))
+            .p(px(16.0))
+            .rounded_lg()
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.divider)
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(theme.foreground)
+                            .child(format!("File recovery · {note}")),
+                    )
+                    .child(self.action_button(
+                        "recovery-close",
+                        "Close",
+                        cx.listener(|this, _event, _window, cx| {
+                            this.overlay = Overlay::None;
+                            this.pending_focus = Some(this.note_focus_target());
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(list)
+                    .child(preview),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(self.action_button(
+                        "recovery-delete",
+                        "Delete snapshot",
+                        cx.listener(|this, _event, _window, cx| this.delete_recovery(cx)),
+                    ))
+                    .child(self.action_button(
+                        "recovery-restore",
+                        "Restore",
+                        cx.listener(|this, _event, _window, cx| this.restore_recovery(cx)),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_confirm_delete(&self, note: &NoteId, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let path = self
+            .session
+            .note_path(note)
+            .map_or_else(|| note.as_str().to_owned(), |path| path.as_str().to_owned());
+        let target = note.clone();
+        div()
+            .id("confirm-delete-card")
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .w(px(460.0))
+            .p(px(18.0))
+            .rounded_lg()
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.divider)
+            .shadow_lg()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.foreground)
+                    .child("Delete note?"),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child(format!("{path} will be removed from the vault.")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(self.action_button(
+                        "confirm-delete-cancel",
+                        "Cancel",
+                        cx.listener(|this, _event, _window, cx| {
+                            this.overlay = Overlay::None;
+                            this.pending_focus = Some(this.note_focus_target());
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.action_button(
+                        "confirm-delete-yes",
+                        "Delete",
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.delete_note(&target, cx);
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_confirm_unsaved(&self, action: &UnsavedAction, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let description = match action {
+            UnsavedAction::CloseTab { note, .. } => format!(
+                "{} has unsaved changes. Save before closing this tab?",
+                self.session
+                    .note_title(note)
+                    .unwrap_or_else(|| note.as_str())
+            ),
+            UnsavedAction::CloseWindow => {
+                "The window has unsaved notes. Save them before closing?".to_owned()
+            }
+            UnsavedAction::OpenVault(_) => {
+                "The vault has unsaved notes. Save them before switching vaults?".to_owned()
+            }
+        };
+        div()
+            .id("confirm-unsaved-card")
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .w(px(520.0))
+            .p(px(18.0))
+            .rounded_lg()
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.divider)
+            .shadow_lg()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.foreground)
+                    .child("Unsaved changes"),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.foreground)
+                    .child(description),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(self.action_button(
+                        "unsaved-cancel",
+                        "Cancel",
+                        cx.listener(Self::confirm_unsaved_cancel),
+                    ))
+                    .child(self.action_button(
+                        "unsaved-discard",
+                        "Discard",
+                        cx.listener(Self::confirm_unsaved_discard),
+                    ))
+                    .child(self.action_button(
+                        "unsaved-save",
+                        "Save",
+                        cx.listener(Self::confirm_unsaved_save),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_dialog(&self, mode: &DialogMode, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let (title, prompt) = match mode {
+            DialogMode::NewNote => (
+                "New note",
+                "Path relative to the vault (for example notes/idea.md)",
+            ),
+            DialogMode::NewFolder => ("New folder", "Folder path relative to the vault"),
+            DialogMode::Rename(_) => ("Rename note", "New file stem for the active note"),
+            DialogMode::Move(_) => ("Move note", "New vault-relative path for the note"),
+            DialogMode::Duplicate(_) => ("Duplicate note", "Vault-relative path for the copy"),
+            DialogMode::SettingText(field) => (field.label(), "Leave empty to use the default"),
+        };
+        div()
+            .id("dialog-card")
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .w(px(480.0))
+            .p(px(18.0))
+            .rounded_lg()
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.divider)
+            .shadow_lg()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.foreground)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child(prompt),
+            )
+            .child(self.dialog_input.clone())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(self.action_button(
+                        "dialog-cancel",
+                        "Cancel",
+                        cx.listener(Self::cancel_dialog_clicked),
+                    ))
+                    .child(self.action_button(
+                        "dialog-confirm",
+                        match mode {
+                            DialogMode::NewNote => "Create",
+                            DialogMode::NewFolder => "Create folder",
+                            DialogMode::Rename(_) => "Rename",
+                            DialogMode::Move(_) => "Move",
+                            DialogMode::Duplicate(_) => "Duplicate",
+                            DialogMode::SettingText(_) => "Save",
+                        },
+                        cx.listener(Self::confirm_dialog_clicked),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_create_link(&self, target: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .id("create-link-card")
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .w(px(480.0))
+            .p(px(18.0))
+            .rounded_lg()
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.divider)
+            .shadow_lg()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.foreground)
+                    .child("Create missing note?"),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child(format!("No note matches [[{target}]]. Create it now?")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(self.action_button(
+                        "create-link-cancel",
+                        "Cancel",
+                        cx.listener(Self::cancel_dialog_clicked),
+                    ))
+                    .child(self.action_button(
+                        "create-link-confirm",
+                        "Create note",
+                        cx.listener(Self::confirm_create_link_clicked),
+                    )),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for WorkspaceView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.flush_focus(window, cx);
+        if self.session.vault().is_some() {
+            self.refresh_sidebar_cache();
+            self.refresh_preview_cache();
+        }
+        self.refresh_suggestions(cx);
+        if matches!(self.overlay, Overlay::Palette(_)) {
+            let _entries = self.ensure_palette_entries(cx);
+        }
+        let theme = self.theme;
+        let mut root = div()
+            .id("painit-root")
+            .track_focus(&self.workspace_focus)
+            .key_context("Workspace")
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .on_action(cx.listener(Self::command_palette))
+            .on_action(cx.listener(Self::quick_switch))
+            .on_action(cx.listener(Self::save_note_action))
+            .on_action(cx.listener(Self::toggle_preview_action))
+            .on_action(cx.listener(Self::toggle_left))
+            .on_action(cx.listener(Self::toggle_right))
+            .on_action(cx.listener(Self::new_note_action))
+            .on_action(cx.listener(Self::split_right))
+            .on_action(cx.listener(Self::split_down))
+            .on_action(cx.listener(Self::close_tab_action))
+            .on_action(cx.listener(Self::open_settings_action))
+            .on_action(cx.listener(Self::find_action))
+            .on_action(cx.listener(Self::replace_action))
+            .on_action(cx.listener(Self::close_overlay_action))
+            .on_action(cx.listener(Self::open_vault_action))
+            .on_action(cx.listener(Self::next_tab_action))
+            .on_action(cx.listener(Self::previous_tab_action))
+            .on_action(cx.listener(Self::palette_up))
+            .on_action(cx.listener(Self::palette_down))
+            .on_action(cx.listener(Self::suggest_accept))
+            .on_action(cx.listener(Self::suggest_accept_inside))
+            .on_action(cx.listener(Self::suggest_typed))
+            .on_action(cx.listener(Self::suggest_up))
+            .on_action(cx.listener(Self::suggest_down))
+            .on_action(cx.listener(Self::bookmark_active_action))
+            .on_action(cx.listener(Self::remove_bookmark_action))
+            .on_action(cx.listener(Self::show_backlinks_action))
+            .on_action(cx.listener(Self::show_outline_action))
+            .on_action(cx.listener(Self::show_tags_action))
+            .on_action(cx.listener(Self::show_properties_action))
+            .on_action(cx.listener(Self::show_bookmarks_action))
+            .on_action(cx.listener(Self::open_graph_action))
+            .on_action(cx.listener(Self::toggle_pin_action))
+            .on_action(cx.listener(Self::toggle_stacked_action))
+            .on_action(cx.listener(Self::open_help_action))
+            .on_action(cx.listener(Self::goto_tab1_action))
+            .on_action(cx.listener(Self::goto_tab2_action))
+            .on_action(cx.listener(Self::goto_tab3_action))
+            .on_action(cx.listener(Self::goto_tab4_action))
+            .on_action(cx.listener(Self::goto_tab5_action))
+            .on_action(cx.listener(Self::goto_tab6_action))
+            .on_action(cx.listener(Self::goto_tab7_action))
+            .on_action(cx.listener(Self::goto_tab8_action))
+            .on_action(cx.listener(Self::rename_active_note))
+            .on_action(cx.listener(Self::toggle_plugins))
+            .on_action(cx.listener(Self::conflict_reload_action))
+            .on_action(cx.listener(Self::conflict_keep_local_action))
+            .on_action(cx.listener(Self::conflict_save_copy_action))
+            .on_action(cx.listener(Self::settings_up))
+            .on_action(cx.listener(Self::settings_down))
+            .on_action(cx.listener(Self::toggle_selected_plugin))
+            .on_action(cx.listener(Self::focus_file_tree))
+            .on_action(cx.listener(Self::file_tree_up))
+            .on_action(cx.listener(Self::file_tree_down))
+            .on_action(cx.listener(Self::file_tree_open));
+
+        if self.session.vault().is_none() {
+            root = root
+                .items_center()
+                .justify_center()
+                .child(self.render_welcome(cx));
+        } else {
+            root = root
+                .child(self.render_toolbar(cx))
+                .child(self.render_body(cx))
+                .child(self.render_status_bar(cx));
+        }
+
+        if self.loading {
+            root = root.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .bg(rgba(0x0000_00b0))
+                    .child(div().text_color(theme.foreground).child("Opening vault…")),
+            );
+        }
+
+        root.child(self.render_overlay(cx))
+    }
+}
+
+/// Collects every declarative text input in a plugin panel tree.
+fn collect_text_inputs(node: &DeclarativeUiNode, out: &mut Vec<(String, String, Option<String>)>) {
+    match node {
+        DeclarativeUiNode::TextInput {
+            id,
+            value,
+            placeholder,
+            ..
+        } => out.push((id.clone(), value.clone(), placeholder.clone())),
+        DeclarativeUiNode::List { items, .. } => {
+            for item in items {
+                collect_text_inputs(item, out);
+            }
+        }
+        DeclarativeUiNode::Stack { children, .. } => {
+            for child in children {
+                collect_text_inputs(child, out);
+            }
+        }
+        DeclarativeUiNode::Text { .. }
+        | DeclarativeUiNode::Button { .. }
+        | DeclarativeUiNode::Table { .. } => {}
+    }
+}
+
+/// Collects every note currently displayed in a preview or unfocused split pane.
+fn collect_preview_notes(workspace: &Workspace, out: &mut Vec<NoteId>) {
+    let focused_pane = workspace.focused_pane_id();
+    let mut stack = vec![workspace.root()];
+    while let Some(node) = stack.pop() {
+        match node {
+            PaneNode::Leaf(pane) => {
+                if let Some(tab) = pane.active_tab()
+                    && (pane.id() != focused_pane || tab.view() == ViewMode::Preview)
+                {
+                    out.push(tab.note().clone());
+                }
+            }
+            PaneNode::Split(split) => {
+                stack.push(&split.second);
+                stack.push(&split.first);
+            }
+        }
+    }
+}
+
+/// Checks that both the global catalog/panel epoch and the per-plugin panel
+/// epoch still match the in-flight render task.
+fn plugin_panel_epoch_matches(
+    current_global: u64,
+    current_per_plugin: Option<u64>,
+    task_global: u64,
+    task_per_plugin: u64,
+) -> bool {
+    current_global == task_global && current_per_plugin == Some(task_per_plugin)
+}
+
+/// Removes stale input entities and subscriptions belonging to `plugin` that
+/// are no longer present in `active_keys`.
+fn prune_plugin_input_maps<V, S>(
+    inputs: &mut BTreeMap<String, V>,
+    subscriptions: &mut BTreeMap<String, S>,
+    plugin: &PluginId,
+    active_keys: &BTreeSet<String>,
+) {
+    let prefix = format!("{}:", plugin.as_str());
+    inputs.retain(|key, _| !key.starts_with(&prefix) || active_keys.contains(key));
+    subscriptions.retain(|key, _| !key.starts_with(&prefix) || active_keys.contains(key));
+}
+
+/// Scores a fuzzy subsequence match with the shared `painit-core` matcher.
+///
+/// Higher is better and `None` means no match. Delegating here keeps command
+/// palette ranking aligned with the quick switcher and link completion.
+fn fuzzy_score(needle: &str, haystack: &str) -> Option<f64> {
+    painit_core::fuzzy_match(needle.trim(), haystack).map(|matched| matched.score)
+}
+
+/// Returns the label shown under a full-text result.
+fn search_field_label(field: SearchField) -> &'static str {
+    match field {
+        SearchField::Title => "Title",
+        SearchField::Alias => "Alias",
+        SearchField::Tag => "Tag",
+        SearchField::Path => "Path",
+        SearchField::Content => "Content",
+        SearchField::All => "Every note",
+    }
+}
+
+/// Renders a side-pane section heading.
+fn section_header(label: &str, theme: &Theme) -> AnyElement {
+    div()
+        .mt(px(4.0))
+        .text_size(px(FONT_UI_SMALLER))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(theme.muted)
+        .child(SharedString::from(label.to_owned()))
+        .into_any_element()
+}
+
+/// Renders a muted empty-section hint.
+fn empty_hint(label: &str, theme: &Theme) -> AnyElement {
+    div()
+        .px(px(4.0))
+        .text_size(px(FONT_UI_SMALLER))
+        .text_color(theme.faint)
+        .child(SharedString::from(label.to_owned()))
+        .into_any_element()
+}
+
+/// Renders a wikilink as it was written in the note.
+fn link_written(link: &painit_core::WikiLink) -> String {
+    let mut out = link.target.clone();
+    if let Some(heading) = &link.heading {
+        out.push('#');
+        out.push_str(heading);
+    }
+    if let Some(alias) = &link.alias {
+        out.push('|');
+        out.push_str(alias);
+    }
+    out
+}
+
+/// Returns the current Unix time in milliseconds for bookmark `ctime`.
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
+/// Renders `text` with `ranges` highlighted in `color`.
+///
+/// Ranges outside the text or on a non-character boundary are dropped rather
+/// than handed to GPUI, whose debug assertions reject them.
+fn highlighted_text(text: &str, ranges: &[Range<usize>], color: gpui::Hsla) -> AnyElement {
+    let highlights: Vec<(Range<usize>, HighlightStyle)> = ranges
+        .iter()
+        .filter(|range| {
+            range.start < range.end
+                && range.end <= text.len()
+                && text.is_char_boundary(range.start)
+                && text.is_char_boundary(range.end)
+        })
+        .map(|range| {
+            (
+                range.clone(),
+                HighlightStyle {
+                    color: Some(color),
+                    ..HighlightStyle::default()
+                },
+            )
+        })
+        .collect();
+    if highlights.is_empty() {
+        return div()
+            .child(SharedString::from(text.to_owned()))
+            .into_any_element();
+    }
+    StyledText::new(text.to_owned())
+        .with_highlights(highlights)
+        .into_any_element()
+}
+
+/// Decorates each matching palette entry with its fuzzy score once, sorts by
+/// score descending (then title ascending), and strips the scores.
+fn rank_command_entries(query: &str, entries: Vec<PaletteEntry>) -> Vec<PaletteEntry> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return entries;
+    }
+    let mut scored: Vec<(f64, PaletteEntry)> = entries
+        .into_iter()
+        .filter_map(|entry| {
+            let title_score = fuzzy_score(trimmed, &entry.title);
+            let detail_score = fuzzy_score(trimmed, &entry.detail);
+            let best = match (title_score, detail_score) {
+                (Some(title), Some(detail)) => (title + 4.0).max(detail),
+                (Some(title), None) => title,
+                (None, Some(detail)) => detail,
+                (None, None) => return None,
+            };
+            Some((best, entry))
+        })
+        .collect();
+    scored.sort_by(|left, right| {
+        right
+            .0
+            .total_cmp(&left.0)
+            .then_with(|| left.1.title.cmp(&right.1.title))
+    });
+    scored.into_iter().map(|(_, entry)| entry).collect()
+}
+
+/// Keeps the file selection on a note that still exists, preferring the active
+/// note and then the first note when the previous selection disappeared.
+fn resolve_file_selection(
+    selected: Option<&NoteId>,
+    active: Option<&NoteId>,
+    notes: &[NoteId],
+) -> Option<NoteId> {
+    selected
+        .filter(|note| notes.contains(note))
+        .or_else(|| active.filter(|note| notes.contains(note)))
+        .or_else(|| notes.first())
+        .cloned()
+}
+
+/// Picks a focus target that corresponds to a rendered surface.
+fn focus_target_for_view(view: Option<ViewMode>) -> FocusTarget {
+    match view {
+        Some(ViewMode::Source) => FocusTarget::Editor,
+        Some(ViewMode::Preview) | None => FocusTarget::Workspace,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExternalKind {
+    Canvas,
+    Bases,
+    Pdf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabDirty {
+    Clean,
+    Dirty,
+}
+
+impl TabDirty {
+    const fn is_dirty(self) -> bool {
+        matches!(self, Self::Dirty)
+    }
+}
+
+impl From<bool> for TabDirty {
+    fn from(dirty: bool) -> Self {
+        if dirty { Self::Dirty } else { Self::Clean }
+    }
+}
+
+fn recovery_time(created_ms: u64) -> String {
+    let millis = i64::try_from(created_ms).unwrap_or(i64::MAX);
+    chrono::DateTime::from_timestamp_millis(millis).map_or_else(
+        || format!("{created_ms} ms"),
+        |at| {
+            at.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        },
+    )
+}
+
+fn stamp_from(at: &chrono::DateTime<chrono::Local>) -> painit_core::templates::Stamp {
+    painit_core::templates::Stamp {
+        year: i64::from(at.year()),
+        month: at.month(),
+        day: at.day(),
+        hour: at.hour(),
+        minute: at.minute(),
+        second: at.second(),
+    }
+}
+
+fn workspace_node_value(node: &PaneNode) -> Value {
+    match node {
+        PaneNode::Leaf(pane) => {
+            let active = pane
+                .active_tab_id()
+                .and_then(|id| pane.tabs().iter().position(|tab| tab.id() == id));
+            let tabs: Vec<Value> = pane
+                .tabs()
+                .iter()
+                .map(|tab| {
+                    json!({
+                        "note": tab.note().as_str(),
+                        "title": tab.title(),
+                        "view": match tab.view() {
+                            ViewMode::Source => "source",
+                            ViewMode::Preview => "preview",
+                        },
+                    })
+                })
+                .collect();
+            json!({"type": "leaf", "active": active, "tabs": tabs})
+        }
+        PaneNode::Split(split) => json!({
+            "type": "split",
+            "axis": match split.direction {
+                SplitAxis::Horizontal => "horizontal",
+                SplitAxis::Vertical => "vertical",
+            },
+            "first": workspace_node_value(&split.first),
+            "second": workspace_node_value(&split.second),
+        }),
+    }
+}
+
+fn restore_workspace_node(
+    workspace: &mut Workspace,
+    pane: PaneId,
+    value: &Value,
+) -> Result<(), String> {
+    let kind = value
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if kind == "split" {
+        let axis = match value.get("axis").and_then(Value::as_str) {
+            Some("horizontal") => SplitAxis::Horizontal,
+            Some("vertical") => SplitAxis::Vertical,
+            _ => return Err("Saved workspace has an invalid split axis".to_owned()),
+        };
+        workspace
+            .focus_pane(pane)
+            .map_err(|error| error.to_string())?;
+        let second = workspace
+            .split(axis, None)
+            .map_err(|error| error.to_string())?;
+        let (Some(first_value), Some(second_value)) = (value.get("first"), value.get("second"))
+        else {
+            return Err("Saved workspace split has no children".to_owned());
+        };
+        restore_workspace_node(workspace, pane, first_value)?;
+        restore_workspace_node(workspace, second, second_value)?;
+        return Ok(());
+    }
+    let Some(tabs) = value.get("tabs").and_then(Value::as_array) else {
+        return Err("Saved workspace leaf has no tabs".to_owned());
+    };
+    let mut tab_ids = Vec::new();
+    for tab in tabs {
+        let Some(note) = tab.get("note").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(note_id) = NoteId::new(note.to_owned()) else {
+            continue;
+        };
+        let title = tab
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or(note)
+            .to_owned();
+        if let Ok(tab_id) = workspace.open_note_in_pane(pane, note_id, title.clone()) {
+            if let Some(saved) = workspace.tab_mut(tab_id) {
+                saved.set_view(
+                    if tab.get("view").and_then(Value::as_str) == Some("preview") {
+                        ViewMode::Preview
+                    } else {
+                        ViewMode::Source
+                    },
+                );
+            }
+            tab_ids.push(tab_id);
+        }
+    }
+    if let Some(active) = value
+        .get("active")
+        .and_then(Value::as_u64)
+        .and_then(|index| usize::try_from(index).ok())
+        .and_then(|index| tab_ids.get(index))
+    {
+        let _already_active = workspace.activate_tab(*active);
+    }
+    Ok(())
+}
+
+fn file_tree_row_title(row: &FileTreeRow) -> String {
+    match row {
+        FileTreeRow::Directory(directory) => directory.to_lowercase(),
+        FileTreeRow::Note { title, .. } | FileTreeRow::External { title, .. } => {
+            title.to_lowercase()
+        }
+    }
+}
+
+fn external_kind(path: &std::path::Path) -> Option<ExternalKind> {
+    if crate::canvas_view::handles(path) {
+        Some(ExternalKind::Canvas)
+    } else if crate::bases_view::handles(path) {
+        Some(ExternalKind::Bases)
+    } else if crate::rich::pdf_view::handles(path) {
+        Some(ExternalKind::Pdf)
+    } else {
+        None
+    }
+}
+
+/// Returns the focus target that keeps an open overlay keyboard-modal.
+fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
+    match overlay {
+        Overlay::None => None,
+        Overlay::Welcome => Some(FocusTarget::Welcome),
+        Overlay::Palette(_) => Some(FocusTarget::Palette),
+        Overlay::Graph => Some(FocusTarget::Graph),
+        Overlay::Settings => Some(FocusTarget::Settings),
+        Overlay::Conflict => Some(FocusTarget::Conflict),
+        Overlay::ConfirmUnsaved(_) => Some(FocusTarget::ConfirmUnsaved),
+        Overlay::Dialog(_) => Some(FocusTarget::Dialog),
+        Overlay::CreateLink(_)
+        | Overlay::FileMenu(_)
+        | Overlay::ConfirmDelete(_)
+        | Overlay::Recovery
+        | Overlay::Help => Some(FocusTarget::Workspace),
+        Overlay::Slides => Some(FocusTarget::Slides),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use painit_core::{PluginId, SplitAxis, ViewMode, Workspace};
+
+    use super::{
+        CoreCommand, DialogMode, ExternalKind, FocusTarget, IndexCacheKey, NoteId, Overlay,
+        PaletteAction, PaletteCacheKey, PaletteEntry, PaletteMode, SearchCacheKey, VaultCacheKey,
+        collect_preview_notes, core_command_for, external_kind, focus_target_for_view, fuzzy_score,
+        overlay_focus_target, plugin_panel_epoch_matches, prune_plugin_input_maps,
+        rank_command_entries, resolve_file_selection,
+    };
+
+    #[test]
+    fn fuzzy_matching_prefers_prefix_and_consecutive_runs() {
+        assert!(fuzzy_score("sv", "Save Note").is_some());
+        let prefix = fuzzy_score("save", "Save Note").unwrap_or(0.0);
+        let scattered = fuzzy_score("save", "saxvxe").unwrap_or(0.0);
+        assert!(prefix > scattered);
+        assert!(fuzzy_score("zzz", "Save Note").is_none());
+        assert!(fuzzy_score("", "anything").is_some());
+        assert!(fuzzy_score("ü", "Überblick").is_some());
+    }
+
+    #[test]
+    fn command_ranking_scores_detail_matches_and_sorts_deterministically() {
+        let entries = vec![
+            PaletteEntry {
+                title: "View: Toggle preview".to_owned(),
+                detail: "Ctrl+E".to_owned(),
+                action: PaletteAction::Core(CoreCommand::TogglePreview),
+                ranges: Vec::new(),
+            },
+            PaletteEntry {
+                title: "Note: Save".to_owned(),
+                detail: "Ctrl+S".to_owned(),
+                action: PaletteAction::Core(CoreCommand::SaveNote),
+                ranges: Vec::new(),
+            },
+            PaletteEntry {
+                title: "Pane: Split down".to_owned(),
+                detail: "Ctrl+Shift+\\".to_owned(),
+                action: PaletteAction::Core(CoreCommand::SplitDown),
+                ranges: Vec::new(),
+            },
+        ];
+        let ranked = rank_command_entries("ctrl+s", entries);
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(
+            ranked.first().map(|entry| entry.title.as_str()),
+            Some("Note: Save")
+        );
+        assert_eq!(
+            ranked.get(1).map(|entry| entry.title.as_str()),
+            Some("Pane: Split down")
+        );
+    }
+
+    #[test]
+    fn cache_keys_invalidate_across_vault_index_plugin_and_filter_changes() {
+        let base = VaultCacheKey {
+            vault_epoch: 1,
+            index_generation: 3,
+            plugin_generation: 2,
+        };
+        let next_vault = VaultCacheKey {
+            vault_epoch: 2,
+            ..base
+        };
+        let next_index = VaultCacheKey {
+            index_generation: 4,
+            ..base
+        };
+        let next_plugin = VaultCacheKey {
+            plugin_generation: 3,
+            ..base
+        };
+        assert_ne!(
+            IndexCacheKey::from_vault_key(base),
+            IndexCacheKey::from_vault_key(next_vault)
+        );
+        assert_ne!(
+            IndexCacheKey::from_vault_key(base),
+            IndexCacheKey::from_vault_key(next_index)
+        );
+        assert_eq!(
+            IndexCacheKey::from_vault_key(base),
+            IndexCacheKey::from_vault_key(next_plugin)
+        );
+        assert_ne!(
+            PaletteCacheKey {
+                vault: base,
+                mode: PaletteMode::Commands,
+                query: "save".to_owned(),
+            },
+            PaletteCacheKey {
+                vault: next_plugin,
+                mode: PaletteMode::Commands,
+                query: "save".to_owned(),
+            }
+        );
+        assert_ne!(
+            SearchCacheKey {
+                index: IndexCacheKey::from_vault_key(base),
+                query: "alpha".to_owned(),
+                tag_filter: None,
+            },
+            SearchCacheKey {
+                index: IndexCacheKey::from_vault_key(base),
+                query: "alpha".to_owned(),
+                tag_filter: Some("tag".to_owned()),
+            }
+        );
+    }
+
+    #[test]
+    fn plugin_epoch_and_input_pruning_reject_stale_renders_and_removed_inputs() {
+        assert!(plugin_panel_epoch_matches(3, Some(5), 3, 5));
+        assert!(!plugin_panel_epoch_matches(4, Some(5), 3, 5));
+        assert!(!plugin_panel_epoch_matches(3, Some(6), 3, 5));
+        assert!(!plugin_panel_epoch_matches(3, None, 3, 5));
+
+        let alpha = PluginId::new("alpha").unwrap();
+        let beta = PluginId::new("beta").unwrap();
+        let mut inputs = BTreeMap::from([
+            ("alpha:keep".to_owned(), 1_u8),
+            ("alpha:stale".to_owned(), 2_u8),
+            ("beta:keep".to_owned(), 3_u8),
+        ]);
+        let mut subs = BTreeMap::from([
+            ("alpha:keep".to_owned(), 1_u8),
+            ("alpha:stale".to_owned(), 2_u8),
+            ("beta:keep".to_owned(), 3_u8),
+        ]);
+        let active = BTreeSet::from(["alpha:keep".to_owned()]);
+        prune_plugin_input_maps(&mut inputs, &mut subs, &alpha, &active);
+
+        assert!(inputs.contains_key("alpha:keep"));
+        assert!(!inputs.contains_key("alpha:stale"));
+        assert!(inputs.contains_key("beta:keep"));
+        assert_eq!(subs.len(), 2);
+
+        prune_plugin_input_maps(&mut inputs, &mut subs, &beta, &BTreeSet::new());
+        assert!(!inputs.contains_key("beta:keep"));
+        assert_eq!(inputs.len(), 1);
+    }
+
+    #[test]
+    fn collect_preview_notes_skips_focused_source_pane_and_includes_preview_and_unfocused_panes() {
+        let mut workspace = Workspace::new();
+        let alpha = NoteId::new("alpha.md").unwrap();
+        let beta = NoteId::new("beta.md").unwrap();
+        let _tab_a = workspace.open_note(alpha.clone(), "Alpha");
+        let _pane_b = workspace
+            .split(
+                SplitAxis::Horizontal,
+                Some((beta.clone(), "Beta".to_owned())),
+            )
+            .unwrap();
+
+        // Focused pane is pane_b in Source mode; unfocused pane holds alpha.
+        let mut notes = Vec::new();
+        collect_preview_notes(&workspace, &mut notes);
+        assert_eq!(notes, vec![alpha.clone()]);
+
+        // Switching focused pane_b to Preview mode includes beta as well.
+        let focused_tab = workspace.focused_tab().unwrap().id();
+        workspace
+            .tab_mut(focused_tab)
+            .unwrap()
+            .set_view(ViewMode::Preview);
+        notes.clear();
+        collect_preview_notes(&workspace, &mut notes);
+        assert!(notes.contains(&alpha));
+        assert!(notes.contains(&beta));
+    }
+
+    #[test]
+    fn registered_command_ids_map_to_workspace_commands() {
+        assert!(core_command_for("editor:save-file").is_some());
+        assert!(core_command_for("backlink:open").is_some());
+        assert!(core_command_for("outline:open").is_some());
+        assert!(core_command_for("tag-pane:open").is_some());
+        assert!(core_command_for("bookmarks:open").is_some());
+        assert_eq!(core_command_for("graph:open"), Some(CoreCommand::OpenGraph));
+        assert!(core_command_for("unimplemented:command").is_none());
+    }
+
+    #[test]
+    fn external_kind_detects_canvas_bases_and_pdf() {
+        assert_eq!(
+            external_kind(std::path::Path::new("boards/idea.canvas")),
+            Some(ExternalKind::Canvas)
+        );
+        assert_eq!(
+            external_kind(std::path::Path::new("tasks/Tasks.base")),
+            Some(ExternalKind::Bases)
+        );
+        assert_eq!(
+            external_kind(std::path::Path::new("papers/doc.pdf")),
+            Some(ExternalKind::Pdf)
+        );
+        assert_eq!(external_kind(std::path::Path::new("notes/alpha.md")), None);
+    }
+
+    #[test]
+    fn file_selection_prefers_existing_notes_then_active_then_first() {
+        let notes = vec![
+            NoteId::new("alpha.md").unwrap(),
+            NoteId::new("beta.md").unwrap(),
+        ];
+        let selected = NoteId::new("beta.md").unwrap();
+        let active = NoteId::new("alpha.md").unwrap();
+        assert_eq!(
+            resolve_file_selection(Some(&selected), Some(&active), &notes),
+            Some(selected)
+        );
+
+        let removed = NoteId::new("removed.md").unwrap();
+        assert_eq!(
+            resolve_file_selection(Some(&removed), Some(&active), &notes),
+            Some(active)
+        );
+        assert_eq!(
+            resolve_file_selection(Some(&removed), None, &notes),
+            notes.first().cloned()
+        );
+        assert_eq!(resolve_file_selection(None, None, &[]), None);
+    }
+
+    #[test]
+    fn focus_target_avoids_unrendered_editors() {
+        assert_eq!(
+            focus_target_for_view(Some(ViewMode::Source)),
+            FocusTarget::Editor
+        );
+        assert_eq!(
+            focus_target_for_view(Some(ViewMode::Preview)),
+            FocusTarget::Workspace
+        );
+        assert_eq!(focus_target_for_view(None), FocusTarget::Workspace);
+    }
+
+    #[test]
+    fn overlays_restore_focus_to_a_rendered_surface() {
+        assert_eq!(overlay_focus_target(&Overlay::None), None);
+        assert_eq!(
+            overlay_focus_target(&Overlay::Palette(PaletteMode::Commands)),
+            Some(FocusTarget::Palette)
+        );
+        assert_eq!(
+            overlay_focus_target(&Overlay::Dialog(DialogMode::NewNote)),
+            Some(FocusTarget::Dialog)
+        );
+        assert_eq!(
+            overlay_focus_target(&Overlay::CreateLink("note".to_owned())),
+            Some(FocusTarget::Workspace)
+        );
+        assert_eq!(
+            overlay_focus_target(&Overlay::Settings),
+            Some(FocusTarget::Settings)
+        );
+        assert_eq!(
+            overlay_focus_target(&Overlay::Graph),
+            Some(FocusTarget::Graph)
+        );
+    }
+}

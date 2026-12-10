@@ -1,4 +1,4 @@
-# dvoix Agent Execution Plans (`.plans/`)
+# painit Agent Execution Plans (`.plans/`)
 
 This directory is tracked in Git so you can hand off self-contained implementation plans to AI agents or `/swarm` seamlessly across multiple machines.
 
@@ -11,10 +11,10 @@ All five Wave 1 plans are **Completed** and merged on `main` (deleted from `.pla
 | Plan | Milestone | PR | Status |
 | --- | --- | --- | --- |
 | Plan 01 | Phase 2 Rust Workspace Bootstrap (5 crates + `[workspace.lints]`) | `#3` | **Completed** |
-| Plan 02 | `dvoix-core`: Vault, Markdown/Wikilinks, Search/Backlink Index, Plugin Contracts | `#4` | **Completed** |
-| Plan 03 | `dvoix-platform`: Linux-first XDG paths, Atomic Persistence, `notify` Watcher | `#5` | **Completed** |
-| Plan 04 | `dvoix-plugin-host`: Hybrid Declarative Loaders + `wasmtime`/WIT Sandbox | `#6` | **Completed** |
-| Plan 05 | `dvoix-ui` (GPUI) + `dvoix-app` Desktop Workspace & `app_e2e_session` | `#7` | **Completed** |
+| Plan 02 | `painit-core`: Vault, Markdown/Wikilinks, Search/Backlink Index, Plugin Contracts | `#4` | **Completed** |
+| Plan 03 | `painit-platform`: Linux-first XDG paths, Atomic Persistence, `notify` Watcher | `#5` | **Completed** |
+| Plan 04 | `painit-plugin-host`: Hybrid Declarative Loaders + `wasmtime`/WIT Sandbox | `#6` | **Completed** |
+| Plan 05 | `painit-ui` (GPUI) + `painit-app` Desktop Workspace & `app_e2e_session` | `#7` | **Completed** |
 
 ---
 

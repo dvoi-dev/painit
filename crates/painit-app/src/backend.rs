@@ -1,0 +1,635 @@
+//! Privileged desktop backend used by the GPUI presentation layer.
+#![allow(
+    clippy::redundant_pub_crate,
+    clippy::significant_drop_tightening,
+    clippy::too_many_lines,
+    reason = "backend helpers are crate-internal to the desktop binary; disk I/O and Wasm calls run outside the runtime lock, and brief in-memory summary reads intentionally keep the catalog consistent"
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use painit_core::{
+    CapabilityGrant, CommandId, ContentDigest, NoteContent, NoteFileMetadata, NotePath, PluginId,
+    UiEvent, UiPanel, VaultChangeBatch, VaultError,
+};
+use painit_platform::{FsVault, VaultLayout, VaultWatcher, WatcherOptions};
+use painit_plugin_host::{
+    DeclarativeExtension, DeclarativeKind, PluginDescriptor, PluginHost, PluginLimits,
+    PluginTier as HostTier, WasmPlugin,
+};
+use painit_ui::backend::{
+    ChangeFeed, PluginCatalog, PluginCommand, PluginSummary, PluginTier, PluginToggle,
+    RecoverySnapshot, ThemeDefinition, UiBackend, VaultSettings,
+};
+
+use painit_core::ports::{VaultScanner as _, VaultStorage as _};
+
+/// Desktop implementation of [`UiBackend`].
+pub(crate) struct DesktopBackend {
+    plugin_host: PluginHost,
+    global_plugin_root: PathBuf,
+    runtime: Mutex<PluginRuntime>,
+    vaults: Mutex<BTreeMap<PathBuf, FsVault>>,
+}
+
+/// Maximum number of opened vaults whose validated layout stays cached.
+///
+/// The desktop UI normally works with one vault at a time, but vault switching
+/// should not repeatedly canonicalize the same roots; a small bound keeps the
+/// cache from growing with every directory the user ever opens.
+const MAX_CACHED_VAULTS: usize = 4;
+
+impl std::fmt::Debug for DesktopBackend {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DesktopBackend")
+            .field("global_plugin_root", &self.global_plugin_root)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Loaded plugin state guarded by a mutex.
+#[derive(Default)]
+struct PluginRuntime {
+    descriptors: BTreeMap<PluginId, PluginDescriptor>,
+    declarative: BTreeMap<PluginId, DeclarativeExtension>,
+    wasm: BTreeMap<PluginId, Arc<Mutex<WasmPlugin>>>,
+    enabled: BTreeSet<PluginId>,
+    diagnostics: BTreeMap<PluginId, Vec<String>>,
+}
+
+impl DesktopBackend {
+    /// Creates a backend around an initialized plugin host.
+    #[must_use]
+    pub(crate) fn new(mut plugin_host: PluginHost, global_plugin_root: PathBuf) -> Self {
+        // Persisted Wasm component artifacts live next to the plugin data
+        // directory so the first launch after installation pays compilation
+        // once and later launches deserialize the cached component.
+        let component_cache = global_plugin_root
+            .parent()
+            .map_or_else(
+                || global_plugin_root.join("cache"),
+                |parent| parent.join("cache"),
+            )
+            .join("components");
+        plugin_host.set_component_cache_dir(component_cache);
+        Self {
+            plugin_host,
+            global_plugin_root,
+            runtime: Mutex::new(PluginRuntime::default()),
+            vaults: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn runtime(&self) -> MutexGuard<'_, PluginRuntime> {
+        match self.runtime.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn wasm_handle(
+        runtime: &PluginRuntime,
+        id: &PluginId,
+    ) -> Result<Arc<Mutex<WasmPlugin>>, String> {
+        runtime
+            .wasm
+            .get(id)
+            .cloned()
+            .ok_or_else(|| format!("plugin `{id}` is not enabled"))
+    }
+
+    fn lock_wasm(handle: &Arc<Mutex<WasmPlugin>>) -> Result<MutexGuard<'_, WasmPlugin>, String> {
+        handle
+            .lock()
+            .map_err(|_| "plugin runtime lock was poisoned".to_owned())
+    }
+
+    fn vault(&self, root: &Path) -> Result<FsVault, String> {
+        if let Some(vault) = self.cached_vault(root) {
+            return Ok(vault);
+        }
+        let vault = FsVault::new(root).map_err(|error| error.to_string())?;
+        let mut vaults = match self.vaults.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        // Another thread may have validated the same root while this call was
+        // canonicalizing it; keep the first cached instance.
+        if let Some(existing) = vaults.get(root) {
+            return Ok(existing.clone());
+        }
+        if vaults.len() >= MAX_CACHED_VAULTS
+            && let Some(evicted) = vaults.keys().next().cloned()
+        {
+            vaults.remove(&evicted);
+        }
+        vaults.insert(root.to_path_buf(), vault.clone());
+        Ok(vault)
+    }
+
+    fn cached_vault(&self, root: &Path) -> Option<FsVault> {
+        let vaults = match self.vaults.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        vaults.get(root).cloned()
+    }
+
+    fn initialize_vault(root: &Path) -> Result<(), String> {
+        VaultLayout::create(root)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+}
+
+impl UiBackend for DesktopBackend {
+    fn load_vault_settings(&self, root: &Path) -> VaultSettings {
+        match painit_platform::load_vault_config(root) {
+            Ok(config) => VaultSettings {
+                app: config.app,
+                appearance: config.appearance,
+                hotkeys: config.hotkeys,
+                core_plugins: config.core_plugins,
+                bookmarks: config.bookmarks,
+                daily_notes: config.daily_notes,
+                zk_prefixer: config.zk_prefixer,
+                file_recovery: config.file_recovery,
+                workspaces: config.workspaces,
+                diagnostics: config.diagnostics,
+            },
+            Err(error) => VaultSettings {
+                diagnostics: vec![error.to_string()],
+                ..VaultSettings::default()
+            },
+        }
+    }
+
+    fn save_vault_settings(&self, root: &Path, settings: &VaultSettings) -> Result<(), String> {
+        let config = painit_platform::VaultConfig {
+            app: settings.app.clone(),
+            appearance: settings.appearance.clone(),
+            hotkeys: settings.hotkeys.clone(),
+            core_plugins: settings.core_plugins.clone(),
+            bookmarks: settings.bookmarks.clone(),
+            daily_notes: settings.daily_notes.clone(),
+            zk_prefixer: settings.zk_prefixer.clone(),
+            file_recovery: settings.file_recovery.clone(),
+            workspaces: settings.workspaces.clone(),
+            diagnostics: Vec::new(),
+        };
+        painit_platform::write_vault_config(root, &config).map_err(|error| error.to_string())
+    }
+
+    fn save_recovery_snapshot(
+        &self,
+        root: &Path,
+        path: &str,
+        content: &str,
+        keep_days: u32,
+    ) -> Result<(), String> {
+        painit_platform::save_snapshot(root, path, content, keep_days)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    fn list_recovery_snapshots(
+        &self,
+        root: &Path,
+        path: &str,
+    ) -> Result<Vec<RecoverySnapshot>, String> {
+        painit_platform::list_snapshots(root, path)
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|entry| RecoverySnapshot {
+                        id: entry.id,
+                        path: entry.path,
+                        created_ms: entry.created_ms,
+                        size: entry.size,
+                    })
+                    .collect()
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    fn read_recovery_snapshot(&self, root: &Path, path: &str, id: &str) -> Result<String, String> {
+        painit_platform::read_snapshot(root, path, id).map_err(|error| error.to_string())
+    }
+
+    fn delete_recovery_snapshot(&self, root: &Path, path: &str, id: &str) -> Result<(), String> {
+        painit_platform::delete_snapshot(root, path, id).map_err(|error| error.to_string())
+    }
+
+    fn create_folder(&self, root: &Path, path: &str) -> Result<(), String> {
+        painit_platform::create_folder(root, path).map_err(|error| error.to_string())
+    }
+
+    fn create_vault(&self, root: &Path) -> Result<(), String> {
+        Self::initialize_vault(root)
+    }
+
+    fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, String> {
+        let vault = self.vault(root)?;
+        vault.scan().map_err(|error| error.to_string())
+    }
+
+    fn read_note(&self, root: &Path, path: &NotePath) -> Result<NoteContent, String> {
+        self.vault(root)?
+            .read(path)
+            .map_err(|error| error.to_string())
+    }
+
+    fn write_note(
+        &self,
+        root: &Path,
+        path: &NotePath,
+        content: &NoteContent,
+    ) -> Result<ContentDigest, String> {
+        self.vault(root)?
+            .write_atomically(path, content)
+            .map_err(|error| error.to_string())
+    }
+
+    fn rename_note(&self, root: &Path, from: &NotePath, to: &NotePath) -> Result<(), String> {
+        self.vault(root)?
+            .rename(from, to)
+            .map_err(|error| error.to_string())
+    }
+
+    fn remove_note(&self, root: &Path, path: &NotePath) -> Result<(), String> {
+        self.vault(root)?
+            .remove(path)
+            .map_err(|error| error.to_string())
+    }
+
+    fn note_metadata(
+        &self,
+        root: &Path,
+        path: &NotePath,
+    ) -> Result<Option<NoteFileMetadata>, String> {
+        match self.vault(root)?.metadata(path) {
+            Ok(metadata) => Ok(Some(metadata)),
+            Err(VaultError::NotFound { .. }) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn watch_vault(&self, root: &Path) -> Result<Arc<dyn ChangeFeed>, String> {
+        let watcher = VaultWatcher::new(root, WatcherOptions::new(Duration::from_millis(250)))
+            .map_err(|error| error.to_string())?;
+        Ok(Arc::new(WatcherFeed { watcher }))
+    }
+
+    fn plugin_roots(&self, vault_root: Option<&Path>) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        if let Some(root) = vault_root {
+            roots.push(root.join(".painit").join("plugins"));
+        }
+        roots.push(self.global_plugin_root.clone());
+        roots
+    }
+
+    fn discover_plugins(&self, roots: &[PathBuf]) -> PluginCatalog {
+        let report = self.plugin_host.discover(roots);
+        let mut descriptors = BTreeMap::new();
+        for descriptor in report.plugins() {
+            descriptors.insert(descriptor.id().clone(), descriptor.clone());
+        }
+
+        // Load declarative packs outside the runtime lock: this performs disk
+        // I/O and JSON/TOML parsing.
+        let pending: Vec<PluginDescriptor> = {
+            let runtime = self.runtime();
+            descriptors
+                .values()
+                .filter(|descriptor| {
+                    descriptor.tier() == HostTier::Declarative
+                        && !runtime.declarative.contains_key(descriptor.id())
+                })
+                .cloned()
+                .collect()
+        };
+        let mut loaded = Vec::new();
+        let mut failures = Vec::new();
+        for descriptor in pending {
+            match self.plugin_host.load_declarative(&descriptor) {
+                Ok(extension) => loaded.push((descriptor.id().clone(), descriptor, extension)),
+                Err(error) => failures.push((descriptor.id().clone(), error.to_string())),
+            }
+        }
+
+        let mut runtime = self.runtime();
+        runtime
+            .descriptors
+            .retain(|id, _| descriptors.contains_key(id));
+        runtime.wasm.retain(|id, _| descriptors.contains_key(id));
+        runtime
+            .declarative
+            .retain(|id, _| descriptors.contains_key(id));
+        runtime.enabled.retain(|id| descriptors.contains_key(id));
+        runtime
+            .diagnostics
+            .retain(|id, _| descriptors.contains_key(id));
+
+        for (id, descriptor, extension) in loaded {
+            runtime.declarative.insert(id.clone(), extension);
+            // Keymaps stay opt-in so a plugin can never silently override core
+            // shortcuts.
+            if descriptor.declarative_kind() != Some(DeclarativeKind::Keymap) {
+                runtime.enabled.insert(id);
+            }
+        }
+        for (id, message) in failures {
+            runtime.diagnostics.entry(id).or_default().push(message);
+        }
+        runtime.descriptors = descriptors.clone();
+
+        let mut plugins = Vec::new();
+        for (id, descriptor) in &descriptors {
+            let manifest = descriptor.manifest();
+            let enabled = runtime.enabled.contains(id);
+            let evaluator = runtime.declarative.get(id);
+            let wasm = runtime.wasm.get(id);
+            let commands = wasm.map_or_else(Vec::new, |handle| {
+                handle.lock().map_or_else(
+                    |_| Vec::new(),
+                    |plugin| {
+                        plugin
+                            .commands()
+                            .map(|command| PluginCommand {
+                                id: command.id.clone(),
+                                title: command.title.clone(),
+                            })
+                            .collect()
+                    },
+                )
+            });
+            let details = evaluator.map_or_else(Vec::new, declarative_details);
+            let mut diagnostics = runtime.diagnostics.get(id).cloned().unwrap_or_default();
+            if let Some(handle) = wasm
+                && let Ok(plugin) = handle.lock()
+            {
+                diagnostics.extend(plugin.diagnostics().iter().cloned());
+                for log in plugin.logs() {
+                    diagnostics.push(format!("{:?}: {}", log.level, log.message));
+                }
+            }
+            plugins.push(PluginSummary {
+                id: id.clone(),
+                name: manifest.name.clone(),
+                version: manifest.version.clone(),
+                tier: match descriptor.tier() {
+                    HostTier::Declarative => PluginTier::Declarative,
+                    HostTier::Wasm => PluginTier::Wasm,
+                },
+                kind: descriptor
+                    .declarative_kind()
+                    .map(|kind| kind.as_str().to_owned())
+                    .or_else(|| {
+                        descriptor
+                            .entry_point()
+                            .and_then(|entry| entry.file_name())
+                            .and_then(|name| name.to_str())
+                            .map(ToOwned::to_owned)
+                    }),
+                description: manifest.description.clone(),
+                capabilities: manifest.capabilities.clone(),
+                enabled,
+                commands,
+                details,
+                diagnostics,
+            });
+        }
+        plugins.sort_by(|left, right| left.id.cmp(&right.id));
+        let diagnostics = report
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| format!("{}: {}", diagnostic.path.display(), diagnostic.message))
+            .collect();
+        PluginCatalog {
+            plugins,
+            diagnostics,
+        }
+    }
+
+    fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), String> {
+        let descriptor = {
+            let runtime = self.runtime();
+            runtime
+                .descriptors
+                .get(id)
+                .cloned()
+                .ok_or_else(|| format!("plugin `{id}` was not discovered"))?
+        };
+        match toggle {
+            PluginToggle::Disable => {
+                let mut runtime = self.runtime();
+                runtime.enabled.remove(id);
+                runtime.wasm.remove(id);
+            }
+            PluginToggle::Enable => match descriptor.tier() {
+                HostTier::Declarative => {
+                    let already_loaded = {
+                        let runtime = self.runtime();
+                        runtime.declarative.contains_key(id)
+                    };
+                    if !already_loaded {
+                        let extension = self
+                            .plugin_host
+                            .load_declarative(&descriptor)
+                            .map_err(|error| error.to_string())?;
+                        let mut runtime = self.runtime();
+                        runtime.declarative.insert(id.clone(), extension);
+                    }
+                    self.runtime().enabled.insert(id.clone());
+                }
+                HostTier::Wasm => {
+                    let needs_load = {
+                        let runtime = self.runtime();
+                        !runtime.wasm.contains_key(id)
+                    };
+                    if needs_load {
+                        // Explicit user enable is the consent step: grant exactly the
+                        // manifest-requested capabilities, never a broader set.
+                        let grant = CapabilityGrant::new(
+                            id.clone(),
+                            descriptor.manifest().capabilities.clone(),
+                        );
+                        let mut plugin = self
+                            .plugin_host
+                            .load_wasm(&descriptor, grant, PluginLimits::default())
+                            .map_err(|error| error.to_string())?;
+                        plugin.init().map_err(|error| error.to_string())?;
+                        let mut runtime = self.runtime();
+                        runtime
+                            .wasm
+                            .insert(id.clone(), Arc::new(Mutex::new(plugin)));
+                    }
+                    self.runtime().enabled.insert(id.clone());
+                }
+            },
+        }
+        Ok(())
+    }
+
+    fn run_plugin_command(&self, id: &PluginId, command: &CommandId) -> Result<(), String> {
+        let handle = {
+            let runtime = self.runtime();
+            Self::wasm_handle(&runtime, id)?
+        };
+        let mut plugin = Self::lock_wasm(&handle)?;
+        plugin
+            .run_command(command.as_str())
+            .map_err(|error| error.to_string())
+    }
+
+    fn render_plugin_panel(&self, id: &PluginId) -> Result<UiPanel, String> {
+        let handle = {
+            let runtime = self.runtime();
+            Self::wasm_handle(&runtime, id)?
+        };
+        let mut plugin = Self::lock_wasm(&handle)?;
+        plugin.render_panel().map_err(|error| error.to_string())
+    }
+
+    fn dispatch_plugin_event(&self, id: &PluginId, event: &UiEvent) -> Result<(), String> {
+        let handle = {
+            let runtime = self.runtime();
+            Self::wasm_handle(&runtime, id)?
+        };
+        let mut plugin = Self::lock_wasm(&handle)?;
+        plugin
+            .dispatch_ui_event(event)
+            .map_err(|error| error.to_string())
+    }
+
+    fn theme_for(&self, id: &PluginId) -> Result<ThemeDefinition, String> {
+        let runtime = self.runtime();
+        let extension = runtime
+            .declarative
+            .get(id)
+            .ok_or_else(|| format!("plugin `{id}` is not a declarative extension"))?;
+        match extension {
+            DeclarativeExtension::Theme(theme) => Ok(ThemeDefinition::new(
+                theme.name.clone(),
+                theme.colors.clone(),
+            )),
+            _ => Err(format!("plugin `{id}` is not a theme")),
+        }
+    }
+}
+
+/// Watcher adapter implementing the UI change-feed port.
+struct WatcherFeed {
+    watcher: VaultWatcher,
+}
+
+impl std::fmt::Debug for WatcherFeed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WatcherFeed")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ChangeFeed for WatcherFeed {
+    fn drain(&self) -> Result<VaultChangeBatch, String> {
+        self.watcher
+            .drain_changes()
+            .map_err(|error| error.to_string())
+    }
+
+    fn wait_changed(&self, timeout: Duration) -> Result<VaultChangeBatch, String> {
+        self.watcher
+            .wait_for_change(timeout)
+            .map_err(|error| error.to_string())
+    }
+
+    fn reseed_known_notes(&self, notes: &[NotePath]) {
+        self.watcher.reseed_known_notes(notes.iter().cloned());
+    }
+}
+
+/// Produces human-readable plugin details for the settings view.
+fn declarative_details(extension: &DeclarativeExtension) -> Vec<String> {
+    match extension {
+        DeclarativeExtension::Theme(theme) => theme
+            .colors
+            .iter()
+            .map(|(token, value)| format!("{token} = {value}"))
+            .collect(),
+        DeclarativeExtension::Keymap(keymap) => keymap
+            .bindings
+            .iter()
+            .map(|binding| {
+                format!(
+                    "[override] {} → {}",
+                    binding.command,
+                    binding.keys.join(", ")
+                )
+            })
+            .collect(),
+        DeclarativeExtension::Snippets(snippets) => snippets
+            .snippets
+            .iter()
+            .map(|snippet| {
+                snippet.description.as_ref().map_or_else(
+                    || format!("{} → {}", snippet.trigger, snippet.body),
+                    |description| format!("{} → {description}", snippet.trigger),
+                )
+            })
+            .collect(),
+    }
+}
+
+/// Resolves the user-global plugin directory, falling back to the data directory.
+#[must_use]
+pub(crate) fn global_plugin_root(data_dir: &Path) -> PathBuf {
+    data_dir.join("plugins")
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::DesktopBackend;
+
+    #[test]
+    fn create_vault_initializes_new_root_and_metadata_directories() {
+        let directory = TempDir::new().expect("temporary parent");
+        let root = directory.path().join("nested/vault");
+
+        DesktopBackend::initialize_vault(&root).expect("create vault");
+
+        assert!(root.is_dir());
+        assert!(root.join(".painit").is_dir());
+        assert!(root.join(".painit/plugins").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_vault_rejects_escaped_metadata_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let directory = TempDir::new().expect("temporary parent");
+        let outside = TempDir::new().expect("outside directory");
+        let root = directory.path().join("vault");
+        fs::create_dir(&root).expect("vault root");
+        symlink(outside.path(), root.join(".painit")).expect("escape symlink");
+
+        assert!(DesktopBackend::initialize_vault(&root).is_err());
+        assert_eq!(
+            fs::read_dir(outside.path())
+                .expect("outside directory")
+                .count(),
+            0
+        );
+    }
+}

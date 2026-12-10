@@ -7,7 +7,7 @@
 
 ## Context
 
-**dvoix** (`dvoi-dev/dvoix`) is a new pure-Rust desktop application starting from a clean repository. Without explicit structural boundaries, documentation standards, and automated lint gates established up front, multi-contributor and AI-assisted development tends to accumulate inconsistent conventions, entangled UI/domain dependencies, silent panics, and unreviewed framework lock-in.
+**painit** (`dvoi-dev/dvoix`) is a new pure-Rust desktop application starting from a clean repository. Without explicit structural boundaries, documentation standards, and automated lint gates established up front, multi-contributor and AI-assisted development tends to accumulate inconsistent conventions, entangled UI/domain dependencies, silent panics, and unreviewed framework lock-in.
 
 Before writing application code or creating `Cargo.toml`, the project needs an authoritative baseline for repository layout, language, Rust engineering standards, and decision-making workflow.
 
@@ -29,10 +29,10 @@ We adopt **Option 2 (Governance-first layered workspace baseline)** with the fol
 
 1. **English-only repository:** All documentation, comments, identifiers, commit messages, PRs, and issues must be written in clear English.
 2. **Layered workspace structure (active in Phase 2):** Application code under [`crates/`](../../crates/README.md) is organized into four crates with strict inward dependency direction (see [docs/architecture/overview.md](../architecture/overview.md)):
-   - `dvoix-core` — pure domain logic with **zero** UI or OS-GUI dependencies
-   - `dvoix-platform` — OS and desktop environment adapters depending on `dvoix-core`
-   - `dvoix-ui` — pure-Rust GUI views and presentation logic depending on `dvoix-core`
-   - `dvoix-app` — thin binary composition root wiring `dvoix-core`, `dvoix-platform`, and `dvoix-ui`
+   - `painit-core` — pure domain logic with **zero** UI or OS-GUI dependencies
+   - `painit-platform` — OS and desktop environment adapters depending on `painit-core`
+   - `painit-ui` — pure-Rust GUI views and presentation logic depending on `painit-core`
+   - `painit-app` — thin binary composition root wiring `painit-core`, `painit-platform`, and `painit-ui`
 3. **ADR-first & Spec-first workflow:**
    - Significant architectural decisions require an ADR in [docs/adr/](README.md). No `Cargo.toml` or GUI framework selection may occur until [ADR-0002](0002-desktop-gui-framework-selection.md) is accepted.
    - Product features require an approved specification in [docs/specs/](../specs/README.md) before implementation.

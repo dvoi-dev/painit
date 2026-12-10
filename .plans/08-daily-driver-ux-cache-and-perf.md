@@ -21,15 +21,15 @@ Elevate the Phase 3 MVP to a smooth daily-driver release (`v0.1.0`): fast startu
 ## Owned Files (Scope Boundary)
 
 Modify **only**:
-- `crates/dvoix-core/src/**` (cache port/snapshot traits + borrow-first `CLONE_DENSITY` cleanup in `index.rs` & `conflict.rs`)
-- `crates/dvoix-platform/src/**` (concrete `.dvoix/cache/` persistence adapter + attachment copy/import helpers)
-- `crates/dvoix-plugin-host/src/wasm.rs` (only if addressing `CLONE_DENSITY` cleanup cleanly without changing WIT contracts)
-- `crates/dvoix-ui/src/**` & `crates/dvoix-app/src/**` (image/attachment preview, editor auto-pairs/list-continuation/checkbox-toggle, HiDPI/IME polish, keyboard traversal for backlinks/tags)
-- `assets/themes/**` or `crates/dvoix-ui` built-in Tier-1 theme/keymap defaults
+- `crates/painit-core/src/**` (cache port/snapshot traits + borrow-first `CLONE_DENSITY` cleanup in `index.rs` & `conflict.rs`)
+- `crates/painit-platform/src/**` (concrete `.painit/cache/` persistence adapter + attachment copy/import helpers)
+- `crates/painit-plugin-host/src/wasm.rs` (only if addressing `CLONE_DENSITY` cleanup cleanly without changing WIT contracts)
+- `crates/painit-ui/src/**` & `crates/painit-app/src/**` (image/attachment preview, editor auto-pairs/list-continuation/checkbox-toggle, HiDPI/IME polish, keyboard traversal for backlinks/tags)
+- `assets/themes/**` or `crates/painit-ui` built-in Tier-1 theme/keymap defaults
 - `tests/**` (cache recovery, attachment, and large-vault benchmark/smoke tests)
 - [`CHANGELOG.md`](../CHANGELOG.md)
 
-Do **NOT** modify `wit/dvoix-plugin.wit` or add 2D canvas primitives here (that belongs in Plan `09`).
+Do **NOT** modify `wit/painit-plugin.wit` or add 2D canvas primitives here (that belongs in Plan `09`).
 
 ---
 
@@ -37,7 +37,7 @@ Do **NOT** modify `wit/dvoix-plugin.wit` or add 2D canvas primitives here (that 
 
 1. **Create branch:** `git checkout -b feat/daily-driver-polish` from up-to-date `main`.
 2. **Implement `ADR-0004` Persistent Index Cache:**
-   - Store disposable index state under `<vault>/.dvoix/cache/`, keyed by note paths and SHA-256 content digests (`ContentDigest`).
+   - Store disposable index state under `<vault>/.painit/cache/`, keyed by note paths and SHA-256 content digests (`ContentDigest`).
    - On vault open: load cached index off the UI thread, reconcile incrementally against disk scan, and rebuild automatically if cache schema version mismatches or cache file is corrupt/deleted (zero user errors, zero panics).
 3. **Attachments & Image Support:**
    - Resolve `![[image.png]]` and standard Markdown `![](relative/path.png)` safely inside vault boundaries (rejecting path traversal `..`).
@@ -48,7 +48,7 @@ Do **NOT** modify `wit/dvoix-plugin.wit` or add 2D canvas primitives here (that 
    - Ship polished built-in Dark & Light Tier-1 themes and clean default Linux/cross-platform keymap presets.
 5. **Performance & `CLONE_DENSITY` Cleanup:**
    - Benchmark vault load/search on a generated 5,000-note synthetic test vault.
-   - Reduce avoidable `.clone()` allocations flagged by `ohmyrust` `audit.mjs` in [`crates/dvoix-core/src/index.rs`](../crates/dvoix-core/src/index.rs), [`crates/dvoix-core/src/conflict.rs`](../crates/dvoix-core/src/conflict.rs), [`crates/dvoix-ui/src/session.rs`](../crates/dvoix-ui/src/session.rs), and [`crates/dvoix-ui/src/workspace_view.rs`](../crates/dvoix-ui/src/workspace_view.rs) by borrowing (`&str`, `&[T]`, `Arc<str>`) where cleanly possible.
+   - Reduce avoidable `.clone()` allocations flagged by `ohmyrust` `audit.mjs` in [`crates/painit-core/src/index.rs`](../crates/painit-core/src/index.rs), [`crates/painit-core/src/conflict.rs`](../crates/painit-core/src/conflict.rs), [`crates/painit-ui/src/session.rs`](../crates/painit-ui/src/session.rs), and [`crates/painit-ui/src/workspace_view.rs`](../crates/painit-ui/src/workspace_view.rs) by borrowing (`&str`, `&[T]`, `Arc<str>`) where cleanly possible.
 
 ---
 

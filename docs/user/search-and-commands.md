@@ -1,0 +1,84 @@
+# Search and commands
+
+## Finding a note quickly
+
+The quick switcher (`Mod+K`, and `Mod+O` when the default catalog binding is
+active) is a fuzzy file finder:
+
+- Type part of a file name, a path segment, or an alias. Characters need not
+  be contiguous.
+- Recent tabs rank above equally good matches, and the best 40 rows are
+  shown.
+- Matched characters are highlighted in the row.
+
+`Enter` opens the highlighted note. `Up` and `Down` move the selection.
+The same ranking is used by link autocomplete while typing `[[`.
+
+## Full-text search
+
+Open the **Search** pane from the left sidebar. Type a query; results update
+as you type. A result lists the note, its path, and up to three matching
+lines with a short excerpt around each hit.
+
+The query language supports:
+
+| Query | Meaning |
+| --- | --- |
+| `meeting notes` | All words, case-insensitively |
+| `"exact phrase"` | The words in that order |
+| `-draft` | Exclude notes containing `draft` |
+| `tag:project` | Notes carrying that tag |
+| `-tag:archive` | Notes not carrying that tag |
+| `path:journal/2026` | Restrict a term to the path |
+| `file:index` | Restrict a term to the file name |
+| `title:index` | Same as `file:` |
+| `content:budget` | Restrict a term to the body |
+
+Prefixes are lowercase and combine: `tag:work -tag:done "quarterly plan"`
+finds notes tagged `work` that contain the phrase and are not tagged `done`.
+An unknown prefix stays part of the search word.
+
+Search matches titles, aliases, paths, tags, and content. Files excluded by
+the **Excluded files** setting are left out of the index, and the Search pane
+does not scan fenced code specially: it searches the note's text as written.
+
+## Command palette
+
+Press `Mod+P`. The palette lists the commands painit supports, with each
+command's first key binding on the right, plus commands contributed by enabled
+plugins. Type to filter, use `Up`/`Down`, and press `Enter` to run.
+
+Useful entries include:
+
+- **Open vault**, **Open settings**, **Toggle left sidebar**, **Toggle right
+  sidebar**;
+- **Save current file**, **Toggle reading view**, **Find in note**, **Find
+  and replace in note**;
+- **New note**, **Rename file**, **Close current tab**, **Split right**,
+  **Split down**, **Next tab**, **Previous tab**;
+- **Open graph view**, **Open backlinks**, **Open outline**, **Open tags**,
+  **Open properties**, **Open bookmarks**;
+- **Toggle pin**, **Toggle stacked tabs**.
+
+Commands that the desktop shell does not implement are not listed. The
+Obsidian-compatible catalog is larger than the current palette; see
+[Keyboard shortcuts](hotkeys.md).
+
+## In-note find and replace
+
+- `Mod+F` opens the find bar for the active note; `Enter` moves to the next
+  match and `Escape` closes it.
+- `Mod+H` opens find and replace. Replacing changes the Markdown source and is
+  a single undo step.
+- Search is case-insensitive; the selection and scroll position follow the
+  current match.
+
+## Sidebar panes
+
+The left sidebar switches between **Files**, **Search**, **Tags**, and
+**Bookmarks**. The right sidebar can show **Backlinks**, **Outline**,
+**Properties**, **Tags**, and **Bookmarks** for the active note.
+
+The **Backlinks** pane lists notes that link to the current one. The
+**Outline** pane lists headings and jumps to them. The **Tags** pane lists
+every tag in the vault with its note count.

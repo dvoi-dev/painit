@@ -1,0 +1,3 @@
+# {{title}} - {{date}}
+
+Created {{time}}.

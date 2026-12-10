@@ -1,0 +1,131 @@
+// Adapted from Scoria (MIT, (c) 2026 ragtux).
+//! Text measured as Pele measures it in Obsidian: shaped in the face the
+//! diagram is drawn in. Pele asks the browser's canvas for each run's width,
+//! and on every desktop Obsidian draws diagrams in Inter (its `--pele-font`
+//! names the system faces first, but Chromium resolves none of
+//! `ui-sans-serif`, `-apple-system`, `system-ui` there to anything ahead of
+//! the Inter it bundles: the node boxes came out the same with the face
+//! forced to Inter, 2026-11-15). Bold is Obsidian's `--bold-weight`, 600.
+//!
+//! # Differences from Scoria
+//!
+//! - Glyph advances are summed as `i64` and converted with a checked
+//!   narrowing, so a pathological label cannot overflow the sum or use an
+//!   unchecked `as` cast.
+//! - The loader uses `OnceLock` exactly as the source does, but a missing
+//!   face falls back to the regular one rather than failing layout.
+
+#![allow(
+    clippy::redundant_pub_crate,
+    clippy::use_self,
+    reason = "The measurer keeps Scoria's private-module shape so upstream fixes apply cleanly"
+)]
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use limu::scene::text::{Face, Measurer};
+
+/// The faces a diagram's text is measured in, as font files. The host hands
+/// over the Inter it bundles; a face that is missing measures in the regular
+/// one.
+#[derive(Clone, Copy, Debug)]
+pub struct Fonts {
+    /// Regular text.
+    pub regular: &'static [u8],
+    /// Bold text, Obsidian's semibold.
+    pub bold: Option<&'static [u8]>,
+    /// Italic text.
+    pub italic: Option<&'static [u8]>,
+    /// Bold italic text.
+    pub bold_italic: Option<&'static [u8]>,
+    /// Monospaced text.
+    pub mono: Option<&'static [u8]>,
+}
+
+static FONTS: OnceLock<Fonts> = OnceLock::new();
+
+/// Sets the faces every later layout measures in. The first call wins: a
+/// layout already cached was measured in them.
+pub fn set_fonts(fonts: Fonts) {
+    let _ = FONTS.set(fonts);
+}
+
+pub(crate) fn fonts() -> Option<&'static Fonts> {
+    FONTS.get()
+}
+
+/// Measures with rustybuzz over the faces, memoised per run.
+pub(crate) struct Shaper {
+    faces: [Option<rustybuzz::Face<'static>>; 5],
+    memo: RefCell<HashMap<(String, u8, u64), f64>>,
+}
+
+impl Shaper {
+    pub(crate) fn new(f: &Fonts) -> Shaper {
+        let face = |b: Option<&'static [u8]>| b.and_then(|b| rustybuzz::Face::from_slice(b, 0));
+        Shaper {
+            faces: [
+                face(Some(f.regular)),
+                face(f.bold),
+                face(f.italic),
+                face(f.bold_italic),
+                face(f.mono),
+            ],
+            memo: RefCell::new(HashMap::new()),
+        }
+    }
+
+    fn face(&self, f: Face) -> Option<&rustybuzz::Face<'static>> {
+        let i = if f.contains(Face::MONO) {
+            4
+        } else {
+            match (f.contains(Face::BOLD), f.contains(Face::ITALIC)) {
+                (false, false) => 0,
+                (true, false) => 1,
+                (false, true) => 2,
+                (true, true) => 3,
+            }
+        };
+        self.faces[i]
+            .as_ref()
+            .or_else(|| {
+                // Bold italic falls back to bold, then to the regular face.
+                if i == 3 { self.faces[1].as_ref() } else { None }
+            })
+            .or(self.faces[0].as_ref())
+    }
+
+    /// The advance of `s` at 1 px, in the face for `f`.
+    fn unit_width(&self, s: &str, f: Face) -> f64 {
+        let Some(face) = self.face(f) else {
+            return 0.0;
+        };
+        let mut buf = rustybuzz::UnicodeBuffer::new();
+        buf.push_str(s);
+        let glyphs = rustybuzz::shape(face, &[], buf);
+        let units = glyphs
+            .glyph_positions()
+            .iter()
+            .fold(0_i64, |sum, p| sum.saturating_add(i64::from(p.x_advance)));
+        let units = units.clamp(0, i64::from(i32::MAX));
+        f64::from(i32::try_from(units).unwrap_or(i32::MAX)) / f64::from(face.units_per_em())
+    }
+}
+
+impl Measurer for Shaper {
+    fn width(&self, s: &str, size: f64, f: Face) -> f64 {
+        if s.is_empty() {
+            return 0.0;
+        }
+        let bits = f.bits() & (Face::BOLD | Face::ITALIC | Face::MONO).bits();
+        let key = (s.to_owned(), bits, 0);
+        if let Some(w) = self.memo.borrow().get(&key) {
+            return w * size;
+        }
+        let w = self.unit_width(s, f);
+        self.memo.borrow_mut().insert(key, w);
+        w * size
+    }
+}

@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-`dvoix` is currently in **pre-release development** (Phase 0 — Repository & Governance Setup). Only the latest state of the `main` branch is actively maintained for security fixes.
+`painit` is currently in **pre-release development** (Phase 0 — Repository & Governance Setup). Only the latest state of the `main` branch is actively maintained for security fixes.
 
 | Version / Branch | Supported |
 | --- | --- |
@@ -35,7 +35,7 @@ We aim to handle security reports on a best-effort basis with the following targ
 
 ## Rust Supply-Chain & Dependency Hygiene
 
-Once the Rust workspace is bootstrapped in Phase 2, `dvoix` enforces strict supply-chain controls:
+Once the Rust workspace is bootstrapped in Phase 2, `painit` enforces strict supply-chain controls:
 
 - **`cargo-deny`:** Configured via [deny.toml](deny.toml) to audit advisories, enforce approved licenses, detect yanked crates, warn on duplicate crate versions, deny wildcard dependencies, and restrict crate registries to `crates.io`.
 - **`rustsec/audit-check`:** Runs alongside `cargo-deny` in CI (Ubuntu, Windows, and macOS matrix) to check `Cargo.lock` against the RustSec Advisory Database.

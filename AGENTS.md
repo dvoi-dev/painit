@@ -1,13 +1,13 @@
-# AGENTS.md — dvoix Master Agent & Contributor Guide
+# AGENTS.md — painit Master Agent & Contributor Guide
 
-**Project:** `dvoix` (`dvoi-dev/dvoix`) — a local-first, plugin-based, pure-Rust Markdown note-taking Desktop Application (Linux Wayland/X11 primary focus, cross-platform Windows & macOS).
+**Project:** `painit` (`dvoi-dev/dvoix`) — a local-first, plugin-based, pure-Rust Markdown note-taking Desktop Application (Linux Wayland/X11 primary focus, cross-platform Windows & macOS).
 
 **Current Phase:** **Phase 3 — Desktop MVP (In Progress)**.
 
 **Language Standard:** All repository documentation, code comments, commit messages, issues, and PRs MUST be written in clear English.
 
 > [!IMPORTANT]
-> **Architecture Decisions Locked:** [SPEC-0001](docs/specs/0001-core-note-app-and-plugin-platform.md) is **Approved**, [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md) (**GPUI**) is **Accepted**, and [ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**) is **Accepted**. The Phase 2 workspace bootstrap (`Cargo.toml` + the 5 crates in [docs/architecture/overview.md](docs/architecture/overview.md)) is complete, and Phase 3 implementation is in progress. Do NOT introduce alternative GUI or plugin frameworks without an accepted superseding ADR.
+> **Architecture Decisions Locked:** [SPEC-0001](docs/specs/0001-core-note-app-and-plugin-platform.md) is **Approved**, [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md) (**GPUI**) is **Accepted**, [ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md) (**Hybrid: `wasmtime` + WIT & declarative manifests**) is **Accepted**, and [ADR-0005](docs/adr/0005-rich-content-rendering-dependencies.md) (**rich content in `painit-rich`**) is **Accepted**. The Phase 2 workspace bootstrap (`Cargo.toml` + the crates in [docs/architecture/overview.md](docs/architecture/overview.md)) is complete, and Phase 3 implementation is in progress. Do NOT introduce alternative GUI, plugin, or rich-content rendering frameworks without an accepted superseding ADR.
 
 ---
 
@@ -30,9 +30,10 @@ Read these documents in order before making changes:
 | :--- | :--- | :--- |
 | `/` | Root governance, metadata, and toolchain configs | [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md), [rustfmt.toml](rustfmt.toml), [clippy.toml](clippy.toml), [deny.toml](deny.toml), [.editorconfig](.editorconfig), [.gitattributes](.gitattributes), [.gitignore](.gitignore) |
 | `docs/rules/` | Binding engineering, git, DoD, and agent rules | [engineering-standards.md](docs/rules/engineering-standards.md), [workflow-and-git.md](docs/rules/workflow-and-git.md), [definition-of-done.md](docs/rules/definition-of-done.md), [agent-workflow.md](docs/rules/agent-workflow.md) |
+| `docs/user/` | End-user guide to vaults, editing, Markdown, search, graph, canvas, Bases, PDF, and keys | [docs/user/README.md](docs/user/README.md) |
 | `docs/` | Roadmap, architecture, ADRs, and specs | [docs/README.md](docs/README.md), [docs/roadmap.md](docs/roadmap.md), [docs/architecture/overview.md](docs/architecture/overview.md), [docs/adr/README.md](docs/adr/README.md), [docs/specs/README.md](docs/specs/README.md) |
 | `crates/` | Rust workspace crates | [crates/README.md](crates/README.md) |
-| `vendor/` | Temporary compatibility shims for upstream crate breakages | [vendor/xattr/README.md](vendor/xattr/README.md) |
+| `vendor/` | Legacy compatibility shims for upstream crate breakages (currently unused) | [vendor/xattr/README.md](vendor/xattr/README.md) |
 | `assets/` | Application icons, fonts, and static resources | [assets/README.md](assets/README.md) |
 | `tests/` | Workspace integration and E2E tests (Phase 3+) | [tests/README.md](tests/README.md) |
 | `scripts/` | Repository hygiene and developer automation | [scripts/README.md](scripts/README.md), [scripts/check-repo.sh](scripts/check-repo.sh) |
@@ -43,7 +44,7 @@ Read these documents in order before making changes:
 
 ## 3. Non-Negotiable Rust Engineering Floor
 
-All Rust code in `dvoix` must adhere to the following baseline (enforced via [clippy.toml](clippy.toml), [rustfmt.toml](rustfmt.toml), [deny.toml](deny.toml), and the `[workspace.lints]` policy in [docs/rules/engineering-standards.md](docs/rules/engineering-standards.md)):
+All Rust code in `painit` must adhere to the following baseline (enforced via [clippy.toml](clippy.toml), [rustfmt.toml](rustfmt.toml), [deny.toml](deny.toml), and the `[workspace.lints]` policy in [docs/rules/engineering-standards.md](docs/rules/engineering-standards.md)):
 
 1. **Zero production panics:** Never use `.unwrap()`, `.expect()`, or `panic!` in production code. Propagate errors with `?` and `thiserror` (libraries) or `anyhow`/typed app errors (binary boundary). Tests are exempted via `clippy.toml` (`allow-unwrap-in-tests = true`, `allow-expect-in-tests = true`, `allow-print-in-tests = true`).
 2. **Zero boolean function parameters:** `max-fn-params-bools = 0` (`fn_params_excessive_bools = "deny"`). Use explicit, self-documenting enums instead of `bool` flags.
@@ -95,7 +96,7 @@ Before finishing any task or opening a PR:
 ## 7. Explicit Forbidden Actions
 
 - **Do NOT** introduce alternative GUI or plugin runtimes outside the accepted [ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md) (**GPUI**) and [ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md) (**Hybrid Wasm + Declarative**) decisions without a new accepted ADR.
-- **Do NOT** leak `gpui`, OS-GUI, or `wasmtime` dependencies into `crates/dvoix-core`.
+- **Do NOT** leak `gpui`, OS-GUI, or `wasmtime` dependencies into `crates/painit-core`.
 - **Do NOT** commit or push directly to `main`, force-push shared history, or bypass CI/review gates.
 - **Do NOT** merge Pull Requests autonomously as an automated agent; merging is allowed **only** with explicit permission from the human user/coordinator (creating branches, committing, pushing non-`main` branches, and opening PRs autonomously are permitted).
 - **Do NOT** introduce `.unwrap()`, `.expect()`, `panic!`, `dbg!()`, boolean parameters, undocumented `unsafe`, unreasoned `#[allow(...)]`, or stacked `RUSTC_WRAPPER`s.

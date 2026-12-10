@@ -1,0 +1,33 @@
+[package]
+name = "painit-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Desktop binary entrypoint and composition root for painit."
+
+[[bin]]
+name = "painit"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+painit-core.workspace = true
+painit-platform.workspace = true
+painit-plugin-host.workspace = true
+painit-ui.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3.27"
+
+# Workspace-level integration test owned by Plan 05.
+[[test]]
+name = "app_e2e_session"
+path = "../../tests/app_e2e_session.rs"

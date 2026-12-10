@@ -1,5 +1,5 @@
 name: ADR Proposal
-description: Propose an Architecture Decision Record (ADR) for dvoix
+description: Propose an Architecture Decision Record (ADR) for painit
 title: "docs(adr): "
 labels: ["adr", "architecture"]
 body:
@@ -45,7 +45,7 @@ body:
     attributes:
       label: Affected Crates, Docs, or ADRs
       description: Which crates, specs, or existing ADRs (e.g., ADR-0001, ADR-0002) are impacted?
-      placeholder: "e.g., docs/adr/0002-desktop-gui-framework-selection.md, crates/dvoix-ui"
+      placeholder: "e.g., docs/adr/0002-desktop-gui-framework-selection.md, crates/painit-ui"
     validations:
       required: true
 

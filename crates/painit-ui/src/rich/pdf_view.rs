@@ -1,0 +1,1260 @@
+// Adapted from Scoria (MIT, (c) 2026 ragtux)
+//! PDF cream: the full viewer tab and the inline `![[x.pdf#page=N]]` embed.
+//!
+//! Both views wrap [`painit_rich::pdf::Document`]. Parsing and rasterizing run
+//! on GPUI's background executor, so a large or damaged file never blocks the
+//! UI thread; a page is rendered once per page/zoom pair and then scaled by
+//! GPUI. Failures become an inline error card, never a crash.
+//!
+//! The viewer follows Obsidian's PDF appearance: pages are drawn on white in
+//! the light theme and recoloured for the dark theme with
+//! [`painit_rich::pdf::Theming`], which keeps hue and saturation and turns
+//! lightness over. The outline lists the document's bookmarks.
+
+#![allow(
+    clippy::cast_lossless,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    clippy::float_cmp,
+    clippy::large_types_passed_by_value,
+    clippy::needless_pass_by_value,
+    clippy::too_many_lines,
+    reason = "GPUI coordinates are f32 pixels while PDF pages are points and the bitmap is u8 \
+              RGBA; every cast is bounded by MAX_BITMAP_SIDE and the validated zoom range. The \
+              theme is a small Copy palette passed by value like every other painit view"
+)]
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use gpui::{
+    AnyElement, App, Context, FocusHandle, Focusable, ImageSource, IntoElement, KeyDownEvent,
+    ParentElement, Render, RenderImage, SharedString, Styled, Window, div, img, prelude::*, px,
+};
+use painit_rich::pdf::{Bitmap, Document, OutlineItem, PageSize, Theming, parse_subpath};
+
+use crate::preview::{InlineSpan, MarkdownBlock, ParsedMarkdown};
+use crate::theme::{FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_M, RADIUS_S, Theme};
+
+/// Smallest logical zoom for the viewer, as a share of one pixel per point.
+const MIN_ZOOM: f32 = 0.25;
+/// Largest logical zoom for the viewer.
+const MAX_ZOOM: f32 = 5.0;
+/// One click of the zoom buttons.
+const ZOOM_STEP: f32 = 1.25;
+/// Pixels per point for an inline embed page. Two would be crisper on `HiDPI`
+/// but costs four times the memory for every embed on the page.
+const EMBED_SCALE: f32 = 1.5;
+/// Width of the outline sidebar in the viewer.
+const OUTLINE_WIDTH: f32 = 210.0;
+/// Tallest an inline embed may draw, matching the reading view's image cap.
+const EMBED_MAX_HEIGHT: f32 = 420.0;
+/// Rendered embed pages kept for reuse. A long note with many embeds must not
+/// grow the cache without limit; a page still painting is never evicted.
+const MAX_EMBED_CACHE: usize = 24;
+/// Above this lightness the page keeps its white ground and is not recoloured.
+const DARK_THEME_THRESHOLD: f32 = 0.5;
+
+/// Whether `path` is a PDF, case-insensitively.
+#[must_use]
+pub fn handles(path: &Path) -> bool {
+    path.extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+}
+
+/// Whether a wikilink or embed target names a PDF, ignoring any `#subpath`.
+#[must_use]
+pub fn is_pdf(target: &str) -> bool {
+    let path = target.split('#').next().unwrap_or(target).trim();
+    !path.is_empty() && handles(Path::new(path))
+}
+
+/// Cache key for one embedded page: the resolved file plus the original
+/// target, so `#page=2` and `#page=3` of one file do not collide.
+#[must_use]
+pub fn embed_key(path: &Path, target: &str) -> String {
+    format!("{}\u{1}{target}", path.display())
+}
+
+/// One embedded page cached across repaints, so every frame does not reparse
+/// the file and a second embed of the same page is free.
+struct CachedEmbed {
+    page: usize,
+    size: Option<PageSize>,
+    image: Option<Arc<RenderImage>>,
+    error: Option<String>,
+    loading: bool,
+}
+
+/// Where an embedded page comes from: an already-resolved file or a vault and
+/// the link body as written, which may be a bare file name in a subfolder.
+#[derive(Clone)]
+enum EmbedSource {
+    File(PathBuf),
+    Vault { root: PathBuf, name: String },
+}
+
+impl EmbedSource {
+    fn base_key(&self, target: &str, theming: Option<Theming>) -> String {
+        let location = match self {
+            Self::File(path) => path.display().to_string(),
+            Self::Vault { root, .. } => root.display().to_string(),
+        };
+        format!(
+            "{location}\u{1}{target}\u{1}{}",
+            u8::from(theming.is_some())
+        )
+    }
+
+    fn resolve(&self) -> Result<PathBuf, String> {
+        match self {
+            Self::File(path) => Ok(path.clone()),
+            Self::Vault { root, name } => resolve_in_vault(root, name)
+                .ok_or_else(|| format!("could not find {name} in the vault")),
+        }
+    }
+}
+
+fn embed_cache() -> &'static Mutex<HashMap<String, CachedEmbed>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, CachedEmbed>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Renders `![[path#page=N]]` for a resolver that cannot create entities.
+///
+/// The first paint shows a placeholder and starts the raster on GPUI's
+/// background executor through a lazy [`ImageSource::Custom`] loader; the
+/// cache then asks GPUI to repaint once the page is ready. This keeps
+/// [`crate::preview::EmbedResolver::render_pdf_embed`] free of `App` access
+/// while still doing no rendering on the UI thread.
+#[must_use]
+pub fn embed_element(path: PathBuf, target: &str, theme: Theme) -> AnyElement {
+    let theming = theming_for(&theme);
+    let source = EmbedSource::File(path);
+    let key = source.base_key(target, theming);
+    embed_view(key, source, target, theme)
+}
+
+/// Renders `![[document.pdf#page=N]]` from a vault, resolving a bare file name
+/// against the vault tree on the background thread.
+#[must_use]
+pub fn embed_in_vault(root: PathBuf, target: &str, theme: Theme) -> AnyElement {
+    let theming = theming_for(&theme);
+    let name = target.split('#').next().unwrap_or(target).trim().to_owned();
+    let source = EmbedSource::Vault { root, name };
+    let key = source.base_key(target, theming);
+    embed_view(key, source, target, theme)
+}
+
+fn embed_view(key: String, source: EmbedSource, target: &str, theme: Theme) -> AnyElement {
+    let theming = theming_for(&theme);
+    let subpath = target.split_once('#').map_or("", |(_, subpath)| subpath);
+    let parsed = parse_subpath(subpath);
+    let page = parsed.page.unwrap_or(0);
+    let height = parsed
+        .height
+        .unwrap_or(EMBED_MAX_HEIGHT)
+        .min(EMBED_MAX_HEIGHT);
+    let snapshot = embed_cache().lock().ok().and_then(|cache| {
+        cache.get(&key).map(|entry| {
+            (
+                entry.page,
+                entry.size,
+                entry.image.clone(),
+                entry.error.clone(),
+            )
+        })
+    });
+    if let Some((cached_page, size, Some(image), _)) = snapshot {
+        return embed_card(theme, &image, cached_page, size, height);
+    }
+    if let Some((cached_page, _, _, Some(error))) = snapshot {
+        return div()
+            .my(px(6.0))
+            .child(embed_message(
+                theme,
+                format!("PDF page {}: {error}", cached_page + 1),
+                height,
+            ))
+            .into_any_element();
+    }
+
+    let loader = ImageSource::Custom(Arc::new(move |window, cx| {
+        if let Some(image) = embed_cache()
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&key).and_then(|entry| entry.image.clone()))
+        {
+            return Some(Ok(image));
+        }
+        let start = embed_cache().lock().is_ok_and(|mut cache| {
+            if cache.len() >= MAX_EMBED_CACHE
+                && let Some(evicted) = cache
+                    .iter()
+                    .find(|(_, entry)| !entry.loading)
+                    .map(|(entry_key, _)| entry_key.clone())
+            {
+                cache.remove(&evicted);
+            }
+            let entry = cache.entry(key.clone()).or_insert_with(|| CachedEmbed {
+                page,
+                size: None,
+                image: None,
+                error: None,
+                loading: false,
+            });
+            if entry.loading || entry.error.is_some() {
+                return false;
+            }
+            entry.loading = true;
+            true
+        });
+        if start {
+            let view = window.current_view();
+            let task_key = key.clone();
+            let task_source = source.clone();
+            window
+                .spawn(cx, async move |cx| {
+                    let loaded = cx
+                        .background_spawn(async move { load_embed(task_source, page, theming) })
+                        .await;
+                    if let Ok(mut cache) = embed_cache().lock()
+                        && let Some(entry) = cache.get_mut(&task_key)
+                    {
+                        match loaded {
+                            Ok(loaded) => {
+                                entry.page = loaded.page;
+                                entry.size = loaded.size;
+                                entry.image = loaded.image;
+                                entry.error = entry
+                                    .image
+                                    .is_none()
+                                    .then_some("this page could not be rendered".to_owned());
+                            }
+                            Err(message) => entry.error = Some(message),
+                        }
+                        entry.loading = false;
+                    }
+                    cx.update(|_, cx| cx.notify(view)).ok();
+                })
+                .detach();
+        }
+        None
+    }));
+    div()
+        .my(px(6.0))
+        .flex()
+        .flex_col()
+        .gap(px(3.0))
+        .items_start()
+        .min_h(px(120.0))
+        .child(
+            img(loader)
+                .max_w_full()
+                .max_h(px(height))
+                .with_loading(move || {
+                    embed_message(theme, "Rendering PDF page…".to_owned(), height)
+                }),
+        )
+        .child(
+            div()
+                .text_size(px(FONT_UI_SMALLER))
+                .text_color(theme.muted)
+                .child(SharedString::from(format!("PDF page {}", page + 1))),
+        )
+        .into_any_element()
+}
+
+fn embed_card(
+    theme: Theme,
+    image: &Arc<RenderImage>,
+    page: usize,
+    size: Option<PageSize>,
+    height: f32,
+) -> AnyElement {
+    let caption = size.map_or_else(
+        || format!("PDF page {}", page + 1),
+        |size| {
+            format!(
+                "PDF page {} · {} × {} pt",
+                page + 1,
+                size.width.round() as u32,
+                size.height.round() as u32
+            )
+        },
+    );
+    div()
+        .my(px(6.0))
+        .flex()
+        .flex_col()
+        .gap(px(3.0))
+        .items_start()
+        .child(
+            div().rounded(px(RADIUS_S)).overflow_hidden().child(
+                img(ImageSource::Render(image.clone()))
+                    .max_w_full()
+                    .max_h(px(height)),
+            ),
+        )
+        .child(
+            div()
+                .text_size(px(FONT_UI_SMALLER))
+                .text_color(theme.muted)
+                .child(SharedString::from(caption)),
+        )
+        .into_any_element()
+}
+
+fn embed_message(theme: Theme, message: String, height: f32) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w_full()
+        .min_h(px(120.0))
+        .max_h(px(height))
+        .rounded(px(RADIUS_S))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.panel_alt.opacity(0.5))
+        .text_size(px(FONT_UI_SMALLER))
+        .text_color(theme.muted)
+        .child(SharedString::from(message))
+        .into_any_element()
+}
+
+/// The full PDF viewer tab.
+pub struct PdfView {
+    path: PathBuf,
+    theme: Theme,
+    focus: FocusHandle,
+    document: Option<Arc<Document>>,
+    sizes: Vec<PageSize>,
+    outline: Vec<OutlineItem>,
+    title: Option<String>,
+    page: usize,
+    page_count: usize,
+    zoom: f32,
+    image: Option<Arc<RenderImage>>,
+    rendered_key: Option<(usize, u32)>,
+    pending_key: Option<(usize, u32)>,
+    generation: u64,
+    loading: bool,
+    error: Option<String>,
+    status: Option<String>,
+}
+
+impl std::fmt::Debug for PdfView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PdfView")
+            .field("path", &self.path)
+            .field("page", &self.page)
+            .field("page_count", &self.page_count)
+            .field("zoom", &self.zoom)
+            .field("loading", &self.loading)
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PdfView {
+    /// Opens the PDF named by `target`, resolving a relative path against
+    /// `vault_root`. A `#page=N` subpath opens page `N` (one-based).
+    pub fn new(cx: &mut Context<Self>, target: PathBuf, vault_root: PathBuf) -> Self {
+        let raw = target.to_string_lossy().into_owned();
+        let (file, subpath) = raw
+            .split_once('#')
+            .map_or((raw.as_str(), ""), |(file, rest)| (file, rest));
+        let page = parse_subpath(subpath).page.unwrap_or(0);
+        let path = resolve_path(Path::new(file.trim()), &vault_root);
+        let mut view = Self {
+            path,
+            theme: Theme::default(),
+            focus: cx.focus_handle(),
+            document: None,
+            sizes: Vec::new(),
+            outline: Vec::new(),
+            title: None,
+            page,
+            page_count: 0,
+            zoom: 1.0,
+            image: None,
+            rendered_key: None,
+            pending_key: None,
+            generation: 0,
+            loading: true,
+            error: None,
+            status: None,
+        };
+        view.reload(cx);
+        view
+    }
+
+    /// Applies the workspace theme; a dark ground recolours the page.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        if self.theme == theme {
+            return;
+        }
+        self.theme = theme;
+        self.rendered_key = None;
+        cx.notify();
+    }
+
+    /// The file the viewer shows.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Moves to page `page`, zero-based, clamped to the document.
+    pub fn goto_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        if self.document.is_none() {
+            return;
+        }
+        let page = page.min(self.page_count.saturating_sub(1));
+        if page == self.page {
+            return;
+        }
+        self.page = page;
+        self.image = None;
+        self.rendered_key = None;
+        self.pending_key = None;
+        self.status = None;
+        cx.notify();
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        self.loading = true;
+        self.error = None;
+        self.status = None;
+        let path = self.path.clone();
+        let page = self.page;
+        let scale = self.zoom;
+        let theming = theming_for(&self.theme);
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move { load_document(path, page, scale, theming) })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.generation == generation {
+                    view.finish_load(loaded, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_load(&mut self, loaded: Result<Loaded, String>, cx: &mut Context<Self>) {
+        self.loading = false;
+        match loaded {
+            Ok(loaded) => {
+                self.page_count = loaded.sizes.len();
+                self.page = loaded.page;
+                self.sizes = loaded.sizes;
+                self.outline = loaded.outline;
+                self.title = loaded.title;
+                let rendered = loaded.image.is_some();
+                self.document = Some(loaded.document);
+                self.image = loaded.image;
+                self.rendered_key = rendered.then_some((loaded.page, loaded.scale.to_bits()));
+                self.status = (!rendered).then(|| "This page could not be rendered".to_owned());
+            }
+            Err(message) => {
+                self.error = Some(message);
+                self.document = None;
+                self.image = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn ensure_render(&mut self, device_scale: f32, cx: &mut Context<Self>) {
+        let Some(document) = self.document.clone() else {
+            return;
+        };
+        if self.loading {
+            return;
+        }
+        let scale = (self.zoom * device_scale).clamp(MIN_ZOOM, MAX_ZOOM * 2.0);
+        let key = (self.page, scale.to_bits());
+        if self.rendered_key == Some(key) || self.pending_key == Some(key) {
+            return;
+        }
+        self.pending_key = Some(key);
+        let page = self.page;
+        let theming = theming_for(&self.theme);
+        cx.spawn(async move |this, cx| {
+            let bitmap = cx
+                .background_spawn(async move { document.render_with(page, scale, theming) })
+                .await;
+            let image = bitmap
+                .as_ref()
+                .and_then(|bitmap| bitmap_to_image(bitmap).ok());
+            this.update(cx, |view, cx| {
+                if view.pending_key == Some(key) {
+                    view.pending_key = None;
+                    view.rendered_key = Some(key);
+                    if view.page == page {
+                        view.image = image;
+                        if view.image.is_none() && view.error.is_none() {
+                            view.status = Some("This page could not be rendered".to_owned());
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn previous_page(&mut self, cx: &mut Context<Self>) {
+        if self.page == 0 {
+            return;
+        }
+        self.goto_page(self.page.saturating_sub(1), cx);
+    }
+
+    fn next_page(&mut self, cx: &mut Context<Self>) {
+        if self.page + 1 >= self.page_count {
+            return;
+        }
+        self.goto_page(self.page + 1, cx);
+    }
+
+    fn zoom_in(&mut self, cx: &mut Context<Self>) {
+        self.set_zoom(self.zoom * ZOOM_STEP, cx);
+    }
+
+    fn zoom_out(&mut self, cx: &mut Context<Self>) {
+        self.set_zoom(self.zoom / ZOOM_STEP, cx);
+    }
+
+    fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        if zoom == self.zoom {
+            return;
+        }
+        self.zoom = zoom;
+        self.rendered_key = None;
+        cx.notify();
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "pageup" | "left" => self.previous_page(cx),
+            "pagedown" | "right" | "space" => self.next_page(cx),
+            "=" | "plus" => self.zoom_in(cx),
+            "-" => self.zoom_out(cx),
+            _ => {}
+        }
+    }
+
+    fn button(
+        theme: Theme,
+        label: &'static str,
+        id: &'static str,
+        cx: &mut Context<Self>,
+        action: fn(&mut Self, &mut Context<Self>),
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(RADIUS_S))
+            .bg(theme.panel)
+            .border_1()
+            .border_color(theme.border)
+            .text_color(theme.foreground)
+            .text_size(px(FONT_UI_SMALL))
+            .hover(|style| style.bg(theme.hover))
+            .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
+            .child(label)
+            .into_any_element()
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .bg(theme.panel)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(Self::button(
+                theme,
+                "‹",
+                "pdf-previous-page",
+                cx,
+                Self::previous_page,
+            ))
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child(SharedString::from(format!(
+                        "{} / {}",
+                        self.page + 1,
+                        self.page_count.max(1)
+                    ))),
+            )
+            .child(Self::button(
+                theme,
+                "›",
+                "pdf-next-page",
+                cx,
+                Self::next_page,
+            ))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.foreground)
+                    .child(SharedString::from(self.display_title())),
+            )
+            .child(div().flex_1())
+            .child(Self::button(theme, "−", "pdf-zoom-out", cx, Self::zoom_out))
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child(SharedString::from(format!(
+                        "{}%",
+                        (self.zoom * 100.0).round() as u32
+                    ))),
+            )
+            .child(Self::button(theme, "+", "pdf-zoom-in", cx, Self::zoom_in))
+            .into_any_element()
+    }
+
+    fn display_title(&self) -> String {
+        if let Some(title) = &self.title {
+            return title.clone();
+        }
+        self.path.file_name().map_or_else(
+            || self.path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    }
+
+    fn render_outline(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .id("pdf-outline")
+            .w(px(OUTLINE_WIDTH))
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .p(px(8.0))
+            .overflow_y_scroll()
+            .border_r_1()
+            .border_color(theme.border)
+            .bg(theme.panel_alt.opacity(0.4))
+            .child(
+                div()
+                    .px(px(6.0))
+                    .py(px(4.0))
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child("Outline"),
+            )
+            .children(self.outline.iter().enumerate().filter_map(|(index, item)| {
+                let page = item.page?;
+                let indent = item.depth.min(8) as f32 * 12.0;
+                Some(
+                    div()
+                        .id(SharedString::from(format!("pdf-outline-{index}")))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .pl(px(6.0 + indent))
+                        .pr(px(6.0))
+                        .py(px(3.0))
+                        .rounded(px(RADIUS_S))
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(if page == self.page {
+                            theme.accent
+                        } else {
+                            theme.foreground
+                        })
+                        .hover(|style| style.bg(theme.hover))
+                        .on_click(cx.listener(move |this, _, _, cx| this.goto_page(page, cx)))
+                        .child(SharedString::from(item.title.clone())),
+                )
+            }))
+            .into_any_element()
+    }
+
+    fn render_page(&self) -> AnyElement {
+        let theme = self.theme;
+        if let Some(image) = &self.image {
+            let (width, height) = self
+                .sizes
+                .get(self.page)
+                .map_or((0.0, 0.0), |size| (size.width, size.height));
+            return div()
+                .id("pdf-page-scroll")
+                .flex()
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_y_scroll()
+                .overflow_x_scroll()
+                .p(px(16.0))
+                .child(
+                    div().flex().justify_center().child(
+                        img(ImageSource::Render(image.clone()))
+                            .w(px(width * self.zoom))
+                            .h(px(height * self.zoom))
+                            .rounded(px(RADIUS_S))
+                            .bg(gpui::white()),
+                    ),
+                )
+                .into_any_element();
+        }
+        if let Some(status) = &self.status {
+            return div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_size(px(FONT_UI_SMALL))
+                .text_color(theme.muted)
+                .child(SharedString::from(status.clone()))
+                .into_any_element();
+        }
+        div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .text_size(px(FONT_UI_SMALL))
+            .text_color(theme.muted)
+            .child("Rendering page…")
+            .into_any_element()
+    }
+
+    fn render_body(&self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        if let Some(error) = &self.error {
+            return div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .p(px(24.0))
+                .child(
+                    div()
+                        .max_w(px(520.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .rounded(px(RADIUS_M))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.panel)
+                        .p(px(16.0))
+                        .child(
+                            div()
+                                .text_size(px(FONT_UI_SMALL))
+                                .text_color(theme.danger)
+                                .child("This PDF could not be opened"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FONT_UI_SMALLER))
+                                .text_color(theme.muted)
+                                .child(SharedString::from(error.clone())),
+                        ),
+                )
+                .into_any_element();
+        }
+        let mut body = div().flex().flex_row().flex_1().min_h(px(0.0));
+        if !self.outline.iter().all(|item| item.page.is_none()) {
+            body = body.child(self.render_outline(cx));
+        }
+        body.child(self.render_page()).into_any_element()
+    }
+}
+
+impl Focusable for PdfView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for PdfView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        self.ensure_render(window.scale_factor(), cx);
+        div()
+            .key_context("PdfView")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(theme.background)
+            .child(self.render_toolbar(cx))
+            .child(self.render_body(window, cx))
+    }
+}
+
+/// One rasterized page inside a note: `![[file.pdf#page=N]]`.
+pub struct PdfEmbedView {
+    path: PathBuf,
+    target: String,
+    page: usize,
+    height: Option<f32>,
+    theme: Theme,
+    image: Option<Arc<RenderImage>>,
+    size: Option<PageSize>,
+    error: Option<String>,
+    generation: u64,
+}
+
+impl std::fmt::Debug for PdfEmbedView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PdfEmbedView")
+            .field("path", &self.path)
+            .field("target", &self.target)
+            .field("page", &self.page)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PdfEmbedView {
+    /// Parses a page from an embed it can render; `None` for a non-PDF target.
+    ///
+    /// `path` is the resolved file, `target` the link body as written (so its
+    /// `#page=` and `#height=` reach this view), and `theme` the reading
+    /// view's palette.
+    pub fn new(cx: &mut Context<Self>, path: PathBuf, target: &str, theme: Theme) -> Self {
+        let subpath = target.split_once('#').map_or("", |(_, subpath)| subpath);
+        let parsed = parse_subpath(subpath);
+        let page = parsed.page.unwrap_or(0);
+        let mut view = Self {
+            path,
+            target: target.to_owned(),
+            page,
+            height: parsed.height,
+            theme,
+            image: None,
+            size: None,
+            error: None,
+            generation: 0,
+        };
+        view.reload(cx);
+        view
+    }
+
+    /// Applies the reading view's theme; a dark ground recolours the page.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        if self.theme == theme {
+            return;
+        }
+        self.theme = theme;
+        self.image = None;
+        self.reload(cx);
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let path = self.path.clone();
+        let page = self.page;
+        let theming = theming_for(&self.theme);
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move { load_embed(EmbedSource::File(path), page, theming) })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.generation != generation {
+                    return;
+                }
+                match loaded {
+                    Ok(loaded) => {
+                        let rendered = loaded.image.is_some();
+                        view.page = loaded.page;
+                        view.size = loaded.size;
+                        view.image = loaded.image;
+                        view.error =
+                            (!rendered).then_some("This PDF page could not be rendered".to_owned());
+                    }
+                    Err(message) => view.error = Some(message),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn render_placeholder(&self, theme: Theme) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .min_h(px(120.0))
+            .max_h(px(self.height.unwrap_or(EMBED_MAX_HEIGHT)))
+            .w_full()
+            .rounded(px(RADIUS_S))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.panel_alt.opacity(0.5))
+            .text_size(px(FONT_UI_SMALLER))
+            .text_color(theme.muted)
+            .child(SharedString::from(match &self.error {
+                Some(error) => format!("PDF: {error}"),
+                None => format!("PDF page {} (rendering...)", self.page + 1),
+            }))
+            .into_any_element()
+    }
+}
+
+impl Render for PdfEmbedView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let Some(image) = &self.image else {
+            return div()
+                .my(px(6.0))
+                .child(self.render_placeholder(theme))
+                .into_any_element();
+        };
+        let size = self.size;
+        let caption = size.map_or_else(
+            || format!("PDF page {}", self.page + 1),
+            |size| {
+                format!(
+                    "PDF page {} · {} × {} pt",
+                    self.page + 1,
+                    size.width.round() as u32,
+                    size.height.round() as u32
+                )
+            },
+        );
+        let max_height = self
+            .height
+            .unwrap_or(EMBED_MAX_HEIGHT)
+            .min(EMBED_MAX_HEIGHT);
+        div()
+            .my(px(6.0))
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .items_start()
+            .child(
+                div().rounded(px(RADIUS_S)).overflow_hidden().child(
+                    img(ImageSource::Render(image.clone()))
+                        .max_w_full()
+                        .max_h(px(max_height)),
+                ),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child(SharedString::from(caption)),
+            )
+            .into_any_element()
+    }
+}
+
+struct Loaded {
+    document: Arc<Document>,
+    sizes: Vec<PageSize>,
+    outline: Vec<OutlineItem>,
+    title: Option<String>,
+    page: usize,
+    image: Option<Arc<RenderImage>>,
+    scale: f32,
+}
+
+struct LoadedEmbed {
+    page: usize,
+    size: Option<PageSize>,
+    image: Option<Arc<RenderImage>>,
+}
+
+fn load_document(
+    path: PathBuf,
+    page: usize,
+    scale: f32,
+    theming: Option<Theming>,
+) -> Result<Loaded, String> {
+    let bytes = std::fs::read(&path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let document = Document::open(bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    let sizes = document.sizes();
+    let page = page.min(sizes.len().saturating_sub(1));
+    let image = document
+        .render_with(page, scale, theming)
+        .and_then(|bitmap| bitmap_to_image(&bitmap).ok());
+    Ok(Loaded {
+        sizes,
+        outline: document.outline(),
+        title: document.title(),
+        document: Arc::new(document),
+        page,
+        image,
+        scale,
+    })
+}
+
+fn load_embed(
+    source: EmbedSource,
+    page: usize,
+    theming: Option<Theming>,
+) -> Result<LoadedEmbed, String> {
+    let path = source.resolve()?;
+    let bytes = std::fs::read(&path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let document = Document::open(bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    let page = page.min(document.page_count().saturating_sub(1));
+    let size = document.page_size(page);
+    let image = document
+        .render_with(page, EMBED_SCALE, theming)
+        .and_then(|bitmap| bitmap_to_image(&bitmap).ok());
+    Ok(LoadedEmbed { page, size, image })
+}
+
+/// The most entries a vault-wide bare-name lookup will inspect before giving
+/// up. An embed resolves to the exact path when one is written, so the walk is
+/// only for Obsidian-style `![[name.pdf]]` links.
+const MAX_VAULT_SCAN: usize = 20_000;
+
+/// Resolves `name` against `root`: an exact vault-relative path first, then a
+/// bounded walk for a bare file name in a subfolder.
+fn resolve_in_vault(root: &Path, name: &str) -> Option<PathBuf> {
+    let name = name.trim_start_matches('/');
+    if name.is_empty() {
+        return None;
+    }
+    let direct = root.join(name);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    if name.contains('/') {
+        return None;
+    }
+    let wanted = Path::new(name).file_name()?.to_string_lossy().into_owned();
+    let mut stack = vec![root.to_path_buf()];
+    let mut budget = MAX_VAULT_SCAN;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            budget = budget.checked_sub(1)?;
+            let path = entry.path();
+            let file_name = entry.file_name();
+            let file_name = file_name.to_string_lossy();
+            if file_name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+            } else if file_name.eq_ignore_ascii_case(&wanted) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// The theme's page ground, or `None` when the light theme should keep white.
+fn theming_for(theme: &Theme) -> Option<Theming> {
+    if theme.background.l >= DARK_THEME_THRESHOLD {
+        return None;
+    }
+    let rgb = theme.background.to_rgb();
+    Some(Theming {
+        background: [
+            (rgb.r * 255.0).round() as u8,
+            (rgb.g * 255.0).round() as u8,
+            (rgb.b * 255.0).round() as u8,
+        ],
+    })
+}
+
+/// Wraps a rasterized page as a GPUI texture, swapping RGBA to the BGRA the
+/// renderer expects.
+fn bitmap_to_image(bitmap: &Bitmap) -> Result<Arc<RenderImage>, String> {
+    let mut bgra = bitmap.rgba.clone();
+    for pixel in bgra.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let buffer = image::RgbaImage::from_raw(bitmap.width, bitmap.height, bgra)
+        .ok_or_else(|| "the rasterized page has inconsistent dimensions".to_owned())?;
+    Ok(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+}
+
+fn resolve_path(path: &Path, vault_root: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        vault_root.join(path)
+    }
+}
+
+/// Every PDF embed target in a parsed note, in render order.
+///
+/// A caller with an [`App`] uses this to create the [`PdfEmbedView`] entities
+/// before rendering, because [`crate::preview::EmbedResolver`] cannot create
+/// entities itself.
+#[must_use]
+pub fn collect_pdf_targets(parsed: &ParsedMarkdown) -> Vec<String> {
+    fn inlines(inlines: &[InlineSpan], out: &mut Vec<String>) {
+        for inline in inlines {
+            if let InlineSpan::Embed(embed) = inline
+                && is_pdf(&embed.target)
+            {
+                out.push(embed.target.clone());
+            }
+        }
+    }
+
+    fn walk(nodes: &[MarkdownBlock], out: &mut Vec<String>) {
+        for block in nodes {
+            match block {
+                MarkdownBlock::Embed(embed) => {
+                    if is_pdf(&embed.target) {
+                        out.push(embed.target.clone());
+                    }
+                }
+                MarkdownBlock::Heading { inlines: spans, .. }
+                | MarkdownBlock::Blockquote { inlines: spans, .. }
+                | MarkdownBlock::Paragraph { inlines: spans } => inlines(spans, out),
+                MarkdownBlock::Callout { blocks: nested, .. } => walk(nested, out),
+                MarkdownBlock::List { items } => {
+                    for item in items {
+                        inlines(&item.inlines, out);
+                    }
+                }
+                MarkdownBlock::Table { header, rows, .. } => {
+                    for cell in header {
+                        inlines(cell, out);
+                    }
+                    for row in rows {
+                        for cell in row {
+                            inlines(cell, out);
+                        }
+                    }
+                }
+                MarkdownBlock::Footnotes { notes } => {
+                    for note in notes {
+                        walk(&note.blocks, out);
+                    }
+                }
+                MarkdownBlock::Blank
+                | MarkdownBlock::HorizontalRule
+                | MarkdownBlock::Math { .. }
+                | MarkdownBlock::CodeBlock { .. } => {}
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    walk(parsed.blocks(), &mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{collect_pdf_targets, embed_key, handles, is_pdf, resolve_in_vault, theming_for};
+    use crate::preview::parse_markdown;
+    use crate::theme::Theme;
+    use std::path::Path;
+
+    #[test]
+    fn pdf_extensions_are_case_insensitive() {
+        assert!(handles(Path::new("papers/report.pdf")));
+        assert!(handles(Path::new("papers/report.PDF")));
+        assert!(!handles(Path::new("papers/report.md")));
+        assert!(!handles(Path::new("papers/report")));
+    }
+
+    #[test]
+    fn subpaths_do_not_change_the_extension_check() {
+        assert!(is_pdf("report.pdf#page=3"));
+        assert!(is_pdf("report.PDF#page=3&height=400"));
+        assert!(!is_pdf("report.md#page=3"));
+        assert!(!is_pdf("#page=3"));
+    }
+
+    #[test]
+    fn embed_keys_keep_the_page_distinct() {
+        assert_ne!(
+            embed_key(Path::new("/vault/a.pdf"), "a.pdf#page=1"),
+            embed_key(Path::new("/vault/a.pdf"), "a.pdf#page=2")
+        );
+    }
+
+    #[test]
+    fn every_pdf_embed_is_collected_in_render_order() {
+        let parsed = parse_markdown(
+            "![[papers/a.pdf#page=2]]\n\nInline ![[b.PDF#height=300]] here.\n\n![[note]]\n",
+        );
+        assert_eq!(
+            collect_pdf_targets(&parsed),
+            vec![
+                "papers/a.pdf#page=2".to_owned(),
+                "b.PDF#height=300".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_dark_ground_recolours_a_page() {
+        let light = Theme {
+            background: gpui::Hsla {
+                h: 0.0,
+                s: 0.0,
+                l: 0.9,
+                a: 1.0,
+            },
+            ..Theme::default()
+        };
+        assert!(theming_for(&light).is_none());
+        let dark = Theme {
+            background: gpui::Hsla {
+                h: 0.0,
+                s: 0.0,
+                l: 0.1,
+                a: 1.0,
+            },
+            ..Theme::default()
+        };
+        assert!(theming_for(&dark).is_some());
+    }
+
+    #[test]
+    fn a_bare_embed_name_resolves_in_a_subfolder() {
+        let root =
+            std::env::temp_dir().join(format!("painit-pdf-{}-{}", std::process::id(), line!()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("papers")).unwrap();
+        std::fs::write(root.join("papers/report.pdf"), b"%PDF-1.4\n").unwrap();
+        assert_eq!(
+            resolve_in_vault(&root, "report.pdf"),
+            Some(root.join("papers/report.pdf"))
+        );
+        assert_eq!(
+            resolve_in_vault(&root, "papers/report.pdf"),
+            Some(root.join("papers/report.pdf"))
+        );
+        assert_eq!(resolve_in_vault(&root, "missing.pdf"), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

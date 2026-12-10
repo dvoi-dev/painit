@@ -1,0 +1,127 @@
+# Bases
+
+A `.base` file is a database-style view over the notes in a vault. The file
+itself is YAML; the Bases tab renders it as a table, cards, a list, or a
+kanban board and lets you edit note properties in place.
+
+Create a `.base` file in your vault (for example `Books.base`) and open it from
+the Files pane. Every view in the file is a tab at the top of the Bases tab;
+**Reload** re-reads the vault, and an edited cell writes through to the note's
+frontmatter immediately.
+
+## A first `.base`
+
+```yaml
+filters:
+  and:
+    - 'file.hasTag("book")'
+    - 'status != "done"'
+formulas:
+  title: file.name
+properties:
+  status:
+    displayName: Status
+  rating:
+    displayName: Rating
+views:
+  - type: table
+    name: Reading list
+    order: [file.name, status, rating]
+    sort:
+      - property: rating
+        direction: DESC
+  - type: cards
+    name: Covers
+    order: [file.name, rating]
+```
+
+The top-level keys are `filters`, `formulas`, `properties`, `summaries`,
+`views`, `newItemFolder`, and `newItemTemplate`. Unknown keys are preserved.
+
+## Filters
+
+A filter is a string expression or a group with exactly one of `and`, `or`, or
+`not`:
+
+```yaml
+filters:
+  and:
+    - 'status != "done"'
+    - or:
+        - 'rating >= 4'
+        - 'file.hasTag("favourite")'
+    - not:
+        - 'file.hasTag("archive")'
+```
+
+Expressions use note properties (`status`, `rating`), file metadata
+(`file.name`, `file.path`, `file.ext`, `file.folder`, `file.hasTag(...)`),
+formula results, and functions such as `values.mean()`, `values.sum()`, and
+date/number helpers. A value that cannot be evaluated leaves the row out of
+the filtered result rather than failing the whole view.
+
+## Formulas and summaries
+
+`formulas` names computed properties:
+
+```yaml
+formulas:
+  ppu: '(price / weight).toFixed(2)'
+summaries:
+  average: values.mean().round(2)
+```
+
+A formula result becomes a property named `formula.<name>`, usable in `order`,
+`sort`, `groupBy`, and filters. `summaries` names aggregate functions that a
+column's summary row can show.
+
+## Views
+
+`views` is a list; each view has a `type` and a `name`. Supported types:
+
+- **`table`** – columns from `order`, optional `sort`, `groupBy`, `limit`,
+  `rowHeight`, and `columnSize`.
+- **`cards`** – `cardSize`, `image`, `imageFit`, and `imageAspectRatio`.
+- **`list`** – `markers`, `separator`, and the indent-properties toggle.
+- **`kanban`** – `columnWidth`, `image`, `imageFit`, and
+  `imageAspectRatio`; cards are grouped by a property.
+
+A view can also set `order`, `sort`, `groupBy`, and `limit`:
+
+```yaml
+views:
+  - type: table
+    name: By status
+    order: [file.name, status, formula.title]
+    groupBy:
+      property: status
+      direction: ASC
+    sort:
+      - property: file.name
+        direction: ASC
+```
+
+## Editing
+
+- Click a view's tab to switch views.
+- Click a table cell to edit it in place; checkbox cells toggle. In cards and
+  list views, click a title or any property value to edit that same cell.
+- In a kanban view, drag a card to another column. painit writes the target
+  column's value to the view's `groupBy` property, so the card moves on the
+  next read and in Obsidian too.
+- Dotted property ids such as `note.meta.status` read and write the nested
+  `meta: { status: ... }` mapping. Nested edits replace only the leaf value;
+  comments, key order, and quoting elsewhere in the note are left alone.
+- The change is written to the note's YAML frontmatter through the surgical
+  property editor, so comments and formatting elsewhere in the note are left
+  alone.
+- `Reload` rebuilds the rows from the vault, which is useful after an external
+  edit or a sync.
+
+## File columns
+
+`file.backlinks` lists the notes that link to each row, resolved through the
+vault index, and `file.ctime` reports the best creation time the filesystem
+provides (falling back to the modified time when a birth time is unavailable).
+Cards and kanban boards also draw the `image` property named by the view, using
+`imageFit` and `imageAspectRatio`.

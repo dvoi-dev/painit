@@ -1,0 +1,55 @@
+# PDF
+
+painit reads PDFs with hayro, a pure-Rust parser and rasterizer with the
+standard 14 fonts and CMaps embedded, so a page renders the same without
+system fonts or external tools.
+
+## Opening a PDF
+
+A `.pdf` file in the vault appears in the Files pane. Opening it creates a PDF
+tab with:
+
+- a toolbar showing the current page and page count, the document title, and
+  zoom controls;
+- the page itself, drawn on white and recoloured for the dark theme by
+  inverting lightness while keeping hue and saturation;
+- an **Outline** sidebar listing the document's bookmarks; click an entry to
+  jump to its page.
+
+Pages are parsed and rasterized on a background executor, one page per
+page/zoom pair, so scrolling and switching tabs do not block the window.
+A damaged file shows an error card; a password-protected file reports that it
+needs a password instead of rendering.
+
+## Controls
+
+| Action | Key or control |
+| --- | --- |
+| Previous page | `PageUp` or `Left` |
+| Next page | `PageDown`, `Right`, or `Space` |
+| Zoom in | `+` or `=` |
+| Zoom out | `-` |
+| Zoom by button | The `+` and `-` buttons in the toolbar |
+
+The viewer's zoom range is 25% to 500% in 1.25× steps from the buttons.
+
+## PDF embeds
+
+A PDF can be embedded in a note:
+
+```markdown
+![[document.pdf]]
+![[document.pdf#page=3]]
+![[document.pdf#page=3&height=600]]
+```
+
+- Without a subpath, the first page is shown.
+- `page` is one-based.
+- `height` caps the rendered height in pixels; without it the embed is capped
+  at 420 px.
+- The embed shows the rendered page with its page number below it.
+- Rendered embed pages are cached (up to 24 at a time), so a note with several
+  embeds does not reparse the file on every frame.
+
+PDF pages can also be opened from a wikilink (`[[document.pdf]]`) in Reading
+view, which opens the PDF tab instead of treating the link as a note.

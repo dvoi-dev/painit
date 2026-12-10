@@ -1,0 +1,43 @@
+# painit User Guide
+
+**painit** is a local-first Markdown note-taking desktop application. It keeps
+a folder of Markdown files (a **vault**) on your disk, reads and writes it
+directly, and never requires an account or a network connection. The
+application is written in pure Rust and runs on Linux (Wayland and X11),
+Windows, and macOS.
+
+This guide describes what the current **Desktop MVP** can do and where its
+settings live. For build instructions and project governance, start at the
+[repository README](../../README.md); for the architecture and accepted
+decisions, see the [documentation hub](../README.md) and [ADR-0005](../adr/0005-rich-content-rendering-dependencies.md).
+
+## Guide map
+
+| Page | What it covers |
+| --- | --- |
+| [Getting started](getting-started.md) | Opening or creating a vault, the workspace layout, and `.painit` settings |
+| [Editing notes](editing.md) | Source mode, Reading view, Live Preview, smart lists, tables, and Vim mode |
+| [Markdown and rich content](markdown.md) | Links, embeds, callouts, tags, footnotes, math, and Mermaid diagrams |
+| [Search and commands](search-and-commands.md) | Full-text search syntax, the quick switcher, and the command palette |
+| [Graph view](graph.md) | The global and local graph, filters, display settings, and forces |
+| [Canvas](canvas.md) | `.canvas` files, cards, connections, groups, and canvas gestures |
+| [Bases](bases.md) | `.base` files, views, filters, formulas, and editing properties |
+| [PDF](pdf.md) | The PDF viewer, page embeds, zooming, and the outline |
+| [Keyboard shortcuts](hotkeys.md) | Built-in keys, the command catalog, and `.painit/hotkeys.json` overrides |
+
+## Conventions used here
+
+- **`Mod`** means `Ctrl` on Linux and Windows and `Cmd` on macOS.
+- Paths such as `.painit/app.json` are relative to a vault's root folder.
+- A **note** is a `.md` file in the vault. Files with other extensions open
+  in their own views (PDF) or as cards when embedded.
+- Commands and keys named in this guide are the ones the desktop shell
+  currently registers. The full Obsidian-compatible command catalog is
+  larger; see [Keyboard shortcuts](hotkeys.md) for the distinction.
+
+## Status
+
+painit is under active development. Features described here are implemented
+in the MVP branch and covered by tests, but defaults and command coverage can
+still change before the first packaged release. The
+[roadmap](../roadmap.md) tracks the remaining Phase 3 work.

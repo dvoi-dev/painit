@@ -139,7 +139,7 @@ import tomllib
 root = pathlib.Path(".")
 toml_files = sorted(
     p for p in root.rglob("*.toml")
-    if ".git" not in p.parts and "target" not in p.parts
+    if ".git" not in p.parts and "target" not in p.parts and ".temp" not in p.parts
 )
 errors = []
 for path in toml_files:
@@ -213,7 +213,7 @@ import sys
 root = pathlib.Path(".").resolve()
 md_files = sorted(
     p for p in root.rglob("*.md")
-    if p.is_file() and ".git" not in p.parts and "target" not in p.parts
+    if p.is_file() and ".git" not in p.parts and "target" not in p.parts and ".temp" not in p.parts
 )
 
 fence_re = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
@@ -340,7 +340,7 @@ crlf_files = []
 for path in sorted(root.rglob("*")):
     if not path.is_file():
         continue
-    if ".git" in path.parts or "target" in path.parts:
+    if ".git" in path.parts or "target" in path.parts or ".temp" in path.parts:
         continue
     if path.suffix.lower() in binary_suffixes:
         continue

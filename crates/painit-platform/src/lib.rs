@@ -1,0 +1,42 @@
+//! Operating-system and desktop adapters for `painit`.
+//!
+//! The crate isolates every platform-specific concern from the domain:
+//!
+//! - [`PlatformPaths`] resolves XDG, Windows, and macOS application directories.
+//! - [`FsVault`] implements crash-safe note persistence and recursive scanning.
+//! - [`VaultWatcher`] turns external filesystem changes into debounced,
+//!   domain-typed [`painit_core::VaultChange`] events.
+//! - [`DesktopEnvironment`] reports Linux Wayland/X11 session details and
+//!   exposes non-GUI folder-picker and clipboard ports.
+//!
+//! All filesystem APIs are synchronous by design. Call them from a blocking
+//! worker, never from a GPUI render callback and never inside an `async fn`.
+
+pub mod desktop_env;
+pub mod error;
+pub mod fs_vault;
+pub mod paths;
+pub mod recovery;
+pub mod vault_config;
+pub mod watcher;
+
+pub use desktop_env::{
+    Clipboard, DesktopEnvironment, DesktopServices, FolderPicker, SessionType,
+    UnavailableClipboard, UnavailableFolderPicker,
+};
+pub use error::PlatformError;
+pub use fs_vault::{
+    FileDiagnostic, FileDiagnosticKind, FsVault, ScanReport, VaultLayout, create_folder,
+};
+pub use paths::PlatformPaths;
+pub use recovery::{
+    RecoverySnapshot, clear_snapshots, delete_snapshot, list_snapshots, read_snapshot,
+    save_snapshot,
+};
+pub use vault_config::{
+    VaultConfig, load_vault_config, write_app_config, write_appearance_config,
+    write_bookmarks_config, write_core_plugins_config, write_daily_notes_config,
+    write_file_recovery_config, write_hotkeys_config, write_vault_config, write_workspaces_config,
+    write_zk_prefixer_config,
+};
+pub use watcher::{VaultWatcher, WatcherOptions};

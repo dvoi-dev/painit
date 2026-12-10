@@ -1,0 +1,44 @@
+[package]
+name = "painit-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Operating-system and desktop adapters for painit."
+
+[dependencies]
+painit-core.workspace = true
+directories.workspace = true
+notify = "9.0"
+serde = "1.0"
+serde_json = "1"
+tempfile = "3.27"
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
+
+# Workspace-level integration tests live in the repository `tests/` directory
+# per `tests/README.md`. Cargo requires each external test target to be declared
+# explicitly when it lives outside the crate root.
+[[test]]
+name = "platform_fs_vault"
+path = "../../tests/platform_fs_vault.rs"
+
+[[test]]
+name = "platform_paths"
+path = "../../tests/platform_paths.rs"
+
+[[test]]
+name = "platform_watcher"
+path = "../../tests/platform_watcher.rs"
+
+[[test]]
+name = "obsidian_compat_e2e"
+path = "../../tests/obsidian_compat_e2e.rs"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }

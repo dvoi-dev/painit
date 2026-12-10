@@ -1,6 +1,6 @@
-# dvoix Roadmap
+# painit Roadmap
 
-This roadmap tracks **dvoix** from initial repository governance through a packaged pure-Rust desktop release. Dates and scope beyond the active phase are intentionally milestone-driven rather than calendar-bound.
+This roadmap tracks **painit** from initial repository governance through a packaged pure-Rust desktop release. Dates and scope beyond the active phase are intentionally milestone-driven rather than calendar-bound.
 
 ## Phase Overview
 
@@ -33,13 +33,13 @@ This roadmap tracks **dvoix** from initial repository governance through a packa
 
 ## Phase 1 — Product Specs & Core ADRs (Completed)
 
-**Goal:** Define *what* `dvoix` does and *which* foundational Rust libraries/architecture support it before bootstrapping crates.
+**Goal:** Define *what* `painit` does and *which* foundational Rust libraries/architecture support it before bootstrapping crates.
 
 **Deliverables:**
 - Core product specification ([SPEC-0001](specs/0001-core-note-app-and-plugin-platform.md)) approved for the local-first Markdown vault, editor/navigation MVP, Linux-first cross-platform targets, and plugin platform contracts
 - Accepted desktop GUI decision (**GPUI**) in [ADR-0002](adr/0002-desktop-gui-framework-selection.md)
 - Accepted plugin architecture decision (**Hybrid: WebAssembly Component Model `wasmtime` + WIT + declarative `TOML`/`JSON` manifests**) in [ADR-0003](adr/0003-plugin-architecture-and-runtime.md)
-- Refined 5-crate workspace architecture in [architecture/overview.md](architecture/overview.md) (adding `dvoix-plugin-host`)
+- Refined 5-crate workspace architecture in [architecture/overview.md](architecture/overview.md) (adding `painit-plugin-host`)
 
 **Exit Criteria:**
 - [ADR-0002](adr/0002-desktop-gui-framework-selection.md) and [ADR-0003](adr/0003-plugin-architecture-and-runtime.md) statuses are **Accepted**.
@@ -53,7 +53,7 @@ This roadmap tracks **dvoix** from initial repository governance through a packa
 
 **Deliverables:**
 - Root `Cargo.toml` with `[workspace]`, `[workspace.package]`, `[workspace.dependencies]`, and `[workspace.lints]` matching [clippy.toml](../clippy.toml)
-- Initial 5 crate skeletons under [crates/](../crates/README.md): `dvoix-core`, `dvoix-platform`, `dvoix-plugin-host` (`wasmtime` + declarative manifests), `dvoix-ui` (`gpui`), and `dvoix-app`
+- Initial 5 crate skeletons under [crates/](../crates/README.md): `painit-core`, `painit-platform`, `painit-plugin-host` (`wasmtime` + declarative manifests), `painit-ui` (`gpui`), and `painit-app`
 - Committed `Cargo.lock` (binary desktop application policy)
 - Enable `cargo` ecosystem updates in `.github/dependabot.yml`
 - Verify `.github/workflows/ci.yml` `rust-checks` job (`cargo fmt`, `cargo clippy`, `cargo test`) activates and passes, plus `cargo deny check`
@@ -61,7 +61,7 @@ This roadmap tracks **dvoix** from initial repository governance through a packa
 
 **Exit Criteria:**
 - `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace`, and `cargo deny check` pass cleanly.
-- `dvoix-core` compiles with zero `gpui`, OS-GUI, or `wasmtime` dependencies.
+- `painit-core` compiles with zero `gpui`, OS-GUI, or `wasmtime` dependencies.
 
 ---
 
@@ -70,13 +70,13 @@ This roadmap tracks **dvoix** from initial repository governance through a packa
 **Goal:** Deliver core desktop functionality specified in Phase 1 while upholding the full Rust engineering floor.
 
 **Deliverables:**
-- Domain logic and state management implemented and unit-tested in `dvoix-core`
-- Platform adapters implemented in `dvoix-platform`
-- Desktop UI views and interaction flows implemented in `dvoix-ui` and wired in `dvoix-app`
+- Domain logic and state management implemented and unit-tested in `painit-core`
+- Platform adapters implemented in `painit-platform`
+- Desktop UI views and interaction flows implemented in `painit-ui` and wired in `painit-app`
 - Workspace integration tests in [tests/](../tests/README.md) and desktop assets in [assets/](../assets/README.md)
 - Continuous supply-chain checks (`cargo-deny` using [deny.toml](../deny.toml), `rustsec/audit-check`, and a CI matrix covering Ubuntu, Windows, and macOS)
 
-**Progress:** The GPUI workspace shell, Markdown source editor with IME and live preview, Command Palette, plugin manager, declarative plugin panel renderer, conflict flow, and the `dvoix-app` composition root are implemented and covered by automated tests. The remaining Phase 3 exit work is the manual Linux Wayland/X11 smoke checklist in [SPEC-0001](specs/0001-core-note-app-and-plugin-platform.md).
+**Progress:** The GPUI workspace shell, Markdown source editor with IME and live preview, Command Palette, plugin manager, declarative plugin panel renderer, conflict flow, and the `painit-app` composition root are implemented and covered by automated tests. The remaining Phase 3 exit work is the manual Linux Wayland/X11 smoke checklist in [SPEC-0001](specs/0001-core-note-app-and-plugin-platform.md).
 
 **Exit Criteria:**
 - All MVP feature specs reach **Implemented** status and satisfy [definition-of-done.md](rules/definition-of-done.md).

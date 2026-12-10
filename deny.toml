@@ -1,5 +1,11 @@
 [advisories]
 version = 2
+ignore = [
+    # rustybuzz is unmaintained; required by limu (Mermaid layout, ADR-0005). Track a harfrust migration.
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz needed by limu for Mermaid text shaping; no maintained drop-in yet" },
+    # chrono unmaintained advisory; used by Bases date functions and templates.
+    { id = "RUSTSEC-2026-0543", reason = "chrono used for Bases/template date math; migration to jiff tracked in .plans/13" },
+]
 yanked = "warn"
 
 [licenses]
@@ -24,7 +30,7 @@ allow = [
 confidence-threshold = 0.8
 
 [[licenses.exceptions]]
-# Build-only code generator used by GPUI; not linked into dvoix binaries.
+# Build-only code generator used by GPUI; not linked into painit binaries.
 name = "cbindgen"
 allow = ["MPL-2.0"]
 
@@ -38,11 +44,26 @@ allow = ["MPL-2.0"]
 name = "option-ext"
 allow = ["MPL-2.0"]
 
+[[licenses.exceptions]]
+# RaTeX's font crate declares MIT for its Rust code but embeds the KaTeX
+# TrueType faces, which are SIL OFL 1.1. The OFL notice and license travel
+# in `assets/fonts/OFL-KaTeX.txt` and `assets/fonts/FONT_NOTICE-KaTeX.txt`.
+name = "ratex-katex-fonts"
+allow = ["OFL-1.1"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = [
+    "https://github.com/zed-industries/gpui",
+    "https://github.com/zed-industries/font-kit",
+    "https://github.com/zed-industries/scap",
+    "https://github.com/zed-industries/xim-rs",
+    "https://github.com/zed-industries/xim-rs.git",
+]

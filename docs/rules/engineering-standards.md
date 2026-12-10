@@ -1,6 +1,6 @@
 # Engineering Standards
 
-This document defines the mandatory Rust and repository engineering standards for `dvoix`.
+This document defines the mandatory Rust and repository engineering standards for `painit`.
 
 These standards govern toolchain configuration ([rustfmt.toml](../../rustfmt.toml), [clippy.toml](../../clippy.toml), [deny.toml](../../deny.toml)), architectural boundaries, and every line of Rust code across the active workspace.
 
@@ -8,7 +8,7 @@ These standards govern toolchain configuration ([rustfmt.toml](../../rustfmt.tom
 
 ## 1. Non-Negotiable Rust Engineering Floor
 
-All Rust crates in `dvoix` enforce the following nine rules:
+All Rust crates in `painit` enforce the following nine rules:
 
 1. **Zero production panics (`.unwrap()`, `.expect()`, `panic!`):**
    - Production code MUST NOT panic on recoverable errors or unexpected inputs. Propagate errors with `?` and typed error definitions (`thiserror` in libraries; `anyhow` or structured top-level errors at the application boundary).
@@ -44,27 +44,27 @@ All Rust crates in `dvoix` enforce the following nine rules:
 As outlined in [docs/architecture/overview.md](../architecture/overview.md) and [ADR-0001](../adr/0001-repository-structure-and-governance.md), the workspace follows this strict layered dependency graph:
 
 ```text
-dvoix-app  ──▶  dvoix-ui            ──▶  dvoix-core
+painit-app  ──▶  painit-ui            ──▶  painit-core
      │                                    ▲
-     ├───────▶  dvoix-platform  ──────────┤
-     └───────▶  dvoix-plugin-host  ───────┘
+     ├───────▶  painit-platform  ──────────┤
+     └───────▶  painit-plugin-host  ───────┘
 ```
 
-- **`dvoix-core` MUST remain strictly UI-free and OS-GUI-free:** Zero dependencies on any windowing, rendering, toolkit, or desktop-specific crate. It owns domain types, business logic, state machines, and pure-Rust traits for persistence/platform services.
-- **`dvoix-platform` isolates OS integrations:** Implements platform capabilities (filesystem paths, OS notifications, native integrations, system dialogs) behind traits consumed by core or composed by `dvoix-app`.
-- **`dvoix-plugin-host` isolates the hybrid plugin runtime:** Owns `wasmtime` + WIT component execution and declarative `TOML`/`JSON` loaders; it never depends on `dvoix-ui` or `gpui`, and plugin UI is expressed as `dvoix-core` declarative primitives.
-- **`dvoix-ui` owns presentation only:** Views, widgets, layout, and UI state binding built on GPUI ([ADR-0002](../adr/0002-desktop-gui-framework-selection.md)) with domain types from `dvoix-core`.
-- **`dvoix-app` is the thin composition root:** Binary entrypoint, CLI/startup wiring, configuration loading, logging setup, and dependency wiring.
-- **No cyclic dependencies:** Dependencies flow strictly downward toward `dvoix-core`. Shared test helpers stay scoped to test targets and never leak into production dependencies.
+- **`painit-core` MUST remain strictly UI-free and OS-GUI-free:** Zero dependencies on any windowing, rendering, toolkit, or desktop-specific crate. It owns domain types, business logic, state machines, and pure-Rust traits for persistence/platform services.
+- **`painit-platform` isolates OS integrations:** Implements platform capabilities (filesystem paths, OS notifications, native integrations, system dialogs) behind traits consumed by core or composed by `painit-app`.
+- **`painit-plugin-host` isolates the hybrid plugin runtime:** Owns `wasmtime` + WIT component execution and declarative `TOML`/`JSON` loaders; it never depends on `painit-ui` or `gpui`, and plugin UI is expressed as `painit-core` declarative primitives.
+- **`painit-ui` owns presentation only:** Views, widgets, layout, and UI state binding built on GPUI ([ADR-0002](../adr/0002-desktop-gui-framework-selection.md)) with domain types from `painit-core`.
+- **`painit-app` is the thin composition root:** Binary entrypoint, CLI/startup wiring, configuration loading, logging setup, and dependency wiring.
+- **No cyclic dependencies:** Dependencies flow strictly downward toward `painit-core`. Shared test helpers stay scoped to test targets and never leak into production dependencies.
 
 ---
 
 ## 3. Error Handling Strategy
 
-- **Library crates (`dvoix-core`, `dvoix-platform`, `dvoix-ui`):**
+- **Library crates (`painit-core`, `painit-platform`, `painit-ui`):**
   - Define explicit, domain-meaningful error enums using `thiserror`.
   - Do not erase library error types into `anyhow::Error` or `Box<dyn Error>` across crate boundaries; callers need matchable error variants to recover or present localized/clear UI messages.
-- **Application boundary (`dvoix-app` / top-level entrypoints):**
+- **Application boundary (`painit-app` / top-level entrypoints):**
   - Use `anyhow::Result` or a top-level `AppError` wrapper for startup wiring, fatal configuration errors, and boundary context enrichment (`.context("...")`).
   - Surface actionable, user-safe messages in the UI/stderr while logging full error chains for diagnostics.
 
@@ -73,7 +73,7 @@ dvoix-app  ──▶  dvoix-ui            ──▶  dvoix-core
 ## 4. Testing Strategy
 
 - **Unit tests:** Co-located in `#[cfg(test)] mod tests` inside each module for pure domain logic, state transitions, invariants, and error paths.
-- **Integration & E2E tests:** Placed under [tests/](../../tests/README.md) to exercise cross-crate workflows, public APIs, and headless `dvoix-core` scenarios without requiring a live display server.
+- **Integration & E2E tests:** Placed under [tests/](../../tests/README.md) to exercise cross-crate workflows, public APIs, and headless `painit-core` scenarios without requiring a live display server.
 - **Doc-tests:** All public API examples must compile and pass `cargo test --workspace --doc`.
 - **Coverage expectations:** Every bugfix requires a regression test proving the failure before the fix; every feature spec must map acceptance criteria to automated tests.
 

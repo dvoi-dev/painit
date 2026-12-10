@@ -1,0 +1,129 @@
+# Markdown and rich content
+
+painit reads Obsidian Flavored Markdown. Standard Markdown plus the additions
+below render in Reading view and in embeds.
+
+## Links
+
+| Syntax | Meaning |
+| --- | --- |
+| `[[Note]]` | Link to a note by name |
+| `[[Note\|Label]]` | Link with custom text |
+| `[[Note#Heading]]` | Link to a heading in a note |
+| `[[Note#^block-id]]` | Link to a block with that ID |
+| `[text](https://example.com)` | Normal Markdown link |
+| `#tag` and `#nested/tag` | Tag link; tags are indexed for the Tags pane |
+
+A trailing `^block-id` on its own line gives a block an ID. `((block-id))`
+references a block inline, and a wikilink can point at one with `#^`.
+
+Link settings in `.painit/app.json` decide how new links are written:
+`useMarkdownLinks`, `newLinkFormat` (`shortest`, `relative`, or `absolute`),
+and `alwaysUpdateLinks` (update links when a file is renamed).
+
+## Embeds
+
+`!` in front of a link embeds the target:
+
+| Syntax | Result |
+| --- | --- |
+| `![[Note]]` | The note's contents, rendered in place (up to four levels deep) |
+| `![[Note#Heading]]` | Only that section |
+| `![[Note#^block-id]]` | Only that block |
+| `![[image.png]]` | The image, capped at a readable height |
+| `![[image.png\|300]]` | The image at 300 px wide |
+| `![[image.png\|300x200]]` | The image at 300 × 200 px |
+| `![](https://example.com/image.png)` | A remote image |
+| `![[document.pdf]]` | The first page of a PDF |
+| `![[document.pdf#page=3]]` | A specific PDF page |
+| `![[sound.mp3]]`, `![[clip.mp4]]` | Clickable audio/video cards |
+
+Supported image extensions include PNG, JPEG, GIF, WebP, SVG, BMP, AVIF, ICO,
+and TIFF. Unresolved embeds show a labelled placeholder instead of
+disappearing.
+
+## Callouts
+
+A callout is a blockquote whose first line is `> [!type]`. Add `+` or `-`
+after the type to start it expanded or collapsed, and an optional title after
+that:
+
+```markdown
+> [!note] A title
+> Body text, lists, code, and other callouts can nest here.
+
+> [!warning]- Collapsed by default
+> Only the header is shown until it is clicked.
+```
+
+Obsidian's types and their aliases are recognised: `note`, `abstract`
+(`summary`, `tldr`), `info`, `todo`, `tip` (`hint`, `important`), `success`
+(`check`, `done`), `question` (`help`, `faq`), `warning` (`caution`,
+`attention`), `failure` (`fail`, `missing`), `danger` (`error`), `bug`,
+`example`, and `quote` (`cite`). An unknown type renders as a note callout.
+Without a title, the type name supplies one.
+
+## Highlights and comments
+
+- `==text==` highlights text. A leading colour emoji selects one of six
+  colours: 🔴, 🟠, 🟡, 🟢, 🔵, or 🟣.
+- `%%a comment%%` is hidden in Reading view. Comments can span several lines.
+  Inside inline code or a fenced code block the delimiters stay literal.
+- `~~strikethrough~~`, `**bold**`, `*italic*`, and `` `code` `` behave as in
+  Markdown.
+
+## Lists, tasks, and tables
+
+- Bullet and numbered lists nest; `- [ ]` and `- [x]` are task items and
+  render with unchecked and checked boxes.
+- Pipe tables use the usual header and delimiter rows, and the column
+  alignment comes from `:--`, `:-:`, and `--:`.
+- `---`, `***`, and `___` draw a horizontal rule.
+- Footnotes use `[^label]` and a definition such as `[^label]: text`.
+
+Fenced code blocks carry an info string (` ```rust `) and are highlighted with
+the Prism grammars painit bundles. The language name is case-insensitive, and
+several aliases (`js`, `ts`, `sh`, `html`, `md`, and others) are recognised.
+
+## Math
+
+TeX math uses Obsidian's delimiters:
+
+```markdown
+Inline: $E = mc^2$
+
+Display:
+$$
+\int_0^1 x^2 \, dx = \frac{1}{3}
+$$
+```
+
+Math is typeset by RaTeX, a KaTeX-compatible engine, with the KaTeX font
+faces and metrics. Display blocks are centred on their own line; inline
+formulas sit on the text baseline. `\frac`, `\sqrt`, matrices, `aligned`,
+`\left…\right`, accents, `\text`, and `mhchem` (`\ce{H2O}`) are supported.
+A formula that does not parse is shown as its source in the error colour, not
+as a crash. In Reading view, formulas are typeset; in Live Preview the source
+is currently drawn in its code style.
+
+## Mermaid
+
+A fence tagged `mermaid` becomes a diagram:
+
+````markdown
+```mermaid
+flowchart LR
+    Idea --> Draft
+    Draft --> Review
+    Review --> Idea
+```
+````
+
+Diagrams are laid out by limu, a Rust port of Pele, the Mermaid renderer
+Obsidian bundles. Flowcharts, sequence diagrams, class diagrams, state
+diagrams, entity relationship diagrams, Gantt charts, and pie charts all work,
+along with the other diagram types Pele supports; the result is filled and
+stroked paths with text runs. A diagram is drawn at its natural size, shrunk
+to the reading pane's width when it is wider, and re-laid out at the width it
+is given. A diagram that does not parse shows its error inline in the same red
+as a math error.

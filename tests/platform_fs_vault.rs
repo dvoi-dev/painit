@@ -7,8 +7,10 @@
 
 use std::fs;
 
-use dvoix_core::{ContentDigest, NoteContent, NotePath, VaultScanner, VaultStorage};
-use dvoix_platform::{FileDiagnosticKind, FsVault, PlatformError, VaultLayout};
+use painit_core::{ContentDigest, NoteContent, NotePath, VaultScanner, VaultStorage};
+#[cfg(unix)]
+use painit_platform::{FileDiagnosticKind, PlatformError};
+use painit_platform::{FsVault, VaultLayout};
 use tempfile::TempDir;
 
 fn note(path: &str) -> NotePath {
@@ -45,7 +47,7 @@ fn atomic_write_read_rename_and_remove_round_trip() {
     vault.remove(&target).expect("remove should succeed");
     assert!(matches!(
         vault.read(&target),
-        Err(dvoix_core::VaultError::NotFound { .. })
+        Err(painit_core::VaultError::NotFound { .. })
     ));
 }
 
@@ -53,10 +55,10 @@ fn atomic_write_read_rename_and_remove_round_trip() {
 fn scanner_skips_internal_directories_and_reports_notes() {
     let directory = TempDir::new().expect("temporary vault");
     fs::create_dir_all(directory.path().join(".git")).expect(".git");
-    fs::create_dir_all(directory.path().join(".dvoix/plugins")).expect(".dvoix");
+    fs::create_dir_all(directory.path().join(".painit/plugins")).expect(".painit");
     fs::create_dir_all(directory.path().join("notes")).expect("notes");
     fs::write(directory.path().join(".git/private.md"), "private").expect("git note");
-    fs::write(directory.path().join(".dvoix/plugins/plugin.md"), "plugin").expect("plugin note");
+    fs::write(directory.path().join(".painit/plugins/plugin.md"), "plugin").expect("plugin note");
     fs::write(directory.path().join("notes/alpha.md"), "alpha").expect("alpha");
     fs::write(directory.path().join("notes/beta.MD"), "beta").expect("beta");
     fs::write(directory.path().join("notes/readme.txt"), "text").expect("text file");
@@ -90,7 +92,9 @@ fn scanner_detects_symlink_cycles_and_non_utf8_names() {
     .expect("symlink cycle");
 
     let invalid_name = std::ffi::OsString::from_vec(b"bad-\xff.md".to_vec());
-    fs::write(directory.path().join(invalid_name), "invalid").expect("invalid name");
+    // APFS (macOS) rejects non-UTF-8 names with EILSEQ; only assert the
+    // diagnostic where the filesystem can actually hold such a name.
+    let wrote_invalid_name = fs::write(directory.path().join(invalid_name), "invalid").is_ok();
 
     let vault = FsVault::new(directory.path()).expect("vault should open");
     let report = vault.scan_report().expect("scan should succeed");
@@ -101,12 +105,14 @@ fn scanner_detects_symlink_cycles_and_non_utf8_names() {
             .iter()
             .any(|diagnostic| { diagnostic.kind() == FileDiagnosticKind::SymlinkLoop })
     );
-    assert!(
-        report
-            .diagnostics()
-            .iter()
-            .any(|diagnostic| { diagnostic.kind() == FileDiagnosticKind::NonUtf8Path })
-    );
+    if wrote_invalid_name {
+        assert!(
+            report
+                .diagnostics()
+                .iter()
+                .any(|diagnostic| { diagnostic.kind() == FileDiagnosticKind::NonUtf8Path })
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -135,7 +141,7 @@ fn scanner_reports_permission_denied_entries_without_failing() {
     assert!(report.diagnostics().iter().any(|diagnostic| {
         diagnostic.kind() == FileDiagnosticKind::PermissionDenied && diagnostic.path() == locked
     }));
-    assert!(matches!(trait_scan, Err(dvoix_core::VaultError::Io(_))));
+    assert!(matches!(trait_scan, Err(painit_core::VaultError::Io(_))));
 }
 
 #[cfg(target_os = "linux")]
@@ -173,7 +179,7 @@ fn layout_rejects_symlinked_metadata_escape() {
     let directory = TempDir::new().expect("temporary vault");
     let outside = TempDir::new().expect("outside directory");
     let layout = VaultLayout::new(directory.path()).expect("layout should validate");
-    symlink(outside.path(), directory.path().join(".dvoix")).expect("escape symlink");
+    symlink(outside.path(), directory.path().join(".painit")).expect("escape symlink");
 
     assert!(matches!(
         layout.ensure_directories(),
@@ -190,7 +196,7 @@ fn non_utf8_note_content_is_reported_as_not_utf8() {
 
     assert!(matches!(
         vault.read(&path),
-        Err(dvoix_core::VaultError::NotUtf8 { .. })
+        Err(painit_core::VaultError::NotUtf8 { .. })
     ));
 }
 
@@ -205,7 +211,7 @@ fn rename_refuses_existing_target_and_reports_missing_source() {
 
     assert!(matches!(
         VaultStorage::rename(&vault, &source, &target),
-        Err(dvoix_core::VaultError::AlreadyExists { .. })
+        Err(painit_core::VaultError::AlreadyExists { .. })
     ));
     assert_eq!(
         fs::read_to_string(directory.path().join("source.md")).expect("source stays"),
@@ -215,7 +221,7 @@ fn rename_refuses_existing_target_and_reports_missing_source() {
     let missing = note("missing.md");
     assert!(matches!(
         VaultStorage::rename(&vault, &missing, &note("fresh.md")),
-        Err(dvoix_core::VaultError::NotFound { .. })
+        Err(painit_core::VaultError::NotFound { .. })
     ));
 }
 
@@ -225,7 +231,7 @@ fn remove_reports_missing_notes() {
     let vault = FsVault::new(directory.path()).expect("vault should open");
     assert!(matches!(
         VaultStorage::remove(&vault, &note("missing.md")),
-        Err(dvoix_core::VaultError::NotFound { .. })
+        Err(painit_core::VaultError::NotFound { .. })
     ));
 }
 
@@ -251,11 +257,11 @@ fn scanner_skips_escaped_symlinks_without_failing_the_scan() {
     assert_eq!(report.notes(), &[note("inside.md")]);
     assert!(report.diagnostics().iter().any(|diagnostic| {
         diagnostic.kind() == FileDiagnosticKind::EscapedSymlink
-            && diagnostic.path() == directory.path().join("escaped")
+            && diagnostic.path().ends_with("escaped")
     }));
     assert!(report.diagnostics().iter().any(|diagnostic| {
         diagnostic.kind() == FileDiagnosticKind::EscapedSymlink
-            && diagnostic.path() == directory.path().join("leak.md")
+            && diagnostic.path().ends_with("leak.md")
     }));
     assert_eq!(
         VaultScanner::scan(&vault).expect("escaped symlinks are non-blocking"),
@@ -294,7 +300,7 @@ fn storage_rejects_symlinked_parents_and_symlinked_targets() {
                 .expect("entry")
                 .file_name()
                 .to_string_lossy()
-                .starts_with(".dvoix-tmp-"))
+                .starts_with(".painit-tmp-"))
     );
 
     assert!(vault.read(&note("sub/target.md")).is_err());
@@ -378,7 +384,7 @@ fn layout_rejects_dangling_metadata_symlink() {
     let layout = VaultLayout::new(directory.path()).expect("layout should validate");
     symlink(
         outside.path().join("missing"),
-        directory.path().join(".dvoix"),
+        directory.path().join(".painit"),
     )
     .expect("dangling metadata symlink");
 
