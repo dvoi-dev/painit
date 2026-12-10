@@ -579,11 +579,35 @@ enum DialogMode {
     NewNoteIn(String),
     NewFolder,
     NewFolderIn(String),
-    Rename(NoteId),
-    RenameFolder(String),
     Move(NoteId),
     Duplicate(NoteId),
     SettingText(SettingText),
+}
+
+/// Surface where an inline rename editor is anchored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InlineRenameLocation {
+    FileTree,
+    PaneHeader,
+}
+
+/// Active inline rename target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum InlineRename {
+    Note {
+        note: NoteId,
+        location: InlineRenameLocation,
+    },
+    Folder {
+        path: String,
+    },
+}
+
+/// Whether a rendered pane is currently the focused workspace pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaneFocusState {
+    Focused,
+    Unfocused,
 }
 
 /// Where keyboard focus should move after the next render.
@@ -594,6 +618,7 @@ enum FocusTarget {
     Welcome,
     Palette,
     Dialog,
+    InlineRename,
     Search,
     Find,
     Replace,
@@ -1013,12 +1038,14 @@ pub struct WorkspaceView {
     search_input: Entity<TextArea>,
     palette_input: Entity<TextArea>,
     dialog_input: Entity<TextArea>,
+    inline_rename_input: Entity<TextArea>,
     find_input: Entity<TextArea>,
     replace_input: Entity<TextArea>,
     plugin_inputs: BTreeMap<String, Entity<TextArea>>,
     plugin_subscriptions: BTreeMap<String, Subscription>,
     _subscriptions: Vec<Subscription>,
     overlay: Overlay,
+    inline_rename: Option<InlineRename>,
     pending_focus: Option<FocusTarget>,
     left_visible: bool,
     right_visible: bool,
@@ -1133,6 +1160,11 @@ impl WorkspaceView {
             area.set_key_context("DialogInput");
             area
         });
+        let inline_rename_input = cx.new(|cx| {
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "", input_colors);
+            area.set_key_context("InlineRename");
+            area
+        });
         let find_input = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::SingleLine, "Find", input_colors);
             area.set_key_context("FindInput");
@@ -1182,6 +1214,14 @@ impl WorkspaceView {
             },
         ));
         subscriptions.push(cx.subscribe(
+            &inline_rename_input,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
+                if let TextAreaEvent::Submitted { content } = event {
+                    this.commit_inline_rename(content, cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
             &find_input,
             |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
                 if let TextAreaEvent::Submitted { .. } = event {
@@ -1207,12 +1247,14 @@ impl WorkspaceView {
             search_input,
             palette_input,
             dialog_input,
+            inline_rename_input,
             find_input,
             replace_input,
             plugin_inputs: BTreeMap::new(),
             plugin_subscriptions: BTreeMap::new(),
             _subscriptions: subscriptions,
             overlay: Overlay::Welcome,
+            inline_rename: None,
             pending_focus: Some(FocusTarget::Welcome),
             left_visible: true,
             right_visible: true,
@@ -1397,6 +1439,7 @@ impl WorkspaceView {
         self.loading = true;
         self.status = format!("Opening {}…", path.display());
         self.overlay = Overlay::None;
+        self.inline_rename = None;
         let backend = Arc::clone(&self.backend);
         let task = cx.background_spawn(async move { load_vault(backend.as_ref(), path) });
         cx.spawn(async move |this, cx| {
@@ -1432,6 +1475,7 @@ impl WorkspaceView {
                 self.created_folders.clear();
                 self.suggest_popover.clear();
                 self.search_debounce_task = None;
+                self.inline_rename = None;
                 self.loaded_note = None;
                 self.loaded_tab = None;
                 self.plugin_catalog_epoch = self.plugin_catalog_epoch.wrapping_add(1);
@@ -1863,6 +1907,7 @@ impl WorkspaceView {
             self.search_input.clone(),
             self.palette_input.clone(),
             self.dialog_input.clone(),
+            self.inline_rename_input.clone(),
             self.find_input.clone(),
             self.replace_input.clone(),
         ] {
@@ -3255,12 +3300,6 @@ impl WorkspaceView {
                     format!("{dir}/New folder")
                 }
             }
-            DialogMode::Rename(note) => self
-                .session
-                .index()
-                .and_then(|index| index.note(note))
-                .map_or_else(String::new, |indexed| indexed.path().file_stem().to_owned()),
-            DialogMode::RenameFolder(folder) => folder.clone(),
             DialogMode::Move(note) => self
                 .session
                 .note_path(note)
@@ -3289,12 +3328,146 @@ impl WorkspaceView {
     }
 
     fn open_rename_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
         let Some(note) = self.session.active_note().cloned() else {
             self.status = "No note is open".to_owned();
             cx.notify();
             return;
         };
-        self.open_dialog(DialogMode::Rename(note), cx);
+        self.start_inline_rename_note(note, InlineRenameLocation::PaneHeader, cx);
+    }
+
+    fn start_inline_rename_note(
+        &mut self,
+        note: NoteId,
+        location: InlineRenameLocation,
+        cx: &mut Context<Self>,
+    ) {
+        if self.conflict.is_some() {
+            let _ = self.block_for_conflict(cx);
+            return;
+        }
+        let Some(indexed) = self.session.index().and_then(|index| index.note(&note)) else {
+            return;
+        };
+        let stem = indexed.path().file_stem().to_owned();
+        let parent = indexed.path().parent().map(str::to_owned);
+        if location == InlineRenameLocation::FileTree {
+            self.left_visible = true;
+            self.sidebar_tab = SidebarTab::Files;
+            if let Some(parent) = parent.as_deref() {
+                self.expand_folder_and_ancestors(parent);
+            }
+        }
+        self.overlay = Overlay::None;
+        self.inline_rename_input.update(cx, |input, cx| {
+            input.load_content(stem, cx);
+            input.select_all_text(cx);
+        });
+        self.inline_rename = Some(InlineRename::Note { note, location });
+        self.pending_focus = Some(FocusTarget::InlineRename);
+        cx.notify();
+    }
+
+    fn start_inline_rename_folder(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.conflict.is_some() {
+            let _ = self.block_for_conflict(cx);
+            return;
+        }
+        let current = path.trim_matches('/');
+        let leaf = current.rsplit('/').next().unwrap_or(current).to_owned();
+        self.left_visible = true;
+        self.sidebar_tab = SidebarTab::Files;
+        if let Some((parent, _)) = current.rsplit_once('/') {
+            self.expand_folder_and_ancestors(parent);
+        }
+        self.overlay = Overlay::None;
+        self.inline_rename_input.update(cx, |input, cx| {
+            input.load_content(leaf, cx);
+            input.select_all_text(cx);
+        });
+        self.inline_rename = Some(InlineRename::Folder { path });
+        self.pending_focus = Some(FocusTarget::InlineRename);
+        cx.notify();
+    }
+
+    fn cancel_inline_rename(&mut self, cx: &mut Context<Self>) {
+        if self.inline_rename.take().is_some() {
+            self.pending_focus = Some(self.note_focus_target());
+            cx.notify();
+        }
+    }
+
+    fn commit_inline_rename(&mut self, raw: &str, cx: &mut Context<Self>) {
+        let Some(target) = self.inline_rename.take() else {
+            return;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            self.pending_focus = Some(self.note_focus_target());
+            cx.notify();
+            return;
+        }
+        match target {
+            InlineRename::Note { note, .. } => {
+                let stem = trimmed.strip_suffix(".md").unwrap_or(trimmed);
+                let Some(current_path) = self
+                    .session
+                    .index()
+                    .and_then(|index| index.note(&note))
+                    .map(|indexed| indexed.path().clone())
+                else {
+                    self.pending_focus = Some(self.note_focus_target());
+                    cx.notify();
+                    return;
+                };
+                if stem == current_path.file_stem() {
+                    self.pending_focus = Some(self.note_focus_target());
+                    cx.notify();
+                    return;
+                }
+                let Ok(new_path) = current_path.with_file_stem(stem) else {
+                    self.status = "Invalid note name".to_owned();
+                    self.pending_focus = Some(self.note_focus_target());
+                    cx.notify();
+                    return;
+                };
+                self.rename_note(&note, new_path, cx);
+            }
+            InlineRename::Folder { path } => {
+                let Some(next_path) = resolve_inline_folder_target(&path, trimmed) else {
+                    self.pending_focus = Some(self.note_focus_target());
+                    cx.notify();
+                    return;
+                };
+                self.rename_folder(&path, &next_path, cx);
+            }
+        }
+    }
+
+    fn render_inline_rename_box(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("inline-rename-box")
+            .flex_1()
+            .min_w(px(0.0))
+            .px(px(5.0))
+            .py(px(1.0))
+            .rounded(px(RADIUS_S))
+            .bg(self.theme.surface_lowest)
+            .border_1()
+            .border_color(self.theme.accent)
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|_this, _event, _window, cx| cx.stop_propagation()),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|_this, _event, _window, cx| cx.stop_propagation()),
+            )
+            .child(self.inline_rename_input.clone())
+            .into_any_element()
     }
 
     fn apply_default_view(&mut self, tab: TabId) {
@@ -3666,24 +3839,6 @@ impl WorkspaceView {
                         cx.notify();
                     }
                 }
-            }
-            Overlay::Dialog(DialogMode::Rename(note)) => {
-                let stem = value.strip_suffix(".md").unwrap_or(&value);
-                let path = self
-                    .session
-                    .index()
-                    .and_then(|index| index.note(&note))
-                    .and_then(|indexed| indexed.path().with_file_stem(stem).ok());
-                match path {
-                    Some(path) => self.rename_note(&note, path, cx),
-                    None => {
-                        self.status = "Invalid note name".to_owned();
-                        cx.notify();
-                    }
-                }
-            }
-            Overlay::Dialog(DialogMode::RenameFolder(folder)) => {
-                self.rename_folder(&folder, &value, cx);
             }
             Overlay::Dialog(DialogMode::NewFolder | DialogMode::NewFolderIn(_)) => {
                 self.overlay = Overlay::None;
@@ -4093,6 +4248,7 @@ impl WorkspaceView {
             FocusTarget::Welcome => self.welcome_input.read(cx).focus_handle(cx),
             FocusTarget::Palette => self.palette_input.read(cx).focus_handle(cx),
             FocusTarget::Dialog => self.dialog_input.read(cx).focus_handle(cx),
+            FocusTarget::InlineRename => self.inline_rename_input.read(cx).focus_handle(cx),
             FocusTarget::Search => self.search_input.read(cx).focus_handle(cx),
             FocusTarget::Find => self.find_input.read(cx).focus_handle(cx),
             FocusTarget::Replace => self.replace_input.read(cx).focus_handle(cx),
@@ -4297,6 +4453,10 @@ impl WorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.inline_rename.is_some() {
+            self.cancel_inline_rename(cx);
+            return;
+        }
         if matches!(self.overlay, Overlay::Conflict) {
             self.pending_focus = Some(FocusTarget::Conflict);
             self.status = "Choose how to resolve the external edit".to_owned();
@@ -4499,9 +4659,18 @@ impl WorkspaceView {
     fn rename_active_note(
         &mut self,
         _: &RenameActiveNote,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        if self.file_tree_focus.is_focused(window)
+            && let Some(selected) = self.file_selection.clone()
+        {
+            self.start_inline_rename_note(selected, InlineRenameLocation::FileTree, cx);
+            return;
+        }
         self.open_rename_dialog(cx);
     }
 
@@ -5573,12 +5742,14 @@ impl WorkspaceView {
                 folder: Some(active),
                 ..
             } | Overlay::ConfirmDeleteFolder(active)
-                | Overlay::Dialog(
-                    DialogMode::RenameFolder(active)
-                        | DialogMode::NewNoteIn(active)
-                        | DialogMode::NewFolderIn(active)
-                ) if active == path
+                | Overlay::Dialog(DialogMode::NewNoteIn(active) | DialogMode::NewFolderIn(active))
+                if active == path
         );
+        let renaming = matches!(
+            &self.inline_rename,
+            Some(InlineRename::Folder { path: active }) if active == path
+        );
+        let row_active = menu_active || renaming;
         div()
             .id(SharedString::from(format!("file-dir-{path}")))
             .relative()
@@ -5594,23 +5765,25 @@ impl WorkspaceView {
             .rounded(px(RADIUS_M))
             .text_size(px(FONT_UI_SMALL))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(if menu_active {
+            .text_color(if row_active {
                 theme.foreground
             } else {
                 theme.muted
             })
             .cursor_pointer()
-            .when(menu_active, |row| {
+            .when(row_active, |row| {
                 row.bg(theme.secondary_container)
                     .border_1()
                     .border_color(theme.accent)
             })
-            .when(!menu_active, |row| {
+            .when(!row_active, |row| {
                 row.hover(|style| style.bg(theme.hover).text_color(theme.foreground))
             })
-            .on_click(cx.listener(move |this, _event, _window, cx| {
-                this.toggle_folder_expanded(&toggle_target, cx);
-            }))
+            .when(!renaming, |row| {
+                row.on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.toggle_folder_expanded(&toggle_target, cx);
+                }))
+            })
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
@@ -5627,7 +5800,7 @@ impl WorkspaceView {
                 this.move_note_to_directory(&drag.note, &drop_target, cx);
             }))
             .drag_over::<FileDrag>(move |style, _drag, _window, _cx| style.bg(theme.hover))
-            .when(menu_active, |row| {
+            .when(row_active, |row| {
                 row.child(
                     div()
                         .absolute()
@@ -5652,21 +5825,24 @@ impl WorkspaceView {
             .child(icon(
                 folder_icon,
                 14.0,
-                if menu_active {
+                if row_active {
                     theme.primary
                 } else {
                     theme.muted
                 },
             ))
-            .child(
+            .child(if renaming {
+                self.render_inline_rename_box(cx)
+            } else {
                 div()
                     .flex_1()
                     .min_w(px(0.0))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .child(name.to_owned()),
-            )
+                    .child(name.to_owned())
+                    .into_any_element()
+            })
             .into_any_element()
     }
 
@@ -5688,13 +5864,17 @@ impl WorkspaceView {
             &self.overlay,
             Overlay::FileMenu { note: active, .. }
                 | Overlay::ConfirmDelete(active)
-                | Overlay::Dialog(
-                    DialogMode::Rename(active)
-                        | DialogMode::Move(active)
-                        | DialogMode::Duplicate(active)
-                ) if active == note
+                | Overlay::Dialog(DialogMode::Move(active) | DialogMode::Duplicate(active))
+                if active == note
         );
-        let highlighted = selected || menu_active;
+        let renaming = matches!(
+            &self.inline_rename,
+            Some(InlineRename::Note {
+                note: active,
+                location: InlineRenameLocation::FileTree,
+            }) if active == note
+        );
+        let highlighted = selected || menu_active || renaming;
         let mut row = div()
             .id(SharedString::from(format!("file-{}", path.as_str())))
             .relative()
@@ -5718,16 +5898,32 @@ impl WorkspaceView {
             } else {
                 theme.panel
             })
-            .when(menu_active, |row| row.border_1().border_color(theme.accent))
+            .when(menu_active || renaming, |row| {
+                row.border_1().border_color(theme.accent)
+            })
             .cursor_pointer()
             .when(!highlighted, |row| {
                 row.hover(|style| style.bg(theme.hover).text_color(theme.foreground))
             })
-            .on_click(cx.listener(move |this, _event, window, cx| {
-                this.file_selection = Some(target.clone());
-                window.focus(&this.file_tree_focus, cx);
-                this.open_note(target.clone(), cx);
-            }))
+            .when(!renaming, |row| {
+                row.on_click(cx.listener(move |this, _event, window, cx| {
+                    this.file_selection = Some(target.clone());
+                    window.focus(&this.file_tree_focus, cx);
+                    this.open_note(target.clone(), cx);
+                }))
+                .on_drag(
+                    FileDrag {
+                        note: drag_target,
+                        label: title.to_owned().into(),
+                    },
+                    move |drag, _offset, _window, cx| {
+                        cx.new(|_| FileDragGhost {
+                            label: drag.label.clone(),
+                            theme,
+                        })
+                    },
+                )
+            })
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
@@ -5740,18 +5936,6 @@ impl WorkspaceView {
                     this.pending_focus = Some(FocusTarget::Workspace);
                     cx.notify();
                 }),
-            )
-            .on_drag(
-                FileDrag {
-                    note: drag_target,
-                    label: title.to_owned().into(),
-                },
-                move |drag, _offset, _window, cx| {
-                    cx.new(|_| FileDragGhost {
-                        label: drag.label.clone(),
-                        theme,
-                    })
-                },
             )
             .children(self.render_indent_guides(depth));
         if highlighted {
@@ -5766,15 +5950,18 @@ impl WorkspaceView {
                     .bg(theme.accent),
             );
         }
-        row.child(
+        row.child(if renaming {
+            self.render_inline_rename_box(cx)
+        } else {
             div()
                 .flex_1()
                 .min_w(px(0.0))
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .child(title.to_owned()),
-        )
+                .child(title.to_owned())
+                .into_any_element()
+        })
         .into_any_element()
     }
 
@@ -6033,6 +6220,18 @@ impl WorkspaceView {
             SidebarEdge::Right => self.right_sidebar_width = width,
         }
         cx.notify();
+    }
+
+    fn on_workspace_mouse_down(
+        &mut self,
+        _event: &gpui::MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.inline_rename.is_some() {
+            let value = self.inline_rename_input.read(cx).content().to_owned();
+            self.commit_inline_rename(&value, cx);
+        }
     }
 
     fn on_workspace_mouse_up(
@@ -7509,9 +7708,14 @@ impl WorkspaceView {
         let focused = pane.id() == self.session.workspace().focused_pane_id();
         let pane_id = pane.id();
         let tabs = self.render_tabs(pane, cx);
+        let pane_focus = if focused {
+            PaneFocusState::Focused
+        } else {
+            PaneFocusState::Unfocused
+        };
         let view_header = pane
             .active_tab()
-            .map(|tab| self.render_pane_view_header(tab, cx));
+            .map(|tab| self.render_pane_view_header(tab, pane_focus, cx));
         let content = if self.stacked_tabs {
             self.render_stacked_pane(pane, cx)
         } else if focused {
@@ -7540,7 +7744,12 @@ impl WorkspaceView {
         container.child(content).into_any_element()
     }
 
-    fn render_pane_view_header(&self, tab: &Tab, cx: &mut Context<Self>) -> AnyElement {
+    fn render_pane_view_header(
+        &self,
+        tab: &Tab,
+        pane_focus: PaneFocusState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = self.theme;
         let folder = self
             .session
@@ -7577,43 +7786,66 @@ impl WorkspaceView {
             .session
             .index()
             .is_some_and(|index| index.note(&tab_note).is_some());
-        let mut title_pill = div()
-            .id("pane-title-rename")
-            .min_w(px(0.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(4.0))
-            .px(px(6.0))
-            .py(px(2.0))
-            .rounded(px(RADIUS_S))
-            .overflow_hidden();
-        if is_indexed {
-            title_pill = title_pill
-                .cursor_pointer()
-                .hover(|style| style.bg(theme.hover))
-                .on_click(cx.listener(move |this, _event, _window, cx| {
-                    this.open_dialog(DialogMode::Rename(tab_note.clone()), cx);
-                }));
-        }
-        title_pill = title_pill.child(
-            div()
+        let renaming = pane_focus == PaneFocusState::Focused
+            && matches!(
+                &self.inline_rename,
+                Some(InlineRename::Note {
+                    note: active,
+                    location: InlineRenameLocation::PaneHeader,
+                }) if active == tab.note()
+            );
+        if renaming {
+            breadcrumb = breadcrumb.child(
+                div()
+                    .flex_1()
+                    .max_w(px(360.0))
+                    .min_w(px(120.0))
+                    .child(self.render_inline_rename_box(cx)),
+            );
+        } else {
+            let mut title_pill = div()
+                .id("pane-title-rename")
                 .min_w(px(0.0))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme.foreground)
-                .child(tab.title().to_owned()),
-        );
-        if is_indexed {
-            title_pill = title_pill.child(div().flex_shrink_0().flex().items_center().child(icon(
-                IconName::Pencil,
-                12.0,
-                theme.muted,
-            )));
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(RADIUS_S))
+                .overflow_hidden();
+            if is_indexed {
+                title_pill = title_pill
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.start_inline_rename_note(
+                            tab_note.clone(),
+                            InlineRenameLocation::PaneHeader,
+                            cx,
+                        );
+                    }));
+            }
+            title_pill = title_pill.child(
+                div()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.foreground)
+                    .child(tab.title().to_owned()),
+            );
+            if is_indexed {
+                title_pill =
+                    title_pill.child(div().flex_shrink_0().flex().items_center().child(icon(
+                        IconName::Pencil,
+                        12.0,
+                        theme.muted,
+                    )));
+            }
+            breadcrumb = breadcrumb.child(title_pill);
         }
-        breadcrumb = breadcrumb.child(title_pill);
         let previewing = tab.view() == ViewMode::Preview;
         let mut controls = div()
             .flex()
@@ -9876,8 +10108,11 @@ impl WorkspaceView {
                 "Rename",
                 MenuItemTone::Normal,
                 cx.listener(move |this, _event, _window, cx| {
-                    this.overlay = Overlay::None;
-                    this.open_dialog(DialogMode::Rename(rename.clone()), cx);
+                    this.start_inline_rename_note(
+                        rename.clone(),
+                        InlineRenameLocation::FileTree,
+                        cx,
+                    );
                 }),
             ))
             .child(self.context_menu_item(
@@ -9950,8 +10185,7 @@ impl WorkspaceView {
                     "Rename folder",
                     MenuItemTone::Normal,
                     cx.listener(move |this, _event, _window, cx| {
-                        this.overlay = Overlay::None;
-                        this.open_dialog(DialogMode::RenameFolder(rename_dir.clone()), cx);
+                        this.start_inline_rename_folder(rename_dir.clone(), cx);
                     }),
                 ))
                 .child(self.context_menu_divider())
@@ -10320,8 +10554,6 @@ impl WorkspaceView {
             DialogMode::NewFolder | DialogMode::NewFolderIn(_) => {
                 ("New folder", "Folder path relative to the vault")
             }
-            DialogMode::Rename(_) => ("Rename note", "New file stem for the active note"),
-            DialogMode::RenameFolder(_) => ("Rename folder", "New vault-relative folder path"),
             DialogMode::Move(_) => ("Move note", "New vault-relative path for the note"),
             DialogMode::Duplicate(_) => ("Duplicate note", "Vault-relative path for the copy"),
             DialogMode::SettingText(field) => (field.label(), "Leave empty to use the default"),
@@ -10361,7 +10593,6 @@ impl WorkspaceView {
                         match mode {
                             DialogMode::NewNote | DialogMode::NewNoteIn(_) => "Create",
                             DialogMode::NewFolder | DialogMode::NewFolderIn(_) => "Create folder",
-                            DialogMode::Rename(_) | DialogMode::RenameFolder(_) => "Rename",
                             DialogMode::Move(_) => "Move",
                             DialogMode::Duplicate(_) => "Duplicate",
                             DialogMode::SettingText(_) => "Save",
@@ -10491,6 +10722,14 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::file_tree_up))
             .on_action(cx.listener(Self::file_tree_down))
             .on_action(cx.listener(Self::file_tree_open))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(Self::on_workspace_mouse_down),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(Self::on_workspace_mouse_down),
+            )
             .on_mouse_move(cx.listener(Self::on_workspace_mouse_move))
             .on_mouse_up(
                 gpui::MouseButton::Left,
@@ -11178,6 +11417,27 @@ fn remap_note_map<V>(map: &mut HashMap<NoteId, V>, from_prefix: &str, to_prefix:
     map.extend(entries);
 }
 
+/// Resolves an inline folder rename input into a new vault-relative folder path.
+fn resolve_inline_folder_target(current_path: &str, input: &str) -> Option<String> {
+    let current = current_path.trim().trim_matches('/');
+    let trimmed = input.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let target = if trimmed.contains('/') {
+        trimmed.to_owned()
+    } else {
+        current.rsplit_once('/').map_or_else(
+            || trimmed.to_owned(),
+            |(parent, _)| format!("{parent}/{trimmed}"),
+        )
+    };
+    if target == current {
+        return None;
+    }
+    Some(target)
+}
+
 /// Returns the focus target that keeps an open overlay keyboard-modal.
 fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
     match overlay {
@@ -11499,9 +11759,9 @@ mod tests {
             Some(FocusTarget::Dialog)
         );
         assert_eq!(
-            overlay_focus_target(&Overlay::Dialog(DialogMode::RenameFolder(
-                "projects".to_owned()
-            ))),
+            overlay_focus_target(&Overlay::Dialog(DialogMode::Move(NoteId::from_path(
+                &NotePath::parse("projects/a.md").unwrap()
+            )))),
             Some(FocusTarget::Dialog)
         );
     }
@@ -11804,5 +12064,31 @@ mod tests {
             clamp_context_menu_position(bottom_right, tiny_viewport, 210.0, 200.0);
         assert!((tiny_x - 8.0).abs() < f32::EPSILON);
         assert!((tiny_y - 8.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn inline_folder_rename_target_resolution() {
+        assert_eq!(
+            resolve_inline_folder_target("projects/alpha", "beta"),
+            Some("projects/beta".to_owned())
+        );
+        assert_eq!(
+            resolve_inline_folder_target("alpha", "beta"),
+            Some("beta".to_owned())
+        );
+        assert_eq!(
+            resolve_inline_folder_target("projects/alpha", " /archive/beta/ "),
+            Some("archive/beta".to_owned())
+        );
+        assert_eq!(
+            resolve_inline_folder_target("projects/alpha", "alpha"),
+            None
+        );
+        assert_eq!(
+            resolve_inline_folder_target("projects/alpha", "projects/alpha"),
+            None
+        );
+        assert_eq!(resolve_inline_folder_target("projects/alpha", "   "), None);
+        assert_eq!(resolve_inline_folder_target("projects/alpha", " / "), None);
     }
 }

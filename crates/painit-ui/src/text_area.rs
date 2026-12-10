@@ -1850,11 +1850,16 @@ impl TextArea {
         self.move_vertical(VerticalDirection::Down, SelectionMode::Extend, cx);
     }
 
-    fn select_all(&mut self, _: &SelectAll, _window: &mut Window, cx: &mut Context<Self>) {
+    /// Selects all text in the input so typing replaces the current value.
+    pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
         self.buffer.set_anchor_offset(0);
         self.buffer.set_cursor_offset(self.buffer.content().len());
         self.buffer.reveal = RevealRequest::EnsureCaretVisible;
         cx.notify();
+    }
+
+    fn select_all(&mut self, _: &SelectAll, _window: &mut Window, cx: &mut Context<Self>) {
+        self.select_all_text(cx);
     }
 
     fn home(&mut self, _: &Home, _window: &mut Window, cx: &mut Context<Self>) {
