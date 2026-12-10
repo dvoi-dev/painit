@@ -59,7 +59,7 @@ Versions are `MAJOR.MINOR.PATCH`.
 
 - The agent raises the version in every PR that changes the shipped app. PRs that only touch docs, CI, tests, or internal maintenance leave it alone.
 - Each PR raises the version once. An `MPR` uses the highest part any of its topics needs.
-- A breaking change does not raise `MAJOR` by itself. Raise `MINOR` and point the break out to the owner.
+- Ask the owner before making a breaking change, meaning anything that stops working after the update: old settings, commands, shortcuts, or plugins. The owner decides whether it goes in and which version part it raises.
 - All crates share one version. Change `[workspace.package].version` and the `painit-*` entries under `[workspace.dependencies]` in [Cargo.toml](../../Cargo.toml) together, and commit the updated `Cargo.lock`.
 - The plugin contract has its own `api_version` in `plugin.toml` and the [WIT file](../../crates/painit-plugin-host/wit/painit-plugin.wit). A breaking change to it needs an ADR and a new `api_version`. A `PATCH` version must never break a compatible plugin.
 

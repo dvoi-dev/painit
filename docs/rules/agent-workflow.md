@@ -19,7 +19,7 @@ How AI agents work in this repository.
 
 - Before merging a PR.
 - Before changing any rule in `AGENTS.md` or `docs/rules/`. Propose the change and wait for approval.
-- When a change looks like it needs a MAJOR version.
+- Before making a [breaking change](workflow-and-git.md#versioning). The owner also decides its version.
 - When a second topic should go into the same PR. Only the owner can declare an `MPR`.
 - When an architecture decision has no accepted ADR.
 - When requirements conflict or are unclear.
