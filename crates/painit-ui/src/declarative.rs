@@ -5,6 +5,7 @@
 //! routes button presses, list selections, and text input changes back to the
 //! plugin host through [`DeclarativeCallbacks`].
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
@@ -50,7 +51,27 @@ pub fn render_node(
     theme: &Theme,
     callbacks: &DeclarativeCallbacks,
 ) -> AnyElement {
-    render_node_with_depth(node, theme, callbacks, NodeDepth::Root)
+    render_node_with_depth(
+        node,
+        theme,
+        callbacks,
+        NodeDepth::Root,
+        &RenderIds::default(),
+    )
+}
+
+/// Hands out unique element ids across one declarative render tree.
+#[derive(Debug, Default)]
+struct RenderIds {
+    next: Cell<usize>,
+}
+
+impl RenderIds {
+    fn id(&self, prefix: &str) -> SharedString {
+        let value = self.next.get();
+        self.next.set(value.saturating_add(1));
+        SharedString::from(format!("{prefix}-{value}"))
+    }
 }
 
 fn render_node_with_depth(
@@ -58,170 +79,169 @@ fn render_node_with_depth(
     theme: &Theme,
     callbacks: &DeclarativeCallbacks,
     depth: NodeDepth,
+    ids: &RenderIds,
 ) -> AnyElement {
-    let inner =
-        match node {
-            DeclarativeUiNode::Text { text, role } => {
-                let (size, weight, color) = match role {
-                    TextRole::Body => (FONT_UI_MEDIUM, FontWeight::NORMAL, theme.foreground),
-                    TextRole::Heading => (FONT_TEXT * 1.188, FontWeight::BOLD, theme.heading),
-                    TextRole::Caption => (FONT_UI_SMALLER, FontWeight::NORMAL, theme.muted),
-                    TextRole::Code => (FONT_UI_SMALL, FontWeight::NORMAL, theme.code),
-                };
-                let mut element = div()
-                    .text_size(px(size))
-                    .font_weight(weight)
-                    .text_color(color)
-                    .child(SharedString::from(text.clone()));
-                if *role == TextRole::Code {
-                    element = element
-                        .font_family(crate::fonts::mono())
-                        .bg(theme.surface_lowest)
-                        .px(px(4.0))
-                        .rounded(px(RADIUS_S));
-                }
-                element.into_any_element()
+    let inner = match node {
+        DeclarativeUiNode::Text { text, role } => {
+            let (size, weight, color) = match role {
+                TextRole::Body => (FONT_UI_MEDIUM, FontWeight::NORMAL, theme.foreground),
+                TextRole::Heading => (FONT_TEXT * 1.188, FontWeight::BOLD, theme.heading),
+                TextRole::Caption => (FONT_UI_SMALLER, FontWeight::NORMAL, theme.muted),
+                TextRole::Code => (FONT_UI_SMALL, FontWeight::NORMAL, theme.code),
+            };
+            let mut element = div()
+                .text_size(px(size))
+                .font_weight(weight)
+                .text_color(color)
+                .child(SharedString::from(text.clone()));
+            if *role == TextRole::Code {
+                element = element
+                    .font_family(crate::fonts::mono())
+                    .bg(theme.surface_lowest)
+                    .px(px(4.0))
+                    .rounded(px(RADIUS_S));
             }
-            DeclarativeUiNode::Stack {
-                direction,
-                children,
-            } => {
-                let mut container = div().gap(px(6.0));
-                container = match direction {
-                    StackDirection::Horizontal => container.flex().flex_row().items_center(),
-                    StackDirection::Vertical => container.flex().flex_col(),
-                };
-                container
-                    .children(children.iter().map(|child| {
-                        render_node_with_depth(child, theme, callbacks, NodeDepth::Child)
-                    }))
-                    .into_any_element()
+            element.into_any_element()
+        }
+        DeclarativeUiNode::Stack {
+            direction,
+            children,
+        } => {
+            let mut container = div().gap(px(6.0));
+            container = match direction {
+                StackDirection::Horizontal => container.flex().flex_row().items_center(),
+                StackDirection::Vertical => container.flex().flex_col(),
+            };
+            container
+                .children(children.iter().map(|child| {
+                    render_node_with_depth(child, theme, callbacks, NodeDepth::Child, ids)
+                }))
+                .into_any_element()
+        }
+        DeclarativeUiNode::List { items, style } => {
+            let numbered = *style == ListStyle::Ordered;
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .children(items.iter().enumerate().map(|(index, item)| {
+                    let bullet = if numbered {
+                        format!("{}.", index.saturating_add(1))
+                    } else {
+                        "•".to_owned()
+                    };
+                    let event_callbacks = callbacks.clone();
+                    div()
+                        .id(ids.id("declarative-list"))
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .items_start()
+                        .px(px(6.0))
+                        .py(px(4.0))
+                        .rounded(px(RADIUS_S))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.hover))
+                        .on_click(move |_event, _window, cx| {
+                            (event_callbacks.on_event)(UiEvent::ListItemSelected { index }, cx);
+                        })
+                        .child(
+                            div()
+                                .w(px(18.0))
+                                .flex_none()
+                                .text_color(theme.primary)
+                                .child(bullet),
+                        )
+                        .child(render_node_with_depth(
+                            item,
+                            theme,
+                            callbacks,
+                            NodeDepth::Child,
+                            ids,
+                        ))
+                        .into_any_element()
+                }))
+                .into_any_element()
+        }
+        DeclarativeUiNode::Button {
+            label,
+            action,
+            state,
+        } => render_button(label, action, *state, theme, callbacks, ids),
+        DeclarativeUiNode::TextInput {
+            id,
+            label,
+            value,
+            placeholder,
+        } => {
+            let mut container = div().flex().flex_col().gap(px(3.0));
+            if let Some(label) = label {
+                container = container.child(
+                    div()
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.muted)
+                        .child(SharedString::from(label.clone())),
+                );
             }
-            DeclarativeUiNode::List { items, style } => {
-                let numbered = *style == ListStyle::Ordered;
+            container
+                .child((callbacks.render_input)(id, value, placeholder.as_deref()))
+                .into_any_element()
+        }
+        DeclarativeUiNode::Table { columns, rows } => {
+            let mut table = div()
+                .flex()
+                .flex_col()
+                .rounded(px(RADIUS_M))
+                .overflow_hidden()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.panel);
+            let header = columns.iter().fold(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .children(items.iter().enumerate().map(|(index, item)| {
-                        let bullet = if numbered {
-                            format!("{}.", index.saturating_add(1))
-                        } else {
-                            "•".to_owned()
-                        };
-                        let event_callbacks = callbacks.clone();
+                    .flex_row()
+                    .bg(theme.surface_high)
+                    .border_b_1()
+                    .border_color(theme.divider),
+                |row, column| {
+                    row.child(
                         div()
-                            .id(SharedString::from(format!("declarative-list-{index}")))
-                            .flex()
-                            .flex_row()
-                            .gap(px(6.0))
-                            .items_start()
-                            .px(px(6.0))
-                            .py(px(4.0))
-                            .rounded(px(RADIUS_S))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(theme.hover))
-                            .on_click(move |_event, _window, cx| {
-                                (event_callbacks.on_event)(UiEvent::ListItemSelected { index }, cx);
-                            })
-                            .child(
-                                div()
-                                    .w(px(18.0))
-                                    .flex_none()
-                                    .text_color(theme.primary)
-                                    .child(bullet),
-                            )
-                            .child(render_node_with_depth(
-                                item,
-                                theme,
-                                callbacks,
-                                NodeDepth::Child,
-                            ))
-                            .into_any_element()
-                    }))
-                    .into_any_element()
-            }
-            DeclarativeUiNode::Button {
-                label,
-                action,
-                state,
-            } => render_button(label, action, *state, theme, callbacks),
-            DeclarativeUiNode::TextInput {
-                id,
-                label,
-                value,
-                placeholder,
-            } => {
-                let mut container = div().flex().flex_col().gap(px(3.0));
-                if let Some(label) = label {
-                    container = container.child(
-                        div()
+                            .flex_1()
+                            .px(px(8.0))
+                            .py(px(5.0))
                             .text_size(px(FONT_UI_SMALLER))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.muted)
-                            .child(SharedString::from(label.clone())),
+                            .child(SharedString::from(column.clone())),
+                    )
+                },
+            );
+            table = table.child(header);
+            for (row_index, row_values) in rows.iter().enumerate() {
+                let mut row = div()
+                    .id(ids.id("declarative-table-row"))
+                    .flex()
+                    .flex_row()
+                    .hover(|style| style.bg(theme.hover));
+                if row_index > 0 {
+                    row = row.border_t_1().border_color(theme.border);
+                }
+                for cell in row_values {
+                    row = row.child(
+                        div()
+                            .flex_1()
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .text_size(px(FONT_UI_SMALL))
+                            .text_color(theme.foreground)
+                            .child(SharedString::from(cell.clone())),
                     );
                 }
-                container
-                    .child((callbacks.render_input)(id, value, placeholder.as_deref()))
-                    .into_any_element()
+                table = table.child(row);
             }
-            DeclarativeUiNode::Table { columns, rows } => {
-                let mut table = div()
-                    .flex()
-                    .flex_col()
-                    .rounded(px(RADIUS_M))
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.panel);
-                let header = columns.iter().fold(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .bg(theme.surface_high)
-                        .border_b_1()
-                        .border_color(theme.divider),
-                    |row, column| {
-                        row.child(
-                            div()
-                                .flex_1()
-                                .px(px(8.0))
-                                .py(px(5.0))
-                                .text_size(px(FONT_UI_SMALLER))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.muted)
-                                .child(SharedString::from(column.clone())),
-                        )
-                    },
-                );
-                table = table.child(header);
-                for (row_index, row_values) in rows.iter().enumerate() {
-                    let mut row = div()
-                        .id(SharedString::from(format!(
-                            "declarative-table-row-{row_index}"
-                        )))
-                        .flex()
-                        .flex_row()
-                        .hover(|style| style.bg(theme.hover));
-                    if row_index > 0 {
-                        row = row.border_t_1().border_color(theme.border);
-                    }
-                    for cell in row_values {
-                        row = row.child(
-                            div()
-                                .flex_1()
-                                .px(px(8.0))
-                                .py(px(5.0))
-                                .text_size(px(FONT_UI_SMALL))
-                                .text_color(theme.foreground)
-                                .child(SharedString::from(cell.clone())),
-                        );
-                    }
-                    table = table.child(row);
-                }
-                table.into_any_element()
-            }
-        };
+            table.into_any_element()
+        }
+    };
     if depth == NodeDepth::Root {
         div()
             .p(px(10.0))
@@ -243,6 +263,7 @@ fn render_button(
     state: ButtonState,
     theme: &Theme,
     callbacks: &DeclarativeCallbacks,
+    ids: &RenderIds,
 ) -> AnyElement {
     match state {
         ButtonState::Disabled => div()
@@ -260,10 +281,7 @@ fn render_button(
             let event_callbacks = callbacks.clone();
             let command = action.clone();
             div()
-                .id(SharedString::from(format!(
-                    "declarative-button-{}",
-                    command.as_str()
-                )))
+                .id(ids.id("declarative-button"))
                 .px(px(10.0))
                 .py(px(4.0))
                 .rounded(px(RADIUS_S))

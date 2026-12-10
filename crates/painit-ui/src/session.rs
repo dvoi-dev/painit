@@ -500,7 +500,8 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// Returns [`SessionError::Backend`] when the watcher cannot start.
+    /// A watcher failure is not fatal: diagnostics record that external change
+    /// watching is unavailable and the vault still opens.
     pub fn apply_snapshot(&mut self, snapshot: VaultSnapshot) -> Result<(), SessionError> {
         let root = snapshot.vault.root().to_path_buf();
         let feed = match self.backend.watch_vault(&root) {
@@ -993,11 +994,21 @@ impl Session {
         let stem = format!("{}.conflict-{seconds}", path.file_stem());
         let mut copy_path = path.with_file_stem(&stem)?;
         let mut counter = 0_u32;
-        while self
-            .vault
-            .as_ref()
-            .is_some_and(|context| context.index.contains_path(&copy_path))
-        {
+        loop {
+            let indexed = self
+                .vault
+                .as_ref()
+                .is_some_and(|context| context.index.contains_path(&copy_path));
+            // The index can lag the disk, so a conflict copy must never reuse a
+            // path that already has an unindexed file.
+            let on_disk = self
+                .backend
+                .note_metadata(&root, &copy_path)
+                .map_err(SessionError::Backend)?
+                .is_some();
+            if !indexed && !on_disk {
+                break;
+            }
             counter = counter.saturating_add(1);
             let candidate = format!("{stem}-{counter}");
             copy_path = path.with_file_stem(&candidate)?;
@@ -1392,7 +1403,7 @@ impl Session {
                         .content(from)
                         .map(|source| NoteContent::new(source.to_owned()))
                 })
-                .unwrap_or_else(|| NoteContent::new("# Renamed\n"));
+                .ok_or_else(|| SessionError::NoteNotFound(from.clone()))?;
             let note = Note::new(new_path.clone(), content.clone());
             let document = Document::parse(content.as_str(), new_path.title());
             (note.id().clone(), document.title.clone(), (note, document))

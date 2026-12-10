@@ -1101,6 +1101,9 @@ pub struct WorkspaceView {
     file_tree_focus: FocusHandle,
     workspace_focus: FocusHandle,
     file_selection: Option<NoteId>,
+    /// Sorted note order reused by file-tree navigation between index changes.
+    file_order: Vec<NoteId>,
+    file_order_key: Option<IndexCacheKey>,
     plugin_selection: usize,
     plugin_panels: Vec<PanelState>,
     plugin_diagnostics: Vec<String>,
@@ -1317,6 +1320,8 @@ impl WorkspaceView {
             file_tree_focus: cx.focus_handle(),
             workspace_focus: cx.focus_handle(),
             file_selection: None,
+            file_order: Vec::new(),
+            file_order_key: None,
             plugin_selection: 0,
             plugin_panels: Vec::new(),
             plugin_diagnostics: Vec::new(),
@@ -2227,6 +2232,9 @@ impl WorkspaceView {
             Err(error) => {
                 self.status = error.to_string();
                 self.conflict = Some(conflict);
+                // Restore the overlay as well: the conflict invariant is that a
+                // present notice always owns the window.
+                self.overlay = Overlay::Conflict;
             }
         }
         cx.notify();
@@ -2656,7 +2664,7 @@ impl WorkspaceView {
         if template.is_empty() {
             return String::new();
         }
-        let template_path = if template.ends_with(".md") {
+        let template_path = if has_markdown_extension(template) {
             template.to_owned()
         } else {
             format!("{template}.md")
@@ -3230,6 +3238,13 @@ impl WorkspaceView {
     }
 
     fn execute_action(&mut self, action: PaletteAction, cx: &mut Context<Self>) {
+        // A conflict owns the window. Palette execution clears the overlay
+        // before dispatching, so re-check the invariant here rather than relying
+        // on every routing path to do it.
+        if self.conflict.is_some() {
+            self.block_for_conflict(cx);
+            return;
+        }
         match action {
             PaletteAction::Core(command) => self.execute_core(command, cx),
             PaletteAction::OpenNote(note) => self.open_note(note, cx),
@@ -3490,7 +3505,10 @@ impl WorkspaceView {
         }
         match target {
             InlineRename::Note { note, .. } => {
-                let stem = trimmed.strip_suffix(".md").unwrap_or(trimmed);
+                let stem = trimmed
+                    .rsplit_once('.')
+                    .filter(|(_, extension)| extension.eq_ignore_ascii_case("md"))
+                    .map_or(trimmed, |(stem, _)| stem);
                 let Some(current_path) = self
                     .session
                     .index()
@@ -3896,6 +3914,10 @@ impl WorkspaceView {
     }
 
     fn submit_dialog(&mut self, content: String, cx: &mut Context<Self>) {
+        if let Overlay::CreateLink(target) = self.overlay.clone() {
+            self.create_link_note(target, cx);
+            return;
+        }
         let value = content.trim().to_owned();
         if value.is_empty() {
             self.status = "Enter a name".to_owned();
@@ -3903,9 +3925,8 @@ impl WorkspaceView {
             return;
         }
         match self.overlay.clone() {
-            Overlay::Dialog(DialogMode::NewNote | DialogMode::NewNoteIn(_))
-            | Overlay::CreateLink(_) => {
-                let candidate = if value.ends_with(".md") {
+            Overlay::Dialog(DialogMode::NewNote | DialogMode::NewNoteIn(_)) => {
+                let candidate = if has_markdown_extension(&value) {
                     value
                 } else {
                     format!("{value}.md")
@@ -3962,6 +3983,9 @@ impl WorkspaceView {
             Overlay::None
             | Overlay::Welcome
             | Overlay::Palette(_)
+            // Handled before this match so the stored link target, not the
+            // dialog text, is the value used to create the note.
+            | Overlay::CreateLink(_)
             | Overlay::Graph
             | Overlay::Settings
             | Overlay::Conflict
@@ -4593,7 +4617,10 @@ impl WorkspaceView {
     fn settings_down(&mut self, _: &SettingsDown, _window: &mut Window, cx: &mut Context<Self>) {
         let count = self.session.plugins().plugins.len();
         if count > 0 {
-            self.plugin_selection = (self.plugin_selection + 1).min(count.saturating_sub(1));
+            self.plugin_selection = self
+                .plugin_selection
+                .saturating_add(1)
+                .min(count.saturating_sub(1));
         }
         cx.notify();
     }
@@ -4626,6 +4653,11 @@ impl WorkspaceView {
     }
 
     fn prepare_file_tree_focus(&mut self, cx: &mut Context<Self>) {
+        if self.session.vault().is_none() {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        }
         self.left_visible = true;
         self.sidebar_tab = SidebarTab::Files;
         self.sync_file_selection();
@@ -4666,34 +4698,46 @@ impl WorkspaceView {
         }
     }
 
-    fn ordered_note_ids(&self) -> Vec<NoteId> {
-        self.session
-            .note_paths()
-            .iter()
-            .map(NoteId::from_path)
-            .collect()
+    fn ordered_note_ids(&mut self) -> &[NoteId] {
+        let key = IndexCacheKey::from_vault_key(self.session.cache_key());
+        if self.file_order_key != Some(key) {
+            let mut notes: Vec<NoteId> = self
+                .session
+                .note_paths()
+                .iter()
+                .map(NoteId::from_path)
+                .collect();
+            // Sorting explicitly keeps keyboard order independent of the
+            // index's internal map ordering.
+            notes.sort();
+            self.file_order = notes;
+            self.file_order_key = Some(key);
+        }
+        &self.file_order
     }
 
     fn sync_file_selection(&mut self) {
-        let notes = self.ordered_note_ids();
         let selected = self.file_selection.clone();
-        self.file_selection =
-            resolve_file_selection(selected.as_ref(), self.session.active_note(), &notes);
+        let active = self.session.active_note().cloned();
+        let notes = self.ordered_note_ids();
+        let next = resolve_file_selection(selected.as_ref(), active.as_ref(), notes);
+        self.file_selection = next;
     }
 
     fn move_file_selection(&mut self, step: FileTreeStep) {
+        let selected = self.file_selection.clone();
+        let active = self.session.active_note().cloned();
         let notes = self.ordered_note_ids();
         if notes.is_empty() {
             self.file_selection = None;
             return;
         }
-        let current = self
-            .file_selection
+        let current = selected
             .as_ref()
             .and_then(|selected| notes.iter().position(|note| note == selected))
             .or_else(|| {
-                self.session
-                    .active_note()
+                active
+                    .as_ref()
                     .and_then(|active| notes.iter().position(|note| note == active))
             })
             .unwrap_or(0);
@@ -4701,7 +4745,8 @@ impl WorkspaceView {
             FileTreeStep::Next => (current + 1) % notes.len(),
             FileTreeStep::Previous => (current + notes.len() - 1) % notes.len(),
         };
-        self.file_selection = notes.get(next).cloned();
+        let next_note = notes.get(next).cloned();
+        self.file_selection = next_note;
     }
 
     fn open_vault_action(&mut self, _: &OpenVault, _window: &mut Window, cx: &mut Context<Self>) {
@@ -4729,7 +4774,10 @@ impl WorkspaceView {
     fn palette_down(&mut self, _: &PaletteDown, _window: &mut Window, cx: &mut Context<Self>) {
         let count = self.ensure_palette_entries(cx).len();
         if count > 0 {
-            self.palette_selection = (self.palette_selection + 1).min(count.saturating_sub(1));
+            self.palette_selection = self
+                .palette_selection
+                .saturating_add(1)
+                .min(count.saturating_sub(1));
         }
         cx.notify();
     }
@@ -5471,7 +5519,11 @@ impl WorkspaceView {
             Overlay::CreateLink(target) => target,
             _ => return,
         };
-        let candidate = if target.ends_with(".md") {
+        self.create_link_note(target, cx);
+    }
+
+    fn create_link_note(&mut self, target: String, cx: &mut Context<Self>) {
+        let candidate = if has_markdown_extension(&target) {
             target
         } else {
             format!("{target}.md")
@@ -11177,6 +11229,13 @@ fn fuzzy_score(needle: &str, haystack: &str) -> Option<f64> {
     painit_core::fuzzy_match(needle.trim(), haystack).map(|matched| matched.score)
 }
 
+/// Returns whether `value` already ends in a Markdown extension, ignoring case.
+fn has_markdown_extension(value: &str) -> bool {
+    value
+        .rsplit_once('.')
+        .is_some_and(|(stem, extension)| !stem.is_empty() && extension.eq_ignore_ascii_case("md"))
+}
+
 /// Returns the label shown under a full-text result.
 fn search_field_label(field: SearchField) -> &'static str {
     match field {
@@ -11813,9 +11872,9 @@ mod tests {
         PaletteAction, PaletteCacheKey, PaletteEntry, PaletteMode, SearchCacheKey, SidebarEdge,
         VaultCacheKey, build_file_tree_rows, clamp_context_menu_position, clamp_sidebar_width,
         collect_preview_notes, core_command_for, external_kind, focus_target_for_view, fuzzy_score,
-        is_hidden_vault_path, natural_cmp, overlay_focus_target, plugin_panel_epoch_matches,
-        prune_plugin_input_maps, rank_command_entries, resized_sidebar_width,
-        resolve_file_selection, resolve_inline_folder_target,
+        has_markdown_extension, is_hidden_vault_path, natural_cmp, overlay_focus_target,
+        plugin_panel_epoch_matches, prune_plugin_input_maps, rank_command_entries,
+        resized_sidebar_width, resolve_file_selection, resolve_inline_folder_target,
     };
 
     #[test]
@@ -11827,6 +11886,16 @@ mod tests {
         assert!(fuzzy_score("zzz", "Save Note").is_none());
         assert!(fuzzy_score("", "anything").is_some());
         assert!(fuzzy_score("ü", "Überblick").is_some());
+    }
+
+    #[test]
+    fn markdown_extension_detection_ignores_case() {
+        assert!(has_markdown_extension("Note.md"));
+        assert!(has_markdown_extension("Note.MD"));
+        assert!(has_markdown_extension("folder/Note.Md"));
+        assert!(!has_markdown_extension("Note.markdown"));
+        assert!(!has_markdown_extension(".md"));
+        assert!(!has_markdown_extension("Note"));
     }
 
     #[test]
