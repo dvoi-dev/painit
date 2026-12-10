@@ -11474,7 +11474,7 @@ mod tests {
         collect_preview_notes, core_command_for, external_kind, focus_target_for_view, fuzzy_score,
         is_hidden_vault_path, natural_cmp, overlay_focus_target, plugin_panel_epoch_matches,
         prune_plugin_input_maps, rank_command_entries, resized_sidebar_width,
-        resolve_file_selection,
+        resolve_file_selection, resolve_inline_folder_target,
     };
 
     #[test]
