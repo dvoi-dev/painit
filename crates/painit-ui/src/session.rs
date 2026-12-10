@@ -2412,8 +2412,7 @@ mod tests {
         assert_eq!(session.status(), "Deleted folder projects");
     }
 
-    #[test]
-    fn rename_folder_updates_notes_tabs_and_attachments() {
+    fn setup_folder_session() -> (Arc<MockBackend>, Session, NoteId, NoteId, NoteId) {
         let backend = Arc::new(MockBackend::default());
         let mut session = Session::new(backend.clone());
 
@@ -2442,6 +2441,12 @@ mod tests {
         session.open_note(alpha.clone()).unwrap();
         session.open_note(beta.clone()).unwrap();
         session.open_note(other.clone()).unwrap();
+        (backend, session, alpha, beta, other)
+    }
+
+    #[test]
+    fn rename_folder_rejects_dirty_and_invalid_targets() {
+        let (backend, mut session, alpha, _beta, _other) = setup_folder_session();
 
         assert!(session.set_note_content(&alpha, "unsaved edit".to_owned()));
         assert!(matches!(
@@ -2459,6 +2464,11 @@ mod tests {
             session.rename_folder("projects", "projects"),
             Err(SessionError::Backend(_))
         ));
+    }
+
+    #[test]
+    fn rename_folder_updates_notes_tabs_and_attachments() {
+        let (backend, mut session, alpha, beta, other) = setup_folder_session();
 
         let moved = session.rename_folder("/projects/", "/archive/").unwrap();
         assert_eq!(moved, 2);
