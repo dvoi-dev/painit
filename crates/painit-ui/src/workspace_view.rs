@@ -6115,6 +6115,31 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// The button that shows or hides a sidebar. Only its icon colour follows
+    /// the state, because it is a switch and not a selected destination.
+    fn sidebar_toggle(
+        id: &'static str,
+        icon_name: IconName,
+        color: gpui::Hsla,
+        theme: &Theme,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let hover = theme.hover;
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(26.0))
+            .flex_shrink_0()
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .on_click(on_click)
+            .child(icon(icon_name, 15.0, color))
+            .into_any_element()
+    }
+
     fn render_activity_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let tab_state = |tab: SidebarTab| {
@@ -6147,14 +6172,15 @@ impl WorkspaceView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(self.rail_button(
+                    .child(Self::sidebar_toggle(
                         "rail-toggle-sidebar",
                         IconName::PanelLeft,
                         if self.left_visible {
-                            TabState::Active
+                            theme.primary
                         } else {
-                            TabState::Inactive
+                            theme.muted
                         },
+                        &theme,
                         cx.listener(|this, _event, window, cx| {
                             this.left_visible = !this.left_visible;
                             this.redirect_sidebar_focus(window, cx);
@@ -8424,32 +8450,21 @@ impl WorkspaceView {
                     .child(icon(IconName::Plus, 14.0, theme.muted)),
             )
             .child(div().flex_1())
-            .child(
-                div()
-                    .id("toggle-right-sidebar")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(26.0))
-                    .flex_shrink_0()
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover))
-                    .on_click(cx.listener(|this, _event, window, cx| {
-                        this.right_visible = !this.right_visible;
-                        this.redirect_right_sidebar_focus(window, cx);
-                        cx.notify();
-                    }))
-                    .child(icon(
-                        IconName::PanelRight,
-                        15.0,
-                        if self.right_visible {
-                            theme.primary
-                        } else {
-                            theme.muted
-                        },
-                    )),
-            );
+            .child(Self::sidebar_toggle(
+                "toggle-right-sidebar",
+                IconName::PanelRight,
+                if self.right_visible {
+                    theme.primary
+                } else {
+                    theme.muted
+                },
+                &theme,
+                cx.listener(|this, _event, window, cx| {
+                    this.right_visible = !this.right_visible;
+                    this.redirect_right_sidebar_focus(window, cx);
+                    cx.notify();
+                }),
+            ));
         bar.into_any_element()
     }
 
