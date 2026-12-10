@@ -174,6 +174,26 @@ pub enum PluginHostError {
         max: usize,
     },
 
+    /// A host-side input exceeded the size a plugin may receive.
+    #[error("plugin `{plugin}` received an oversized {kind} input ({found} bytes; maximum {max})")]
+    OversizedInput {
+        /// Plugin identifier.
+        plugin: PluginId,
+        /// Payload kind (`markdown`).
+        kind: &'static str,
+        /// Observed byte length.
+        found: usize,
+        /// Maximum accepted byte length.
+        max: usize,
+    },
+
+    /// The host-side resource limits are unusable.
+    #[error("invalid plugin limits: {reason}")]
+    InvalidLimits {
+        /// Why the limits were rejected.
+        reason: String,
+    },
+
     /// A plugin requested a capability it was not granted.
     #[error("plugin `{plugin}` requires capability `{capability}` which is not granted")]
     CapabilityDenied {
