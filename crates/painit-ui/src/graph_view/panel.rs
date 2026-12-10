@@ -4,12 +4,12 @@
 //! Every change rebuilds the graph, restarts the simulation, and schedules a
 //! debounced write to `.painit/graph.json`.
 
-use gpui::{AnyElement, Context, IntoElement, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, div, prelude::*, px, relative};
 
 use painit_core::graph::{GraphConfig, LocalOptions};
 
 use super::GraphView;
-use crate::theme::Theme;
+use crate::theme::{RADIUS_M, RADIUS_S, Theme};
 
 /// A checkbox-like filter row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,18 +159,29 @@ pub(super) fn render_panel(
         .gap_2()
         .p_3()
         .overflow_y_scroll()
-        .rounded_md()
+        .rounded(px(RADIUS_M))
         .border_1()
         .border_color(theme.border)
-        .bg(theme.panel)
+        .bg(theme.surface_high)
+        .shadow_md()
         .text_color(theme.foreground)
         .child(
             div()
                 .text_size(px(11.0))
-                .text_color(theme.faint)
+                .text_color(theme.outline)
                 .child("Search"),
         )
-        .child(view.search_input.clone())
+        .child(
+            div()
+                .w_full()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(RADIUS_S))
+                .bg(theme.surface_lowest)
+                .border_1()
+                .border_color(theme.border)
+                .child(view.search_input.clone()),
+        )
         .child(section_label("Filters", theme));
     for flag in [
         Flag::Tags,
@@ -212,12 +223,14 @@ pub(super) fn render_panel(
                 .mt_1()
                 .px_2()
                 .py_1()
-                .rounded_sm()
+                .rounded(px(RADIUS_S))
                 .cursor_pointer()
                 .text_size(px(11.0))
+                .bg(theme.panel_alt)
                 .text_color(theme.muted)
                 .border_1()
                 .border_color(theme.border)
+                .hover(|style| style.bg(theme.surface_highest).text_color(theme.foreground))
                 .on_click(cx.listener(|this, _event, _window, cx| this.reset_settings(cx)))
                 .child("Restore default settings"),
         )
@@ -255,7 +268,7 @@ impl GraphView {
             .child(flag.label())
             .child(
                 div()
-                    .text_color(if on { theme.accent } else { theme.faint })
+                    .text_color(if on { theme.primary } else { theme.outline })
                     .child(if on { "On" } else { "Off" }),
             )
             .into_any_element()
@@ -300,15 +313,16 @@ impl GraphView {
                     .child(
                         div()
                             .flex_1()
-                            .h(px(3.0))
+                            .h(px(4.0))
+                            .overflow_hidden()
                             .rounded_full()
-                            .bg(theme.background)
+                            .bg(theme.surface_lowest)
                             .child(
                                 div()
-                                    .h(px(3.0))
+                                    .h_full()
                                     .rounded_full()
                                     .bg(theme.accent)
-                                    .w(px(fraction(slider, value) * 150.0)),
+                                    .w(relative(fraction(slider, value))),
                             ),
                     )
                     .child(nudge_button(
@@ -388,14 +402,14 @@ fn nudge_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded_sm()
+        .rounded(px(RADIUS_S))
         .cursor_pointer()
         .text_size(px(11.0))
         .text_color(theme.foreground)
         .bg(theme.panel_alt)
         .border_1()
         .border_color(theme.border)
-        .hover(|style| style.bg(theme.hover))
+        .hover(|style| style.bg(theme.surface_highest))
         .on_click(handler)
         .child(label)
 }

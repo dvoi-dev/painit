@@ -41,7 +41,7 @@ use painit_core::frontmatter::split_document;
 use painit_core::settings::{Canvas, Edge, Node, NodeType, Side};
 
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
-use crate::theme::{FONT_UI_SMALL, LINE_HEIGHT_NORMAL, RADIUS_M, Theme};
+use crate::theme::{FONT_UI_SMALL, LINE_HEIGHT_NORMAL, RADIUS_L, RADIUS_M, RADIUS_S, Theme};
 
 /// Padding around the content when the view frames it (Shift+1).
 const FIT_PADDING: f64 = 40.0;
@@ -72,7 +72,7 @@ const MINIMAP_MARGIN: f32 = 12.0;
 /// Control buttons, top right.
 const CONTROL_BUTTON: f32 = 30.0;
 const CONTROL_MARGIN: f32 = 10.0;
-const CONTROL_GAP: f32 = 6.0;
+const CONTROL_GAP: f32 = 2.0;
 
 /// What the view tells the workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,12 +227,9 @@ impl CanvasView {
         let mut scene = Scene::new(canvas);
         scene.mark_saved();
         let editor = cx.new(|cx| {
-            TextArea::new(
-                cx,
-                InputMode::MultiLine,
-                "Card text",
-                TextAreaColors::from_theme(&theme),
-            )
+            let mut colors = TextAreaColors::from_theme(&theme);
+            colors.background = theme.surface_lowest;
+            TextArea::new(cx, InputMode::MultiLine, "Card text", colors)
         });
         let editor_subscription = cx.subscribe(
             &editor,
@@ -281,7 +278,9 @@ impl CanvasView {
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
         self.editor.update(cx, |editor, cx| {
-            editor.set_colors(TextAreaColors::from_theme(&theme), cx);
+            let mut colors = TextAreaColors::from_theme(&theme);
+            colors.background = theme.surface_lowest;
+            editor.set_colors(colors, cx);
         });
         cx.notify();
     }
@@ -1173,7 +1172,7 @@ impl CanvasView {
             let color = Self::card_color(node, theme);
             let mut body = fill(
                 frame,
-                color.map_or(theme.panel_alt, |mut color| {
+                color.map_or(theme.panel, |mut color| {
                     color.a = 0.25;
                     color
                 }),
@@ -1199,8 +1198,10 @@ impl CanvasView {
                     frame.origin.y - height - px((LABEL_GAP * (1.0 / scale.sqrt())) as f32),
                 );
                 let pill = Bounds::new(origin, size(width, height + px(8.0)));
-                let mut quad = fill(pill, theme.panel);
-                quad.corner_radii = Corners::all(px(4.0));
+                let mut quad = fill(pill, theme.surface_high);
+                quad.corner_radii = Corners::all(px(RADIUS_S));
+                quad.border_widths = Edges::all(px(1.0));
+                quad.border_color = theme.border;
                 window.paint_quad(quad);
                 let _ = line.paint(
                     point(origin.x + px(8.0), origin.y + px(4.0)),
@@ -1359,7 +1360,7 @@ impl CanvasView {
             }
             let frame = self.frame_bounds(node);
             let color = Self::card_color(node, theme);
-            let mut body = fill(frame, theme.background);
+            let mut body = fill(frame, theme.panel_alt);
             body.corner_radii = Corners::all(px((CARD_RADIUS * scale) as f32));
             body.border_widths = Edges::all(px(1.5));
             body.border_color = color.unwrap_or(theme.border);
@@ -1611,7 +1612,7 @@ impl CanvasView {
             self.bounds.origin.y + self.bounds.size.height - px(box_height) - px(MINIMAP_MARGIN),
         );
         let background = Bounds::new(origin, size(px(box_width), px(box_height)));
-        let mut quad = fill(background, theme.panel);
+        let mut quad = fill(background, theme.surface_high);
         quad.corner_radii = Corners::all(px(RADIUS_M));
         quad.border_widths = Edges::all(px(1.0));
         quad.border_color = theme.border;
@@ -1680,12 +1681,11 @@ impl CanvasView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .w(px(CONTROL_BUTTON))
+                .min_w(px(CONTROL_BUTTON))
+                .px(px(6.0))
                 .h(px(CONTROL_BUTTON))
-                .rounded(px(6.0))
-                .bg(theme.panel)
-                .border_1()
-                .border_color(theme.border)
+                .rounded(px(RADIUS_S))
+                .cursor_pointer()
                 .text_color(theme.foreground)
                 .text_size(px(FONT_UI_SMALL))
                 .hover(|style| style.bg(theme.hover))
@@ -1695,6 +1695,12 @@ impl CanvasView {
             .absolute()
             .top(px(CONTROL_MARGIN))
             .right(px(CONTROL_MARGIN))
+            .p(px(4.0))
+            .rounded(px(RADIUS_M))
+            .bg(theme.surface_high)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_md()
             .flex()
             .flex_col()
             .gap(px(CONTROL_GAP))
@@ -1718,10 +1724,8 @@ impl CanvasView {
                 .id(id)
                 .px(px(8.0))
                 .py(px(4.0))
-                .rounded(px(4.0))
-                .bg(theme.panel)
-                .border_1()
-                .border_color(theme.border)
+                .rounded(px(RADIUS_S))
+                .cursor_pointer()
                 .text_color(theme.foreground)
                 .text_size(px(FONT_UI_SMALL))
                 .hover(|style| style.bg(theme.hover))
@@ -1731,7 +1735,14 @@ impl CanvasView {
             .absolute()
             .top(px(CONTROL_MARGIN))
             .left(px(CONTROL_MARGIN))
+            .p(px(4.0))
+            .rounded(px(RADIUS_M))
+            .bg(theme.surface_high)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_md()
             .flex()
+            .items_center()
             .gap(px(CONTROL_GAP))
             .child(
                 button("Text", "canvas-add-text")
@@ -1747,10 +1758,11 @@ impl CanvasView {
             )
             .children(self.status.as_ref().map(|status| {
                 div()
+                    .ml(px(4.0))
                     .px(px(8.0))
                     .py(px(4.0))
-                    .rounded(px(4.0))
-                    .bg(theme.panel)
+                    .rounded(px(RADIUS_S))
+                    .bg(theme.panel_alt)
                     .text_color(theme.muted)
                     .text_size(px(FONT_UI_SMALL))
                     .child(status.clone())
@@ -1769,7 +1781,7 @@ impl CanvasView {
                 (frame.width - 12.0).max(20.0),
                 (frame.height - 12.0).max(20.0),
             ),
-            EditMode::GroupLabel(_) => (frame.x, frame.y - 32.0, frame.width.max(140.0), 26.0),
+            EditMode::GroupLabel(_) => (frame.x, frame.y - 38.0, frame.width.max(140.0), 32.0),
         };
         Some(
             div()
@@ -1778,7 +1790,13 @@ impl CanvasView {
                 .top(px(top as f32))
                 .w(px(width as f32))
                 .h(px(height as f32))
-                .bg(self.theme.background)
+                .px(px(6.0))
+                .py(px(4.0))
+                .overflow_hidden()
+                .rounded(px(RADIUS_S))
+                .bg(self.theme.surface_lowest)
+                .border_1()
+                .border_color(self.theme.border)
                 .child(self.editor.clone())
                 .into_any_element(),
         )
@@ -1793,18 +1811,19 @@ impl CanvasView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(gpui::rgba(0x00_00_00_88))
+                .bg(gpui::rgba(0x180B_08A0))
                 .child(
                     div()
-                        .w(px(380.0))
-                        .p(px(12.0))
+                        .w(px(400.0))
+                        .p(px(16.0))
                         .flex()
                         .flex_col()
-                        .gap(px(8.0))
-                        .rounded(px(RADIUS_M))
-                        .bg(self.theme.panel)
+                        .gap(px(10.0))
+                        .rounded(px(RADIUS_L))
+                        .bg(self.theme.surface_high)
                         .border_1()
                         .border_color(self.theme.border)
+                        .shadow_lg()
                         .child(
                             div()
                                 .text_size(px(FONT_UI_SMALL))
@@ -1814,7 +1833,17 @@ impl CanvasView {
                                     PromptKind::Link => "URL to link",
                                 }),
                         )
-                        .child(prompt.input.clone()),
+                        .child(
+                            div()
+                                .w_full()
+                                .px(px(8.0))
+                                .py(px(6.0))
+                                .rounded(px(RADIUS_S))
+                                .bg(self.theme.surface_lowest)
+                                .border_1()
+                                .border_color(self.theme.border)
+                                .child(prompt.input.clone()),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -1874,9 +1903,19 @@ impl Render for CanvasView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(gpui::rgba(0x00_00_00_aa))
-                    .text_color(theme.danger)
-                    .child(format!("This canvas could not be read: {message}"))
+                    .bg(gpui::rgba(0x180B_08A0))
+                    .child(
+                        div()
+                            .p(px(16.0))
+                            .rounded(px(RADIUS_L))
+                            .bg(theme.surface_high)
+                            .border_1()
+                            .border_color(theme.border)
+                            .shadow_lg()
+                            .text_size(px(FONT_UI_SMALL))
+                            .text_color(theme.danger)
+                            .child(format!("This canvas could not be read: {message}")),
+                    )
             }))
             .children(prompt)
     }

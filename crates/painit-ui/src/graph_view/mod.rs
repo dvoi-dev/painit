@@ -28,7 +28,7 @@ use painit_core::graph::{
 };
 
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
-use crate::theme::Theme;
+use crate::theme::{RADIUS_M, RADIUS_S, Theme};
 
 /// How long after the last panel change the graph waits before writing
 /// `graph.json`.
@@ -37,7 +37,7 @@ const MIN_SCALE: f32 = 0.05;
 const MAX_SCALE: f32 = 8.0;
 /// Height reserved for the header so pointer events there do not pan the
 /// canvas underneath.
-const HEADER_HEIGHT: f32 = 40.0;
+const HEADER_HEIGHT: f32 = 48.0;
 /// Panel width plus its right margin, kept in step with `panel.rs`.
 const PANEL_WIDTH: f32 = 236.0;
 const PANEL_MARGIN: f32 = 8.0;
@@ -550,6 +550,13 @@ impl GraphView {
             .top_2()
             .left_2()
             .right_2()
+            .px(px(10.0))
+            .py(px(5.0))
+            .rounded(px(RADIUS_M))
+            .bg(theme.surface_high)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_md()
             .flex()
             .flex_row()
             .items_center()
@@ -573,18 +580,27 @@ impl GraphView {
                     div()
                         .id("graph-local-toggle")
                         .px_2()
-                        .py_px()
-                        .rounded_sm()
+                        .py(px(2.0))
+                        .rounded(px(RADIUS_S))
                         .text_size(px(11.0))
                         .cursor_pointer()
                         .bg(if local {
-                            theme.selected
+                            theme.secondary_container
                         } else {
                             theme.panel_alt
                         })
-                        .text_color(if local { theme.accent } else { theme.muted })
+                        .text_color(if local {
+                            theme.on_primary_container
+                        } else {
+                            theme.muted
+                        })
                         .border_1()
                         .border_color(theme.border)
+                        .when(!local, |el| {
+                            el.hover(|style| {
+                                style.bg(theme.surface_highest).text_color(theme.foreground)
+                            })
+                        })
                         .on_click(cx.listener(|this, _event, _window, cx| this.toggle_local(cx)))
                         .child(if local { "Local" } else { "Global" }),
                 )
@@ -593,18 +609,27 @@ impl GraphView {
                 div()
                     .id("graph-panel-toggle")
                     .px_2()
-                    .py_px()
-                    .rounded_sm()
+                    .py(px(2.0))
+                    .rounded(px(RADIUS_S))
                     .text_size(px(11.0))
                     .cursor_pointer()
                     .bg(if self.panel.is_open() {
-                        theme.selected
+                        theme.secondary_container
                     } else {
                         theme.panel_alt
                     })
-                    .text_color(theme.foreground)
+                    .text_color(if self.panel.is_open() {
+                        theme.on_primary_container
+                    } else {
+                        theme.muted
+                    })
                     .border_1()
                     .border_color(theme.border)
+                    .when(!self.panel.is_open(), |el| {
+                        el.hover(|style| {
+                            style.bg(theme.surface_highest).text_color(theme.foreground)
+                        })
+                    })
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.panel = this.panel.toggled();
                         cx.notify();
@@ -615,14 +640,15 @@ impl GraphView {
                 div()
                     .id("graph-close")
                     .px_2()
-                    .py_px()
-                    .rounded_sm()
+                    .py(px(2.0))
+                    .rounded(px(RADIUS_S))
                     .text_size(px(11.0))
                     .cursor_pointer()
                     .bg(theme.panel_alt)
-                    .text_color(theme.foreground)
+                    .text_color(theme.muted)
                     .border_1()
                     .border_color(theme.border)
+                    .hover(|style| style.bg(theme.surface_highest).text_color(theme.foreground))
                     .on_click(cx.listener(|_this, _event, _window, cx| {
                         cx.emit(GraphEvent::Close);
                     }))

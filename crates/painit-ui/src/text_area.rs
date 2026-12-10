@@ -2162,13 +2162,21 @@ impl Render for TextArea {
             .last_bounds
             .map_or(px(800.0), |bounds| content_width(bounds, self.chrome));
         self.rebuild_rows(width);
+        let single_line = self.buffer.mode == InputMode::SingleLine;
         let mut root = div()
             .id(self.key_context)
             .key_context(self.key_context)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::key_down))
             .cursor(CursorStyle::IBeam)
-            .bg(self.colors.background)
+            .when(!single_line, |root| root.bg(self.colors.background))
+            .when(single_line, |root| {
+                root.w_full()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .px(px(2.0))
+                    .py(px(1.0))
+            })
             .text_color(self.colors.foreground)
             .text_size(self.font_size)
             .line_height(self.line_height)
@@ -2256,6 +2264,7 @@ struct TextAreaElement {
 struct TextAreaPrepaint {
     rows: Vec<editor_widgets::Row>,
     lines: Vec<Option<ShapedEditorLine>>,
+    placeholder_line: Option<gpui::ShapedLine>,
     line_indexes: Vec<usize>,
     gutter_lines: Vec<gpui::ShapedLine>,
     quads: Vec<PaintQuad>,
@@ -2401,7 +2410,7 @@ impl Element for TextAreaElement {
             let run = TextRun {
                 len: 0,
                 font: font.clone(),
-                color: input.colors.faint,
+                color: input.theme.outline,
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -2422,6 +2431,28 @@ impl Element for TextAreaElement {
             }
         }
 
+        let placeholder_line = if input.buffer.content().is_empty()
+            && !input.placeholder.is_empty()
+            && visible.start == 0
+        {
+            let run = TextRun {
+                len: input.placeholder.len(),
+                font,
+                color: input.colors.faint,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            Some(window.text_system().shape_line(
+                input.placeholder.clone(),
+                input.font_size,
+                &[run],
+                None,
+            ))
+        } else {
+            None
+        };
+
         let quads = build_editor_quads(input, &rows, visible.start, &lines, bounds, window);
 
         if input.buffer.reveal == RevealRequest::EnsureCaretVisible {
@@ -2433,6 +2464,7 @@ impl Element for TextAreaElement {
         TextAreaPrepaint {
             rows: rows.rows.get(visible.clone()).unwrap_or_default().to_vec(),
             lines,
+            placeholder_line,
             line_indexes,
             gutter_lines,
             quads,
@@ -2458,39 +2490,24 @@ impl Element for TextAreaElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        for (offset, line) in prepaint.lines.iter().enumerate() {
-            let Some(line) = line else {
-                continue;
-            };
-            let Some(row) = prepaint.rows.get(offset) else {
-                continue;
-            };
-            let origin = point(line_origin_x(line, chrome, bounds), bounds.top() + row.top);
-            let paint_result =
-                line.line
-                    .paint(origin, row.height, gpui::TextAlign::Left, None, window, cx);
-            if let Err(error) = paint_result {
-                tracing::warn!(%error, "failed to paint editor line");
-            }
-        }
+        paint_placeholder(
+            prepaint.placeholder_line.as_ref(),
+            &prepaint.rows,
+            bounds,
+            chrome,
+            window,
+            cx,
+        );
+        paint_editor_lines(&prepaint.lines, &prepaint.rows, bounds, chrome, window, cx);
         if chrome.line_numbers {
-            for (offset, number) in prepaint.gutter_lines.iter().enumerate() {
-                let Some(row) = prepaint.rows.get(offset) else {
-                    continue;
-                };
-                let gutter_left = if chrome.right_to_left {
-                    bounds.right() - px(editor_preview::GUTTER_WIDTH)
-                } else {
-                    bounds.left()
-                };
-                let x = gutter_left + px(editor_preview::GUTTER_WIDTH) - px(6.0) - number.width;
-                let origin = point(x, bounds.top() + row.top);
-                let paint_result =
-                    number.paint(origin, row.height, gpui::TextAlign::Left, None, window, cx);
-                if let Err(error) = paint_result {
-                    tracing::warn!(%error, "failed to paint line number");
-                }
-            }
+            paint_gutter_numbers(
+                &prepaint.gutter_lines,
+                &prepaint.rows,
+                bounds,
+                chrome,
+                window,
+                cx,
+            );
         }
         for quad in prepaint.quads.drain(..) {
             window.paint_quad(quad);
@@ -2513,6 +2530,85 @@ impl Element for TextAreaElement {
             input.shape_style = Some(shape_style);
             input.last_bounds = Some(bounds);
         });
+    }
+}
+
+fn paint_placeholder(
+    placeholder: Option<&gpui::ShapedLine>,
+    rows: &[editor_widgets::Row],
+    bounds: Bounds<Pixels>,
+    chrome: EditorChrome,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(placeholder) = placeholder else {
+        return;
+    };
+    let Some(first_row) = rows.first() else {
+        return;
+    };
+    let origin = point(text_left(bounds, chrome), bounds.top() + first_row.top);
+    if let Err(error) = placeholder.paint(
+        origin,
+        first_row.height,
+        gpui::TextAlign::Left,
+        None,
+        window,
+        cx,
+    ) {
+        tracing::warn!(%error, "failed to paint placeholder");
+    }
+}
+
+fn paint_editor_lines(
+    lines: &[Option<ShapedEditorLine>],
+    rows: &[editor_widgets::Row],
+    bounds: Bounds<Pixels>,
+    chrome: EditorChrome,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    for (offset, line) in lines.iter().enumerate() {
+        let Some(line) = line else {
+            continue;
+        };
+        let Some(row) = rows.get(offset) else {
+            continue;
+        };
+        let origin = point(line_origin_x(line, chrome, bounds), bounds.top() + row.top);
+        if let Err(error) =
+            line.line
+                .paint(origin, row.height, gpui::TextAlign::Left, None, window, cx)
+        {
+            tracing::warn!(%error, "failed to paint editor line");
+        }
+    }
+}
+
+fn paint_gutter_numbers(
+    gutter_lines: &[gpui::ShapedLine],
+    rows: &[editor_widgets::Row],
+    bounds: Bounds<Pixels>,
+    chrome: EditorChrome,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    for (offset, number) in gutter_lines.iter().enumerate() {
+        let Some(row) = rows.get(offset) else {
+            continue;
+        };
+        let gutter_left = if chrome.right_to_left {
+            bounds.right() - px(editor_preview::GUTTER_WIDTH)
+        } else {
+            bounds.left()
+        };
+        let x = gutter_left + px(editor_preview::GUTTER_WIDTH) - px(6.0) - number.width;
+        let origin = point(x, bounds.top() + row.top);
+        if let Err(error) =
+            number.paint(origin, row.height, gpui::TextAlign::Left, None, window, cx)
+        {
+            tracing::warn!(%error, "failed to paint line number");
+        }
     }
 }
 
@@ -2591,7 +2687,7 @@ fn build_editor_quads(
 
     if input.chrome.indent_guides {
         let tab_size = input.indent.chars().count().max(1);
-        let guide_color = input.colors.faint.opacity(0.35);
+        let guide_color = input.theme.outline.opacity(0.35);
         for (offset, line) in lines.iter().enumerate() {
             let Some(line) = line else {
                 continue;

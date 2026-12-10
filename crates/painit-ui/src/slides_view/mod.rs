@@ -9,13 +9,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    Context, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton, Window,
-    div, prelude::*, px, relative, rgb,
+    Context, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, KeyDownEvent, MouseButton,
+    Window, div, prelude::*, px, relative,
 };
 use painit_core::split_document;
 
 use crate::preview::{LinkHandler, parse_markdown, render_parsed_markdown_scaled};
-use crate::theme::Theme;
+use crate::theme::{RADIUS_S, Theme};
 
 /// The stage every slide is laid out on before it is scaled.
 pub const STAGE_WIDTH: f32 = 960.0;
@@ -23,8 +23,6 @@ pub const STAGE_WIDTH: f32 = 960.0;
 pub const STAGE_HEIGHT: f32 = 700.0;
 /// The body size on the stage.
 pub const MAIN_FONT_SIZE: f32 = 42.0;
-/// Link, arrow, and progress colour (`--r-link-color`).
-const LINK_COLOR: u32 = 0x0042_affa;
 /// The most slides a single presentation will hold.
 const MAX_SLIDES: usize = 2_000;
 
@@ -307,14 +305,9 @@ impl SlidesView {
     }
 }
 
-/// The body text and the ground: white on `#191919` in the dark theme,
-/// `#222` on white in the light one.
-fn slide_colors(theme: &Theme) -> (gpui::Hsla, gpui::Hsla) {
-    if theme.background.l <= 0.3 {
-        (rgb(0x00ff_ffff).into(), rgb(0x0019_1919).into())
-    } else {
-        (rgb(0x0022_2222).into(), rgb(0x00ff_ffff).into())
-    }
+/// The body text and the ground resolved from the active shell [`Theme`].
+const fn slide_colors(theme: &Theme) -> (Hsla, Hsla) {
+    (theme.foreground, theme.background)
 }
 
 #[allow(
@@ -333,9 +326,9 @@ impl gpui::Render for SlidesView {
         let mut slide_theme = self.theme;
         slide_theme.background = ground;
         slide_theme.foreground = text;
-        slide_theme.heading = text;
-        slide_theme.link = rgb(LINK_COLOR).into();
-        slide_theme.code = text;
+        slide_theme.heading = self.theme.heading;
+        slide_theme.link = self.theme.primary;
+        slide_theme.code = self.theme.code;
         let on_link: LinkHandler = Rc::new(|_, _| {});
         let body_size = MAIN_FONT_SIZE * scale;
         let slide = self.deck.current().map(|source| {
@@ -360,8 +353,6 @@ impl gpui::Render for SlidesView {
                 ))
                 .into_any_element()
         });
-        let link: gpui::Hsla = rgb(LINK_COLOR).into();
-        let close_color: gpui::Hsla = rgb(0x0066_6666).into();
         let progress = self.deck.progress();
         div()
             .id("slides-container")
@@ -397,9 +388,19 @@ impl gpui::Render for SlidesView {
                     .absolute()
                     .top_2()
                     .right_2()
+                    .size(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(RADIUS_S))
                     .cursor_pointer()
                     .text_size(px(16.0))
-                    .text_color(close_color)
+                    .text_color(self.theme.muted)
+                    .hover(|style| {
+                        style
+                            .bg(self.theme.surface_high)
+                            .text_color(self.theme.foreground)
+                    })
                     .on_click(cx.listener(|_this, _event, _window, cx| {
                         cx.emit(SlidesEvent::Close);
                     }))
@@ -421,6 +422,7 @@ impl gpui::Render for SlidesView {
                             } else {
                                 ArrowState::Hidden
                             },
+                            &self.theme,
                         )
                         .id("slides-previous")
                         .on_click(cx.listener(
@@ -437,6 +439,7 @@ impl gpui::Render for SlidesView {
                             } else {
                                 ArrowState::Hidden
                             },
+                            &self.theme,
                         )
                         .id("slides-next")
                         .on_click(cx.listener(
@@ -450,13 +453,14 @@ impl gpui::Render for SlidesView {
                 div()
                     .absolute()
                     .left_0()
+                    .right_0()
                     .bottom_0()
                     .h(px(3.0))
-                    .w(relative(progress))
-                    .bg(link),
+                    .bg(self.theme.panel)
+                    .child(div().h_full().w(relative(progress)).bg(self.theme.accent)),
             )
             .when(self.deck.paused(), |root| {
-                root.child(div().absolute().inset_0().bg(rgb(0x0000_0000)))
+                root.child(div().absolute().inset_0().bg(self.theme.surface_lowest))
             })
     }
 }
@@ -467,17 +471,20 @@ enum ArrowState {
     Hidden,
 }
 
-fn arrow(glyph: &'static str, state: ArrowState) -> gpui::Div {
-    let color: gpui::Hsla = rgb(LINK_COLOR).into();
+fn arrow(glyph: &'static str, state: ArrowState, theme: &Theme) -> gpui::Div {
+    let hover_bg = theme.surface_high;
+    let hover_fg = theme.accent;
     div()
         .w(px(30.0))
         .h(px(30.0))
         .flex()
         .items_center()
         .justify_center()
+        .rounded(px(RADIUS_S))
         .cursor_pointer()
         .text_size(px(26.0))
-        .text_color(color)
+        .text_color(theme.primary)
+        .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
         .when(matches!(state, ArrowState::Hidden), |element| {
             element.invisible()
         })
