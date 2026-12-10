@@ -93,7 +93,11 @@ impl IndexedNote {
         &self.aliases
     }
 
-    /// Returns unique tags in document order.
+    /// Returns unique tags in sorted order.
+    ///
+    /// A [`BTreeSet`] orders lexicographically, so document order is not
+    /// retained. Display casing is preserved per note; indexes key on
+    /// [`Self::tags`] values after lowercasing.
     #[must_use]
     pub const fn tags(&self) -> &BTreeSet<String> {
         &self.tags
@@ -410,18 +414,15 @@ impl VaultIndex {
     /// Moves a note to a new path, preserving its content and digest.
     ///
     /// Links elsewhere that targeted the old name become unresolved and are
-    /// re-resolved if another note matches their raw target.
+    /// re-resolved if another note matches their raw target. The note is parsed
+    /// from its retained content so the index cannot disagree with the caller
+    /// about the document that is being moved.
     ///
     /// # Errors
     ///
     /// Returns [`IndexError::NoteNotFound`] when `from` is not indexed and
     /// [`IndexError::PathConflict`] when `to` is already occupied.
-    pub fn rename_note(
-        &mut self,
-        from: &NoteId,
-        to: &NotePath,
-        document: &Document,
-    ) -> Result<NoteId, IndexError> {
+    pub fn rename_note(&mut self, from: &NoteId, to: &NotePath) -> Result<NoteId, IndexError> {
         let content = self
             .notes
             .get(from)
@@ -430,7 +431,6 @@ impl VaultIndex {
 
         let new_id = NoteId::from_path(to);
         if new_id == *from {
-            self.upsert_note(&Note::new(to.clone(), content), document)?;
             return Ok(new_id);
         }
         if let Some(existing) = self.path_to_id.get(to.as_str()) {
@@ -440,9 +440,18 @@ impl VaultIndex {
             });
         }
 
-        self.unindex(from);
         let note = Note::new(to.clone(), content);
-        self.upsert_note(&note, document)?;
+        let document = Document::parse(note.content().as_str(), to.title());
+        let removed = self.unindex(from);
+        if let Err(error) = self.upsert_note(&note, &document) {
+            // The conflict checks above make this unreachable today, but
+            // restoring the old entry keeps a future fallible upsert from
+            // leaving the index without the note entirely.
+            if let Some(removed) = removed {
+                self.insert_entry(removed);
+            }
+            return Err(error);
+        }
         Ok(new_id)
     }
 
@@ -1430,6 +1439,10 @@ fn lookup_keys(target: &str, source_path: &str) -> BTreeSet<String> {
 }
 
 /// Normalizes a raw wikilink target or name key.
+///
+/// Lowercasing follows Unicode simple case mapping, not full case folding:
+/// Greek final sigma (`ς`) and `σ` stay distinct, as do `ß` and `ss`. Targets
+/// that differ only by such a mapping are treated as different notes.
 fn normalize_name(raw: &str) -> String {
     let normalized = raw.trim().trim_start_matches("./").replace('\\', "/");
     let normalized = normalized.trim_start_matches('/');
@@ -1439,6 +1452,9 @@ fn normalize_name(raw: &str) -> String {
 }
 
 /// Normalizes a tag for case-insensitive lookup.
+///
+/// Like [`normalize_name`], this uses Unicode lowercasing rather than full
+/// case folding.
 fn normalize_tag(tag: &str) -> String {
     tag.trim().trim_start_matches('#').to_lowercase()
 }
@@ -1486,8 +1502,9 @@ fn score_note(
         best_score = score;
         matched_field = MatchField::Alias;
     }
-    if path_score(note, needle, sensitivity) > best_score {
-        best_score = path_score(note, needle, sensitivity);
+    let note_path_score = path_score(note, needle, sensitivity);
+    if note_path_score > best_score {
+        best_score = note_path_score;
         matched_field = MatchField::Path;
     }
     if let Some(found) = content_match(note, needle, sensitivity) {
@@ -1709,15 +1726,14 @@ mod tests {
     }
 
     #[test]
-    fn rename_moves_content_and_leaves_old_links_pending() {
+    fn rename_moves_content_and_reresolves_links_by_new_title() {
         let mut index = VaultIndex::new();
         let alpha = insert(&mut index, "alpha.md", "[[beta]]\n");
         let beta = insert(&mut index, "beta.md", "# Beta\nbody\n");
 
         let target = NotePath::parse("renamed/gamma.md").expect("path");
-        let document = Document::parse("# Renamed Gamma\nbody\n", "gamma");
         let renamed = index
-            .rename_note(&beta, &target, &document)
+            .rename_note(&beta, &target)
             .expect("rename should succeed");
 
         assert!(!index.contains(&beta));
@@ -1732,9 +1748,9 @@ mod tests {
                 .expect("alpha")
                 .first()
                 .and_then(|entry| entry.1),
-            None
+            Some(&renamed)
         );
-        assert_eq!(index.backlinks(&renamed).expect("renamed").len(), 0);
+        assert_eq!(index.backlinks(&renamed).expect("renamed").len(), 1);
     }
 
     #[test]
@@ -2014,22 +2030,19 @@ mod tests {
 
         let target = NotePath::parse("gamma.md").unwrap();
         let beta_path = NotePath::parse("beta.md").unwrap();
-        let renamed_doc = Document::parse("changed\n", "gamma");
         assert!(matches!(
-            index.rename_note(&missing_id, &target, &renamed_doc),
+            index.rename_note(&missing_id, &target),
             Err(IndexError::NoteNotFound(_))
         ));
         assert_eq!(index.generation(), 3);
 
         assert!(matches!(
-            index.rename_note(&alpha, &beta_path, &renamed_doc),
+            index.rename_note(&alpha, &beta_path),
             Err(IndexError::PathConflict { .. })
         ));
         assert_eq!(index.generation(), 3);
 
-        let renamed = index
-            .rename_note(&alpha, &target, &renamed_doc)
-            .expect("rename");
+        let renamed = index.rename_note(&alpha, &target).expect("rename");
         assert_eq!(index.generation(), 4);
 
         index.remove_note(&renamed).expect("remove renamed");

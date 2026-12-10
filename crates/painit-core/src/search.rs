@@ -64,6 +64,9 @@ fn len_as_f64(value: usize) -> f64 {
 
 /// Lowercases one character without allocating, keeping the original when
 /// the case mapping expands to several characters.
+///
+/// This is simple lowercasing, not full case folding: multi-character mappings
+/// such as `ß` to `ss` are deliberately not expanded.
 fn lower_char(character: char) -> char {
     character.to_lowercase().next().unwrap_or(character)
 }

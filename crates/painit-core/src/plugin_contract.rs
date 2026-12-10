@@ -448,12 +448,58 @@ impl PluginManifest {
 /// Returns whether `version` looks like a semantic version with 1-3 numeric
 /// components and an optional pre-release or build suffix.
 fn is_version_like(version: &str) -> bool {
-    let core = version.split(['-', '+']).next().unwrap_or(version);
-    let count = core.split('.').count();
-    (1_usize..=3).contains(&count)
-        && core
-            .split('.')
-            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    let version = version.trim();
+    if version.is_empty() {
+        return false;
+    }
+    let boundary = version.find(['-', '+']).unwrap_or(version.len());
+    let (core, mut suffix) = version.split_at(boundary);
+    let components: Vec<_> = core.split('.').collect();
+    if components.is_empty()
+        || components.len() > 3
+        || !components
+            .iter()
+            .all(|component| valid_numeric_component(component))
+    {
+        return false;
+    }
+
+    if let Some(pre_release) = suffix.strip_prefix('-') {
+        let (pre_release, build) = match pre_release.split_once('+') {
+            Some((pre_release, build)) => (pre_release, Some(build)),
+            None => (pre_release, None),
+        };
+        if !valid_dotted_identifiers(pre_release) {
+            return false;
+        }
+        if build.is_some_and(|build| !valid_dotted_identifiers(build)) {
+            return false;
+        }
+        suffix = "";
+    }
+    if let Some(build) = suffix.strip_prefix('+') {
+        return valid_dotted_identifiers(build);
+    }
+    suffix.is_empty()
+}
+
+/// Returns whether a version component is a nonempty, bounded decimal number.
+fn valid_numeric_component(component: &str) -> bool {
+    !component.is_empty()
+        && component.len() <= 20
+        && component.bytes().all(|byte| byte.is_ascii_digit())
+        && component.parse::<u64>().is_ok()
+}
+
+/// Returns whether `value` is a dot-separated list of nonempty identifiers.
+fn valid_dotted_identifiers(value: &str) -> bool {
+    !value.is_empty()
+        && value.split('.').all(|identifier| {
+            !identifier.is_empty()
+                && identifier
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
 }
 
 /// Capabilities explicitly granted to one plugin after user approval.
@@ -1030,6 +1076,41 @@ mod tests {
         );
         assert_eq!(Capability::from_slug("unknown"), None);
         assert_eq!(Capability::VaultWrite.to_string(), "vault:write");
+    }
+
+    #[test]
+    fn version_like_rejects_empty_and_malformed_suffixes() {
+        for accepted in [
+            "1",
+            "1.2",
+            "1.2.3",
+            "1.2.3-alpha",
+            "1.2.3-alpha.1",
+            "1.2.3-alpha.1+build.5",
+            "1.2.3+build",
+            "0.1.0-rc.1",
+        ] {
+            assert!(super::is_version_like(accepted), "should accept {accepted}");
+        }
+        for rejected in [
+            "",
+            "1-",
+            "1+",
+            "1-!!!",
+            "1..2",
+            "1.2.3.4",
+            "v1",
+            "1.2.3-",
+            "1.2.3+",
+            "1.2.3-a..b",
+            "1.2.3-a+b+c",
+            "999999999999999999999999",
+        ] {
+            assert!(
+                !super::is_version_like(rejected),
+                "should reject {rejected}"
+            );
+        }
     }
 
     #[test]
