@@ -98,7 +98,7 @@ pub fn split_document(source: &str) -> SplitDocument<'_> {
             bom_bytes,
         };
     };
-    if first_line.trim() != "---" {
+    if first_line.trim_end() != "---" {
         return SplitDocument {
             frontmatter: None,
             body: source,
@@ -112,7 +112,7 @@ pub fn split_document(source: &str) -> SplitDocument<'_> {
     let mut offset = yaml_start;
     let mut line_number = 2_u32;
     for line in lines {
-        let trimmed = line.trim();
+        let trimmed = line.trim_end();
         if trimmed == "---" || trimmed == "..." {
             let frontmatter = source.get(yaml_start..offset).unwrap_or("");
             let body = source
@@ -179,11 +179,9 @@ pub fn parse_yaml(yaml: &str) -> Result<Frontmatter, ParseError> {
         };
         match key_name {
             "title" => {
-                frontmatter.title = value
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|title| !title.is_empty())
-                    .map(ToOwned::to_owned);
+                frontmatter.title = scalar_string(value)
+                    .map(|title| title.trim().to_owned())
+                    .filter(|title| !title.is_empty());
             }
             "aliases" => {
                 for alias in string_list(value) {
@@ -213,15 +211,23 @@ pub fn parse_yaml(yaml: &str) -> Result<Frontmatter, ParseError> {
 }
 
 /// Extracts string items from a scalar or sequence YAML value.
+///
+/// Non-string scalars are coerced so `tags: [2024, true]` keeps both entries
+/// and `title: 2024` yields `"2024"`. Nulls and non-scalar values are skipped.
 fn string_list(value: &Value) -> Vec<String> {
     match value {
-        Value::String(value) => vec![value.clone()],
-        Value::Sequence(values) => values
-            .iter()
-            .filter_map(Value::as_str)
-            .map(ToOwned::to_owned)
-            .collect(),
-        _ => Vec::new(),
+        Value::Sequence(values) => values.iter().filter_map(scalar_string).collect(),
+        _ => scalar_string(value).into_iter().collect(),
+    }
+}
+
+/// Renders a YAML scalar as a string.
+fn scalar_string(value: &Value) -> Option<String> {
+    match value {
+        Value::String(value) => Some(value.clone()),
+        Value::Number(value) => Some(value.to_string()),
+        Value::Bool(value) => Some(value.to_string()),
+        Value::Null | Value::Sequence(_) | Value::Mapping(_) | Value::Tagged(_) => None,
     }
 }
 
@@ -299,6 +305,14 @@ mod tests {
     }
 
     #[test]
+    fn indented_delimiter_does_not_start_frontmatter() {
+        let split = split_document("  ---\ntitle: Hello\n  ---\nBody\n");
+        assert!(split.frontmatter.is_none());
+        assert!(!split.unterminated);
+        assert_eq!(split.body, "  ---\ntitle: Hello\n  ---\nBody\n");
+    }
+
+    #[test]
     fn crlf_and_bom_are_tolerated() {
         let split = split_document("\u{feff}---\r\ntitle: CRLF\r\n---\r\nBody\r\n");
         assert_eq!(split.frontmatter, Some("title: CRLF\r\n"));
@@ -343,6 +357,14 @@ mod tests {
             parse_yaml("aliases: Solo\ntags: '#single'\n").expect("yaml should parse");
         assert_eq!(frontmatter.aliases, ["Solo"]);
         assert_eq!(frontmatter.tags, ["single"]);
+    }
+
+    #[test]
+    fn non_string_scalars_are_coerced() {
+        let frontmatter =
+            parse_yaml("title: 2024\ntags: [2024, true, 1.5, null]\n").expect("yaml should parse");
+        assert_eq!(frontmatter.title.as_deref(), Some("2024"));
+        assert_eq!(frontmatter.tags, ["2024", "true", "1.5"]);
     }
 
     #[test]

@@ -884,9 +884,24 @@ fn parse_callout_header(line: &str) -> Option<CalloutHeader> {
 }
 
 /// Returns the text after an opening `%%` when a line starts a block comment.
+fn leading_indent(line: &str) -> (usize, &str) {
+    let mut columns = 0usize;
+    let mut index = 0usize;
+    for byte in line.bytes() {
+        match byte {
+            b' ' => columns = columns.saturating_add(1),
+            // CommonMark advances to the next four-column tab stop.
+            b'\t' => columns = columns.saturating_add(4 - columns % 4),
+            _ => break,
+        }
+        index = index.saturating_add(1);
+    }
+    (columns, &line[index..])
+}
+
+/// Returns the text after an opening `%%` when a line starts a block comment.
 fn block_comment_start(line: &str) -> Option<&str> {
-    let trimmed = line.trim_start();
-    let indent = line.len().saturating_sub(trimmed.len());
+    let (indent, trimmed) = leading_indent(line);
     if indent > MAX_HEADING_INDENT {
         return None;
     }
@@ -1062,8 +1077,7 @@ struct ScannedLink {
 
 /// Returns a heading when `line` is an ATX heading outside indented code.
 fn heading_at(line: &str, line_number: u32) -> Option<Heading> {
-    let trimmed = line.trim_start();
-    let indent = line.len().saturating_sub(trimmed.len());
+    let (indent, trimmed) = leading_indent(line);
     if indent > MAX_HEADING_INDENT {
         return None;
     }
@@ -1105,8 +1119,7 @@ fn trim_closing_hashes(text: &str) -> &str {
 
 /// Detects the opening line of a fenced code block.
 fn fence_start(line: &str) -> Option<Fence> {
-    let trimmed = line.trim_start();
-    let indent = line.len().saturating_sub(trimmed.len());
+    let (indent, trimmed) = leading_indent(line);
     if indent > MAX_HEADING_INDENT {
         return None;
     }
@@ -1118,12 +1131,20 @@ fn fence_start(line: &str) -> Option<Fence> {
     if len < 3 {
         return None;
     }
+    // CommonMark forbids backticks in the info string of a backtick fence;
+    // such a line is inline code with an unclosed run instead.
+    if marker == b'`' && trimmed.get(len..).is_some_and(|rest| rest.contains('`')) {
+        return None;
+    }
     Some(Fence { marker, len })
 }
 
 /// Returns whether `line` closes `fence`.
 fn closes_fence(line: &str, fence: Fence) -> bool {
-    let trimmed = line.trim();
+    let (indent, trimmed) = leading_indent(line);
+    if indent > MAX_HEADING_INDENT {
+        return false;
+    }
     let marker = fence.marker();
     let len = trimmed.bytes().take_while(|byte| *byte == marker).count();
     len >= fence.len
@@ -1141,44 +1162,52 @@ fn mask_inline_code(line: &str) -> Cow<'_, str> {
         return Cow::Borrowed(line);
     }
     let bytes = line.as_bytes();
-    let mut masked = bytes.to_vec();
+    // Collect every backtick run once. Pairing each run with the next run of
+    // equal length is the CommonMark rule; precomputing those links makes the
+    // pass linear even for adversarial runs.
+    let mut runs: Vec<(usize, usize)> = Vec::new();
     let mut cursor = 0;
-
     while cursor < bytes.len() {
         if bytes.get(cursor) != Some(&b'`') {
             cursor = cursor.saturating_add(1);
             continue;
         }
-        let open = cursor;
-        let mut run = 0;
-        while bytes.get(cursor.saturating_add(run)) == Some(&b'`') {
-            run = run.saturating_add(1);
+        let mut len = 0;
+        while bytes.get(cursor.saturating_add(len)) == Some(&b'`') {
+            len = len.saturating_add(1);
         }
-        let mut probe = cursor.saturating_add(run);
-        let mut close = None;
-        while probe < bytes.len() {
-            if bytes.get(probe) != Some(&b'`') {
-                probe = probe.saturating_add(1);
-                continue;
-            }
-            let mut close_run = 0;
-            while bytes.get(probe.saturating_add(close_run)) == Some(&b'`') {
-                close_run = close_run.saturating_add(1);
-            }
-            if close_run == run {
-                close = Some(probe.saturating_add(close_run));
-                break;
-            }
-            probe = probe.saturating_add(close_run);
-        }
+        runs.push((cursor, len));
+        cursor = cursor.saturating_add(len);
+    }
+    if runs.len() < 2 {
+        return Cow::Borrowed(line);
+    }
 
-        if let Some(end) = close {
-            if let Some(slice) = masked.get_mut(open..end) {
+    let mut next_same = vec![None; runs.len()];
+    let mut last_seen: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    for (index, (_, len)) in runs.iter().enumerate().rev() {
+        if let Some(slot) = next_same.get_mut(index) {
+            *slot = last_seen.insert(*len, index);
+        }
+    }
+
+    let mut masked = bytes.to_vec();
+    let mut index = 0;
+    while index < runs.len() {
+        let Some(open_run) = runs.get(index) else {
+            break;
+        };
+        if let Some(close) = next_same.get(index).copied().flatten()
+            && let Some(close_run) = runs.get(close)
+        {
+            let open_start = open_run.0;
+            let close_end = close_run.0.saturating_add(close_run.1);
+            if let Some(slice) = masked.get_mut(open_start..close_end) {
                 slice.fill(b' ');
             }
-            cursor = end;
+            index = close.saturating_add(1);
         } else {
-            cursor = cursor.saturating_add(run);
+            index = index.saturating_add(1);
         }
     }
 
@@ -1223,7 +1252,9 @@ fn scan_links_into(line: &str, masked: &str, line_number: u32, scanned: &mut Vec
                     line,
                     LinkSpan {
                         start,
-                        end: line.len(),
+                        // Only the unclosed opener is a link construct. Masking
+                        // the rest of the line would hide real `#tags` after it.
+                        end: start.saturating_add(2),
                     },
                     line_number,
                 ),
@@ -1522,6 +1553,48 @@ mod tests {
                 .iter()
                 .all(|warning| warning.kind == WarningKind::Link)
         );
+    }
+
+    #[test]
+    fn an_unclosed_link_does_not_hide_later_tags() {
+        let document = Document::parse("[[unclosed #real\n", "note");
+        assert_eq!(document.links.len(), 1);
+        assert_eq!(document.warnings.len(), 1);
+        assert!(document.has_tag("real"));
+    }
+
+    #[test]
+    fn tabs_and_unicode_whitespace_are_not_heading_indent() {
+        let document = Document::parse("\t# tabbed\n\u{a0}# non-breaking\n# real\n", "note");
+        let headings: Vec<_> = document
+            .headings
+            .iter()
+            .map(|heading| heading.text.as_str())
+            .collect();
+        assert_eq!(headings, ["real"]);
+    }
+
+    #[test]
+    fn closing_fences_may_be_indented_at_most_three_spaces() {
+        let source = "```\n# still code\n    ```\n# also code\n```\n# after\n";
+        let document = Document::parse(source, "note");
+        let headings: Vec<_> = document
+            .headings
+            .iter()
+            .map(|heading| heading.text.as_str())
+            .collect();
+        assert_eq!(headings, ["after"]);
+    }
+
+    #[test]
+    fn backtick_info_strings_reject_backticks() {
+        let document = Document::parse("```a`b\n# heading\n", "note");
+        let headings: Vec<_> = document
+            .headings
+            .iter()
+            .map(|heading| heading.text.as_str())
+            .collect();
+        assert_eq!(headings, ["heading"]);
     }
 
     #[test]
