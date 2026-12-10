@@ -387,6 +387,15 @@ pub trait UiBackend: Send + Sync + 'static {
         Ok(())
     }
 
+    /// Deletes a folder and all of its contents from the open vault.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic when the directory cannot be removed.
+    fn delete_folder(&self, _root: &Path, _path: &str) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Creates a vault directory and its `.painit` metadata directory.
     ///
     /// # Errors

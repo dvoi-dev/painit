@@ -552,6 +552,7 @@ enum Overlay {
     FileMenu(NoteId),
     SidebarMenu(Option<String>),
     ConfirmDelete(NoteId),
+    ConfirmDeleteFolder(String),
     Recovery,
     Slides,
     Help,
@@ -2151,6 +2152,50 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    fn delete_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
+        self.commit_active_preedit(cx);
+        let normalized = folder.trim_matches('/');
+        let prefix = format!("{normalized}/");
+        match self.session.delete_folder(normalized) {
+            Ok(_removed) => {
+                self.created_folders
+                    .retain(|entry| entry != normalized && !entry.starts_with(&prefix));
+                self.collapsed_folders
+                    .retain(|entry| entry != normalized && !entry.starts_with(&prefix));
+                self.folder_state_version = self.folder_state_version.wrapping_add(1);
+                self.note_histories
+                    .retain(|note, _| !note.as_str().starts_with(&prefix));
+                self.preview_cache
+                    .retain(|note, _| !note.as_str().starts_with(&prefix));
+                if self
+                    .loaded_note
+                    .as_ref()
+                    .is_some_and(|note| note.as_str().starts_with(&prefix))
+                {
+                    self.loaded_note = None;
+                    self.loaded_tab = None;
+                }
+                if self
+                    .file_selection
+                    .as_ref()
+                    .is_some_and(|note| note.as_str().starts_with(&prefix))
+                {
+                    self.file_selection = None;
+                }
+                self.overlay = Overlay::None;
+                self.sync_file_selection();
+                self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => {
+                self.status = error.to_string();
+                self.overlay = Overlay::None;
+            }
+        }
+        cx.notify();
+    }
+
     fn toggle_task_line(&mut self, line: usize, cx: &mut Context<Self>) {
         let Some(note) = self.session.active_note().cloned() else {
             self.status = "No note is open".to_owned();
@@ -3560,6 +3605,7 @@ impl WorkspaceView {
             | Overlay::FileMenu(_)
             | Overlay::SidebarMenu(_)
             | Overlay::ConfirmDelete(_)
+            | Overlay::ConfirmDeleteFolder(_)
             | Overlay::Recovery
             | Overlay::Slides
             | Overlay::Help => {}
@@ -4626,12 +4672,18 @@ impl WorkspaceView {
     fn all_folder_paths(&self) -> BTreeSet<String> {
         let mut folders = BTreeSet::new();
         for path in self.session.note_paths() {
+            if is_hidden_vault_path(path.as_str()) {
+                continue;
+            }
             if let Some(parent) = path.parent() {
                 collect_ancestor_folders(parent, &mut folders);
             }
         }
         if let Some(index) = self.session.index() {
             for attachment in index.attachments() {
+                if is_hidden_vault_path(attachment) {
+                    continue;
+                }
                 let path = std::path::Path::new(attachment);
                 if external_kind(path).is_none() {
                     continue;
@@ -4643,6 +4695,9 @@ impl WorkspaceView {
             }
         }
         for folder in &self.created_folders {
+            if is_hidden_vault_path(folder) {
+                continue;
+            }
             collect_ancestor_folders(folder, &mut folders);
         }
         folders
@@ -7836,6 +7891,7 @@ impl WorkspaceView {
             Overlay::FileMenu(note) => self.render_file_menu(&note, cx),
             Overlay::SidebarMenu(folder) => self.render_sidebar_menu(folder.as_deref(), cx),
             Overlay::ConfirmDelete(note) => self.render_confirm_delete(&note, cx),
+            Overlay::ConfirmDeleteFolder(folder) => self.render_confirm_delete_folder(&folder, cx),
             Overlay::Recovery => self.render_recovery(cx),
             Overlay::Help => self.render_help(cx),
         };
@@ -9361,6 +9417,7 @@ impl WorkspaceView {
             let note_dir = dir.to_owned();
             let folder_dir = dir.to_owned();
             let toggle_dir = dir.to_owned();
+            let delete_dir = dir.to_owned();
             let toggle_label = if self.collapsed_folders.contains(dir) {
                 "Expand folder"
             } else {
@@ -9390,6 +9447,16 @@ impl WorkspaceView {
                         this.overlay = Overlay::None;
                         this.pending_focus = Some(this.note_focus_target());
                         this.toggle_folder_collapsed(&toggle_dir, cx);
+                    }),
+                ))
+                .child(self.styled_button(
+                    "sidebar-menu-delete-folder",
+                    "Delete folder",
+                    ButtonTone::Danger,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.overlay = Overlay::ConfirmDeleteFolder(delete_dir.clone());
+                        this.pending_focus = Some(FocusTarget::Workspace);
+                        cx.notify();
                     }),
                 ));
         } else {
@@ -9612,6 +9679,67 @@ impl WorkspaceView {
                         ButtonTone::Danger,
                         cx.listener(move |this, _event, _window, cx| {
                             this.delete_note(&target, cx);
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_confirm_delete_folder(&self, folder: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let prefix = format!("{folder}/");
+        let count = self.session.index().map_or(0, |index| {
+            index
+                .notes()
+                .filter(|indexed| indexed.path().as_str().starts_with(&prefix))
+                .count()
+        });
+        let message = if count > 0 {
+            let noun = if count == 1 { "note" } else { "notes" };
+            format!("Delete folder '{folder}' and {count} {noun} inside it? This cannot be undone.")
+        } else {
+            format!("Delete folder '{folder}'? This cannot be undone.")
+        };
+        let target = folder.to_owned();
+        self.style_modal_card(div().id("confirm-delete-folder-card"), 460.0)
+            .gap(px(10.0))
+            .p(px(20.0))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.foreground)
+                    .child("Delete folder?"),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child(message),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .pt(px(4.0))
+                    .child(self.styled_button(
+                        "cancel-delete-folder",
+                        "Cancel",
+                        ButtonTone::Secondary,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.overlay = Overlay::None;
+                            this.pending_focus = Some(this.note_focus_target());
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.styled_button(
+                        "confirm-delete-folder",
+                        "Delete folder",
+                        ButtonTone::Danger,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.delete_folder(&target, cx);
                         }),
                     )),
             )
@@ -10299,12 +10427,75 @@ enum FileTreeLeaf {
 }
 
 impl FileTreeLeaf {
-    fn sort_key(&self) -> (String, String) {
+    fn title_and_path(&self) -> (&str, &str) {
         match self {
-            Self::Note { path, title, .. } => (title.to_lowercase(), path.as_str().to_lowercase()),
-            Self::External { path, title, .. } => (title.to_lowercase(), path.to_lowercase()),
+            Self::Note { path, title, .. } => (title.as_str(), path.as_str()),
+            Self::External { path, title, .. } => (title.as_str(), path.as_str()),
         }
     }
+
+    fn cmp_natural(&self, other: &Self) -> std::cmp::Ordering {
+        let (left_title, left_path) = self.title_and_path();
+        let (right_title, right_path) = other.title_and_path();
+        natural_cmp(left_title, right_title).then_with(|| natural_cmp(left_path, right_path))
+    }
+}
+
+fn natural_cmp(left: &str, right: &str) -> std::cmp::Ordering {
+    let mut left_rest = left;
+    let mut right_rest = right;
+
+    while !left_rest.is_empty() && !right_rest.is_empty() {
+        let left_is_digit = left_rest.as_bytes().first().is_some_and(u8::is_ascii_digit);
+        let right_is_digit = right_rest
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_digit);
+
+        if left_is_digit && right_is_digit {
+            let left_len = left_rest.bytes().take_while(u8::is_ascii_digit).count();
+            let right_len = right_rest.bytes().take_while(u8::is_ascii_digit).count();
+            let (left_run, next_left) = left_rest.split_at(left_len);
+            let (right_run, next_right) = right_rest.split_at(right_len);
+
+            let left_trimmed = left_run.trim_start_matches('0');
+            let right_trimmed = right_run.trim_start_matches('0');
+            let ordering = left_trimmed
+                .len()
+                .cmp(&right_trimmed.len())
+                .then_with(|| left_trimmed.cmp(right_trimmed))
+                .then_with(|| left_run.len().cmp(&right_run.len()));
+            if ordering != std::cmp::Ordering::Equal {
+                return ordering;
+            }
+            left_rest = next_left;
+            right_rest = next_right;
+        } else {
+            let mut left_chars = left_rest.chars();
+            let mut right_chars = right_rest.chars();
+            let Some(lc) = left_chars.next() else {
+                break;
+            };
+            let Some(rc) = right_chars.next() else {
+                break;
+            };
+            let ordering = lc.to_lowercase().cmp(rc.to_lowercase());
+            if ordering != std::cmp::Ordering::Equal {
+                return ordering;
+            }
+            left_rest = left_chars.as_str();
+            right_rest = right_chars.as_str();
+        }
+    }
+
+    left_rest
+        .len()
+        .cmp(&right_rest.len())
+        .then_with(|| left.cmp(right))
+}
+
+fn is_hidden_vault_path(path: &str) -> bool {
+    path.split('/').any(|segment| segment.starts_with('.'))
 }
 
 fn collect_ancestor_folders(dir_path: &str, out: &mut BTreeSet<String>) {
@@ -10342,11 +10533,7 @@ fn flatten_folder_node(
     rows: &mut Vec<FileTreeRow>,
 ) {
     let mut subfolders: Vec<(&String, &FolderTreeNode)> = node.subfolders.iter().collect();
-    subfolders.sort_by(|(left, _), (right, _)| {
-        left.to_lowercase()
-            .cmp(&right.to_lowercase())
-            .then_with(|| left.cmp(right))
-    });
+    subfolders.sort_by(|(left, _), (right, _)| natural_cmp(left, right));
     for (name, child) in subfolders {
         let folder_path = if prefix.is_empty() {
             name.clone()
@@ -10365,7 +10552,7 @@ fn flatten_folder_node(
         }
     }
     let mut files: Vec<&FileTreeLeaf> = node.files.iter().collect();
-    files.sort_by_key(|leaf| leaf.sort_key());
+    files.sort_by(|left, right| left.cmp_natural(right));
     for leaf in files {
         rows.push(match leaf {
             FileTreeLeaf::Note { path, note, title } => FileTreeRow::Note {
@@ -10398,12 +10585,18 @@ fn build_file_tree_rows(
 ) -> Vec<FileTreeRow> {
     let mut root = FolderTreeNode::default();
     for (path, note, title) in notes {
+        if is_hidden_vault_path(path.as_str()) {
+            continue;
+        }
         let parent = path.parent().unwrap_or_default().to_owned();
         ensure_folder_node(&mut root, &parent)
             .files
             .push(FileTreeLeaf::Note { path, note, title });
     }
     for (path, note, title, canvas) in externals {
+        if is_hidden_vault_path(&path) {
+            continue;
+        }
         let parent = std::path::Path::new(&path)
             .parent()
             .map(|dir| dir.to_string_lossy().replace('\\', "/"))
@@ -10418,6 +10611,9 @@ fn build_file_tree_rows(
             });
     }
     for folder in created_folders {
+        if is_hidden_vault_path(folder) {
+            continue;
+        }
         let _ = ensure_folder_node(&mut root, folder);
     }
     let mut rows = Vec::new();
@@ -10452,6 +10648,7 @@ fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         | Overlay::FileMenu(_)
         | Overlay::SidebarMenu(_)
         | Overlay::ConfirmDelete(_)
+        | Overlay::ConfirmDeleteFolder(_)
         | Overlay::Recovery
         | Overlay::Help => Some(FocusTarget::Workspace),
         Overlay::Slides => Some(FocusTarget::Slides),
@@ -10468,9 +10665,9 @@ mod tests {
         CoreCommand, DialogMode, ExternalKind, FileTreeCacheKey, FileTreeRow, FocusTarget,
         IndexCacheKey, NoteId, NotePath, Overlay, PaletteAction, PaletteCacheKey, PaletteEntry,
         PaletteMode, SearchCacheKey, VaultCacheKey, build_file_tree_rows, collect_preview_notes,
-        core_command_for, external_kind, focus_target_for_view, fuzzy_score, overlay_focus_target,
-        plugin_panel_epoch_matches, prune_plugin_input_maps, rank_command_entries,
-        resolve_file_selection,
+        core_command_for, external_kind, focus_target_for_view, fuzzy_score, is_hidden_vault_path,
+        natural_cmp, overlay_focus_target, plugin_panel_epoch_matches, prune_plugin_input_maps,
+        rank_command_entries, resolve_file_selection,
     };
 
     #[test]
@@ -10735,6 +10932,10 @@ mod tests {
             Some(FocusTarget::Workspace)
         );
         assert_eq!(
+            overlay_focus_target(&Overlay::ConfirmDeleteFolder("projects".to_owned())),
+            Some(FocusTarget::Workspace)
+        );
+        assert_eq!(
             overlay_focus_target(&Overlay::Dialog(DialogMode::NewNoteIn("notes".to_owned()))),
             Some(FocusTarget::Dialog)
         );
@@ -10840,5 +11041,95 @@ mod tests {
             ..key_a
         };
         assert_ne!(key_a, key_b);
+    }
+
+    #[test]
+    fn natural_cmp_orders_numbered_folders_and_leading_zeros_naturally() {
+        let mut names = vec![
+            "10 - Archiv",
+            "Excalidraw",
+            "2 - Notes",
+            "9 - System",
+            "1 - Inbox",
+        ];
+        names.sort_by(|left, right| natural_cmp(left, right));
+        assert_eq!(
+            names,
+            vec![
+                "1 - Inbox",
+                "2 - Notes",
+                "9 - System",
+                "10 - Archiv",
+                "Excalidraw",
+            ]
+        );
+
+        assert_eq!(
+            natural_cmp("note2.md", "note10.md"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(natural_cmp("note02", "note10"), std::cmp::Ordering::Less);
+        assert_eq!(natural_cmp("note2", "note02"), std::cmp::Ordering::Less);
+        assert_eq!(
+            natural_cmp(
+                "item 999999999999999999999999",
+                "item 1000000000000000000000000"
+            ),
+            std::cmp::Ordering::Less
+        );
+    }
+
+    #[test]
+    fn build_file_tree_rows_sorts_naturally_and_hides_dot_paths() {
+        let make_note = |raw: &str, title: &str| {
+            let path = NotePath::parse(raw).unwrap();
+            let note = NoteId::from_path(&path);
+            (path, note, title.to_owned())
+        };
+        let notes = vec![
+            make_note("10 - Archiv/note10.md", "Note 10"),
+            make_note("10 - Archiv/note2.md", "Note 2"),
+            make_note("2 - Notes/beta.md", "Beta"),
+            make_note("9 - System/sys.md", "System"),
+            make_note("1 - Inbox/alpha.md", "Alpha"),
+            make_note("Excalidraw/sketch.md", "Sketch"),
+            make_note(".agents/secret.md", "Secret"),
+            make_note(".trash/deleted.md", "Deleted"),
+            make_note("1 - Inbox/.hidden.md", "Hidden"),
+        ];
+        let created = BTreeSet::from([".obsidian".to_owned(), "20 - Empty".to_owned()]);
+        let collapsed = HashSet::new();
+
+        assert!(is_hidden_vault_path(".agents/secret.md"));
+        assert!(is_hidden_vault_path("folder/.hidden.md"));
+        assert!(!is_hidden_vault_path("1 - Inbox/alpha.md"));
+
+        let rows = build_file_tree_rows(notes, Vec::new(), &created, &collapsed);
+        let summary: Vec<String> = rows
+            .iter()
+            .map(|row| match row {
+                FileTreeRow::Directory { name, .. } => format!("dir:{name}"),
+                FileTreeRow::Note { title, .. } | FileTreeRow::External { title, .. } => {
+                    format!("file:{title}")
+                }
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                "dir:1 - Inbox",
+                "file:Alpha",
+                "dir:2 - Notes",
+                "file:Beta",
+                "dir:9 - System",
+                "file:System",
+                "dir:10 - Archiv",
+                "file:Note 2",
+                "file:Note 10",
+                "dir:20 - Empty",
+                "dir:Excalidraw",
+                "file:Sketch",
+            ]
+        );
     }
 }

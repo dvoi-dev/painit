@@ -1095,6 +1095,69 @@ impl Session {
         Ok(())
     }
 
+    /// Deletes a folder and all notes and attachments inside it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] without an open vault,
+    /// [`SessionError::DirtyDelete`] when any note inside the folder has
+    /// unsaved edits, [`SessionError::Backend`] when `path` is empty or the
+    /// directory cannot be removed, and [`SessionError::Index`] when the index
+    /// update fails.
+    pub fn delete_folder(&mut self, path: &str) -> Result<usize, SessionError> {
+        let normalized = path.trim_matches('/');
+        if normalized.is_empty() {
+            return Err(SessionError::Backend(
+                "folder path cannot be empty".to_owned(),
+            ));
+        }
+        let prefix = format!("{normalized}/");
+        let (root, affected_notes) = {
+            let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+            let root = context.vault.root().to_path_buf();
+            let notes: Vec<NoteId> = context
+                .index
+                .notes()
+                .filter(|indexed| indexed.path().as_str().starts_with(&prefix))
+                .map(|indexed| indexed.id().clone())
+                .collect();
+            (root, notes)
+        };
+        for note_id in &affected_notes {
+            if self.is_dirty(note_id) {
+                return Err(SessionError::DirtyDelete(note_id.clone()));
+            }
+        }
+        self.backend
+            .delete_folder(&root, normalized)
+            .map_err(SessionError::Backend)?;
+        if let Some(context) = self.vault.as_mut() {
+            for note_id in &affected_notes {
+                context.index.remove_note(note_id)?;
+                let _draft = context.drafts.remove(note_id);
+                let _forgotten = context.conflicts.forget(note_id);
+            }
+            let affected_attachments: Vec<String> = context
+                .index
+                .attachments()
+                .filter(|attachment| attachment.starts_with(&prefix))
+                .map(ToOwned::to_owned)
+                .collect();
+            for attachment in affected_attachments {
+                let _removed = context.index.remove_attachment(&attachment);
+            }
+        }
+        for note_id in &affected_notes {
+            let tabs = self.workspace.find_tabs_by_note(note_id);
+            for tab in tabs {
+                let _closed = self.workspace.close_tab(tab);
+            }
+        }
+        let removed_count = affected_notes.len();
+        self.status = format!("Deleted folder {normalized}");
+        Ok(removed_count)
+    }
+
     /// Renames a note and rewrites incoming `[[wikilinks]]` atomically.
     ///
     /// # Errors
@@ -2051,4 +2114,192 @@ fn unix_millis() -> u64 {
         .map_or(0, |duration| {
             u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use painit_core::{
+        CommandId, ContentDigest, Document, Note, NoteContent, NoteFileMetadata, NoteId, NotePath,
+        PluginId, UiEvent, UiPanel, Vault, VaultChangeBatch, VaultId, VaultIndex,
+    };
+
+    use super::{Session, SessionError, VaultSnapshot};
+    use crate::backend::{
+        ChangeFeed, PluginCatalog, PluginToggle, ThemeDefinition, UiBackend, VaultSettings,
+    };
+
+    #[derive(Debug, Default)]
+    struct MockBackend {
+        deleted_folders: Mutex<Vec<String>>,
+    }
+
+    #[derive(Debug)]
+    struct NoopFeed;
+
+    impl ChangeFeed for NoopFeed {
+        fn drain(&self) -> Result<VaultChangeBatch, String> {
+            Ok(VaultChangeBatch::default())
+        }
+
+        fn wait_changed(&self, _timeout: Duration) -> Result<VaultChangeBatch, String> {
+            Ok(VaultChangeBatch::default())
+        }
+
+        fn reseed_known_notes(&self, _notes: &[NotePath]) {}
+    }
+
+    impl UiBackend for MockBackend {
+        fn delete_folder(&self, _root: &Path, path: &str) -> Result<(), String> {
+            self.deleted_folders.lock().unwrap().push(path.to_owned());
+            Ok(())
+        }
+
+        fn create_vault(&self, _root: &Path) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn scan_vault(&self, _root: &Path) -> Result<Vec<NotePath>, String> {
+            Ok(Vec::new())
+        }
+
+        fn read_note(&self, _root: &Path, _path: &NotePath) -> Result<NoteContent, String> {
+            Err("not used".to_owned())
+        }
+
+        fn write_note(
+            &self,
+            _root: &Path,
+            _path: &NotePath,
+            content: &NoteContent,
+        ) -> Result<ContentDigest, String> {
+            Ok(content.digest())
+        }
+
+        fn rename_note(
+            &self,
+            _root: &Path,
+            _from: &NotePath,
+            _to: &NotePath,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn remove_note(&self, _root: &Path, _path: &NotePath) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn note_metadata(
+            &self,
+            _root: &Path,
+            _path: &NotePath,
+        ) -> Result<Option<NoteFileMetadata>, String> {
+            Ok(None)
+        }
+
+        fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, String> {
+            Ok(Arc::new(NoopFeed))
+        }
+
+        fn plugin_roots(&self, _vault_root: Option<&Path>) -> Vec<PathBuf> {
+            Vec::new()
+        }
+
+        fn discover_plugins(&self, _roots: &[PathBuf]) -> PluginCatalog {
+            PluginCatalog::default()
+        }
+
+        fn set_plugin_enabled(&self, _id: &PluginId, _toggle: PluginToggle) -> Result<(), String> {
+            Err("not available".to_owned())
+        }
+
+        fn run_plugin_command(&self, _id: &PluginId, _command: &CommandId) -> Result<(), String> {
+            Err("not available".to_owned())
+        }
+
+        fn render_plugin_panel(&self, _id: &PluginId) -> Result<UiPanel, String> {
+            Err("not available".to_owned())
+        }
+
+        fn dispatch_plugin_event(&self, _id: &PluginId, _event: &UiEvent) -> Result<(), String> {
+            Err("not available".to_owned())
+        }
+
+        fn theme_for(&self, _id: &PluginId) -> Result<ThemeDefinition, String> {
+            Err("not available".to_owned())
+        }
+    }
+
+    fn insert_note(index: &mut VaultIndex, raw_path: &str, body: &str) -> NoteId {
+        let path = NotePath::parse(raw_path).unwrap();
+        let note = Note::new(path.clone(), NoteContent::new(body));
+        let document = Document::parse(note.content().as_str(), path.title());
+        let id = note.id().clone();
+        index.upsert_note(&note, &document).unwrap();
+        id
+    }
+
+    #[test]
+    fn delete_folder_removes_notes_attachments_and_tabs_and_blocks_dirty_notes() {
+        let backend = Arc::new(MockBackend::default());
+        let mut session = Session::new(backend.clone());
+
+        let mut index = VaultIndex::new();
+        let alpha = insert_note(&mut index, "projects/alpha.md", "# Alpha\n");
+        let beta = insert_note(&mut index, "projects/sub/beta.md", "# Beta\n");
+        let other = insert_note(&mut index, "other.md", "# Other\n");
+        assert!(index.insert_attachment("projects/diagram.png"));
+        assert!(index.insert_attachment("assets/logo.png"));
+
+        let vault = Vault::new(
+            VaultId::new("vault:test").unwrap(),
+            PathBuf::from("/mock-vault"),
+        )
+        .unwrap();
+        session
+            .apply_snapshot(VaultSnapshot {
+                vault,
+                index,
+                plugins: PluginCatalog::default(),
+                settings: VaultSettings::default(),
+                diagnostics: Vec::new(),
+            })
+            .unwrap();
+
+        session.open_note(alpha.clone()).unwrap();
+        session.open_note(beta.clone()).unwrap();
+        session.open_note(other.clone()).unwrap();
+
+        assert!(session.set_note_content(&alpha, "unsaved edit".to_owned()));
+        let dirty_result = session.delete_folder("projects");
+        assert!(matches!(dirty_result, Err(SessionError::DirtyDelete(ref id)) if id == &alpha));
+        assert!(backend.deleted_folders.lock().unwrap().is_empty());
+        assert!(session.index().unwrap().contains(&alpha));
+
+        session.discard_draft(&alpha);
+        assert!(matches!(
+            session.delete_folder("/"),
+            Err(SessionError::Backend(_))
+        ));
+
+        let removed = session.delete_folder("/projects/").unwrap();
+        assert_eq!(removed, 2);
+        assert_eq!(
+            *backend.deleted_folders.lock().unwrap(),
+            vec!["projects".to_owned()]
+        );
+        let current_index = session.index().unwrap();
+        assert!(!current_index.contains(&alpha));
+        assert!(!current_index.contains(&beta));
+        assert!(current_index.contains(&other));
+        assert!(!current_index.contains_attachment("projects/diagram.png"));
+        assert!(current_index.contains_attachment("assets/logo.png"));
+        assert!(session.workspace().find_tabs_by_note(&alpha).is_empty());
+        assert!(session.workspace().find_tabs_by_note(&beta).is_empty());
+        assert_eq!(session.workspace().find_tabs_by_note(&other).len(), 1);
+        assert_eq!(session.status(), "Deleted folder projects");
+    }
 }
