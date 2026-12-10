@@ -64,6 +64,7 @@ fn a_widget_collapses_its_lines_to_one_row() {
         &widgets,
         &[],
         px(24.0),
+        &|_| px(24.0),
         px(600.0),
         16.0,
         &theme,
@@ -85,6 +86,7 @@ fn a_folded_block_is_not_a_widget() {
         &widgets,
         &[0, 1, 2, 3],
         px(24.0),
+        &|_| px(24.0),
         px(600.0),
         16.0,
         &Theme::default(),
@@ -98,4 +100,43 @@ fn widget_heights_are_positive() {
     let source = "```mermaid\nflowchart LR\n    A --> B\n```";
     let widget = detect(source, 99).remove(0);
     assert!(widget.height(px(600.0), 16.0, px(24.0), &Theme::default(), None) > px(0.0));
+}
+
+#[test]
+fn text_rows_keep_their_own_heights() {
+    let rows = layout(
+        &[0, 1, 2],
+        &[],
+        &[],
+        px(24.0),
+        &|line| if line == 1 { px(60.0) } else { px(24.0) },
+        px(600.0),
+        16.0,
+        &Theme::default(),
+        None,
+    );
+    let tops: Vec<Pixels> = rows.rows.iter().map(|row| row.top).collect();
+    assert_eq!(tops, vec![px(0.0), px(24.0), px(84.0)]);
+    assert_eq!(rows.row_at(px(70.0)), Some(1));
+}
+
+#[test]
+fn a_line_is_covered_by_its_own_row_or_the_widget_over_it() {
+    let source = "a\n```mermaid\nflowchart LR\n```\nb\nc";
+    let rows = layout(
+        &[0, 1, 2, 3, 4, 5],
+        &detect(source, 0),
+        &[],
+        px(24.0),
+        &|_| px(24.0),
+        px(600.0),
+        16.0,
+        &Theme::default(),
+        None,
+    );
+    let covering: Vec<Option<usize>> = (0..6).map(|line| rows.row_covering(line)).collect();
+    assert_eq!(
+        covering,
+        vec![Some(0), Some(1), Some(1), Some(1), Some(2), Some(3)]
+    );
 }

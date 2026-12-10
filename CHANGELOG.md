@@ -83,6 +83,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Live Preview now formats the note while you type. Headings have their own sizes, long lines wrap with hanging list indents, quotes, rules, nested lists, and fenced code get bars, guides, backgrounds, and syntax colours, and only the Markdown markers the caret or selection touches are revealed instead of the whole line. Clicking a checkbox toggles its task, and `Mod`+click opens a link (`http(s)` links open in the browser).
+- The right sidebar is now a set of panes behind an icon header (Outline, Backlinks, Outgoing links, Properties, and Plugins when a panel exists) instead of stacked cards. The outline highlights the section the caret is in, mention groups fold, and properties show an icon for their type. **Show backlinks**, **Show outline**, and **Show properties** open the matching pane.
+- The interface uses the bundled Inter faces and code uses an installed monospace family, so bold, italic, and code text no longer depend on the system font fallback. The status bar names the mode **Live Preview**, **Source**, or **Reading**.
 - Tabs no longer draw an accent underline or an unlabeled pin dot: the active tab is marked by its filled, outlined pill, pinned tabs show a pin icon, and a tab's right-click menu offers **Pin tab**/**Unpin tab**. The activity rail, sidebar, and pane headers now share their row heights and divider colour, so their lines meet.
 - The project, crates, binary, window app id, XDG directories, `.painit/` vault metadata folder, environment variables, and plugin WIT package were renamed from `dvoix` to `painit`; the GitHub remote URL is unchanged. The Painit logo (`assets/branding/painit-logo.svg`, with generated PNG sizes under `assets/icons/`) is now the README header mark and the X11 window icon.
 - GPUI now tracks Zed's split `zed-industries/gpui` repository at a pinned Git revision (`gpui` + `gpui_platform`) instead of the crates.io `0.2.2` release, matching the framework the Scoria theme port targets. [deny.toml](deny.toml) allows that Git source, and the workspace pins Rust `1.100` in `rust-toolchain.toml` for GPUI's MSRV.
@@ -128,6 +131,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Editor selection by mouse drag and `Shift`+movement keeps its anchor, revealing the caret scrolls to the caret's row instead of the first one, folded headings stay visible, and inline code and highlight backgrounds are painted.
+- Tabs with long titles truncate instead of growing under the right sidebar, where their close button could swallow clicks meant for the sidebar. File tree rows fill the sidebar width.
 - Vault rename link rewriting is now BOM-safe: `SplitDocument` reports the stripped leading UTF-8 BOM, Markdown link spans on the first line are shifted back to raw-content offsets, and `rewrite_line` aborts a note atomically when a span is out of bounds or splits a character instead of dropping prefix text.
 - `VaultStorage` now has a typed contract: non-UTF-8 notes report `VaultError::NotUtf8`, destination collisions report `VaultError::AlreadyExists` (with the target path), `MemoryStorage::remove` reports `NotFound`, and `MemoryStorage::rename` refuses to overwrite or rename onto itself.
 - Renaming a note now verifies the on-disk digest of the source and every affected backlink note before touching the filesystem, and open backlink drafts acknowledge the rewritten digest in the conflict tracker so the next save no longer reports a stale conflict.

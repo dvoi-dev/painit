@@ -393,6 +393,10 @@ pub const HEADER_HEIGHT: f32 = 40.;
 pub const SUBHEADER_HEIGHT: f32 = 30.;
 /// The height of one tab, before its strip padding.
 pub const TAB_HEIGHT: f32 = 34.;
+/// Narrowest a tab shrinks to when the strip is crowded.
+pub const TAB_MIN_WIDTH: f32 = 56.;
+/// Widest a tab grows before its title truncates.
+pub const TAB_MAX_WIDTH: f32 = 220.;
 /// The radius of a tab's top corners and its feet.
 pub const TAB_CURVE: f32 = 10.;
 /// The width of a sidebar.

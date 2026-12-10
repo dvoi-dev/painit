@@ -10,8 +10,8 @@
 //! Enter/Tab/Shift+Tab, and the formatting, table, and optional Vim commands
 //! all run against that core model while this module owns shaping and painting.
 //!
-//! Away from the caret line the editor can render Live Preview text through
-//! [`crate::editor_preview`], hide folded heading and list bodies through
+//! The editor renders Live Preview text through [`crate::editor_preview`],
+//! shapes and wraps it through [`crate::editor_line`], can hide folded heading and list bodies through
 //! [`crate::editor_fold`], and draw an optional line-number gutter,
 //! indentation guides, and right-to-left alignment from `.painit/app.json`.
 
@@ -20,19 +20,25 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight,
+    App, BorderStyle, Bounds, Context, Corners, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font,
     GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, SharedString, StrikethroughStyle,
-    Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*,
-    px, relative, size,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Style, TextRun,
+    TransformationMatrix, UTF16Selection, Window, actions, div, fill, point, prelude::*, px, quad,
+    relative, size,
 };
 use painit_core::CursorPosition;
 use painit_core::text::EditKind;
 
 use crate::editor_fold::{FoldOptions, Foldable, Folds};
-use crate::editor_preview::{self, EditorChrome, PreviewLine, PreviewRequest};
+use crate::editor_line::{
+    BaseMetrics, EditorLine, FoldState, LineKey, LineMetrics, LinePosition, RowGuess, ShapeContext,
+};
+use crate::editor_preview::{
+    self, EditorChrome, LineContext, LineKind, PreviewRequest, indent_columns,
+};
 use crate::editor_widgets;
+use crate::icons::IconName;
 use crate::preview::EmbedResolver;
 use crate::theme::{FONT_TEXT, FONT_UI_SMALL, LINE_HEIGHT_NORMAL, Theme};
 
@@ -116,6 +122,11 @@ pub enum TextAreaEvent {
     Submitted {
         /// Current content.
         content: String,
+    },
+    /// A link was followed with the platform modifier and a click.
+    LinkActivated {
+        /// The link target as written in the note.
+        target: String,
     },
 }
 
@@ -401,153 +412,9 @@ impl<T> LineSlotCache<T> {
     }
 }
 
-/// Shaping parameters that invalidate cached [`gpui::ShapedLine`] entries when changed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ShapeStyle {
-    font: Font,
-    font_size: Pixels,
-    foreground: Hsla,
-}
-
-/// One shaped editor row plus the map back to its source line.
-#[derive(Debug, Clone)]
-struct ShapedEditorLine {
-    line: gpui::ShapedLine,
-    /// Display byte boundary to source byte offset, one longer than the text.
-    source_cols: Vec<usize>,
-    /// Whether the line's first strong character is right-to-left.
-    rtl: bool,
-}
-
-impl ShapedEditorLine {
-    fn display_index(&self, source_col: usize) -> usize {
-        if self.source_cols.is_empty() {
-            return 0;
-        }
-        self.source_cols
-            .partition_point(|&column| column <= source_col)
-            .saturating_sub(1)
-            .min(self.line.len())
-    }
-
-    fn source_index(&self, display_col: usize) -> usize {
-        self.source_cols
-            .get(display_col.min(self.line.len()))
-            .copied()
-            .unwrap_or(0)
-    }
-
-    fn x_for_source(&self, source_col: usize) -> Pixels {
-        self.line.x_for_index(self.display_index(source_col))
-    }
-
-    fn source_for_x(&self, x: Pixels) -> usize {
-        let display = self.line.index_for_x(x).unwrap_or(self.line.len());
-        self.source_index(display)
-    }
-}
-
-fn shape_editor_line(
-    window: &mut Window,
-    preview: &PreviewLine,
-    font: &Font,
-    font_size: Pixels,
-    colors: &TextAreaColors,
-) -> ShapedEditorLine {
-    let mut runs = Vec::with_capacity(preview.spans.len().max(1));
-    if preview.text.is_empty() {
-        runs.push(TextRun {
-            len: 0,
-            font: font.clone(),
-            color: colors.foreground,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        });
-    } else if preview.spans.is_empty() {
-        runs.push(TextRun {
-            len: preview.text.len(),
-            font: font.clone(),
-            color: colors.foreground,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        });
-    } else {
-        for span in &preview.spans {
-            let style = span.style;
-            let mut run_font = font.clone();
-            if style.bold || style.heading > 0 {
-                run_font.weight = FontWeight::BOLD;
-            }
-            if style.italic {
-                run_font.style = FontStyle::Italic;
-            }
-            let color = style_color(style, colors);
-            let background_color = if style.code {
-                Some(colors.code_background)
-            } else {
-                style.highlight.map(|color| highlight_color(color, colors))
-            };
-            let underline = style.link.then_some(UnderlineStyle {
-                thickness: px(1.0),
-                color: Some(colors.link),
-                wavy: false,
-            });
-            let strikethrough = style.strike.then_some(StrikethroughStyle {
-                thickness: px(1.0),
-                color: Some(colors.muted),
-            });
-            runs.push(TextRun {
-                len: span.len,
-                font: run_font,
-                color,
-                background_color,
-                underline,
-                strikethrough,
-            });
-        }
-    }
-    let line = window.text_system().shape_line(
-        SharedString::from(preview.text.clone()),
-        font_size,
-        &runs,
-        None,
-    );
-    ShapedEditorLine {
-        line,
-        source_cols: preview.source_cols.clone(),
-        rtl: editor_preview::is_rtl_line(&preview.text),
-    }
-}
-
-fn style_color(style: editor_preview::PreviewStyle, colors: &TextAreaColors) -> Hsla {
-    if style.heading > 0 {
-        colors.heading
-    } else if style.code {
-        colors.code
-    } else if style.link || style.tag {
-        colors.link
-    } else if style.dim {
-        colors.faint
-    } else if style.strike {
-        colors.muted
-    } else {
-        colors.foreground
-    }
-}
-
-fn highlight_color(color: painit_core::markdown::HighlightColor, colors: &TextAreaColors) -> Hsla {
-    use painit_core::markdown::HighlightColor;
-    match color {
-        HighlightColor::Red => colors.danger.opacity(0.35),
-        HighlightColor::Orange => colors.warning.opacity(0.35),
-        HighlightColor::Yellow => colors.warning.opacity(0.25),
-        HighlightColor::Green => colors.success.opacity(0.30),
-        HighlightColor::Blue => colors.info.opacity(0.30),
-        HighlightColor::Purple => colors.link.opacity(0.30),
-    }
-}
+/// How many lines one frame may shape just to learn their height. Longer
+/// documents start with estimates and settle over the next frames.
+const MAX_MEASURED_LINES: usize = 600;
 
 /// Text state rendered by the custom GPUI element.
 ///
@@ -555,7 +422,7 @@ fn highlight_color(color: painit_core::markdown::HighlightColor, colors: &TextAr
 /// [`painit_core::text::TextBuffer`]; this wrapper adds the shaped-line
 /// cache, input mode, IME preedit state, and reveal request the view needs.
 #[derive(Debug)]
-struct TextBuffer<L = ShapedEditorLine> {
+struct TextBuffer<L = Rc<EditorLine>> {
     core: painit_core::text::TextBuffer,
     shaped_cache: LineSlotCache<L>,
     mode: InputMode,
@@ -590,10 +457,15 @@ impl<L> TextBuffer<L> {
         self.core.anchor
     }
 
+    /// Moves the caret and leaves the selection anchor where it is.
     fn set_cursor_offset(&mut self, offset: usize) {
-        let offset = self.floor_boundary(offset);
-        self.core.head = offset;
-        self.core.anchor = offset;
+        self.core.head = self.floor_boundary(offset);
+    }
+
+    /// Moves the caret and drops the selection.
+    fn collapse_to(&mut self, offset: usize) {
+        self.set_cursor_offset(offset);
+        self.core.anchor = self.core.head;
     }
 
     fn set_anchor_offset(&mut self, offset: usize) {
@@ -897,7 +769,7 @@ pub struct TextArea {
     font_size: Pixels,
     line_height: Pixels,
     indent: String,
-    shape_style: Option<ShapeStyle>,
+    font: Font,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
     generation: u64,
@@ -909,7 +781,12 @@ pub struct TextArea {
     folds: Folds,
     foldables: Vec<Foldable>,
     visible_lines: Vec<usize>,
-    active_line: Option<usize>,
+    contexts: Vec<LineContext>,
+    /// The caret offset vertical movement left behind and the pixel column
+    /// it aims for, so crossing a short line does not lose the column.
+    goal: Option<(usize, Pixels)>,
+    /// Whether every height in `rows` was measured rather than estimated.
+    layout_settled: bool,
     widgets: Vec<editor_widgets::Widget>,
     rows: editor_widgets::Rows,
     theme: Theme,
@@ -952,7 +829,7 @@ impl TextArea {
             font_size,
             line_height,
             indent: "    ".to_owned(),
-            shape_style: None,
+            font: gpui::font(crate::fonts::UI_FONT),
             last_bounds: None,
             is_selecting: false,
             generation: 0,
@@ -967,7 +844,9 @@ impl TextArea {
             folds: Folds::default(),
             foldables: Vec::new(),
             visible_lines: vec![0],
-            active_line: None,
+            contexts: vec![LineContext::default()],
+            goal: None,
+            layout_settled: true,
             widgets: Vec::new(),
             rows: editor_widgets::Rows::default(),
             theme: Theme::default(),
@@ -1049,7 +928,6 @@ impl TextArea {
             vim.reset();
         }
         self.refresh_folds();
-        self.active_line = None;
         cx.notify();
     }
 
@@ -1076,7 +954,6 @@ impl TextArea {
         if self.colors != colors {
             self.colors = colors;
             self.buffer.shaped_cache.invalidate_all();
-            self.shape_style = None;
             cx.notify();
         }
     }
@@ -1085,6 +962,7 @@ impl TextArea {
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         if self.theme != theme {
             self.theme = theme;
+            self.buffer.shaped_cache.invalidate_all();
             self.rows = editor_widgets::Rows::default();
             cx.notify();
         }
@@ -1112,7 +990,6 @@ impl TextArea {
             self.font_size = font_size;
             self.line_height = line_height;
             self.buffer.shaped_cache.invalidate_all();
-            self.shape_style = None;
             cx.notify();
         }
     }
@@ -1128,7 +1005,6 @@ impl TextArea {
         if self.chrome != chrome {
             self.chrome = chrome;
             self.buffer.shaped_cache.invalidate_all();
-            self.active_line = None;
             cx.notify();
         }
     }
@@ -1145,7 +1021,6 @@ impl TextArea {
         if self.live_preview != enabled {
             self.live_preview = enabled;
             self.buffer.shaped_cache.invalidate_all();
-            self.active_line = None;
             cx.notify();
         }
     }
@@ -1162,7 +1037,6 @@ impl TextArea {
             self.fold_options = options;
             self.refresh_folds();
             self.buffer.shaped_cache.invalidate_all();
-            self.active_line = None;
             cx.notify();
         }
     }
@@ -1173,7 +1047,6 @@ impl TextArea {
             self.rebuild_visible_lines();
             self.reveal_caret_row();
             self.buffer.shaped_cache.invalidate_all();
-            self.active_line = None;
             cx.notify();
         }
     }
@@ -1184,7 +1057,6 @@ impl TextArea {
         self.rebuild_visible_lines();
         self.reveal_caret_row();
         self.buffer.shaped_cache.invalidate_all();
-        self.active_line = None;
         cx.notify();
     }
 
@@ -1193,11 +1065,15 @@ impl TextArea {
         self.folds.unfold_all();
         self.rebuild_visible_lines();
         self.buffer.shaped_cache.invalidate_all();
-        self.active_line = None;
         cx.notify();
     }
 
     fn refresh_folds(&mut self) {
+        self.contexts = if self.buffer.mode == InputMode::MultiLine {
+            editor_preview::line_contexts(self.buffer.content())
+        } else {
+            Vec::new()
+        };
         self.foldables = crate::editor_fold::foldables(self.buffer.content(), self.fold_options);
         self.folds.reconcile(&self.foldables);
         self.rebuild_visible_lines();
@@ -1212,27 +1088,174 @@ impl TextArea {
         self.rows = editor_widgets::Rows::default();
     }
 
+    /// The selection while it should reveal Markdown markers: as long as the
+    /// editor has focus, or keeps a selection such as a search match.
+    fn revealed_selection(&self, window: &Window) -> Option<Range<usize>> {
+        let selection = self.selection_range();
+        (self.is_focused(window) || !selection.is_empty()).then_some(selection)
+    }
+
+    fn line_key(&self, line: usize, revealed: Option<&Range<usize>>, folded: &[usize]) -> LineKey {
+        let context = self.contexts.get(line).cloned().unwrap_or_default();
+        let request = if !self.live_preview {
+            PreviewRequest::Source
+        } else if let Some(selection) = revealed {
+            let (first, start) = self.buffer.line_column(selection.start);
+            let (last, end) = self.buffer.line_column(selection.end);
+            let in_block = context
+                .block
+                .is_some_and(|(from, to)| first <= to && last >= from);
+            if (first..=last).contains(&line) {
+                PreviewRequest::LiveActive {
+                    start: if line == first { start } else { 0 },
+                    end: if line == last {
+                        end
+                    } else {
+                        self.buffer.line_str(line).len()
+                    },
+                }
+            } else if in_block && context.kind.is_code() {
+                PreviewRequest::LiveBlock
+            } else {
+                PreviewRequest::Live
+            }
+        } else {
+            PreviewRequest::Live
+        };
+        LineKey {
+            request,
+            context,
+            folded: if folded.binary_search(&line).is_ok() {
+                FoldState::Folded
+            } else {
+                FoldState::Open
+            },
+            position: if line == 0 {
+                LinePosition::First
+            } else {
+                LinePosition::Later
+            },
+        }
+    }
+
+    const fn base_metrics(&self) -> BaseMetrics {
+        BaseMetrics {
+            font_size: self.font_size,
+            line_height: self.line_height,
+        }
+    }
+
+    /// The width text wraps at inside a column of `width`.
+    fn wrap_width(&self, width: Pixels) -> Option<Pixels> {
+        (self.buffer.mode == InputMode::MultiLine).then_some(width)
+    }
+
+    /// The shaped form of `line`, from the cache when it is still current.
+    fn shaped_line(
+        &mut self,
+        line: usize,
+        key: LineKey,
+        width: Pixels,
+        window: &Window,
+    ) -> Rc<EditorLine> {
+        let width = self.wrap_width(width);
+        if let Some(cached) = self.buffer.shaped_cache.get(line)
+            && cached.matches(&key, width)
+        {
+            return Rc::clone(cached);
+        }
+        let shaped = Rc::new(EditorLine::shape(
+            self.buffer.line_str(line),
+            key,
+            &ShapeContext {
+                text_font: &self.font,
+                base: self.base_metrics(),
+                colors: &self.colors,
+                theme: &self.theme,
+                width,
+            },
+            window,
+        ));
+        self.buffer.shaped_cache.set(line, Rc::clone(&shaped));
+        shaped
+    }
+
     /// Rescans the buffer for Live Preview widgets and lays the visible rows
-    /// out for `width`. Rows are rebuilt every frame: the caret line decides
-    /// which blocks are widgets, and a widget's height depends on the width.
-    fn rebuild_rows(&mut self, width: Pixels) {
-        let active_line = self.buffer.line_column(self.buffer.cursor()).0;
+    /// out for `width`. Rows are rebuilt every frame: the selection decides
+    /// which blocks are widgets, and every height depends on the width.
+    fn rebuild_rows(&mut self, width: Pixels, window: &Window) {
+        let revealed = self.revealed_selection(window);
+        let active_line = if revealed.is_some() {
+            self.buffer.line_column(self.buffer.cursor()).0
+        } else {
+            usize::MAX
+        };
         self.widgets = if self.live_preview {
             editor_widgets::detect(self.buffer.content(), active_line)
         } else {
             Vec::new()
         };
         let folded = self.folds.folded_lines(&self.foldables);
+        let base = self.base_metrics();
+        let mut heights = vec![self.line_height; self.buffer.line_count()];
+        let mut budget = MAX_MEASURED_LINES;
+        let visible = std::mem::take(&mut self.visible_lines);
+        let mut widgets = self
+            .widgets
+            .iter()
+            .map(|widget| (widget.start, widget.end))
+            .peekable();
+        let mut plain = Vec::with_capacity(visible.len());
+        for &line in &visible {
+            while widgets.peek().is_some_and(|(_, end)| *end < line) {
+                widgets.next();
+            }
+            if widgets.peek().is_none_or(|(start, _)| *start > line) {
+                plain.push(line);
+            }
+        }
+        drop(widgets);
+        for line in plain {
+            let key = self.line_key(line, revealed.as_ref(), &folded);
+            let wrap = self.wrap_width(width);
+            let current = self
+                .buffer
+                .shaped_cache
+                .get(line)
+                .filter(|cached| cached.matches(&key, wrap))
+                .map(|cached| cached.height());
+            let height = if let Some(height) = current {
+                height
+            } else {
+                let source = self.buffer.line_str(line);
+                let metrics = LineMetrics::of(source, &key, base);
+                let guess = wrap.map_or(RowGuess::Exact(1), |width| metrics.guess(source, width));
+                match guess {
+                    RowGuess::Exact(rows) => metrics.height(rows),
+                    RowGuess::Estimate(rows) if budget == 0 => metrics.height(rows),
+                    RowGuess::Estimate(_) => {
+                        budget = budget.saturating_sub(1);
+                        self.shaped_line(line, key, width, window).height()
+                    }
+                }
+            };
+            if let Some(slot) = heights.get_mut(line) {
+                *slot = height;
+            }
+        }
+        self.visible_lines = visible;
         self.rows = editor_widgets::layout(
             &self.visible_lines,
             &self.widgets,
-            &folded,
+            &[],
             self.line_height,
+            &|line| heights.get(line).copied().unwrap_or(base.line_height),
             width.max(px(1.0)),
             f32::from(self.font_size),
             &self.theme,
             self.embed_source.as_deref(),
         );
+        self.layout_settled = budget > 0;
     }
 
     fn row_of_line(&self, line: usize) -> Option<usize> {
@@ -1269,6 +1292,28 @@ impl TextArea {
         self.rows.row_covering(line)
     }
 
+    /// Opens the closed fold that hides the caret's line, if any.
+    fn open_fold_over_caret(&mut self) {
+        let line = self.buffer.line_column(self.buffer.cursor()).0;
+        if self.visible_lines.binary_search(&line).is_ok() {
+            return;
+        }
+        let covering = self
+            .foldables
+            .iter()
+            .filter(|foldable| {
+                foldable.line < line
+                    && foldable.end >= line
+                    && self.folds.is_folded(&self.foldables, foldable.line)
+            })
+            .max_by_key(|foldable| foldable.line)
+            .map(|foldable| foldable.line);
+        if let Some(line) = covering {
+            self.folds.unfold(&self.foldables, line);
+            self.rebuild_visible_lines();
+        }
+    }
+
     /// Moves the caret to the fold start when a closed fold swallowed it.
     fn reveal_caret_row(&mut self) {
         let line = self.buffer.line_column(self.buffer.cursor()).0;
@@ -1282,8 +1327,7 @@ impl TextArea {
             .max_by_key(|foldable| foldable.line)
             .map(|foldable| foldable.line)
             .unwrap_or(line);
-        self.buffer
-            .set_cursor_offset(self.buffer.line_start_for(start));
+        self.buffer.collapse_to(self.buffer.line_start_for(start));
     }
 
     fn apply_vim_view(&mut self, view: painit_core::text::View, cx: &mut Context<Self>) {
@@ -1680,7 +1724,6 @@ impl TextArea {
 
     fn emit_changed(&mut self, cx: &mut Context<Self>) {
         self.refresh_folds();
-        self.active_line = None;
         cx.emit(TextAreaEvent::Changed {
             generation: self.generation,
         });
@@ -1751,6 +1794,16 @@ impl TextArea {
                 }
             }
             InputMode::MultiLine => {
+                if let Some((target, x)) = self.visual_vertical_target(direction) {
+                    self.buffer.set_cursor_offset(target);
+                    if selection == SelectionMode::Move {
+                        self.buffer.set_anchor_offset(self.buffer.cursor());
+                    }
+                    self.goal = Some((self.buffer.cursor(), x));
+                    self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+                    cx.notify();
+                    return;
+                }
                 let (line, column) = self.buffer.line_column(self.buffer.cursor());
                 let target_line = if direction == VerticalDirection::Up {
                     line.saturating_sub(1)
@@ -1772,10 +1825,66 @@ impl TextArea {
         cx.notify();
     }
 
+    /// The offset one visual row away from the caret, and the pixel column
+    /// the movement keeps. `None` when the rows around it are not laid out.
+    fn visual_vertical_target(&self, direction: VerticalDirection) -> Option<(usize, Pixels)> {
+        let cursor = self.buffer.cursor();
+        let (line, column) = self.buffer.line_column(cursor);
+        let shaped = self.buffer.shaped_cache.get(line)?;
+        let x = self
+            .goal
+            .filter(|(offset, _)| *offset == cursor)
+            .map_or_else(|| shaped.point_of_source(column).x, |(_, x)| x);
+        let visual = shaped.row_of_source(column);
+        let within = match direction {
+            VerticalDirection::Up => visual.checked_sub(1),
+            VerticalDirection::Down => Some(visual + 1).filter(|row| *row < shaped.row_count()),
+        };
+        if let Some(visual) = within {
+            let start = self.buffer.line_start_for(line);
+            return Some((start + shaped.source_at_row(visual, x), x));
+        }
+        let row = self.row_of_line(line)?;
+        let row = match direction {
+            VerticalDirection::Up => row.checked_sub(1)?,
+            VerticalDirection::Down => row + 1,
+        };
+        let row = self.rows.rows.get(row)?;
+        if let Some(widget) = row.widget.and_then(|widget| self.widgets.get(widget)) {
+            // Stepping onto a widget opens its source at the near edge.
+            let edge = match direction {
+                VerticalDirection::Up => widget.end,
+                VerticalDirection::Down => widget.start,
+            };
+            return Some((self.buffer.line_start_for(edge), x));
+        }
+        let target = self.buffer.shaped_cache.get(row.line)?;
+        let visual = match direction {
+            VerticalDirection::Up => target.row_count().saturating_sub(1),
+            VerticalDirection::Down => 0,
+        };
+        let start = self.buffer.line_start_for(row.line);
+        Some((start + target.source_at_row(visual, x), x))
+    }
+
+    /// First and last offset of the visual row the caret is on.
+    fn visual_row_ends(&self) -> (usize, usize) {
+        let (line, column) = self.buffer.line_column(self.buffer.cursor());
+        let bounds = self.buffer.line_bounds(self.buffer.cursor());
+        self.buffer
+            .shaped_cache
+            .get(line)
+            .filter(|shaped| shaped.row_count() > 1)
+            .map_or(bounds, |shaped| {
+                let (start, end) = shaped.row_ends(shaped.row_of_source(column));
+                (bounds.0 + start, (bounds.0 + end).min(bounds.1))
+            })
+    }
+
     fn move_home(&mut self, selection: SelectionMode, cx: &mut Context<Self>) {
         let target = match self.buffer.mode {
             InputMode::SingleLine => 0,
-            InputMode::MultiLine => self.buffer.line_bounds(self.buffer.cursor()).0,
+            InputMode::MultiLine => self.visual_row_ends().0,
         };
         self.buffer.set_cursor_offset(target);
         if selection == SelectionMode::Move {
@@ -1788,7 +1897,7 @@ impl TextArea {
     fn move_end(&mut self, selection: SelectionMode, cx: &mut Context<Self>) {
         let target = match self.buffer.mode {
             InputMode::SingleLine => self.buffer.content().len(),
-            InputMode::MultiLine => self.buffer.line_bounds(self.buffer.cursor()).1,
+            InputMode::MultiLine => self.visual_row_ends().1,
         };
         self.buffer.set_cursor_offset(target);
         if selection == SelectionMode::Move {
@@ -1953,6 +2062,20 @@ impl TextArea {
                 return;
             }
         }
+        if let Some(target) = event
+            .modifiers
+            .secondary(cx)
+            .then(|| self.hit_line(event.position, EditorLine::link_at))
+            .flatten()
+        {
+            let target = target.to_owned();
+            cx.emit(TextAreaEvent::LinkActivated { target });
+            return;
+        }
+        if let Some(state) = self.task_state_at(event.position) {
+            self.toggle_task(state, cx);
+            return;
+        }
         self.is_selecting = true;
         let offset = self.offset_for_position(event.position);
         self.buffer.set_cursor_offset(offset);
@@ -1978,6 +2101,42 @@ impl TextArea {
             self.buffer.reveal = RevealRequest::EnsureCaretVisible;
             cx.notify();
         }
+    }
+
+    /// Asks the shaped line under a window position about that point.
+    fn hit_line<'a, T>(
+        &'a self,
+        position: Point<Pixels>,
+        ask: impl FnOnce(&'a EditorLine, Point<Pixels>) -> Option<T>,
+    ) -> Option<T> {
+        let bounds = self.last_bounds?;
+        let row = self.rows.row_at(position.y - bounds.top())?;
+        let row = self.rows.rows.get(row).filter(|row| row.widget.is_none())?;
+        let line = self.buffer.shaped_cache.get(row.line)?;
+        ask(line, line_point(line, row, position, self.chrome, bounds))
+    }
+
+    /// The source offset of the state character of the checkbox at `position`.
+    fn task_state_at(&self, position: Point<Pixels>) -> Option<usize> {
+        let task = self.hit_line(position, EditorLine::task_at)?;
+        let bounds = self.last_bounds?;
+        let row = self.rows.row_at(position.y - bounds.top())?;
+        let row = self.rows.rows.get(row)?;
+        Some(self.buffer.line_start_for(row.line) + task.state)
+    }
+
+    /// Flips `[ ]` and `[x]` without moving the caret.
+    fn toggle_task(&mut self, state: usize, cx: &mut Context<Self>) {
+        let next = match self.buffer.content().get(state..state + 1) {
+            Some(" ") => "x",
+            Some("x" | "X") => " ",
+            _ => return,
+        };
+        let (anchor, cursor) = (self.buffer.anchor(), self.buffer.cursor());
+        self.replace_range(state..state + 1, next, cx);
+        self.buffer.set_cursor_offset(cursor);
+        self.buffer.set_anchor_offset(anchor);
+        self.buffer.reveal = RevealRequest::None;
     }
 
     fn offset_for_position(&self, position: Point<Pixels>) -> usize {
@@ -2008,8 +2167,7 @@ impl TextArea {
             // instead of the end of the document when one is not cached yet.
             return line_start;
         };
-        let local_x = position.x - line_origin_x(line, self.chrome, bounds);
-        let column = line.source_for_x(local_x);
+        let column = line.source_at(line_point(line, row, position, self.chrome, bounds));
         self.buffer
             .floor_boundary(line_start.saturating_add(column))
     }
@@ -2117,17 +2275,17 @@ impl EntityInputHandler for TextArea {
         let end_layout = self.buffer.shaped_cache.get(end_line)?;
         let start_row = self.row_covering(start_line)?;
         let end_row = self.row_covering(end_line)?;
-        let start_x = line_origin_x(start_layout, self.chrome, bounds)
-            + start_layout.x_for_source(start_column);
-        let end_x =
-            line_origin_x(end_layout, self.chrome, bounds) + end_layout.x_for_source(end_column);
-        let start_top = self.row_top(start_row);
-        let end_bottom = self.row_top(end_row) + self.row_height(end_row);
-        let start_y = bounds.top() + start_top;
-        let end_y = bounds.top() + end_bottom;
+        let start = start_layout.point_of_source(start_column);
+        let end = end_layout.point_of_source(end_column);
         Some(Bounds::from_corners(
-            point(start_x, start_y),
-            point(end_x, end_y),
+            point(
+                line_origin_x(start_layout, self.chrome, bounds) + start.x,
+                bounds.top() + self.row_top(start_row) + start.y,
+            ),
+            point(
+                line_origin_x(end_layout, self.chrome, bounds) + end.x,
+                bounds.top() + self.row_top(end_row) + end.y + end_layout.metrics.line_height,
+            ),
         ))
     }
 
@@ -2150,8 +2308,7 @@ impl EntityInputHandler for TextArea {
             );
         }
         let line = self.buffer.shaped_cache.get(line_index)?;
-        let local_x = point.x - line_origin_x(line, self.chrome, bounds);
-        let column = line.source_for_x(local_x);
+        let column = line.source_at(line_point(line, row, point, self.chrome, bounds));
         Some(
             self.buffer.offset_to_utf16(
                 self.buffer
@@ -2162,11 +2319,11 @@ impl EntityInputHandler for TextArea {
 }
 
 impl Render for TextArea {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = self
             .last_bounds
             .map_or(px(800.0), |bounds| content_width(bounds, self.chrome));
-        self.rebuild_rows(width);
+        self.rebuild_rows(width, window);
         let single_line = self.buffer.mode == InputMode::SingleLine;
         let mut root = div()
             .id(self.key_context)
@@ -2183,6 +2340,7 @@ impl Render for TextArea {
                     .py(px(1.0))
             })
             .text_color(self.colors.foreground)
+            .font(self.font.clone())
             .text_size(self.font_size)
             .line_height(self.line_height)
             .relative()
@@ -2268,13 +2426,22 @@ struct TextAreaElement {
 
 struct TextAreaPrepaint {
     rows: Vec<editor_widgets::Row>,
-    lines: Vec<Option<ShapedEditorLine>>,
+    lines: Vec<Option<Rc<EditorLine>>>,
     placeholder_line: Option<gpui::ShapedLine>,
-    line_indexes: Vec<usize>,
     gutter_lines: Vec<gpui::ShapedLine>,
+    /// Code blocks, quote bars, and rules, below everything else.
+    block_quads: Vec<PaintQuad>,
+    /// Selections, between the run backgrounds and the glyphs.
+    selection_quads: Vec<PaintQuad>,
+    /// Carets and indentation guides, above the glyphs.
     quads: Vec<PaintQuad>,
-    shape_style: ShapeStyle,
-    style_changed: bool,
+    checkboxes: Vec<(Bounds<Pixels>, CheckState)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckState {
+    Open,
+    Done,
 }
 
 impl Element for TextAreaElement {
@@ -2317,97 +2484,39 @@ impl Element for TextAreaElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let active_line = {
-            let input = self.input.read(cx);
-            input.buffer.line_column(input.buffer.cursor()).0
-        };
-        let active_changed = self.input.read(cx).active_line != Some(active_line);
-        let caret_hidden = self.input.read(cx).row_of_line(active_line).is_none();
-        if active_changed || caret_hidden {
-            self.input.update(cx, |input, _cx| {
-                input.active_line = Some(active_line);
-                if input.row_of_line(active_line).is_none() {
-                    let covering = input
-                        .foldables
-                        .iter()
-                        .filter(|foldable| {
-                            foldable.line < active_line
-                                && foldable.end >= active_line
-                                && input.folds.is_folded(&input.foldables, foldable.line)
-                        })
-                        .max_by_key(|foldable| foldable.line)
-                        .map(|foldable| foldable.line);
-                    if let Some(line) = covering {
-                        input.folds.unfold(&input.foldables, line);
-                        input.rebuild_visible_lines();
-                    }
-                }
-                // Preview rendering depends on which line holds the caret.
-                input.buffer.shaped_cache.invalidate_all();
-            });
-        }
+        self.input
+            .update(cx, |input, _cx| input.open_fold_over_caret());
         let width = content_width(bounds, self.input.read(cx).chrome);
         let previous_height = self.input.read(cx).rows.height;
         self.input
-            .update(cx, |input, _cx| input.rebuild_rows(width));
-        if (self.input.read(cx).rows.height - previous_height).abs() > px(0.5) {
-            // The element was laid out with the previous frame's widget
-            // heights; ask for one more frame at the settled height.
+            .update(cx, |input, _cx| input.rebuild_rows(width, window));
+        let height = self.input.read(cx).rows.height;
+        if (height - previous_height).abs() > px(0.5) || !self.input.read(cx).layout_settled {
+            // The element was laid out with the previous frame's heights; ask
+            // for one more frame at the settled height.
             window.request_animation_frame();
         }
+        let (rows, visible, lines) = self.input.update(cx, |input, _cx| {
+            let rows = input.rows.clone();
+            let visible = visible_row_range(bounds, &rows, window);
+            let revealed = input.revealed_selection(window);
+            let folded = input.folds.folded_lines(&input.foldables);
+            let lines: Vec<Option<Rc<EditorLine>>> = rows
+                .rows
+                .get(visible.clone())
+                .unwrap_or_default()
+                .iter()
+                .map(|row| {
+                    row.widget.is_none().then(|| {
+                        let key = input.line_key(row.line, revealed.as_ref(), &folded);
+                        input.shaped_line(row.line, key, width, window)
+                    })
+                })
+                .collect();
+            (rows, visible, lines)
+        });
         let input = self.input.read(cx);
-        let font = window.text_style().font();
-        let style = ShapeStyle {
-            font: font.clone(),
-            font_size: input.font_size,
-            foreground: input.colors.foreground,
-        };
-        let style_matches = input.shape_style.as_ref() == Some(&style);
-        let rows = input.rows.clone();
-        let visible = visible_row_range(bounds, &rows, window);
-        let mut lines: Vec<Option<ShapedEditorLine>> = Vec::with_capacity(visible.len());
-        let mut line_indexes = Vec::with_capacity(visible.len());
-        let folded_lines = input.folds.folded_lines(&input.foldables);
-        for row_index in visible.clone() {
-            let Some(row) = rows.rows.get(row_index) else {
-                continue;
-            };
-            let line_index = row.line;
-            line_indexes.push(line_index);
-            if row.widget.is_some() {
-                lines.push(None);
-                continue;
-            }
-            if style_matches && let Some(cached) = input.buffer.shaped_cache.get(line_index) {
-                lines.push(Some(cached.clone()));
-                continue;
-            }
-            let raw_line = input.buffer.line_str(line_index);
-            let request = if !input.live_preview {
-                PreviewRequest::Source
-            } else if input.active_line == Some(line_index) {
-                PreviewRequest::LiveActive
-            } else {
-                PreviewRequest::Live
-            };
-            let mut preview = editor_preview::preview_line(raw_line, request);
-            if folded_lines.binary_search(&line_index).is_ok() {
-                preview.append_marker(
-                    " \u{2026}",
-                    editor_preview::PreviewStyle {
-                        dim: true,
-                        ..editor_preview::PreviewStyle::default()
-                    },
-                );
-            }
-            lines.push(Some(shape_editor_line(
-                window,
-                &preview,
-                &font,
-                input.font_size,
-                &input.colors,
-            )));
-        }
+        let font = input.font.clone();
 
         let mut gutter_lines = Vec::new();
         if input.chrome.line_numbers {
@@ -2458,7 +2567,14 @@ impl Element for TextAreaElement {
             None
         };
 
-        let quads = build_editor_quads(input, &rows, visible.start, &lines, bounds, window);
+        let view = LineView {
+            rows: rows.rows.get(visible.clone()).unwrap_or_default(),
+            lines: &lines,
+            bounds,
+        };
+        let (block_quads, checkboxes) = block_decorations(input, &view);
+        let selection_quads = selection_quads(input, &view);
+        let quads = overlay_quads(input, &view, window);
 
         if input.buffer.reveal == RevealRequest::EnsureCaretVisible {
             reveal_caret_in_viewport(input, bounds, window);
@@ -2470,11 +2586,11 @@ impl Element for TextAreaElement {
             rows: rows.rows.get(visible.clone()).unwrap_or_default().to_vec(),
             lines,
             placeholder_line,
-            line_indexes,
             gutter_lines,
+            block_quads,
+            selection_quads,
             quads,
-            shape_style: style,
-            style_changed: !style_matches,
+            checkboxes,
         }
     }
 
@@ -2503,7 +2619,27 @@ impl Element for TextAreaElement {
             window,
             cx,
         );
-        paint_editor_lines(&prepaint.lines, &prepaint.rows, bounds, chrome, window, cx);
+        for quad in prepaint.block_quads.drain(..) {
+            window.paint_quad(quad);
+        }
+        let view = LineView {
+            rows: &prepaint.rows,
+            lines: &prepaint.lines,
+            bounds,
+        };
+        for (line, row) in view.lines() {
+            line.paint_backgrounds(view.origin(line, row, chrome), window, cx);
+        }
+        for quad in prepaint.selection_quads.drain(..) {
+            window.paint_quad(quad);
+        }
+        for (line, row) in view.lines() {
+            line.paint_text(view.origin(line, row, chrome), window, cx);
+        }
+        let theme = self.input.read(cx).theme;
+        for (bounds, state) in prepaint.checkboxes.drain(..) {
+            paint_checkbox(bounds, state, &theme, window, cx);
+        }
         if chrome.line_numbers {
             paint_gutter_numbers(
                 &prepaint.gutter_lines,
@@ -2517,24 +2653,8 @@ impl Element for TextAreaElement {
         for quad in prepaint.quads.drain(..) {
             window.paint_quad(quad);
         }
-        let line_indexes = std::mem::take(&mut prepaint.line_indexes);
-        let lines = std::mem::take(&mut prepaint.lines);
-        let shape_style = prepaint.shape_style.clone();
-        let style_changed = prepaint.style_changed;
-        self.input.update(cx, |input, _cx| {
-            if style_changed {
-                // Off-screen entries were shaped with the previous font or
-                // color; drop them instead of reusing stale glyph runs.
-                input.buffer.shaped_cache.invalidate_all();
-            }
-            for (line_index, line) in line_indexes.into_iter().zip(lines) {
-                if let Some(line) = line {
-                    input.buffer.shaped_cache.set(line_index, line);
-                }
-            }
-            input.shape_style = Some(shape_style);
-            input.last_bounds = Some(bounds);
-        });
+        self.input
+            .update(cx, |input, _cx| input.last_bounds = Some(bounds));
     }
 }
 
@@ -2565,31 +2685,6 @@ fn paint_placeholder(
     }
 }
 
-fn paint_editor_lines(
-    lines: &[Option<ShapedEditorLine>],
-    rows: &[editor_widgets::Row],
-    bounds: Bounds<Pixels>,
-    chrome: EditorChrome,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    for (offset, line) in lines.iter().enumerate() {
-        let Some(line) = line else {
-            continue;
-        };
-        let Some(row) = rows.get(offset) else {
-            continue;
-        };
-        let origin = point(line_origin_x(line, chrome, bounds), bounds.top() + row.top);
-        if let Err(error) =
-            line.line
-                .paint(origin, row.height, gpui::TextAlign::Left, None, window, cx)
-        {
-            tracing::warn!(%error, "failed to paint editor line");
-        }
-    }
-}
-
 fn paint_gutter_numbers(
     gutter_lines: &[gpui::ShapedLine],
     rows: &[editor_widgets::Row],
@@ -2617,73 +2712,204 @@ fn paint_gutter_numbers(
     }
 }
 
-fn build_editor_quads(
-    input: &TextArea,
-    rows: &editor_widgets::Rows,
-    rows_start: usize,
-    lines: &[Option<ShapedEditorLine>],
+/// The lines on screen with the rows they are painted in.
+struct LineView<'a> {
+    rows: &'a [editor_widgets::Row],
+    lines: &'a [Option<Rc<EditorLine>>],
     bounds: Bounds<Pixels>,
-    window: &Window,
-) -> Vec<PaintQuad> {
+}
+
+impl<'a> LineView<'a> {
+    /// Every row that shows a source line rather than a widget.
+    fn lines(&self) -> impl Iterator<Item = (&'a EditorLine, &'a editor_widgets::Row)> + use<'a> {
+        self.lines
+            .iter()
+            .zip(self.rows)
+            .filter_map(|(line, row)| Some((line.as_deref()?, row)))
+    }
+
+    /// Where the line's own coordinates start in the window.
+    fn origin(
+        &self,
+        line: &EditorLine,
+        row: &editor_widgets::Row,
+        chrome: EditorChrome,
+    ) -> Point<Pixels> {
+        point(
+            line_origin_x(line, chrome, self.bounds),
+            self.bounds.top() + row.top,
+        )
+    }
+}
+
+/// Code block panels, quote bars, rules, and the checkboxes of task items.
+fn block_decorations(
+    input: &TextArea,
+    view: &LineView<'_>,
+) -> (Vec<PaintQuad>, Vec<(Bounds<Pixels>, CheckState)>) {
     let mut quads = Vec::new();
-    let cursors = input.buffer.core.cursors();
-    for selection in cursors.sels.iter().map(painit_core::text::Sel::range) {
+    let mut checkboxes = Vec::new();
+    let theme = &input.theme;
+    let left = text_left(view.bounds, input.chrome);
+    let width = content_width(view.bounds, input.chrome);
+    for (line, row) in view.lines() {
+        let origin = view.origin(line, row, input.chrome);
+        let context = &line.key.context;
+        if context.kind.is_code() && input.live_preview {
+            let (first, last) = context.block.unwrap_or((row.line, row.line));
+            let radius = |edge: usize| {
+                if row.line == edge {
+                    px(crate::theme::RADIUS_M)
+                } else {
+                    px(0.0)
+                }
+            };
+            quads.push(
+                fill(
+                    Bounds::new(point(left, origin.y), size(width, row.height)),
+                    theme.surface_lowest,
+                )
+                .corner_radii(Corners {
+                    top_left: radius(first),
+                    top_right: radius(first),
+                    bottom_left: radius(last),
+                    bottom_right: radius(last),
+                }),
+            );
+        }
+        for depth in 0..line.preview.quote_depth {
+            let x = origin.x + line.metrics.font_size * depth + px(1.0);
+            quads.push(fill(
+                Bounds::new(point(x, origin.y), size(px(3.0), row.height)),
+                theme.accent.opacity(0.7),
+            ));
+        }
+        if line.preview.rule {
+            quads.push(fill(
+                Bounds::new(
+                    point(left, origin.y + row.height * 0.5),
+                    size(width, px(1.0)),
+                ),
+                theme.border,
+            ));
+        }
+        if let (Some(task), Some((start, end, top))) = (line.preview.task, line.task_span()) {
+            let side = line.metrics.font_size.min(end - start).max(px(8.0));
+            let inset = (line.metrics.line_height - side) * 0.5;
+            checkboxes.push((
+                Bounds::new(
+                    point(
+                        origin.x + start + (end - start - side) * 0.5,
+                        origin.y + top + inset,
+                    ),
+                    size(side, side),
+                ),
+                if task.checked {
+                    CheckState::Done
+                } else {
+                    CheckState::Open
+                },
+            ));
+        }
+    }
+    (quads, checkboxes)
+}
+
+fn paint_checkbox(
+    bounds: Bounds<Pixels>,
+    state: CheckState,
+    theme: &Theme,
+    window: &mut Window,
+    cx: &App,
+) {
+    let (background, border) = match state {
+        CheckState::Open => (gpui::transparent_black(), theme.outline),
+        CheckState::Done => (theme.accent, theme.accent),
+    };
+    window.paint_quad(quad(
+        bounds,
+        px(crate::theme::RADIUS_S),
+        background,
+        px(1.5),
+        border,
+        BorderStyle::Solid,
+    ));
+    if state == CheckState::Done
+        && let Err(error) = window.paint_svg(
+            bounds,
+            SharedString::new_static(IconName::Check.path()),
+            None,
+            TransformationMatrix::unit(),
+            theme.background,
+            cx,
+        )
+    {
+        tracing::warn!(%error, "failed to paint a checkbox");
+    }
+}
+
+/// One strip per visual row of every selection.
+fn selection_quads(input: &TextArea, view: &LineView<'_>) -> Vec<PaintQuad> {
+    let mut quads = Vec::new();
+    for selection in input
+        .buffer
+        .core
+        .cursors()
+        .sels
+        .iter()
+        .map(painit_core::text::Sel::range)
+    {
         if selection.is_empty() {
             continue;
         }
         let (start_line, start_column) = input.buffer.line_column(selection.start);
         let (end_line, end_column) = input.buffer.line_column(selection.end);
-        for (offset, line) in lines.iter().enumerate() {
-            let Some(line) = line else {
-                continue;
-            };
-            let Some(row) = rows.rows.get(rows_start.saturating_add(offset)) else {
-                continue;
-            };
-            let line_index = row.line;
-            if line_index < start_line || line_index > end_line {
+        for (line, row) in view.lines() {
+            if !(start_line..=end_line).contains(&row.line) {
                 continue;
             }
-            let start = if line_index == start_line {
+            let start = if row.line == start_line {
                 start_column
             } else {
                 0
             };
-            let end = if line_index == end_line {
+            let length = input.buffer.line_str(row.line).len();
+            let end = if row.line == end_line {
                 end_column
             } else {
-                input.buffer.line_str(line_index).len()
+                length
             };
-            let x = line.x_for_source(start);
-            let width = line.x_for_source(end) - x;
-            if width > px(0.0) {
+            let origin = view.origin(line, row, input.chrome);
+            let mut strips = line.selection_strips(start..end);
+            if row.line < end_line {
+                // The selected line break shows as a sliver after the text.
+                let caret = line.point_of_source(length);
+                strips.push((caret.x, caret.y, caret.x + px(6.0)));
+            }
+            for (left, top, right) in strips {
                 quads.push(fill(
                     Bounds::new(
-                        point(
-                            line_origin_x(line, input.chrome, bounds) + x,
-                            bounds.top() + row.top,
-                        ),
-                        size(width, row.height),
+                        point(origin.x + left, origin.y + top),
+                        size(right - left, line.metrics.line_height),
                     ),
                     input.colors.selection,
                 ));
             }
         }
     }
+    quads
+}
 
+/// Carets and indentation guides.
+fn overlay_quads(input: &TextArea, view: &LineView<'_>, window: &Window) -> Vec<PaintQuad> {
+    let mut quads = Vec::new();
     if input.focus_handle.is_focused(window) {
-        for selection in &cursors.sels {
-            let (line_index, column) = input.buffer.line_column(selection.head);
-            if let Some(row) = input.row_of_line(line_index)
-                && let Some(line) = row
-                    .checked_sub(rows_start)
-                    .and_then(|offset| lines.get(offset))
-                    .and_then(Option::as_ref)
-                && let Some(row) = rows.rows.get(row)
-            {
-                let x = line_origin_x(line, input.chrome, bounds) + line.x_for_source(column);
+        for selection in &input.buffer.core.cursors().sels {
+            let (caret_line, column) = input.buffer.line_column(selection.head);
+            if let Some((line, row)) = view.lines().find(|(_, row)| row.line == caret_line) {
+                let caret = view.origin(line, row, input.chrome) + line.point_of_source(column);
                 quads.push(fill(
-                    Bounds::new(point(x, bounds.top() + row.top), size(px(2.0), row.height)),
+                    Bounds::new(caret, size(px(2.0), line.metrics.line_height)),
                     input.colors.cursor,
                 ));
             }
@@ -2693,25 +2919,18 @@ fn build_editor_quads(
     if input.chrome.indent_guides {
         let tab_size = input.indent.chars().count().max(1);
         let guide_color = input.theme.outline.opacity(0.35);
-        for (offset, line) in lines.iter().enumerate() {
-            let Some(line) = line else {
-                continue;
-            };
-            let Some(row) = rows.rows.get(rows_start.saturating_add(offset)) else {
-                continue;
-            };
+        for (line, row) in view.lines() {
             let raw = input.buffer.line_str(row.line);
-            let indent = editor_preview::indent_columns(raw, tab_size);
-            if indent == 0 || raw.trim().is_empty() {
+            let indent = indent_columns(raw, tab_size);
+            if line.key.context.kind != LineKind::Text || indent == 0 || raw.trim().is_empty() {
                 continue;
             }
-            for unit in (1..=indent).step_by(tab_size) {
-                let x = line_origin_x(line, input.chrome, bounds)
-                    + line
-                        .line
-                        .x_for_index(line.display_index(unit.min(raw.len())));
+            let origin = view.origin(line, row, input.chrome);
+            let offset = line.metrics.font_size * 0.25;
+            for unit in (0..indent).step_by(tab_size) {
+                let x = origin.x + line.point_of_source(unit.min(raw.len())).x + offset;
                 quads.push(fill(
-                    Bounds::new(point(x, bounds.top() + row.top), size(px(1.0), row.height)),
+                    Bounds::new(point(x, origin.y), size(px(1.0), row.height)),
                     guide_color,
                 ));
             }
@@ -2739,7 +2958,21 @@ fn content_width(bounds: Bounds<Pixels>, chrome: EditorChrome) -> Pixels {
     (bounds.size.width - gutter - px(8.0)).max(px(1.0))
 }
 
-fn line_origin_x(line: &ShapedEditorLine, chrome: EditorChrome, bounds: Bounds<Pixels>) -> Pixels {
+/// A window position relative to the line painted in `row`.
+fn line_point(
+    line: &EditorLine,
+    row: &editor_widgets::Row,
+    position: Point<Pixels>,
+    chrome: EditorChrome,
+    bounds: Bounds<Pixels>,
+) -> Point<Pixels> {
+    point(
+        position.x - line_origin_x(line, chrome, bounds),
+        position.y - bounds.top() - row.top,
+    )
+}
+
+fn line_origin_x(line: &EditorLine, chrome: EditorChrome, bounds: Bounds<Pixels>) -> Pixels {
     let left = text_left(bounds, chrome);
     if line.rtl {
         let right = if chrome.line_numbers && chrome.right_to_left {
@@ -2748,7 +2981,7 @@ fn line_origin_x(line: &ShapedEditorLine, chrome: EditorChrome, bounds: Bounds<P
             bounds.right()
         };
         let width = (right - left).max(px(0.0));
-        left + (width - line.line.width).max(px(0.0))
+        left + (width - line.width()).max(px(0.0))
     } else {
         left
     }
@@ -2789,7 +3022,7 @@ fn visible_row_range(
 }
 
 fn reveal_caret_in_viewport(input: &TextArea, bounds: Bounds<Pixels>, window: &Window) {
-    let (caret_line, _column) = input.buffer.line_column(input.buffer.cursor());
+    let (caret_line, column) = input.buffer.line_column(input.buffer.cursor());
     let caret_row = input.row_covering(caret_line).unwrap_or(0);
     let row_count = input.visible_rows();
     let scroll_bounds = input.scroll_handle.bounds();
@@ -2802,15 +3035,39 @@ fn reveal_caret_in_viewport(input: &TextArea, bounds: Bounds<Pixels>, window: &W
     } else {
         input.rows.height + padding_top * 2.0
     };
-    let caret_y = if caret_row == 0 {
+    // Inside a wrapped paragraph only the caret's own row has to be visible.
+    let (offset_in_row, row_height, first, last) = input
+        .buffer
+        .shaped_cache
+        .get(caret_line)
+        .filter(|_| {
+            input
+                .rows
+                .rows
+                .get(caret_row)
+                .is_some_and(|row| row.widget.is_none())
+        })
+        .map_or_else(
+            || (px(0.0), input.row_height(caret_row), true, true),
+            |line| {
+                let visual = line.row_of_source(column);
+                (
+                    line.point_of_source(column).y,
+                    line.metrics.line_height,
+                    visual == 0,
+                    visual + 1 == line.row_count(),
+                )
+            },
+        );
+    let caret_y = if caret_row == 0 && first {
         px(0.0)
     } else {
-        padding_top + input.row_top(caret_row)
+        padding_top + input.row_top(caret_row) + offset_in_row
     };
-    let reveal_height = if caret_row.saturating_add(1) == row_count {
-        input.row_height(caret_row) + padding_top
+    let reveal_height = if caret_row.saturating_add(1) == row_count && last {
+        row_height + padding_top
     } else {
-        input.row_height(caret_row)
+        row_height
     };
     if let Some(next_y) = compute_vertical_reveal_offset(
         caret_y,
@@ -3067,6 +3324,17 @@ mod tests {
         assert_eq!(buffer.previous_boundary(5), 2);
         assert_eq!(buffer.previous_boundary(2), 1);
         assert_eq!(buffer.previous_boundary(1), 0);
+    }
+
+    #[test]
+    fn moving_the_caret_keeps_the_selection_anchor() {
+        let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+        buffer.load_content("alpha beta");
+        buffer.collapse_to(6);
+        buffer.set_cursor_offset(10);
+        assert_eq!(buffer.selection_range(), 6..10);
+        buffer.collapse_to(2);
+        assert_eq!(buffer.selection_range(), 2..2);
     }
 
     #[test]

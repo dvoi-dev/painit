@@ -35,8 +35,10 @@ pub mod bases_view;
 pub mod canvas_view;
 pub mod declarative;
 pub mod editor_fold;
+pub mod editor_line;
 pub mod editor_preview;
 pub mod editor_widgets;
+pub mod fonts;
 pub mod graph_view;
 pub mod help;
 pub mod icons;
@@ -152,7 +154,7 @@ pub fn launch_app_with_startup(
     gpui_platform::application()
         .with_assets(crate::icons::IconAssets)
         .run(move |cx| {
-            crate::rich::mermaid::register_fonts(cx);
+            crate::fonts::register(cx);
             bind_keys(cx);
             cx.on_window_closed(|cx, _window_id| {
                 if cx.windows().is_empty() {

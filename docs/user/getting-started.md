@@ -60,8 +60,8 @@ The main window is built around a tab strip:
 - **Left sidebar:** Files, Search, Tags, and Bookmarks panes.
 - **Editor area:** one or more tabs; tabs can be split right or down into
   panes.
-- **Right sidebar:** backlinks, outline, tags, properties, and bookmarks,
-  depending on the pane you open.
+- **Right sidebar:** Outline, Backlinks, Outgoing links, and Properties panes
+  for the active note, plus Plugins when a plugin adds a panel.
 - **Status bar:** the current vault, save state, and short messages.
 
 Useful first moves:

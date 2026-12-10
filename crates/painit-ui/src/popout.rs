@@ -123,6 +123,7 @@ impl gpui::Render for PopoutView {
             .flex()
             .flex_col()
             .size_full()
+            .font_family(crate::fonts::UI_FONT)
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(

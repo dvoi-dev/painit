@@ -110,10 +110,10 @@ impl Rows {
             .position(|row| row.top <= y && y < row.top + row.height.max(px(1.0)))
     }
 
-    /// The row after `line`, for a line hidden by a widget.
+    /// The row showing `line`, or the one that hides it.
     #[must_use]
     pub(crate) fn row_covering(&self, line: usize) -> Option<usize> {
-        self.rows.iter().position(|row| row.line <= line)
+        self.rows.iter().rposition(|row| row.line <= line)
     }
 }
 
@@ -422,6 +422,7 @@ pub(crate) fn layout(
     widgets: &[Widget],
     folded: &[usize],
     line_height: Pixels,
+    text_height: &dyn Fn(usize) -> Pixels,
     width: Pixels,
     font_size: f32,
     theme: &Theme,
@@ -461,13 +462,14 @@ pub(crate) fn layout(
             }
         }
         if folded.binary_search(&line).is_err() {
+            let height = text_height(line);
             rows.push(Row {
                 line,
                 widget: None,
                 top,
-                height: line_height,
+                height,
             });
-            top += line_height;
+            top += height;
         }
         index = index.saturating_add(1);
     }
@@ -574,7 +576,7 @@ fn widget_error(message: &str, theme: &Theme, font_size: f32) -> AnyElement {
         .p(px(8.0))
         .rounded(px(4.0))
         .bg(theme.panel_alt)
-        .font_family("monospace")
+        .font_family(crate::fonts::mono())
         .text_size(px(font_size * 0.8))
         .text_color(crate::rich::math::error_color())
         .child(text)

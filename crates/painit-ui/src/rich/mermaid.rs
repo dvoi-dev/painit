@@ -155,7 +155,7 @@ fn error_card(message: &str, theme: &Theme, scale: f32) -> AnyElement {
     let size = FONT_TEXT * 0.8 * scale;
     div()
         .w_full()
-        .font_family("monospace")
+        .font_family(crate::fonts::mono())
         .text_size(px(size))
         .line_height(px(size * 1.5))
         .text_color(theme.danger)

@@ -18,18 +18,28 @@ Edits always go to the Markdown source. Reading view is read-only.
 ## Live Preview
 
 Live Preview is on by default (`livePreview` in `app.json`) and is toggled in
-**Settings → Editor**. In source mode it hides Markdown syntax away from the
-caret line and styles what remains:
+**Settings → Editor**. The status bar shows whether the note is in **Live
+Preview**, **Source**, or **Reading** mode. While you type, Live Preview styles
+the Markdown in place:
 
-- headings, bold, italic, strikethrough, and inline code;
-- links, wikilinks, tags, and block references;
-- task checkboxes, list bullets, `==highlights==`, and `%%comments%%`;
-- inline math source is currently drawn in its code style; formulas are
-  typeset in Reading view and in `$$` display blocks there.
+- headings are drawn at their own size, with bold, italic, strikethrough,
+  `==highlights==`, and inline code;
+- links, wikilinks, and tags show their text only. `Mod`+click opens one, in
+  the browser for `http(s)` links;
+- task items show a checkbox. Click it to check or uncheck the task;
+- quotes, rules, list bullets, and nested lists get bars, lines, and guides;
+- fenced code has a background and syntax colours;
+- tables, callouts, images, embeds, Mermaid, and `$$` display math are drawn
+  as blocks;
+- inline math is drawn in code style. Formulas are typeset in Reading view.
 
-The caret line stays as source so you can edit the delimiters. When Live
-Preview is off, the editor is plain Markdown with line numbers and indent
-guides if those settings are on.
+Syntax reappears only where you work: the `**` around a bold word shows while
+the caret or selection touches that word, and the rest of the line stays
+formatted. Put the caret into a table or another block to edit its source.
+
+Long lines wrap to the editor width, and wrapped list items line up with their
+text. When Live Preview is off, the editor is plain Markdown with line numbers
+and indent guides if those settings are on.
 
 ## Smart lists and indentation
 

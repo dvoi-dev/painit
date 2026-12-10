@@ -2055,7 +2055,7 @@ fn render_code_block(lines: &[String], language: Option<&str>, ctx: &RenderCtx<'
         .px(px(14.0))
         .py(px(12.0))
         .gap(px(2.0))
-        .font_family("monospace")
+        .font_family(crate::fonts::mono())
         .text_size(px(FONT_UI_SMALL * scale))
         .text_color(theme.code);
     if let Some(language) = language {
@@ -2137,7 +2137,7 @@ fn math_element(
     result.map_or_else(
         |_| {
             div()
-                .font_family("monospace")
+                .font_family(crate::fonts::mono())
                 .text_size(px(size * 0.8))
                 .text_color(crate::rich::math::error_color())
                 .child(SharedString::from(tex.to_owned()))
@@ -2149,7 +2149,7 @@ fn math_element(
     )
 }
 
-fn syntax_color(kind: &str, theme: &Theme) -> Hsla {
+pub(crate) fn syntax_color(kind: &str, theme: &Theme) -> Hsla {
     match kind {
         "comment" | "prolog" | "doctype" | "cdata" | "operator" | "punctuation" | "namespace" => {
             theme.muted
@@ -2281,7 +2281,7 @@ fn render_inlines(
             InlineSpan::Text(text) => push_plain(&mut chunks, text, color),
             InlineSpan::Code(code) => chunks.push(
                 div()
-                    .font_family("monospace")
+                    .font_family(crate::fonts::mono())
                     .text_color(theme.code)
                     .bg(theme.panel_alt)
                     .px(px(5.0))

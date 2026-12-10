@@ -45,7 +45,7 @@ use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent, TextA
 use crate::theme::{
     CONTENT_MAX_WIDTH, FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, HEADER_HEIGHT,
     LINE_HEIGHT_NORMAL, RADIUS_L, RADIUS_M, RADIUS_S, RAIL_WIDTH, ROW_GAP, ROW_HEIGHT,
-    SIDEBAR_WIDTH, SUBHEADER_HEIGHT, TAB_HEIGHT, TREE_INDENT, Theme,
+    SIDEBAR_WIDTH, SUBHEADER_HEIGHT, TAB_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TREE_INDENT, Theme,
 };
 
 actions!(
@@ -123,6 +123,37 @@ enum SidebarTab {
     Search,
     Tags,
     Bookmarks,
+}
+
+/// Pane currently displayed in the right sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NotePane {
+    Outline,
+    Backlinks,
+    Outgoing,
+    Properties,
+    Plugins,
+}
+
+impl NotePane {
+    const fn title(self) -> &'static str {
+        match self {
+            Self::Outline => "Outline",
+            Self::Backlinks => "Backlinks",
+            Self::Outgoing => "Outgoing links",
+            Self::Properties => "Properties",
+            Self::Plugins => "Plugins",
+        }
+    }
+}
+
+/// A collapsible group inside a right sidebar pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum NotePaneGroup {
+    Linked,
+    UnlinkedIncoming,
+    Links,
+    UnlinkedOutgoing,
 }
 
 /// Settings navigation tabs that map to `.painit` configuration painit models.
@@ -1051,6 +1082,10 @@ pub struct WorkspaceView {
     pending_focus: Option<FocusTarget>,
     left_visible: bool,
     right_visible: bool,
+    note_pane: NotePane,
+    collapsed_groups: BTreeSet<NotePaneGroup>,
+    /// Source line of the outline entry the caret is under.
+    active_heading: Option<u32>,
     sidebar_tab: SidebarTab,
     search_query: String,
     tag_filter: Option<String>,
@@ -1191,6 +1226,9 @@ impl WorkspaceView {
                 }
             },
         ));
+        subscriptions.push(cx.observe(&editor, |this: &mut Self, _editor, cx| {
+            this.track_active_heading(cx);
+        }));
         subscriptions.push(cx.subscribe(
             &search_input,
             |this: &mut Self, entity, event: &TextAreaEvent, cx| match event {
@@ -1201,6 +1239,7 @@ impl WorkspaceView {
                 TextAreaEvent::Submitted { content } => {
                     this.commit_search_query(content.clone(), cx);
                 }
+                TextAreaEvent::LinkActivated { .. } => {}
             },
         ));
         subscriptions.push(cx.subscribe(
@@ -1260,6 +1299,9 @@ impl WorkspaceView {
             pending_focus: Some(FocusTarget::Welcome),
             left_visible: true,
             right_visible: true,
+            note_pane: NotePane::Outline,
+            collapsed_groups: BTreeSet::new(),
+            active_heading: None,
             sidebar_tab: SidebarTab::Files,
             search_query: String::new(),
             tag_filter: None,
@@ -1798,7 +1840,26 @@ impl WorkspaceView {
         }
     }
 
+    /// Repaints the outline when the caret enters another section.
+    fn track_active_heading(&mut self, cx: &mut Context<Self>) {
+        let caret = self.editor.read(cx).cursor_position().line;
+        let active = self
+            .pane_document
+            .as_ref()
+            .and_then(|document| heading_at_line(&document.outline, caret));
+        if self.active_heading != active {
+            self.active_heading = active;
+            if self.right_visible && self.note_pane == NotePane::Outline {
+                cx.notify();
+            }
+        }
+    }
+
     fn on_editor_event(&mut self, event: &TextAreaEvent, cx: &mut Context<Self>) {
+        if let TextAreaEvent::LinkActivated { target } = event {
+            self.open_link(target.clone(), cx);
+            return;
+        }
         if let TextAreaEvent::Changed { generation } = event {
             if *generation != self.editor_generation {
                 return;
@@ -1823,7 +1884,13 @@ impl WorkspaceView {
             // The editor repaints itself. Notify the workspace only when it has
             // something new to show, avoiding a full shell render per keystroke.
             self.refresh_suggestions(cx);
-            if status_changed || !self.suggest_popover.is_empty() || self.has_visible_preview() {
+            let note_pane_follows_text = self.right_visible
+                && matches!(self.note_pane, NotePane::Outline | NotePane::Properties);
+            if status_changed
+                || note_pane_follows_text
+                || !self.suggest_popover.is_empty()
+                || self.has_visible_preview()
+            {
                 cx.notify();
             }
         }
@@ -2441,6 +2508,13 @@ impl WorkspaceView {
             return;
         }
         let full = target.trim();
+        if ["https://", "http://", "mailto:"]
+            .iter()
+            .any(|scheme| full.starts_with(scheme))
+        {
+            cx.open_url(full);
+            return;
+        }
         let target = full.split('#').next().unwrap_or_default();
         if target.is_empty() {
             return;
@@ -3043,6 +3117,7 @@ impl WorkspaceView {
                 cx.notify();
             }
             TextAreaEvent::Submitted { .. } => self.execute_palette_selection(cx),
+            TextAreaEvent::LinkActivated { .. } => {}
         }
     }
 
@@ -3222,11 +3297,9 @@ impl WorkspaceView {
             CoreCommand::FocusFileTree => self.prepare_file_tree_focus(cx),
             CoreCommand::BookmarkActive => self.bookmark_active_note(cx),
             CoreCommand::RemoveActiveBookmark => self.remove_active_bookmark(cx),
-            CoreCommand::ShowBacklinks | CoreCommand::ShowOutline | CoreCommand::ShowProperties => {
-                self.right_visible = true;
-                self.status = "Side panes are shown on the right".to_owned();
-                cx.notify();
-            }
+            CoreCommand::ShowBacklinks => self.show_note_pane(NotePane::Backlinks, cx),
+            CoreCommand::ShowOutline => self.show_note_pane(NotePane::Outline, cx),
+            CoreCommand::ShowProperties => self.show_note_pane(NotePane::Properties, cx),
             CoreCommand::ShowTags => {
                 self.left_visible = true;
                 self.sidebar_tab = SidebarTab::Tags;
@@ -5531,21 +5604,6 @@ impl WorkspaceView {
             .shadow_lg()
     }
 
-    fn style_sidebar_card<E: Styled>(&self, card: E) -> E {
-        let theme = self.theme;
-        card.w_full()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .p(px(10.0))
-            .rounded(px(RADIUS_M))
-            .bg(theme.panel_alt)
-            .border_1()
-            .border_color(theme.border)
-    }
-
     fn render_toggle_switch(
         &self,
         id: impl Into<ElementId>,
@@ -5758,6 +5816,8 @@ impl WorkspaceView {
         div()
             .id(SharedString::from(format!("file-dir-{path}")))
             .relative()
+            .w_full()
+            .min_w(px(0.0))
             .min_h(px(ROW_HEIGHT))
             .mb(px(ROW_GAP))
             .flex()
@@ -5883,6 +5943,8 @@ impl WorkspaceView {
         let mut row = div()
             .id(SharedString::from(format!("file-{}", path.as_str())))
             .relative()
+            .w_full()
+            .min_w(px(0.0))
             .min_h(px(ROW_HEIGHT))
             .mb(px(ROW_GAP))
             .flex()
@@ -5993,6 +6055,8 @@ impl WorkspaceView {
         let mut row = div()
             .id(SharedString::from(format!("file-{path}")))
             .relative()
+            .w_full()
+            .min_w(px(0.0))
             .min_h(px(ROW_HEIGHT))
             .mb(px(ROW_GAP))
             .flex()
@@ -7242,12 +7306,32 @@ impl WorkspaceView {
         }
     }
 
+    /// Opens the right sidebar on `pane`.
+    fn show_note_pane(&mut self, pane: NotePane, cx: &mut Context<Self>) {
+        self.right_visible = true;
+        self.note_pane = pane;
+        cx.notify();
+    }
+
     fn render_right_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let active_right_drag = self
             .sidebar_resize
             .is_some_and(|drag| drag.edge == SidebarEdge::Right);
-        let mut content = div()
+        let has_plugins = !self.plugin_panels.is_empty() || !self.plugin_diagnostics.is_empty();
+        let pane = if self.note_pane == NotePane::Plugins && !has_plugins {
+            NotePane::Outline
+        } else {
+            self.note_pane
+        };
+        let (count, body) = match pane {
+            NotePane::Outline => self.render_outline(cx),
+            NotePane::Backlinks => self.render_backlinks(cx),
+            NotePane::Outgoing => self.render_outgoing(cx),
+            NotePane::Properties => self.render_properties(),
+            NotePane::Plugins => self.render_plugins(cx),
+        };
+        let content = div()
             .id("right-sidebar")
             .flex()
             .flex_col()
@@ -7255,44 +7339,74 @@ impl WorkspaceView {
             .min_h(px(0.0))
             .w_full()
             .overflow_y_scroll()
-            .p(px(10.0))
-            .gap(px(10.0));
-
-        content = content
-            .child(self.render_properties())
-            .child(self.render_outline(cx))
-            .child(self.render_backlink_sections(cx));
-
-        for panel in &self.plugin_panels {
-            content = content.child(self.render_plugin_panel(panel, cx));
-        }
-        if !self.plugin_diagnostics.is_empty() {
-            content = content.child(div().flex().flex_col().gap(px(2.0)).children(
-                self.plugin_diagnostics.iter().map(|diagnostic| {
-                    div()
-                        .text_size(px(FONT_UI_SMALLER))
-                        .text_color(theme.danger)
-                        .child(diagnostic.clone())
-                }),
+            .px(px(8.0))
+            .py(px(8.0))
+            .child(body)
+            .children(self.watcher_diagnostics.iter().map(|diagnostic| {
+                div()
+                    .px(px(8.0))
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.danger)
+                    .child(diagnostic.clone())
+            }));
+        let mut tabs = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .h(px(HEADER_HEIGHT))
+            .flex_shrink_0()
+            .px(px(8.0))
+            .border_b_1()
+            .border_color(theme.divider);
+        for (id, icon_name, target) in [
+            ("note-pane-outline", IconName::List, NotePane::Outline),
+            (
+                "note-pane-backlinks",
+                IconName::Backlink,
+                NotePane::Backlinks,
+            ),
+            ("note-pane-outgoing", IconName::Outgoing, NotePane::Outgoing),
+            (
+                "note-pane-properties",
+                IconName::Properties,
+                NotePane::Properties,
+            ),
+            ("note-pane-plugins", IconName::Puzzle, NotePane::Plugins),
+        ] {
+            if target == NotePane::Plugins && !has_plugins {
+                continue;
+            }
+            let state = if pane == target {
+                TabState::Active
+            } else {
+                TabState::Inactive
+            };
+            tabs = tabs.child(self.sidebar_tab_button(
+                id,
+                icon_name,
+                state,
+                cx.listener(move |this, _event, _window, cx| this.show_note_pane(target, cx)),
             ));
         }
-        if !self.watcher_diagnostics.is_empty() {
-            content = content
-                .child(
-                    div()
-                        .text_size(px(FONT_UI_SMALLER))
-                        .text_color(theme.danger)
-                        .child("Vault watcher"),
-                )
-                .child(div().flex().flex_col().gap(px(2.0)).children(
-                    self.watcher_diagnostics.iter().map(|diagnostic| {
-                        div()
-                            .text_size(px(FONT_UI_SMALLER))
-                            .text_color(theme.danger)
-                            .child(diagnostic.clone())
-                    }),
-                ));
-        }
+        let title = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .h(px(SUBHEADER_HEIGHT))
+            .flex_shrink_0()
+            .px(px(16.0))
+            .border_b_1()
+            .border_color(theme.divider)
+            .text_size(px(FONT_UI_SMALLER))
+            .text_color(theme.muted)
+            .child(pane.title())
+            .children(count.filter(|count| *count > 0).map(|count| {
+                div()
+                    .text_color(theme.outline)
+                    .child(SharedString::from(count.to_string()))
+            }));
         div()
             .relative()
             .flex()
@@ -7310,109 +7424,163 @@ impl WorkspaceView {
             } else {
                 theme.divider
             })
+            .child(tabs)
+            .child(title)
             .child(content)
             .child(self.render_sidebar_resize_handle(SidebarEdge::Right, cx))
             .into_any_element()
     }
 
-    fn render_properties(&self) -> AnyElement {
+    /// The centred message of a pane with nothing to list.
+    fn empty_note_pane(&self, icon_name: IconName, message: &'static str) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .w_full()
+            .py(px(32.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(10.0))
+            .child(icon(icon_name, 22.0, theme.border))
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.outline)
+                    .child(message),
+            )
+            .into_any_element()
+    }
+
+    fn render_plugins(&self, cx: &mut Context<Self>) -> (Option<usize>, AnyElement) {
+        let theme = self.theme;
+        let mut content = div().flex().flex_col().gap(px(10.0));
+        for panel in &self.plugin_panels {
+            content = content.child(self.render_plugin_panel(panel, cx));
+        }
+        content = content.children(self.plugin_diagnostics.iter().map(|diagnostic| {
+            div()
+                .px(px(8.0))
+                .text_size(px(FONT_UI_SMALLER))
+                .text_color(theme.danger)
+                .child(diagnostic.clone())
+        }));
+        (Some(self.plugin_panels.len()), content.into_any_element())
+    }
+
+    fn render_properties(&self) -> (Option<usize>, AnyElement) {
         let theme = self.theme;
         let rows = self
             .pane_document
             .as_ref()
             .map_or(&[][..], |document| document.rows.as_slice());
         if rows.is_empty() {
-            return div().into_any_element();
+            let empty = self.empty_note_pane(IconName::Properties, "No properties in this note");
+            return (None, empty);
         }
-        let mut section = self
-            .style_sidebar_card(div().id("properties-pane"))
-            .child(section_header("Properties", &theme));
+        let mut list = div().flex().flex_col();
         for row in rows {
-            section = section.child(
+            let separator = if row.kind == "tags" { " " } else { ", " };
+            let value = if matches!(row.kind, "tags" | "list") {
+                div().flex().flex_row().flex_wrap().gap(px(4.0)).children(
+                    row.value.split(separator).map(|item| {
+                        div()
+                            .px(px(7.0))
+                            .py(px(1.0))
+                            .rounded_full()
+                            .bg(theme.surface_high)
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.primary)
+                            .child(item.trim_start_matches('#').to_owned())
+                    }),
+                )
+            } else {
+                div().text_color(theme.foreground).child(row.value.clone())
+            };
+            list = list.child(
                 div()
                     .id(SharedString::from(format!("property-{}", row.key)))
                     .flex()
                     .flex_row()
                     .items_start()
-                    .gap(px(6.0))
-                    .px(px(4.0))
-                    .py(px(2.0))
+                    .gap(px(8.0))
+                    .min_h(px(ROW_HEIGHT))
+                    .px(px(8.0))
+                    .py(px(5.0))
                     .rounded(px(RADIUS_S))
+                    .text_size(px(FONT_UI_SMALL))
                     .hover(|style| style.bg(theme.hover))
+                    .child(div().flex_shrink_0().pt(px(3.0)).child(icon(
+                        property_icon(row),
+                        14.0,
+                        theme.outline,
+                    )))
                     .child(
                         div()
-                            .w(px(72.0))
+                            .w(px(84.0))
                             .flex_shrink_0()
                             .overflow_hidden()
-                            .text_size(px(FONT_UI_SMALLER))
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_color(theme.muted)
                             .child(row.key.clone()),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .text_size(px(FONT_UI_SMALLER))
-                            .text_color(theme.foreground)
-                            .child(row.value.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .ml(px(4.0))
-                            .text_size(px(10.0))
-                            .text_color(theme.outline)
-                            .child(row.kind),
-                    ),
+                    .child(div().flex_1().min_w(px(0.0)).overflow_hidden().child(value)),
             );
         }
-        section.into_any_element()
+        (Some(rows.len()), list.into_any_element())
     }
 
-    fn render_outline(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_outline(&self, cx: &mut Context<Self>) -> (Option<usize>, AnyElement) {
         let theme = self.theme;
         let entries = self
             .pane_document
             .as_ref()
             .map_or(&[][..], |document| document.outline.as_slice());
-        if entries.is_empty() {
-            return div().into_any_element();
-        }
-        let mut section = self
-            .style_sidebar_card(div().id("outline-pane"))
-            .gap(px(2.0))
-            .child(section_header("Outline", &theme));
+        let Some(top_level) = entries.iter().map(|entry| entry.level).min() else {
+            return (
+                None,
+                self.empty_note_pane(IconName::List, "No headings in this note"),
+            );
+        };
+        let mut list = div().flex().flex_col();
         for entry in entries {
             let line = entry.line;
-            let indent = f32::from(entry.level.saturating_sub(1)) * 12.0;
-            section = section.child(
+            let depth = entry.level.saturating_sub(top_level);
+            let active = self.active_heading == Some(line);
+            list = list.child(
                 div()
                     .id(SharedString::from(format!("outline-{line}")))
+                    .relative()
                     .w_full()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .pl(px(4.0 + indent))
-                    .pr(px(4.0))
-                    .py(px(2.0))
+                    .min_h(px(ROW_HEIGHT))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .pl(px(f32::from(depth).mul_add(TREE_INDENT, 8.0)))
+                    .pr(px(8.0))
+                    .py(px(4.0))
                     .rounded(px(RADIUS_S))
-                    .text_size(px(FONT_UI_SMALLER))
-                    .text_color(if entry.level <= 1 {
-                        theme.foreground
-                    } else {
-                        theme.muted
-                    })
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(if active { theme.primary } else { theme.muted })
+                    .when(active, |row| row.bg(theme.surface_high))
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover))
+                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.jump_to_heading(line, cx);
                     }))
-                    .child(entry.text.clone()),
+                    .children(self.render_indent_guides(usize::from(depth)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(entry.text.clone()),
+                    ),
             );
         }
-        section.into_any_element()
+        (Some(entries.len()), list.into_any_element())
     }
 
     /// Moves the editor caret to a one-based source line.
@@ -7431,110 +7599,267 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn render_backlink_sections(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// A group header that folds the rows below it.
+    fn note_pane_group(
+        &self,
+        group: NotePaneGroup,
+        label: &'static str,
+        count: usize,
+        rows: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = self.theme;
-        let Some(note) = self.session.active_note().cloned() else {
-            return div().into_any_element();
+        let collapsed = self.collapsed_groups.contains(&group);
+        let header = div()
+            .id(label)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .min_h(px(ROW_HEIGHT))
+            .px(px(4.0))
+            .rounded(px(RADIUS_S))
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover))
+            .text_size(px(FONT_UI_SMALLER))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(theme.muted)
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                if !this.collapsed_groups.remove(&group) {
+                    this.collapsed_groups.insert(group);
+                }
+                cx.notify();
+            }))
+            .child(icon(
+                if collapsed {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                },
+                12.0,
+                theme.outline,
+            ))
+            .child(div().flex_1().child(label))
+            .child(
+                div()
+                    .pr(px(4.0))
+                    .font_weight(gpui::FontWeight::NORMAL)
+                    .text_color(theme.outline)
+                    .child(SharedString::from(count.to_string())),
+            );
+        let mut section = div().flex().flex_col().pb(px(8.0)).child(header);
+        if !collapsed {
+            if rows.is_empty() {
+                section = section.child(
+                    div()
+                        .pl(px(20.0))
+                        .py(px(4.0))
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.outline)
+                        .child("None"),
+                );
+            }
+            section = section.children(rows);
+        }
+        section.into_any_element()
+    }
+
+    fn render_backlinks(&self, cx: &mut Context<Self>) -> (Option<usize>, AnyElement) {
+        if self.session.active_note().is_none() {
+            return (
+                None,
+                self.empty_note_pane(IconName::Backlink, "No note is open"),
+            );
+        }
+        let backlinks = &self.sidebar_cache.backlinks.backlinks;
+        let mentions = &self.sidebar_cache.mentions.incoming;
+        let mut linked = Vec::new();
+        let mut previous: Option<(&NoteId, u32)> = None;
+        for backlink in backlinks {
+            let place = (&backlink.source, backlink.line);
+            // Several links on one line share one excerpt.
+            if previous == Some(place) {
+                continue;
+            }
+            if previous.map(|(source, _)| source) != Some(&backlink.source) {
+                let title = self
+                    .session
+                    .note_title(&backlink.source)
+                    .unwrap_or_else(|| backlink.source_path.as_str())
+                    .to_owned();
+                let id = format!("backlink-{}", backlink.source.as_str());
+                linked.push(self.linked_note_row(id, title, backlink.source.clone(), cx));
+            }
+            previous = Some(place);
+            linked.push(self.snippet_row(
+                format!("backlink-{}:{}", backlink.source.as_str(), backlink.line),
+                &backlink.snippet,
+                &[],
+                backlink.source.clone(),
+                cx,
+            ));
+        }
+        let mut unlinked = Vec::new();
+        for group in &mentions.groups {
+            let id = format!("mentions-{}", group.note.as_str());
+            unlinked.push(self.linked_note_row(id, group.label.clone(), group.note.clone(), cx));
+            for mention in &group.matches {
+                unlinked.push(self.mention_row(&group.note, mention, cx));
+            }
+        }
+        let content = div()
+            .flex()
+            .flex_col()
+            .child(self.note_pane_group(
+                NotePaneGroup::Linked,
+                "Linked mentions",
+                backlinks.len(),
+                linked,
+                cx,
+            ))
+            .child(self.note_pane_group(
+                NotePaneGroup::UnlinkedIncoming,
+                "Unlinked mentions",
+                mentions.count,
+                unlinked,
+                cx,
+            ));
+        (Some(backlinks.len()), content.into_any_element())
+    }
+
+    fn render_outgoing(&self, cx: &mut Context<Self>) -> (Option<usize>, AnyElement) {
+        let theme = self.theme;
+        let Some(note) = self.session.active_note() else {
+            return (
+                None,
+                self.empty_note_pane(IconName::Outgoing, "No note is open"),
+            );
         };
-        let backlinks = self.sidebar_cache.backlinks.backlinks.clone();
-        let mentions = self.sidebar_cache.mentions.incoming.clone();
-        let outgoing_unlinked = self.sidebar_cache.mentions.outgoing.clone();
         let links = self
             .session
             .index()
-            .and_then(|index| index.outgoing_links(&note).ok())
+            .and_then(|index| index.outgoing_links(note).ok())
             .unwrap_or_default();
-        let mut section = self.style_sidebar_card(div().id("backlink-pane"));
-
-        section = section.child(section_header(
-            &format!("Linked mentions ({})", backlinks.len()),
-            &theme,
-        ));
-        if backlinks.is_empty() {
-            section = section.child(empty_hint("No incoming links", &theme));
-        }
-        for backlink in &backlinks {
-            section = section.child(self.backlink_row(backlink, cx));
-        }
-
-        section = section.child(section_header(
-            &format!("Unlinked mentions ({})", mentions.count),
-            &theme,
-        ));
-        if mentions.groups.is_empty() {
-            section = section.child(empty_hint("No unlinked mentions", &theme));
-        }
-        for group in &mentions.groups {
-            section = section.child(
-                div()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(FONT_UI_SMALLER))
-                    .text_color(theme.primary)
-                    .child(group.label.clone()),
-            );
-            for mention in &group.matches {
-                section = section.child(self.mention_row(&group.note, mention, cx));
-            }
-        }
-
-        section = section.child(section_header(&format!("Links ({})", links.len()), &theme));
-        if links.is_empty() {
-            section = section.child(empty_hint("No outgoing links", &theme));
-        }
-        for (link, target) in links {
+        let mut linked = Vec::new();
+        for (link, target) in &links {
             let written = link_written(link);
-            let resolved = target.and_then(|note| {
-                self.session
-                    .index()
-                    .and_then(|index| index.note(note))
-                    .map(|note| note.path().as_str().to_owned())
-            });
-            let label = resolved.unwrap_or_else(|| written.clone());
-            section = section.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "outgoing-{}:{}",
-                        link.line, link.column
-                    )))
-                    .w_full()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .px(px(4.0))
-                    .py(px(2.0))
-                    .rounded(px(RADIUS_S))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover))
+            let title = target.and_then(|note| self.session.note_title(note));
+            let resolved = title.is_some();
+            let label = title.map_or_else(|| link.target.clone(), ToOwned::to_owned);
+            let (icon_name, color) = if resolved {
+                (IconName::FileText, theme.muted)
+            } else {
+                (IconName::FilePlus, theme.outline)
+            };
+            linked.push(
+                self.note_pane_row(format!("outgoing-{}:{}", link.line, link.column))
+                    .text_color(color)
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.open_link(written.clone(), cx);
                     }))
-                    .child(
-                        div()
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(FONT_UI_SMALLER))
-                            .text_color(theme.link)
-                            .child(label),
-                    ),
+                    .child(icon(icon_name, 14.0, theme.outline))
+                    .child(ellipsis_label(label))
+                    .into_any_element(),
             );
         }
-
-        section = section.child(section_header(
-            &format!("Unlinked outgoing ({})", outgoing_unlinked.len()),
-            &theme,
-        ));
-        for mention in &outgoing_unlinked {
-            if let Some(target) = &mention.target {
-                section = section.child(self.mention_row(target, mention, cx));
-            }
+        let mentions = &self.sidebar_cache.mentions.outgoing;
+        let mut unlinked = Vec::new();
+        for mention in mentions {
+            let Some(target) = &mention.target else {
+                continue;
+            };
+            let title = self
+                .session
+                .note_title(target)
+                .unwrap_or_else(|| target.as_str())
+                .to_owned();
+            let id = format!("unlinked-{}", mention.offset);
+            unlinked.push(self.linked_note_row(id, title, target.clone(), cx));
+            unlinked.push(self.mention_row(target, mention, cx));
         }
-        section.into_any_element()
+        let content = div()
+            .flex()
+            .flex_col()
+            .child(self.note_pane_group(NotePaneGroup::Links, "Links", links.len(), linked, cx))
+            .child(self.note_pane_group(
+                NotePaneGroup::UnlinkedOutgoing,
+                "Unlinked mentions",
+                unlinked.len() / 2,
+                unlinked,
+                cx,
+            ));
+        (Some(links.len()), content.into_any_element())
+    }
+
+    /// The shared look of a clickable right sidebar row.
+    fn note_pane_row(&self, id: String) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
+        div()
+            .id(SharedString::from(id))
+            .w_full()
+            .min_w(px(0.0))
+            .min_h(px(ROW_HEIGHT))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .pl(px(20.0))
+            .pr(px(8.0))
+            .py(px(4.0))
+            .rounded(px(RADIUS_S))
+            .text_size(px(FONT_UI_SMALL))
+            .text_color(theme.muted)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+    }
+
+    /// The title row of a note other rows belong to.
+    fn linked_note_row(
+        &self,
+        id: String,
+        title: String,
+        note: NoteId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.note_pane_row(id)
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.open_note(note.clone(), cx);
+            }))
+            .child(icon(IconName::FileText, 14.0, self.theme.outline))
+            .child(ellipsis_label(title))
+            .into_any_element()
+    }
+
+    /// The text around a mention, set below its note.
+    fn snippet_row(
+        &self,
+        id: String,
+        text: &str,
+        ranges: &[Range<usize>],
+        note: NoteId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .id(SharedString::from(id))
+            .ml(px(40.0))
+            .mr(px(8.0))
+            .mb(px(4.0))
+            .px(px(8.0))
+            .py(px(5.0))
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .rounded(px(RADIUS_S))
+            .bg(theme.background)
+            .text_size(px(FONT_UI_SMALLER))
+            .text_color(theme.muted)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.open_note(note.clone(), cx);
+            }))
+            .child(highlighted_text(text, ranges, theme.primary))
+            .into_any_element()
     }
 
     /// One unlinked mention row.
@@ -7544,83 +7869,13 @@ impl WorkspaceView {
         mention: &MentionMatch,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = self.theme;
-        let note = source.clone();
-        div()
-            .id(SharedString::from(format!(
-                "mention-{}:{}",
-                source.as_str(),
-                mention.offset
-            )))
-            .w_full()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .px(px(4.0))
-            .py(px(2.0))
-            .rounded(px(RADIUS_S))
-            .cursor_pointer()
-            .hover(|style| style.bg(theme.hover))
-            .on_click(cx.listener(move |this, _event, _window, cx| {
-                this.open_note(note.clone(), cx);
-            }))
-            .child(
-                div()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .text_size(px(FONT_UI_SMALLER))
-                    .text_color(theme.muted)
-                    .child(highlighted_text(
-                        &mention.text,
-                        &mention.ranges,
-                        theme.primary,
-                    )),
-            )
-            .into_any_element()
-    }
-
-    fn backlink_row(&self, backlink: &Backlink, cx: &mut Context<Self>) -> AnyElement {
-        let theme = self.theme;
-        let note = backlink.source.clone();
-        div()
-            .id(SharedString::from(format!(
-                "backlink-{}",
-                backlink.source.as_str()
-            )))
-            .w_full()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .p(px(4.0))
-            .rounded(px(RADIUS_M))
-            .cursor_pointer()
-            .hover(|style| style.bg(theme.hover))
-            .on_click(cx.listener(move |this, _event, _window, cx| {
-                this.open_note(note.clone(), cx);
-            }))
-            .child(
-                div()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(FONT_UI_SMALLER))
-                    .text_color(theme.primary)
-                    .child(format!(
-                        "{}:{}",
-                        backlink.source_path.as_str(),
-                        backlink.line
-                    )),
-            )
-            .child(
-                div()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .text_size(px(FONT_UI_SMALLER))
-                    .text_color(theme.muted)
-                    .child(backlink.snippet.clone()),
-            )
-            .into_any_element()
+        self.snippet_row(
+            format!("mention-{}:{}", source.as_str(), mention.offset),
+            &mention.text,
+            &mention.ranges,
+            source.clone(),
+            cx,
+        )
     }
 
     fn render_plugin_panel(&self, panel: &PanelState, cx: &mut Context<Self>) -> AnyElement {
@@ -7670,7 +7925,13 @@ impl WorkspaceView {
             .bg(theme.panel_alt)
             .border_1()
             .border_color(theme.border)
-            .child(section_header(&panel.panel.title, &theme))
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.muted)
+                    .child(panel.panel.title.clone()),
+            )
             .child(render_node(&panel.panel.root, &theme, &callbacks))
             .into_any_element()
     }
@@ -8039,6 +8300,7 @@ impl WorkspaceView {
             .gap(px(4.0))
             .h(px(HEADER_HEIGHT))
             .flex_shrink_0()
+            .overflow_hidden()
             .px(px(8.0))
             .bg(theme.panel)
             .border_b_1()
@@ -8059,6 +8321,9 @@ impl WorkspaceView {
                 .items_center()
                 .gap(px(6.0))
                 .h(px(TAB_HEIGHT - 4.0))
+                .min_w(px(TAB_MIN_WIDTH))
+                .max_w(px(TAB_MAX_WIDTH))
+                .overflow_hidden()
                 .px(px(10.0))
                 .rounded(px(6.0))
                 .text_size(px(FONT_UI_SMALL))
@@ -8096,6 +8361,7 @@ impl WorkspaceView {
                     div()
                         .id(SharedString::from(format!("pin-{}", tab_id.value())))
                         .size(px(14.0))
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -8108,13 +8374,26 @@ impl WorkspaceView {
                 );
             }
             if dirty {
-                pill = pill.child(div().size(px(6.0)).rounded_full().bg(theme.accent));
+                pill = pill.child(
+                    div()
+                        .size(px(6.0))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(theme.accent),
+                );
             }
-            pill = pill.child(tab.title().to_owned()).when(!pinned, |tab| {
+            let title = div()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(tab.title().to_owned());
+            pill = pill.child(title).when(!pinned, |tab| {
                 tab.child(
                     div()
                         .id(SharedString::from(format!("close-{}", tab_id.value())))
                         .size(px(16.0))
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -8137,6 +8416,7 @@ impl WorkspaceView {
                     .items_center()
                     .justify_center()
                     .size(px(26.0))
+                    .flex_shrink_0()
                     .rounded(px(6.0))
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.hover))
@@ -8151,6 +8431,7 @@ impl WorkspaceView {
                     .items_center()
                     .justify_center()
                     .size(px(26.0))
+                    .flex_shrink_0()
                     .rounded(px(6.0))
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.hover))
@@ -8402,7 +8683,7 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn render_status_bar(&self, _cx: &mut Context<Self>) -> AnyElement {
+    fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let vault = self
             .session
@@ -8414,8 +8695,9 @@ impl WorkspaceView {
             .workspace()
             .focused_tab()
             .map_or("—", |tab| match tab.view() {
-                ViewMode::Source => "source",
-                ViewMode::Preview => "preview",
+                ViewMode::Source if self.editor.read(cx).live_preview_enabled() => "Live Preview",
+                ViewMode::Source => "Source",
+                ViewMode::Preview => "Reading",
             });
         div()
             .flex()
@@ -8437,7 +8719,7 @@ impl WorkspaceView {
                 div()
                     .text_color(theme.primary)
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(format!("view: {view}")),
+                    .child(view),
             )
             .child(div().text_color(theme.divider).child("·"))
             .child(vault)
@@ -10685,6 +10967,7 @@ impl Render for WorkspaceView {
             .flex()
             .flex_col()
             .size_full()
+            .font_family(crate::fonts::UI_FONT)
             .bg(theme.background)
             .text_color(theme.foreground)
             .on_action(cx.listener(Self::command_palette))
@@ -10898,27 +11181,6 @@ fn single_line_input_colors(theme: &Theme) -> TextAreaColors {
     colors
 }
 
-/// Renders a side-pane section heading.
-fn section_header(label: &str, theme: &Theme) -> AnyElement {
-    div()
-        .mt(px(4.0))
-        .text_size(px(11.0))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(theme.outline)
-        .child(SharedString::from(label.to_owned()))
-        .into_any_element()
-}
-
-/// Renders a muted empty-section hint.
-fn empty_hint(label: &str, theme: &Theme) -> AnyElement {
-    div()
-        .px(px(4.0))
-        .text_size(px(FONT_UI_SMALLER))
-        .text_color(theme.faint)
-        .child(SharedString::from(label.to_owned()))
-        .into_any_element()
-}
-
 /// Renders a wikilink as it was written in the note.
 fn link_written(link: &painit_core::WikiLink) -> String {
     let mut out = link.target.clone();
@@ -10931,6 +11193,50 @@ fn link_written(link: &painit_core::WikiLink) -> String {
         out.push_str(alias);
     }
     out
+}
+
+/// A row label that truncates instead of widening its sidebar.
+fn ellipsis_label(label: String) -> gpui::Div {
+    div()
+        .flex_1()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(label)
+}
+
+/// The line of the last outline entry at or above a one-based source line.
+fn heading_at_line(outline: &[OutlineEntry], line: u32) -> Option<u32> {
+    outline
+        .iter()
+        .map(|entry| entry.line)
+        .take_while(|entry| *entry <= line)
+        .last()
+}
+
+/// Whether a property value starts with an ISO date.
+fn looks_like_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 10
+        && bytes.iter().take(10).enumerate().all(|(index, byte)| {
+            if matches!(index, 4 | 7) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        })
+}
+
+/// The glyph a property row shows for its type.
+fn property_icon(row: &PropertyRow) -> IconName {
+    match row.kind {
+        "tags" => IconName::Hash,
+        "list" | "object" => IconName::List,
+        "bool" => IconName::CheckCircle,
+        _ if looks_like_date(&row.value) => IconName::Calendar,
+        _ => IconName::FileText,
+    }
 }
 
 /// Returns the current Unix time in milliseconds for bookmark `ctime`.
@@ -12019,6 +12325,29 @@ mod tests {
                 "file:Sketch",
             ]
         );
+    }
+
+    #[test]
+    fn the_outline_follows_the_caret() {
+        let entry = |line| super::OutlineEntry {
+            level: 1,
+            text: String::new(),
+            line,
+        };
+        let outline = [entry(3), entry(8)];
+        assert_eq!(super::heading_at_line(&outline, 2), None);
+        assert_eq!(super::heading_at_line(&outline, 3), Some(3));
+        assert_eq!(super::heading_at_line(&outline, 7), Some(3));
+        assert_eq!(super::heading_at_line(&outline, 90), Some(8));
+    }
+
+    #[test]
+    fn only_iso_dates_look_like_dates() {
+        assert!(super::looks_like_date("2026-11-30"));
+        assert!(super::looks_like_date("2026-11-30T10:00"));
+        assert!(!super::looks_like_date("2026/11/30"));
+        assert!(!super::looks_like_date("30-11-2026"));
+        assert!(!super::looks_like_date(""));
     }
 
     #[test]

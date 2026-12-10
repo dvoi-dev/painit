@@ -51,6 +51,20 @@ pub enum IconName {
     Plus,
     /// Close (`x.svg`).
     X,
+    /// Checked task box (`check.svg`).
+    Check,
+    /// Outline pane (`list.svg`).
+    List,
+    /// Incoming links pane (`backlink.svg`).
+    Backlink,
+    /// Outgoing links pane (`outgoing-link.svg`).
+    Outgoing,
+    /// Note properties pane (`properties.svg`).
+    Properties,
+    /// Date property (`calendar.svg`).
+    Calendar,
+    /// Plugin panels (`puzzle.svg`).
+    Puzzle,
     /// Tab pin (`pin.svg`).
     Pin,
     /// Reading mode (`book-open.svg`).
@@ -102,6 +116,13 @@ impl IconName {
         Self::ChevronsUpDown,
         Self::Plus,
         Self::X,
+        Self::Check,
+        Self::List,
+        Self::Backlink,
+        Self::Outgoing,
+        Self::Properties,
+        Self::Calendar,
+        Self::Puzzle,
         Self::Pin,
         Self::BookOpen,
         Self::Pencil,
@@ -142,6 +163,13 @@ impl IconName {
             Self::ChevronsUpDown => "icons/chevrons-up-down.svg",
             Self::Plus => "icons/plus.svg",
             Self::X => "icons/x.svg",
+            Self::Check => "icons/check.svg",
+            Self::List => "icons/list.svg",
+            Self::Backlink => "icons/backlink.svg",
+            Self::Outgoing => "icons/outgoing-link.svg",
+            Self::Properties => "icons/properties.svg",
+            Self::Calendar => "icons/calendar.svg",
+            Self::Puzzle => "icons/puzzle.svg",
             Self::Pin => "icons/pin.svg",
             Self::BookOpen => "icons/book-open.svg",
             Self::Pencil => "icons/pencil.svg",
@@ -181,6 +209,13 @@ impl IconName {
             Self::ChevronsUpDown => include_bytes!("../../../assets/icons/ui/chevrons-up-down.svg"),
             Self::Plus => include_bytes!("../../../assets/icons/ui/plus.svg"),
             Self::X => include_bytes!("../../../assets/icons/ui/x.svg"),
+            Self::Check => include_bytes!("../../../assets/icons/ui/check.svg"),
+            Self::List => include_bytes!("../../../assets/icons/ui/list.svg"),
+            Self::Backlink => include_bytes!("../../../assets/icons/ui/backlink.svg"),
+            Self::Outgoing => include_bytes!("../../../assets/icons/ui/outgoing-link.svg"),
+            Self::Properties => include_bytes!("../../../assets/icons/ui/properties.svg"),
+            Self::Calendar => include_bytes!("../../../assets/icons/ui/calendar.svg"),
+            Self::Puzzle => include_bytes!("../../../assets/icons/ui/puzzle.svg"),
             Self::Pin => include_bytes!("../../../assets/icons/ui/pin.svg"),
             Self::BookOpen => include_bytes!("../../../assets/icons/ui/book-open.svg"),
             Self::Pencil => include_bytes!("../../../assets/icons/ui/pencil.svg"),
@@ -241,7 +276,7 @@ mod tests {
 
     #[test]
     fn all_icons_load_with_valid_svg_header_and_viewbox() {
-        assert_eq!(IconName::ALL.len(), 34);
+        assert_eq!(IconName::ALL.len(), 41);
         let mut seen = HashSet::new();
         for &name in IconName::ALL {
             assert!(

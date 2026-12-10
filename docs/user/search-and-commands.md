@@ -77,9 +77,17 @@ Obsidian-compatible catalog is larger than the current palette; see
 ## Sidebar panes
 
 The left sidebar switches between **Files**, **Search**, **Tags**, and
-**Bookmarks**. The right sidebar can show **Backlinks**, **Outline**,
-**Properties**, **Tags**, and **Bookmarks** for the active note.
+**Bookmarks**. The icons above the right sidebar switch between panes for the
+active note:
 
-The **Backlinks** pane lists notes that link to the current one. The
-**Outline** pane lists headings and jumps to them. The **Tags** pane lists
+- **Outline** lists the headings, highlights the section the caret is in, and
+  jumps to a heading on click.
+- **Backlinks** lists notes that link to this one, with the linking text, and
+  notes that mention its title without a link.
+- **Outgoing links** lists the links in this note and unlinked mentions of
+  other notes.
+- **Properties** shows the frontmatter keys and values.
+- **Plugins** appears when a plugin adds a panel.
+
+Click a group such as **Linked mentions** to fold it. The **Tags** pane lists
 every tag in the vault with its note count.

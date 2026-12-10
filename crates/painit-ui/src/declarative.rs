@@ -75,7 +75,7 @@ fn render_node_with_depth(
                     .child(SharedString::from(text.clone()));
                 if *role == TextRole::Code {
                     element = element
-                        .font_family("monospace")
+                        .font_family(crate::fonts::mono())
                         .bg(theme.surface_lowest)
                         .px(px(4.0))
                         .rounded(px(RADIUS_S));

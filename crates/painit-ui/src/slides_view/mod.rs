@@ -377,6 +377,7 @@ impl gpui::Render for SlidesView {
                 div()
                     .id("slides-body")
                     .size_full()
+                    .font_family(crate::fonts::UI_FONT)
                     .flex()
                     .items_center()
                     .justify_center()
