@@ -6,16 +6,17 @@
 //! <https://github.com/ragtux/scoria>.
 //!
 //! Values follow Obsidian 1.14's default dark theme as resolved by Scoria's
-//! token registry, with the painit brand palette on top: deep obsidian
-//! surfaces (`#23070c` / `#390b13`), an orange accent (`#fe5711`, hover
-//! `#f3420e`), the shared hover wash of 6.7 percent white, and the shell
-//! metrics (40 px headers, 34 px tabs, 25 px tree rows, 13 px UI text). A
-//! declarative theme may still override any colour token by name; missing or
-//! malformed tokens fall back to the values below.
+//! token registry, with the painit Molten Ember dark palette on top: warm
+//! espresso surfaces (`#1E100D` / `#271815` / `#2B1C19`), a Molten Ember
+//! accent (`#FE5711`, hover `#FF6E30`), the shared hover wash
+//! `rgba(249, 220, 215, 0.08)`, and the shell metrics (40 px headers, 34 px
+//! tabs, 25 px tree rows, 13 px UI text). A declarative theme may still
+//! override any colour token by name; missing or malformed tokens fall back to
+//! the values below.
 
 use std::sync::OnceLock;
 
-use gpui::{FontWeight, Hsla, hsla, rgb, rgba};
+use gpui::{FontWeight, Hsla, Rgba, rgb, rgba};
 
 use crate::backend::ThemeDefinition;
 use css::Cascade;
@@ -87,33 +88,53 @@ pub mod defaults;
 /// Resolved color palette used by every painit view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Theme {
-    /// Window and editor background (`--background-primary`).
+    /// Window and editor background (`--background-primary`, `surface`).
     pub background: Hsla,
-    /// Primary text (`--text-normal`).
+    /// Lowest recessed surface for code blocks and deep insets (`surface-container-lowest`).
+    pub surface_lowest: Hsla,
+    /// Elevated container surface for cards and popovers (`surface-container-high`).
+    pub surface_high: Hsla,
+    /// Highest container surface for active menus and modals (`surface-container-highest`).
+    pub surface_highest: Hsla,
+    /// Primary text (`--text-normal`, `on-surface`).
     pub foreground: Hsla,
-    /// Secondary and disabled text (`--text-muted`).
+    /// Secondary and disabled text (`--text-muted`, `on-surface-variant`).
     pub muted: Hsla,
-    /// De-emphasised chrome and counts (`--text-faint`).
+    /// De-emphasised chrome and counts (`--text-faint`, `outline`).
     pub faint: Hsla,
+    /// Subtle structural outline for borders and controls (`outline`).
+    pub outline: Hsla,
+    /// Primary accent foreground and link colour (`primary`).
+    pub primary: Hsla,
+    /// Text and icons rendered on top of [`Theme::primary`] (`on-primary`).
+    pub on_primary: Hsla,
+    /// Filled primary container surface (`primary-container`).
+    pub primary_container: Hsla,
+    /// Text and icons rendered on top of [`Theme::primary_container`] (`on-primary-container`).
+    pub on_primary_container: Hsla,
+    /// Secondary accent foreground colour (`secondary`).
+    pub secondary: Hsla,
+    /// Secondary container surface for active navigation pills (`secondary-container`).
+    pub secondary_container: Hsla,
     /// Interactive accent (`--interactive-accent`).
     pub accent: Hsla,
     /// Accent under the pointer (`--interactive-accent-hover`).
     pub accent_hover: Hsla,
-    /// Sidebar and toolbar background (`--background-secondary`).
+    /// Sidebar and toolbar background (`--background-secondary`, `surface-container-low`).
     pub panel: Hsla,
-    /// Inset surface for code and metadata (`--background-primary-alt`).
+    /// Inset surface for panels and metadata (`--background-primary-alt`, `surface-container`).
     pub panel_alt: Hsla,
-    /// Divider and outline colour (`--background-modifier-border`).
+    /// Divider and outline colour (`--background-modifier-border`, `outline-variant`).
     pub border: Hsla,
-    /// Divider between tabs and panes (`--tab-divider-color`).
+    /// Divider between tabs and panes (`--tab-divider-color`, `outline-variant`).
     pub divider: Hsla,
-    /// Strong outline for keyboard focus (`--background-modifier-border-focus`).
+    /// Strong outline for keyboard focus (`--background-modifier-border-focus`, `outline`).
     pub border_focus: Hsla,
     /// Text selection wash (`--text-selection`).
     pub selection: Hsla,
     /// Selected navigation row (`--nav-item-background-selected`).
     pub selected: Hsla,
-    /// Hover wash shared by rows, tabs, and icon buttons.
+    /// Hover wash shared by rows, tabs, and icon buttons (`--background-modifier-hover`).
     pub hover: Hsla,
     /// Heading text (`--h1-color` inherits the primary text).
     pub heading: Hsla,
@@ -125,6 +146,8 @@ pub struct Theme {
     pub link: Hsla,
     /// Error and conflict colour (`--color-red`).
     pub danger: Hsla,
+    /// Text and icons rendered on top of [`Theme::danger`] (`on-error`).
+    pub on_danger: Hsla,
     /// Success and save confirmation colour (`--color-green`).
     pub success: Hsla,
     /// Warning colour (`--color-orange`).
@@ -141,9 +164,27 @@ impl Theme {
         let default = Self::default();
         Self {
             background: token(definition, "background", default.background),
+            surface_lowest: token(definition, "surface-lowest", default.surface_lowest),
+            surface_high: token(definition, "surface-high", default.surface_high),
+            surface_highest: token(definition, "surface-highest", default.surface_highest),
             foreground: token(definition, "foreground", default.foreground),
             muted: token(definition, "muted", default.muted),
             faint: token(definition, "faint", default.faint),
+            outline: token(definition, "outline", default.outline),
+            primary: token(definition, "primary", default.primary),
+            on_primary: token(definition, "on-primary", default.on_primary),
+            primary_container: token(definition, "primary-container", default.primary_container),
+            on_primary_container: token(
+                definition,
+                "on-primary-container",
+                default.on_primary_container,
+            ),
+            secondary: token(definition, "secondary", default.secondary),
+            secondary_container: token(
+                definition,
+                "secondary-container",
+                default.secondary_container,
+            ),
             accent: token(definition, "accent", default.accent),
             accent_hover: token(definition, "accent-hover", default.accent_hover),
             panel: token(definition, "panel", default.panel),
@@ -159,6 +200,7 @@ impl Theme {
             code_background: token(definition, "code-background", default.code_background),
             link: token(definition, "link", default.link),
             danger: token(definition, "danger", default.danger),
+            on_danger: token(definition, "on-danger", default.on_danger),
             success: token(definition, "success", default.success),
             warning: token(definition, "warning", default.warning),
             info: token(definition, "info", default.info),
@@ -166,11 +208,11 @@ impl Theme {
     }
 }
 
-/// The brand accent, `(h, s%, l%)`: painit's orange, `#fe5711`.
+/// The brand accent, `(h, s%, l%)`: painit's Molten Ember, `#FE5711`.
 const ACCENT: (f32, f32, f32) = (17.7, 99.2, 53.1);
 
-/// Obsidian's own declarations, parsed once, with the brand accent declared
-/// after them on `body` exactly as a theme's own accent channels would be.
+/// Obsidian's own declarations, parsed once, with the Molten Ember dark
+/// palette declared on `.theme-dark` after them.
 fn base_cascade() -> &'static Cascade {
     static CASCADE: OnceLock<Cascade> = OnceLock::new();
     CASCADE.get_or_init(|| {
@@ -182,14 +224,33 @@ fn base_cascade() -> &'static Cascade {
         cascade.declare("body", "--accent-h", &format!("{h}"));
         cascade.declare("body", "--accent-s", &format!("{s}%"));
         cascade.declare("body", "--accent-l", &format!("{l}%"));
-        // The logo's obsidian surfaces replace Obsidian's neutral greys.
+        // Molten Ember tonal surfaces, text, outlines, and accents.
         for (name, value) in [
-            ("--color-base-00", "#23070c"),
-            ("--color-base-10", "#2b090f"),
-            ("--color-base-20", "#390b13"),
-            ("--color-base-30", "#4a171f"),
-            ("--color-base-35", "#5a1d27"),
-            ("--color-base-40", "#7a2a36"),
+            ("--color-base-00", "#1E100D"),
+            ("--color-base-05", "#180B08"),
+            ("--color-base-10", "#2B1C19"),
+            ("--color-base-20", "#271815"),
+            ("--color-base-25", "#372623"),
+            ("--color-base-30", "#42312D"),
+            ("--color-base-35", "#5B403B"),
+            ("--color-base-40", "#AA8983"),
+            ("--color-base-50", "#AA8983"),
+            ("--color-base-70", "#E3BEB7"),
+            ("--color-base-100", "#F9DCD7"),
+            ("--background-modifier-border", "#5B403B"),
+            ("--tab-divider-color", "#5B403B"),
+            ("--background-modifier-border-focus", "#AA8983"),
+            ("--code-background", "#180B08"),
+            ("--interactive-accent", "#FE5711"),
+            ("--interactive-accent-hover", "#FF6E30"),
+            ("--text-accent", "#FFB4A6"),
+            ("--text-selection", "rgba(254, 87, 17, 0.28)"),
+            ("--nav-item-background-selected", "#812E20"),
+            ("--background-modifier-hover", "rgba(249, 220, 215, 0.08)"),
+            ("--color-red", "#FFB4AB"),
+            ("--color-green", "#7DD99A"),
+            ("--color-orange", "#FFB86C"),
+            ("--color-blue", "#8CC2FF"),
         ] {
             cascade.declare(".theme-dark", name, value);
         }
@@ -227,9 +288,19 @@ impl Theme {
     fn from_tokens(tokens: &Tokens) -> Self {
         Self {
             background: tokens.background_primary,
+            surface_lowest: tokens.color_base_05,
+            surface_high: tokens.color_base_25,
+            surface_highest: tokens.color_base_30,
             foreground: tokens.text_normal,
             muted: tokens.text_muted,
             faint: tokens.text_faint,
+            outline: tokens.background_modifier_border_focus,
+            primary: tokens.text_accent,
+            on_primary: rgb(0x66_06_00).into(),
+            primary_container: rgb(0xb7_24_10).into(),
+            on_primary_container: rgb(0xff_ce_c5).into(),
+            secondary: tokens.text_accent,
+            secondary_container: tokens.nav_item_background_selected,
             accent: tokens.interactive_accent,
             accent_hover: tokens.interactive_accent_hover,
             panel: tokens.background_secondary,
@@ -245,6 +316,7 @@ impl Theme {
             code_background: tokens.code_background,
             link: tokens.text_accent,
             danger: tokens.color_red,
+            on_danger: rgb(0x69_00_05).into(),
             success: tokens.color_green,
             warning: tokens.color_orange,
             info: tokens.color_blue,
@@ -255,34 +327,51 @@ impl Theme {
     /// resolve, so the shell still paints.
     fn fallback() -> Self {
         Self {
-            // painit's obsidian surfaces and accent.
-            background: rgb(0x23_07_0c).into(),
-            foreground: rgb(0xda_da_da).into(),
-            muted: rgb(0xb3_b3_b3).into(),
-            faint: rgb(0x66_66_66).into(),
+            background: rgb(0x1e_10_0d).into(),
+            surface_lowest: rgb(0x18_0b_08).into(),
+            surface_high: rgb(0x37_26_23).into(),
+            surface_highest: rgb(0x42_31_2d).into(),
+            foreground: rgb(0xf9_dc_d7).into(),
+            muted: rgb(0xe3_be_b7).into(),
+            faint: rgb(0xaa_89_83).into(),
+            outline: rgb(0xaa_89_83).into(),
+            primary: rgb(0xff_b4_a6).into(),
+            on_primary: rgb(0x66_06_00).into(),
+            primary_container: rgb(0xb7_24_10).into(),
+            on_primary_container: rgb(0xff_ce_c5).into(),
+            secondary: rgb(0xff_b4_a6).into(),
+            secondary_container: rgb(0x81_2e_20).into(),
             accent: rgb(0xfe_57_11).into(),
-            accent_hover: rgb(0xf3_42_0e).into(),
-            panel: rgb(0x39_0b_13).into(),
-            panel_alt: rgb(0x2b_09_0f).into(),
-            border: rgb(0x4a_17_1f).into(),
-            divider: rgb(0x5a_1d_27).into(),
-            border_focus: rgb(0x7a_2a_36).into(),
-            selection: rgba(0xfe_57_11_54).into(),
-            selected: rgba(0xfe_57_11_26).into(),
-            // --background-modifier-hover: a 6.7 percent white wash.
-            hover: hsla(0., 0., 1., 0.067),
-            // --h1-color is `inherit` in Obsidian; headings share body text.
-            heading: rgb(0xda_da_da).into(),
-            // --code-normal is --text-normal, on --code-background.
-            code: rgb(0xda_da_da).into(),
-            code_background: rgb(0x2b_09_0f).into(),
-            // --text-accent on the dark theme is --color-accent-1.
-            link: rgb(0xf3_42_0e).into(),
-            // --color-red / --color-green / --color-orange / --color-blue.
-            danger: rgb(0xfb_46_4c).into(),
-            success: rgb(0x44_cf_6e).into(),
-            warning: rgb(0xe9_97_3f).into(),
-            info: rgb(0x02_7a_ff).into(),
+            accent_hover: rgb(0xff_6e_30).into(),
+            panel: rgb(0x27_18_15).into(),
+            panel_alt: rgb(0x2b_1c_19).into(),
+            border: rgb(0x5b_40_3b).into(),
+            divider: rgb(0x5b_40_3b).into(),
+            border_focus: rgb(0xaa_89_83).into(),
+            selection: Rgba {
+                r: 254. / 255.,
+                g: 87. / 255.,
+                b: 17. / 255.,
+                a: 0.28,
+            }
+            .into(),
+            selected: rgb(0x81_2e_20).into(),
+            hover: Rgba {
+                r: 249. / 255.,
+                g: 220. / 255.,
+                b: 215. / 255.,
+                a: 0.08,
+            }
+            .into(),
+            heading: rgb(0xf9_dc_d7).into(),
+            code: rgb(0xf9_dc_d7).into(),
+            code_background: rgb(0x18_0b_08).into(),
+            link: rgb(0xff_b4_a6).into(),
+            danger: rgb(0xff_b4_ab).into(),
+            on_danger: rgb(0x69_00_05).into(),
+            success: rgb(0x7d_d9_9a).into(),
+            warning: rgb(0xff_b8_6c).into(),
+            info: rgb(0x8c_c2_ff).into(),
         }
     }
 }
@@ -307,6 +396,10 @@ pub const TAB_CURVE: f32 = 10.;
 pub const SIDEBAR_WIDTH: f32 = 300.;
 /// The width of a ribbon button, and therefore of the window controls.
 pub const RIBBON_WIDTH: f32 = 44.;
+/// The width of the left navigation rail.
+pub const RAIL_WIDTH: f32 = 44.;
+/// The maximum readable line width for note content.
+pub const CONTENT_MAX_WIDTH: f32 = 820.;
 /// The size of a standard icon box.
 pub const ICON_SIZE: f32 = 16.;
 /// The height of a navigation or file-tree row.
@@ -319,6 +412,8 @@ pub const TREE_INDENT: f32 = 17.;
 pub const RADIUS_S: f32 = 4.;
 /// The radius of a navigation row.
 pub const RADIUS_M: f32 = 8.;
+/// The radius of a large container, card, or modal.
+pub const RADIUS_L: f32 = 12.;
 /// The normal multiplier for body line height (`--line-height-normal`).
 pub const LINE_HEIGHT_NORMAL: f32 = 1.5;
 
@@ -366,9 +461,13 @@ pub fn parse_color(value: &str) -> Option<Hsla> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Theme, heading_style, parse_color};
+    use super::{CONTENT_MAX_WIDTH, RADIUS_L, RAIL_WIDTH, Theme, heading_style, parse_color};
     use crate::backend::ThemeDefinition;
-    use gpui::FontWeight;
+    use gpui::{FontWeight, Hsla, Rgba};
+
+    fn hex(value: &str) -> Hsla {
+        parse_color(value).expect("valid hex literal in test")
+    }
 
     #[test]
     fn valid_hex_colors_parse() {
@@ -382,30 +481,126 @@ mod tests {
     #[test]
     fn declarative_theme_overrides_tokens() {
         let mut definition = ThemeDefinition::default();
-        definition
-            .colors
-            .insert("background".to_owned(), "#000000".to_owned());
+        for (key, value) in [
+            ("background", "#000000"),
+            ("surface-lowest", "#111111"),
+            ("surface-high", "#222222"),
+            ("surface-highest", "#333333"),
+            ("outline", "#444444"),
+            ("primary", "#555555"),
+            ("on-primary", "#666666"),
+            ("primary-container", "#777777"),
+            ("on-primary-container", "#888888"),
+            ("secondary", "#999999"),
+            ("secondary-container", "#aaaaaa"),
+            ("on-danger", "#bbbbbb"),
+        ] {
+            definition.colors.insert(key.to_owned(), value.to_owned());
+        }
         let theme = Theme::from_definition(&definition);
+        assert_eq!(theme.background, hex("#000000"));
+        assert_eq!(theme.surface_lowest, hex("#111111"));
+        assert_eq!(theme.surface_high, hex("#222222"));
+        assert_eq!(theme.surface_highest, hex("#333333"));
+        assert_eq!(theme.outline, hex("#444444"));
+        assert_eq!(theme.primary, hex("#555555"));
+        assert_eq!(theme.on_primary, hex("#666666"));
+        assert_eq!(theme.primary_container, hex("#777777"));
+        assert_eq!(theme.on_primary_container, hex("#888888"));
+        assert_eq!(theme.secondary, hex("#999999"));
+        assert_eq!(theme.secondary_container, hex("#aaaaaa"));
+        assert_eq!(theme.on_danger, hex("#bbbbbb"));
+    }
+
+    #[test]
+    fn defaults_are_the_molten_ember_palette() {
+        let theme = Theme::default();
+        let opaque_checks = [
+            ("background", theme.background, "#1E100D"),
+            ("surface_lowest", theme.surface_lowest, "#180B08"),
+            ("panel", theme.panel, "#271815"),
+            ("panel_alt", theme.panel_alt, "#2B1C19"),
+            ("surface_high", theme.surface_high, "#372623"),
+            ("surface_highest", theme.surface_highest, "#42312D"),
+            ("foreground", theme.foreground, "#F9DCD7"),
+            ("heading", theme.heading, "#F9DCD7"),
+            ("code", theme.code, "#F9DCD7"),
+            ("code_background", theme.code_background, "#180B08"),
+            ("muted", theme.muted, "#E3BEB7"),
+            ("border", theme.border, "#5B403B"),
+            ("divider", theme.divider, "#5B403B"),
+            ("outline", theme.outline, "#AA8983"),
+            ("faint", theme.faint, "#AA8983"),
+            ("border_focus", theme.border_focus, "#AA8983"),
+            ("primary", theme.primary, "#FFB4A6"),
+            ("link", theme.link, "#FFB4A6"),
+            ("on_primary", theme.on_primary, "#660600"),
+            ("primary_container", theme.primary_container, "#B72410"),
+            (
+                "on_primary_container",
+                theme.on_primary_container,
+                "#FFCEC5",
+            ),
+            ("secondary", theme.secondary, "#FFB4A6"),
+            ("secondary_container", theme.secondary_container, "#812E20"),
+            ("selected", theme.selected, "#812E20"),
+            ("accent", theme.accent, "#FE5711"),
+            ("accent_hover", theme.accent_hover, "#FF6E30"),
+            ("danger", theme.danger, "#FFB4AB"),
+            ("on_danger", theme.on_danger, "#690005"),
+            ("success", theme.success, "#7DD99A"),
+            ("warning", theme.warning, "#FFB86C"),
+            ("info", theme.info, "#8CC2FF"),
+        ];
+        for (name, actual, expected) in opaque_checks {
+            assert_eq!(actual, hex(expected), "mismatch for {name}");
+        }
         assert_eq!(
-            theme.background,
-            parse_color("#000000").unwrap_or(theme.background)
+            theme.selection,
+            Rgba {
+                r: 254. / 255.,
+                g: 87. / 255.,
+                b: 17. / 255.,
+                a: 0.28,
+            }
+            .into()
+        );
+        assert_eq!(
+            theme.hover,
+            Rgba {
+                r: 249. / 255.,
+                g: 220. / 255.,
+                b: 215. / 255.,
+                a: 0.08,
+            }
+            .into()
         );
     }
 
     #[test]
-    fn defaults_are_the_painit_palette() {
-        let theme = Theme::default();
-        assert_eq!(
-            theme.background,
-            parse_color("#23070c").unwrap_or(theme.background)
-        );
-        assert_eq!(theme.panel, parse_color("#390b13").unwrap_or(theme.panel));
-        assert!(theme.accent.h.mul_add(360., -17.7).abs() < 1.0);
-        assert!(theme.accent.s > 0.98);
-        assert_eq!(
-            theme.foreground,
-            parse_color("#dadada").unwrap_or(theme.foreground)
-        );
+    fn fallback_matches_default_theme() {
+        assert_eq!(Theme::default(), Theme::fallback());
+    }
+
+    #[test]
+    fn default_theme_definition_resolves_to_molten_ember() {
+        let theme = Theme::from_definition(&ThemeDefinition::default());
+        assert_eq!(theme.background, hex("#1E100D"));
+        assert_eq!(theme.surface_lowest, hex("#180B08"));
+        assert_eq!(theme.panel, hex("#271815"));
+        assert_eq!(theme.panel_alt, hex("#2B1C19"));
+        assert_eq!(theme.surface_high, hex("#372623"));
+        assert_eq!(theme.surface_highest, hex("#42312D"));
+        assert_eq!(theme.selection, hex("#FE571147"));
+        assert_eq!(theme.hover, hex("#F9DCD714"));
+        assert_eq!(theme.on_danger, hex("#690005"));
+    }
+
+    #[test]
+    fn layout_constants_are_exported() {
+        assert!((RADIUS_L - 12.).abs() < f32::EPSILON);
+        assert!((RAIL_WIDTH - 44.).abs() < f32::EPSILON);
+        assert!((CONTENT_MAX_WIDTH - 820.).abs() < f32::EPSILON);
     }
 
     #[test]
