@@ -1158,6 +1158,106 @@ impl Session {
         Ok(removed_count)
     }
 
+    /// Renames a folder and remaps all indexed notes, drafts, conflict states,
+    /// attachments, and open workspace tabs under it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] without an open vault,
+    /// [`SessionError::DirtyRename`] when any note inside the folder has
+    /// unsaved edits, [`SessionError::Backend`] when `from` or `to` is invalid
+    /// or the directory cannot be renamed, [`SessionError::Vault`] when a
+    /// remapped note path is invalid, and [`SessionError::Index`] when the
+    /// index update fails.
+    pub fn rename_folder(&mut self, from: &str, to: &str) -> Result<usize, SessionError> {
+        let from_norm = from.trim_matches('/');
+        let to_norm = to.trim_matches('/');
+        if from_norm.is_empty() || to_norm.is_empty() {
+            return Err(SessionError::Backend(
+                "folder path cannot be empty".to_owned(),
+            ));
+        }
+        if to_norm == from_norm {
+            return Err(SessionError::Backend(
+                "new folder path must differ from the current path".to_owned(),
+            ));
+        }
+        let from_prefix = format!("{from_norm}/");
+        if to_norm.starts_with(&from_prefix) {
+            return Err(SessionError::Backend(
+                "cannot move a folder inside itself".to_owned(),
+            ));
+        }
+        let to_prefix = format!("{to_norm}/");
+
+        let (root, affected_notes) = {
+            let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+            let root = context.vault.root().to_path_buf();
+            let mut notes = Vec::new();
+            for indexed in context.index.notes() {
+                if let Some(rest) = indexed.path().as_str().strip_prefix(&from_prefix) {
+                    let next_path = NotePath::parse(&format!("{to_prefix}{rest}"))?;
+                    notes.push((
+                        indexed.id().clone(),
+                        next_path,
+                        indexed.content().as_str().to_owned(),
+                    ));
+                }
+            }
+            (root, notes)
+        };
+
+        for (note_id, _, _) in &affected_notes {
+            if self.is_dirty(note_id) {
+                return Err(SessionError::DirtyRename(note_id.clone()));
+            }
+        }
+
+        self.backend
+            .rename_folder(&root, from_norm, to_norm)
+            .map_err(SessionError::Backend)?;
+
+        let moved_count = affected_notes.len();
+        let mut remapped_tabs = Vec::with_capacity(moved_count);
+        if let Some(context) = self.vault.as_mut() {
+            for (old_id, _, _) in &affected_notes {
+                context.index.remove_note(old_id)?;
+            }
+            for (old_id, new_path, raw_content) in affected_notes {
+                let note = Note::new(new_path.clone(), NoteContent::new(raw_content));
+                let document = Document::parse(note.content().as_str(), new_path.title());
+                let new_id = note.id().clone();
+                let title = document.title.clone();
+                context.index.upsert_note(&note, &document)?;
+                if let Some(draft) = context.drafts.remove(&old_id) {
+                    context.drafts.insert(new_id.clone(), draft);
+                }
+                if context.conflicts.forget(&old_id) {
+                    context.conflicts.record_loaded(&new_id, note.digest());
+                }
+                remapped_tabs.push((old_id, new_id, title));
+            }
+            let affected_attachments: Vec<(String, String)> = context
+                .index
+                .attachments()
+                .filter_map(|attachment| {
+                    attachment
+                        .strip_prefix(&from_prefix)
+                        .map(|rest| (attachment.to_owned(), format!("{to_prefix}{rest}")))
+                })
+                .collect();
+            for (old_attachment, new_attachment) in affected_attachments {
+                let _removed = context.index.remove_attachment(&old_attachment);
+                let _inserted = context.index.insert_attachment(&new_attachment);
+            }
+        }
+        for (old_id, new_id, title) in &remapped_tabs {
+            let _retargeted = self.workspace.retarget_tabs(old_id, new_id, title);
+        }
+        self.status = format!("Renamed folder {from_norm} to {to_norm}");
+        Ok(moved_count)
+    }
+
     /// Renames a note and rewrites incoming `[[wikilinks]]` atomically.
     ///
     /// # Errors
@@ -2135,6 +2235,7 @@ mod tests {
     #[derive(Debug, Default)]
     struct MockBackend {
         deleted_folders: Mutex<Vec<String>>,
+        renamed_folders: Mutex<Vec<(String, String)>>,
     }
 
     #[derive(Debug)]
@@ -2155,6 +2256,14 @@ mod tests {
     impl UiBackend for MockBackend {
         fn delete_folder(&self, _root: &Path, path: &str) -> Result<(), String> {
             self.deleted_folders.lock().unwrap().push(path.to_owned());
+            Ok(())
+        }
+
+        fn rename_folder(&self, _root: &Path, from: &str, to: &str) -> Result<(), String> {
+            self.renamed_folders
+                .lock()
+                .unwrap()
+                .push((from.to_owned(), to.to_owned()));
             Ok(())
         }
 
@@ -2301,5 +2410,79 @@ mod tests {
         assert_eq!(session.workspace().find_tabs_by_note(&beta), []);
         assert_eq!(session.workspace().find_tabs_by_note(&other).len(), 1);
         assert_eq!(session.status(), "Deleted folder projects");
+    }
+
+    #[test]
+    fn rename_folder_updates_notes_tabs_and_attachments() {
+        let backend = Arc::new(MockBackend::default());
+        let mut session = Session::new(backend.clone());
+
+        let mut index = VaultIndex::new();
+        let alpha = insert_note(&mut index, "projects/alpha.md", "# Alpha\n");
+        let beta = insert_note(&mut index, "projects/sub/beta.md", "# Beta\n");
+        let other = insert_note(&mut index, "other.md", "# Other\n");
+        assert!(index.insert_attachment("projects/diagram.png"));
+        assert!(index.insert_attachment("assets/logo.png"));
+
+        let vault = Vault::new(
+            VaultId::new("vault:test").unwrap(),
+            PathBuf::from("/mock-vault"),
+        )
+        .unwrap();
+        session
+            .apply_snapshot(VaultSnapshot {
+                vault,
+                index,
+                plugins: PluginCatalog::default(),
+                settings: VaultSettings::default(),
+                diagnostics: Vec::new(),
+            })
+            .unwrap();
+
+        session.open_note(alpha.clone()).unwrap();
+        session.open_note(beta.clone()).unwrap();
+        session.open_note(other.clone()).unwrap();
+
+        assert!(session.set_note_content(&alpha, "unsaved edit".to_owned()));
+        assert!(matches!(
+            session.rename_folder("projects", "archive"),
+            Err(SessionError::DirtyRename(ref id)) if id == &alpha
+        ));
+        assert!(backend.renamed_folders.lock().unwrap().is_empty());
+
+        session.discard_draft(&alpha);
+        assert!(matches!(
+            session.rename_folder("projects", "projects/sub"),
+            Err(SessionError::Backend(_))
+        ));
+        assert!(matches!(
+            session.rename_folder("projects", "projects"),
+            Err(SessionError::Backend(_))
+        ));
+
+        let moved = session.rename_folder("/projects/", "/archive/").unwrap();
+        assert_eq!(moved, 2);
+        assert_eq!(
+            *backend.renamed_folders.lock().unwrap(),
+            vec![("projects".to_owned(), "archive".to_owned())]
+        );
+
+        let moved_alpha = NoteId::from_path(&NotePath::parse("archive/alpha.md").unwrap());
+        let moved_beta = NoteId::from_path(&NotePath::parse("archive/sub/beta.md").unwrap());
+        let current_index = session.index().unwrap();
+        assert!(!current_index.contains(&alpha));
+        assert!(!current_index.contains(&beta));
+        assert!(current_index.contains(&moved_alpha));
+        assert!(current_index.contains(&moved_beta));
+        assert!(current_index.contains(&other));
+        assert!(!current_index.contains_attachment("projects/diagram.png"));
+        assert!(current_index.contains_attachment("archive/diagram.png"));
+        assert!(current_index.contains_attachment("assets/logo.png"));
+        assert_eq!(session.workspace().find_tabs_by_note(&alpha), []);
+        assert_eq!(session.workspace().find_tabs_by_note(&beta), []);
+        assert_eq!(session.workspace().find_tabs_by_note(&moved_alpha).len(), 1);
+        assert_eq!(session.workspace().find_tabs_by_note(&moved_beta).len(), 1);
+        assert_eq!(session.workspace().find_tabs_by_note(&other).len(), 1);
+        assert_eq!(session.status(), "Renamed folder projects to archive");
     }
 }

@@ -1357,17 +1357,7 @@ pub fn create_folder(root: &Path, relative: &str) -> Result<(), PlatformError> {
     fs::create_dir_all(&target).map_err(|error| PlatformError::io("create vault folder", &error))
 }
 
-/// Deletes a folder and all of its contents inside a vault, rejecting
-/// traversal, internal directories, and symlinks.
-///
-/// # Errors
-///
-/// Returns [`PlatformError::VaultPathEscape`] when the target escapes the vault,
-/// names an internal directory, or is a symlink, [`PlatformError::InvalidVaultRoot`]
-/// for a bad root, or [`PlatformError::Io`] when the directory is missing or
-/// cannot be removed.
-pub fn delete_folder(root: &Path, relative: &str) -> Result<(), PlatformError> {
-    let layout = VaultLayout::new(root)?;
+fn validate_folder_relative(relative: &str) -> Result<&Path, PlatformError> {
     let candidate = Path::new(relative);
     if relative.is_empty()
         || candidate.is_absolute()
@@ -1387,6 +1377,21 @@ pub fn delete_folder(root: &Path, relative: &str) -> Result<(), PlatformError> {
             path: candidate.to_path_buf(),
         });
     }
+    Ok(candidate)
+}
+
+/// Deletes a folder and all of its contents inside a vault, rejecting
+/// traversal, internal directories, and symlinks.
+///
+/// # Errors
+///
+/// Returns [`PlatformError::VaultPathEscape`] when the target escapes the vault,
+/// names an internal directory, or is a symlink, [`PlatformError::InvalidVaultRoot`]
+/// for a bad root, or [`PlatformError::Io`] when the directory is missing or
+/// cannot be removed.
+pub fn delete_folder(root: &Path, relative: &str) -> Result<(), PlatformError> {
+    let layout = VaultLayout::new(root)?;
+    let candidate = validate_folder_relative(relative)?;
     let target = layout.root().join(candidate);
     layout.ensure_inside(&target)?;
     if target == layout.root() {
@@ -1406,6 +1411,59 @@ pub fn delete_folder(root: &Path, relative: &str) -> Result<(), PlatformError> {
     fs::remove_dir_all(&target).map_err(|error| PlatformError::io("delete vault folder", &error))
 }
 
+/// Renames or moves a folder inside a vault, rejecting traversal, internal
+/// directories, symlinks, existing targets, and moves into its own descendant.
+///
+/// # Errors
+///
+/// Returns [`PlatformError::VaultPathEscape`] when either path escapes the
+/// vault, names an internal directory, is a symlink, or moves a folder into
+/// itself, [`PlatformError::InvalidVaultRoot`] for a bad root, or
+/// [`PlatformError::Io`] when the source is missing, the target exists, or the
+/// directory cannot be renamed.
+pub fn rename_folder(root: &Path, from: &str, to: &str) -> Result<(), PlatformError> {
+    let layout = VaultLayout::new(root)?;
+    let from_rel = validate_folder_relative(from)?;
+    let to_rel = validate_folder_relative(to)?;
+    if from == to || from_rel == to_rel {
+        return Ok(());
+    }
+    if to.starts_with(&format!("{from}/")) || to_rel.starts_with(from_rel) {
+        return Err(PlatformError::VaultPathEscape {
+            path: PathBuf::from(to),
+        });
+    }
+    let source = layout.root().join(from_rel);
+    let target = layout.root().join(to_rel);
+    layout.ensure_inside(&source)?;
+    layout.ensure_inside(&target)?;
+    let meta = fs::symlink_metadata(&source)
+        .map_err(|error| PlatformError::io("rename vault folder", &error))?;
+    if meta.file_type().is_symlink() {
+        return Err(PlatformError::VaultPathEscape { path: source });
+    }
+    if !meta.is_dir() {
+        return Err(PlatformError::io(
+            "rename vault folder",
+            &io::Error::new(io::ErrorKind::NotFound, "folder not found"),
+        ));
+    }
+    if target.exists() {
+        return Err(PlatformError::io(
+            "rename vault folder",
+            &io::Error::new(io::ErrorKind::AlreadyExists, "target folder already exists"),
+        ));
+    }
+    if let Some(parent) = target.parent()
+        && parent != layout.root()
+    {
+        layout.ensure_inside(parent)?;
+        fs::create_dir_all(parent)
+            .map_err(|error| PlatformError::io("rename vault folder", &error))?;
+    }
+    fs::rename(&source, &target).map_err(|error| PlatformError::io("rename vault folder", &error))
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -1415,7 +1473,7 @@ mod tests {
 
     #[cfg(unix)]
     use super::FileDiagnosticKind;
-    use super::{FsVault, VaultLayout, create_folder, delete_folder};
+    use super::{FsVault, VaultLayout, create_folder, delete_folder, rename_folder};
 
     fn note(path: &str) -> NotePath {
         NotePath::parse(path).expect("test note path should parse")
@@ -1619,5 +1677,46 @@ mod tests {
             Err(crate::PlatformError::VaultPathEscape { .. })
         ));
         assert!(outside.path().join("keep.txt").exists());
+    }
+
+    #[test]
+    fn rename_folder_moves_nested_notes_and_rejects_unsafe_or_conflicting_targets() {
+        let directory = TempDir::new().expect("temporary vault");
+        let root = directory.path();
+        fs::create_dir_all(root.join(".painit/plugins")).expect(".painit");
+        create_folder(root, "projects/sub").expect("create nested folder");
+        fs::write(root.join("projects/note.md"), "# Top\n").expect("write top note");
+        fs::write(root.join("projects/sub/deep.md"), "# Deep\n").expect("write deep note");
+        create_folder(root, "existing").expect("create existing folder");
+
+        rename_folder(root, "projects", "archive/projects").expect("rename folder");
+        assert!(!root.join("projects").exists());
+        assert!(root.join("archive/projects/note.md").is_file());
+        assert!(root.join("archive/projects/sub/deep.md").is_file());
+
+        assert!(matches!(
+            rename_folder(root, "archive/projects", "existing"),
+            Err(crate::PlatformError::Io { .. })
+        ));
+        assert!(matches!(
+            rename_folder(root, "archive/projects", "../outside"),
+            Err(crate::PlatformError::VaultPathEscape { .. })
+        ));
+        assert!(matches!(
+            rename_folder(root, "../outside", "valid"),
+            Err(crate::PlatformError::VaultPathEscape { .. })
+        ));
+        assert!(matches!(
+            rename_folder(root, ".painit", "moved-painit"),
+            Err(crate::PlatformError::VaultPathEscape { .. })
+        ));
+        assert!(matches!(
+            rename_folder(root, "archive/projects", ".painit/moved"),
+            Err(crate::PlatformError::VaultPathEscape { .. })
+        ));
+        assert!(matches!(
+            rename_folder(root, "archive/projects", "archive/projects/nested"),
+            Err(crate::PlatformError::VaultPathEscape { .. })
+        ));
     }
 }

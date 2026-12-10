@@ -27,7 +27,7 @@ pub use desktop_env::{
 pub use error::PlatformError;
 pub use fs_vault::{
     FileDiagnostic, FileDiagnosticKind, FsVault, ScanReport, VaultLayout, create_folder,
-    delete_folder,
+    delete_folder, rename_folder,
 };
 pub use paths::PlatformPaths;
 pub use recovery::{

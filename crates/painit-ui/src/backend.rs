@@ -396,6 +396,15 @@ pub trait UiBackend: Send + Sync + 'static {
         Ok(())
     }
 
+    /// Renames or moves a folder inside the open vault.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic when the directory cannot be renamed.
+    fn rename_folder(&self, _root: &Path, _from: &str, _to: &str) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Creates a vault directory and its `.painit` metadata directory.
     ///
     /// # Errors

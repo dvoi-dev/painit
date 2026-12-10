@@ -580,6 +580,7 @@ enum DialogMode {
     NewFolder,
     NewFolderIn(String),
     Rename(NoteId),
+    RenameFolder(String),
     Move(NoteId),
     Duplicate(NoteId),
     SettingText(SettingText),
@@ -2272,6 +2273,55 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    fn rename_folder(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        self.commit_active_preedit(cx);
+        let from_norm = from.trim_matches('/');
+        let to_norm = to.trim_matches('/');
+        let from_prefix = format!("{from_norm}/");
+        let to_prefix = format!("{to_norm}/");
+        match self.session.rename_folder(from_norm, to_norm) {
+            Ok(_moved) => {
+                self.expanded_folders = self
+                    .expanded_folders
+                    .iter()
+                    .map(|entry| {
+                        remap_folder_entry(entry, from_norm, to_norm, &from_prefix, &to_prefix)
+                    })
+                    .collect();
+                self.created_folders = self
+                    .created_folders
+                    .iter()
+                    .map(|entry| {
+                        remap_folder_entry(entry, from_norm, to_norm, &from_prefix, &to_prefix)
+                    })
+                    .collect();
+                if let Some((parent, _)) = to_norm.rsplit_once('/') {
+                    self.expand_folder_and_ancestors(parent);
+                }
+                self.folder_state_version = self.folder_state_version.wrapping_add(1);
+                remap_note_map(&mut self.preview_cache, &from_prefix, &to_prefix);
+                remap_note_map(&mut self.note_histories, &from_prefix, &to_prefix);
+                if let Some(loaded) = self.loaded_note.as_ref()
+                    && let Some(next_id) = remap_folder_note_id(loaded, &from_prefix, &to_prefix)
+                {
+                    self.loaded_note = Some(next_id);
+                }
+                if let Some(selected) = self.file_selection.as_ref()
+                    && let Some(next_id) = remap_folder_note_id(selected, &from_prefix, &to_prefix)
+                {
+                    self.file_selection = Some(next_id);
+                }
+                self.overlay = Overlay::None;
+                self.sync_file_selection();
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
     fn toggle_task_line(&mut self, line: usize, cx: &mut Context<Self>) {
         let Some(note) = self.session.active_note().cloned() else {
             self.status = "No note is open".to_owned();
@@ -3210,6 +3260,7 @@ impl WorkspaceView {
                 .index()
                 .and_then(|index| index.note(note))
                 .map_or_else(String::new, |indexed| indexed.path().file_stem().to_owned()),
+            DialogMode::RenameFolder(folder) => folder.clone(),
             DialogMode::Move(note) => self
                 .session
                 .note_path(note)
@@ -3617,11 +3668,12 @@ impl WorkspaceView {
                 }
             }
             Overlay::Dialog(DialogMode::Rename(note)) => {
+                let stem = value.strip_suffix(".md").unwrap_or(&value);
                 let path = self
                     .session
                     .index()
                     .and_then(|index| index.note(&note))
-                    .and_then(|indexed| indexed.path().with_file_stem(&value).ok());
+                    .and_then(|indexed| indexed.path().with_file_stem(stem).ok());
                 match path {
                     Some(path) => self.rename_note(&note, path, cx),
                     None => {
@@ -3629,6 +3681,9 @@ impl WorkspaceView {
                         cx.notify();
                     }
                 }
+            }
+            Overlay::Dialog(DialogMode::RenameFolder(folder)) => {
+                self.rename_folder(&folder, &value, cx);
             }
             Overlay::Dialog(DialogMode::NewFolder | DialogMode::NewFolderIn(_)) => {
                 self.overlay = Overlay::None;
@@ -5512,6 +5567,18 @@ impl WorkspaceView {
         } else {
             (IconName::ChevronDown, IconName::FolderOpen)
         };
+        let menu_active = matches!(
+            &self.overlay,
+            Overlay::SidebarMenu {
+                folder: Some(active),
+                ..
+            } | Overlay::ConfirmDeleteFolder(active)
+                | Overlay::Dialog(
+                    DialogMode::RenameFolder(active)
+                        | DialogMode::NewNoteIn(active)
+                        | DialogMode::NewFolderIn(active)
+                ) if active == path
+        );
         div()
             .id(SharedString::from(format!("file-dir-{path}")))
             .relative()
@@ -5527,9 +5594,20 @@ impl WorkspaceView {
             .rounded(px(RADIUS_M))
             .text_size(px(FONT_UI_SMALL))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(theme.muted)
+            .text_color(if menu_active {
+                theme.foreground
+            } else {
+                theme.muted
+            })
             .cursor_pointer()
-            .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+            .when(menu_active, |row| {
+                row.bg(theme.secondary_container)
+                    .border_1()
+                    .border_color(theme.accent)
+            })
+            .when(!menu_active, |row| {
+                row.hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+            })
             .on_click(cx.listener(move |this, _event, _window, cx| {
                 this.toggle_folder_expanded(&toggle_target, cx);
             }))
@@ -5549,6 +5627,18 @@ impl WorkspaceView {
                 this.move_note_to_directory(&drag.note, &drop_target, cx);
             }))
             .drag_over::<FileDrag>(move |style, _drag, _window, _cx| style.bg(theme.hover))
+            .when(menu_active, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(5.0))
+                        .bottom(px(5.0))
+                        .w(px(2.0))
+                        .rounded(px(1.0))
+                        .bg(theme.accent),
+                )
+            })
             .children(self.render_indent_guides(depth))
             .child(
                 div()
@@ -5559,7 +5649,15 @@ impl WorkspaceView {
                     .justify_center()
                     .child(icon(chevron, 12.0, theme.outline)),
             )
-            .child(icon(folder_icon, 14.0, theme.muted))
+            .child(icon(
+                folder_icon,
+                14.0,
+                if menu_active {
+                    theme.primary
+                } else {
+                    theme.muted
+                },
+            ))
             .child(
                 div()
                     .flex_1()
@@ -5586,6 +5684,17 @@ impl WorkspaceView {
         let menu_target = note.clone();
         let drag_target = note.clone();
         let selected = self.file_selection.as_ref() == Some(note);
+        let menu_active = matches!(
+            &self.overlay,
+            Overlay::FileMenu { note: active, .. }
+                | Overlay::ConfirmDelete(active)
+                | Overlay::Dialog(
+                    DialogMode::Rename(active)
+                        | DialogMode::Move(active)
+                        | DialogMode::Duplicate(active)
+                ) if active == note
+        );
+        let highlighted = selected || menu_active;
         let mut row = div()
             .id(SharedString::from(format!("file-{}", path.as_str())))
             .relative()
@@ -5599,18 +5708,19 @@ impl WorkspaceView {
             .py(px(4.0))
             .rounded(px(RADIUS_M))
             .text_size(px(FONT_UI_SMALL))
-            .text_color(if selected {
+            .text_color(if highlighted {
                 theme.foreground
             } else {
                 theme.muted
             })
-            .bg(if selected {
+            .bg(if highlighted {
                 theme.secondary_container
             } else {
                 theme.panel
             })
+            .when(menu_active, |row| row.border_1().border_color(theme.accent))
             .cursor_pointer()
-            .when(!selected, |row| {
+            .when(!highlighted, |row| {
                 row.hover(|style| style.bg(theme.hover).text_color(theme.foreground))
             })
             .on_click(cx.listener(move |this, _event, window, cx| {
@@ -5644,7 +5754,7 @@ impl WorkspaceView {
                 },
             )
             .children(self.render_indent_guides(depth));
-        if selected {
+        if highlighted {
             row = row.child(
                 div()
                     .absolute()
@@ -7462,9 +7572,32 @@ impl WorkspaceView {
                     .child(format!("{} / ", folder.replace('/', " / "))),
             );
         }
-        breadcrumb = breadcrumb.child(
+        let tab_note = tab.note().clone();
+        let is_indexed = self
+            .session
+            .index()
+            .is_some_and(|index| index.note(&tab_note).is_some());
+        let mut title_pill = div()
+            .id("pane-title-rename")
+            .min_w(px(0.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .px(px(6.0))
+            .py(px(2.0))
+            .rounded(px(RADIUS_S))
+            .overflow_hidden();
+        if is_indexed {
+            title_pill = title_pill
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.hover))
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.open_dialog(DialogMode::Rename(tab_note.clone()), cx);
+                }));
+        }
+        title_pill = title_pill.child(
             div()
-                .flex_1()
                 .min_w(px(0.0))
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -7473,6 +7606,14 @@ impl WorkspaceView {
                 .text_color(theme.foreground)
                 .child(tab.title().to_owned()),
         );
+        if is_indexed {
+            title_pill = title_pill.child(div().flex_shrink_0().flex().items_center().child(icon(
+                IconName::Pencil,
+                12.0,
+                theme.muted,
+            )));
+        }
+        breadcrumb = breadcrumb.child(title_pill);
         let previewing = tab.view() == ViewMode::Preview;
         let mut controls = div()
             .flex()
@@ -7661,6 +7802,7 @@ impl WorkspaceView {
             let active = pane.active_tab_id() == Some(tab.id());
             let tab_id = tab.id();
             let note = tab.note().clone();
+            let menu_note = note.clone();
             let close_note = note.clone();
             let pinned = self.pinned_tabs.contains(&tab_id);
             let dirty = tab.is_dirty();
@@ -7678,7 +7820,19 @@ impl WorkspaceView {
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     this.activate_tab(tab_id, note.clone(), cx);
-                }));
+                }))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
+                        cx.stop_propagation();
+                        this.overlay = Overlay::FileMenu {
+                            note: menu_note.clone(),
+                            position: event.position,
+                        };
+                        this.pending_focus = Some(FocusTarget::Workspace);
+                        cx.notify();
+                    }),
+                );
             if active {
                 pill = pill
                     .bg(theme.background)
@@ -9767,13 +9921,8 @@ impl WorkspaceView {
         if let Some(dir) = folder {
             let note_dir = dir.to_owned();
             let folder_dir = dir.to_owned();
-            let toggle_dir = dir.to_owned();
+            let rename_dir = dir.to_owned();
             let delete_dir = dir.to_owned();
-            let (toggle_label, toggle_icon) = if self.expanded_folders.contains(dir) {
-                ("Collapse", IconName::ChevronDown)
-            } else {
-                ("Expand", IconName::ChevronRight)
-            };
             card = card
                 .child(self.context_menu_item(
                     "sidebar-menu-new-note",
@@ -9796,14 +9945,13 @@ impl WorkspaceView {
                     }),
                 ))
                 .child(self.context_menu_item(
-                    "sidebar-menu-toggle-folder",
-                    toggle_icon,
-                    toggle_label,
+                    "sidebar-menu-rename-folder",
+                    IconName::Pencil,
+                    "Rename folder",
                     MenuItemTone::Normal,
                     cx.listener(move |this, _event, _window, cx| {
                         this.overlay = Overlay::None;
-                        this.pending_focus = Some(this.note_focus_target());
-                        this.toggle_folder_expanded(&toggle_dir, cx);
+                        this.open_dialog(DialogMode::RenameFolder(rename_dir.clone()), cx);
                     }),
                 ))
                 .child(self.context_menu_divider())
@@ -10173,6 +10321,7 @@ impl WorkspaceView {
                 ("New folder", "Folder path relative to the vault")
             }
             DialogMode::Rename(_) => ("Rename note", "New file stem for the active note"),
+            DialogMode::RenameFolder(_) => ("Rename folder", "New vault-relative folder path"),
             DialogMode::Move(_) => ("Move note", "New vault-relative path for the note"),
             DialogMode::Duplicate(_) => ("Duplicate note", "Vault-relative path for the copy"),
             DialogMode::SettingText(field) => (field.label(), "Leave empty to use the default"),
@@ -10212,7 +10361,7 @@ impl WorkspaceView {
                         match mode {
                             DialogMode::NewNote | DialogMode::NewNoteIn(_) => "Create",
                             DialogMode::NewFolder | DialogMode::NewFolderIn(_) => "Create folder",
-                            DialogMode::Rename(_) => "Rename",
+                            DialogMode::Rename(_) | DialogMode::RenameFolder(_) => "Rename",
                             DialogMode::Move(_) => "Move",
                             DialogMode::Duplicate(_) => "Duplicate",
                             DialogMode::SettingText(_) => "Save",
@@ -10997,6 +11146,38 @@ fn external_kind(path: &std::path::Path) -> Option<ExternalKind> {
     }
 }
 
+fn remap_folder_entry(
+    entry: &str,
+    from_norm: &str,
+    to_norm: &str,
+    from_prefix: &str,
+    to_prefix: &str,
+) -> String {
+    if entry == from_norm {
+        to_norm.to_owned()
+    } else if let Some(rest) = entry.strip_prefix(from_prefix) {
+        format!("{to_prefix}{rest}")
+    } else {
+        entry.to_owned()
+    }
+}
+
+fn remap_folder_note_id(note: &NoteId, from_prefix: &str, to_prefix: &str) -> Option<NoteId> {
+    let rest = note.as_str().strip_prefix(from_prefix)?;
+    NoteId::new(format!("{to_prefix}{rest}")).ok()
+}
+
+fn remap_note_map<V>(map: &mut HashMap<NoteId, V>, from_prefix: &str, to_prefix: &str) {
+    let entries: Vec<(NoteId, V)> = map
+        .drain()
+        .map(|(note_id, value)| {
+            let next_id = remap_folder_note_id(&note_id, from_prefix, to_prefix).unwrap_or(note_id);
+            (next_id, value)
+        })
+        .collect();
+    map.extend(entries);
+}
+
 /// Returns the focus target that keeps an open overlay keyboard-modal.
 fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
     match overlay {
@@ -11314,6 +11495,12 @@ mod tests {
         assert_eq!(
             overlay_focus_target(&Overlay::Dialog(DialogMode::NewFolderIn(
                 "notes".to_owned()
+            ))),
+            Some(FocusTarget::Dialog)
+        );
+        assert_eq!(
+            overlay_focus_target(&Overlay::Dialog(DialogMode::RenameFolder(
+                "projects".to_owned()
             ))),
             Some(FocusTarget::Dialog)
         );
