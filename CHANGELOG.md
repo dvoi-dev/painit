@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The file tree can rename and delete folders from the right-click menu. Deleting asks first, names the number of notes inside, and is permanent; both are refused while a note in the folder has unsaved edits, and reject paths outside the vault, internal directories, and symlinks.
+- Notes and folders are renamed in place in the file tree, and notes also in the pane header, instead of in a dialog.
+- Both sidebars can be resized by dragging their edge, between 180 and 560 px.
 - `docs/user/`: an end-user guide covering vaults and `.painit` settings, the editor and Live Preview, Vim mode, Obsidian Flavored Markdown (links, embeds, callouts, math, and Mermaid), search and the command palette, the graph, canvas, Bases, PDF, and keyboard shortcuts. Linked from the repository README and the documentation hub.
 - Workspace integration tests over a tracked Obsidian-compatibility fixture vault (`tests/fixtures/vault-obsidian-compat`): `.painit` app/appearance/hotkey/bookmark/graph settings round-trip without losing unknown keys, links resolve to backlinks and survive a rename with rewritten wikilinks, full-text search and switcher ranking see the same notes, templates expand against a fixed instant, `.canvas` and `.base` files round-trip byte for byte, and pasted HTML becomes Markdown.
 - `painit-rich` (adapted from Scoria, MIT): a GPUI-free workspace crate with `math`, `mermaid` and `pdf` features. The `math` engine typesets `$x$` and `$$x$$` with RaTeX into a display list in em units, rasterizes the KaTeX faces for GPUI through `ab_glyph`, caches results, and bounds input at 8 KiB; `painit-ui/src/rich/math.rs` paints inline formulas over shaped-text placeholders and `$$` blocks as fixed-size elements ([ADR-0005](docs/adr/0005-rich-content-rendering-dependencies.md)).
@@ -83,6 +86,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The desktop shell uses the new Molten Ember design: a warm dark palette with an orange accent, an activity rail on the left, and matching styles for the reading view, popovers, dialogs, settings, graph, canvas, Bases, and slides. Interface glyphs are embedded SVG icons, mostly from Lucide ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+- The file tree starts with folders collapsed, sorts names naturally (`2 - Notes` before `10 - Archive`), and hides folders and files whose name starts with a dot. Context menus open at the pointer and highlight the row they act on.
 - Live Preview now formats the note while you type. Headings have their own sizes, long lines wrap with hanging list indents, quotes, rules, nested lists, and fenced code get bars, guides, backgrounds, and syntax colours, and only the Markdown markers the caret or selection touches are revealed instead of the whole line. Clicking a checkbox toggles its task, and `Mod`+click opens a link (`http(s)` links open in the browser).
 - The right sidebar is now a set of panes behind an icon header (Outline, Backlinks, Outgoing links, Properties, and Plugins when a panel exists) instead of stacked cards. The outline highlights the section the caret is in, mention groups fold, and properties show an icon for their type. **Show backlinks**, **Show outline**, and **Show properties** open the matching pane.
 - The left sidebar toggle matches the right one: its icon colour shows the state, without the filled background and edge bar of the activity rail's destinations.

@@ -64,6 +64,10 @@ The main window is built around a tab strip:
   for the active note, plus Plugins when a plugin adds a panel.
 - **Status bar:** the current vault, save state, and short messages.
 
+Drag the inner edge of a sidebar to resize it. Right-click a note or folder in
+the **Files** pane to create, rename, or delete it; the new name is typed
+directly in the tree. Deleting a folder removes everything in it permanently.
+
 Useful first moves:
 
 | Action | How |
