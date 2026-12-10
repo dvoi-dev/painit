@@ -79,7 +79,9 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo test --workspace --doc
 
+      # Container action: only runs on Linux runners.
       - name: Run cargo-deny check
+        if: runner.os == 'Linux'
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check
