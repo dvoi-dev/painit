@@ -2297,8 +2297,8 @@ mod tests {
         assert!(current_index.contains(&other));
         assert!(!current_index.contains_attachment("projects/diagram.png"));
         assert!(current_index.contains_attachment("assets/logo.png"));
-        assert!(session.workspace().find_tabs_by_note(&alpha).is_empty());
-        assert!(session.workspace().find_tabs_by_note(&beta).is_empty());
+        assert_eq!(session.workspace().find_tabs_by_note(&alpha), []);
+        assert_eq!(session.workspace().find_tabs_by_note(&beta), []);
         assert_eq!(session.workspace().find_tabs_by_note(&other).len(), 1);
         assert_eq!(session.status(), "Deleted folder projects");
     }
