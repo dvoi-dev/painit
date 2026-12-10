@@ -19,7 +19,7 @@ Before editing any file or running generators:
 ## 2. Scope Discipline
 
 - **Strict ownership:** Modify only files required for the assigned task or explicitly delegated to you.
-- **No unrequested commits or pushes:** Never run `git commit` or `git push` unless explicitly instructed by the user or coordinator.
+- **Git & PR autonomy (no unapproved merges):** You may autonomously create branches (`<type>/<short-kebab-description>`), commit changes, push non-`main` branches, and open Pull Requests. Never merge a Pull Request autonomously—merging is allowed **only** with explicit permission from the user or coordinator.
 - **No speculative dependencies or unapproved shims:** Do not add crates, `[patch.crates-io]` overrides, or `vendor/` shims unless justified by a real build/spec requirement and documented with explicit removal criteria per [engineering-standards.md](engineering-standards.md).
 - **Preserve unrelated documentation:** Keep existing comments, docstrings, and formatting unrelated to your change intact.
 - **Canonical consistency:** Reuse the exact 11 Conventional Commit types (`feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `ci`, `build`, `perf`, `style`, `revert`), branch format (`<type>/<short-kebab-description>`), and engineering floor rules everywhere.
@@ -32,8 +32,10 @@ Before editing any file or running generators:
 - Implementing unambiguous documentation, configuration, or code changes strictly within an `Accepted` ADR/Spec and assigned file scope.
 - Fixing broken relative Markdown links, formatting, or lint violations inside files you own.
 - Running read-only verification scripts (`./scripts/check-repo.sh`, `cargo fmt --check`, `cargo clippy`, `cargo test`, `tomllib` / YAML checks).
+- Creating branches, committing changes, pushing non-`main` branches, and opening Pull Requests in accordance with [workflow-and-git.md](workflow-and-git.md) and [definition-of-done.md](definition-of-done.md).
 
 ### Stop and Ask / Escalate
+- **Merging Pull Requests:** Never merge a Pull Request autonomously; always obtain explicit permission from the user or coordinator before merging.
 - **Unresolved architectural decisions:** Any choice requiring an ADR (especially GUI framework selection in [ADR-0002](../adr/0002-desktop-gui-framework-selection.md), storage format, or IPC protocol) that is not yet `Accepted`.
 - **Ambiguous requirements:** Conflicting instructions, unclear feature acceptance criteria, or missing specs in [docs/specs/](../specs/README.md).
 - **Policy or security exceptions:** Requests to add banned dependencies/licenses to [deny.toml](../../deny.toml), weaken clippy lints in [clippy.toml](../../clippy.toml), introduce undocumented `unsafe`, or bypass CI checks.
