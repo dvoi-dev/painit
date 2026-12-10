@@ -605,6 +605,42 @@ const MAX_WATCHER_DIAGNOSTICS: usize = 32;
 /// Debounce interval for sidebar search input updates.
 const SEARCH_DEBOUNCE_DELAY: Duration = Duration::from_millis(150);
 
+/// Minimum resizable width for left and right sidebars.
+const MIN_SIDEBAR_WIDTH: f32 = 180.0;
+
+/// Maximum resizable width for left and right sidebars.
+const MAX_SIDEBAR_WIDTH: f32 = 560.0;
+
+/// Interactive hit-target width for sidebar resize dividers.
+const SIDEBAR_RESIZE_HANDLE_WIDTH: f32 = 5.0;
+
+/// Which sidebar edge a resize handle controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SidebarEdge {
+    Left,
+    Right,
+}
+
+/// Active pointer-drag state while resizing a sidebar.
+#[derive(Debug, Clone, Copy)]
+struct SidebarResize {
+    edge: SidebarEdge,
+    start_x: f32,
+    start_width: f32,
+}
+
+fn clamp_sidebar_width(width: f32) -> f32 {
+    width.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
+}
+
+fn resized_sidebar_width(edge: SidebarEdge, start_width: f32, delta_x: f32) -> f32 {
+    let raw = match edge {
+        SidebarEdge::Left => start_width + delta_x,
+        SidebarEdge::Right => start_width - delta_x,
+    };
+    clamp_sidebar_width(raw)
+}
+
 /// Which plugin panels a refresh should rebuild.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PanelRefreshScope {
@@ -989,7 +1025,10 @@ pub struct WorkspaceView {
     search_debounce_task: Option<Task<()>>,
     resync_state: ResyncState,
     text_scale: f32,
-    collapsed_folders: HashSet<String>,
+    left_sidebar_width: f32,
+    right_sidebar_width: f32,
+    sidebar_resize: Option<SidebarResize>,
+    expanded_folders: HashSet<String>,
     folder_state_version: u64,
     created_folders: BTreeSet<String>,
     bookmark_collapsed: BTreeSet<String>,
@@ -1180,7 +1219,10 @@ impl WorkspaceView {
             search_debounce_task: None,
             resync_state: ResyncState::Idle,
             text_scale: 1.0,
-            collapsed_folders: HashSet::new(),
+            left_sidebar_width: SIDEBAR_WIDTH,
+            right_sidebar_width: SIDEBAR_WIDTH,
+            sidebar_resize: None,
+            expanded_folders: HashSet::new(),
             folder_state_version: 0,
             created_folders: BTreeSet::new(),
             bookmark_collapsed: BTreeSet::new(),
@@ -1354,7 +1396,7 @@ impl WorkspaceView {
                 self.preview_cache.clear();
                 self.palette_cache = PaletteCache::default();
                 self.sidebar_cache = SidebarCache::default();
-                self.collapsed_folders.clear();
+                self.expanded_folders.clear();
                 self.folder_state_version = 0;
                 self.created_folders.clear();
                 self.suggest_popover.clear();
@@ -2073,8 +2115,12 @@ impl WorkspaceView {
 
     fn create_note(&mut self, path: NotePath, cx: &mut Context<Self>) {
         self.commit_active_preedit(cx);
+        let parent = path.parent().map(str::to_owned);
         match self.session.create_note(path) {
             Ok(note) => {
+                if let Some(parent) = parent.as_deref() {
+                    self.expand_folder_and_ancestors(parent);
+                }
                 if let Some(tab) = self.session.workspace().focused_tab().map(Tab::id) {
                     self.apply_default_view(tab);
                 }
@@ -2160,7 +2206,7 @@ impl WorkspaceView {
             Ok(_removed) => {
                 self.created_folders
                     .retain(|entry| entry != normalized && !entry.starts_with(&prefix));
-                self.collapsed_folders
+                self.expanded_folders
                     .retain(|entry| entry != normalized && !entry.starts_with(&prefix));
                 self.folder_state_version = self.folder_state_version.wrapping_add(1);
                 self.note_histories
@@ -4661,9 +4707,9 @@ impl WorkspaceView {
         self.open_find(FindFocus::Find, cx);
     }
 
-    fn toggle_folder_collapsed(&mut self, path: &str, cx: &mut Context<Self>) {
-        if !self.collapsed_folders.remove(path) {
-            self.collapsed_folders.insert(path.to_owned());
+    fn toggle_folder_expanded(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !self.expanded_folders.remove(path) {
+            self.expanded_folders.insert(path.to_owned());
         }
         self.folder_state_version = self.folder_state_version.wrapping_add(1);
         cx.notify();
@@ -4703,27 +4749,48 @@ impl WorkspaceView {
         folders
     }
 
-    fn has_expanded_folders(&self) -> bool {
+    fn any_folder_expanded(&self) -> bool {
         self.all_folder_paths()
             .into_iter()
-            .any(|folder| !self.collapsed_folders.contains(&folder))
+            .any(|folder| self.expanded_folders.contains(&folder))
     }
 
-    fn toggle_collapse_all_folders(&mut self, cx: &mut Context<Self>) {
+    fn toggle_all_folders(&mut self, cx: &mut Context<Self>) {
         let folders = self.all_folder_paths();
         if folders.is_empty() {
             return;
         }
         if folders
             .iter()
-            .any(|folder| !self.collapsed_folders.contains(folder))
+            .any(|folder| self.expanded_folders.contains(folder))
         {
-            self.collapsed_folders.extend(folders);
+            self.expanded_folders.clear();
         } else {
-            self.collapsed_folders.clear();
+            self.expanded_folders.extend(folders);
         }
         self.folder_state_version = self.folder_state_version.wrapping_add(1);
         cx.notify();
+    }
+
+    fn expand_folder_and_ancestors(&mut self, folder: &str) {
+        let mut prefix = String::new();
+        let mut changed = false;
+        for segment in folder
+            .replace('\\', "/")
+            .split('/')
+            .filter(|part| !part.is_empty())
+        {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(segment);
+            if self.expanded_folders.insert(prefix.clone()) {
+                changed = true;
+            }
+        }
+        if changed {
+            self.folder_state_version = self.folder_state_version.wrapping_add(1);
+        }
     }
 
     fn record_created_folder(&mut self, folder: &str) {
@@ -4738,8 +4805,8 @@ impl WorkspaceView {
             }
             prefix.push_str(segment);
             self.created_folders.insert(prefix.clone());
-            self.collapsed_folders.remove(&prefix);
         }
+        self.expand_folder_and_ancestors(folder);
         self.folder_state_version = self.folder_state_version.wrapping_add(1);
     }
 
@@ -5434,7 +5501,7 @@ impl WorkspaceView {
             .cursor_pointer()
             .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
             .on_click(cx.listener(move |this, _event, _window, cx| {
-                this.toggle_folder_collapsed(&toggle_target, cx);
+                this.toggle_folder_expanded(&toggle_target, cx);
             }))
             .on_mouse_down(
                 gpui::MouseButton::Right,
@@ -5782,7 +5849,9 @@ impl WorkspaceView {
             .bg(theme.background)
             .child(self.render_activity_rail(cx));
         if self.left_visible {
-            body = body.child(self.render_left_sidebar(cx));
+            body = body
+                .child(self.render_left_sidebar(cx))
+                .child(self.render_sidebar_resize_handle(SidebarEdge::Left, cx));
         }
         body = body.child(
             div()
@@ -5794,9 +5863,100 @@ impl WorkspaceView {
                 .child(self.render_pane_tree(cx)),
         );
         if self.right_visible {
-            body = body.child(self.render_right_sidebar(cx));
+            body = body
+                .child(self.render_sidebar_resize_handle(SidebarEdge::Right, cx))
+                .child(self.render_right_sidebar(cx));
         }
         body.into_any_element()
+    }
+
+    fn on_workspace_mouse_move(
+        &mut self,
+        event: &gpui::MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.sidebar_resize else {
+            return;
+        };
+        if event.pressed_button != Some(gpui::MouseButton::Left) {
+            self.sidebar_resize = None;
+            cx.notify();
+            return;
+        }
+        let delta = f32::from(event.position.x) - drag.start_x;
+        let width = resized_sidebar_width(drag.edge, drag.start_width, delta);
+        match drag.edge {
+            SidebarEdge::Left => self.left_sidebar_width = width,
+            SidebarEdge::Right => self.right_sidebar_width = width,
+        }
+        cx.notify();
+    }
+
+    fn on_workspace_mouse_up(
+        &mut self,
+        _event: &gpui::MouseUpEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar_resize.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn render_sidebar_resize_handle(
+        &self,
+        edge: SidebarEdge,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let id = match edge {
+            SidebarEdge::Left => "left-sidebar-resize",
+            SidebarEdge::Right => "right-sidebar-resize",
+        };
+        let active = self.sidebar_resize.is_some_and(|drag| drag.edge == edge);
+        div()
+            .id(id)
+            .w(px(SIDEBAR_RESIZE_HANDLE_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(gpui::CursorStyle::ResizeLeftRight)
+            .bg(theme.background)
+            .hover(|style| style.bg(theme.accent.opacity(0.25)))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                    if event.click_count >= 2 {
+                        match edge {
+                            SidebarEdge::Left => this.left_sidebar_width = SIDEBAR_WIDTH,
+                            SidebarEdge::Right => this.right_sidebar_width = SIDEBAR_WIDTH,
+                        }
+                        this.sidebar_resize = None;
+                    } else {
+                        let start_width = match edge {
+                            SidebarEdge::Left => this.left_sidebar_width,
+                            SidebarEdge::Right => this.right_sidebar_width,
+                        };
+                        this.sidebar_resize = Some(SidebarResize {
+                            edge,
+                            start_x: f32::from(event.position.x),
+                            start_width,
+                        });
+                    }
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(if active { 2.0 } else { 1.0 }))
+                    .h_full()
+                    .bg(if active { theme.accent } else { theme.divider }),
+            )
+            .into_any_element()
     }
 
     fn render_left_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -5804,13 +5964,13 @@ impl WorkspaceView {
         let mut sidebar = div()
             .flex()
             .flex_col()
-            .w(px(SIDEBAR_WIDTH))
-            .min_w(px(200.0))
+            .w(px(self.left_sidebar_width))
+            .min_w(px(MIN_SIDEBAR_WIDTH))
+            .max_w(px(MAX_SIDEBAR_WIDTH))
+            .flex_shrink_0()
             .h_full()
             .overflow_hidden()
             .bg(theme.panel)
-            .border_r_1()
-            .border_color(theme.divider)
             .child(self.render_left_sidebar_header(cx));
         if self.sidebar_tab == SidebarTab::Files {
             sidebar = sidebar.child(self.render_explorer_strip(cx));
@@ -5901,7 +6061,7 @@ impl WorkspaceView {
 
     fn render_explorer_strip(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let collapse_icon = if self.has_expanded_folders() {
+        let collapse_icon = if self.any_folder_expanded() {
             IconName::ChevronsDownUp
         } else {
             IconName::ChevronsUpDown
@@ -5933,7 +6093,7 @@ impl WorkspaceView {
                 "explorer-collapse-all",
                 collapse_icon,
                 cx.listener(|this, _event, _window, cx| {
-                    this.toggle_collapse_all_folders(cx);
+                    this.toggle_all_folders(cx);
                 }),
             ))
             .into_any_element()
@@ -6108,7 +6268,7 @@ impl WorkspaceView {
                             notes,
                             externals,
                             &self.created_folders,
-                            &self.collapsed_folders,
+                            &self.expanded_folders,
                         );
                         self.sidebar_cache.file_tree.key = Some(tree_key);
                     }
@@ -6722,12 +6882,12 @@ impl WorkspaceView {
             .id("right-sidebar")
             .flex()
             .flex_col()
-            .w(px(SIDEBAR_WIDTH))
-            .min_w(px(220.0))
+            .w(px(self.right_sidebar_width))
+            .min_w(px(MIN_SIDEBAR_WIDTH))
+            .max_w(px(MAX_SIDEBAR_WIDTH))
+            .flex_shrink_0()
             .h_full()
             .bg(theme.panel)
-            .border_l_1()
-            .border_color(theme.divider)
             .overflow_y_scroll()
             .p(px(10.0))
             .gap(px(10.0));
@@ -9418,10 +9578,10 @@ impl WorkspaceView {
             let folder_dir = dir.to_owned();
             let toggle_dir = dir.to_owned();
             let delete_dir = dir.to_owned();
-            let toggle_label = if self.collapsed_folders.contains(dir) {
-                "Expand folder"
+            let toggle_label = if self.expanded_folders.contains(dir) {
+                "Collapse"
             } else {
-                "Collapse folder"
+                "Expand"
             };
             card = card
                 .child(self.action_button(
@@ -9446,7 +9606,7 @@ impl WorkspaceView {
                     cx.listener(move |this, _event, _window, cx| {
                         this.overlay = Overlay::None;
                         this.pending_focus = Some(this.note_focus_target());
-                        this.toggle_folder_collapsed(&toggle_dir, cx);
+                        this.toggle_folder_expanded(&toggle_dir, cx);
                     }),
                 ))
                 .child(self.styled_button(
@@ -9460,10 +9620,10 @@ impl WorkspaceView {
                     }),
                 ));
         } else {
-            let toggle_label = if self.has_expanded_folders() {
-                "Collapse all"
+            let toggle_label = if self.any_folder_expanded() {
+                "Collapse all folders"
             } else {
-                "Expand all"
+                "Expand all folders"
             };
             card = card
                 .child(self.action_button(
@@ -9488,7 +9648,7 @@ impl WorkspaceView {
                     cx.listener(|this, _event, _window, cx| {
                         this.overlay = Overlay::None;
                         this.pending_focus = Some(this.note_focus_target());
-                        this.toggle_collapse_all_folders(cx);
+                        this.toggle_all_folders(cx);
                     }),
                 ));
         }
@@ -9986,7 +10146,16 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::focus_file_tree))
             .on_action(cx.listener(Self::file_tree_up))
             .on_action(cx.listener(Self::file_tree_down))
-            .on_action(cx.listener(Self::file_tree_open));
+            .on_action(cx.listener(Self::file_tree_open))
+            .on_mouse_move(cx.listener(Self::on_workspace_mouse_move))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(Self::on_workspace_mouse_up),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(Self::on_workspace_mouse_up),
+            );
 
         if self.session.vault().is_none() {
             root = root
@@ -10529,7 +10698,7 @@ fn flatten_folder_node(
     node: &FolderTreeNode,
     prefix: &str,
     depth: usize,
-    collapsed_folders: &HashSet<String>,
+    expanded_folders: &HashSet<String>,
     rows: &mut Vec<FileTreeRow>,
 ) {
     let mut subfolders: Vec<(&String, &FolderTreeNode)> = node.subfolders.iter().collect();
@@ -10540,7 +10709,7 @@ fn flatten_folder_node(
         } else {
             format!("{prefix}/{name}")
         };
-        let collapsed = collapsed_folders.contains(&folder_path);
+        let collapsed = !expanded_folders.contains(&folder_path);
         rows.push(FileTreeRow::Directory {
             path: folder_path.clone(),
             name: name.clone(),
@@ -10548,7 +10717,7 @@ fn flatten_folder_node(
             collapsed,
         });
         if !collapsed {
-            flatten_folder_node(child, &folder_path, depth + 1, collapsed_folders, rows);
+            flatten_folder_node(child, &folder_path, depth + 1, expanded_folders, rows);
         }
     }
     let mut files: Vec<&FileTreeLeaf> = node.files.iter().collect();
@@ -10581,7 +10750,7 @@ fn build_file_tree_rows(
     notes: impl IntoIterator<Item = (NotePath, NoteId, String)>,
     externals: impl IntoIterator<Item = (String, NoteId, String, bool)>,
     created_folders: &BTreeSet<String>,
-    collapsed_folders: &HashSet<String>,
+    expanded_folders: &HashSet<String>,
 ) -> Vec<FileTreeRow> {
     let mut root = FolderTreeNode::default();
     for (path, note, title) in notes {
@@ -10617,7 +10786,7 @@ fn build_file_tree_rows(
         let _ = ensure_folder_node(&mut root, folder);
     }
     let mut rows = Vec::new();
-    flatten_folder_node(&root, "", 0, collapsed_folders, &mut rows);
+    flatten_folder_node(&root, "", 0, expanded_folders, &mut rows);
     rows
 }
 
@@ -10663,11 +10832,12 @@ mod tests {
 
     use super::{
         CoreCommand, DialogMode, ExternalKind, FileTreeCacheKey, FileTreeRow, FocusTarget,
-        IndexCacheKey, NoteId, NotePath, Overlay, PaletteAction, PaletteCacheKey, PaletteEntry,
-        PaletteMode, SearchCacheKey, VaultCacheKey, build_file_tree_rows, collect_preview_notes,
+        IndexCacheKey, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, NoteId, NotePath, Overlay,
+        PaletteAction, PaletteCacheKey, PaletteEntry, PaletteMode, SearchCacheKey, SidebarEdge,
+        VaultCacheKey, build_file_tree_rows, clamp_sidebar_width, collect_preview_notes,
         core_command_for, external_kind, focus_target_for_view, fuzzy_score, is_hidden_vault_path,
         natural_cmp, overlay_focus_target, plugin_panel_epoch_matches, prune_plugin_input_maps,
-        rank_command_entries, resolve_file_selection,
+        rank_command_entries, resized_sidebar_width, resolve_file_selection,
     };
 
     #[test]
@@ -10962,26 +11132,63 @@ mod tests {
             make_note("Archive/old.md", "Old"),
         ];
         let created = BTreeSet::from(["projects/Empty".to_owned()]);
-        let mut collapsed = HashSet::new();
+        let summarize = |rows: &[FileTreeRow]| -> Vec<(String, usize, Option<bool>)> {
+            rows.iter()
+                .map(|row| match row {
+                    FileTreeRow::Directory {
+                        name,
+                        depth,
+                        collapsed,
+                        ..
+                    } => (format!("dir:{name}"), *depth, Some(*collapsed)),
+                    FileTreeRow::Note { title, depth, .. }
+                    | FileTreeRow::External { title, depth, .. } => {
+                        (format!("file:{title}"), *depth, None)
+                    }
+                })
+                .collect()
+        };
 
-        let expanded = build_file_tree_rows(notes.clone(), Vec::new(), &created, &collapsed);
-        let summary: Vec<(String, usize, Option<bool>)> = expanded
-            .iter()
-            .map(|row| match row {
-                FileTreeRow::Directory {
-                    name,
-                    depth,
-                    collapsed,
-                    ..
-                } => (format!("dir:{name}"), *depth, Some(*collapsed)),
-                FileTreeRow::Note { title, depth, .. }
-                | FileTreeRow::External { title, depth, .. } => {
-                    (format!("file:{title}"), *depth, None)
-                }
-            })
-            .collect();
+        // Empty expanded_folders defaults all folders to collapsed; only top-level items show.
+        let mut expanded = HashSet::new();
+        let default_collapsed =
+            build_file_tree_rows(notes.clone(), Vec::new(), &created, &expanded);
         assert_eq!(
-            summary,
+            summarize(&default_collapsed),
+            vec![
+                ("dir:Archive".to_owned(), 0, Some(true)),
+                ("dir:projects".to_owned(), 0, Some(true)),
+                ("file:Zeta".to_owned(), 0, None),
+            ]
+        );
+
+        // Expanding `projects` reveals direct children while nested subfolders stay collapsed.
+        expanded.insert("projects".to_owned());
+        let projects_expanded =
+            build_file_tree_rows(notes.clone(), Vec::new(), &created, &expanded);
+        assert_eq!(
+            summarize(&projects_expanded),
+            vec![
+                ("dir:Archive".to_owned(), 0, Some(true)),
+                ("dir:projects".to_owned(), 0, Some(false)),
+                ("dir:alpha".to_owned(), 1, Some(true)),
+                ("dir:Beta".to_owned(), 1, Some(true)),
+                ("dir:Empty".to_owned(), 1, Some(true)),
+                ("file:Overview".to_owned(), 1, None),
+                ("file:Zeta".to_owned(), 0, None),
+            ]
+        );
+
+        // Expanding nested folders reveals all descendants.
+        expanded.extend([
+            "Archive".to_owned(),
+            "projects/alpha".to_owned(),
+            "projects/Beta".to_owned(),
+            "projects/Empty".to_owned(),
+        ]);
+        let all_expanded = build_file_tree_rows(notes.clone(), Vec::new(), &created, &expanded);
+        assert_eq!(
+            summarize(&all_expanded),
             vec![
                 ("dir:Archive".to_owned(), 0, Some(false)),
                 ("file:Old".to_owned(), 1, None),
@@ -10996,26 +11203,11 @@ mod tests {
             ]
         );
 
-        // Collapsing `projects` hides all nested folders and files inside it.
-        collapsed.insert("projects".to_owned());
-        let with_collapsed = build_file_tree_rows(notes.clone(), Vec::new(), &created, &collapsed);
-        let collapsed_summary: Vec<(String, usize, Option<bool>)> = with_collapsed
-            .iter()
-            .map(|row| match row {
-                FileTreeRow::Directory {
-                    name,
-                    depth,
-                    collapsed,
-                    ..
-                } => (format!("dir:{name}"), *depth, Some(*collapsed)),
-                FileTreeRow::Note { title, depth, .. }
-                | FileTreeRow::External { title, depth, .. } => {
-                    (format!("file:{title}"), *depth, None)
-                }
-            })
-            .collect();
+        // Removing `projects` hides its descendants again.
+        expanded.remove("projects");
+        let projects_collapsed = build_file_tree_rows(notes, Vec::new(), &created, &expanded);
         assert_eq!(
-            collapsed_summary,
+            summarize(&projects_collapsed),
             vec![
                 ("dir:Archive".to_owned(), 0, Some(false)),
                 ("file:Old".to_owned(), 1, None),
@@ -11023,11 +11215,6 @@ mod tests {
                 ("file:Zeta".to_owned(), 0, None),
             ]
         );
-
-        // Expanding `projects` again restores descendants.
-        collapsed.remove("projects");
-        let re_expanded = build_file_tree_rows(notes, Vec::new(), &created, &collapsed);
-        assert_eq!(re_expanded, expanded);
 
         let key_a = FileTreeCacheKey {
             index: IndexCacheKey {
@@ -11098,13 +11285,45 @@ mod tests {
             make_note("1 - Inbox/.hidden.md", "Hidden"),
         ];
         let created = BTreeSet::from([".obsidian".to_owned(), "20 - Empty".to_owned()]);
-        let collapsed = HashSet::new();
+        let expanded = HashSet::from(
+            [
+                "1 - Inbox",
+                "2 - Notes",
+                "9 - System",
+                "10 - Archiv",
+                "Excalidraw",
+            ]
+            .map(str::to_owned),
+        );
 
         assert!(is_hidden_vault_path(".agents/secret.md"));
         assert!(is_hidden_vault_path("folder/.hidden.md"));
         assert!(!is_hidden_vault_path("1 - Inbox/alpha.md"));
 
-        let rows = build_file_tree_rows(notes, Vec::new(), &created, &collapsed);
+        let default_rows =
+            build_file_tree_rows(notes.clone(), Vec::new(), &created, &HashSet::new());
+        let default_summary: Vec<String> = default_rows
+            .iter()
+            .map(|row| match row {
+                FileTreeRow::Directory { name, .. } => format!("dir:{name}"),
+                FileTreeRow::Note { title, .. } | FileTreeRow::External { title, .. } => {
+                    format!("file:{title}")
+                }
+            })
+            .collect();
+        assert_eq!(
+            default_summary,
+            vec![
+                "dir:1 - Inbox",
+                "dir:2 - Notes",
+                "dir:9 - System",
+                "dir:10 - Archiv",
+                "dir:20 - Empty",
+                "dir:Excalidraw",
+            ]
+        );
+
+        let rows = build_file_tree_rows(notes, Vec::new(), &created, &expanded);
         let summary: Vec<String> = rows
             .iter()
             .map(|row| match row {
@@ -11130,6 +11349,45 @@ mod tests {
                 "dir:Excalidraw",
                 "file:Sketch",
             ]
+        );
+    }
+
+    #[test]
+    fn sidebar_width_clamping_and_resize_direction() {
+        assert!((clamp_sidebar_width(120.0) - MIN_SIDEBAR_WIDTH).abs() < f32::EPSILON);
+        assert!((clamp_sidebar_width(300.0) - 300.0).abs() < f32::EPSILON);
+        assert!((clamp_sidebar_width(800.0) - MAX_SIDEBAR_WIDTH).abs() < f32::EPSILON);
+
+        // Left sidebar grows when dragged right and shrinks when dragged left.
+        assert!(
+            (resized_sidebar_width(SidebarEdge::Left, 300.0, 50.0) - 350.0).abs() < f32::EPSILON
+        );
+        assert!(
+            (resized_sidebar_width(SidebarEdge::Left, 300.0, -50.0) - 250.0).abs() < f32::EPSILON
+        );
+        assert!(
+            (resized_sidebar_width(SidebarEdge::Left, 300.0, -500.0) - MIN_SIDEBAR_WIDTH).abs()
+                < f32::EPSILON
+        );
+        assert!(
+            (resized_sidebar_width(SidebarEdge::Left, 300.0, 500.0) - MAX_SIDEBAR_WIDTH).abs()
+                < f32::EPSILON
+        );
+
+        // Right sidebar grows when dragged left (negative delta_x) and shrinks when dragged right.
+        assert!(
+            (resized_sidebar_width(SidebarEdge::Right, 300.0, -50.0) - 350.0).abs() < f32::EPSILON
+        );
+        assert!(
+            (resized_sidebar_width(SidebarEdge::Right, 300.0, 50.0) - 250.0).abs() < f32::EPSILON
+        );
+        assert!(
+            (resized_sidebar_width(SidebarEdge::Right, 300.0, 500.0) - MIN_SIDEBAR_WIDTH).abs()
+                < f32::EPSILON
+        );
+        assert!(
+            (resized_sidebar_width(SidebarEdge::Right, 300.0, -500.0) - MAX_SIDEBAR_WIDTH).abs()
+                < f32::EPSILON
         );
     }
 }
