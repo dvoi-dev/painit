@@ -11,6 +11,9 @@ Architecture Decision Records document significant architectural, tooling, and s
 | [0002](0002-desktop-gui-framework-selection.md) | Pure-Rust Desktop GUI Framework Selection | Accepted | 2026-12-06 |
 | [0003](0003-plugin-architecture-and-runtime.md) | Plugin Architecture and Runtime Model | Accepted | 2026-12-06 |
 | [0005](0005-rich-content-rendering-dependencies.md) | Rich-Content Rendering Dependencies (Math, Mermaid, PDF) | Accepted | 2026-12-09 |
+| [0006](0006-lean-governance.md) | Lean Governance | Accepted | 2026-12-10 |
+
+Number 0004 was never used.
 
 ## ADR Lifecycle
 

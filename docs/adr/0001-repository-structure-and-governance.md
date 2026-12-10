@@ -1,6 +1,6 @@
 # ADR-0001: Repository Structure and Engineering Governance
 
-- **Status:** Accepted
+- **Status:** Accepted (decision 3 amended by [ADR-0006](0006-lean-governance.md))
 - **Date:** 2026-12-06
 - **Deciders:** `@dvoi-dev`
 - **Related Issues / Specs:** Initial Phase 0 Repository & Governance Setup
@@ -35,7 +35,7 @@ We adopt **Option 2 (Governance-first layered workspace baseline)** with the fol
    - `painit-app` — thin binary composition root wiring `painit-core`, `painit-platform`, and `painit-ui`
 3. **ADR-first & Spec-first workflow:**
    - Significant architectural decisions require an ADR in [docs/adr/](README.md). No `Cargo.toml` or GUI framework selection may occur until [ADR-0002](0002-desktop-gui-framework-selection.md) is accepted.
-   - Product features require an approved specification in [docs/specs/](../specs/README.md) before implementation.
+   - Product features require an approved specification in `docs/specs/` before implementation.
 4. **Strict Rust engineering floor:** Enforced via [rustfmt.toml](../../rustfmt.toml), [clippy.toml](../../clippy.toml), [deny.toml](../../deny.toml), and [docs/rules/engineering-standards.md](../rules/engineering-standards.md):
    - Zero production `.unwrap()`, `.expect()`, or `panic!` (tests exempted via `clippy.toml`).
    - Zero boolean function parameters (`max-fn-params-bools = 0`); use descriptive enums.
@@ -64,4 +64,4 @@ We adopt **Option 2 (Governance-first layered workspace baseline)** with the fol
 
 ### Follow-Up Actions
 - Complete Phase 0 hygiene checks (`./scripts/check-repo.sh`).
-- Author initial product specs in [docs/specs/](../specs/README.md) and evaluate GUI candidates in [ADR-0002](0002-desktop-gui-framework-selection.md) during Phase 1.
+- Author initial product specs in `docs/specs/` and evaluate GUI candidates in [ADR-0002](0002-desktop-gui-framework-selection.md) during Phase 1.

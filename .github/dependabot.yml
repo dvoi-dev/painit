@@ -1,6 +1,6 @@
 version: 2
 updates:
-  # Keep GitHub Actions workflows up to date during Phase 0+
+  # Keep GitHub Actions workflows up to date
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
@@ -9,7 +9,7 @@ updates:
     commit-message:
       prefix: "ci"
 
-  # Keep Rust crate dependencies up to date once the Phase 2 workspace exists.
+  # Keep Rust crate dependencies up to date.
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:

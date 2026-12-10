@@ -1,4 +1,4 @@
-//! End-to-end session tests for the Phase 3 desktop composition layer.
+//! End-to-end session tests for the desktop composition layer.
 
 #![allow(
     clippy::expect_used,

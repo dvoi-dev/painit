@@ -30,9 +30,22 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 1
 fi
 
+if ! file_list="$(mktemp)"; then
+  fail "Could not create a temporary file"
+  exit 1
+fi
+trap 'rm -f "$file_list"' EXIT
+
+# Tracked files plus new files Git does not ignore; ignored folders are skipped.
+if ! git ls-files -z --cached --others --exclude-standard >"$file_list"; then
+  fail "git is required to list the repository files"
+  exit 1
+fi
+
 # (a) Required files
 required_files=(
   "AGENTS.md"
+  "LICENSE"
   "README.md"
   "CONTRIBUTING.md"
   "SECURITY.md"
@@ -54,8 +67,6 @@ required_files=(
   "docs/adr/0000-template.md"
   "docs/adr/0001-repository-structure-and-governance.md"
   "docs/adr/0002-desktop-gui-framework-selection.md"
-  "docs/specs/README.md"
-  "docs/specs/0000-template.md"
   "crates/README.md"
   "assets/README.md"
   "tests/README.md"
@@ -88,7 +99,6 @@ required_dirs=(
   "docs/rules"
   "docs/architecture"
   "docs/adr"
-  "docs/specs"
   "crates"
   "assets"
   "tests"
@@ -131,16 +141,17 @@ fi
 
 # (d) Validate all .toml files via Python tomllib
 toml_output=""
-if toml_output=$(python3 - <<'PY'
+if toml_output=$(python3 - "$file_list" <<'PY'
 import pathlib
 import sys
 import tomllib
 
-root = pathlib.Path(".")
-toml_files = sorted(
-    p for p in root.rglob("*.toml")
-    if ".git" not in p.parts and "target" not in p.parts and ".temp" not in p.parts
+repo_files = sorted(
+    path
+    for path in map(pathlib.Path, pathlib.Path(sys.argv[1]).read_text().split("\0")[:-1])
+    if path.is_file()
 )
+toml_files = [p for p in repo_files if p.suffix == ".toml"]
 errors = []
 for path in toml_files:
     try:
@@ -165,19 +176,17 @@ fi
 # (e) Validate all .yml / .yaml files via PyYAML when installed
 if python3 -c "import yaml" >/dev/null 2>&1; then
   yaml_output=""
-  if yaml_output=$(python3 - <<'PY'
+  if yaml_output=$(python3 - "$file_list" <<'PY'
 import pathlib
 import sys
 import yaml
 
-root = pathlib.Path(".")
-yaml_files = sorted(
-    p for p in root.rglob("*")
-    if p.is_file()
-    and p.suffix in (".yml", ".yaml")
-    and ".git" not in p.parts
-    and "target" not in p.parts
+repo_files = sorted(
+    path
+    for path in map(pathlib.Path, pathlib.Path(sys.argv[1]).read_text().split("\0")[:-1])
+    if path.is_file()
 )
+yaml_files = [p for p in repo_files if p.suffix in (".yml", ".yaml")]
 errors = []
 for path in yaml_files:
     try:
@@ -205,16 +214,18 @@ fi
 
 # (f) Verify all relative internal Markdown links across *.md files
 link_output=""
-if link_output=$(python3 - <<'PY'
+if link_output=$(python3 - "$file_list" <<'PY'
 import pathlib
 import re
 import sys
 
 root = pathlib.Path(".").resolve()
-md_files = sorted(
-    p for p in root.rglob("*.md")
-    if p.is_file() and ".git" not in p.parts and "target" not in p.parts and ".temp" not in p.parts
+repo_files = sorted(
+    path
+    for path in map(pathlib.Path, pathlib.Path(sys.argv[1]).read_text().split("\0")[:-1])
+    if path.is_file()
 )
+md_files = [root / p for p in repo_files if p.suffix == ".md"]
 
 fence_re = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 link_re = re.compile(r"!?\[[^\]]*\]\(([^)\n]+)\)")
@@ -324,11 +335,15 @@ fi
 
 # (g) Verify no CRLF (\r) line endings in text/config/markdown/script files
 crlf_output=""
-if crlf_output=$(python3 - <<'PY'
+if crlf_output=$(python3 - "$file_list" <<'PY'
 import pathlib
 import sys
 
-root = pathlib.Path(".")
+repo_files = sorted(
+    path
+    for path in map(pathlib.Path, pathlib.Path(sys.argv[1]).read_text().split("\0")[:-1])
+    if path.is_file()
+)
 binary_suffixes = {
     ".png", ".jpg", ".jpeg", ".gif", ".ico", ".icns",
     ".woff2", ".ttf", ".otf", ".pdf", ".zip", ".gz", ".tar",
@@ -337,11 +352,7 @@ binary_suffixes = {
 checked = 0
 crlf_files = []
 
-for path in sorted(root.rglob("*")):
-    if not path.is_file():
-        continue
-    if ".git" in path.parts or "target" in path.parts or ".temp" in path.parts:
-        continue
+for path in repo_files:
     if path.suffix.lower() in binary_suffixes:
         continue
     checked += 1

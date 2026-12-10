@@ -8,7 +8,6 @@ This directory holds static application assets for **painit**, such as applicati
 2. **Licensing:** Every third-party font, icon set, or graphic added here must have a verified, redistribution-compatible open license documented alongside the asset (e.g., an attribution or `LICENSE` file in the asset subdirectory).
 3. **Size discipline:** Keep assets lean and appropriately sized for desktop packaging. Do not commit raw source design exports (e.g., multi-hundred-megabyte PSD/Figma dumps) or build artifacts.
 4. **Pure-Rust desktop alignment:** Assets are bundled or loaded by `painit-ui` / `painit-app` according to [docs/architecture/overview.md](../docs/architecture/overview.md) and [AGENTS.md](../AGENTS.md).
-5. **No `.gitkeep` clutter:** This `README.md` keeps `assets/` tracked cleanly in Git during Phase 0.
 
 ## Branding
 

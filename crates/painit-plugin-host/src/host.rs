@@ -167,7 +167,7 @@ impl PluginHost {
 
     /// Instantiates a discovered Wasm plugin under an explicit capability grant.
     ///
-    /// Phase 3 uses a per-instance in-memory vault view for plugin reads and
+    /// The host uses a per-instance in-memory vault view for plugin reads and
     /// writes. It is capability-checked and sandboxed, but it is not a
     /// persistence layer; the composition root will supply the real vault
     /// adapter in a later plan.
