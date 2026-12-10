@@ -39,7 +39,7 @@ use painit_core::markdown::Document;
 use painit_core::note::{Note, NoteContent, NoteId, NotePath};
 
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
-use crate::theme::{FONT_UI_SMALL, RADIUS_M, ROW_HEIGHT, Theme};
+use crate::theme::{FONT_UI_SMALL, RADIUS_M, RADIUS_S, ROW_HEIGHT, Theme};
 
 /// Vault files larger than this are skipped: a Bases view is a note index, not
 /// a binary attachment browser.
@@ -94,10 +94,11 @@ impl Render for CardGhost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .p(px(6.0))
-            .rounded(px(6.0))
-            .bg(self.theme.panel)
+            .rounded(px(RADIUS_M))
+            .bg(self.theme.surface_high)
             .border_1()
             .border_color(self.theme.accent)
+            .shadow_md()
             .child(self.title.clone())
     }
 }
@@ -376,17 +377,24 @@ impl BasesView {
                     .py(px(3.0))
                     .rounded(px(RADIUS_M))
                     .bg(if active {
-                        theme.accent
+                        theme.secondary_container
                     } else {
                         theme.panel_alt
                     })
+                    .border_1()
+                    .border_color(theme.border)
                     .text_color(if active {
-                        theme.background
+                        theme.on_primary_container
                     } else {
-                        theme.foreground
+                        theme.muted
                     })
                     .text_size(px(FONT_UI_SMALL))
                     .cursor_pointer()
+                    .when(!active, |pill| {
+                        pill.hover(|style| {
+                            style.bg(theme.surface_high).text_color(theme.foreground)
+                        })
+                    })
                     .child(view.name.clone())
                     .on_click(cx.listener(move |this, _, _, cx| this.select_view(index, cx)))
             }))
@@ -397,9 +405,12 @@ impl BasesView {
                     .py(px(3.0))
                     .rounded(px(RADIUS_M))
                     .bg(theme.panel_alt)
+                    .border_1()
+                    .border_color(theme.border)
                     .text_color(theme.foreground)
                     .text_size(px(FONT_UI_SMALL))
                     .cursor_pointer()
+                    .hover(|style| style.bg(theme.surface_high))
                     .child("Reload")
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
             )
@@ -419,6 +430,7 @@ impl BasesView {
             cells.push(
                 div()
                     .flex()
+                    .flex_shrink_0()
                     .items_center()
                     .w(px(Self::column_width(index)))
                     .h(px(ROW_HEIGHT))
@@ -463,6 +475,7 @@ impl BasesView {
             let mut element = div()
                 .id(SharedString::from(format!("bases-{row_ix}-{col}")))
                 .flex()
+                .flex_shrink_0()
                 .items_center()
                 .w(px(width))
                 .h(px(ROW_HEIGHT))
@@ -479,7 +492,25 @@ impl BasesView {
                 element = element.child(self.editor.clone());
             } else if cell.kind == CellKind::Checkbox {
                 let checked = matches!(cell.value, painit_core::bases::Value::Bool(true));
-                element = element.child(if checked { "✓" } else { "" });
+                element = element.child(
+                    div()
+                        .size(px(14.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(RADIUS_S))
+                        .border_1()
+                        .border_color(if checked { theme.accent } else { theme.outline })
+                        .bg(if checked {
+                            theme.accent
+                        } else {
+                            theme.surface_lowest
+                        })
+                        .text_size(px(10.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(theme.surface_lowest)
+                        .when(checked, |checkbox| checkbox.child("✓")),
+                );
             } else {
                 element = element.child(cell.text.clone());
             }
@@ -599,10 +630,10 @@ impl BasesView {
             .flex_shrink_0()
             .w(px(style.width))
             .overflow_hidden()
-            .rounded(px(6.0))
+            .rounded(px(RADIUS_M))
             .border_1()
             .border_color(theme.border)
-            .bg(theme.panel);
+            .bg(theme.panel_alt);
         if let Some(ratio) = style.image_ratio {
             let height = if ratio > 0.0 {
                 style.width / ratio
@@ -614,7 +645,7 @@ impl BasesView {
                 .h(px(height.max(1.0)))
                 .flex_shrink_0()
                 .overflow_hidden()
-                .bg(theme.panel_alt);
+                .bg(theme.surface_lowest);
             if let Some(path) = self.card_image(row) {
                 frame = frame.child(img(path).size_full().object_fit(match style.fit {
                     ImageFit::Cover => ObjectFit::Cover,
@@ -985,10 +1016,10 @@ impl BasesView {
                     .flex_shrink_0()
                     .w(px(width))
                     .gap(px(6.0))
-                    .rounded(px(8.0))
+                    .rounded(px(RADIUS_M))
                     .border_1()
                     .border_color(theme.border)
-                    .bg(theme.panel_alt)
+                    .bg(theme.panel)
                     .p(px(8.0))
                     .on_drop(cx.listener({
                         let target = key.map(str::to_owned);
@@ -1026,6 +1057,7 @@ impl BasesView {
                 .child(format!("Unknown view type: {kind}"))
                 .into_any_element();
         }
+        let total_width: f32 = (0..table.columns.len()).map(Self::column_width).sum();
         let rows: Vec<AnyElement> = table
             .rows
             .iter()
@@ -1033,19 +1065,31 @@ impl BasesView {
             .map(|(index, row)| self.render_row(index, row, cx))
             .collect();
         div()
+            .id("bases-table")
             .flex()
             .flex_col()
             .flex_1()
             .min_h(px(0.0))
-            .child(self.render_header(&table.columns))
+            .overflow_x_scroll()
             .child(
                 div()
-                    .id("bases-rows")
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .overflow_y_scroll()
-                    .children(rows),
+                    .min_h(px(0.0))
+                    .min_w(px(total_width))
+                    .w_full()
+                    .child(self.render_header(&table.columns))
+                    .child(
+                        div()
+                            .id("bases-rows")
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .overflow_y_scroll()
+                            .children(rows),
+                    ),
             )
             .into_any_element()
     }

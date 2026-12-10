@@ -21,7 +21,7 @@ use gpui::{
     prelude::*, px,
 };
 
-use crate::theme::{FONT_UI_SMALL, RADIUS_M, Theme};
+use crate::theme::{FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_L, RADIUS_M, RADIUS_S, Theme};
 
 actions!(help, [Close]);
 
@@ -118,32 +118,55 @@ pub fn render_help(theme: &Theme, on_action: &HelpHandler) -> AnyElement {
         .flex()
         .flex_col()
         .w(px(600.0))
-        .rounded(px(RADIUS_M))
-        .bg(theme.panel)
+        .rounded(px(RADIUS_L))
+        .bg(theme.surface_high)
         .border_1()
         .border_color(theme.border)
+        .shadow_lg()
         .p(px(24.0))
         .gap(px(16.0))
         .child(
             div()
                 .flex()
-                .flex_col()
-                .gap(px(2.0))
+                .flex_row()
+                .items_start()
+                .justify_between()
+                .pb(px(12.0))
+                .border_b_1()
+                .border_color(theme.divider)
                 .child(
                     div()
-                        .text_size(px(24.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(theme.foreground)
-                        .child("painit"),
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(24.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme.foreground)
+                                .child("painit"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FONT_UI_SMALL))
+                                .text_color(theme.muted)
+                                .child(SharedString::from(format!(
+                                    "Version {}",
+                                    env!("CARGO_PKG_VERSION")
+                                ))),
+                        ),
                 )
                 .child(
                     div()
-                        .text_size(px(FONT_UI_SMALL))
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(RADIUS_S))
+                        .bg(theme.surface_highest)
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_size(px(FONT_UI_SMALLER))
                         .text_color(theme.muted)
-                        .child(SharedString::from(format!(
-                            "Version {}",
-                            env!("CARGO_PKG_VERSION")
-                        ))),
+                        .child("Esc"),
                 ),
         );
     for row in ROWS {
@@ -174,31 +197,42 @@ pub fn render_help(theme: &Theme, on_action: &HelpHandler) -> AnyElement {
                                 .child(row.blurb),
                         ),
                 )
-                .child(
-                    div()
+                .child({
+                    let button = div()
                         .id(SharedString::from(format!("help-{}", row.title)))
                         .px(px(12.0))
                         .py(px(5.0))
                         .rounded(px(RADIUS_M))
+                        .border_1()
                         .cursor_pointer()
-                        .font_weight(if row.primary {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .bg(if row.primary {
-                            theme.accent
-                        } else {
-                            theme.panel_alt
-                        })
-                        .text_color(if row.primary {
-                            theme.background
-                        } else {
-                            theme.foreground
-                        })
+                        .text_size(px(FONT_UI_SMALL))
                         .child(row.button)
-                        .on_click(move |_event, _window, cx| handler(target.clone(), cx)),
-                ),
+                        .on_click(move |_event, _window, cx| handler(target.clone(), cx));
+                    if row.primary {
+                        button
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .bg(theme.accent)
+                            .border_color(theme.accent)
+                            .text_color(theme.background)
+                            .hover(|style| {
+                                style
+                                    .bg(theme.accent_hover)
+                                    .border_color(theme.accent_hover)
+                            })
+                    } else {
+                        button
+                            .font_weight(FontWeight::NORMAL)
+                            .bg(theme.surface_highest)
+                            .border_color(theme.border)
+                            .text_color(theme.foreground)
+                            .hover(|style| {
+                                style
+                                    .bg(theme.hover)
+                                    .border_color(theme.outline)
+                                    .text_color(theme.primary)
+                            })
+                    }
+                }),
         );
     }
     card.into_any_element()

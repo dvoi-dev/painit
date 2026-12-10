@@ -174,28 +174,39 @@ impl Default for ThemeDefinition {
     fn default() -> Self {
         let mut colors = BTreeMap::new();
         for (key, value) in [
-            ("background", "#23070c"),
-            ("foreground", "#dadada"),
-            ("muted", "#b3b3b3"),
-            ("faint", "#666666"),
-            ("accent", "#fe5711"),
-            ("accent-hover", "#f3420e"),
-            ("panel", "#390b13"),
-            ("panel-alt", "#2b090f"),
-            ("border", "#4a171f"),
-            ("divider", "#5a1d27"),
-            ("border-focus", "#7a2a36"),
-            ("selection", "#fe571154"),
-            ("selected", "#fe571126"),
-            ("hover", "#ffffff11"),
-            ("heading", "#dadada"),
-            ("code", "#dadada"),
-            ("code-background", "#2b090f"),
-            ("link", "#f3420e"),
-            ("danger", "#fb464c"),
-            ("success", "#44cf6e"),
-            ("warning", "#e9973f"),
-            ("info", "#027aff"),
+            ("background", "#1E100D"),
+            ("surface-lowest", "#180B08"),
+            ("surface-high", "#372623"),
+            ("surface-highest", "#42312D"),
+            ("foreground", "#F9DCD7"),
+            ("muted", "#E3BEB7"),
+            ("faint", "#AA8983"),
+            ("outline", "#AA8983"),
+            ("primary", "#FFB4A6"),
+            ("on-primary", "#660600"),
+            ("primary-container", "#B72410"),
+            ("on-primary-container", "#FFCEC5"),
+            ("secondary", "#FFB4A6"),
+            ("secondary-container", "#812E20"),
+            ("accent", "#FE5711"),
+            ("accent-hover", "#FF6E30"),
+            ("panel", "#271815"),
+            ("panel-alt", "#2B1C19"),
+            ("border", "#5B403B"),
+            ("divider", "#5B403B"),
+            ("border-focus", "#AA8983"),
+            ("selection", "#FE571147"),
+            ("selected", "#812E20"),
+            ("hover", "#F9DCD714"),
+            ("heading", "#F9DCD7"),
+            ("code", "#F9DCD7"),
+            ("code-background", "#180B08"),
+            ("link", "#FFB4A6"),
+            ("danger", "#FFB4AB"),
+            ("on-danger", "#690005"),
+            ("success", "#7DD99A"),
+            ("warning", "#FFB86C"),
+            ("info", "#8CC2FF"),
         ] {
             colors.insert(key.to_owned(), value.to_owned());
         }
@@ -376,6 +387,24 @@ pub trait UiBackend: Send + Sync + 'static {
         Ok(())
     }
 
+    /// Deletes a folder and all of its contents from the open vault.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic when the directory cannot be removed.
+    fn delete_folder(&self, _root: &Path, _path: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Renames or moves a folder inside the open vault.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic when the directory cannot be renamed.
+    fn rename_folder(&self, _root: &Path, _from: &str, _to: &str) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Creates a vault directory and its `.painit` metadata directory.
     ///
     /// # Errors
@@ -505,7 +534,51 @@ pub trait UiBackend: Send + Sync + 'static {
 mod tests {
     use painit_core::settings::AppConfig;
 
-    use super::VaultSettings;
+    use super::{ThemeDefinition, VaultSettings};
+
+    #[test]
+    fn default_theme_definition_uses_molten_ember_tokens() {
+        let def = ThemeDefinition::default();
+        assert_eq!(def.name, "painit dark");
+        let expected_tokens = [
+            ("background", "#1E100D"),
+            ("surface-lowest", "#180B08"),
+            ("panel", "#271815"),
+            ("panel-alt", "#2B1C19"),
+            ("surface-high", "#372623"),
+            ("surface-highest", "#42312D"),
+            ("foreground", "#F9DCD7"),
+            ("muted", "#E3BEB7"),
+            ("border", "#5B403B"),
+            ("divider", "#5B403B"),
+            ("outline", "#AA8983"),
+            ("faint", "#AA8983"),
+            ("border-focus", "#AA8983"),
+            ("primary", "#FFB4A6"),
+            ("on-primary", "#660600"),
+            ("primary-container", "#B72410"),
+            ("on-primary-container", "#FFCEC5"),
+            ("secondary", "#FFB4A6"),
+            ("secondary-container", "#812E20"),
+            ("selected", "#812E20"),
+            ("accent", "#FE5711"),
+            ("accent-hover", "#FF6E30"),
+            ("danger", "#FFB4AB"),
+            ("on-danger", "#690005"),
+            ("selection", "#FE571147"),
+            ("hover", "#F9DCD714"),
+            ("success", "#7DD99A"),
+            ("warning", "#FFB86C"),
+            ("info", "#8CC2FF"),
+            ("heading", "#F9DCD7"),
+            ("code", "#F9DCD7"),
+            ("code-background", "#180B08"),
+            ("link", "#FFB4A6"),
+        ];
+        for (key, expected) in expected_tokens {
+            assert_eq!(def.color(key), Some(expected), "mismatch for {key}");
+        }
+    }
 
     #[test]
     fn editor_indent_prefers_tabs_then_the_configured_space_width() {

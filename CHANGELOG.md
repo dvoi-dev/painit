@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The file tree can rename and delete folders from the right-click menu. Deleting asks first, names the number of notes inside, and is permanent; both are refused while a note in the folder has unsaved edits, and reject paths outside the vault, internal directories, and symlinks.
+- Notes and folders are renamed in place in the file tree, and notes also in the pane header, instead of in a dialog.
+- Both sidebars can be resized by dragging their edge, between 180 and 560 px.
 - `docs/user/`: an end-user guide covering vaults and `.painit` settings, the editor and Live Preview, Vim mode, Obsidian Flavored Markdown (links, embeds, callouts, math, and Mermaid), search and the command palette, the graph, canvas, Bases, PDF, and keyboard shortcuts. Linked from the repository README and the documentation hub.
 - Workspace integration tests over a tracked Obsidian-compatibility fixture vault (`tests/fixtures/vault-obsidian-compat`): `.painit` app/appearance/hotkey/bookmark/graph settings round-trip without losing unknown keys, links resolve to backlinks and survive a rename with rewritten wikilinks, full-text search and switcher ranking see the same notes, templates expand against a fixed instant, `.canvas` and `.base` files round-trip byte for byte, and pasted HTML becomes Markdown.
 - `painit-rich` (adapted from Scoria, MIT): a GPUI-free workspace crate with `math`, `mermaid` and `pdf` features. The `math` engine typesets `$x$` and `$$x$$` with RaTeX into a display list in em units, rasterizes the KaTeX faces for GPUI through `ab_glyph`, caches results, and bounds input at 8 KiB; `painit-ui/src/rich/math.rs` paints inline formulas over shaped-text placeholders and `$$` blocks as fixed-size elements ([ADR-0005](docs/adr/0005-rich-content-rendering-dependencies.md)).
@@ -83,6 +86,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The desktop shell uses the new Molten Ember design: a warm dark palette with an orange accent, an activity rail on the left, and matching styles for the reading view, popovers, dialogs, settings, graph, canvas, Bases, and slides. Interface glyphs are embedded SVG icons, mostly from Lucide ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+- The file tree starts with folders collapsed, sorts names naturally (`2 - Notes` before `10 - Archive`), and hides folders and files whose name starts with a dot. Context menus open at the pointer and highlight the row they act on.
+- Live Preview now formats the note while you type. Headings have their own sizes, long lines wrap with hanging list indents, quotes, rules, nested lists, and fenced code get bars, guides, backgrounds, and syntax colours, and only the Markdown markers the caret or selection touches are revealed instead of the whole line. Clicking a checkbox toggles its task, and `Mod`+click opens a link (`http(s)` links open in the browser).
+- The right sidebar is now a set of panes behind an icon header (Outline, Backlinks, Outgoing links, Properties, and Plugins when a panel exists) instead of stacked cards. The outline highlights the section the caret is in, mention groups fold, and properties show an icon for their type. **Show backlinks**, **Show outline**, and **Show properties** open the matching pane.
+- The left sidebar toggle matches the right one: its icon colour shows the state, without the filled background and edge bar of the activity rail's destinations.
+- The interface uses the bundled Inter faces and code uses an installed monospace family, so bold, italic, and code text no longer depend on the system font fallback. The status bar names the mode **Live Preview**, **Source**, or **Reading**.
+- Tabs no longer draw an accent underline or an unlabeled pin dot: the active tab is marked by its filled, outlined pill, pinned tabs show a pin icon, and a tab's right-click menu offers **Pin tab**/**Unpin tab**. The activity rail, sidebar, and pane headers now share their row heights and divider colour, so their lines meet.
 - The project, crates, binary, window app id, XDG directories, `.painit/` vault metadata folder, environment variables, and plugin WIT package were renamed from `dvoix` to `painit`; the GitHub remote URL is unchanged. The Painit logo (`assets/branding/painit-logo.svg`, with generated PNG sizes under `assets/icons/`) is now the README header mark and the X11 window icon.
 - GPUI now tracks Zed's split `zed-industries/gpui` repository at a pinned Git revision (`gpui` + `gpui_platform`) instead of the crates.io `0.2.2` release, matching the framework the Scoria theme port targets. [deny.toml](deny.toml) allows that Git source, and the workspace pins Rust `1.100` in `rust-toolchain.toml` for GPUI's MSRV.
 - Updated agent Git permissions in [AGENTS.md](AGENTS.md) and [docs/rules/agent-workflow.md](docs/rules/agent-workflow.md): automated agents may autonomously create branches, commit changes, push non-`main` branches, and open Pull Requests, while autonomous PR merges remain forbidden without explicit permission.
@@ -127,6 +137,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Editor selection by mouse drag and `Shift`+movement keeps its anchor, revealing the caret scrolls to the caret's row instead of the first one, folded headings stay visible, and inline code and highlight backgrounds are painted.
+- Tabs with long titles truncate instead of growing under the right sidebar, where their close button could swallow clicks meant for the sidebar. File tree rows fill the sidebar width.
 - Vault rename link rewriting is now BOM-safe: `SplitDocument` reports the stripped leading UTF-8 BOM, Markdown link spans on the first line are shifted back to raw-content offsets, and `rewrite_line` aborts a note atomically when a span is out of bounds or splits a character instead of dropping prefix text.
 - `VaultStorage` now has a typed contract: non-UTF-8 notes report `VaultError::NotUtf8`, destination collisions report `VaultError::AlreadyExists` (with the target path), `MemoryStorage::remove` reports `NotFound`, and `MemoryStorage::rename` refuses to overwrite or rename onto itself.
 - Renaming a note now verifies the on-disk digest of the source and every affected backlink note before touching the filesystem, and open backlink drafts acknowledge the rewritten digest in the conflict tracker so the next save no longer reports a stale conflict.

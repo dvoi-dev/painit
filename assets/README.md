@@ -15,6 +15,10 @@ This directory holds static application assets for **painit**, such as applicati
 - `branding/painit-logo.svg` is the canonical **painit** mark and the source for every raster icon.
 - `icons/painit-{16,32,48,64,128,256,512,1024}.png` are RGBA PNG exports generated from that SVG. `painit-256.png` is embedded by `painit-ui` and passed to GPUI as the X11 window icon; the remaining sizes are available for desktop packaging.
 
+## Interface icons
+
+- `icons/ui/*.svg` are the 24×24 interface icons `painit-ui` embeds. Most are taken or adapted from [Lucide](https://lucide.dev) under `icons/ui/LICENSE-Lucide.txt` (ISC, with portions from Feather under MIT); the rest are drawn for painit in the same style.
+
 ## Fonts
 
 - `fonts/Inter-*.ttf` are the interface faces Mermaid diagrams are shaped in, under `fonts/LICENSE-Inter.txt` (SIL OFL 1.1).

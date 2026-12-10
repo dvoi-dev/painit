@@ -3,10 +3,14 @@
 //! except on the caret line, and the rendered text the reader sees instead.
 //!
 //! Scoria's `editor.rs` builds a widget list for every line and then shapes
-//! the source in Source mode and the widgets in Live Preview. Painit has no
-//! widget layer yet, so the same result is produced as a display string plus
-//! a byte map back to the source. The caret line stays raw, exactly as
-//! Obsidian and Scoria keep it while editing.
+//! the source in Source mode and the widgets in Live Preview. Painit produces
+//! the same result as a display string plus a byte map back to the source.
+//! Styling never goes away while editing: only the markers the selection
+//! touches come back, exactly as Obsidian reveals them.
+//!
+//! What a line means can depend on the lines above it (a fence, the YAML
+//! properties), so [`line_contexts`] classifies the whole buffer first and
+//! [`preview_line`] renders one line inside its [`LineContext`].
 //!
 //! The module is pure: it neither shapes nor paints, which keeps the parser
 //! testable without a window and lets the text area reuse it for hit testing.
@@ -17,6 +21,7 @@
 )]
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use painit_core::markdown::HighlightColor;
 use painit_core::settings::AppConfig;
@@ -86,6 +91,10 @@ pub struct PreviewStyle {
     pub heading: u8,
     /// Quote marker or other chrome shown dimmed.
     pub dim: bool,
+    /// Source that keeps its monospace face: a fenced block, YAML, or math.
+    pub mono: bool,
+    /// Prism token name inside a fenced block.
+    pub syntax: Option<&'static str>,
 }
 
 impl PreviewStyle {
@@ -117,6 +126,10 @@ impl PreviewStyle {
 
     fn tag(self) -> Self {
         Self { tag: true, ..self }
+    }
+
+    fn mono(self) -> Self {
+        Self { mono: true, ..self }
     }
 
     fn heading(self, level: u8) -> Self {
@@ -156,6 +169,44 @@ pub struct PreviewLine {
     pub source_cols: Vec<usize>,
     /// Styled runs covering `text` in order.
     pub spans: Vec<PreviewSpan>,
+    /// Display bytes of the indentation and list or quote marker. Wrapped
+    /// rows hang below the text that follows it.
+    pub prefix: usize,
+    /// Heading level of the whole line, `0` for body text. It does not change
+    /// when the caret enters the line, so neither does the line's height.
+    pub heading: u8,
+    /// How many quote bars stand left of the text.
+    pub quote_depth: usize,
+    /// Whether the line is drawn as a horizontal rule.
+    pub rule: bool,
+    /// The checkbox of a task item, when it is drawn as one.
+    pub task: Option<TaskMark>,
+    /// Links in display order, for following one from the editor.
+    pub links: Vec<PreviewLink>,
+}
+
+/// The checkbox of a rendered task item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskMark {
+    /// Display byte where the box starts.
+    pub start: usize,
+    /// Display byte after the box.
+    pub end: usize,
+    /// Source byte of the character between the brackets.
+    pub state: usize,
+    /// Whether the task is done.
+    pub checked: bool,
+}
+
+/// One link inside a [`PreviewLine`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewLink {
+    /// Display byte where the label starts.
+    pub start: usize,
+    /// Display byte after the label.
+    pub end: usize,
+    /// Link target as written, without an alias.
+    pub target: String,
 }
 
 impl PreviewLine {
@@ -173,6 +224,12 @@ impl PreviewLine {
                     style: PreviewStyle::default(),
                 }]
             },
+            prefix: 0,
+            heading: 0,
+            quote_depth: 0,
+            rule: false,
+            task: None,
+            links: Vec::new(),
         }
     }
 
@@ -249,22 +306,261 @@ impl PreviewLine {
 /// How a line should be rendered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewRequest {
-    /// Source mode: every marker stays visible.
+    /// Source mode: every marker stays visible and nothing is styled.
     Source,
     /// Live Preview: markers are hidden.
     Live,
-    /// Live Preview with the caret on this line: the source stays visible.
-    LiveActive,
+    /// Live Preview with the selection on this line, in source columns. The
+    /// markers it touches stay visible.
+    LiveActive {
+        /// First selected column.
+        start: usize,
+        /// Last selected column.
+        end: usize,
+    },
+    /// Live Preview with the caret elsewhere in the same fenced block, whose
+    /// fences are therefore visible.
+    LiveBlock,
 }
 
-/// Renders one source line for Live Preview.
+/// What a source line is, as decided by the lines around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LineKind {
+    /// Markdown text.
+    #[default]
+    Text,
+    /// A thematic break.
+    Rule,
+    /// A `---` around the YAML properties.
+    PropertiesFence,
+    /// A YAML property line.
+    Properties,
+    /// The opening line of a fenced block.
+    CodeOpen,
+    /// A line inside a fenced or `$$` block.
+    Code,
+    /// The closing line of a fenced block.
+    CodeClose,
+}
+
+impl LineKind {
+    /// Whether the line belongs to a fenced block, fences included.
+    #[must_use]
+    pub const fn is_code(self) -> bool {
+        matches!(self, Self::CodeOpen | Self::Code | Self::CodeClose)
+    }
+}
+
+/// One highlighted token of a code line, in source columns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxSpan {
+    /// Byte columns the token covers.
+    pub range: Range<usize>,
+    /// Prism token name.
+    pub kind: &'static str,
+}
+
+/// The meaning of one source line.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LineContext {
+    /// What the line is.
+    pub kind: LineKind,
+    /// First and last line of the block the line belongs to.
+    pub block: Option<(usize, usize)>,
+    /// Highlighted tokens, for a code line.
+    pub syntax: Rc<[SyntaxSpan]>,
+}
+
+/// Classifies every line of `content`.
 #[must_use]
-pub fn preview_line(source: &str, request: PreviewRequest) -> PreviewLine {
-    if request != PreviewRequest::Live || source.is_empty() {
+pub fn line_contexts(content: &str) -> Vec<LineContext> {
+    let lines: Vec<&str> = content.split('\n').collect();
+    let mut contexts = vec![LineContext::default(); lines.len()];
+    let mut index = properties_block(&lines, &mut contexts);
+    let mut after_paragraph = false;
+    while index < lines.len() {
+        let trimmed = lines[index].trim();
+        if let Some((marker, run, info)) = fence_open(trimmed) {
+            let end = fence_end(&lines, index, marker, run);
+            mark_code_block(&lines, &mut contexts, (index, end), info);
+            after_paragraph = false;
+            index = end.saturating_add(1);
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("$$")
+            && !rest.contains("$$")
+            && let Some(offset) = lines[index + 1..]
+                .iter()
+                .position(|line| line.contains("$$"))
+        {
+            let end = index.saturating_add(offset).saturating_add(1);
+            for context in &mut contexts[index..=end] {
+                context.kind = LineKind::Code;
+                context.block = Some((index, end));
+            }
+            after_paragraph = false;
+            index = end.saturating_add(1);
+            continue;
+        }
+        // `---` right below a paragraph underlines a heading instead.
+        if is_rule(trimmed) && !(after_paragraph && trimmed.starts_with('-')) {
+            contexts[index].kind = LineKind::Rule;
+            after_paragraph = false;
+        } else {
+            after_paragraph = !trimmed.is_empty()
+                && heading_prefix(trimmed).is_none()
+                && list_marker(trimmed).is_none()
+                && !trimmed.starts_with('>');
+        }
+        index = index.saturating_add(1);
+    }
+    contexts
+}
+
+/// Marks leading YAML properties and returns the first line after them.
+fn properties_block(lines: &[&str], contexts: &mut [LineContext]) -> usize {
+    if lines.first().map(|line| line.trim_end()) != Some("---") {
+        return 0;
+    }
+    let Some(offset) = lines[1..].iter().position(|line| line.trim_end() == "---") else {
+        return 0;
+    };
+    let end = offset.saturating_add(1);
+    for (index, context) in contexts.iter_mut().enumerate().take(end.saturating_add(1)) {
+        context.kind = if index == 0 || index == end {
+            LineKind::PropertiesFence
+        } else {
+            LineKind::Properties
+        };
+        context.block = Some((0, end));
+    }
+    end.saturating_add(1)
+}
+
+fn mark_code_block(
+    lines: &[&str],
+    contexts: &mut [LineContext],
+    (start, end): (usize, usize),
+    info: &str,
+) {
+    let closed =
+        end > start && fence_open(lines[end].trim()).is_some_and(|fence| fence.2.is_empty());
+    let body_end = if closed { end } else { end.saturating_add(1) };
+    let body = &lines[start.saturating_add(1).min(body_end)..body_end];
+    let code = body.join("\n");
+    let spans = painit_core::highlight::highlight(&code, Some(info));
+    let mut offset = 0;
+    for (index, line) in body.iter().enumerate() {
+        let line_end = offset + line.len();
+        let syntax: Vec<SyntaxSpan> = spans
+            .iter()
+            .filter(|span| span.start < line_end && span.end > offset)
+            .map(|span| SyntaxSpan {
+                range: span.start.saturating_sub(offset)..span.end.min(line_end) - offset,
+                kind: span.kind,
+            })
+            .collect();
+        contexts[start + 1 + index].syntax = syntax.into();
+        offset = line_end + 1;
+    }
+    for (index, context) in contexts.iter_mut().enumerate().take(end + 1).skip(start) {
+        context.kind = if index == start {
+            LineKind::CodeOpen
+        } else if index == end && closed {
+            LineKind::CodeClose
+        } else {
+            LineKind::Code
+        };
+        context.block = Some((start, end));
+    }
+}
+
+/// The marker, run length, and info string of a code fence.
+fn fence_open(line: &str) -> Option<(char, usize, &str)> {
+    let marker = line
+        .chars()
+        .next()
+        .filter(|marker| matches!(marker, '`' | '~'))?;
+    let run = line
+        .chars()
+        .take_while(|character| *character == marker)
+        .count();
+    let info = line[run..].trim();
+    (run >= 3 && !(marker == '`' && info.contains('`'))).then_some((marker, run, info))
+}
+
+/// The closing line of the fence opened at `start`, or the last line.
+fn fence_end(lines: &[&str], start: usize, marker: char, run: usize) -> usize {
+    lines[start + 1..]
+        .iter()
+        .position(|line| {
+            fence_open(line.trim())
+                .is_some_and(|(other, len, info)| other == marker && len >= run && info.is_empty())
+        })
+        .map_or(lines.len() - 1, |offset| start + 1 + offset)
+}
+
+fn is_rule(line: &str) -> bool {
+    let Some(marker) = line
+        .chars()
+        .next()
+        .filter(|marker| matches!(marker, '-' | '*' | '_'))
+    else {
+        return false;
+    };
+    line.chars()
+        .all(|character| character == marker || character == ' ')
+        && line
+            .chars()
+            .filter(|character| *character == marker)
+            .count()
+            >= 3
+}
+
+/// Renders one source line for the editor.
+#[must_use]
+pub fn preview_line(source: &str, context: &LineContext, request: PreviewRequest) -> PreviewLine {
+    if request == PreviewRequest::Source {
+        if !source.contains('\t') {
+            return PreviewLine::identity(source);
+        }
+        let mut build = Build::default();
+        build.push_source(source, 0, PreviewStyle::default());
+        return build.finish(source.len());
+    }
+    if source.is_empty() {
         return PreviewLine::identity(source);
     }
-    let mut build = Build::default();
-    render_line(&mut build, source);
+    let mut build = Build {
+        reveal: match request {
+            PreviewRequest::LiveActive { start, end } => Some((start, end)),
+            _ => None,
+        },
+        ..Build::default()
+    };
+    match context.kind {
+        LineKind::Text => render_line(&mut build, source),
+        LineKind::Rule => {
+            if build.reveal.is_some() {
+                build.push_source(source, 0, PreviewStyle::default().dim());
+            } else {
+                build.rule = true;
+            }
+        }
+        LineKind::PropertiesFence => build.push_source(source, 0, PreviewStyle::default().dim()),
+        LineKind::Properties => render_property(&mut build, source),
+        LineKind::Code => render_code(&mut build, source, &context.syntax),
+        LineKind::CodeOpen | LineKind::CodeClose => {
+            let dim = PreviewStyle::default().mono().dim();
+            if request != PreviewRequest::Live {
+                build.push_source(source, 0, dim);
+            } else if context.kind == LineKind::CodeOpen {
+                let info = source.trim_start_matches(['`', '~', ' ', '\t']);
+                let language = info.split_whitespace().next().unwrap_or_default();
+                build.push_source(language, source.len() - info.len(), dim);
+            }
+        }
+    }
     build.finish(source.len())
 }
 
@@ -273,14 +569,34 @@ struct Build {
     text: String,
     source_cols: Vec<usize>,
     styles: Vec<PreviewStyle>,
+    reveal: Option<(usize, usize)>,
+    prefix: usize,
+    heading: u8,
+    quote_depth: usize,
+    rule: bool,
+    task: Option<TaskMark>,
+    links: Vec<PreviewLink>,
 }
 
 impl Build {
+    /// Whether the selection touches the source range, so its markers show.
+    fn touches(&self, start: usize, end: usize) -> bool {
+        self.reveal
+            .is_some_and(|(from, to)| from <= end && to >= start)
+    }
+
     fn push_char(&mut self, character: char, source_start: usize, style: PreviewStyle) {
-        let mut buffer = [0_u8; 4];
-        let encoded = character.encode_utf8(&mut buffer);
-        for offset in 0..encoded.len() {
+        for offset in 0..character.len_utf8() {
             self.source_cols.push(source_start.saturating_add(offset));
+            self.styles.push(style);
+        }
+        self.text.push(character);
+    }
+
+    /// Pushes a glyph that stands for source it does not spell out.
+    fn push_glyph(&mut self, character: char, source_start: usize, style: PreviewStyle) {
+        for _ in 0..character.len_utf8() {
+            self.source_cols.push(source_start);
             self.styles.push(style);
         }
         self.text.push(character);
@@ -290,6 +606,41 @@ impl Build {
         for (offset, character) in text.char_indices() {
             self.push_char(character, source_start.saturating_add(offset), style);
         }
+    }
+
+    /// Pushes source verbatim, with tabs widened to four columns.
+    fn push_source(&mut self, text: &str, source_start: usize, style: PreviewStyle) {
+        for (offset, character) in text.char_indices() {
+            let source = source_start.saturating_add(offset);
+            if character == '\t' {
+                for _ in 0..4 {
+                    self.push_glyph(' ', source, style);
+                }
+            } else {
+                self.push_char(character, source, style);
+            }
+        }
+    }
+
+    /// Pushes leading whitespace wide enough to read as nesting.
+    fn push_indent(&mut self, text: &str, source_start: usize) {
+        for (offset, character) in text.char_indices() {
+            let source = source_start.saturating_add(offset);
+            let repeat = if character == '\t' { 4 } else { 1 };
+            for _ in 0..repeat {
+                self.push_glyph(EN_SPACE, source, PreviewStyle::default());
+            }
+        }
+    }
+
+    fn push_link(&mut self, label: &str, source_start: usize, target: &str, style: PreviewStyle) {
+        let start = self.text.len();
+        self.push_str(label, source_start, style.link());
+        self.links.push(PreviewLink {
+            start,
+            end: self.text.len(),
+            target: target.to_owned(),
+        });
     }
 
     fn finish(mut self, source_len: usize) -> PreviewLine {
@@ -315,7 +666,44 @@ impl Build {
             text: self.text,
             source_cols: self.source_cols,
             spans,
+            prefix: self.prefix,
+            heading: self.heading,
+            quote_depth: self.quote_depth,
+            rule: self.rule,
+            task: self.task,
+            links: self.links,
         }
+    }
+}
+
+/// Half an em: the width one column of list indentation takes.
+const EN_SPACE: char = '\u{2002}';
+/// One em: the room a quote bar takes.
+const EM_SPACE: char = '\u{2003}';
+
+fn render_property(build: &mut Build, source: &str) {
+    let key = PreviewStyle::default().dim();
+    let split = source
+        .find(':')
+        .filter(|_| !source.starts_with([' ', '-', '#']))
+        .map_or(0, |colon| colon + 1);
+    build.push_source(&source[..split], 0, key);
+    build.push_source(&source[split..], split, PreviewStyle::default());
+}
+
+fn render_code(build: &mut Build, source: &str, syntax: &[SyntaxSpan]) {
+    let mut styles = vec![PreviewStyle::default().mono(); source.len()];
+    // A nested token follows the one that holds it, so the innermost wins.
+    for span in syntax {
+        if let Some(styles) = styles.get_mut(span.range.clone()) {
+            for style in styles {
+                style.syntax = Some(span.kind);
+            }
+        }
+    }
+    for (offset, character) in source.char_indices() {
+        let mut buffer = [0_u8; 4];
+        build.push_source(character.encode_utf8(&mut buffer), offset, styles[offset]);
     }
 }
 
@@ -325,64 +713,104 @@ fn render_line(build: &mut Build, source: &str) {
     if indent <= 3
         && let Some((level, marker_len)) = heading_prefix(after_indent)
     {
-        build.push_str(&source[..indent], 0, PreviewStyle::default().dim());
-        let content_start = indent.saturating_add(marker_len);
-        let content = &source[content_start..];
-        let content = content.trim_end_matches(['#', ' ']);
-        build.push_str(
-            content,
-            content_start,
-            PreviewStyle::default().heading(level),
-        );
+        render_heading(build, source, level, indent.saturating_add(marker_len));
         return;
     }
 
     let mut position = 0;
-    // Blockquote markers stay visible but dimmed, as Obsidian's quote bar
-    // marks the block without eating the author's text.
     while source[position..].starts_with('>') {
-        build.push_char('>', position, PreviewStyle::default().dim());
-        position = position.saturating_add(1);
-        if source[position..].starts_with(' ') {
-            build.push_char(' ', position, PreviewStyle::default().dim());
-            position = position.saturating_add(1);
+        let marker_len = 1 + usize::from(source[position + 1..].starts_with(' '));
+        let marker = &source[position..position + marker_len];
+        // The bar replaces the marker until the caret steps onto it.
+        if build
+            .reveal
+            .is_some_and(|(start, _)| start < position + marker_len)
+            && build.touches(position, position + marker_len)
+        {
+            build.push_str(marker, position, PreviewStyle::default().dim());
+        } else {
+            build.push_glyph(EM_SPACE, position, PreviewStyle::default());
         }
+        build.quote_depth += 1;
+        position += marker_len;
     }
     let rest = &source[position..];
     let whitespace = rest.len() - rest.trim_start_matches([' ', '\t']).len();
-    build.push_str(&rest[..whitespace], position, PreviewStyle::default());
+    build.push_indent(&rest[..whitespace], position);
     position = position.saturating_add(whitespace);
-    let rest = &source[position..];
 
-    if let Some((marker_len, bullet)) = list_marker(rest) {
-        if let Some(bullet) = bullet {
-            build.push_char(bullet, position, PreviewStyle::default().dim());
-            if marker_len > 1 {
-                build.push_char(' ', position.saturating_add(1), PreviewStyle::default());
+    let mut style = PreviewStyle::default();
+    if let Some((marker_len, bullet)) = list_marker(&source[position..]) {
+        let after_marker = position + marker_len;
+        let task = task_marker(&source[after_marker..]);
+        let revealed = build.reveal.is_some_and(|(start, _)| start < after_marker)
+            && build.touches(position, after_marker);
+        if revealed || bullet.is_none() {
+            let marker = &source[position..after_marker];
+            build.push_str(marker, position, PreviewStyle::default().dim());
+        } else if let Some(bullet) = bullet
+            && task.is_none()
+        {
+            build.push_glyph(bullet, position, PreviewStyle::default().dim());
+            build.push_glyph(EN_SPACE, position + 1, PreviewStyle::default());
+        }
+        position = after_marker;
+
+        if let Some((checked, marker_len)) = task {
+            let after_task = position + marker_len;
+            if build.touches(position, after_task) {
+                let marker = &source[position..after_task];
+                build.push_str(marker, position, PreviewStyle::default().dim());
+            } else {
+                let mark = if checked { '\u{2611}' } else { '\u{2610}' };
+                let start = build.text.len();
+                build.push_glyph(mark, position, PreviewStyle::default().mono());
+                build.task = Some(TaskMark {
+                    start,
+                    end: build.text.len(),
+                    state: position + 1,
+                    checked,
+                });
             }
-        } else {
-            build.push_str(&rest[..marker_len], position, PreviewStyle::default().dim());
-        }
-        position = position.saturating_add(marker_len);
-    }
-
-    let rest = &source[position..];
-    if let Some((checked, marker_len)) = task_marker(rest) {
-        let mark = if checked { '\u{2611}' } else { '\u{2610}' };
-        build.push_char(mark, position, PreviewStyle::default());
-        position = position.saturating_add(marker_len);
-        if source[position..].starts_with(' ') {
-            build.push_char(' ', position, PreviewStyle::default());
-            position = position.saturating_add(1);
+            position = after_task;
+            if source[position..].starts_with(' ') {
+                build.push_glyph(EN_SPACE, position, PreviewStyle::default());
+                position += 1;
+            }
+            if checked {
+                style = style.strike();
+            }
         }
     }
+    build.prefix = build.text.len();
 
-    scan_segment(
-        build,
-        &source[position..],
-        position,
-        PreviewStyle::default(),
-    );
+    scan_segment(build, &source[position..], position, style);
+}
+
+fn render_heading(build: &mut Build, source: &str, level: u8, content_start: usize) {
+    let style = PreviewStyle::default().heading(level);
+    build.heading = level;
+    let content = &source[content_start..];
+    let visible = heading_text_len(content);
+    let revealed = build.reveal.is_some();
+    if revealed {
+        build.push_str(&source[..content_start], 0, style.dim());
+    }
+    scan_segment(build, &content[..visible], content_start, style);
+    if revealed {
+        build.push_str(&content[visible..], content_start + visible, style.dim());
+    }
+}
+
+/// The length of a heading's text without its optional closing `#`s.
+fn heading_text_len(content: &str) -> usize {
+    let trimmed = content.trim_end();
+    let without_closing = trimmed.trim_end_matches('#');
+    if without_closing.is_empty() || without_closing.ends_with(' ') {
+        without_closing.trim_end().len()
+    } else {
+        trimmed.len()
+    }
 }
 
 /// Heading level and the byte length of `###` plus its following space.
@@ -402,6 +830,16 @@ fn heading_prefix(text: &str) -> Option<(u8, usize)> {
         return None;
     }
     Some((u8::try_from(hashes).unwrap_or(1), hashes + 1))
+}
+
+/// The heading level a line of Markdown text has, `0` for body text.
+#[must_use]
+pub fn heading_level(source: &str) -> u8 {
+    let trimmed = source.trim_start_matches([' ', '\t']);
+    if source.len() - trimmed.len() > 3 {
+        return 0;
+    }
+    heading_prefix(trimmed).map_or(0, |(level, _)| level)
 }
 
 /// Unordered list marker, or an ordered one that stays as written.
@@ -440,144 +878,279 @@ fn scan_segment(build: &mut Build, segment: &str, base: usize, style: PreviewSty
     while position < segment.len() {
         let rest = &segment[position..];
         let source = base.saturating_add(position);
-
-        if let Some(len) = comment_len(rest) {
-            position = position.saturating_add(len);
+        let consumed = scan_verbatim(build, rest, source, style)
+            .or_else(|| scan_link(build, rest, source, style))
+            .or_else(|| scan_highlight(build, rest, source, style))
+            .or_else(|| scan_emphasis(build, segment, position, base, style))
+            .or_else(|| scan_word(build, segment, position, base, style));
+        if let Some(consumed) = consumed {
+            position = position.saturating_add(consumed);
             continue;
         }
-
-        if let Some((run, inner_start)) = code_opener(rest)
-            && let Some(close) = find_closer(&rest[inner_start..], &"`".repeat(run))
-        {
-            let inner = &rest[inner_start..inner_start + close];
-            scan_segment(
-                build,
-                inner,
-                source.saturating_add(inner_start),
-                style.code(),
-            );
-            position = position
-                .saturating_add(inner_start)
-                .saturating_add(close)
-                .saturating_add(run);
-            continue;
-        }
-
-        if rest.starts_with("![[") || rest.starts_with("[[") {
-            let opener = if rest.starts_with("![[") { 3 } else { 2 };
-            if let Some(close) = rest[opener..].find("]]") {
-                let inner = &rest[opener..opener + close];
-                let display = inner.split_once('|').map_or(inner, |(_, alias)| alias);
-                build.push_str(display, source.saturating_add(opener), style.link());
-                position = position.saturating_add(opener + close + 2);
-                continue;
-            }
-        }
-
-        if rest.starts_with("![") || rest.starts_with('[') {
-            let opener = usize::from(rest.starts_with("![")).saturating_add(1);
-            if let Some(close) = rest[opener..].find(']') {
-                let text_end = opener + close;
-                if rest[text_end + 1..].starts_with('(')
-                    && let Some(target_end) = rest[text_end + 2..].find(')')
-                {
-                    let label = &rest[opener..text_end];
-                    let target_start = text_end + 2;
-                    let target = &rest[target_start..target_start + target_end];
-                    let display = if label.is_empty() { target } else { label };
-                    build.push_str(display, source.saturating_add(opener), style.link());
-                    position = position.saturating_add(target_start + target_end + 1);
-                    continue;
-                }
-            }
-        }
-
-        if rest.starts_with("==")
-            && let Some(close) = find_closer(&rest[2..], "==")
-            && close > 0
-        {
-            let mut inner = &rest[2..2 + close];
-            let (color, emoji_len) =
-                HighlightColor::leading(inner).map_or((None, 0), |(color, len)| (Some(color), len));
-            inner = &inner[emoji_len..];
-            let inner_start = 2 + emoji_len;
-            scan_segment(
-                build,
-                inner,
-                source.saturating_add(inner_start),
-                style.highlight(color),
-            );
-            position = position.saturating_add(2 + close + 2);
-            continue;
-        }
-
-        if let Some((delimiter, emphasis)) = emphasis_opener(rest)
-            && let Some(close) = find_closer(&rest[delimiter.len()..], delimiter)
-            && close > 0
-        {
-            let inner = &rest[delimiter.len()..delimiter.len() + close];
-            scan_segment(
-                build,
-                inner,
-                source.saturating_add(delimiter.len()),
-                emphasis.apply(style),
-            );
-            position = position.saturating_add(delimiter.len() + close + delimiter.len());
-            continue;
-        }
-
-        if rest.starts_with('$')
-            && let Some(close) = find_closer(&rest[1..], "$")
-            && close > 0
-        {
-            let inner = &rest[1..=close];
-            scan_segment(build, inner, source.saturating_add(1), style.code());
-            position = position.saturating_add(close + 2);
-            continue;
-        }
-
-        if rest.starts_with('<')
-            && let Some(close) = rest.find('>')
-            && close > 1
-        {
-            let inner = &rest[1..close];
-            if inner.starts_with("http") || inner.starts_with("mailto") || inner.contains('@') {
-                build.push_str(inner, source.saturating_add(1), style.link());
-                position = position.saturating_add(close + 1);
-                continue;
-            }
-        }
-
-        // A tag at the start of a word, but not an attribute or a URL hash.
-        if rest.starts_with('#')
-            && !segment[..position]
-                .chars()
-                .next_back()
-                .is_some_and(|previous| {
-                    previous.is_alphanumeric() || previous == '/' || previous == '#'
-                })
-            && let Some(len) = tag_len(rest)
-        {
-            build.push_str(&rest[..len], source, style.tag());
-            position = position.saturating_add(len);
-            continue;
-        }
-
-        if rest.starts_with('\\')
-            && let Some(character) = rest[1..].chars().next()
-            && character.is_ascii_punctuation()
-        {
-            build.push_char(character, source.saturating_add(1), style);
-            position = position.saturating_add(1 + character.len_utf8());
-            continue;
-        }
-
         let Some(character) = rest.chars().next() else {
             break;
         };
-        build.push_char(character, source, style);
+        if character == '\t' {
+            build.push_source("\t", source, style);
+        } else {
+            build.push_char(character, source, style);
+        }
         position = position.saturating_add(character.len_utf8());
     }
+}
+
+/// Comments, code spans, inline math, and escapes: nothing inside is parsed.
+fn scan_verbatim(
+    build: &mut Build,
+    rest: &str,
+    source: usize,
+    style: PreviewStyle,
+) -> Option<usize> {
+    if let Some(len) = comment_len(rest) {
+        if build.touches(source, source + len) {
+            build.push_str(&rest[..len], source, style.dim());
+        }
+        return Some(len);
+    }
+    if let Some(run) = code_opener(rest)
+        && let Some(close) = find_closer(&rest[run..], &"`".repeat(run))
+    {
+        wrap_verbatim(build, rest, source, (run, run + close), style.code());
+        return Some(run + close + run);
+    }
+    if rest.starts_with('$')
+        && rest[1..].starts_with(|next: char| !next.is_whitespace() && next != '$')
+        && let Some(close) = find_closer(&rest[1..], "$")
+        && !rest[..=close].ends_with(char::is_whitespace)
+        && !rest[close + 2..].starts_with(|next: char| next.is_ascii_digit())
+    {
+        wrap_verbatim(build, rest, source, (1, 1 + close), style.code());
+        return Some(close + 2);
+    }
+    if rest.starts_with('\\')
+        && let Some(character) = rest[1..].chars().next()
+        && character.is_ascii_punctuation()
+    {
+        let len = 1 + character.len_utf8();
+        if build.touches(source, source + len) {
+            build.push_char('\\', source, style.dim());
+        }
+        build.push_char(character, source.saturating_add(1), style);
+        return Some(len);
+    }
+    None
+}
+
+/// Pushes `rest[inner]` verbatim, with its equally long delimiters around it
+/// while the selection touches them.
+fn wrap_verbatim(
+    build: &mut Build,
+    rest: &str,
+    source: usize,
+    (start, end): (usize, usize),
+    style: PreviewStyle,
+) {
+    let total = end + start;
+    let revealed = build.touches(source, source + total);
+    if revealed {
+        build.push_str(&rest[..start], source, style.dim());
+    }
+    build.push_source(&rest[start..end], source + start, style);
+    if revealed {
+        build.push_str(&rest[end..total], source + end, style.dim());
+    }
+}
+
+fn scan_link(build: &mut Build, rest: &str, source: usize, style: PreviewStyle) -> Option<usize> {
+    let dim = style.dim();
+    if rest.starts_with("![[") || rest.starts_with("[[") {
+        let opener = if rest.starts_with("![[") { 3 } else { 2 };
+        let close = rest[opener..].find("]]")? + opener;
+        let inner = &rest[opener..close];
+        let target = inner.split('|').next().unwrap_or(inner);
+        if build.touches(source, source + close + 2) {
+            build.push_str(&rest[..opener], source, dim);
+            build.push_link(inner, source + opener, target, style);
+            build.push_str("]]", source + close, dim);
+        } else {
+            let label = inner.split_once('|').map_or(inner, |(_, alias)| alias);
+            let start = source + close - label.len();
+            build.push_link(label, start, target, style);
+        }
+        return Some(close + 2);
+    }
+    if rest.starts_with("![") || rest.starts_with('[') {
+        let opener = usize::from(rest.starts_with('!')) + 1;
+        let label_end = rest[opener..].find(']')? + opener;
+        if !rest[label_end + 1..].starts_with('(') {
+            return None;
+        }
+        let target_start = label_end + 2;
+        let target_end = rest[target_start..].find(')')? + target_start;
+        let label = &rest[opener..label_end];
+        let target = &rest[target_start..target_end];
+        if build.touches(source, source + target_end + 1) {
+            build.push_str(&rest[..opener], source, dim);
+            build.push_link(label, source + opener, target, style);
+            build.push_str(&rest[label_end..=target_end], source + label_end, dim);
+        } else if label.is_empty() {
+            build.push_link(target, source + target_start, target, style);
+        } else {
+            build.push_link(label, source + opener, target, style);
+        }
+        return Some(target_end + 1);
+    }
+    if rest.starts_with('<')
+        && let Some(close) = rest.find('>')
+        && close > 1
+    {
+        let inner = &rest[1..close];
+        if inner.starts_with("http") || inner.starts_with("mailto") || inner.contains('@') {
+            let revealed = build.touches(source, source + close + 1);
+            if revealed {
+                build.push_str("<", source, dim);
+            }
+            build.push_link(inner, source + 1, inner, style);
+            if revealed {
+                build.push_str(">", source + close, dim);
+            }
+            return Some(close + 1);
+        }
+    }
+    None
+}
+
+fn scan_highlight(
+    build: &mut Build,
+    rest: &str,
+    source: usize,
+    style: PreviewStyle,
+) -> Option<usize> {
+    let body = rest.strip_prefix("==")?;
+    let close = find_closer(body, "==").filter(|close| *close > 0)?;
+    let inner = &body[..close];
+    let (color, emoji_len) =
+        HighlightColor::leading(inner).map_or((None, 0), |(color, len)| (Some(color), len));
+    let revealed = build.touches(source, source + close + 4);
+    let marked = style.highlight(color);
+    if revealed {
+        build.push_str(&rest[..2 + emoji_len], source, marked.dim());
+    }
+    scan_segment(build, &inner[emoji_len..], source + 2 + emoji_len, marked);
+    if revealed {
+        build.push_str("==", source + 2 + close, marked.dim());
+    }
+    Some(close + 4)
+}
+
+fn scan_emphasis(
+    build: &mut Build,
+    segment: &str,
+    position: usize,
+    base: usize,
+    style: PreviewStyle,
+) -> Option<usize> {
+    let rest = &segment[position..];
+    let source = base + position;
+    let marker = rest
+        .chars()
+        .next()
+        .filter(|marker| matches!(marker, '*' | '_' | '~'))?;
+    let run = marker_run(rest, marker);
+    let previous = segment[..position].chars().next_back();
+    let opens = !rest[run..].starts_with(char::is_whitespace)
+        && (marker != '_' || !previous.is_some_and(char::is_alphanumeric));
+    let lengths: &[usize] = match (marker, run) {
+        ('*' | '_', 3) => &[3, 2, 1],
+        (_, 2) => &[2],
+        ('*' | '_', 1) => &[1],
+        _ => &[],
+    };
+    let found = lengths
+        .iter()
+        .filter(|_| opens)
+        .find_map(|len| Some((*len, emphasis_closer(&rest[*len..], marker, *len)?)));
+    let Some((len, close)) = found else {
+        // The whole run is literal: its tail must not open a shorter one.
+        build.push_str(&rest[..run], source, style);
+        return Some(run);
+    };
+    let total = len + close + len;
+    let revealed = build.touches(source, source + total);
+    let inner_style = match (marker, len) {
+        ('~', _) => style.strike(),
+        (_, 1) => style.italic(),
+        (_, 2) => style.bold(),
+        _ => style.bold().italic(),
+    };
+    if revealed {
+        build.push_str(&rest[..len], source, inner_style.dim());
+    }
+    scan_segment(build, &rest[len..len + close], source + len, inner_style);
+    if revealed {
+        build.push_str(
+            &rest[len + close..total],
+            source + len + close,
+            inner_style.dim(),
+        );
+    }
+    Some(total)
+}
+
+fn marker_run(text: &str, marker: char) -> usize {
+    text.chars()
+        .take_while(|character| *character == marker)
+        .count()
+}
+
+/// Where the closing delimiter of `len` markers starts in `text`.
+fn emphasis_closer(text: &str, marker: char, len: usize) -> Option<usize> {
+    let mut from = 0;
+    while let Some(offset) = text[from..].find(marker) {
+        let start = from + offset;
+        let run = marker_run(&text[start..], marker);
+        let after = &text[start + run..];
+        let closes = start > 0
+            && !is_escaped(text, start)
+            && !text[..start].ends_with(char::is_whitespace)
+            && (marker != '_' || !after.starts_with(char::is_alphanumeric));
+        // A run of three closes an inner and an outer delimiter at once.
+        if closes && (run == len || (run == 3 && len < 3)) {
+            return Some(start + run - len);
+        }
+        from = start + run;
+    }
+    None
+}
+
+/// Bare URLs and tags, which only start at a word boundary.
+fn scan_word(
+    build: &mut Build,
+    segment: &str,
+    position: usize,
+    base: usize,
+    style: PreviewStyle,
+) -> Option<usize> {
+    let rest = &segment[position..];
+    let previous = segment[..position].chars().next_back();
+    if previous.is_some_and(|previous| previous.is_alphanumeric() || matches!(previous, '/' | '#'))
+    {
+        return None;
+    }
+    if rest.starts_with("https://") || rest.starts_with("http://") {
+        let end = rest
+            .find(|character: char| character.is_whitespace() || matches!(character, '<' | '>'))
+            .unwrap_or(rest.len());
+        let url = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '"', '\'']);
+        build.push_link(url, base + position, url, style);
+        return Some(url.len());
+    }
+    if rest.starts_with('#') {
+        let len = tag_len(rest)?;
+        build.push_str(&rest[..len], base + position, style.tag());
+        return Some(len);
+    }
+    None
 }
 
 fn comment_len(text: &str) -> Option<usize> {
@@ -586,53 +1159,10 @@ fn comment_len(text: &str) -> Option<usize> {
     Some(2 + close + 2)
 }
 
-fn code_opener(text: &str) -> Option<(usize, usize)> {
-    let run = text
-        .chars()
-        .take_while(|character| *character == '`')
-        .count();
-    if run > 0 { Some((run, run)) } else { None }
-}
-
-#[derive(Debug, Clone, Copy)]
-enum Emphasis {
-    Bold,
-    Italic,
-    Strike,
-}
-
-impl Emphasis {
-    fn apply(self, style: PreviewStyle) -> PreviewStyle {
-        match self {
-            Self::Bold => style.bold(),
-            Self::Italic => style.italic(),
-            Self::Strike => style.strike(),
-        }
-    }
-}
-
-fn emphasis_opener(text: &str) -> Option<(&'static str, Emphasis)> {
-    if text.starts_with("**") && !text[2..].starts_with(' ') {
-        Some(("**", Emphasis::Bold))
-    } else if text.starts_with("__") && !text[2..].starts_with(' ') {
-        Some(("__", Emphasis::Bold))
-    } else if text.starts_with("~~") && !text[2..].starts_with(' ') {
-        Some(("~~", Emphasis::Strike))
-    } else if text.starts_with('*')
-        && !text.starts_with("**")
-        && !text[1..].starts_with(' ')
-        && !text[1..].starts_with('\t')
-    {
-        Some(("*", Emphasis::Italic))
-    } else if text.starts_with('_')
-        && !text.starts_with("__")
-        && !text[1..].starts_with(' ')
-        && !text[1..].starts_with('\t')
-    {
-        Some(("_", Emphasis::Italic))
-    } else {
-        None
-    }
+/// The length of the backtick run that opens a code span.
+fn code_opener(text: &str) -> Option<usize> {
+    let run = marker_run(text, '`');
+    (run > 0).then_some(run)
 }
 
 fn tag_len(text: &str) -> Option<usize> {
@@ -640,7 +1170,8 @@ fn tag_len(text: &str) -> Option<usize> {
     let mut has_body = false;
     for character in text[1..].chars() {
         if character.is_alphanumeric() || matches!(character, '_' | '-' | '/' | '\u{2013}') {
-            has_body = true;
+            // `#1` is a number; a tag needs at least one other character.
+            has_body |= !character.is_ascii_digit();
             len = len.saturating_add(character.len_utf8());
         } else {
             break;
@@ -720,19 +1251,169 @@ mod tests {
     use super::*;
 
     fn display(source: &str) -> PreviewLine {
-        preview_line(source, PreviewRequest::Live)
+        preview_line(source, &LineContext::default(), PreviewRequest::Live)
+    }
+
+    fn at(source: &str, caret: usize) -> PreviewLine {
+        let request = PreviewRequest::LiveActive {
+            start: caret,
+            end: caret,
+        };
+        preview_line(source, &LineContext::default(), request)
+    }
+
+    fn kinds(source: &str) -> Vec<LineKind> {
+        line_contexts(source)
+            .into_iter()
+            .map(|context| context.kind)
+            .collect()
     }
 
     #[test]
-    fn active_or_disabled_lines_are_raw() {
+    fn source_mode_is_raw() {
+        let context = LineContext::default();
         assert_eq!(
-            preview_line("# Title", PreviewRequest::LiveActive),
-            PreviewLine::identity("# Title")
-        );
-        assert_eq!(
-            preview_line("**bold**", PreviewRequest::Source),
+            preview_line("**bold**", &context, PreviewRequest::Source),
             PreviewLine::identity("**bold**")
         );
+    }
+
+    #[test]
+    fn the_caret_reveals_only_the_markers_it_touches() {
+        let source = "a **bold** and *slanted*";
+        assert_eq!(at(source, 0).text, "a bold and slanted");
+        let inside = at(source, 5);
+        assert_eq!(inside.text, "a **bold** and slanted");
+        assert!(inside.style_at(4).bold && !inside.style_at(4).dim);
+        assert!(inside.style_at(2).bold && inside.style_at(2).dim);
+        assert_eq!(at(source, 10).text, "a **bold** and slanted");
+        assert_eq!(at(source, 12).text, "a bold and slanted");
+        assert_eq!(
+            at("see [[Note|alias]] now", 8).text,
+            "see [[Note|alias]] now"
+        );
+        assert_eq!(at("[a](b)", 1).text, "[a](b)");
+    }
+
+    #[test]
+    fn a_heading_keeps_its_style_while_it_is_edited() {
+        let line = at("## A *b* heading", 16);
+        assert_eq!(line.text, "## A b heading");
+        assert_eq!(line.heading, 2);
+        assert_eq!(line.style_at(0).heading, 2);
+        assert!(line.style_at(0).dim && !line.style_at(3).dim);
+        assert_eq!(at("# Title  ", 9).text, "# Title  ");
+        assert_eq!(display("# Learn C#").text, "Learn C#");
+    }
+
+    #[test]
+    fn list_markers_come_back_only_under_the_caret() {
+        assert_eq!(at("- item", 2).text, "\u{2022}\u{2002}item");
+        assert_eq!(at("- item", 1).text, "- item");
+        assert_eq!(at("- [ ] todo", 6).text, "\u{2610}\u{2002}todo");
+        assert_eq!(at("- [ ] todo", 3).text, "[ ]\u{2002}todo");
+    }
+
+    #[test]
+    fn contexts_classify_properties_fences_and_rules() {
+        use LineKind::{Code, CodeClose, CodeOpen, Properties, PropertiesFence, Rule, Text};
+        assert_eq!(
+            kinds("---\ntags: [a]\n---\n\n---\ntext\n---"),
+            vec![
+                PropertiesFence,
+                Properties,
+                PropertiesFence,
+                Text,
+                Rule,
+                Text,
+                Text
+            ]
+        );
+        assert_eq!(
+            kinds("```sh\n# no heading\n---\n```\n***"),
+            vec![CodeOpen, Code, Code, CodeClose, Rule]
+        );
+        assert_eq!(kinds("~~~\nopen"), vec![CodeOpen, Code]);
+        assert_eq!(kinds("$$\na_b\n$$"), vec![Code, Code, Code]);
+        assert_eq!(kinds(""), vec![Text]);
+        assert_eq!(kinds("---"), vec![Rule]);
+        assert_eq!(kinds("```"), vec![CodeOpen]);
+    }
+
+    #[test]
+    fn code_lines_are_verbatim_and_highlighted() {
+        let contexts = line_contexts("```js\nlet a = **b**;\n```");
+        let code = preview_line("let a = **b**;", &contexts[1], PreviewRequest::Live);
+        assert_eq!(code.text, "let a = **b**;");
+        assert_eq!(code.style_at(0).syntax, Some("keyword"));
+        assert!(code.style_at(0).mono);
+        let open = preview_line("```js", &contexts[0], PreviewRequest::Live);
+        assert_eq!(open.text, "js");
+        let open = preview_line("```js", &contexts[0], PreviewRequest::LiveBlock);
+        assert_eq!(open.text, "```js");
+        let close = preview_line("```", &contexts[2], PreviewRequest::Live);
+        assert_eq!(close.text, "");
+    }
+
+    #[test]
+    fn a_rule_is_drawn_until_it_is_edited() {
+        let contexts = line_contexts("\n---");
+        let rule = preview_line("---", &contexts[1], PreviewRequest::Live);
+        assert!(rule.rule && rule.text.is_empty());
+        let request = PreviewRequest::LiveActive { start: 0, end: 0 };
+        assert_eq!(preview_line("---", &contexts[1], request).text, "---");
+    }
+
+    #[test]
+    fn emphasis_nests_and_respects_words() {
+        let both = display("a ***x*** b");
+        assert_eq!(both.text, "a x b");
+        assert!(both.style_at(2).bold && both.style_at(2).italic);
+        assert_eq!(display("**a *b***").text, "a b");
+        assert_eq!(display("*a **b***").text, "a b");
+        assert_eq!(display("snake_case_name").text, "snake_case_name");
+        assert_eq!(display("`**raw**`").text, "**raw**");
+        assert_eq!(display("**** x").text, "**** x");
+    }
+
+    #[test]
+    fn bare_urls_prices_and_numbers() {
+        let url = display("go https://example.com/a_b_c.");
+        assert_eq!(url.text, "go https://example.com/a_b_c.");
+        assert_eq!(url.links[0].target, "https://example.com/a_b_c");
+        assert!(!display("$5 and $10").style_at(0).code);
+        assert!(display("$x$").style_at(0).code);
+        assert!(!display("issue #12").style_at(6).tag);
+    }
+
+    #[test]
+    fn quotes_become_bars() {
+        let quote = display("> > deep");
+        assert_eq!(quote.quote_depth, 2);
+        assert_eq!(quote.text, "\u{2003}\u{2003}deep");
+        assert_eq!(quote.prefix, 6);
+        assert_eq!(at("> text", 0).text, "> text");
+        assert_eq!(at("> text", 4).text, "\u{2003}text");
+    }
+
+    #[test]
+    fn every_display_byte_maps_into_the_source() {
+        for source in [
+            "",
+            "\t- [x] **\u{e4}** `c` #t",
+            "> - a [[b|c]] ==d== $e$",
+            "1. *\u{1f600}* ~~x~~ \\* %%y%%",
+            "###### h ######",
+        ] {
+            for caret in (0..=source.len()).filter(|caret| source.is_char_boundary(*caret)) {
+                let line = at(source, caret);
+                assert_eq!(line.source_cols.len(), line.text.len() + 1);
+                assert!(line.source_cols.is_sorted(), "{source:?} at {caret}");
+                let spans: usize = line.spans.iter().map(|span| span.len).sum();
+                assert_eq!(spans, line.text.len());
+                assert!(line.text.is_char_boundary(line.display_index(caret)));
+            }
+        }
     }
 
     #[test]
@@ -747,11 +1428,16 @@ mod tests {
     #[test]
     fn list_bullets_and_tasks_render() {
         let bullet = display("- an item");
-        assert_eq!(bullet.text, "\u{2022} an item");
+        assert_eq!(bullet.text, "\u{2022}\u{2002}an item");
         let task = display("- [x] done");
-        assert_eq!(task.text, "\u{2022} \u{2611} done");
+        assert_eq!(task.text, "\u{2611}\u{2002}done");
+        assert!(
+            task.task
+                .is_some_and(|task| task.checked && task.state == 3)
+        );
+        assert!(task.style_at(task.prefix).strike);
         let open = display("- [ ] todo");
-        assert_eq!(open.text, "\u{2022} \u{2610} todo");
+        assert_eq!(open.text, "\u{2610}\u{2002}todo");
     }
 
     #[test]

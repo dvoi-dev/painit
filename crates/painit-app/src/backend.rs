@@ -228,6 +228,14 @@ impl UiBackend for DesktopBackend {
         painit_platform::create_folder(root, path).map_err(|error| error.to_string())
     }
 
+    fn delete_folder(&self, root: &Path, path: &str) -> Result<(), String> {
+        painit_platform::delete_folder(root, path).map_err(|error| error.to_string())
+    }
+
+    fn rename_folder(&self, root: &Path, from: &str, to: &str) -> Result<(), String> {
+        painit_platform::rename_folder(root, from, to).map_err(|error| error.to_string())
+    }
+
     fn create_vault(&self, root: &Path) -> Result<(), String> {
         Self::initialize_vault(root)
     }

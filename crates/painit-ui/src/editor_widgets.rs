@@ -110,10 +110,10 @@ impl Rows {
             .position(|row| row.top <= y && y < row.top + row.height.max(px(1.0)))
     }
 
-    /// The row after `line`, for a line hidden by a widget.
+    /// The row showing `line`, or the one that hides it.
     #[must_use]
     pub(crate) fn row_covering(&self, line: usize) -> Option<usize> {
-        self.rows.iter().position(|row| row.line <= line)
+        self.rows.iter().rposition(|row| row.line <= line)
     }
 }
 
@@ -348,7 +348,17 @@ impl Widget {
                     + px(2.0_f32.mul_add(WIDGET_MARGIN, 16.0))
             }
             WidgetKind::Callout => {
-                px(3.0_f32.mul_add(WIDGET_MARGIN, lines as f32 * font_size * LINE_HEIGHT_NORMAL))
+                let inner_width = (width - 28.0).max(font_size);
+                let wrapped_lines: f32 = self
+                    .source
+                    .split('\n')
+                    .map(|line| {
+                        let chars =
+                            f32::from(u16::try_from(line.chars().count()).unwrap_or(u16::MAX));
+                        (chars * font_size * 0.58 / inner_width).ceil().max(1.0)
+                    })
+                    .sum();
+                px(wrapped_lines.mul_add(font_size * LINE_HEIGHT_NORMAL, 48.0))
             }
             WidgetKind::Media => media_height(&self.source, width, line_height, embed),
         }
@@ -382,14 +392,14 @@ impl Widget {
             WidgetKind::Table | WidgetKind::Callout | WidgetKind::Media => {
                 let parsed = parsed_source(&self.source);
                 match embed {
-                    Some(resolver) => preview::render_parsed_markdown_with(
+                    Some(resolver) => preview::render_parsed_markdown_embedded_with(
                         &parsed,
                         theme,
                         font_size,
                         &link_handler(),
                         resolver.as_ref(),
                     ),
-                    None => preview::render_parsed_markdown_scaled(
+                    None => preview::render_parsed_markdown_embedded(
                         &parsed,
                         theme,
                         font_size,
@@ -412,6 +422,7 @@ pub(crate) fn layout(
     widgets: &[Widget],
     folded: &[usize],
     line_height: Pixels,
+    text_height: &dyn Fn(usize) -> Pixels,
     width: Pixels,
     font_size: f32,
     theme: &Theme,
@@ -451,13 +462,14 @@ pub(crate) fn layout(
             }
         }
         if folded.binary_search(&line).is_err() {
+            let height = text_height(line);
             rows.push(Row {
                 line,
                 widget: None,
                 top,
-                height: line_height,
+                height,
             });
-            top += line_height;
+            top += height;
         }
         index = index.saturating_add(1);
     }
@@ -564,7 +576,7 @@ fn widget_error(message: &str, theme: &Theme, font_size: f32) -> AnyElement {
         .p(px(8.0))
         .rounded(px(4.0))
         .bg(theme.panel_alt)
-        .font_family("monospace")
+        .font_family(crate::fonts::mono())
         .text_size(px(font_size * 0.8))
         .text_color(crate::rich::math::error_color())
         .child(text)

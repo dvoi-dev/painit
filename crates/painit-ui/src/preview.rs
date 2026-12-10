@@ -42,9 +42,11 @@ use painit_core::markdown::{
     CalloutFold, CalloutType, HighlightColor, callout_default_title, canonical_callout_type,
 };
 
+use crate::icons::{IconName, icon};
 use crate::media::{self, MediaKind};
 use crate::theme::{
-    FONT_TEXT, FONT_UI_SMALL, LINE_HEIGHT_NORMAL, RADIUS_M, RADIUS_S, Theme, heading_style_scaled,
+    CONTENT_MAX_WIDTH, FONT_TEXT, FONT_UI_SMALL, LINE_HEIGHT_NORMAL, RADIUS_M, RADIUS_S, Theme,
+    heading_style_scaled,
 };
 
 /// Maximum indentation depth applied visually to nested list items.
@@ -372,6 +374,7 @@ pub fn render_parsed_markdown_scaled(
         resolver: None,
         ids: &ids,
         depth: 0,
+        surface: SurfaceKind::Document,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -394,6 +397,54 @@ pub fn render_parsed_markdown_with(
         resolver: Some(resolver),
         ids: &ids,
         depth: 0,
+        surface: SurfaceKind::Document,
+    };
+    render_blocks(&parsed.blocks, &ctx)
+}
+
+/// Renders a parsed note without outer document margins or `CONTENT_MAX_WIDTH`
+/// centering, for inline live-preview widgets inside the editor.
+#[must_use]
+pub(crate) fn render_parsed_markdown_embedded(
+    parsed: &ParsedMarkdown,
+    theme: &Theme,
+    body_size: f32,
+    on_link: &LinkHandler,
+) -> AnyElement {
+    let ids = RenderIds::default();
+    let ctx = RenderCtx {
+        theme,
+        body_size,
+        on_link,
+        folds: &parsed.folded_callouts,
+        resolver: None,
+        ids: &ids,
+        depth: 0,
+        surface: SurfaceKind::Nested,
+    };
+    render_blocks(&parsed.blocks, &ctx)
+}
+
+/// Renders a parsed note with an embed resolver and without outer document
+/// margins or `CONTENT_MAX_WIDTH` centering, for inline live-preview widgets.
+#[must_use]
+pub(crate) fn render_parsed_markdown_embedded_with(
+    parsed: &ParsedMarkdown,
+    theme: &Theme,
+    body_size: f32,
+    on_link: &LinkHandler,
+    resolver: &dyn EmbedResolver,
+) -> AnyElement {
+    let ids = RenderIds::default();
+    let ctx = RenderCtx {
+        theme,
+        body_size,
+        on_link,
+        folds: &parsed.folded_callouts,
+        resolver: Some(resolver),
+        ids: &ids,
+        depth: 0,
+        surface: SurfaceKind::Nested,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -415,13 +466,24 @@ pub fn render_hover_preview(
     on_link: &LinkHandler,
 ) -> AnyElement {
     let parsed = parse_markdown(source);
+    let ids = RenderIds::default();
+    let ctx = RenderCtx {
+        theme,
+        body_size,
+        on_link,
+        folds: &parsed.folded_callouts,
+        resolver: None,
+        ids: &ids,
+        depth: 0,
+        surface: SurfaceKind::HoverCard,
+    };
     div()
         .flex()
         .flex_col()
         .w(px(420.0))
         .max_h(px(360.0))
         .overflow_hidden()
-        .bg(theme.panel)
+        .bg(theme.surface_high)
         .border_1()
         .border_color(theme.border)
         .rounded(px(RADIUS_M))
@@ -431,7 +493,7 @@ pub fn render_hover_preview(
                 .px(px(12.0))
                 .py(px(8.0))
                 .border_b_1()
-                .border_color(theme.border)
+                .border_color(theme.divider)
                 .text_size(px(FONT_UI_SMALL))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.foreground)
@@ -444,9 +506,7 @@ pub fn render_hover_preview(
                 .flex_1()
                 .min_h(px(0.0))
                 .overflow_y_scroll()
-                .child(render_parsed_markdown_scaled(
-                    &parsed, theme, body_size, on_link,
-                )),
+                .child(render_blocks(&parsed.blocks, &ctx)),
         )
         .into_any_element()
 }
@@ -1326,6 +1386,17 @@ impl RenderIds {
     }
 }
 
+/// Where [`render_blocks`] is mounted, controlling outer margins and width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SurfaceKind {
+    /// Top-level reading pane: `CONTENT_MAX_WIDTH` column on `theme.background`.
+    Document,
+    /// Compact hover-preview card: tighter padding without max-width centering.
+    HoverCard,
+    /// Nested container (callout, embed, footnote): zero outer padding.
+    Nested,
+}
+
 /// Shared state every block and inline renderer reads.
 #[derive(Clone, Copy)]
 struct RenderCtx<'a> {
@@ -1336,12 +1407,21 @@ struct RenderCtx<'a> {
     resolver: Option<&'a dyn EmbedResolver>,
     ids: &'a RenderIds,
     depth: usize,
+    surface: SurfaceKind,
 }
 
 impl RenderCtx<'_> {
     const fn deeper(self) -> Self {
         Self {
             depth: self.depth.saturating_add(1),
+            surface: SurfaceKind::Nested,
+            ..self
+        }
+    }
+
+    const fn nested(self) -> Self {
+        Self {
+            surface: SurfaceKind::Nested,
             ..self
         }
     }
@@ -1363,7 +1443,7 @@ fn render_blocks(blocks: &[MarkdownBlock], ctx: &RenderCtx<'_>) -> AnyElement {
             MarkdownBlock::HorizontalRule => div()
                 .h(px(1.0))
                 .w_full()
-                .bg(theme.border)
+                .bg(theme.divider)
                 .my(px(8.0))
                 .into_any_element(),
             MarkdownBlock::Math { tex } => render_math_block(tex, theme, body_size),
@@ -1374,10 +1454,14 @@ fn render_blocks(blocks: &[MarkdownBlock], ctx: &RenderCtx<'_>) -> AnyElement {
                 render_code_block(lines, language.as_deref(), ctx)
             }
             MarkdownBlock::Blockquote { inlines } => div()
-                .border_l_2()
+                .w_full()
+                .my(px(4.0))
+                .border_l(px(3.0))
                 .border_color(theme.accent)
-                .pl(px(10.0))
-                .py(px(4.0))
+                .bg(theme.panel)
+                .rounded_r(px(RADIUS_S))
+                .px(px(12.0))
+                .py(px(8.0))
                 .child(render_paragraph(inlines, Some(theme.muted), ctx))
                 .into_any_element(),
             MarkdownBlock::Callout {
@@ -1398,6 +1482,7 @@ fn render_blocks(blocks: &[MarkdownBlock], ctx: &RenderCtx<'_>) -> AnyElement {
             MarkdownBlock::List { items } => div()
                 .flex()
                 .flex_col()
+                .gap(px(2.0))
                 .children(items.iter().map(|item| render_list_item(item, ctx)))
                 .into_any_element(),
             MarkdownBlock::Paragraph { inlines } => render_paragraph(inlines, None, ctx),
@@ -1405,16 +1490,40 @@ fn render_blocks(blocks: &[MarkdownBlock], ctx: &RenderCtx<'_>) -> AnyElement {
         elements.push(element);
     }
 
-    div()
+    let body = div()
         .flex()
         .flex_col()
-        .gap(px(4.0))
-        .p(px(16.0))
         .text_size(px(body_size))
         .line_height(px(body_size * LINE_HEIGHT_NORMAL))
-        .text_color(theme.foreground)
-        .children(elements)
-        .into_any_element()
+        .text_color(theme.foreground);
+    match ctx.surface {
+        SurfaceKind::Document => div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .bg(theme.background)
+            .child(
+                body.w_full()
+                    .max_w(px(CONTENT_MAX_WIDTH))
+                    .px(px(24.0))
+                    .py(px(16.0))
+                    .gap(px(6.0))
+                    .children(elements),
+            )
+            .into_any_element(),
+        SurfaceKind::HoverCard => body
+            .w_full()
+            .p(px(12.0))
+            .gap(px(4.0))
+            .children(elements)
+            .into_any_element(),
+        SurfaceKind::Nested => body
+            .w_full()
+            .gap(px(4.0))
+            .children(elements)
+            .into_any_element(),
+    }
 }
 
 fn render_callout(
@@ -1439,71 +1548,79 @@ fn render_callout(
     let default_collapsed = matches!(fold, Some(CalloutFold::Collapsed));
     let collapsed = folded ^ default_collapsed;
     let fold_arc = Arc::clone(folds);
-    let marker = if collapsed { "\u{25b8}" } else { "\u{25be}" };
+    let chevron = if collapsed {
+        IconName::ChevronRight
+    } else {
+        IconName::ChevronDown
+    };
     let title = if title.is_empty() {
         callout_default_title(type_name)
     } else {
         title.to_owned()
     };
     let mut callout = div()
+        .w_full()
         .flex()
         .flex_col()
         .my(px(4.0))
-        .rounded(px(RADIUS_S))
-        .bg(theme.panel_alt.opacity(0.55))
-        .border_l_2()
-        .border_color(color);
-    callout = callout.child(
-        div()
-            .id(ids.id("callout"))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .px(px(10.0))
-            .py(px(6.0))
-            .cursor_pointer()
-            .text_color(color)
-            .font_weight(FontWeight::SEMIBOLD)
-            .on_click(move |_event, window, _cx| {
-                let mut set = fold_arc
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !set.remove(&index) {
-                    set.insert(index);
-                }
-                drop(set);
-                window.refresh();
-            })
-            .child(SharedString::from(marker.to_owned()))
-            .child(SharedString::from(callout_icon(callout_type).to_owned()))
-            .child(SharedString::from(title)),
-    );
+        .rounded(px(RADIUS_M))
+        .bg(theme.panel_alt)
+        .border_1()
+        .border_color(theme.border);
+    let mut header = div()
+        .id(ids.id("callout"))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(12.0))
+        .py(px(8.0))
+        .cursor_pointer()
+        .text_color(color)
+        .font_weight(FontWeight::SEMIBOLD)
+        .hover(|style| style.bg(theme.hover))
+        .on_click(move |_event, window, _cx| {
+            let mut set = fold_arc
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !set.remove(&index) {
+                set.insert(index);
+            }
+            drop(set);
+            window.refresh();
+        })
+        .child(icon(chevron, 13.0, color))
+        .child(icon(callout_icon(callout_type), 14.0, color))
+        .child(SharedString::from(title));
+    header = if collapsed {
+        header.rounded(px(RADIUS_M))
+    } else {
+        header.rounded_t(px(RADIUS_M))
+    };
+    callout = callout.child(header);
     if !collapsed {
         callout = callout.child(
             div()
-                .px(px(10.0))
-                .pb(px(8.0))
-                .child(render_blocks(blocks, ctx)),
+                .px(px(12.0))
+                .pb(px(10.0))
+                .pt(px(2.0))
+                .child(render_blocks(blocks, &ctx.nested())),
         );
     }
     callout.into_any_element()
 }
 
-const fn callout_icon(callout_type: CalloutType) -> &'static str {
+const fn callout_icon(callout_type: CalloutType) -> IconName {
     match callout_type {
-        CalloutType::Note => "\u{25c6}",
-        CalloutType::Abstract | CalloutType::Example => "\u{2261}",
-        CalloutType::Info => "\u{2139}",
-        CalloutType::Todo => "\u{2610}",
-        CalloutType::Tip => "\u{2726}",
-        CalloutType::Success => "\u{2714}",
-        CalloutType::Question => "?",
-        CalloutType::Warning => "\u{26a0}",
-        CalloutType::Failure => "\u{2716}",
-        CalloutType::Danger => "\u{26a1}",
-        CalloutType::Bug => "\u{25b2}",
-        CalloutType::Quote => "\u{201c}",
+        CalloutType::Note => IconName::Pencil,
+        CalloutType::Abstract | CalloutType::Example => IconName::FileText,
+        CalloutType::Info => IconName::Info,
+        CalloutType::Todo | CalloutType::Success => IconName::CheckCircle,
+        CalloutType::Tip => IconName::Sparkles,
+        CalloutType::Question => IconName::HelpCircle,
+        CalloutType::Warning => IconName::AlertTriangle,
+        CalloutType::Failure | CalloutType::Danger | CalloutType::Bug => IconName::AlertCircle,
+        CalloutType::Quote => IconName::Quote,
     }
 }
 
@@ -1520,6 +1637,13 @@ const fn callout_color(callout_type: CalloutType, theme: &Theme) -> Hsla {
     }
 }
 
+/// Whether a table cell sits before the last column or on the trailing edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColumnEdge {
+    Inner,
+    Last,
+}
+
 fn render_table(
     header: &[Vec<InlineSpan>],
     alignments: &[TableAlignment],
@@ -1528,40 +1652,61 @@ fn render_table(
 ) -> AnyElement {
     let theme = ctx.theme;
     let mut table = div()
+        .w_full()
         .flex()
         .flex_col()
         .my(px(6.0))
+        .rounded(px(RADIUS_M))
+        .overflow_hidden()
         .border_1()
         .border_color(theme.border);
+    let header_last = header.len().saturating_sub(1);
     table = table.child(
         div()
             .flex()
             .flex_row()
-            .bg(theme.panel)
+            .bg(theme.panel_alt)
             .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.foreground)
             .children(header.iter().enumerate().map(|(ix, cell)| {
+                let edge = if ix == header_last {
+                    ColumnEdge::Last
+                } else {
+                    ColumnEdge::Inner
+                };
                 table_cell(
                     cell,
                     alignments.get(ix).copied().unwrap_or(TableAlignment::None),
+                    edge,
                     ctx,
                 )
             })),
     );
-    for row in rows {
-        table = table.child(
-            div()
-                .flex()
-                .flex_row()
-                .border_t_1()
-                .border_color(theme.border)
-                .children(row.iter().enumerate().map(|(ix, cell)| {
-                    table_cell(
-                        cell,
-                        alignments.get(ix).copied().unwrap_or(TableAlignment::None),
-                        ctx,
-                    )
-                })),
-        );
+    for (row_ix, row) in rows.iter().enumerate() {
+        let row_last = row.len().saturating_sub(1);
+        let mut row_div = div()
+            .id(ctx.ids.id("table-row"))
+            .flex()
+            .flex_row()
+            .border_t_1()
+            .border_color(theme.border)
+            .hover(|style| style.bg(theme.hover));
+        if row_ix % 2 == 1 {
+            row_div = row_div.bg(theme.panel.opacity(0.45));
+        }
+        table = table.child(row_div.children(row.iter().enumerate().map(|(ix, cell)| {
+            let edge = if ix == row_last {
+                ColumnEdge::Last
+            } else {
+                ColumnEdge::Inner
+            };
+            table_cell(
+                cell,
+                alignments.get(ix).copied().unwrap_or(TableAlignment::None),
+                edge,
+                ctx,
+            )
+        })));
     }
     table.into_any_element()
 }
@@ -1569,16 +1714,15 @@ fn render_table(
 fn table_cell(
     inlines: &[InlineSpan],
     alignment: TableAlignment,
+    edge: ColumnEdge,
     ctx: &RenderCtx<'_>,
 ) -> AnyElement {
     let theme = ctx.theme;
-    div()
+    let mut cell = div()
         .flex_1()
         .min_w(px(60.0))
-        .px(px(8.0))
-        .py(px(5.0))
-        .border_r_1()
-        .border_color(theme.border)
+        .px(px(10.0))
+        .py(px(6.0))
         .text_align(match alignment {
             TableAlignment::None | TableAlignment::Left => TextAlign::Left,
             TableAlignment::Center => TextAlign::Center,
@@ -1589,8 +1733,11 @@ fn table_cell(
                 .flex()
                 .flex_wrap()
                 .children(render_inlines(inlines, None, ctx)),
-        )
-        .into_any_element()
+        );
+    if edge == ColumnEdge::Inner {
+        cell = cell.border_r_1().border_color(theme.border);
+    }
+    cell.into_any_element()
 }
 
 fn render_footnotes(notes: &[Footnote], ctx: &RenderCtx<'_>) -> AnyElement {
@@ -1624,7 +1771,7 @@ fn render_footnotes(notes: &[Footnote], ctx: &RenderCtx<'_>) -> AnyElement {
                         .min_w(px(0.0))
                         .flex()
                         .flex_col()
-                        .child(render_blocks(&note.blocks, ctx)),
+                        .child(render_blocks(&note.blocks, &ctx.nested())),
                 )
         }))
         .into_any_element()
@@ -1685,13 +1832,14 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
             }
         }
         return div()
+            .w_full()
             .my(px(6.0))
-            .px(px(10.0))
-            .py(px(6.0))
-            .rounded(px(RADIUS_S))
-            .border_l_2()
+            .px(px(12.0))
+            .py(px(8.0))
+            .rounded_r(px(RADIUS_M))
+            .border_l(px(3.0))
             .border_color(theme.accent)
-            .bg(theme.panel_alt.opacity(0.45))
+            .bg(theme.panel)
             .child(render_blocks(
                 &blocks,
                 &RenderCtx {
@@ -1714,7 +1862,7 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
         .my(px(4.0))
         .px(px(10.0))
         .py(px(8.0))
-        .rounded(px(RADIUS_S))
+        .rounded(px(RADIUS_M))
         .bg(theme.panel_alt)
         .border_1()
         .border_color(theme.border)
@@ -1760,15 +1908,16 @@ fn media_card(kind: &str, embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
         .my(px(6.0))
         .px(px(12.0))
         .py(px(8.0))
-        .rounded(px(RADIUS_S))
+        .rounded(px(RADIUS_M))
         .bg(theme.panel_alt)
         .border_1()
         .border_color(theme.border)
         .cursor_pointer()
+        .hover(|style| style.bg(theme.hover))
         .on_click(move |_event, _window, cx| handler(target.clone(), cx))
         .child(
             div()
-                .text_color(theme.link)
+                .text_color(theme.primary)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("\u{25b6}"),
         )
@@ -1864,18 +2013,27 @@ fn render_heading(
         body_size: size,
         ..*ctx
     };
-    div()
+    let mut heading = div()
         .flex()
         .flex_wrap()
         .items_center()
-        .pt(px(8.0))
-        .pb(px(2.0))
         .text_size(px(size))
         .line_height(px(size * line_height))
         .font_weight(weight)
         .text_color(color)
-        .children(render_inlines(inlines, Some(color), &inline_ctx))
-        .into_any_element()
+        .children(render_inlines(inlines, Some(color), &inline_ctx));
+    heading = if level <= 2 {
+        heading
+            .w_full()
+            .pt(px(12.0))
+            .pb(px(6.0))
+            .mb(px(2.0))
+            .border_b_1()
+            .border_color(theme.border)
+    } else {
+        heading.pt(px(8.0)).pb(px(2.0))
+    };
+    heading.into_any_element()
 }
 
 fn render_code_block(lines: &[String], language: Option<&str>, ctx: &RenderCtx<'_>) -> AnyElement {
@@ -1886,19 +2044,24 @@ fn render_code_block(lines: &[String], language: Option<&str>, ctx: &RenderCtx<'
     }
     let code = lines.join("\n");
     let mut block = div()
+        .w_full()
         .flex()
         .flex_col()
-        .bg(theme.code_background)
+        .my(px(4.0))
+        .bg(theme.surface_lowest)
         .border_1()
         .border_color(theme.border)
         .rounded(px(RADIUS_M))
-        .p(px(10.0))
-        .font_family("monospace")
+        .px(px(14.0))
+        .py(px(12.0))
+        .gap(px(2.0))
+        .font_family(crate::fonts::mono())
         .text_size(px(FONT_UI_SMALL * scale))
         .text_color(theme.code);
     if let Some(language) = language {
         block = block.child(
             div()
+                .pb(px(4.0))
                 .text_size(px(11.0 * scale))
                 .text_color(theme.muted)
                 .child(language.to_owned()),
@@ -1974,7 +2137,7 @@ fn math_element(
     result.map_or_else(
         |_| {
             div()
-                .font_family("monospace")
+                .font_family(crate::fonts::mono())
                 .text_size(px(size * 0.8))
                 .text_color(crate::rich::math::error_color())
                 .child(SharedString::from(tex.to_owned()))
@@ -1986,7 +2149,7 @@ fn math_element(
     )
 }
 
-fn syntax_color(kind: &str, theme: &Theme) -> Hsla {
+pub(crate) fn syntax_color(kind: &str, theme: &Theme) -> Hsla {
     match kind {
         "comment" | "prolog" | "doctype" | "cdata" | "operator" | "punctuation" | "namespace" => {
             theme.muted
@@ -2011,29 +2174,52 @@ fn render_list_item(item: &ListItem, ctx: &RenderCtx<'_>) -> AnyElement {
         .min(MAX_VISUAL_INDENT_LEVEL);
     let indent_px = f32::from(clamped_indent) * INDENT_STEP_PX;
 
-    let bullet_color = match item.task {
-        Some(TaskState::Checked) => theme.success,
-        Some(TaskState::Unchecked) => theme.muted,
-        None => theme.accent,
+    let marker = match item.task {
+        Some(state) => {
+            let handler = Rc::clone(ctx.on_link);
+            let target = format!("{TASK_TOGGLE_PREFIX}{}", item.line);
+            let checkbox = div()
+                .id(ctx.ids.id("task"))
+                .w(px(16.0))
+                .h(px(16.0))
+                .mt(px(3.0))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(px(RADIUS_S))
+                .border_1()
+                .cursor_pointer()
+                .on_click(move |_event, _window, cx| handler(target.clone(), cx));
+            match state {
+                TaskState::Checked => checkbox
+                    .bg(theme.accent)
+                    .border_color(theme.accent)
+                    .text_color(theme.background)
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::BOLD)
+                    .hover(|style| {
+                        style
+                            .bg(theme.accent_hover)
+                            .border_color(theme.accent_hover)
+                    })
+                    .child("\u{2713}")
+                    .into_any_element(),
+                TaskState::Unchecked => checkbox
+                    .bg(theme.panel_alt)
+                    .border_color(theme.primary)
+                    .hover(|style| style.bg(theme.hover).border_color(theme.accent))
+                    .into_any_element(),
+            }
+        }
+        None => div()
+            .id(ctx.ids.id("task"))
+            .w(px(18.0))
+            .flex_none()
+            .text_color(theme.primary)
+            .child(bullet)
+            .into_any_element(),
     };
-    let bullet_text = match item.task {
-        Some(TaskState::Checked) => "\u{2611}".to_owned(),
-        Some(TaskState::Unchecked) => "\u{2610}".to_owned(),
-        None => bullet,
-    };
-    let mut marker = div()
-        .id(ctx.ids.id("task"))
-        .w(px(18.0))
-        .flex_none()
-        .text_color(bullet_color)
-        .child(bullet_text);
-    if item.task.is_some() {
-        let handler = Rc::clone(ctx.on_link);
-        let target = format!("{TASK_TOGGLE_PREFIX}{}", item.line);
-        marker = marker
-            .cursor_pointer()
-            .on_click(move |_event, _window, cx| handler(target.clone(), cx));
-    }
 
     div()
         .flex()
@@ -2095,10 +2281,11 @@ fn render_inlines(
             InlineSpan::Text(text) => push_plain(&mut chunks, text, color),
             InlineSpan::Code(code) => chunks.push(
                 div()
-                    .font_family("monospace")
+                    .font_family(crate::fonts::mono())
                     .text_color(theme.code)
-                    .bg(theme.code_background)
-                    .px(px(3.0))
+                    .bg(theme.panel_alt)
+                    .px(px(5.0))
+                    .py(px(1.0))
                     .rounded(px(RADIUS_S))
                     .child(code.clone())
                     .into_any_element(),
@@ -2148,19 +2335,33 @@ fn render_inlines(
             }
             InlineSpan::Tag(tag) => chunks.push(
                 div()
-                    .text_color(theme.link)
+                    .px(px(6.0))
+                    .py(px(1.0))
+                    .rounded(px(RADIUS_M))
+                    .bg(theme.secondary_container)
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_size(px(body_size * 0.85))
+                    .text_color(theme.primary)
                     .child(SharedString::from(tag.clone()))
                     .into_any_element(),
             ),
             InlineSpan::WikiLink { target, label } => {
                 let handler = Rc::clone(on_link);
                 let click_target = target.clone();
+                let resolved = resolver.is_none_or(|res| res.resolve(target).is_some());
+                let (base_color, hover_color) = if resolved {
+                    (theme.primary, theme.accent)
+                } else {
+                    (theme.outline, theme.primary)
+                };
                 chunks.push(
                     div()
                         .id(ids.id("wikilink"))
-                        .text_color(theme.link)
+                        .text_color(base_color)
                         .underline()
                         .cursor_pointer()
+                        .hover(move |style| style.text_color(hover_color))
                         .child(label.clone())
                         .on_click(move |_event, _window, cx| handler(click_target.clone(), cx))
                         .into_any_element(),
@@ -2169,12 +2370,14 @@ fn render_inlines(
             InlineSpan::Link { text, url } => {
                 let handler = Rc::clone(on_link);
                 let click_target = url.clone();
+                let hover_color = theme.accent;
                 chunks.push(
                     div()
                         .id(ids.id("link"))
-                        .text_color(theme.link)
+                        .text_color(theme.primary)
                         .underline()
                         .cursor_pointer()
+                        .hover(move |style| style.text_color(hover_color))
                         .child(text.clone())
                         .on_click(move |_event, _window, cx| handler(click_target.clone(), cx))
                         .into_any_element(),
@@ -2214,7 +2417,7 @@ fn render_inlines(
                 div()
                     .id(ids.id("footnote"))
                     .text_size(px(body_size * 0.75))
-                    .text_color(theme.link)
+                    .text_color(theme.primary)
                     .child(SharedString::from(format!("[{number}]")))
                     .into_any_element(),
             ),

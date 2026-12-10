@@ -35,10 +35,13 @@ pub mod bases_view;
 pub mod canvas_view;
 pub mod declarative;
 pub mod editor_fold;
+pub mod editor_line;
 pub mod editor_preview;
 pub mod editor_widgets;
+pub mod fonts;
 pub mod graph_view;
 pub mod help;
+pub mod icons;
 pub mod inline_field;
 pub mod media;
 pub mod panes;
@@ -148,101 +151,103 @@ pub fn launch_app_with_startup(
     let error_slot = Arc::clone(&startup_error);
     let title = metadata.name();
 
-    gpui_platform::application().run(move |cx| {
-        crate::rich::mermaid::register_fonts(cx);
-        bind_keys(cx);
-        cx.on_window_closed(|cx, _window_id| {
-            if cx.windows().is_empty() {
-                request_quit(cx);
-            }
-        })
-        .detach();
+    gpui_platform::application()
+        .with_assets(crate::icons::IconAssets)
+        .run(move |cx| {
+            crate::fonts::register(cx);
+            bind_keys(cx);
+            cx.on_window_closed(|cx, _window_id| {
+                if cx.windows().is_empty() {
+                    request_quit(cx);
+                }
+            })
+            .detach();
 
-        let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), cx);
-        let window_options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(title.into()),
-                ..TitlebarOptions::default()
-            }),
-            app_id: Some("dev.dvoi.painit".to_owned()),
-            icon: window_icon(),
-            window_min_size: Some(size(px(720.0), px(480.0))),
-            ..WindowOptions::default()
-        };
+            let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), cx);
+            let window_options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(title.into()),
+                    ..TitlebarOptions::default()
+                }),
+                app_id: Some("dev.dvoi.painit".to_owned()),
+                icon: window_icon(),
+                window_min_size: Some(size(px(720.0), px(480.0))),
+                ..WindowOptions::default()
+            };
 
-        let initial_vault = options.initial_vault.clone();
-        cx.spawn(async move |cx| {
-            let result = cx
-                .open_window(window_options, move |window, cx| {
-                    window.set_window_title(title);
-                    let view = cx.new(|cx| WorkspaceView::new(cx, Arc::clone(&backend)));
-                    let close_view = view.clone();
-                    window.on_window_should_close(cx, move |_window, cx| {
-                        let should_intercept = {
-                            let view = close_view.read(cx);
-                            view.has_unsaved_changes() || view.has_active_conflict()
-                        };
-                        if should_intercept {
-                            close_view.update(cx, WorkspaceView::request_close_window);
-                            false
-                        } else {
-                            true
-                        }
-                    });
-                    if let Some(path) = initial_vault {
-                        view.update(cx, |view, cx| view.open_initial_vault(path, cx));
-                    }
-                    if !startup.is_empty() {
-                        view.update(cx, |view, cx| view.apply_startup_request(startup, cx));
-                    }
-                    view
-                })
-                .await;
-
-            match result {
-                Ok(handle) => {
-                    if let Some(requests) = requests {
-                        cx.spawn(async move |cx| {
-                            loop {
-                                cx.background_executor()
-                                    .timer(Duration::from_millis(200))
-                                    .await;
-                                let queued = crate::startup::drain(&requests);
-                                if queued.is_empty() {
-                                    continue;
-                                }
-                                let mut alive = true;
-                                for request in queued {
-                                    alive &= handle
-                                        .update(cx, |view, _window, cx| {
-                                            view.apply_startup_request(request, cx);
-                                        })
-                                        .is_ok();
-                                }
-                                if !alive {
-                                    break;
-                                }
-                                cx.update(|cx| cx.activate(false));
+            let initial_vault = options.initial_vault.clone();
+            cx.spawn(async move |cx| {
+                let result = cx
+                    .open_window(window_options, move |window, cx| {
+                        window.set_window_title(title);
+                        let view = cx.new(|cx| WorkspaceView::new(cx, Arc::clone(&backend)));
+                        let close_view = view.clone();
+                        window.on_window_should_close(cx, move |_window, cx| {
+                            let should_intercept = {
+                                let view = close_view.read(cx);
+                                view.has_unsaved_changes() || view.has_active_conflict()
+                            };
+                            if should_intercept {
+                                close_view.update(cx, WorkspaceView::request_close_window);
+                                false
+                            } else {
+                                true
                             }
-                        })
-                        .detach();
+                        });
+                        if let Some(path) = initial_vault {
+                            view.update(cx, |view, cx| view.open_initial_vault(path, cx));
+                        }
+                        if !startup.is_empty() {
+                            view.update(cx, |view, cx| view.apply_startup_request(startup, cx));
+                        }
+                        view
+                    })
+                    .await;
+
+                match result {
+                    Ok(handle) => {
+                        if let Some(requests) = requests {
+                            cx.spawn(async move |cx| {
+                                loop {
+                                    cx.background_executor()
+                                        .timer(Duration::from_millis(200))
+                                        .await;
+                                    let queued = crate::startup::drain(&requests);
+                                    if queued.is_empty() {
+                                        continue;
+                                    }
+                                    let mut alive = true;
+                                    for request in queued {
+                                        alive &= handle
+                                            .update(cx, |view, _window, cx| {
+                                                view.apply_startup_request(request, cx);
+                                            })
+                                            .is_ok();
+                                    }
+                                    if !alive {
+                                        break;
+                                    }
+                                    cx.update(|cx| cx.activate(false));
+                                }
+                            })
+                            .detach();
+                        }
+                        cx.update(|cx| cx.activate(false));
                     }
-                    cx.update(|cx| cx.activate(false));
+                    Err(error) => {
+                        store_error(
+                            &error_slot,
+                            UiError::WindowOpen {
+                                message: error.to_string(),
+                            },
+                        );
+                        cx.update(|cx| request_quit(cx));
+                    }
                 }
-                Err(error) => {
-                    store_error(
-                        &error_slot,
-                        UiError::WindowOpen {
-                            message: error.to_string(),
-                        },
-                    );
-                    cx.update(|cx| request_quit(cx));
-                }
-            }
-        })
-        .detach();
-    });
+            })
+            .detach();
+        });
 
     take_error(&startup_error).map_or_else(|| Ok(()), Err)
 }
