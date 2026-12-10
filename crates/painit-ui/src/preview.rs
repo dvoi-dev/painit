@@ -42,6 +42,7 @@ use painit_core::markdown::{
     CalloutFold, CalloutType, HighlightColor, callout_default_title, canonical_callout_type,
 };
 
+use crate::icons::{IconName, icon};
 use crate::media::{self, MediaKind};
 use crate::theme::{
     CONTENT_MAX_WIDTH, FONT_TEXT, FONT_UI_SMALL, LINE_HEIGHT_NORMAL, RADIUS_M, RADIUS_S, Theme,
@@ -1547,7 +1548,11 @@ fn render_callout(
     let default_collapsed = matches!(fold, Some(CalloutFold::Collapsed));
     let collapsed = folded ^ default_collapsed;
     let fold_arc = Arc::clone(folds);
-    let marker = if collapsed { "\u{25b8}" } else { "\u{25be}" };
+    let chevron = if collapsed {
+        IconName::ChevronRight
+    } else {
+        IconName::ChevronDown
+    };
     let title = if title.is_empty() {
         callout_default_title(type_name)
     } else {
@@ -1584,8 +1589,8 @@ fn render_callout(
             drop(set);
             window.refresh();
         })
-        .child(SharedString::from(marker.to_owned()))
-        .child(SharedString::from(callout_icon(callout_type).to_owned()))
+        .child(icon(chevron, 13.0, color))
+        .child(icon(callout_icon(callout_type), 14.0, color))
         .child(SharedString::from(title));
     header = if collapsed {
         header.rounded(px(RADIUS_M))
@@ -1605,20 +1610,17 @@ fn render_callout(
     callout.into_any_element()
 }
 
-const fn callout_icon(callout_type: CalloutType) -> &'static str {
+const fn callout_icon(callout_type: CalloutType) -> IconName {
     match callout_type {
-        CalloutType::Note => "\u{25c6}",
-        CalloutType::Abstract | CalloutType::Example => "\u{2261}",
-        CalloutType::Info => "\u{2139}",
-        CalloutType::Todo => "\u{2610}",
-        CalloutType::Tip => "\u{2726}",
-        CalloutType::Success => "\u{2714}",
-        CalloutType::Question => "?",
-        CalloutType::Warning => "\u{26a0}",
-        CalloutType::Failure => "\u{2716}",
-        CalloutType::Danger => "\u{26a1}",
-        CalloutType::Bug => "\u{25b2}",
-        CalloutType::Quote => "\u{201c}",
+        CalloutType::Note => IconName::Pencil,
+        CalloutType::Abstract | CalloutType::Example => IconName::FileText,
+        CalloutType::Info => IconName::Info,
+        CalloutType::Todo | CalloutType::Success => IconName::CheckCircle,
+        CalloutType::Tip => IconName::Sparkles,
+        CalloutType::Question => IconName::HelpCircle,
+        CalloutType::Warning => IconName::AlertTriangle,
+        CalloutType::Failure | CalloutType::Danger | CalloutType::Bug => IconName::AlertCircle,
+        CalloutType::Quote => IconName::Quote,
     }
 }
 

@@ -27,9 +27,10 @@ use serde_json::{Value, json};
 
 use crate::backend::{PluginTier, PluginToggle, UiBackend};
 use crate::declarative::{DeclarativeCallbacks, render_node};
+use crate::icons::{IconName, icon};
 use crate::panes::{
-    BookmarkRow, MentionMatch, MentionSection, OutlineEntry, PropertyRow, TagNode, bookmark_icon,
-    bookmark_rows, outline, property_rows, tag_tree, unlinked_incoming, unlinked_outgoing,
+    BookmarkRow, MentionMatch, MentionSection, OutlineEntry, PropertyRow, TagNode, bookmark_rows,
+    outline, property_rows, tag_tree, unlinked_incoming, unlinked_outgoing,
 };
 use crate::preview::{
     EmbedResolver, LinkHandler, ParsedMarkdown, parse_markdown, render_parsed_markdown_scaled,
@@ -5211,12 +5212,13 @@ impl WorkspaceView {
     fn rail_button(
         &self,
         id: &'static str,
-        glyph: &'static str,
+        icon_name: IconName,
         state: TabState,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let theme = self.theme;
         let active = state == TabState::Active;
+        let color = if active { theme.primary } else { theme.outline };
         let mut button = div()
             .id(id)
             .relative()
@@ -5225,13 +5227,11 @@ impl WorkspaceView {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(14.0))
             .cursor_pointer()
             .on_click(handler);
         if active {
             button = button
                 .bg(theme.hover)
-                .text_color(theme.primary)
                 .child(
                     div()
                         .absolute()
@@ -5242,12 +5242,11 @@ impl WorkspaceView {
                         .rounded(px(1.0))
                         .bg(theme.accent),
                 )
-                .child(glyph);
+                .child(icon(icon_name, 16.0, color));
         } else {
             button = button
-                .text_color(theme.outline)
-                .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
-                .child(glyph);
+                .hover(|style| style.bg(theme.hover))
+                .child(icon(icon_name, 16.0, color));
         }
         button.into_any_element()
     }
@@ -5255,34 +5254,35 @@ impl WorkspaceView {
     fn sidebar_tab_button(
         &self,
         id: &'static str,
-        label: &'static str,
+        icon_name: IconName,
         state: TabState,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let theme = self.theme;
         let active = state == TabState::Active;
+        let color = if active {
+            theme.foreground
+        } else {
+            theme.muted
+        };
         let mut button = div()
             .id(id)
-            .px(px(8.0))
-            .py(px(3.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(26.0))
             .rounded(px(RADIUS_S))
             .border_1()
-            .text_size(px(FONT_UI_SMALL))
             .cursor_pointer()
             .on_click(handler)
-            .child(label);
+            .child(icon(icon_name, 16.0, color));
         if active {
-            button = button
-                .bg(theme.surface_high)
-                .border_color(theme.border)
-                .text_color(theme.foreground)
-                .font_weight(gpui::FontWeight::MEDIUM);
+            button = button.bg(theme.surface_high).border_color(theme.border);
         } else {
             button = button
                 .bg(theme.panel)
                 .border_color(theme.panel)
-                .text_color(theme.muted)
-                .hover(|style| style.bg(theme.hover).text_color(theme.foreground));
+                .hover(|style| style.bg(theme.hover));
         }
         button.into_any_element()
     }
@@ -5331,7 +5331,11 @@ impl WorkspaceView {
                 path,
                 note,
                 title,
-                if *canvas { "▦" } else { "▤" },
+                if *canvas {
+                    IconName::LayoutGrid
+                } else {
+                    IconName::Table
+                },
                 *depth,
                 cx,
             ),
@@ -5351,10 +5355,10 @@ impl WorkspaceView {
         let toggle_target = path.to_owned();
         let menu_target = path.to_owned();
         let drop_target = path.to_owned();
-        let chevron = if collapsed_state.is_on() {
-            "▸"
+        let (chevron, folder_icon) = if collapsed_state.is_on() {
+            (IconName::ChevronRight, IconName::Folder)
         } else {
-            "▾"
+            (IconName::ChevronDown, IconName::FolderOpen)
         };
         div()
             .id(SharedString::from(format!("file-dir-{path}")))
@@ -5398,10 +5402,9 @@ impl WorkspaceView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(10.0))
-                    .text_color(theme.outline)
-                    .child(chevron),
+                    .child(icon(chevron, 12.0, theme.outline)),
             )
+            .child(icon(folder_icon, 14.0, theme.muted))
             .child(
                 div()
                     .flex_1()
@@ -5512,7 +5515,7 @@ impl WorkspaceView {
         path: &str,
         note: &NoteId,
         title: &str,
-        glyph: &str,
+        icon_name: IconName,
         depth: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -5521,7 +5524,11 @@ impl WorkspaceView {
         let target = note.clone();
         let file = PathBuf::from(path);
         let selected = self.file_selection.as_ref() == Some(note);
-        let label = format!("{glyph} {title}");
+        let text_color = if selected {
+            theme.foreground
+        } else {
+            theme.muted
+        };
         let mut row = div()
             .id(SharedString::from(format!("file-{path}")))
             .relative()
@@ -5530,16 +5537,13 @@ impl WorkspaceView {
             .flex()
             .flex_row()
             .items_center()
+            .gap(px(6.0))
             .pl(px(f32::mul_add(depth_f32, TREE_INDENT, 20.0)))
             .pr(px(8.0))
             .py(px(4.0))
             .rounded(px(RADIUS_M))
             .text_size(px(FONT_UI_SMALL))
-            .text_color(if selected {
-                theme.foreground
-            } else {
-                theme.muted
-            })
+            .text_color(text_color)
             .bg(if selected {
                 theme.secondary_container
             } else {
@@ -5573,16 +5577,17 @@ impl WorkspaceView {
                     .bg(theme.accent),
             );
         }
-        row.child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(label),
-        )
-        .into_any_element()
+        row.child(icon(icon_name, 13.0, text_color))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(title.to_owned()),
+            )
+            .into_any_element()
     }
 
     fn render_activity_rail(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -5615,7 +5620,7 @@ impl WorkspaceView {
                     .justify_center()
                     .child(self.rail_button(
                         "rail-toggle-sidebar",
-                        "◧",
+                        IconName::PanelLeft,
                         if self.left_visible {
                             TabState::Active
                         } else {
@@ -5631,7 +5636,7 @@ impl WorkspaceView {
             .child(div().w(px(20.0)).h(px(1.0)).mb(px(4.0)).bg(theme.divider))
             .child(self.rail_button(
                 "rail-quick-switch",
-                "◈",
+                IconName::QuickSwitch,
                 if matches!(self.overlay, Overlay::Palette(PaletteMode::Notes)) {
                     TabState::Active
                 } else {
@@ -5641,7 +5646,7 @@ impl WorkspaceView {
             ))
             .child(self.rail_button(
                 "rail-palette",
-                ">_",
+                IconName::Terminal,
                 if matches!(self.overlay, Overlay::Palette(PaletteMode::Commands)) {
                     TabState::Active
                 } else {
@@ -5651,7 +5656,7 @@ impl WorkspaceView {
             ))
             .child(self.rail_button(
                 "rail-search",
-                "⌕",
+                IconName::Search,
                 tab_state(SidebarTab::Search),
                 cx.listener(|this, event, window, cx| {
                     this.rail_sidebar_clicked(SidebarTab::Search, event, window, cx);
@@ -5659,7 +5664,7 @@ impl WorkspaceView {
             ))
             .child(self.rail_button(
                 "rail-graph",
-                "◉",
+                IconName::Graph,
                 if matches!(self.overlay, Overlay::Graph) {
                     TabState::Active
                 } else {
@@ -5671,7 +5676,7 @@ impl WorkspaceView {
             ))
             .child(self.rail_button(
                 "rail-tags",
-                "#",
+                IconName::Hash,
                 tab_state(SidebarTab::Tags),
                 cx.listener(|this, event, window, cx| {
                     this.rail_sidebar_clicked(SidebarTab::Tags, event, window, cx);
@@ -5679,7 +5684,7 @@ impl WorkspaceView {
             ))
             .child(self.rail_button(
                 "rail-bookmarks",
-                "◇",
+                IconName::Bookmark,
                 tab_state(SidebarTab::Bookmarks),
                 cx.listener(|this, event, window, cx| {
                     this.rail_sidebar_clicked(SidebarTab::Bookmarks, event, window, cx);
@@ -5688,7 +5693,7 @@ impl WorkspaceView {
             .child(div().flex_1())
             .child(self.rail_button(
                 "rail-help",
-                "?",
+                IconName::HelpCircle,
                 if matches!(self.overlay, Overlay::Help) {
                     TabState::Active
                 } else {
@@ -5700,7 +5705,7 @@ impl WorkspaceView {
             ))
             .child(self.rail_button(
                 "rail-settings",
-                "⚙",
+                IconName::Settings,
                 if matches!(self.overlay, Overlay::Settings) {
                     TabState::Active
                 } else {
@@ -5780,7 +5785,7 @@ impl WorkspaceView {
             .border_color(theme.divider)
             .child(self.sidebar_tab_button(
                 "sidebar-files",
-                "Files",
+                IconName::Folder,
                 if self.sidebar_tab == SidebarTab::Files {
                     TabState::Active
                 } else {
@@ -5790,7 +5795,7 @@ impl WorkspaceView {
             ))
             .child(self.sidebar_tab_button(
                 "sidebar-search",
-                "Search",
+                IconName::Search,
                 if self.sidebar_tab == SidebarTab::Search {
                     TabState::Active
                 } else {
@@ -5800,7 +5805,7 @@ impl WorkspaceView {
             ))
             .child(self.sidebar_tab_button(
                 "sidebar-tags",
-                "Tags",
+                IconName::Hash,
                 if self.sidebar_tab == SidebarTab::Tags {
                     TabState::Active
                 } else {
@@ -5810,7 +5815,7 @@ impl WorkspaceView {
             ))
             .child(self.sidebar_tab_button(
                 "sidebar-bookmarks",
-                "Marks",
+                IconName::Bookmark,
                 if self.sidebar_tab == SidebarTab::Bookmarks {
                     TabState::Active
                 } else {
@@ -5822,29 +5827,29 @@ impl WorkspaceView {
             .child(
                 div()
                     .id("sidebar-collapse")
-                    .px(px(6.0))
-                    .py(px(2.0))
+                    .size(px(24.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .rounded(px(RADIUS_S))
-                    .text_size(px(FONT_UI_SMALL))
-                    .text_color(theme.outline)
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    .hover(|style| style.bg(theme.hover))
                     .on_click(cx.listener(|this, _event, window, cx| {
                         this.left_visible = false;
                         this.redirect_sidebar_focus(window, cx);
                         cx.notify();
                     }))
-                    .child("«"),
+                    .child(icon(IconName::PanelLeftClose, 15.0, theme.outline)),
             )
             .into_any_element()
     }
 
     fn render_explorer_strip(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let collapse_glyph = if self.has_expanded_folders() {
-            "⊟"
+        let collapse_icon = if self.has_expanded_folders() {
+            IconName::ChevronsDownUp
         } else {
-            "⊞"
+            IconName::ChevronsUpDown
         };
         div()
             .flex()
@@ -5857,21 +5862,21 @@ impl WorkspaceView {
             .border_color(theme.divider)
             .child(self.explorer_icon_button(
                 "explorer-new-note",
-                "+",
+                IconName::FilePlus,
                 cx.listener(|this, _event, _window, cx| {
                     this.open_dialog(DialogMode::NewNote, cx);
                 }),
             ))
             .child(self.explorer_icon_button(
                 "explorer-new-folder",
-                "⊞",
+                IconName::FolderPlus,
                 cx.listener(|this, _event, _window, cx| {
                     this.open_dialog(DialogMode::NewFolder, cx);
                 }),
             ))
             .child(self.explorer_icon_button(
                 "explorer-collapse-all",
-                collapse_glyph,
+                collapse_icon,
                 cx.listener(|this, _event, _window, cx| {
                     this.toggle_collapse_all_folders(cx);
                 }),
@@ -5882,7 +5887,7 @@ impl WorkspaceView {
     fn explorer_icon_button(
         &self,
         id: &'static str,
-        glyph: &'static str,
+        icon_name: IconName,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let theme = self.theme;
@@ -5893,12 +5898,10 @@ impl WorkspaceView {
             .items_center()
             .justify_center()
             .rounded(px(RADIUS_S))
-            .text_size(px(FONT_UI_SMALL))
-            .text_color(theme.muted)
             .cursor_pointer()
-            .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+            .hover(|style| style.bg(theme.hover))
             .on_click(handler)
-            .child(glyph)
+            .child(icon(icon_name, 14.0, theme.muted))
             .into_any_element()
     }
 
@@ -5954,7 +5957,8 @@ impl WorkspaceView {
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(theme.foreground)
                             .child(vault),
-                    ),
+                    )
+                    .child(icon(IconName::ChevronsUpDown, 12.0, theme.muted)),
             )
             .child(
                 div()
@@ -5965,12 +5969,10 @@ impl WorkspaceView {
                     .items_center()
                     .justify_center()
                     .rounded(px(RADIUS_S))
-                    .text_size(px(FONT_UI_SMALL))
-                    .text_color(theme.muted)
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    .hover(|style| style.bg(theme.hover))
                     .on_click(cx.listener(Self::settings_clicked))
-                    .child("⚙"),
+                    .child(icon(IconName::Settings, 14.0, theme.muted)),
             )
             .into_any_element()
     }
@@ -6475,11 +6477,31 @@ impl WorkspaceView {
             .text_size(px(FONT_UI_SMALL))
             .cursor_pointer()
             .hover(|style| style.bg(theme.hover));
-        line = line.child(div().w(px(12.0)).text_color(theme.muted).child(if group {
-            if row.collapsed { "▸" } else { "▾" }
+        let row_icon = if group {
+            if row.collapsed {
+                icon(IconName::ChevronRight, 12.0, theme.muted)
+            } else {
+                icon(IconName::ChevronDown, 12.0, theme.muted)
+            }
         } else {
-            bookmark_icon(item.kind())
-        }));
+            let kind_icon = match item.kind() {
+                "file" => IconName::FileText,
+                "folder" => IconName::Folder,
+                "search" => IconName::Search,
+                "graph" => IconName::Graph,
+                _ => IconName::Bookmark,
+            };
+            icon(kind_icon, 13.0, theme.muted)
+        };
+        line = line.child(
+            div()
+                .w(px(14.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(row_icon),
+        );
         if group {
             line = line
                 .on_click(cx.listener(move |this, _event, _window, cx| {
@@ -6506,14 +6528,17 @@ impl WorkspaceView {
             line = line.child(
                 div()
                     .id(SharedString::from(format!("bookmark-remove-{}", row.key)))
-                    .px(px(4.0))
-                    .text_color(theme.faint)
+                    .size(px(18.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(RADIUS_S))
                     .cursor_pointer()
-                    .hover(|style| style.text_color(theme.danger))
+                    .hover(|style| style.bg(theme.hover))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.remove_bookmark_at(&at, cx);
                     }))
-                    .child("×"),
+                    .child(icon(IconName::X, 12.0, theme.faint)),
             );
         }
         line.into_any_element()
@@ -7181,6 +7206,10 @@ impl WorkspaceView {
             controls = controls.child(
                 div()
                     .id("tool-save")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
                     .px(px(8.0))
                     .py(px(2.0))
                     .rounded(px(RADIUS_S))
@@ -7191,13 +7220,28 @@ impl WorkspaceView {
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.accent).text_color(theme.on_primary))
                     .on_click(cx.listener(Self::save_clicked))
-                    .child("● Save"),
+                    .child(icon(IconName::Save, 13.0, theme.on_primary_container))
+                    .child("Save"),
             );
         }
+        let (preview_icon, preview_label) = if previewing {
+            (IconName::BookOpen, "Reading")
+        } else {
+            (IconName::Pencil, "Editing")
+        };
+        let preview_color = if previewing {
+            theme.primary
+        } else {
+            theme.muted
+        };
         controls = controls
             .child(
                 div()
                     .id("tool-preview")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
                     .px(px(8.0))
                     .py(px(2.0))
                     .rounded(px(RADIUS_S))
@@ -7213,15 +7257,12 @@ impl WorkspaceView {
                         theme.panel_alt
                     })
                     .text_size(px(FONT_UI_SMALLER))
-                    .text_color(if previewing {
-                        theme.primary
-                    } else {
-                        theme.muted
-                    })
+                    .text_color(preview_color)
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
                     .on_click(cx.listener(Self::preview_clicked))
-                    .child(if previewing { "Reading" } else { "Editing" }),
+                    .child(icon(preview_icon, 13.0, preview_color))
+                    .child(preview_label),
             )
             .child(
                 div()
@@ -7231,16 +7272,18 @@ impl WorkspaceView {
                     .items_center()
                     .justify_center()
                     .rounded(px(RADIUS_S))
-                    .text_size(px(FONT_UI_SMALL))
-                    .text_color(if self.find_visible {
-                        theme.primary
-                    } else {
-                        theme.muted
-                    })
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    .hover(|style| style.bg(theme.hover))
                     .on_click(cx.listener(Self::find_clicked))
-                    .child("⌕"),
+                    .child(icon(
+                        IconName::Search,
+                        14.0,
+                        if self.find_visible {
+                            theme.primary
+                        } else {
+                            theme.muted
+                        },
+                    )),
             );
         div()
             .h(px(30.0))
@@ -7383,11 +7426,11 @@ impl WorkspaceView {
             pill = pill.child(
                 div()
                     .id(SharedString::from(format!("pin-{}", tab_id.value())))
-                    .px(px(2.0))
-                    .text_size(px(FONT_UI_SMALLER))
-                    .text_color(if pinned { theme.accent } else { theme.faint })
+                    .size(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .cursor_pointer()
-                    .hover(|style| style.text_color(theme.foreground))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         if this.pinned_tabs.contains(&tab_id) {
                             this.pinned_tabs.remove(&tab_id);
@@ -7396,7 +7439,15 @@ impl WorkspaceView {
                         }
                         cx.notify();
                     }))
-                    .child(if pinned { "⚲" } else { "·" }),
+                    .child(if pinned {
+                        icon(IconName::Pin, 11.0, theme.accent).into_any_element()
+                    } else {
+                        div()
+                            .size(px(4.0))
+                            .rounded_full()
+                            .bg(theme.faint)
+                            .into_any_element()
+                    }),
             );
             if dirty {
                 pill = pill.child(div().size(px(6.0)).rounded_full().bg(theme.accent));
@@ -7405,15 +7456,17 @@ impl WorkspaceView {
                 tab.child(
                     div()
                         .id(SharedString::from(format!("close-{}", tab_id.value())))
-                        .px(px(2.0))
-                        .text_size(px(FONT_UI_SMALLER))
-                        .text_color(theme.muted)
-                        .hover(|style| style.text_color(theme.foreground))
+                        .size(px(16.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(RADIUS_S))
+                        .hover(|style| style.bg(theme.hover))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _event, _window, cx| {
                             this.close_tab(tab_id, &close_note, cx);
                         }))
-                        .child("×"),
+                        .child(icon(IconName::X, 12.0, theme.muted)),
                 )
             });
             bar = bar.child(pill);
@@ -7427,12 +7480,10 @@ impl WorkspaceView {
                     .justify_center()
                     .size(px(26.0))
                     .rounded(px(6.0))
-                    .text_size(px(FONT_UI_SMALL))
-                    .text_color(theme.muted)
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    .hover(|style| style.bg(theme.hover))
                     .on_click(cx.listener(Self::new_note_clicked))
-                    .child("+"),
+                    .child(icon(IconName::Plus, 14.0, theme.muted)),
             )
             .child(div().flex_1())
             .child(
@@ -7443,20 +7494,22 @@ impl WorkspaceView {
                     .justify_center()
                     .size(px(26.0))
                     .rounded(px(6.0))
-                    .text_size(px(FONT_UI_SMALL))
-                    .text_color(if self.right_visible {
-                        theme.primary
-                    } else {
-                        theme.muted
-                    })
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    .hover(|style| style.bg(theme.hover))
                     .on_click(cx.listener(|this, _event, window, cx| {
                         this.right_visible = !this.right_visible;
                         this.redirect_right_sidebar_focus(window, cx);
                         cx.notify();
                     }))
-                    .child("◨"),
+                    .child(icon(
+                        IconName::PanelRight,
+                        15.0,
+                        if self.right_visible {
+                            theme.primary
+                        } else {
+                            theme.muted
+                        },
+                    )),
             );
         bar.into_any_element()
     }
