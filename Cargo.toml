@@ -42,7 +42,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # (SIL OFL) the metrics belong to.
 ratex-parser = "=0.1.15"
 ratex-layout = "=0.1.15"
-ratex-types = "=0.1.15"
+ratex-types = "=0.1.16"
 ratex-font = "=0.1.15"
 ratex-katex-fonts = "=0.1.15"
 # Rasterizes the KaTeX glyphs for `painit-ui` to paint as images: GPUI's font
