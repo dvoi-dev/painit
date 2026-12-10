@@ -32,6 +32,17 @@ use crate::error::PlatformError;
 /// scanned as notes.
 const INTERNAL_DIRECTORIES: [&str; 2] = [".git", ".painit"];
 
+/// Returns whether `name` denotes an application-internal directory.
+///
+/// The scanner, folder validation, and watcher all use this one predicate so
+/// membership cannot diverge between platforms or code paths.
+#[must_use]
+pub(crate) fn is_internal_directory_name(name: &str) -> bool {
+    INTERNAL_DIRECTORIES
+        .iter()
+        .any(|internal| name.eq_ignore_ascii_case(internal))
+}
+
 /// Maximum directory nesting depth accepted by the scanner.
 ///
 /// The limit is defence in depth against pathological trees; symlink cycles are
@@ -521,10 +532,7 @@ impl FsVault {
         };
 
         if is_dir {
-            if INTERNAL_DIRECTORIES
-                .iter()
-                .any(|internal| name.eq_ignore_ascii_case(internal))
-            {
+            if is_internal_directory_name(name) {
                 return;
             }
             // Only symlinked directories can alias another subtree, so a plain
@@ -1111,7 +1119,7 @@ use unix_fs::{
 #[cfg(not(unix))]
 mod portable_fs {
     use std::fs;
-    use std::io::{self, Write as _};
+    use std::io::{self, Read as _, Write as _};
     use std::path::{Path, PathBuf};
 
     use painit_core::{ContentDigest, NoteFileMetadata, NotePath, VaultError};
@@ -1287,12 +1295,19 @@ mod portable_fs {
     ) -> Result<NoteFileMetadata, VaultError> {
         let target = target_path(root, path);
         verify_inside(root, &target, DirOpenMode::ExistingOnly)?;
-        let metadata = fs::metadata(&target)
+        let mut file = fs::File::open(&target)
+            .map_err(|error| super::vault_io_for_path(target.clone(), error))?;
+        // Read metadata from the open handle so an atomic save between two
+        // path lookups cannot produce a torn length/digest pair.
+        let metadata = file
+            .metadata()
             .map_err(|error| super::vault_io_for_path(target.clone(), error))?;
         if !metadata.is_file() {
             return Err(wrong_file_type(&target));
         }
-        let bytes = fs::read(&target).map_err(|error| super::vault_io_for_path(target, error))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(|error| super::vault_io_for_path(target, error))?;
         Ok(NoteFileMetadata {
             digest: ContentDigest::of(&bytes),
             len: metadata.len(),
@@ -1371,7 +1386,7 @@ fn validate_folder_relative(relative: &str) -> Result<&Path, PlatformError> {
     }
     if let Some(std::path::Component::Normal(first)) = candidate.components().next()
         && let Some(name) = first.to_str()
-        && INTERNAL_DIRECTORIES.contains(&name)
+        && is_internal_directory_name(name)
     {
         return Err(PlatformError::VaultPathEscape {
             path: candidate.to_path_buf(),
@@ -1543,9 +1558,11 @@ mod tests {
     fn scanner_skips_internal_directories_and_reports_notes() {
         let directory = TempDir::new().expect("temporary vault");
         fs::create_dir_all(directory.path().join(".git")).expect(".git");
+        fs::create_dir_all(directory.path().join(".GIT")).expect(".GIT");
         fs::create_dir_all(directory.path().join(".painit/plugins")).expect(".painit");
         fs::create_dir_all(directory.path().join("notes")).expect("notes");
         fs::write(directory.path().join(".git/hidden.md"), "hidden").expect("hidden note");
+        fs::write(directory.path().join(".GIT/upper.md"), "upper").expect("upper note");
         fs::write(directory.path().join(".painit/plugins/plugin.md"), "plugin")
             .expect("plugin note");
         fs::write(directory.path().join("notes/alpha.md"), "alpha").expect("alpha");

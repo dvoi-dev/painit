@@ -98,23 +98,50 @@ fn detect_session() -> SessionType {
         return SessionType::MacOs;
     }
 
-    if let Some(session) = std::env::var_os("XDG_SESSION_TYPE") {
-        let session = session.to_string_lossy();
+    let xdg_session =
+        std::env::var_os("XDG_SESSION_TYPE").map(|value| value.to_string_lossy().into_owned());
+    session_from_hints(
+        xdg_session.as_deref(),
+        SessionHints {
+            wayland_display: std::env::var_os("WAYLAND_DISPLAY")
+                .is_some_and(|value| !value.is_empty()),
+            wayland_socket: std::env::var_os("WAYLAND_SOCKET")
+                .is_some_and(|value| !value.is_empty()),
+            display: std::env::var_os("DISPLAY").is_some_and(|value| !value.is_empty()),
+        },
+    )
+}
+
+/// Non-authoritative environment hints consulted when `XDG_SESSION_TYPE` is unset.
+#[derive(Debug, Clone, Copy, Default)]
+struct SessionHints {
+    wayland_display: bool,
+    wayland_socket: bool,
+    display: bool,
+}
+
+/// Resolves the session type from environment hints.
+///
+/// An explicit `XDG_SESSION_TYPE` value is authoritative: an unrecognized value
+/// such as `tty` or `mir` does
+/// not fall through to a stale `DISPLAY`.
+fn session_from_hints(xdg_session: Option<&str>, hints: SessionHints) -> SessionType {
+    if let Some(session) = xdg_session.filter(|value| !value.trim().is_empty()) {
         if session.eq_ignore_ascii_case("wayland") {
             return SessionType::Wayland;
         }
         if session.eq_ignore_ascii_case("x11") {
             return SessionType::X11;
         }
+        return SessionType::Unknown;
     }
-    if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty()) {
-        return SessionType::Wayland;
+    if hints.wayland_display || hints.wayland_socket {
+        SessionType::Wayland
+    } else if hints.display {
+        SessionType::X11
+    } else {
+        SessionType::Unknown
     }
-    if std::env::var_os("DISPLAY").is_some_and(|value| !value.is_empty()) {
-        return SessionType::X11;
-    }
-
-    SessionType::Unknown
 }
 
 /// Port for a native folder-selection dialog.
@@ -277,8 +304,8 @@ impl Default for DesktopServices {
 #[cfg(test)]
 mod tests {
     use super::{
-        Clipboard, DesktopEnvironment, DesktopServices, FolderPicker, SessionType,
-        UnavailableClipboard, UnavailableFolderPicker,
+        Clipboard, DesktopEnvironment, DesktopServices, FolderPicker, SessionHints, SessionType,
+        UnavailableClipboard, UnavailableFolderPicker, session_from_hints,
     };
     use crate::error::PlatformError;
 
@@ -296,6 +323,62 @@ mod tests {
         let headless = DesktopEnvironment::with_session(SessionType::Unknown);
         assert!(!headless.is_linux_desktop());
         assert_eq!(headless.session().label(), "unknown");
+    }
+
+    #[test]
+    fn session_hints_prefer_explicit_values_and_wayland_sockets() {
+        assert_eq!(
+            session_from_hints(
+                Some("wayland"),
+                SessionHints {
+                    display: true,
+                    ..SessionHints::default()
+                }
+            ),
+            SessionType::Wayland
+        );
+        assert_eq!(
+            session_from_hints(
+                Some("x11"),
+                SessionHints {
+                    wayland_display: true,
+                    ..SessionHints::default()
+                }
+            ),
+            SessionType::X11
+        );
+        // A stale DISPLAY must not override an explicit non-graphical session.
+        assert_eq!(
+            session_from_hints(
+                Some("tty"),
+                SessionHints {
+                    display: true,
+                    ..SessionHints::default()
+                }
+            ),
+            SessionType::Unknown
+        );
+        assert_eq!(
+            session_from_hints(
+                None,
+                SessionHints {
+                    wayland_socket: true,
+                    display: true,
+                    ..SessionHints::default()
+                }
+            ),
+            SessionType::Wayland
+        );
+        assert_eq!(
+            session_from_hints(
+                None,
+                SessionHints {
+                    display: true,
+                    ..SessionHints::default()
+                }
+            ),
+            SessionType::X11
+        );
     }
 
     #[test]

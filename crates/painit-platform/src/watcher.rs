@@ -27,6 +27,7 @@ use painit_core::{
 use tracing::warn;
 
 use crate::error::PlatformError;
+use crate::fs_vault::is_internal_directory_name;
 
 /// Configuration for [`VaultWatcher`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -652,11 +653,7 @@ fn note_path_from_event(root: &Path, path: &Path) -> Option<NotePath> {
     }
     let relative = relative.to_str()?;
     let note = NotePath::parse(relative).ok()?;
-    if note
-        .as_str()
-        .split('/')
-        .any(|component| component == ".git" || component == ".painit")
-    {
+    if note.as_str().split('/').any(is_internal_directory_name) {
         return None;
     }
     Some(note)
@@ -668,10 +665,7 @@ fn directory_prefix(root: &Path, path: &Path) -> Option<String> {
         return None;
     }
     let relative = relative.to_str()?.replace('\\', "/");
-    if relative
-        .split('/')
-        .any(|component| component == ".git" || component == ".painit")
-    {
+    if relative.split('/').any(is_internal_directory_name) {
         return None;
     }
     if relative.ends_with('/') {
@@ -708,10 +702,10 @@ fn event_path_relevant(root: &Path, path: &Path) -> bool {
         // Paths outside the root still matter for rename pairing.
         return true;
     };
-    if relative.to_str().is_some_and(|text| {
-        text.split(['/', '\\'])
-            .any(|component| component == ".git" || component == ".painit")
-    }) {
+    if relative
+        .to_str()
+        .is_some_and(|text| text.split(['/', '\\']).any(is_internal_directory_name))
+    {
         return false;
     }
     // Most events target notes, so check the extension before paying for a
