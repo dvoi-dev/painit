@@ -42,8 +42,9 @@ use crate::session::{
 use crate::suggest_popover::SuggestPopover;
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent, TextAreaHistory};
 use crate::theme::{
-    FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, HEADER_HEIGHT, LINE_HEIGHT_NORMAL, RADIUS_M,
-    RADIUS_S, ROW_GAP, ROW_HEIGHT, SIDEBAR_WIDTH, TAB_CURVE, TAB_HEIGHT, Theme,
+    CONTENT_MAX_WIDTH, FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, HEADER_HEIGHT,
+    LINE_HEIGHT_NORMAL, RADIUS_L, RADIUS_M, RADIUS_S, RAIL_WIDTH, ROW_GAP, ROW_HEIGHT,
+    SIDEBAR_WIDTH, TAB_HEIGHT, Theme,
 };
 
 actions!(
@@ -184,7 +185,7 @@ impl gpui::Render for FileDragGhost {
             .px(px(8.0))
             .py(px(4.0))
             .rounded(px(RADIUS_S))
-            .bg(self.theme.panel)
+            .bg(self.theme.surface_high)
             .border_1()
             .border_color(self.theme.accent)
             .text_size(px(FONT_UI_SMALL))
@@ -649,6 +650,16 @@ enum FindFocus {
     Replace,
 }
 
+/// Visual tone for shell buttons and modal CTAs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ButtonTone {
+    Ghost,
+    Secondary,
+    Primary,
+    Danger,
+    Active,
+}
+
 /// Visual state of a sidebar tab button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TabState {
@@ -999,6 +1010,7 @@ impl WorkspaceView {
         let session = Session::new(Arc::clone(&backend));
         let theme = Theme::from_definition(session.theme());
         let colors = TextAreaColors::from_theme(&theme);
+        let input_colors = single_line_input_colors(&theme);
         let editor = cx.new(|cx| {
             let mut area =
                 TextArea::new(cx, InputMode::MultiLine, "Start writing Markdown…", colors);
@@ -1006,33 +1018,37 @@ impl WorkspaceView {
             area
         });
         let welcome_input = cx.new(|cx| {
-            let mut area = TextArea::new(cx, InputMode::SingleLine, "/path/to/vault", colors);
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "/path/to/vault", input_colors);
             area.set_key_context("DialogInput");
             area
         });
         let search_input = cx.new(|cx| {
-            let mut area = TextArea::new(cx, InputMode::SingleLine, "Search notes…", colors);
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "Search notes…", input_colors);
             area.set_key_context("SearchInput");
             area
         });
         let palette_input = cx.new(|cx| {
-            let mut area =
-                TextArea::new(cx, InputMode::SingleLine, "Type a command or note…", colors);
+            let mut area = TextArea::new(
+                cx,
+                InputMode::SingleLine,
+                "Type a command or note…",
+                input_colors,
+            );
             area.set_key_context("PaletteInput");
             area
         });
         let dialog_input = cx.new(|cx| {
-            let mut area = TextArea::new(cx, InputMode::SingleLine, "Name", colors);
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "Name", input_colors);
             area.set_key_context("DialogInput");
             area
         });
         let find_input = cx.new(|cx| {
-            let mut area = TextArea::new(cx, InputMode::SingleLine, "Find", colors);
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "Find", input_colors);
             area.set_key_context("FindInput");
             area
         });
         let replace_input = cx.new(|cx| {
-            let mut area = TextArea::new(cx, InputMode::SingleLine, "Replace", colors);
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "Replace", input_colors);
             area.set_key_context("FindInput");
             area
         });
@@ -1739,8 +1755,10 @@ impl WorkspaceView {
 
     fn apply_theme_to_inputs(&mut self, cx: &mut Context<Self>) {
         let colors = TextAreaColors::from_theme(&self.theme);
+        self.editor
+            .update(cx, |area, cx| area.set_colors(colors, cx));
+        let input_colors = single_line_input_colors(&self.theme);
         for input in [
-            self.editor.clone(),
             self.welcome_input.clone(),
             self.search_input.clone(),
             self.palette_input.clone(),
@@ -1748,10 +1766,10 @@ impl WorkspaceView {
             self.find_input.clone(),
             self.replace_input.clone(),
         ] {
-            input.update(cx, |area, cx| area.set_colors(colors, cx));
+            input.update(cx, |area, cx| area.set_colors(input_colors, cx));
         }
         for input in self.plugin_inputs.values() {
-            input.update(cx, |area, cx| area.set_colors(colors, cx));
+            input.update(cx, |area, cx| area.set_colors(input_colors, cx));
         }
         let theme = self.theme;
         for view in self.canvas_views.values() {
@@ -3705,7 +3723,7 @@ impl WorkspaceView {
             if self.plugin_inputs.contains_key(&key) {
                 continue;
             }
-            let colors = TextAreaColors::from_theme(theme);
+            let colors = single_line_input_colors(theme);
             let entity = cx.new(|cx| {
                 let mut area = TextArea::new(
                     cx,
@@ -4558,6 +4576,28 @@ impl WorkspaceView {
         self.open_find(FindFocus::Replace, cx);
     }
 
+    fn rail_sidebar_clicked(
+        &mut self,
+        tab: SidebarTab,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.left_visible && self.sidebar_tab == tab {
+            self.left_visible = false;
+            self.redirect_sidebar_focus(window, cx);
+            cx.notify();
+            return;
+        }
+        self.left_visible = true;
+        match tab {
+            SidebarTab::Files => self.sidebar_files_clicked(event, window, cx),
+            SidebarTab::Search => self.sidebar_search_clicked(event, window, cx),
+            SidebarTab::Tags => self.sidebar_tags_clicked(event, window, cx),
+            SidebarTab::Bookmarks => self.sidebar_bookmarks_clicked(event, window, cx),
+        }
+    }
+
     fn sidebar_files_clicked(
         &mut self,
         _: &ClickEvent,
@@ -4917,19 +4957,141 @@ impl WorkspaceView {
         label: impl Into<SharedString>,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
+        self.styled_button(id, label, ButtonTone::Ghost, handler)
+    }
+
+    fn styled_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        tone: ButtonTone,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
         let theme = self.theme;
-        div()
+        let button = div()
             .id(id)
-            .px(px(8.0))
+            .px(px(10.0))
             .py(px(4.0))
             .rounded(px(RADIUS_S))
             .text_size(px(FONT_UI_SMALL))
-            .text_color(theme.muted)
             .cursor_pointer()
-            .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
             .on_click(handler)
-            .child(label.into())
+            .child(label.into());
+        match tone {
+            ButtonTone::Ghost => button
+                .text_color(theme.muted)
+                .hover(|style| style.bg(theme.surface_high).text_color(theme.foreground)),
+            ButtonTone::Secondary => button
+                .bg(theme.panel_alt)
+                .border_1()
+                .border_color(theme.border)
+                .text_color(theme.foreground)
+                .hover(|style| style.bg(theme.hover).text_color(theme.foreground)),
+            ButtonTone::Primary => button
+                .bg(theme.primary_container)
+                .text_color(theme.on_primary_container)
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .hover(|style| style.bg(theme.accent).text_color(theme.on_primary)),
+            ButtonTone::Danger => button
+                .bg(theme.danger)
+                .text_color(theme.on_danger)
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .hover(|style| style.bg(theme.danger.opacity(0.9))),
+            ButtonTone::Active => button
+                .bg(theme.secondary_container)
+                .border_1()
+                .border_color(theme.border)
+                .text_color(theme.primary)
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .hover(|style| {
+                    style
+                        .bg(theme.secondary_container)
+                        .text_color(theme.foreground)
+                }),
+        }
+        .into_any_element()
+    }
+
+    fn recessed_input_well(&self, input: impl IntoElement) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .w_full()
+            .px(px(8.0))
+            .py(px(6.0))
+            .rounded(px(RADIUS_S))
+            .bg(theme.surface_lowest)
+            .border_1()
+            .border_color(theme.border)
+            .child(input)
             .into_any_element()
+    }
+
+    fn style_modal_card<E: Styled>(&self, card: E, width: f32) -> E {
+        let theme = self.theme;
+        card.flex()
+            .flex_col()
+            .w(px(width))
+            .rounded(px(RADIUS_L))
+            .bg(theme.surface_high)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
+    }
+
+    fn style_sidebar_card<E: Styled>(&self, card: E) -> E {
+        let theme = self.theme;
+        card.flex()
+            .flex_col()
+            .gap(px(4.0))
+            .p(px(10.0))
+            .rounded(px(RADIUS_M))
+            .bg(theme.panel_alt)
+            .border_1()
+            .border_color(theme.border)
+    }
+
+    fn rail_button(
+        &self,
+        id: &'static str,
+        glyph: &'static str,
+        state: TabState,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let active = state == TabState::Active;
+        let mut button = div()
+            .id(id)
+            .relative()
+            .w_full()
+            .h(px(34.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(14.0))
+            .cursor_pointer()
+            .on_click(handler);
+        if active {
+            button = button
+                .bg(theme.hover)
+                .text_color(theme.primary)
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(7.0))
+                        .bottom(px(7.0))
+                        .w(px(2.0))
+                        .rounded(px(1.0))
+                        .bg(theme.accent),
+                )
+                .child(glyph);
+        } else {
+            button = button
+                .text_color(theme.outline)
+                .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                .child(glyph);
+        }
+        button.into_any_element()
     }
 
     fn sidebar_tab_button(
@@ -4941,22 +5103,30 @@ impl WorkspaceView {
     ) -> AnyElement {
         let theme = self.theme;
         let active = state == TabState::Active;
-        div()
+        let mut button = div()
             .id(id)
             .px(px(8.0))
             .py(px(3.0))
             .rounded(px(RADIUS_S))
+            .border_1()
             .text_size(px(FONT_UI_SMALL))
-            .text_color(if active {
-                theme.foreground
-            } else {
-                theme.muted
-            })
-            .bg(if active { theme.panel_alt } else { theme.panel })
             .cursor_pointer()
             .on_click(handler)
-            .child(label)
-            .into_any_element()
+            .child(label);
+        if active {
+            button = button
+                .bg(theme.surface_high)
+                .border_color(theme.border)
+                .text_color(theme.foreground)
+                .font_weight(gpui::FontWeight::MEDIUM);
+        } else {
+            button = button
+                .bg(theme.panel)
+                .border_color(theme.panel)
+                .text_color(theme.muted)
+                .hover(|style| style.bg(theme.hover).text_color(theme.foreground));
+        }
+        button.into_any_element()
     }
 
     fn file_tree_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -4976,9 +5146,9 @@ impl WorkspaceView {
                     .py(px(4.0))
                     .px(px(8.0))
                     .rounded(px(RADIUS_M))
-                    .text_size(px(FONT_UI_SMALL))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme.muted)
+                    .text_size(px(11.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.outline)
                     .on_drop(cx.listener(move |this, drag: &FileDrag, _window, cx| {
                         this.move_note_to_directory(&drag.note, &target, cx);
                     }))
@@ -4991,8 +5161,9 @@ impl WorkspaceView {
                 let menu_target = note.clone();
                 let drag_target = note.clone();
                 let selected = self.file_selection.as_ref() == Some(note);
-                div()
+                let mut row = div()
                     .id(SharedString::from(format!("file-{}", path.as_str())))
+                    .relative()
                     .min_h(px(ROW_HEIGHT))
                     .mb(px(ROW_GAP))
                     .flex()
@@ -5008,12 +5179,14 @@ impl WorkspaceView {
                         theme.muted
                     })
                     .bg(if selected {
-                        theme.selected
+                        theme.secondary_container
                     } else {
                         theme.panel
                     })
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    .when(!selected, |row| {
+                        row.hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    })
                     .on_click(cx.listener(move |this, _event, window, cx| {
                         this.file_selection = Some(target.clone());
                         window.focus(&this.file_tree_focus, cx);
@@ -5039,9 +5212,20 @@ impl WorkspaceView {
                                 theme,
                             })
                         },
-                    )
-                    .child(title.clone())
-                    .into_any_element()
+                    );
+                if selected {
+                    row = row.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(5.0))
+                            .bottom(px(5.0))
+                            .w(px(2.0))
+                            .rounded(px(1.0))
+                            .bg(theme.accent),
+                    );
+                }
+                row.child(title.clone()).into_any_element()
             }
             FileTreeRow::External {
                 path,
@@ -5057,8 +5241,9 @@ impl WorkspaceView {
                 } else {
                     format!("▤ {title}")
                 };
-                div()
+                let mut row = div()
                     .id(SharedString::from(format!("file-{path}")))
+                    .relative()
                     .min_h(px(ROW_HEIGHT))
                     .mb(px(ROW_GAP))
                     .flex()
@@ -5074,19 +5259,32 @@ impl WorkspaceView {
                         theme.muted
                     })
                     .bg(if selected {
-                        theme.selected
+                        theme.secondary_container
                     } else {
                         theme.panel
                     })
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    .when(!selected, |row| {
+                        row.hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    })
                     .on_click(cx.listener(move |this, _event, window, cx| {
                         this.file_selection = Some(target.clone());
                         window.focus(&this.file_tree_focus, cx);
                         this.open_external(file.clone(), cx);
-                    }))
-                    .child(label)
-                    .into_any_element()
+                    }));
+                if selected {
+                    row = row.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(5.0))
+                            .bottom(px(5.0))
+                            .w(px(2.0))
+                            .rounded(px(1.0))
+                            .bg(theme.accent),
+                    );
+                }
+                row.child(label).into_any_element()
             }
         }
     }
@@ -5102,64 +5300,223 @@ impl WorkspaceView {
             .active_note()
             .and_then(|note| self.session.index().and_then(|index| index.note(note)))
             .map_or_else(String::new, |note| note.path().as_str().to_owned());
+        let previewing = self
+            .session
+            .workspace()
+            .focused_tab()
+            .is_some_and(|tab| tab.view() == ViewMode::Preview);
         div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(8.0))
-            .h(px(HEADER_HEIGHT))
+            .h(px(38.0))
             .px(px(12.0))
-            .bg(theme.panel)
+            .bg(theme.surface_lowest)
             .border_b_1()
             .border_color(theme.divider)
             .child(
                 div()
-                    .text_size(px(FONT_UI_SMALL))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.accent)
-                    .child("painit"),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(div().size(px(8.0)).rounded_full().bg(theme.accent))
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALL))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child("painit"),
+                    )
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .rounded(px(RADIUS_S))
+                            .bg(theme.panel_alt)
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.muted)
+                            .child(vault),
+                    ),
             )
             .child(
                 div()
-                    .text_size(px(FONT_UI_SMALL))
-                    .text_color(theme.muted)
-                    .child(vault),
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .justify_center()
+                    .px(px(12.0))
+                    .child(
+                        div()
+                            .max_w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.outline)
+                            .child(note),
+                    ),
             )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(self.styled_button(
+                        "tool-open",
+                        "Open",
+                        ButtonTone::Ghost,
+                        cx.listener(Self::open_vault_clicked),
+                    ))
+                    .child(self.styled_button(
+                        "tool-new",
+                        "New",
+                        ButtonTone::Primary,
+                        cx.listener(Self::new_note_clicked),
+                    ))
+                    .child(self.styled_button(
+                        "tool-save",
+                        "Save",
+                        ButtonTone::Ghost,
+                        cx.listener(Self::save_clicked),
+                    ))
+                    .child(self.styled_button(
+                        "tool-preview",
+                        "Preview",
+                        if previewing {
+                            ButtonTone::Active
+                        } else {
+                            ButtonTone::Ghost
+                        },
+                        cx.listener(Self::preview_clicked),
+                    ))
+                    .child(div().w(px(1.0)).h(px(14.0)).mx(px(4.0)).bg(theme.divider))
+                    .child(self.styled_button(
+                        "tool-palette",
+                        "Palette",
+                        ButtonTone::Ghost,
+                        cx.listener(Self::palette_clicked),
+                    ))
+                    .child(self.styled_button(
+                        "tool-switch",
+                        "Switch",
+                        ButtonTone::Ghost,
+                        cx.listener(Self::quick_switch_clicked),
+                    ))
+                    .child(self.styled_button(
+                        "tool-find",
+                        "Find",
+                        ButtonTone::Ghost,
+                        cx.listener(Self::find_clicked),
+                    ))
+                    .child(self.styled_button(
+                        "tool-replace",
+                        "Replace",
+                        ButtonTone::Ghost,
+                        cx.listener(Self::replace_clicked),
+                    ))
+                    .child(self.styled_button(
+                        "tool-settings",
+                        "Settings",
+                        ButtonTone::Ghost,
+                        cx.listener(Self::settings_clicked),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_activity_rail(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let tab_state = |tab: SidebarTab| {
+            if self.left_visible && self.sidebar_tab == tab {
+                TabState::Active
+            } else {
+                TabState::Inactive
+            }
+        };
+        div()
+            .id("activity-rail")
+            .flex()
+            .flex_col()
+            .items_center()
+            .w(px(RAIL_WIDTH))
+            .h_full()
+            .py(px(6.0))
+            .gap(px(2.0))
+            .bg(theme.surface_lowest)
+            .border_r_1()
+            .border_color(theme.divider)
+            .child(self.rail_button(
+                "rail-files",
+                "▤",
+                tab_state(SidebarTab::Files),
+                cx.listener(|this, event, window, cx| {
+                    this.rail_sidebar_clicked(SidebarTab::Files, event, window, cx);
+                }),
+            ))
+            .child(self.rail_button(
+                "rail-search",
+                "⌕",
+                tab_state(SidebarTab::Search),
+                cx.listener(|this, event, window, cx| {
+                    this.rail_sidebar_clicked(SidebarTab::Search, event, window, cx);
+                }),
+            ))
+            .child(self.rail_button(
+                "rail-tags",
+                "#",
+                tab_state(SidebarTab::Tags),
+                cx.listener(|this, event, window, cx| {
+                    this.rail_sidebar_clicked(SidebarTab::Tags, event, window, cx);
+                }),
+            ))
+            .child(self.rail_button(
+                "rail-bookmarks",
+                "◇",
+                tab_state(SidebarTab::Bookmarks),
+                cx.listener(|this, event, window, cx| {
+                    this.rail_sidebar_clicked(SidebarTab::Bookmarks, event, window, cx);
+                }),
+            ))
+            .child(div().w(px(20.0)).h(px(1.0)).my(px(4.0)).bg(theme.divider))
+            .child(self.rail_button(
+                "rail-graph",
+                "◉",
+                if matches!(self.overlay, Overlay::Graph) {
+                    TabState::Active
+                } else {
+                    TabState::Inactive
+                },
+                cx.listener(|this, _event, _window, cx| {
+                    this.open_graph(cx);
+                }),
+            ))
             .child(div().flex_1())
-            .child(
-                div()
-                    .text_size(px(FONT_UI_SMALLER))
-                    .text_color(theme.faint)
-                    .child(note),
-            )
-            .child(self.action_button("tool-open", "Open", cx.listener(Self::open_vault_clicked)))
-            .child(self.action_button("tool-new", "New", cx.listener(Self::new_note_clicked)))
-            .child(self.action_button("tool-save", "Save", cx.listener(Self::save_clicked)))
-            .child(self.action_button(
-                "tool-preview",
-                "Preview",
-                cx.listener(Self::preview_clicked),
-            ))
-            .child(self.action_button(
-                "tool-palette",
-                "Palette",
-                cx.listener(Self::palette_clicked),
-            ))
-            .child(self.action_button(
-                "tool-switch",
-                "Switch",
-                cx.listener(Self::quick_switch_clicked),
-            ))
-            .child(self.action_button("tool-find", "Find", cx.listener(Self::find_clicked)))
-            .child(self.action_button(
-                "tool-replace",
-                "Replace",
-                cx.listener(Self::replace_clicked),
-            ))
-            .child(self.action_button(
-                "tool-settings",
-                "Settings",
+            .child(self.rail_button(
+                "rail-settings",
+                "⚙",
+                if matches!(self.overlay, Overlay::Settings) {
+                    TabState::Active
+                } else {
+                    TabState::Inactive
+                },
                 cx.listener(Self::settings_clicked),
+            ))
+            .child(self.rail_button(
+                "rail-help",
+                "?",
+                if matches!(self.overlay, Overlay::Help) {
+                    TabState::Active
+                } else {
+                    TabState::Inactive
+                },
+                cx.listener(|this, _event, _window, cx| {
+                    this.open_help(cx);
+                }),
             ))
             .into_any_element()
     }
@@ -5172,7 +5529,8 @@ impl WorkspaceView {
             .flex_1()
             .min_h(px(0.0))
             .overflow_hidden()
-            .bg(theme.background);
+            .bg(theme.background)
+            .child(self.render_activity_rail(cx));
         if self.left_visible {
             body = body.child(self.render_left_sidebar(cx));
         }
@@ -5207,7 +5565,7 @@ impl WorkspaceView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(2.0))
+                    .gap(px(4.0))
                     .h(px(HEADER_HEIGHT))
                     .px(px(8.0))
                     .border_b_1()
@@ -5251,7 +5609,25 @@ impl WorkspaceView {
                             TabState::Inactive
                         },
                         cx.listener(Self::sidebar_bookmarks_clicked),
-                    )),
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("sidebar-collapse")
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(RADIUS_S))
+                            .text_size(px(FONT_UI_SMALL))
+                            .text_color(theme.outline)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                            .on_click(cx.listener(|this, _event, window, cx| {
+                                this.left_visible = false;
+                                this.redirect_sidebar_focus(window, cx);
+                                cx.notify();
+                            }))
+                            .child("«"),
+                    ),
             );
         let content = match self.sidebar_tab {
             SidebarTab::Files => self.render_file_tree(cx),
@@ -5504,28 +5880,35 @@ impl WorkspaceView {
             .flex_col()
             .flex_1()
             .min_h(px(0.0))
-            .p(px(6.0))
-            .gap(px(4.0))
-            .child(self.search_input.clone());
+            .p(px(8.0))
+            .gap(px(6.0))
+            .child(self.recessed_input_well(self.search_input.clone()));
         if let Some(tag) = &self.tag_filter {
             panel = panel.child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(px(6.0))
                     .child(
                         div()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(RADIUS_S))
+                            .bg(theme.surface_high)
+                            .border_1()
+                            .border_color(theme.border)
                             .text_size(px(FONT_UI_SMALLER))
-                            .text_color(theme.accent)
+                            .text_color(theme.primary)
                             .child(format!("#{tag}")),
                     )
                     .child(
                         div()
                             .id("clear-tag")
                             .text_size(px(FONT_UI_SMALLER))
-                            .text_color(theme.muted)
+                            .text_color(theme.outline)
                             .cursor_pointer()
+                            .hover(|style| style.text_color(theme.foreground))
                             .on_click(cx.listener(|this, _event, _window, cx| {
                                 this.tag_filter = None;
                                 cx.notify();
@@ -5578,7 +5961,7 @@ impl WorkspaceView {
                     div()
                         .text_size(px(FONT_UI_SMALL))
                         .text_color(theme.foreground)
-                        .child(highlighted_text(&title, &name_ranges, theme.accent)),
+                        .child(highlighted_text(&title, &name_ranges, theme.primary)),
                 )
                 .child(
                     div()
@@ -5663,13 +6046,13 @@ impl WorkspaceView {
                 .child(
                     div()
                         .text_size(px(FONT_UI_SMALL))
-                        .text_color(theme.accent)
+                        .text_color(theme.primary)
                         .child(format!("#{}", node.name)),
                 )
                 .child(
                     div()
                         .text_size(px(FONT_UI_SMALLER))
-                        .text_color(theme.muted)
+                        .text_color(theme.outline)
                         .child(node.count.to_string()),
                 )
                 .into_any_element(),
@@ -5705,8 +6088,9 @@ impl WorkspaceView {
                     .pb(px(4.0))
                     .child(
                         div()
-                            .text_size(px(FONT_UI_SMALLER))
-                            .text_color(theme.muted)
+                            .text_size(px(11.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.outline)
                             .child("Bookmarks"),
                     )
                     .child(self.action_button(
@@ -5927,8 +6311,8 @@ impl WorkspaceView {
             .border_l_1()
             .border_color(theme.divider)
             .overflow_y_scroll()
-            .p(px(8.0))
-            .gap(px(8.0));
+            .p(px(10.0))
+            .gap(px(10.0));
 
         sidebar = sidebar
             .child(self.render_properties())
@@ -5977,18 +6361,9 @@ impl WorkspaceView {
         if rows.is_empty() {
             return div().into_any_element();
         }
-        let mut section = div()
-            .id("properties-pane")
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(
-                div()
-                    .text_size(px(FONT_UI_SMALLER))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.muted)
-                    .child("Properties"),
-            );
+        let mut section = self
+            .style_sidebar_card(div().id("properties-pane"))
+            .child(section_header("Properties", &theme));
         for row in rows {
             section = section.child(
                 div()
@@ -6018,7 +6393,7 @@ impl WorkspaceView {
                     .child(
                         div()
                             .text_size(px(10.0))
-                            .text_color(theme.faint)
+                            .text_color(theme.outline)
                             .child(row.kind),
                     ),
             );
@@ -6035,18 +6410,10 @@ impl WorkspaceView {
         if entries.is_empty() {
             return div().into_any_element();
         }
-        let mut section = div()
-            .id("outline-pane")
-            .flex()
-            .flex_col()
-            .gap(px(1.0))
-            .child(
-                div()
-                    .text_size(px(FONT_UI_SMALLER))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.muted)
-                    .child("Outline"),
-            );
+        let mut section = self
+            .style_sidebar_card(div().id("outline-pane"))
+            .gap(px(2.0))
+            .child(section_header("Outline", &theme));
         for entry in entries {
             let line = entry.line;
             let indent = f32::from(entry.level.saturating_sub(1)) * 12.0;
@@ -6103,7 +6470,7 @@ impl WorkspaceView {
             .index()
             .and_then(|index| index.outgoing_links(&note).ok())
             .unwrap_or_default();
-        let mut section = div().id("backlink-pane").flex().flex_col().gap(px(2.0));
+        let mut section = self.style_sidebar_card(div().id("backlink-pane"));
 
         section = section.child(section_header(
             &format!("Linked mentions ({})", backlinks.len()),
@@ -6127,7 +6494,7 @@ impl WorkspaceView {
             section = section.child(
                 div()
                     .text_size(px(FONT_UI_SMALLER))
-                    .text_color(theme.accent)
+                    .text_color(theme.primary)
                     .child(group.label.clone()),
             );
             for mention in &group.matches {
@@ -6215,7 +6582,7 @@ impl WorkspaceView {
                     .child(highlighted_text(
                         &mention.text,
                         &mention.ranges,
-                        theme.accent,
+                        theme.primary,
                     )),
             )
             .into_any_element()
@@ -6241,7 +6608,7 @@ impl WorkspaceView {
             .child(
                 div()
                     .text_size(px(FONT_UI_SMALLER))
-                    .text_color(theme.accent)
+                    .text_color(theme.primary)
                     .child(format!(
                         "{}:{}",
                         backlink.source_path.as_str(),
@@ -6272,14 +6639,24 @@ impl WorkspaceView {
         let render_input: Rc<dyn Fn(&str, &str, Option<&str>) -> AnyElement> =
             Rc::new(move |id, value, _placeholder| {
                 let key = format!("{prefix}{id}");
-                inputs.get(&key).map_or_else(
+                let inner = inputs.get(&key).map_or_else(
                     || {
                         div()
                             .child(SharedString::from(value.to_owned()))
                             .into_any_element()
                     },
                     |entity| entity.clone().into_any_element(),
-                )
+                );
+                div()
+                    .w_full()
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(RADIUS_S))
+                    .bg(theme.surface_lowest)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(inner)
+                    .into_any_element()
             });
         let callbacks = DeclarativeCallbacks {
             on_event,
@@ -6288,17 +6665,13 @@ impl WorkspaceView {
         div()
             .flex()
             .flex_col()
-            .gap(px(4.0))
-            .border_t_1()
+            .gap(px(6.0))
+            .p(px(10.0))
+            .rounded(px(RADIUS_M))
+            .bg(theme.panel_alt)
+            .border_1()
             .border_color(theme.border)
-            .pt(px(6.0))
-            .child(
-                div()
-                    .text_size(px(FONT_UI_SMALLER))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.muted)
-                    .child(panel.panel.title.clone()),
-            )
+            .child(section_header(&panel.panel.title, &theme))
             .child(render_node(&panel.panel.root, &theme, &callbacks))
             .into_any_element()
     }
@@ -6418,8 +6791,10 @@ impl WorkspaceView {
                     .border_color(theme.divider)
                     .child(
                         div()
-                            .px(px(8.0))
-                            .py(px(4.0))
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .border_b_1()
+                            .border_color(theme.divider)
                             .text_size(px(FONT_UI_SMALLER))
                             .text_color(if is_active {
                                 theme.foreground
@@ -6427,7 +6802,7 @@ impl WorkspaceView {
                                 theme.muted
                             })
                             .bg(if is_active {
-                                theme.selected
+                                theme.secondary_container
                             } else {
                                 theme.panel
                             })
@@ -6444,10 +6819,9 @@ impl WorkspaceView {
         let mut bar = div()
             .flex()
             .flex_row()
-            .items_end()
-            .gap(px(2.0))
+            .items_center()
+            .gap(px(4.0))
             .h(px(HEADER_HEIGHT))
-            .pt(px(6.0))
             .px(px(8.0))
             .bg(theme.panel)
             .border_b_1()
@@ -6458,74 +6832,81 @@ impl WorkspaceView {
             let note = tab.note().clone();
             let close_note = note.clone();
             let pinned = self.pinned_tabs.contains(&tab_id);
-            let title = if tab.is_dirty() {
-                format!("● {}", tab.title())
-            } else {
-                tab.title().to_owned()
-            };
-            bar = bar.child(
-                div()
-                    .id(SharedString::from(format!("tab-{}", tab_id.value())))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .h(px(TAB_HEIGHT))
-                    .px(px(8.0))
-                    .rounded_t(px(TAB_CURVE))
-                    .bg(if active {
-                        theme.background
-                    } else {
-                        theme.panel
-                    })
-                    .text_size(px(FONT_UI_SMALL))
-                    .text_color(if active {
-                        theme.foreground
-                    } else {
-                        theme.faint
-                    })
-                    .cursor_pointer()
-                    .when(!active, |tab| {
-                        tab.hover(|style| style.bg(theme.hover).text_color(theme.foreground))
-                    })
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        this.activate_tab(tab_id, note.clone(), cx);
-                    }))
+            let dirty = tab.is_dirty();
+            let mut pill = div()
+                .id(SharedString::from(format!("tab-{}", tab_id.value())))
+                .relative()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .h(px(TAB_HEIGHT - 4.0))
+                .px(px(10.0))
+                .rounded(px(6.0))
+                .text_size(px(FONT_UI_SMALL))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.activate_tab(tab_id, note.clone(), cx);
+                }));
+            if active {
+                pill = pill
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_color(theme.foreground)
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .child(
                         div()
-                            .id(SharedString::from(format!("pin-{}", tab_id.value())))
-                            .px(px(2.0))
-                            .text_size(px(FONT_UI_SMALLER))
-                            .text_color(if pinned { theme.accent } else { theme.faint })
-                            .cursor_pointer()
-                            .hover(|style| style.text_color(theme.foreground))
-                            .on_click(cx.listener(move |this, _event, _window, cx| {
-                                if this.pinned_tabs.contains(&tab_id) {
-                                    this.pinned_tabs.remove(&tab_id);
-                                } else {
-                                    this.pinned_tabs.insert(tab_id);
-                                }
-                                cx.notify();
-                            }))
-                            .child(if pinned { "⚲" } else { "·" }),
-                    )
-                    .child(title)
-                    .when(!pinned, |tab| {
-                        tab.child(
-                            div()
-                                .id(SharedString::from(format!("close-{}", tab_id.value())))
-                                .px(px(2.0))
-                                .text_size(px(FONT_UI_SMALLER))
-                                .text_color(theme.muted)
-                                .hover(|style| style.text_color(theme.foreground))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _event, _window, cx| {
-                                    this.close_tab(tab_id, &close_note, cx);
-                                }))
-                                .child("×"),
-                        )
-                    }),
+                            .absolute()
+                            .bottom_0()
+                            .left(px(6.0))
+                            .right(px(6.0))
+                            .h(px(2.0))
+                            .rounded_full()
+                            .bg(theme.accent),
+                    );
+            } else {
+                pill = pill
+                    .text_color(theme.muted)
+                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground));
+            }
+            pill = pill.child(
+                div()
+                    .id(SharedString::from(format!("pin-{}", tab_id.value())))
+                    .px(px(2.0))
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(if pinned { theme.accent } else { theme.faint })
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(theme.foreground))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        if this.pinned_tabs.contains(&tab_id) {
+                            this.pinned_tabs.remove(&tab_id);
+                        } else {
+                            this.pinned_tabs.insert(tab_id);
+                        }
+                        cx.notify();
+                    }))
+                    .child(if pinned { "⚲" } else { "·" }),
             );
+            if dirty {
+                pill = pill.child(div().size(px(6.0)).rounded_full().bg(theme.accent));
+            }
+            pill = pill.child(tab.title().to_owned()).when(!pinned, |tab| {
+                tab.child(
+                    div()
+                        .id(SharedString::from(format!("close-{}", tab_id.value())))
+                        .px(px(2.0))
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.muted)
+                        .hover(|style| style.text_color(theme.foreground))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            this.close_tab(tab_id, &close_note, cx);
+                        }))
+                        .child("×"),
+                )
+            });
+            bar = bar.child(pill);
         }
         bar = bar.child(
             div()
@@ -6533,9 +6914,8 @@ impl WorkspaceView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(28.0))
-                .mb(px(3.0))
-                .rounded(px(RADIUS_S))
+                .size(px(26.0))
+                .rounded(px(6.0))
                 .text_size(px(FONT_UI_SMALL))
                 .text_color(theme.muted)
                 .cursor_pointer()
@@ -6554,6 +6934,7 @@ impl WorkspaceView {
                 .flex_1()
                 .items_center()
                 .justify_center()
+                .bg(theme.background)
                 .text_color(theme.muted)
                 .child("Select a note or create a new one")
                 .into_any_element();
@@ -6566,7 +6947,12 @@ impl WorkspaceView {
             .workspace()
             .focused_tab()
             .map_or(ViewMode::Source, Tab::view);
-        let mut area = div().flex().flex_col().flex_1().min_h(px(0.0));
+        let mut area = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .bg(theme.background);
         if self.find_visible {
             area = area.child(self.render_find_bar(cx));
         }
@@ -6581,8 +6967,16 @@ impl WorkspaceView {
                     .min_h(px(0.0))
                     .overflow_y_scroll()
                     .track_scroll(&scroll)
-                    .p(px(16.0))
-                    .child(self.editor.clone())
+                    .bg(theme.background)
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(CONTENT_MAX_WIDTH))
+                            .mx_auto()
+                            .px(px(32.0))
+                            .py(px(24.0))
+                            .child(self.editor.clone()),
+                    )
                     .into_any_element()
             }
             ViewMode::Preview => {
@@ -6602,29 +6996,48 @@ impl WorkspaceView {
                     .flex_1()
                     .min_h(px(0.0))
                     .overflow_y_scroll()
-                    .child(self.render_preview_markdown(parsed, &note, &theme, &on_link))
+                    .bg(theme.background)
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(CONTENT_MAX_WIDTH))
+                            .mx_auto()
+                            .px(px(32.0))
+                            .py(px(24.0))
+                            .child(self.render_preview_markdown(parsed, &note, &theme, &on_link)),
+                    )
                     .into_any_element()
             }
         };
-        let mut content = content;
+        let mut viewport = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .child(content);
         if !self.suggest_popover.is_empty() {
-            content = div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h(px(0.0))
-                .child(content)
-                .child(self.suggest_popover.render(&self.theme, {
-                    let weak = cx.weak_entity();
-                    Rc::new(move |index: usize, app: &mut App| {
-                        let _ = weak.update(app, move |this: &mut Self, cx| {
-                            this.accept_suggestion_at(index, SuggestAcceptKind::Whole, cx);
-                        });
-                    })
-                }))
-                .into_any_element();
+            viewport = viewport.child(
+                div()
+                    .absolute()
+                    .bottom(px(16.0))
+                    .left(px(32.0))
+                    .w(px(380.0))
+                    .max_w(px(380.0))
+                    .rounded(px(RADIUS_M))
+                    .overflow_hidden()
+                    .shadow_lg()
+                    .child(self.suggest_popover.render(&self.theme, {
+                        let weak = cx.weak_entity();
+                        Rc::new(move |index: usize, app: &mut App| {
+                            let _ = weak.update(app, move |this: &mut Self, cx| {
+                                this.accept_suggestion_at(index, SuggestAcceptKind::Whole, cx);
+                            });
+                        })
+                    })),
+            );
         }
-        area.child(content).into_any_element()
+        area.child(viewport).into_any_element()
     }
 
     fn render_static_pane(&self, pane: &Pane, cx: &mut Context<Self>) -> AnyElement {
@@ -6666,8 +7079,16 @@ impl WorkspaceView {
             .flex_1()
             .min_h(px(0.0))
             .overflow_y_scroll()
-            .p(px(8.0))
-            .child(self.render_preview_markdown(parsed, tab.note(), &theme, &on_link))
+            .bg(theme.background)
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(CONTENT_MAX_WIDTH))
+                    .mx_auto()
+                    .px(px(24.0))
+                    .py(px(16.0))
+                    .child(self.render_preview_markdown(parsed, tab.note(), &theme, &on_link)),
+            )
             .into_any_element()
     }
 
@@ -6697,19 +7118,39 @@ impl WorkspaceView {
             .flex_row()
             .items_center()
             .gap(px(6.0))
-            .p(px(6.0))
+            .px(px(12.0))
+            .py(px(6.0))
             .bg(theme.panel)
             .border_b_1()
-            .border_color(theme.border)
-            .child(div().w(px(200.0)).child(self.find_input.clone()))
-            .child(div().w(px(200.0)).child(self.replace_input.clone()))
-            .child(self.action_button("find-next", "Next", cx.listener(Self::find_next_clicked)))
-            .child(self.action_button(
+            .border_color(theme.divider)
+            .child(
+                div()
+                    .w(px(200.0))
+                    .child(self.recessed_input_well(self.find_input.clone())),
+            )
+            .child(
+                div()
+                    .w(px(200.0))
+                    .child(self.recessed_input_well(self.replace_input.clone())),
+            )
+            .child(self.styled_button(
+                "find-next",
+                "Next",
+                ButtonTone::Secondary,
+                cx.listener(Self::find_next_clicked),
+            ))
+            .child(self.styled_button(
                 "replace-one",
                 "Replace",
+                ButtonTone::Secondary,
                 cx.listener(Self::replace_one_clicked),
             ))
-            .child(self.action_button("replace-all", "All", cx.listener(Self::replace_all_clicked)))
+            .child(self.styled_button(
+                "replace-all",
+                "All",
+                ButtonTone::Secondary,
+                cx.listener(Self::replace_all_clicked),
+            ))
             .child(div().flex_1())
             .child(self.action_button("find-close", "Close", cx.listener(Self::close_find_clicked)))
             .into_any_element()
@@ -6734,18 +7175,25 @@ impl WorkspaceView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(10.0))
+            .gap(px(8.0))
             .h(px(24.0))
-            .px(px(10.0))
-            .bg(theme.panel)
+            .px(px(12.0))
+            .bg(theme.surface_lowest)
             .border_t_1()
             .border_color(theme.divider)
             .text_size(px(FONT_UI_SMALLER))
-            .text_color(theme.muted)
-            .child(self.status.clone())
+            .text_color(theme.outline)
+            .child(div().text_color(theme.muted).child(self.status.clone()))
             .child(div().flex_1())
             .child(format!("{note_count} notes"))
-            .child(format!("view: {view}"))
+            .child(div().text_color(theme.divider).child("·"))
+            .child(
+                div()
+                    .text_color(theme.primary)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(format!("view: {view}")),
+            )
+            .child(div().text_color(theme.divider).child("·"))
             .child(vault)
             .into_any_element()
     }
@@ -6812,7 +7260,7 @@ impl WorkspaceView {
             .justify_center()
             .items_start()
             .pt(px(70.0))
-            .bg(rgba(0x0000_0080))
+            .bg(rgba(0x180B_08B8))
             .child(content)
             .into_any_element()
     }
@@ -6823,53 +7271,56 @@ impl WorkspaceView {
             .session
             .vault()
             .map_or_else(String::new, |vault| vault.name().to_owned());
-        div()
-            .id("welcome-card")
-            .flex()
-            .flex_col()
+        self.style_modal_card(div().id("welcome-card"), 560.0)
             .gap(px(12.0))
-            .w(px(560.0))
             .p(px(24.0))
-            .rounded_lg()
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.divider)
-            .shadow_lg()
             .child(
                 div()
-                    .text_2xl()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(theme.accent)
-                    .child("painit"),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(div().size(px(10.0)).rounded_full().bg(theme.accent))
+                    .child(
+                        div()
+                            .text_2xl()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(theme.foreground)
+                            .child("painit"),
+                    ),
             )
             .child(div().text_size(px(FONT_UI_SMALL)).text_color(theme.muted).child(
                 "Local-first Markdown notes. Open an existing vault folder or create a new one.",
             ))
-            .child(div().h(px(4.0)))
+            .child(div().h(px(2.0)))
             .child(
                 div()
-                    .text_size(px(FONT_UI_SMALLER))
-                    .text_color(theme.muted)
+                    .text_size(px(11.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.outline)
                     .child(if current.is_empty() {
                         "Vault directory".to_owned()
                     } else {
                         format!("Current vault: {current}")
                     }),
             )
-            .child(self.welcome_input.clone())
+            .child(self.recessed_input_well(self.welcome_input.clone()))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .gap(px(8.0))
-                    .child(self.action_button(
+                    .pt(px(4.0))
+                    .child(self.styled_button(
                         "welcome-open",
                         "Open or Create Vault",
+                        ButtonTone::Primary,
                         cx.listener(Self::open_vault_clicked),
                     ))
-                    .child(self.action_button(
+                    .child(self.styled_button(
                         "welcome-settings",
                         "Plugins",
+                        ButtonTone::Secondary,
                         cx.listener(Self::settings_clicked),
                     )),
             )
@@ -6886,7 +7337,7 @@ impl WorkspaceView {
             .flex_col()
             .max_h(px(360.0))
             .overflow_y_scroll()
-            .gap(px(1.0));
+            .gap(px(2.0));
         if entries.is_empty() {
             list = list.child(
                 div()
@@ -6899,61 +7350,70 @@ impl WorkspaceView {
         for (index, entry) in entries.iter().enumerate() {
             let active = index == selected;
             let action_index = index;
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("palette-entry-{index}")))
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .items_center()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(RADIUS_M))
-                    .bg(if active {
-                        theme.selected
-                    } else {
-                        theme.background
-                    })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        this.execute_palette_index(action_index, cx);
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(FONT_UI_SMALL))
-                            .text_color(theme.foreground)
-                            .child(highlighted_text(&entry.title, &entry.ranges, theme.accent)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(FONT_UI_SMALLER))
-                            .text_color(theme.muted)
-                            .child(entry.detail.clone()),
-                    ),
-            );
+            let mut row = div()
+                .id(SharedString::from(format!("palette-entry-{index}")))
+                .relative()
+                .flex()
+                .flex_row()
+                .justify_between()
+                .items_center()
+                .px(px(10.0))
+                .py(px(6.0))
+                .rounded(px(RADIUS_M))
+                .bg(if active {
+                    theme.secondary_container
+                } else {
+                    theme.surface_high
+                })
+                .cursor_pointer()
+                .when(!active, |row| row.hover(|style| style.bg(theme.hover)))
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.execute_palette_index(action_index, cx);
+                }))
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SMALL))
+                        .text_color(theme.foreground)
+                        .child(highlighted_text(&entry.title, &entry.ranges, theme.primary)),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(if active {
+                            theme.foreground
+                        } else {
+                            theme.outline
+                        })
+                        .child(entry.detail.clone()),
+                );
+            if active {
+                row = row.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(5.0))
+                        .bottom(px(5.0))
+                        .w(px(2.0))
+                        .rounded(px(1.0))
+                        .bg(theme.accent),
+                );
+            }
+            list = list.child(row);
         }
-        div()
-            .id("palette-card")
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .w(px(640.0))
-            .p(px(10.0))
-            .rounded_lg()
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.divider)
-            .shadow_lg()
+        self.style_modal_card(div().id("palette-card"), 640.0)
+            .gap(px(8.0))
+            .p(px(12.0))
             .child(
                 div()
-                    .text_size(px(FONT_UI_SMALLER))
-                    .text_color(theme.muted)
+                    .text_size(px(11.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.outline)
                     .child(match mode {
                         PaletteMode::Commands => "Command Palette",
                         PaletteMode::Notes => "Quick Note Switcher",
                     }),
             )
-            .child(self.palette_input.clone())
+            .child(self.recessed_input_well(self.palette_input.clone()))
             .child(list)
             .into_any_element()
     }
@@ -6963,38 +7423,52 @@ impl WorkspaceView {
         let mut nav = div()
             .flex()
             .flex_col()
-            .w(px(170.0))
+            .w(px(176.0))
             .gap(px(2.0))
-            .pr(px(8.0))
+            .pr(px(10.0))
             .border_r_1()
             .border_color(theme.divider);
         for tab in SettingsTab::ALL {
             let active = self.settings_tab == tab;
-            nav = nav.child(
-                div()
-                    .id(SharedString::from(format!("settings-tab-{}", tab.label())))
-                    .px(px(8.0))
-                    .py(px(6.0))
-                    .rounded(px(RADIUS_S))
-                    .text_size(px(FONT_UI_SMALL))
-                    .text_color(if active {
-                        theme.foreground
-                    } else {
-                        theme.muted
-                    })
-                    .bg(if active {
-                        theme.selected
-                    } else {
-                        theme.background
-                    })
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        this.settings_tab = tab;
-                        cx.notify();
-                    }))
-                    .child(tab.label()),
-            );
+            let mut item = div()
+                .id(SharedString::from(format!("settings-tab-{}", tab.label())))
+                .relative()
+                .px(px(10.0))
+                .py(px(6.0))
+                .rounded(px(RADIUS_S))
+                .text_size(px(FONT_UI_SMALL))
+                .text_color(if active {
+                    theme.foreground
+                } else {
+                    theme.muted
+                })
+                .bg(if active {
+                    theme.secondary_container
+                } else {
+                    theme.surface_high
+                })
+                .cursor_pointer()
+                .when(!active, |item| {
+                    item.hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                })
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.settings_tab = tab;
+                    cx.notify();
+                }))
+                .child(tab.label());
+            if active {
+                item = item.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(5.0))
+                        .bottom(px(5.0))
+                        .w(px(2.0))
+                        .rounded(px(1.0))
+                        .bg(theme.accent),
+                );
+            }
+            nav = nav.child(item);
         }
         let body = match self.settings_tab {
             SettingsTab::General => self.render_general_settings(cx),
@@ -7008,27 +7482,21 @@ impl WorkspaceView {
             SettingsTab::UniqueNotes => self.render_text_settings(&SettingText::UNIQUE, cx),
             SettingsTab::FileRecovery => self.render_recovery_settings(cx),
         };
-        div()
-            .id("settings-card")
+        self.style_modal_card(div().id("settings-card"), 860.0)
             .track_focus(&self.settings_focus)
             .key_context("Settings")
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .w(px(860.0))
+            .gap(px(12.0))
             .h(px(620.0))
             .p(px(16.0))
-            .rounded_lg()
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.divider)
-            .shadow_lg()
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .justify_between()
                     .items_center()
+                    .pb(px(8.0))
+                    .border_b_1()
+                    .border_color(theme.divider)
                     .child(
                         div()
                             .text_lg()
@@ -7036,9 +7504,10 @@ impl WorkspaceView {
                             .text_color(theme.foreground)
                             .child(format!("Settings · {}", self.settings_tab.label())),
                     )
-                    .child(self.action_button(
+                    .child(self.styled_button(
                         "settings-close",
                         "Close",
+                        ButtonTone::Secondary,
                         cx.listener(Self::close_settings_clicked),
                     )),
             )
@@ -7371,8 +7840,9 @@ impl WorkspaceView {
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .p(px(6.0))
-                .rounded(px(RADIUS_S))
+                .p(px(8.0))
+                .rounded(px(RADIUS_M))
+                .bg(theme.panel_alt)
                 .border_1()
                 .border_color(theme.border)
                 .child(
@@ -7393,15 +7863,20 @@ impl WorkspaceView {
                                 .child(plugin.description),
                         ),
                 )
-                .child(self.action_button(
+                .child(self.styled_button(
                     SharedString::from(format!("core-plugin-toggle-{id}")),
                     if enabled { "Disable" } else { "Enable" },
+                    if enabled {
+                        ButtonTone::Active
+                    } else {
+                        ButtonTone::Secondary
+                    },
                     cx.listener(move |this, _event, _window, cx| {
                         this.set_core_plugin(id, OnOff::from(!enabled), cx);
                     }),
                 ));
             if enabled {
-                row = row.border_color(theme.accent);
+                row = row.border_color(theme.primary);
             }
             list = list.child(row);
         }
@@ -7435,13 +7910,13 @@ impl WorkspaceView {
             let mut row = div()
                 .flex()
                 .flex_col()
-                .gap(px(3.0))
-                .p(px(8.0))
+                .gap(px(4.0))
+                .p(px(10.0))
                 .rounded(px(RADIUS_M))
                 .bg(if index == self.plugin_selection {
-                    theme.selected
+                    theme.secondary_container
                 } else {
-                    theme.background
+                    theme.panel_alt
                 })
                 .border_1()
                 .border_color(theme.border)
@@ -7460,17 +7935,23 @@ impl WorkspaceView {
                         )
                         .child(
                             div()
-                                .px(px(4.0))
+                                .px(px(6.0))
+                                .py(px(1.0))
                                 .rounded(px(RADIUS_S))
-                                .bg(theme.panel)
+                                .bg(theme.surface_highest)
                                 .text_size(px(FONT_UI_SMALLER))
                                 .text_color(theme.muted)
                                 .child(plugin.tier.label()),
                         )
                         .child(div().flex_1())
-                        .child(self.action_button(
+                        .child(self.styled_button(
                             SharedString::from(format!("plugin-toggle-{}", id.as_str())),
                             if enabled { "Disable" } else { "Enable" },
+                            if enabled {
+                                ButtonTone::Active
+                            } else {
+                                ButtonTone::Secondary
+                            },
                             cx.listener(move |this, _event, _window, cx| {
                                 this.toggle_plugin(id.clone(), toggle, cx);
                             }),
@@ -7500,7 +7981,7 @@ impl WorkspaceView {
                 row = row.child(
                     div()
                         .text_size(px(FONT_UI_SMALLER))
-                        .text_color(theme.accent)
+                        .text_color(theme.primary)
                         .child(format!("capabilities: {caps}")),
                 );
             }
@@ -7606,9 +8087,14 @@ impl WorkspaceView {
                     .text_color(theme.foreground)
                     .child(toggle.label()),
             )
-            .child(self.action_button(
+            .child(self.styled_button(
                 SharedString::from(format!("setting-{toggle:?}")),
                 if enabled { "On" } else { "Off" },
+                if enabled {
+                    ButtonTone::Active
+                } else {
+                    ButtonTone::Secondary
+                },
                 cx.listener(move |this, _event, _window, cx| {
                     this.set_app_toggle(toggle, cx);
                 }),
@@ -7634,18 +8120,26 @@ impl WorkspaceView {
                     .id(SharedString::from(format!(
                         "setting-choice-{choice:?}-{value}"
                     )))
-                    .px(px(6.0))
+                    .px(px(8.0))
                     .py(px(3.0))
                     .rounded(px(RADIUS_S))
+                    .border_1()
+                    .border_color(theme.border)
                     .text_size(px(FONT_UI_SMALLER))
                     .text_color(if active {
                         theme.foreground
                     } else {
                         theme.muted
                     })
-                    .bg(if active { theme.selected } else { theme.panel })
+                    .bg(if active {
+                        theme.secondary_container
+                    } else {
+                        theme.panel_alt
+                    })
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    .when(!active, |btn| {
+                        btn.hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    })
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.set_app_choice(choice, value, cx);
                     }))
@@ -7870,8 +8364,9 @@ impl WorkspaceView {
             .flex_row()
             .items_center()
             .gap(px(8.0))
-            .p(px(8.0))
+            .p(px(10.0))
             .rounded(px(RADIUS_M))
+            .bg(theme.panel_alt)
             .border_1()
             .border_color(theme.border)
             .child(
@@ -7970,20 +8465,12 @@ impl WorkspaceView {
                 "Recreate local version (Ctrl+2)",
             ),
         };
-        div()
-            .id("conflict-card")
+        self.style_modal_card(div().id("conflict-card"), 560.0)
             .track_focus(&self.conflict_focus)
             .key_context("Conflict")
-            .flex()
-            .flex_col()
             .gap(px(10.0))
-            .w(px(560.0))
-            .p(px(18.0))
-            .rounded_lg()
-            .bg(theme.background)
-            .border_1()
+            .p(px(20.0))
             .border_color(theme.danger)
-            .shadow_lg()
             .child(
                 div()
                     .text_lg()
@@ -8001,24 +8488,29 @@ impl WorkspaceView {
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .gap(px(8.0))
-                    .child(self.action_button(
+                    .pt(px(4.0))
+                    .child(self.styled_button(
                         "conflict-reload",
                         reload_label,
+                        ButtonTone::Secondary,
                         cx.listener(|this, _event, _window, cx| {
                             this.resolve_conflict(ConflictResolution::ReloadDisk, cx);
                         }),
                     ))
-                    .child(self.action_button(
+                    .child(self.styled_button(
                         "conflict-keep",
                         keep_label,
+                        ButtonTone::Primary,
                         cx.listener(|this, _event, _window, cx| {
                             this.resolve_conflict(ConflictResolution::KeepLocal, cx);
                         }),
                     ))
-                    .child(self.action_button(
+                    .child(self.styled_button(
                         "conflict-copy",
                         "Save conflict copy (Ctrl+3)",
+                        ButtonTone::Secondary,
                         cx.listener(|this, _event, _window, cx| {
                             this.resolve_conflict(ConflictResolution::SaveCopy, cx);
                         }),
@@ -8038,20 +8530,14 @@ impl WorkspaceView {
         let move_note = note.clone();
         let duplicate = note.clone();
         let delete = note.clone();
-        div()
-            .id("file-menu-card")
-            .flex()
-            .flex_col()
+        self.style_modal_card(div().id("file-menu-card"), 260.0)
             .gap(px(4.0))
-            .w(px(260.0))
             .p(px(12.0))
-            .rounded_lg()
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.divider)
-            .shadow_lg()
             .child(
                 div()
+                    .pb(px(4.0))
+                    .border_b_1()
+                    .border_color(theme.divider)
                     .text_size(px(FONT_UI_SMALL))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.foreground)
@@ -8089,18 +8575,20 @@ impl WorkspaceView {
                     this.open_dialog(DialogMode::Duplicate(duplicate.clone()), cx);
                 }),
             ))
-            .child(self.action_button(
+            .child(self.styled_button(
                 "file-menu-delete",
                 "Delete",
+                ButtonTone::Danger,
                 cx.listener(move |this, _event, _window, cx| {
                     this.overlay = Overlay::ConfirmDelete(delete.clone());
                     this.pending_focus = Some(FocusTarget::Workspace);
                     cx.notify();
                 }),
             ))
-            .child(self.action_button(
+            .child(self.styled_button(
                 "file-menu-cancel",
                 "Cancel",
+                ButtonTone::Secondary,
                 cx.listener(|this, _event, _window, cx| {
                     this.overlay = Overlay::None;
                     this.pending_focus = Some(this.note_focus_target());
@@ -8138,10 +8626,14 @@ impl WorkspaceView {
             let active = index == self.recovery_selection;
             let row = div()
                 .id(SharedString::from(format!("recovery-{}", entry.id)))
-                .px(px(6.0))
-                .py(px(4.0))
+                .px(px(8.0))
+                .py(px(5.0))
                 .rounded(px(RADIUS_S))
-                .bg(if active { theme.selected } else { theme.panel })
+                .bg(if active {
+                    theme.secondary_container
+                } else {
+                    theme.surface_high
+                })
                 .text_size(px(FONT_UI_SMALLER))
                 .text_color(if active {
                     theme.foreground
@@ -8149,7 +8641,7 @@ impl WorkspaceView {
                     theme.muted
                 })
                 .cursor_pointer()
-                .hover(|style| style.bg(theme.hover))
+                .when(!active, |row| row.hover(|style| style.bg(theme.hover)))
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     this.select_recovery(index, cx);
                 }))
@@ -8163,29 +8655,28 @@ impl WorkspaceView {
             .flex_1()
             .min_h(px(0.0))
             .ml(px(10.0))
+            .p(px(12.0))
+            .rounded(px(RADIUS_M))
+            .bg(theme.surface_lowest)
+            .border_1()
+            .border_color(theme.border)
             .overflow_y_scroll()
             .text_size(px(FONT_UI_SMALLER))
             .text_color(theme.foreground)
             .child(self.recovery_preview.clone());
-        div()
-            .id("recovery-card")
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .w(px(860.0))
+        self.style_modal_card(div().id("recovery-card"), 860.0)
+            .gap(px(10.0))
             .h(px(560.0))
             .p(px(16.0))
-            .rounded_lg()
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.divider)
-            .shadow_lg()
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .justify_between()
                     .items_center()
+                    .pb(px(8.0))
+                    .border_b_1()
+                    .border_color(theme.divider)
                     .child(
                         div()
                             .text_lg()
@@ -8193,9 +8684,10 @@ impl WorkspaceView {
                             .text_color(theme.foreground)
                             .child(format!("File recovery · {note}")),
                     )
-                    .child(self.action_button(
+                    .child(self.styled_button(
                         "recovery-close",
                         "Close",
+                        ButtonTone::Secondary,
                         cx.listener(|this, _event, _window, cx| {
                             this.overlay = Overlay::None;
                             this.pending_focus = Some(this.note_focus_target());
@@ -8218,14 +8710,16 @@ impl WorkspaceView {
                     .flex_row()
                     .justify_end()
                     .gap(px(8.0))
-                    .child(self.action_button(
+                    .child(self.styled_button(
                         "recovery-delete",
                         "Delete snapshot",
+                        ButtonTone::Danger,
                         cx.listener(|this, _event, _window, cx| this.delete_recovery(cx)),
                     ))
-                    .child(self.action_button(
+                    .child(self.styled_button(
                         "recovery-restore",
                         "Restore",
+                        ButtonTone::Primary,
                         cx.listener(|this, _event, _window, cx| this.restore_recovery(cx)),
                     )),
             )
@@ -8239,18 +8733,9 @@ impl WorkspaceView {
             .note_path(note)
             .map_or_else(|| note.as_str().to_owned(), |path| path.as_str().to_owned());
         let target = note.clone();
-        div()
-            .id("confirm-delete-card")
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .w(px(460.0))
-            .p(px(18.0))
-            .rounded_lg()
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.divider)
-            .shadow_lg()
+        self.style_modal_card(div().id("confirm-delete-card"), 460.0)
+            .gap(px(10.0))
+            .p(px(20.0))
             .child(
                 div()
                     .text_lg()
@@ -8270,18 +8755,21 @@ impl WorkspaceView {
                     .flex_row()
                     .justify_end()
                     .gap(px(8.0))
-                    .child(self.action_button(
+                    .pt(px(4.0))
+                    .child(self.styled_button(
                         "confirm-delete-cancel",
                         "Cancel",
+                        ButtonTone::Secondary,
                         cx.listener(|this, _event, _window, cx| {
                             this.overlay = Overlay::None;
                             this.pending_focus = Some(this.note_focus_target());
                             cx.notify();
                         }),
                     ))
-                    .child(self.action_button(
+                    .child(self.styled_button(
                         "confirm-delete-yes",
                         "Delete",
+                        ButtonTone::Danger,
                         cx.listener(move |this, _event, _window, cx| {
                             this.delete_note(&target, cx);
                         }),
@@ -8306,18 +8794,9 @@ impl WorkspaceView {
                 "The vault has unsaved notes. Save them before switching vaults?".to_owned()
             }
         };
-        div()
-            .id("confirm-unsaved-card")
-            .flex()
-            .flex_col()
+        self.style_modal_card(div().id("confirm-unsaved-card"), 520.0)
             .gap(px(10.0))
-            .w(px(520.0))
-            .p(px(18.0))
-            .rounded_lg()
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.divider)
-            .shadow_lg()
+            .p(px(20.0))
             .child(
                 div()
                     .text_lg()
@@ -8337,19 +8816,23 @@ impl WorkspaceView {
                     .flex_row()
                     .justify_end()
                     .gap(px(8.0))
-                    .child(self.action_button(
+                    .pt(px(4.0))
+                    .child(self.styled_button(
                         "unsaved-cancel",
                         "Cancel",
+                        ButtonTone::Secondary,
                         cx.listener(Self::confirm_unsaved_cancel),
                     ))
-                    .child(self.action_button(
+                    .child(self.styled_button(
                         "unsaved-discard",
                         "Discard",
+                        ButtonTone::Danger,
                         cx.listener(Self::confirm_unsaved_discard),
                     ))
-                    .child(self.action_button(
+                    .child(self.styled_button(
                         "unsaved-save",
                         "Save",
+                        ButtonTone::Primary,
                         cx.listener(Self::confirm_unsaved_save),
                     )),
             )
@@ -8369,18 +8852,9 @@ impl WorkspaceView {
             DialogMode::Duplicate(_) => ("Duplicate note", "Vault-relative path for the copy"),
             DialogMode::SettingText(field) => (field.label(), "Leave empty to use the default"),
         };
-        div()
-            .id("dialog-card")
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .w(px(480.0))
-            .p(px(18.0))
-            .rounded_lg()
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.divider)
-            .shadow_lg()
+        self.style_modal_card(div().id("dialog-card"), 480.0)
+            .gap(px(10.0))
+            .p(px(20.0))
             .child(
                 div()
                     .text_lg()
@@ -8394,19 +8868,21 @@ impl WorkspaceView {
                     .text_color(theme.muted)
                     .child(prompt),
             )
-            .child(self.dialog_input.clone())
+            .child(self.recessed_input_well(self.dialog_input.clone()))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .justify_end()
                     .gap(px(8.0))
-                    .child(self.action_button(
+                    .pt(px(4.0))
+                    .child(self.styled_button(
                         "dialog-cancel",
                         "Cancel",
+                        ButtonTone::Secondary,
                         cx.listener(Self::cancel_dialog_clicked),
                     ))
-                    .child(self.action_button(
+                    .child(self.styled_button(
                         "dialog-confirm",
                         match mode {
                             DialogMode::NewNote => "Create",
@@ -8416,6 +8892,7 @@ impl WorkspaceView {
                             DialogMode::Duplicate(_) => "Duplicate",
                             DialogMode::SettingText(_) => "Save",
                         },
+                        ButtonTone::Primary,
                         cx.listener(Self::confirm_dialog_clicked),
                     )),
             )
@@ -8424,18 +8901,9 @@ impl WorkspaceView {
 
     fn render_create_link(&self, target: &str, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        div()
-            .id("create-link-card")
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .w(px(480.0))
-            .p(px(18.0))
-            .rounded_lg()
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.divider)
-            .shadow_lg()
+        self.style_modal_card(div().id("create-link-card"), 480.0)
+            .gap(px(10.0))
+            .p(px(20.0))
             .child(
                 div()
                     .text_lg()
@@ -8455,14 +8923,17 @@ impl WorkspaceView {
                     .flex_row()
                     .justify_end()
                     .gap(px(8.0))
-                    .child(self.action_button(
+                    .pt(px(4.0))
+                    .child(self.styled_button(
                         "create-link-cancel",
                         "Cancel",
+                        ButtonTone::Secondary,
                         cx.listener(Self::cancel_dialog_clicked),
                     ))
-                    .child(self.action_button(
+                    .child(self.styled_button(
                         "create-link-confirm",
                         "Create note",
+                        ButtonTone::Primary,
                         cx.listener(Self::confirm_create_link_clicked),
                     )),
             )
@@ -8569,8 +9040,19 @@ impl Render for WorkspaceView {
                     .flex()
                     .justify_center()
                     .items_center()
-                    .bg(rgba(0x0000_00b0))
-                    .child(div().text_color(theme.foreground).child("Opening vault…")),
+                    .bg(rgba(0x180B_08B8))
+                    .child(
+                        div()
+                            .px(px(16.0))
+                            .py(px(10.0))
+                            .rounded(px(RADIUS_L))
+                            .bg(theme.surface_high)
+                            .border_1()
+                            .border_color(theme.border)
+                            .shadow_lg()
+                            .text_color(theme.foreground)
+                            .child("Opening vault…"),
+                    ),
             );
         }
 
@@ -8668,13 +9150,20 @@ fn search_field_label(field: SearchField) -> &'static str {
     }
 }
 
+/// Builds single-line input colors seated on the recessed lowest surface.
+fn single_line_input_colors(theme: &Theme) -> TextAreaColors {
+    let mut colors = TextAreaColors::from_theme(theme);
+    colors.background = theme.surface_lowest;
+    colors
+}
+
 /// Renders a side-pane section heading.
 fn section_header(label: &str, theme: &Theme) -> AnyElement {
     div()
         .mt(px(4.0))
-        .text_size(px(FONT_UI_SMALLER))
+        .text_size(px(11.0))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(theme.muted)
+        .text_color(theme.outline)
         .child(SharedString::from(label.to_owned()))
         .into_any_element()
 }
