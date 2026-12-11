@@ -6,7 +6,7 @@
 //! Boolean, and so on — and the names in its error messages are String,
 //! Number, Boolean, List, Date, Object, Link, File, RegExp, Duration and
 //! Formulas. Both are observed; see
-//! [[Specification#Observed Bases expression language, Obsidian 1.14.5 (installer build 1.13.7)]].
+//! \[\[Specification#Observed Bases expression language, Obsidian 1.14.5 (installer build 1.13.7)\]\].
 //!
 //! Dates are *civil* here: Obsidian parses `"2026-01-02"` to local midnight and
 //! prints a DateTime back in local time, so a naive date-time plus a `has_time`

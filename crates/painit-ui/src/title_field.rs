@@ -5,7 +5,7 @@
 //! state: a single click focuses it and puts the caret at the clicked
 //! offset, typing edits the title in place while the file keeps its old
 //! name, Enter commits the rename and Escape abandons it (see
-//! [[Specification#The view-header title is an inline rename field]]).
+//! \[\[Specification#The view-header title is an inline rename field\]\]).
 //!
 //! The field is painted as the header's own plain text, caret and all,
 //! which is why it is not a [`TextArea`](crate::text_area::TextArea): that

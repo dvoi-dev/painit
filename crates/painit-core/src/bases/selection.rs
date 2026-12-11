@@ -5,7 +5,7 @@
 //!
 //! Observed on Obsidian 1.15.1
 //! (`tools/obsidian-probe/results/2026-11-16-bases-cells-search-menu.json`,
-//! prose in [[Specification#Observed Bases cell selection, Obsidian 1.15.1]]).
+//! prose in \[\[Specification#Observed Bases cell selection, Obsidian 1.15.1\]\]).
 //! The table keeps a cursor (`activeCell`) and, once Shift has moved or
 //! clicked, a rectangle (`selection`: `top`, `bottom`, `start`, `end`, all
 //! inclusive). Shift+arrows move the cursor and leave the far corner where it

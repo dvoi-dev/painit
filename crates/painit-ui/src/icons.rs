@@ -137,7 +137,7 @@ impl IconName {
         Self::Quote,
     ];
 
-    /// Asset path passed to [`gpui::svg().path(...)`].
+    /// Asset path passed to `gpui::svg().path(...)`.
     #[must_use]
     pub const fn path(self) -> &'static str {
         match self {

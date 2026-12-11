@@ -1,7 +1,7 @@
 // Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Graph view: notes as nodes, resolved links as edges.
 //!
-//! The view's non-UI half: [`build`] turns the vault index and `graph.json`
+//! The view's non-UI half: [`build()`] turns the vault index and `graph.json`
 //! into nodes and edges, [`layout`] runs the force simulation over them, and
 //! [`timelapse`] schedules how a graph animation brings nodes back. Rendering,
 //! zooming, panning, and dragging stay in the UI layer.

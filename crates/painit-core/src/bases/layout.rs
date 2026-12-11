@@ -6,7 +6,7 @@
 //! range and default here is observed — read two ways that agreed, off each
 //! registration's `options()` table (`plugin.getRegistrations()`) and off the
 //! file after driving the real "Configure view" page. The table is in
-//! [[Specification#Observed Bases write behavior, Obsidian 1.14.5 (installer build 1.13.7)]]:
+//! \[\[Specification#Observed Bases write behavior, Obsidian 1.14.5 (installer build 1.13.7)\]\]:
 //!
 //! | Layout | Key | Control | Values / range | Default |
 //! | --- | --- | --- | --- | --- |

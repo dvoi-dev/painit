@@ -633,7 +633,7 @@ fn months_of_millis(ms: f64) -> f64 {
     n as f64 + (millis_between(start, at) + frac) / span
 }
 
-/// The exact inverse of [`months_of_millis`]: what a Duration's own `months`
+/// The exact inverse of `months_of_millis`: what a Duration's own `months`
 /// and `years` components are worth. One month is January 1970 — 31 days — and
 /// twelve are 1970 — 365.
 pub fn months_to_millis(months: f64) -> f64 {

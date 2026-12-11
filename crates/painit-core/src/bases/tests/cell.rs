@@ -10,7 +10,7 @@
 //! each type. Where a reading is the oracle's `str` rather than a rendered
 //! cell it is marked, because `str` is `String(value.data)` and not
 //! `toString()` — see
-//! [[Specification#What building the evaluator settled, 2026-10-25]].
+//! \[\[Specification#What building the evaluator settled, 2026-10-25\]\].
 
 use std::sync::Arc;
 

@@ -6,7 +6,7 @@
 //! selections over it, and the undo/redo history. [`plan`] decides the edits
 //! Enter, Tab and Shift+Tab make, and [`lists`] reads the Markdown list and
 //! quote prefixes those plans continue.
-//! [`format`] decides what the formatting commands write, [`table`] finds
+//! [`mod@format`] decides what the formatting commands write, [`table`] finds
 //! and rewrites pipe tables, and [`vim`] is the modal key state machine.
 //!
 //! Nothing here depends on GPUI, the filesystem, or the platform layers, so

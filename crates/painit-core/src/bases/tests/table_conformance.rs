@@ -8,7 +8,7 @@
 //! `e11-cells` step is whole cells rendered in a real table and whose
 //! `e10-invalid` step is the three places a statement can fail). Where the raw
 //! run and
-//! [[Specification#Observed Bases write behavior, Obsidian 1.14.5 (installer build 1.13.7)]]
+//! \[\[Specification#Observed Bases write behavior, Obsidian 1.14.5 (installer build 1.13.7)\]\]
 //! disagree the run wins, and the test says so.
 //!
 //! The fixtures are the probe's own. `BadFilter.base`, `BadFormula.base` and

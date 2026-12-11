@@ -7,7 +7,7 @@
 //! even when the value is `true`. A statement that failed to parse renders
 //! empty; one whose evaluation failed renders the refusal as the cell's
 //! content. All three are observed — see
-//! [[Specification#Observed Bases write behavior, Obsidian 1.14.5 (installer build 1.13.7)]].
+//! \[\[Specification#Observed Bases write behavior, Obsidian 1.14.5 (installer build 1.13.7)\]\].
 //!
 //! **A cell's text is not always `toString()`.** The one trap in the raw run
 //! is that a step's `str` is `String(value.data)` rather than `toString()`, and

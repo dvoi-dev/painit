@@ -252,7 +252,7 @@ pub enum FileDiagnosticKind {
     SymlinkLoop,
     /// A symlink resolved outside the vault root.
     EscapedSymlink,
-    /// The directory tree exceeded [`MAX_SCAN_DEPTH`].
+    /// The directory tree exceeded `MAX_SCAN_DEPTH`.
     DepthLimit,
     /// Another filesystem error occurred for this individual entry.
     Io,
