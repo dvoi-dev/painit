@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest as _, Sha256};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::error::VaultError;
 
@@ -392,18 +393,27 @@ impl NoteContent {
         self.0.lines().nth(index)
     }
 
-    /// Returns a trimmed, single-line snippet of at most `max_chars` characters.
+    /// Returns a trimmed, single-line snippet of at most `max_chars` graphemes.
     ///
     /// Snippets longer than the limit are truncated and suffixed with `…`. The
     /// result is used by backlink panels and full-text search previews.
+    /// Truncation never splits a grapheme cluster, and a zero limit yields an
+    /// empty string (the ellipsis alone would exceed it).
     #[must_use]
     pub fn snippet(&self, line: u32, max_chars: usize) -> Option<String> {
         let trimmed = self.line(line)?.trim();
-        if trimmed.chars().count() <= max_chars {
+        if max_chars == 0 {
+            return Some(String::new());
+        }
+        let graphemes: Vec<&str> = trimmed.graphemes(true).collect();
+        if graphemes.len() <= max_chars {
             return Some(trimmed.to_owned());
         }
         let keep = max_chars.saturating_sub(1);
-        let mut snippet: String = trimmed.chars().take(keep).collect();
+        let mut snippet = String::new();
+        for grapheme in graphemes.iter().take(keep) {
+            snippet.push_str(grapheme);
+        }
         snippet.push('…');
         Some(snippet)
     }
@@ -726,7 +736,16 @@ mod tests {
         assert_eq!(content.line_count(), 3);
         assert_eq!(content.line(2), Some("  second line with more text  "));
         assert_eq!(content.snippet(2, 10).as_deref(), Some("second li…"));
+        assert_eq!(content.snippet(2, 0).as_deref(), Some(""));
         assert_eq!(content.line(0), None);
         assert_eq!(content.line(99), None);
+    }
+
+    #[test]
+    fn snippets_truncate_on_grapheme_boundaries() {
+        let content = NoteContent::new("👨‍👩‍👧‍👦 family\n");
+        assert_eq!(content.snippet(1, 10).as_deref(), Some("👨‍👩‍👧‍👦 family"));
+        assert_eq!(content.snippet(1, 2).as_deref(), Some("👨‍👩‍👧‍👦…"));
+        assert_eq!(content.snippet(1, 1).as_deref(), Some("…"));
     }
 }
