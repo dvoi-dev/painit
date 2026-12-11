@@ -89,3 +89,59 @@ pub(crate) fn read_bounded_string(path: &Path, max_bytes: u64) -> Result<String,
         source: io::Error::new(io::ErrorKind::InvalidData, error),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::{read_bounded_bytes, read_bounded_string};
+    use crate::error::PluginHostError;
+
+    #[test]
+    fn reads_regular_files_within_the_limit() {
+        let directory = TempDir::new().expect("temporary directory");
+        let path = directory.path().join("asset.bin");
+        fs::write(&path, b"hello").expect("asset should write");
+
+        assert_eq!(
+            read_bounded_bytes(&path, 5).expect("read"),
+            b"hello".to_vec()
+        );
+        assert_eq!(read_bounded_string(&path, 5).expect("read string"), "hello");
+    }
+
+    #[test]
+    fn rejects_files_above_the_limit() {
+        let directory = TempDir::new().expect("temporary directory");
+        let path = directory.path().join("asset.bin");
+        fs::write(&path, b"hello").expect("asset should write");
+
+        assert!(matches!(
+            read_bounded_bytes(&path, 4),
+            Err(PluginHostError::FileTooLarge { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinks_and_directories() {
+        use std::os::unix::fs::symlink;
+
+        let directory = TempDir::new().expect("temporary directory");
+        let target = directory.path().join("target.bin");
+        let link = directory.path().join("link.bin");
+        fs::write(&target, b"hello").expect("target should write");
+        symlink(&target, &link).expect("symlink should create");
+
+        assert!(matches!(
+            read_bounded_bytes(&link, 16),
+            Err(PluginHostError::Io { .. })
+        ));
+        assert!(matches!(
+            read_bounded_bytes(directory.path(), 16),
+            Err(PluginHostError::Io { .. })
+        ));
+    }
+}
