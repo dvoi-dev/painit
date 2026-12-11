@@ -318,8 +318,15 @@ mod tests {
     use gpui::IntoElement;
     use painit_core::{CommandId, DeclarativeUiNode, StackDirection, TextRole};
 
-    use super::{DeclarativeCallbacks, render_node};
+    use super::{DeclarativeCallbacks, RenderIds, render_node};
     use crate::theme::Theme;
+
+    #[test]
+    fn render_ids_are_unique_within_one_tree() {
+        let ids = RenderIds::default();
+        assert_ne!(ids.id("declarative-list"), ids.id("declarative-list"));
+        assert_ne!(ids.id("declarative-button"), ids.id("declarative-button"));
+    }
 
     #[test]
     fn valid_tree_renders_without_panicking() {

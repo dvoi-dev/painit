@@ -1105,6 +1105,22 @@ mod tests {
     }
 
     #[test]
+    fn reactivating_the_active_tab_does_not_record_history() {
+        let mut workspace = Workspace::new();
+        let alpha = workspace
+            .open_note(note("alpha.md"), "Alpha")
+            .expect("open alpha");
+
+        workspace.activate_tab(alpha).expect("reactivate alpha");
+        assert!(workspace.undo(), "open should still be undoable");
+        assert_eq!(
+            workspace.tabs().count(),
+            0,
+            "a no-op activation must not add a snapshot"
+        );
+    }
+
+    #[test]
     fn closing_a_pane_collapses_the_split() {
         let mut workspace = Workspace::new();
         let first = workspace
