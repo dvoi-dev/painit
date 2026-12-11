@@ -2247,6 +2247,14 @@ mod tests {
     struct MockBackend {
         deleted_folders: Mutex<Vec<String>>,
         renamed_folders: Mutex<Vec<(String, String)>>,
+        /// Number of upcoming `note_metadata` calls that report an existing file.
+        metadata_present_calls: Mutex<usize>,
+    }
+
+    impl MockBackend {
+        fn report_existing_metadata(&self, calls: usize) {
+            *self.metadata_present_calls.lock().unwrap() = calls;
+        }
     }
 
     #[derive(Debug)]
@@ -2317,7 +2325,23 @@ mod tests {
             _root: &Path,
             _path: &NotePath,
         ) -> Result<Option<NoteFileMetadata>, String> {
-            Ok(None)
+            let present = {
+                let mut remaining = self.metadata_present_calls.lock().unwrap();
+                if *remaining == 0 {
+                    false
+                } else {
+                    *remaining -= 1;
+                    true
+                }
+            };
+            if !present {
+                return Ok(None);
+            }
+            Ok(Some(NoteFileMetadata {
+                digest: ContentDigest::of(b"occupied"),
+                len: 8,
+                modified: None,
+            }))
         }
 
         fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, String> {
@@ -2453,6 +2477,24 @@ mod tests {
         session.open_note(beta.clone()).unwrap();
         session.open_note(other.clone()).unwrap();
         (backend, session, alpha, beta, other)
+    }
+
+    #[test]
+    fn conflict_copy_skips_an_unindexed_file_on_disk() {
+        let (backend, mut session, alpha, _beta, _other) = setup_folder_session();
+        assert!(session.set_note_content(&alpha, "local draft".to_owned()));
+
+        // The first candidate exists on disk but not in the index. The next
+        // candidate must be used instead of overwriting it.
+        backend.report_existing_metadata(1);
+        let copy = session.save_conflict_copy(&alpha).expect("conflict copy");
+        let path = session
+            .index()
+            .and_then(|index| index.note(&copy))
+            .map(|note| note.path().as_str().to_owned())
+            .expect("copy should be indexed");
+        assert!(path.contains(".conflict-"), "{path}");
+        assert!(path.ends_with("-1.md"), "{path}");
     }
 
     #[test]
