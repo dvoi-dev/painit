@@ -17,7 +17,7 @@ toml = "0.8"
 wasmtime.workspace = true
 
 [dev-dependencies]
-tempfile = "3.27"
+tempfile.workspace = true
 wat = "=1.263.0"
 
 [lints]
