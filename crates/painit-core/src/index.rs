@@ -934,6 +934,10 @@ impl VaultIndex {
     /// Recomputes link resolutions and backlinks for `entry`.
     fn resolve_outgoing(&mut self, entry: &mut IndexedNote) {
         let mut resolved = Vec::with_capacity(entry.links.len());
+        let link_lines: BTreeSet<u32> = entry.links.iter().map(|link| link.line).collect();
+        let snippets = entry
+            .content
+            .snippets_for_lines(&link_lines, BACKLINK_SNIPPET_CHARS);
         for link in &entry.links {
             let target = if link.target.trim().is_empty() {
                 if link.heading.is_some() {
@@ -950,7 +954,11 @@ impl VaultIndex {
                     self.backlinks
                         .entry(target_id.clone())
                         .or_default()
-                        .push(make_backlink(entry, link));
+                        .push(make_backlink(
+                            entry,
+                            link,
+                            snippets.get(&link.line).cloned().unwrap_or_default(),
+                        ));
                     for key in &keys {
                         self.resolved_by_key
                             .entry(key.clone())
@@ -1460,15 +1468,12 @@ fn normalize_tag(tag: &str) -> String {
 }
 
 /// Builds a backlink record for one resolved link.
-fn make_backlink(entry: &IndexedNote, link: &WikiLink) -> Backlink {
+fn make_backlink(entry: &IndexedNote, link: &WikiLink, snippet: String) -> Backlink {
     Backlink {
         source: entry.id.clone(),
         source_path: entry.path.clone(),
         line: link.line,
-        snippet: entry
-            .content
-            .snippet(link.line, BACKLINK_SNIPPET_CHARS)
-            .unwrap_or_default(),
+        snippet,
         heading: link.heading.clone(),
         block_id: link.block_id().map(str::to_owned),
         embed: link.embed,
