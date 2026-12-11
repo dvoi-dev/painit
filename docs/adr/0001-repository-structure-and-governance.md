@@ -7,7 +7,7 @@
 
 ## Context
 
-**painit** (`dvoi-dev/dvoix`) is a new pure-Rust desktop application starting from a clean repository. Without explicit structural boundaries, documentation standards, and automated lint gates established up front, multi-contributor and AI-assisted development tends to accumulate inconsistent conventions, entangled UI/domain dependencies, silent panics, and unreviewed framework lock-in.
+**painit** (`dvoi-dev/painit`) is a new pure-Rust desktop application starting from a clean repository. Without explicit structural boundaries, documentation standards, and automated lint gates established up front, multi-contributor and AI-assisted development tends to accumulate inconsistent conventions, entangled UI/domain dependencies, silent panics, and unreviewed framework lock-in.
 
 Before writing application code or creating `Cargo.toml`, the project needs an authoritative baseline for repository layout, language, Rust engineering standards, and decision-making workflow.
 
