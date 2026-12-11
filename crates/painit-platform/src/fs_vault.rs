@@ -1324,6 +1324,33 @@ mod portable_fs {
             })
     }
 
+    #[cfg(windows)]
+    fn rename_with_precheck(source: &Path, target: &Path) -> io::Result<()> {
+        use std::os::windows::ffi::OsStrExt as _;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+        fn wide(path: &Path) -> Vec<u16> {
+            path.as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        }
+
+        let source = wide(source);
+        let target = wide(target);
+        // MOVEFILE_REPLACE_EXISTING is deliberately omitted, so the call fails
+        // instead of overwriting a file created after the index was read.
+        // SAFETY: both pointers reference NUL-terminated UTF-16 buffers that
+        // stay alive for the duration of the call.
+        let result = unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), 0) };
+        if result == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    #[cfg(not(windows))]
     fn rename_with_precheck(source: &Path, target: &Path) -> io::Result<()> {
         // `std::fs::rename` replaces an existing destination on platforms
         // without a safe no-replace wrapper. The pre-check is best effort.
