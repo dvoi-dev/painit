@@ -1341,7 +1341,8 @@ mod portable_fs {
         // MOVEFILE_REPLACE_EXISTING is deliberately omitted, so the call fails
         // instead of overwriting a file created after the index was read.
         // SAFETY: both pointers reference NUL-terminated UTF-16 buffers that
-        // stay alive for the duration of the call.
+        // stay alive for the duration of the call. Miri cannot execute Windows
+        // Win32 FFI calls; verified via `cargo check --target x86_64-pc-windows-gnu`.
         let result = unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), 0) };
         if result == 0 {
             Err(io::Error::last_os_error())
@@ -1374,26 +1375,17 @@ use portable_fs::{
     storage_write,
 };
 
-/// Creates a folder inside a vault, rejecting absolute paths and traversal.
+/// Creates a folder inside a vault, rejecting absolute paths, traversal, and
+/// internal directories.
 ///
 /// # Errors
 ///
-/// Returns [`PlatformError::VaultPathEscape`] when the target escapes the vault,
-/// [`PlatformError::InvalidVaultRoot`] for a bad root, or
-/// [`PlatformError::Io`] when the directory cannot be created.
+/// Returns [`PlatformError::VaultPathEscape`] when the target escapes the vault
+/// or names an internal directory, [`PlatformError::InvalidVaultRoot`] for a bad
+/// root, or [`PlatformError::Io`] when the directory cannot be created.
 pub fn create_folder(root: &Path, relative: &str) -> Result<(), PlatformError> {
     let layout = VaultLayout::new(root)?;
-    let candidate = Path::new(relative);
-    if relative.is_empty()
-        || candidate.is_absolute()
-        || candidate
-            .components()
-            .any(|component| !matches!(component, std::path::Component::Normal(_)))
-    {
-        return Err(PlatformError::VaultPathEscape {
-            path: candidate.to_path_buf(),
-        });
-    }
+    let candidate = validate_folder_relative(relative)?;
     let target = layout.root().join(candidate);
     layout.ensure_inside(&target)?;
     fs::create_dir_all(&target).map_err(|error| PlatformError::io("create vault folder", &error))
@@ -1411,10 +1403,10 @@ fn validate_folder_relative(relative: &str) -> Result<&Path, PlatformError> {
             path: candidate.to_path_buf(),
         });
     }
-    if let Some(std::path::Component::Normal(first)) = candidate.components().next()
-        && let Some(name) = first.to_str()
-        && is_internal_directory_name(name)
-    {
+    if candidate.components().any(|component| {
+        matches!(component, std::path::Component::Normal(segment)
+            if segment.to_str().is_some_and(is_internal_directory_name))
+    }) {
         return Err(PlatformError::VaultPathEscape {
             path: candidate.to_path_buf(),
         });
@@ -1701,6 +1693,14 @@ mod tests {
         ));
         assert!(matches!(
             delete_folder(root, ".painit"),
+            Err(crate::PlatformError::VaultPathEscape { .. })
+        ));
+        assert!(matches!(
+            create_folder(root, "notes/.git"),
+            Err(crate::PlatformError::VaultPathEscape { .. })
+        ));
+        assert!(matches!(
+            delete_folder(root, "notes/.GIT"),
             Err(crate::PlatformError::VaultPathEscape { .. })
         ));
         assert!(root.join(".painit/plugins").is_dir());

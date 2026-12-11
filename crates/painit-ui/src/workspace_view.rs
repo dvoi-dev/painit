@@ -7995,6 +7995,10 @@ impl WorkspaceView {
             render_input,
         };
         div()
+            .id(SharedString::from(format!(
+                "plugin-panel-{}",
+                panel.plugin.as_str()
+            )))
             .flex()
             .flex_col()
             .gap(px(6.0))

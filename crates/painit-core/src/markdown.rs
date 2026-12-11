@@ -883,7 +883,8 @@ fn parse_callout_header(line: &str) -> Option<CalloutHeader> {
     })
 }
 
-/// Returns the text after an opening `%%` when a line starts a block comment.
+/// Counts leading indentation columns using `CommonMark` tab stops and returns
+/// the unindented remainder of `line`.
 fn leading_indent(line: &str) -> (usize, &str) {
     let mut columns = 0usize;
     let mut index = 0usize;

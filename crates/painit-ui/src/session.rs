@@ -1009,7 +1009,9 @@ impl Session {
             if !indexed && !on_disk {
                 break;
             }
-            counter = counter.saturating_add(1);
+            counter = counter
+                .checked_add(1)
+                .ok_or_else(|| SessionError::Backend("too many conflict copies".to_owned()))?;
             let candidate = format!("{stem}-{counter}");
             copy_path = path.with_file_stem(&candidate)?;
         }
