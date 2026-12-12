@@ -6,7 +6,7 @@
 //! (`tools/obsidian-probe/results/2026-10-25-bases-expr.json`, steps
 //! `e06-values`, `e09-globals`, `e17-case-and-namespaces`) or from the reading
 //! of it in
-//! [[Specification#Observed Bases expression language, Obsidian 1.14.5 (installer build 1.13.7)]].
+//! \[\[Specification#Observed Bases expression language, Obsidian 1.14.5 (installer build 1.13.7)\]\].
 
 use crate::bases::{FileData, LinkValue, SimpleContext, Value, eval_str, matches_filter};
 use indexmap::IndexMap;

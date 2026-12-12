@@ -107,6 +107,10 @@ fn duplicate_plugin_ids_keep_the_first_discovery() {
     let report = discover(&[directory.path().to_path_buf()]);
 
     assert_eq!(report.plugins().len(), 1);
+    assert!(
+        report.plugins()[0].directory().ends_with("a"),
+        "the lexicographically first directory should win"
+    );
     assert_eq!(report.diagnostics().len(), 1);
     assert!(
         report.diagnostics()[0]

@@ -32,6 +32,17 @@ use crate::error::PlatformError;
 /// scanned as notes.
 const INTERNAL_DIRECTORIES: [&str; 2] = [".git", ".painit"];
 
+/// Returns whether `name` denotes an application-internal directory.
+///
+/// The scanner, folder validation, and watcher all use this one predicate so
+/// membership cannot diverge between platforms or code paths.
+#[must_use]
+pub(crate) fn is_internal_directory_name(name: &str) -> bool {
+    INTERNAL_DIRECTORIES
+        .iter()
+        .any(|internal| name.eq_ignore_ascii_case(internal))
+}
+
 /// Maximum directory nesting depth accepted by the scanner.
 ///
 /// The limit is defence in depth against pathological trees; symlink cycles are
@@ -241,7 +252,7 @@ pub enum FileDiagnosticKind {
     SymlinkLoop,
     /// A symlink resolved outside the vault root.
     EscapedSymlink,
-    /// The directory tree exceeded [`MAX_SCAN_DEPTH`].
+    /// The directory tree exceeded `MAX_SCAN_DEPTH`.
     DepthLimit,
     /// Another filesystem error occurred for this individual entry.
     Io,
@@ -521,10 +532,7 @@ impl FsVault {
         };
 
         if is_dir {
-            if INTERNAL_DIRECTORIES
-                .iter()
-                .any(|internal| name.eq_ignore_ascii_case(internal))
-            {
+            if is_internal_directory_name(name) {
                 return;
             }
             // Only symlinked directories can alias another subtree, so a plain
@@ -1111,7 +1119,7 @@ use unix_fs::{
 #[cfg(not(unix))]
 mod portable_fs {
     use std::fs;
-    use std::io::{self, Write as _};
+    use std::io::{self, Read as _, Write as _};
     use std::path::{Path, PathBuf};
 
     use painit_core::{ContentDigest, NoteFileMetadata, NotePath, VaultError};
@@ -1287,12 +1295,19 @@ mod portable_fs {
     ) -> Result<NoteFileMetadata, VaultError> {
         let target = target_path(root, path);
         verify_inside(root, &target, DirOpenMode::ExistingOnly)?;
-        let metadata = fs::metadata(&target)
+        let mut file = fs::File::open(&target)
+            .map_err(|error| super::vault_io_for_path(target.clone(), error))?;
+        // Read metadata from the open handle so an atomic save between two
+        // path lookups cannot produce a torn length/digest pair.
+        let metadata = file
+            .metadata()
             .map_err(|error| super::vault_io_for_path(target.clone(), error))?;
         if !metadata.is_file() {
             return Err(wrong_file_type(&target));
         }
-        let bytes = fs::read(&target).map_err(|error| super::vault_io_for_path(target, error))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(|error| super::vault_io_for_path(target, error))?;
         Ok(NoteFileMetadata {
             digest: ContentDigest::of(&bytes),
             len: metadata.len(),
@@ -1309,6 +1324,34 @@ mod portable_fs {
             })
     }
 
+    #[cfg(windows)]
+    fn rename_with_precheck(source: &Path, target: &Path) -> io::Result<()> {
+        use std::os::windows::ffi::OsStrExt as _;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+        fn wide(path: &Path) -> Vec<u16> {
+            path.as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        }
+
+        let source = wide(source);
+        let target = wide(target);
+        // MOVEFILE_REPLACE_EXISTING is deliberately omitted, so the call fails
+        // instead of overwriting a file created after the index was read.
+        // SAFETY: both pointers reference NUL-terminated UTF-16 buffers that
+        // stay alive for the duration of the call. Miri cannot execute Windows
+        // Win32 FFI calls; verified via `cargo check --target x86_64-pc-windows-gnu`.
+        let result = unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), 0) };
+        if result == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    #[cfg(not(windows))]
     fn rename_with_precheck(source: &Path, target: &Path) -> io::Result<()> {
         // `std::fs::rename` replaces an existing destination on platforms
         // without a safe no-replace wrapper. The pre-check is best effort.
@@ -1332,26 +1375,17 @@ use portable_fs::{
     storage_write,
 };
 
-/// Creates a folder inside a vault, rejecting absolute paths and traversal.
+/// Creates a folder inside a vault, rejecting absolute paths, traversal, and
+/// internal directories.
 ///
 /// # Errors
 ///
-/// Returns [`PlatformError::VaultPathEscape`] when the target escapes the vault,
-/// [`PlatformError::InvalidVaultRoot`] for a bad root, or
-/// [`PlatformError::Io`] when the directory cannot be created.
+/// Returns [`PlatformError::VaultPathEscape`] when the target escapes the vault
+/// or names an internal directory, [`PlatformError::InvalidVaultRoot`] for a bad
+/// root, or [`PlatformError::Io`] when the directory cannot be created.
 pub fn create_folder(root: &Path, relative: &str) -> Result<(), PlatformError> {
     let layout = VaultLayout::new(root)?;
-    let candidate = Path::new(relative);
-    if relative.is_empty()
-        || candidate.is_absolute()
-        || candidate
-            .components()
-            .any(|component| !matches!(component, std::path::Component::Normal(_)))
-    {
-        return Err(PlatformError::VaultPathEscape {
-            path: candidate.to_path_buf(),
-        });
-    }
+    let candidate = validate_folder_relative(relative)?;
     let target = layout.root().join(candidate);
     layout.ensure_inside(&target)?;
     fs::create_dir_all(&target).map_err(|error| PlatformError::io("create vault folder", &error))
@@ -1369,10 +1403,10 @@ fn validate_folder_relative(relative: &str) -> Result<&Path, PlatformError> {
             path: candidate.to_path_buf(),
         });
     }
-    if let Some(std::path::Component::Normal(first)) = candidate.components().next()
-        && let Some(name) = first.to_str()
-        && INTERNAL_DIRECTORIES.contains(&name)
-    {
+    if candidate.components().any(|component| {
+        matches!(component, std::path::Component::Normal(segment)
+            if segment.to_str().is_some_and(is_internal_directory_name))
+    }) {
         return Err(PlatformError::VaultPathEscape {
             path: candidate.to_path_buf(),
         });
@@ -1543,9 +1577,11 @@ mod tests {
     fn scanner_skips_internal_directories_and_reports_notes() {
         let directory = TempDir::new().expect("temporary vault");
         fs::create_dir_all(directory.path().join(".git")).expect(".git");
+        fs::create_dir_all(directory.path().join(".GIT")).expect(".GIT");
         fs::create_dir_all(directory.path().join(".painit/plugins")).expect(".painit");
         fs::create_dir_all(directory.path().join("notes")).expect("notes");
         fs::write(directory.path().join(".git/hidden.md"), "hidden").expect("hidden note");
+        fs::write(directory.path().join(".GIT/upper.md"), "upper").expect("upper note");
         fs::write(directory.path().join(".painit/plugins/plugin.md"), "plugin")
             .expect("plugin note");
         fs::write(directory.path().join("notes/alpha.md"), "alpha").expect("alpha");
@@ -1657,6 +1693,14 @@ mod tests {
         ));
         assert!(matches!(
             delete_folder(root, ".painit"),
+            Err(crate::PlatformError::VaultPathEscape { .. })
+        ));
+        assert!(matches!(
+            create_folder(root, "notes/.git"),
+            Err(crate::PlatformError::VaultPathEscape { .. })
+        ));
+        assert!(matches!(
+            delete_folder(root, "notes/.GIT"),
             Err(crate::PlatformError::VaultPathEscape { .. })
         ));
         assert!(root.join(".painit/plugins").is_dir());

@@ -13,6 +13,10 @@ use painit_core::{PathError, PlatformPaths as CorePlatformPaths};
 use crate::error::PlatformError;
 
 /// Concrete XDG, Windows, and macOS path resolver.
+///
+/// Directory lookups are intentionally live: each call re-reads the current
+/// environment, so a process that changes `XDG_*` variables sees the new roots
+/// rather than a stale snapshot taken at [`Self::detect`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PlatformPaths;
 

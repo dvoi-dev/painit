@@ -205,7 +205,11 @@ pub fn discover(roots: &[PathBuf]) -> DiscoveryReport {
             }
         };
 
-        for entry in entries.take(MAX_ENTRIES_PER_ROOT) {
+        // Directory iteration order is filesystem-dependent. Sorting before the
+        // cap makes both the selected subset and duplicate-plugin winners
+        // deterministic.
+        let mut directory_entries = Vec::new();
+        for entry in entries {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
@@ -216,6 +220,19 @@ pub fn discover(roots: &[PathBuf]) -> DiscoveryReport {
                     continue;
                 }
             };
+            directory_entries.push(entry);
+        }
+        directory_entries.sort_by_key(std::fs::DirEntry::path);
+        if directory_entries.len() > MAX_ENTRIES_PER_ROOT {
+            report.diagnostics.push(PluginDiagnostic {
+                path: root.clone(),
+                message: format!(
+                    "plugin discovery inspected only the first {MAX_ENTRIES_PER_ROOT} entries"
+                ),
+            });
+        }
+
+        for entry in directory_entries.into_iter().take(MAX_ENTRIES_PER_ROOT) {
             if seen.len() >= MAX_DISCOVERED_PLUGINS {
                 report.diagnostics.push(PluginDiagnostic {
                     path: root.clone(),

@@ -3,12 +3,12 @@
 //!
 //! Modelled on what Obsidian 1.14.5 was observed to do rather than on the
 //! published syntax, which is wrong in three places that matter: see
-//! [[Specification#Observed Bases write behavior, Obsidian 1.14.5 (installer build 1.13.7)]].
+//! \[\[Specification#Observed Bases write behavior, Obsidian 1.14.5 (installer build 1.13.7)\]\].
 //!
 //! A `.base` is **canonicalized, not preserved**. Obsidian rewrites the whole
 //! file from its parsed model on the close that follows an open, losing
 //! comments, quoting, flow style, CRLF and a BOM. So this model's job is not to
-//! remember the file's own shape, as [`crate::bases::canvas`] does; it is to hold
+//! remember the file's own shape, as [`crate::canvas`] does; it is to hold
 //! exactly what Obsidian's own serializer holds, in the order that serializer
 //! emits, so the bytes can be reproduced from the model alone.
 //!
@@ -203,7 +203,7 @@ pub struct View {
     pub limit: Option<u64>,
     /// Property id to summary name, in file order.
     pub summaries: IndexMap<String, String>,
-    /// Every key of the view that is not one of [`VIEW_FIELDS`], in file order.
+    /// Every key of the view that is not one of `VIEW_FIELDS`, in file order.
     ///
     /// Unlike the top level, these are appended **last**, which is where every
     /// layout key lives too (`rowHeight`, `columnSize`, `cardSize`, `image`,

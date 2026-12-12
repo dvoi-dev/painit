@@ -26,6 +26,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Install PyYAML for the repository-hygiene YAML gate
+        run: sudo apt-get update && sudo apt-get install -y python3-yaml
+
       - name: Run repository hygiene checks
         run: ./scripts/check-repo.sh
 

@@ -212,7 +212,28 @@ impl PluginHost {
                     field: "entry_point",
                     tier: "wasm",
                 })?;
-        let bytes = crate::io::read_bounded_bytes(entry, crate::io::WASM_MAX_BYTES)?;
+        // Validation confined the entry point, but the path is re-resolved here
+        // because a symlink can be swapped between discovery and load.
+        let canonical = std::fs::canonicalize(entry).map_err(|source| {
+            if source.kind() == std::io::ErrorKind::NotFound {
+                PluginHostError::EntryPointMissing {
+                    plugin: plugin.to_string(),
+                    entry: entry.to_string_lossy().into_owned(),
+                }
+            } else {
+                PluginHostError::Io {
+                    path: entry.to_path_buf(),
+                    source,
+                }
+            }
+        })?;
+        if !canonical.starts_with(descriptor.directory()) {
+            return Err(PluginHostError::EntryPointEscape {
+                plugin: plugin.to_string(),
+                entry: entry.to_string_lossy().into_owned(),
+            });
+        }
+        let bytes = crate::io::read_bounded_bytes(&canonical, crate::io::WASM_MAX_BYTES)?;
         let digest = ContentDigest::of(&bytes);
 
         let Some(cache) = &self.component_cache else {

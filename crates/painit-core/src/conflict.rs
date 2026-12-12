@@ -241,6 +241,7 @@ fn rewrite_note(
     }
 
     let target = to.link_target();
+    let old_path = NotePath::parse(from.as_str()).ok();
     let source = note.content().as_str();
     let mut rewritten = String::with_capacity(source.len());
     let mut replacements = Vec::new();
@@ -257,7 +258,7 @@ fn rewrite_note(
         match per_line.get(&line_number) {
             Some(links_on_line) => {
                 let (rewritten_line, mut edits) =
-                    rewrite_line(line, links_on_line, target, line_number)?;
+                    rewrite_line(line, links_on_line, target, old_path.as_ref(), line_number)?;
                 rewritten.push_str(&rewritten_line);
                 replacements.append(&mut edits);
             }
@@ -289,6 +290,7 @@ fn rewrite_line(
     line: &str,
     links: &[&WikiLink],
     target: &str,
+    old_path: Option<&NotePath>,
     line_number: u32,
 ) -> Option<(String, Vec<LinkReplacement>)> {
     let mut ordered = links.to_vec();
@@ -308,7 +310,7 @@ fn rewrite_line(
             return None;
         }
         rewritten.push_str(line.get(cursor..start)?);
-        let replacement = render_link(link, target);
+        let replacement = render_link(link, target, old_path);
         let old = line.get(start..end)?;
         replacements.push(LinkReplacement {
             line: line_number,
@@ -324,7 +326,7 @@ fn rewrite_line(
 }
 
 /// Renders a link with a new target while preserving its other components.
-fn render_link(link: &WikiLink, target: &str) -> String {
+fn render_link(link: &WikiLink, target: &str, old_path: Option<&NotePath>) -> String {
     let mut rendered = String::new();
     if link.embed {
         rendered.push('!');
@@ -338,9 +340,22 @@ fn render_link(link: &WikiLink, target: &str) -> String {
     if let Some(alias) = &link.alias {
         rendered.push('|');
         rendered.push_str(alias);
+    } else if old_path.is_some_and(|old_path| displays_title_or_alias(link, old_path)) {
+        // The link text was a title or alias, not a path or stem. Keep it as
+        // Obsidian does when the canonical target changes.
+        rendered.push('|');
+        rendered.push_str(link.target.trim());
     }
     rendered.push_str("]]");
     rendered
+}
+
+/// Returns whether `link` named the note by title or alias rather than by path.
+fn displays_title_or_alias(link: &WikiLink, old_path: &NotePath) -> bool {
+    let target = link.target.trim();
+    !target.eq_ignore_ascii_case(old_path.link_target())
+        && !target.eq_ignore_ascii_case(old_path.file_stem())
+        && !target.eq_ignore_ascii_case(old_path.as_str())
 }
 
 #[cfg(test)]
@@ -413,6 +428,27 @@ mod tests {
              Unrelated [[other]].\n"
         );
         assert_eq!(update.replacements.first().map(|r| r.line), Some(1));
+    }
+
+    #[test]
+    fn title_and_alias_links_keep_their_display_text() {
+        let mut index = VaultIndex::new();
+        let target = insert(&mut index, "notes/old.md", "# Old Title\n");
+        insert(
+            &mut index,
+            "source.md",
+            "See [[Old Title]], [[Old Title#Section]], and [[old|Custom]].\n",
+        );
+
+        let to = NotePath::parse("archive/new.md").expect("path");
+        let plan = plan_rename(&index, &target, &to).expect("plan");
+        let update = plan
+            .update_for(&NoteId::new("source.md").expect("id"))
+            .expect("source update");
+        assert_eq!(
+            update.rewritten.as_str(),
+            "See [[archive/new|Old Title]], [[archive/new#Section|Old Title]], and [[archive/new|Custom]].\n"
+        );
     }
 
     #[test]
@@ -496,7 +532,7 @@ mod tests {
             span: LinkSpan { start: 4, end: 7 },
             embed: false,
         };
-        assert!(rewrite_line(source_line, &[&wiki], "new", 1).is_none());
+        assert!(rewrite_line(source_line, &[&wiki], "new", None, 1).is_none());
     }
 
     #[test]
@@ -511,6 +547,6 @@ mod tests {
             span: LinkSpan { start: 0, end: 99 },
             embed: false,
         };
-        assert!(rewrite_line(source_line, &[&wiki], "new", 1).is_none());
+        assert!(rewrite_line(source_line, &[&wiki], "new", None, 1).is_none());
     }
 }

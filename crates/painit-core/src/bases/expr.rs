@@ -21,7 +21,8 @@
 //!
 //! Two things the grammar does not show, both observed:
 //!
-//! - `&&` and `||` build a [`Expr::Comparison`] node, not a node of their own.
+//! - `&&` and `||` build an [`Expr::Binary`] node whose operator is
+//!   [`BinaryOp::And`] or [`BinaryOp::Or`], not a node of their own.
 //!   Obsidian's tree carries all eight operators under one `comparison` type.
 //! - A `-` in front of a number literal is folded into the literal, so
 //!   `-1 + 2` has a `primitive -1` on its left and only `- a` becomes a

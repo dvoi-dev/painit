@@ -222,6 +222,45 @@ impl Default for PluginLimits {
     }
 }
 
+impl PluginLimits {
+    /// Rejects zero budgets that would make every plugin call fail obscurely.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError::InvalidLimits`] for a zero fuel, memory,
+    /// instance, table, epoch, host-op, scan, or cumulative-fuel budget.
+    pub fn validate(&self) -> Result<(), PluginHostError> {
+        let zero = |name: &str| PluginHostError::InvalidLimits {
+            reason: format!("`{name}` must be greater than zero"),
+        };
+        if self.fuel == 0 {
+            return Err(zero("fuel"));
+        }
+        if self.max_memory_bytes == 0 {
+            return Err(zero("max_memory_bytes"));
+        }
+        if self.max_instances == 0 {
+            return Err(zero("max_instances"));
+        }
+        if self.max_table_elements == 0 {
+            return Err(zero("max_table_elements"));
+        }
+        if self.epoch_deadline == 0 {
+            return Err(zero("epoch_deadline"));
+        }
+        if self.max_host_ops_per_call == 0 {
+            return Err(zero("max_host_ops_per_call"));
+        }
+        if self.max_query_scan_bytes_per_call == 0 {
+            return Err(zero("max_query_scan_bytes_per_call"));
+        }
+        if self.max_cumulative_fuel == Some(0) {
+            return Err(zero("max_cumulative_fuel"));
+        }
+        Ok(())
+    }
+}
+
 /// Diagnostics level emitted through the WIT host import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
@@ -583,6 +622,7 @@ impl WasmPlugin {
         limits: PluginLimits,
     ) -> Result<Self, PluginHostError> {
         let plugin_id = descriptor.id().clone();
+        limits.validate()?;
         if grant.plugin != plugin_id {
             return Err(PluginHostError::InvalidManifest {
                 plugin: plugin_id.to_string(),
@@ -698,9 +738,14 @@ impl WasmPlugin {
     /// # Errors
     ///
     /// Returns [`PluginHostError`] when the plugin is quarantined, traps, or
-    /// reports a capability violation.
+    /// reports a capability violation or non-zero status. A failed init
+    /// quarantines the instance so a half-initialized plugin stays uncallable.
     pub fn init(&mut self) -> Result<(), PluginHostError> {
-        self.invoke_status("init", |store, bindings| bindings.call_init(store))
+        let result = self.invoke_status("init", |store, bindings| bindings.call_init(store));
+        if let Err(error) = &result {
+            self.quarantine(error);
+        }
+        result
     }
 
     /// Calls the plugin's `run-command` export.
@@ -762,6 +807,15 @@ impl WasmPlugin {
     /// [`PluginHostError::OversizedOutput`] limits.
     pub fn transform_markdown(&mut self, source: &str) -> Result<String, PluginHostError> {
         self.require_capability(Capability::MarkdownTransform)?;
+        // Reject host-side input before invoking. Letting an oversized note
+        // enter the shim only to trap or exhaust memory would quarantine the
+        // plugin for a condition it did not cause.
+        ensure_input_size(
+            &self.plugin_id,
+            "markdown",
+            source.len(),
+            MAX_PLUGIN_NOTE_BYTES,
+        )?;
         let output = self.invoke("transform-markdown", |store, bindings| {
             bindings.call_transform_markdown(store, source)
         })?;
@@ -900,6 +954,10 @@ impl WasmPlugin {
     }
 
     /// Converts a numeric WIT status into a host result.
+    ///
+    /// A non-zero status is surfaced as [`PluginHostError::PluginStatus`];
+    /// callers decide whether that fault is recoverable. Traps and budget
+    /// exhaustion already quarantine through [`Self::invoke`].
     fn invoke_status<F>(&mut self, stage: &'static str, call: F) -> Result<(), PluginHostError>
     where
         F: FnOnce(&mut Store<PluginState>, &bindings::Plugin) -> wasmtime::Result<u32>,
@@ -1049,6 +1107,25 @@ fn ensure_output_size(
     }
 }
 
+/// Rejects host input larger than a plugin is allowed to receive.
+fn ensure_input_size(
+    plugin: &PluginId,
+    kind: &'static str,
+    found: usize,
+    max: usize,
+) -> Result<(), PluginHostError> {
+    if found > max {
+        Err(PluginHostError::OversizedInput {
+            plugin: plugin.clone(),
+            kind,
+            found,
+            max,
+        })
+    } else {
+        Ok(())
+    }
+}
+
 /// Panel payload decoded from a plugin's `render-panel` export.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1080,8 +1157,9 @@ mod tests {
 
     use super::{
         MAX_PLUGIN_DIAGNOSTIC_BYTES, MAX_PLUGIN_MARKDOWN_BYTES, MAX_PLUGIN_NOTE_BYTES,
-        MAX_PLUGIN_PANEL_BYTES, MAX_PLUGIN_RETAINED_BYTES, MAX_PLUGIN_STRING_BYTES, PluginState,
-        STATUS_DENIED, STATUS_INVALID, STATUS_OK, decode_panel, ensure_output_size,
+        MAX_PLUGIN_PANEL_BYTES, MAX_PLUGIN_RETAINED_BYTES, MAX_PLUGIN_STRING_BYTES, PluginLimits,
+        PluginState, STATUS_DENIED, STATUS_INVALID, STATUS_OK, decode_panel, ensure_input_size,
+        ensure_output_size,
     };
     use crate::error::PluginHostError;
     use painit_core::{Capability, CapabilitySet, ContentDigest, DeclarativeUiNode, PluginId};
@@ -1094,6 +1172,37 @@ mod tests {
             CapabilitySet::new(capabilities.iter().copied()),
             StoreLimitsBuilder::new().build(),
         )
+    }
+
+    #[test]
+    fn zero_plugin_limits_are_rejected() {
+        assert!(PluginLimits::default().validate().is_ok());
+        let mut limits = PluginLimits {
+            fuel: 0,
+            ..PluginLimits::default()
+        };
+        assert!(matches!(
+            limits.validate(),
+            Err(PluginHostError::InvalidLimits { .. })
+        ));
+        limits = PluginLimits {
+            max_cumulative_fuel: Some(0),
+            ..PluginLimits::default()
+        };
+        assert!(matches!(
+            limits.validate(),
+            Err(PluginHostError::InvalidLimits { .. })
+        ));
+    }
+
+    #[test]
+    fn oversized_plugin_input_is_rejected_before_invocation() {
+        let plugin = PluginId::new("com.example.test").expect("valid plugin id");
+        assert!(ensure_input_size(&plugin, "markdown", 8, 16).is_ok());
+        assert!(matches!(
+            ensure_input_size(&plugin, "markdown", 17, 16),
+            Err(PluginHostError::OversizedInput { .. })
+        ));
     }
 
     #[test]

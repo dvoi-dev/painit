@@ -12,7 +12,7 @@
 //! AST and lose the file's own bytes.
 //!
 //! Three behaviours are observed and belong here rather than in the view (see
-//! [[Specification#Observed Bases write behavior, Obsidian 1.14.5 (installer build 1.13.7)]]):
+//! \[\[Specification#Observed Bases write behavior, Obsidian 1.14.5 (installer build 1.13.7)\]\]):
 //!
 //! - A filter that fails — to parse or to evaluate — **silently empties the
 //!   view**: no rows, no banner, no notice.

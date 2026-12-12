@@ -17,7 +17,7 @@
 //! layout: there is no placeholder to swap in while a background task runs.
 //! The work is bounded instead: every diagram, width and theme is cached in
 //! `painit-rich`, so a frame lays out only diagrams it has not seen and a
-//! note's whole set costs one pass. [`render`] is also public so a caller may
+//! note's whole set costs one pass. `render` is also public so a caller may
 //! warm the cache from `App::background_executor` while a note is parsed.
 
 #![allow(

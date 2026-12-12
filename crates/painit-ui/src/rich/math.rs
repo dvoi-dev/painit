@@ -2,7 +2,7 @@
 //!
 //! Adapted from Scoria (MIT, Copyright (c) 2026 ragtux),
 //! `crates/scoria/src/math.rs`. The display-list painter and the shaped-text
-//! overlay are Scoria's; the typesetting call takes a [`FormulaStyle`] rather
+//! overlay are Scoria's; the typesetting call takes a `FormulaStyle` rather
 //! than a boolean, the image placement uses this GPUI revision's
 //! `paint_image(bounds, image_bounds, …)` signature, and the casting is
 //! narrowed to helpers for the `painit` lint floor.
@@ -18,9 +18,9 @@
 //!
 //! Inline math sits inside shaped text, and GPUI shapes text only: there is no
 //! room in a line for an element. So an inline formula is laid out as a run of
-//! no-break spaces exactly as wide as it needs ([`SpaceWidths::placeholder`]),
+//! no-break spaces exactly as wide as it needs (`SpaceWidths`),
 //! which wraps and selects like text, and the formula is painted over the run
-//! afterwards ([`Overlay`] or [`paint_inline`]). Figure space, no-break space
+//! afterwards (`Overlay` or `paint_inline`). Figure space, no-break space
 //! and narrow no-break space are the three widths; the run overshoots the
 //! formula by less than the narrowest of them and the formula is centred in
 //! the difference.

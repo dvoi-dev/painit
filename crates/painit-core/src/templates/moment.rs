@@ -85,7 +85,7 @@ pub fn format(format: &str, at: &Stamp) -> String {
     out
 }
 
-/// Returns the tokens in `format` that [`format`] cannot render, in the order
+/// Returns the tokens in `format` that [`format()`] cannot render, in the order
 /// they appear. A caller with an empty list can trust what it gets back.
 #[must_use]
 pub fn unsupported_tokens(format: &str) -> Vec<String> {

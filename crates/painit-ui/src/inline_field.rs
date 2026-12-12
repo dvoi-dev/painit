@@ -4,9 +4,9 @@
 //! Obsidian has two of these and they behave alike: the view header's
 //! `.view-header-title`, editable in its resting state, and the file tree's
 //! `.nav-file-title-content`, which F2 makes `contenteditable` (see
-//! [[Specification#The view-header title is an inline rename field]] and
-//! [[Specification#The 2026-10-25 pass: real drags, and the inline rename
-//! committed]]). A caret sits in running text, typing edits the name while
+//! \[\[Specification#The view-header title is an inline rename field\]\] and
+//! \[\[Specification#The 2026-10-25 pass: real drags, and the inline rename
+//! committed\]\]). A caret sits in running text, typing edits the name while
 //! the file keeps its old one, Enter commits and Escape abandons.
 //!
 //! [`TitleField`] is the text model both share. This is everything above it

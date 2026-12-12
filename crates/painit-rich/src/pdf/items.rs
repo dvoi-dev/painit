@@ -63,7 +63,7 @@ pub struct TextItem {
 
 impl TextItem {
     /// The item's box, `[left, top, right, bottom]` in points: its
-    /// characters' extent, from [`ASCENT`] of the size above the baseline to
+    /// characters' extent, from `ASCENT` of the size above the baseline to
     /// the rest below it. An empty item has no width.
     pub fn bounds(&self) -> [f32; 4] {
         let top = self.baseline - self.size * ASCENT;

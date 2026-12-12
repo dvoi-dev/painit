@@ -4,12 +4,14 @@
 //! note paths are always vault-relative, normalized, and free of `..` traversal,
 //! and content digests are stable SHA-256 values of the exact UTF-8 bytes.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest as _, Sha256};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::error::VaultError;
 
@@ -392,21 +394,61 @@ impl NoteContent {
         self.0.lines().nth(index)
     }
 
-    /// Returns a trimmed, single-line snippet of at most `max_chars` characters.
+    /// Returns a trimmed, single-line snippet of at most `max_chars` graphemes.
     ///
     /// Snippets longer than the limit are truncated and suffixed with `…`. The
     /// result is used by backlink panels and full-text search previews.
+    /// Truncation never splits a grapheme cluster, and a zero limit yields an
+    /// empty string (the ellipsis alone would exceed it).
     #[must_use]
     pub fn snippet(&self, line: u32, max_chars: usize) -> Option<String> {
-        let trimmed = self.line(line)?.trim();
-        if trimmed.chars().count() <= max_chars {
-            return Some(trimmed.to_owned());
-        }
-        let keep = max_chars.saturating_sub(1);
-        let mut snippet: String = trimmed.chars().take(keep).collect();
-        snippet.push('…');
-        Some(snippet)
+        self.line(line)
+            .map(|line| snippet_from_line(line, max_chars))
     }
+
+    /// Returns snippets for the requested one-based lines in a single pass.
+    ///
+    /// Backlink extraction can request many lines from one note; this avoids
+    /// rescanning the content from the start for every line.
+    #[must_use]
+    pub fn snippets_for_lines(
+        &self,
+        lines: &BTreeSet<u32>,
+        max_chars: usize,
+    ) -> BTreeMap<u32, String> {
+        let mut snippets = BTreeMap::new();
+        if lines.is_empty() {
+            return snippets;
+        }
+        for (index, line) in self.0.lines().enumerate() {
+            let Ok(number) = u32::try_from(index.saturating_add(1)) else {
+                break;
+            };
+            if lines.contains(&number) {
+                snippets.insert(number, snippet_from_line(line, max_chars));
+            }
+        }
+        snippets
+    }
+}
+
+/// Trims and truncates one line to at most `max_chars` graphemes.
+fn snippet_from_line(line: &str, max_chars: usize) -> String {
+    let trimmed = line.trim();
+    if max_chars == 0 {
+        return String::new();
+    }
+    let graphemes: Vec<&str> = trimmed.graphemes(true).collect();
+    if graphemes.len() <= max_chars {
+        return trimmed.to_owned();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let mut snippet = String::new();
+    for grapheme in graphemes.iter().take(keep) {
+        snippet.push_str(grapheme);
+    }
+    snippet.push('…');
+    snippet
 }
 
 impl fmt::Display for NoteContent {
@@ -613,6 +655,8 @@ const fn hex_nibble(byte: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::{ContentDigest, Note, NoteContent, NoteId, NotePath};
     use crate::error::VaultError;
 
@@ -726,7 +770,31 @@ mod tests {
         assert_eq!(content.line_count(), 3);
         assert_eq!(content.line(2), Some("  second line with more text  "));
         assert_eq!(content.snippet(2, 10).as_deref(), Some("second li…"));
+        assert_eq!(content.snippet(2, 0).as_deref(), Some(""));
         assert_eq!(content.line(0), None);
         assert_eq!(content.line(99), None);
+    }
+
+    #[test]
+    fn snippets_truncate_on_grapheme_boundaries() {
+        let content = NoteContent::new("👨‍👩‍👧‍👦 family\n");
+        assert_eq!(content.snippet(1, 10).as_deref(), Some("👨‍👩‍👧‍👦 family"));
+        assert_eq!(content.snippet(1, 2).as_deref(), Some("👨‍👩‍👧‍👦…"));
+        assert_eq!(content.snippet(1, 1).as_deref(), Some("…"));
+    }
+
+    #[test]
+    fn snippets_for_lines_matches_individual_snippets() {
+        let content = NoteContent::new("first\nsecond line\nthird\n");
+        let lines = BTreeSet::from([1, 2, 3, 9]);
+        let snippets = content.snippets_for_lines(&lines, 6);
+        assert_eq!(snippets.get(&1).map(String::as_str), Some("first"));
+        assert_eq!(snippets.get(&3).map(String::as_str), Some("third"));
+        assert!(!snippets.contains_key(&9));
+        assert_eq!(
+            snippets.get(&2).map(String::as_str),
+            content.snippet(2, 6).as_deref()
+        );
+        assert!(content.snippets_for_lines(&BTreeSet::new(), 6).is_empty());
     }
 }

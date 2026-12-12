@@ -500,7 +500,8 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// Returns [`SessionError::Backend`] when the watcher cannot start.
+    /// A watcher failure is not fatal: diagnostics record that external change
+    /// watching is unavailable and the vault still opens.
     pub fn apply_snapshot(&mut self, snapshot: VaultSnapshot) -> Result<(), SessionError> {
         let root = snapshot.vault.root().to_path_buf();
         let feed = match self.backend.watch_vault(&root) {
@@ -993,12 +994,24 @@ impl Session {
         let stem = format!("{}.conflict-{seconds}", path.file_stem());
         let mut copy_path = path.with_file_stem(&stem)?;
         let mut counter = 0_u32;
-        while self
-            .vault
-            .as_ref()
-            .is_some_and(|context| context.index.contains_path(&copy_path))
-        {
-            counter = counter.saturating_add(1);
+        loop {
+            let indexed = self
+                .vault
+                .as_ref()
+                .is_some_and(|context| context.index.contains_path(&copy_path));
+            // The index can lag the disk, so a conflict copy must never reuse a
+            // path that already has an unindexed file.
+            let on_disk = self
+                .backend
+                .note_metadata(&root, &copy_path)
+                .map_err(SessionError::Backend)?
+                .is_some();
+            if !indexed && !on_disk {
+                break;
+            }
+            counter = counter
+                .checked_add(1)
+                .ok_or_else(|| SessionError::Backend("too many conflict copies".to_owned()))?;
             let candidate = format!("{stem}-{counter}");
             copy_path = path.with_file_stem(&candidate)?;
         }
@@ -1392,7 +1405,7 @@ impl Session {
                         .content(from)
                         .map(|source| NoteContent::new(source.to_owned()))
                 })
-                .unwrap_or_else(|| NoteContent::new("# Renamed\n"));
+                .ok_or_else(|| SessionError::NoteNotFound(from.clone()))?;
             let note = Note::new(new_path.clone(), content.clone());
             let document = Document::parse(content.as_str(), new_path.title());
             (note.id().clone(), document.title.clone(), (note, document))
@@ -2236,6 +2249,14 @@ mod tests {
     struct MockBackend {
         deleted_folders: Mutex<Vec<String>>,
         renamed_folders: Mutex<Vec<(String, String)>>,
+        /// Number of upcoming `note_metadata` calls that report an existing file.
+        metadata_present_calls: Mutex<usize>,
+    }
+
+    impl MockBackend {
+        fn report_existing_metadata(&self, calls: usize) {
+            *self.metadata_present_calls.lock().unwrap() = calls;
+        }
     }
 
     #[derive(Debug)]
@@ -2306,7 +2327,23 @@ mod tests {
             _root: &Path,
             _path: &NotePath,
         ) -> Result<Option<NoteFileMetadata>, String> {
-            Ok(None)
+            let present = {
+                let mut remaining = self.metadata_present_calls.lock().unwrap();
+                if *remaining == 0 {
+                    false
+                } else {
+                    *remaining -= 1;
+                    true
+                }
+            };
+            if !present {
+                return Ok(None);
+            }
+            Ok(Some(NoteFileMetadata {
+                digest: ContentDigest::of(b"occupied"),
+                len: 8,
+                modified: None,
+            }))
         }
 
         fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, String> {
@@ -2442,6 +2479,24 @@ mod tests {
         session.open_note(beta.clone()).unwrap();
         session.open_note(other.clone()).unwrap();
         (backend, session, alpha, beta, other)
+    }
+
+    #[test]
+    fn conflict_copy_skips_an_unindexed_file_on_disk() {
+        let (backend, mut session, alpha, _beta, _other) = setup_folder_session();
+        assert!(session.set_note_content(&alpha, "local draft".to_owned()));
+
+        // The first candidate exists on disk but not in the index. The next
+        // candidate must be used instead of overwriting it.
+        backend.report_existing_metadata(1);
+        let copy = session.save_conflict_copy(&alpha).expect("conflict copy");
+        let path = session
+            .index()
+            .and_then(|index| index.note(&copy))
+            .map(|note| note.path().as_str().to_owned())
+            .expect("copy should be indexed");
+        assert!(path.contains(".conflict-"), "{path}");
+        assert!(path.ends_with("-1.md"), "{path}");
     }
 
     #[test]

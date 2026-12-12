@@ -143,7 +143,7 @@ impl Keymap {
     ///
     /// Returns [`PluginHostError::InvalidDeclarative`] when `keymap:override` is
     /// not granted, a limit is exceeded, a chord is duplicated, or a command is
-    /// not one of [`BINDABLE_CORE_COMMANDS`].
+    /// not one of `BINDABLE_CORE_COMMANDS`.
     pub fn validate_with_capabilities(
         &self,
         plugin: &painit_core::PluginId,

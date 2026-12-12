@@ -256,10 +256,8 @@ fn links_resolve_backlinks_and_survive_a_rename() {
 
     // Apply the rename exactly as the desktop rename flow does: move the index
     // entry, then write the rewritten note content back through the index.
-    let beta_source = read(vault.path(), "Notes/Beta.md");
-    let beta_document = Document::parse(&beta_source, "Beta");
     index
-        .rename_note(&beta, &target, &beta_document)
+        .rename_note(&beta, &target)
         .expect("rename indexed note");
     let alpha_document = Document::parse(update.rewritten.as_str(), "Alpha");
     index

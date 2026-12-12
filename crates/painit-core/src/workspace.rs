@@ -4,6 +4,7 @@
 //! no rendering or I/O. Every mutating operation records a snapshot so the UI can
 //! offer undo/redo without duplicating layout logic.
 
+use std::collections::VecDeque;
 use std::fmt;
 
 use crate::error::WorkspaceError;
@@ -265,8 +266,8 @@ struct WorkspaceState {
 /// Bounded snapshot history with undo and redo stacks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditHistory<T> {
-    past: Vec<T>,
-    future: Vec<T>,
+    past: VecDeque<T>,
+    future: VecDeque<T>,
     limit: usize,
 }
 
@@ -277,8 +278,8 @@ impl<T> EditHistory<T> {
     #[must_use]
     pub const fn new(limit: usize) -> Self {
         Self {
-            past: Vec::new(),
-            future: Vec::new(),
+            past: VecDeque::new(),
+            future: VecDeque::new(),
             limit,
         }
     }
@@ -291,47 +292,47 @@ impl<T> EditHistory<T> {
             return;
         }
         if self.past.len() >= self.limit {
-            self.past.remove(0);
+            self.past.pop_front();
         }
-        self.past.push(state);
+        self.past.push_back(state);
         self.future.clear();
     }
 
     /// Restores the previous state, pushing `current` onto the redo stack.
     pub fn undo(&mut self, current: T) -> Option<T> {
-        let previous = self.past.pop()?;
-        self.future.push(current);
+        let previous = self.past.pop_back()?;
+        self.future.push_back(current);
         Some(previous)
     }
 
     /// Restores the next state, pushing `current` back onto the undo stack.
     pub fn redo(&mut self, current: T) -> Option<T> {
-        let next = self.future.pop()?;
-        self.past.push(current);
+        let next = self.future.pop_back()?;
+        self.past.push_back(current);
         Some(next)
     }
 
     /// Returns whether an undo snapshot is available.
     #[must_use]
-    pub const fn can_undo(&self) -> bool {
+    pub fn can_undo(&self) -> bool {
         !self.past.is_empty()
     }
 
     /// Returns whether a redo snapshot is available.
     #[must_use]
-    pub const fn can_redo(&self) -> bool {
+    pub fn can_redo(&self) -> bool {
         !self.future.is_empty()
     }
 
     /// Returns the number of undo snapshots retained.
     #[must_use]
-    pub const fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.past.len()
     }
 
     /// Returns whether no undo snapshots are retained.
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.past.is_empty()
     }
 
@@ -540,6 +541,13 @@ impl Workspace {
         let Some((pane_id, _)) = self.tab_location(tab) else {
             return Err(WorkspaceError::TabNotFound(tab));
         };
+        if self.focused == pane_id
+            && self
+                .pane(pane_id)
+                .is_some_and(|pane| pane.active == Some(tab))
+        {
+            return Ok(());
+        }
         self.checkpoint();
         let Some(pane) = find_pane_mut(&mut self.root, pane_id) else {
             return Err(WorkspaceError::PaneNotFound(pane_id));
@@ -710,11 +718,14 @@ impl Workspace {
 
     /// Closes a pane and collapses its parent split.
     ///
+    /// Returns the tabs that were in the closed pane so the caller can decide
+    /// what to do with unsaved drafts; the workspace itself does not save them.
+    ///
     /// # Errors
     ///
     /// Returns [`WorkspaceError::LastPane`] when only one pane remains and
     /// [`WorkspaceError::PaneNotFound`] when `pane` does not exist.
-    pub fn close_pane(&mut self, pane: PaneId) -> Result<(), WorkspaceError> {
+    pub fn close_pane(&mut self, pane: PaneId) -> Result<Vec<Tab>, WorkspaceError> {
         if self.root.as_leaf().is_some() {
             return Err(WorkspaceError::LastPane);
         }
@@ -727,14 +738,18 @@ impl Workspace {
             return Err(WorkspaceError::LastPane);
         }
 
-        self.checkpoint();
+        let tabs = self
+            .pane(pane)
+            .map_or_else(Vec::new, |pane| pane.tabs.clone());
+        let snapshot = self.snapshot();
         if !collapse_path(&mut self.root, &path) {
             return Err(WorkspaceError::PaneNotFound(pane));
         }
+        self.history.record(snapshot);
         if self.pane(self.focused).is_none() {
             self.focused = first_pane_id(&self.root).unwrap_or(self.focused);
         }
-        Ok(())
+        Ok(tabs)
     }
 
     /// Restores the previous workspace snapshot.
@@ -763,13 +778,13 @@ impl Workspace {
 
     /// Returns whether an undo snapshot is available.
     #[must_use]
-    pub const fn can_undo(&self) -> bool {
+    pub fn can_undo(&self) -> bool {
         self.history.can_undo()
     }
 
     /// Returns whether a redo snapshot is available.
     #[must_use]
-    pub const fn can_redo(&self) -> bool {
+    pub fn can_redo(&self) -> bool {
         self.history.can_redo()
     }
 
@@ -993,6 +1008,9 @@ fn replace_leaf_with_split(
     let Some(leaf_node) = find_leaf_node_mut(node, target) else {
         return false;
     };
+    if !matches!(leaf_node, PaneNode::Leaf(_)) {
+        return false;
+    }
     let PaneNode::Leaf(old) = std::mem::replace(leaf_node, PaneNode::Leaf(Pane::placeholder()))
     else {
         return false;
@@ -1013,6 +1031,9 @@ fn collapse_path(node: &mut PaneNode, path: &[bool]) -> bool {
     };
 
     if rest.is_empty() {
+        if !matches!(node, PaneNode::Split(_)) {
+            return false;
+        }
         let container = match std::mem::replace(node, PaneNode::Leaf(Pane::placeholder())) {
             PaneNode::Split(container) => container,
             PaneNode::Leaf(_) => return false,
@@ -1084,6 +1105,22 @@ mod tests {
     }
 
     #[test]
+    fn reactivating_the_active_tab_does_not_record_history() {
+        let mut workspace = Workspace::new();
+        let alpha = workspace
+            .open_note(note("alpha.md"), "Alpha")
+            .expect("open alpha");
+
+        workspace.activate_tab(alpha).expect("reactivate alpha");
+        assert!(workspace.undo(), "open should still be undoable");
+        assert_eq!(
+            workspace.tabs().count(),
+            0,
+            "a no-op activation must not add a snapshot"
+        );
+    }
+
+    #[test]
     fn closing_a_pane_collapses_the_split() {
         let mut workspace = Workspace::new();
         let first = workspace
@@ -1098,7 +1135,12 @@ mod tests {
 
         assert_eq!(workspace.focused_pane_id(), second_pane);
         assert_eq!(workspace.panes().len(), 2);
-        workspace.close_pane(second_pane).expect("close pane");
+        let closed = workspace.close_pane(second_pane).expect("close pane");
+        assert_eq!(closed.len(), 1);
+        assert_eq!(
+            closed.first().map(|tab| tab.note.clone()),
+            Some(note("beta.md"))
+        );
         assert_eq!(workspace.panes().len(), 1);
         assert_eq!(workspace.focused_tab().map(Tab::id), Some(first));
         assert!(matches!(

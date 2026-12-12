@@ -55,7 +55,7 @@
 //! widest.
 //!
 //! The statement each operator writes is read from the function table in
-//! [[Specification#Observed Bases expression language, Obsidian 1.14.5 (installer build 1.13.7)]]
+//! \[\[Specification#Observed Bases expression language, Obsidian 1.14.5 (installer build 1.13.7)\]\]
 //! rather than from a write: `startsWith`, `endsWith`, `isEmpty`, `contains`
 //! on the property; `containsAny` and `containsAll` **variadic**, one string
 //! per argument, which is how the evaluator observed them (a single array
