@@ -9,7 +9,8 @@ use painit_core::{
 
 use super::{Session, SessionError, VaultSnapshot};
 use crate::backend::{
-    ChangeFeed, PluginCatalog, PluginToggle, ThemeDefinition, UiBackend, VaultSettings,
+    BackendError, ChangeFeed, PluginCatalog, PluginToggle, ThemeDefinition, UiBackend,
+    VaultSettings,
 };
 
 #[derive(Debug, Default)]
@@ -42,12 +43,12 @@ impl ChangeFeed for NoopFeed {
 }
 
 impl UiBackend for MockBackend {
-    fn delete_folder(&self, _root: &Path, path: &str) -> Result<(), String> {
+    fn delete_folder(&self, _root: &Path, path: &str) -> Result<(), BackendError> {
         self.deleted_folders.lock().unwrap().push(path.to_owned());
         Ok(())
     }
 
-    fn rename_folder(&self, _root: &Path, from: &str, to: &str) -> Result<(), String> {
+    fn rename_folder(&self, _root: &Path, from: &str, to: &str) -> Result<(), BackendError> {
         self.renamed_folders
             .lock()
             .unwrap()
@@ -55,16 +56,18 @@ impl UiBackend for MockBackend {
         Ok(())
     }
 
-    fn create_vault(&self, _root: &Path) -> Result<(), String> {
+    fn create_vault(&self, _root: &Path) -> Result<(), BackendError> {
         Ok(())
     }
 
-    fn scan_vault(&self, _root: &Path) -> Result<Vec<NotePath>, String> {
+    fn scan_vault(&self, _root: &Path) -> Result<Vec<NotePath>, BackendError> {
         Ok(Vec::new())
     }
 
-    fn read_note(&self, _root: &Path, _path: &NotePath) -> Result<NoteContent, String> {
-        Err("not used".to_owned())
+    fn read_note(&self, _root: &Path, _path: &NotePath) -> Result<NoteContent, BackendError> {
+        Err(BackendError::InvalidRequest {
+            message: "the mock backend does not implement this operation".to_owned(),
+        })
     }
 
     fn write_note(
@@ -72,15 +75,20 @@ impl UiBackend for MockBackend {
         _root: &Path,
         _path: &NotePath,
         content: &NoteContent,
-    ) -> Result<ContentDigest, String> {
+    ) -> Result<ContentDigest, BackendError> {
         Ok(content.digest())
     }
 
-    fn rename_note(&self, _root: &Path, _from: &NotePath, _to: &NotePath) -> Result<(), String> {
+    fn rename_note(
+        &self,
+        _root: &Path,
+        _from: &NotePath,
+        _to: &NotePath,
+    ) -> Result<(), BackendError> {
         Ok(())
     }
 
-    fn remove_note(&self, _root: &Path, _path: &NotePath) -> Result<(), String> {
+    fn remove_note(&self, _root: &Path, _path: &NotePath) -> Result<(), BackendError> {
         Ok(())
     }
 
@@ -88,7 +96,7 @@ impl UiBackend for MockBackend {
         &self,
         _root: &Path,
         _path: &NotePath,
-    ) -> Result<Option<NoteFileMetadata>, String> {
+    ) -> Result<Option<NoteFileMetadata>, BackendError> {
         let present = {
             let mut remaining = self.metadata_present_calls.lock().unwrap();
             if *remaining == 0 {
@@ -108,7 +116,7 @@ impl UiBackend for MockBackend {
         }))
     }
 
-    fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, String> {
+    fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, BackendError> {
         Ok(Arc::new(NoopFeed))
     }
 
@@ -120,24 +128,38 @@ impl UiBackend for MockBackend {
         PluginCatalog::default()
     }
 
-    fn set_plugin_enabled(&self, _id: &PluginId, _toggle: PluginToggle) -> Result<(), String> {
-        Err("not available".to_owned())
+    fn set_plugin_enabled(
+        &self,
+        _id: &PluginId,
+        _toggle: PluginToggle,
+    ) -> Result<(), BackendError> {
+        Err(BackendError::InvalidRequest {
+            message: "the mock backend does not implement this operation".to_owned(),
+        })
     }
 
-    fn run_plugin_command(&self, _id: &PluginId, _command: &CommandId) -> Result<(), String> {
-        Err("not available".to_owned())
+    fn run_plugin_command(&self, _id: &PluginId, _command: &CommandId) -> Result<(), BackendError> {
+        Err(BackendError::InvalidRequest {
+            message: "the mock backend does not implement this operation".to_owned(),
+        })
     }
 
-    fn render_plugin_panel(&self, _id: &PluginId) -> Result<UiPanel, String> {
-        Err("not available".to_owned())
+    fn render_plugin_panel(&self, _id: &PluginId) -> Result<UiPanel, BackendError> {
+        Err(BackendError::InvalidRequest {
+            message: "the mock backend does not implement this operation".to_owned(),
+        })
     }
 
-    fn dispatch_plugin_event(&self, _id: &PluginId, _event: &UiEvent) -> Result<(), String> {
-        Err("not available".to_owned())
+    fn dispatch_plugin_event(&self, _id: &PluginId, _event: &UiEvent) -> Result<(), BackendError> {
+        Err(BackendError::InvalidRequest {
+            message: "the mock backend does not implement this operation".to_owned(),
+        })
     }
 
-    fn theme_for(&self, _id: &PluginId) -> Result<ThemeDefinition, String> {
-        Err("not available".to_owned())
+    fn theme_for(&self, _id: &PluginId) -> Result<ThemeDefinition, BackendError> {
+        Err(BackendError::InvalidRequest {
+            message: "the mock backend does not implement this operation".to_owned(),
+        })
     }
 }
 

@@ -25,7 +25,7 @@ use painit_core::{
 };
 use serde_json::{Value, json};
 
-use crate::backend::{PluginTier, PluginToggle, UiBackend};
+use crate::backend::{BackendError, PluginTier, PluginToggle, UiBackend};
 use crate::declarative::{DeclarativeCallbacks, render_node};
 use crate::icons::{IconName, icon};
 use crate::panes::{

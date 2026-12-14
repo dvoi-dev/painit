@@ -1,7 +1,7 @@
 use super::{
-    ConflictError, ConflictKind, ConflictResolution, ContentDigest, Document, Draft, Note,
-    NoteContent, NoteId, SaveMode, SaveOutcome, Session, SessionError, SystemTime, Tab, TabId,
-    UNIX_EPOCH,
+    BackendError, ConflictError, ConflictKind, ConflictResolution, ContentDigest, Document, Draft,
+    Note, NoteContent, NoteId, SaveMode, SaveOutcome, Session, SessionError, SystemTime, Tab,
+    TabId, UNIX_EPOCH,
 };
 
 impl Session {
@@ -342,9 +342,11 @@ impl Session {
             if !indexed && !on_disk {
                 break;
             }
-            counter = counter
-                .checked_add(1)
-                .ok_or_else(|| SessionError::Backend("too many conflict copies".to_owned()))?;
+            counter = counter.checked_add(1).ok_or_else(|| {
+                SessionError::Backend(BackendError::InvalidRequest {
+                    message: "too many conflict copies".to_owned(),
+                })
+            })?;
             let candidate = format!("{stem}-{counter}");
             copy_path = path.with_file_stem(&candidate)?;
         }
