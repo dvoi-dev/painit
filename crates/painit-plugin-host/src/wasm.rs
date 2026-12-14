@@ -850,26 +850,6 @@ impl WasmPlugin {
         })
     }
 
-    /// Deterministically traps the plugin through its `crash` export.
-    ///
-    /// This is the fault-isolation probe exposed by the WIT contract.
-    ///
-    /// # Errors
-    ///
-    /// Always returns a trap error for an active plugin and quarantines it.
-    pub fn crash(&mut self) -> Result<(), PluginHostError> {
-        self.invoke("crash", |store, bindings| bindings.call_crash(store))
-    }
-
-    /// Deterministically exhausts the plugin's fuel through its `spin` export.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PluginHostError::FuelExhausted`] and quarantines the plugin.
-    pub fn spin(&mut self) -> Result<(), PluginHostError> {
-        self.invoke_status("spin", |store, bindings| bindings.call_spin(store))
-    }
-
     /// Ensures the plugin is active before a call.
     fn ensure_active(&self) -> Result<(), PluginHostError> {
         match &self.status {

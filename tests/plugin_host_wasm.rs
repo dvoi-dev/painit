@@ -205,7 +205,9 @@ fn plugin_trap_is_isolated_and_quarantined() {
         PluginLimits::default(),
     );
 
-    let error = plugin.crash().expect_err("crash must trap");
+    let error = plugin
+        .run_command("com.example.sample:trap")
+        .expect_err("the trap command must fault");
     assert!(matches!(error, PluginHostError::Trap { .. }));
     assert!(!plugin.status().is_active());
     assert!(matches!(
@@ -224,7 +226,9 @@ fn fuel_exhaustion_is_isolated_and_quarantined() {
     };
     let mut plugin = load_plugin(&host, &descriptor, sample_capabilities(), limits);
 
-    let error = plugin.spin().expect_err("spin must exhaust its fuel");
+    let error = plugin
+        .run_command("com.example.sample:spin")
+        .expect_err("the spin command must exhaust its fuel");
     assert!(matches!(error, PluginHostError::FuelExhausted { .. }));
     assert!(!plugin.status().is_active());
 }
@@ -339,10 +343,10 @@ fn epoch_deadline_interrupts_runaway_plugin() {
             engine.increment_epoch();
         }
     });
-    let result = plugin.spin();
+    let result = plugin.run_command("com.example.sample:spin");
     drop(stop_guard);
     watchdog.join().expect("watchdog thread should join");
-    let error = result.expect_err("spin must be interrupted");
+    let error = result.expect_err("the spin command must be interrupted");
 
     assert!(matches!(error, PluginHostError::EpochTimeout { .. }));
     assert!(!plugin.status().is_active());
@@ -359,7 +363,9 @@ fn default_epoch_watchdog_interrupts_runaway_plugin() {
     };
     let mut plugin = load_plugin(&host, &descriptor, sample_capabilities(), limits);
 
-    let error = plugin.spin().expect_err("spin must be interrupted");
+    let error = plugin
+        .run_command("com.example.sample:spin")
+        .expect_err("the spin command must be interrupted");
     assert!(
         matches!(
             error,
