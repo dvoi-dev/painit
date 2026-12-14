@@ -22,7 +22,7 @@ use painit_plugin_host::{
 };
 use painit_ui::backend::{
     BackendError, ChangeFeed, PluginCatalog, PluginCommand, PluginSummary, PluginTier,
-    PluginToggle, RecoverySnapshot, ThemeDefinition, UiBackend, VaultSettings,
+    PluginToggle, RecoverySnapshot, ThemeDefinition, UiBackend, VaultScan, VaultSettings,
 };
 
 use painit_core::ports::{VaultScanner as _, VaultStorage as _};
@@ -261,6 +261,12 @@ impl UiBackend for DesktopBackend {
     fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, BackendError> {
         let vault = self.vault(root)?;
         vault.scan().map_err(BackendError::from)
+    }
+
+    fn scan_vault_entries(&self, root: &Path) -> Result<VaultScan, BackendError> {
+        let vault = self.vault(root)?;
+        let (notes, attachments) = vault.scan_with_attachments().map_err(BackendError::from)?;
+        Ok(VaultScan { notes, attachments })
     }
 
     fn read_note(&self, root: &Path, path: &NotePath) -> Result<NoteContent, BackendError> {

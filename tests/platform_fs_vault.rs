@@ -406,3 +406,40 @@ fn layout_create_initializes_a_missing_root() {
     assert!(layout.metadata_dir().is_dir());
     assert!(layout.plugins_dir().is_dir());
 }
+
+#[test]
+fn scanner_discovers_attachments_while_excluding_hidden_paths() {
+    let directory = TempDir::new().expect("temporary vault");
+    fs::create_dir_all(directory.path().join("Boards")).expect("boards");
+    fs::create_dir_all(directory.path().join("Views")).expect("views");
+    fs::create_dir_all(directory.path().join("Assets")).expect("assets");
+    fs::create_dir_all(directory.path().join(".git")).expect("git");
+    fs::create_dir_all(directory.path().join(".painit")).expect("painit");
+    fs::create_dir_all(directory.path().join(".obsidian")).expect("obsidian");
+
+    fs::write(directory.path().join("Boards/ideas.canvas"), "{}").expect("canvas");
+    fs::write(directory.path().join("Views/reading.base"), "views: []").expect("base");
+    fs::write(directory.path().join("Assets/photo.png"), "png").expect("png");
+    fs::write(directory.path().join(".DS_Store"), "junk").expect("ds_store");
+    fs::write(directory.path().join(".git/config"), "git").expect("git config");
+    fs::write(directory.path().join(".painit/app.json"), "{}").expect("painit app");
+    fs::write(directory.path().join(".obsidian/app.json"), "{}").expect("obsidian app");
+
+    let vault = FsVault::new(directory.path()).expect("vault should open");
+    let report = vault.scan_report().expect("scan should succeed");
+    assert!(report.is_clean());
+    assert_eq!(
+        report.attachments(),
+        &[
+            "Assets/photo.png".to_owned(),
+            "Boards/ideas.canvas".to_owned(),
+            "Views/reading.base".to_owned(),
+        ]
+    );
+
+    let (notes, attachments) = vault
+        .scan_with_attachments()
+        .expect("scan_with_attachments should succeed");
+    assert_eq!(notes, [] as [painit_core::NotePath; 0]);
+    assert_eq!(attachments, report.attachments());
+}

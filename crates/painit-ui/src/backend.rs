@@ -251,6 +251,15 @@ pub struct PluginSummary {
     pub diagnostics: Vec<String>,
 }
 
+/// Notes and non-Markdown attachments discovered by scanning a vault.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VaultScan {
+    /// Discovered Markdown notes in deterministic path order.
+    pub notes: Vec<NotePath>,
+    /// Discovered non-Markdown vault-relative attachment paths (using `/`).
+    pub attachments: Vec<String>,
+}
+
 /// Complete plugin discovery result.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PluginCatalog {
@@ -528,6 +537,21 @@ pub trait UiBackend: Send + Sync + 'static {
     ///
     /// Returns [`BackendError`] when traversal fails.
     fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, BackendError>;
+
+    /// Scans a vault for both Markdown notes and non-Markdown attachments.
+    ///
+    /// Defaults to [`Self::scan_vault`] with no attachments so test backends
+    /// only need to implement `scan_vault`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when traversal fails.
+    fn scan_vault_entries(&self, root: &Path) -> Result<VaultScan, BackendError> {
+        Ok(VaultScan {
+            notes: self.scan_vault(root)?,
+            attachments: Vec::new(),
+        })
+    }
 
     /// Reads a note from disk.
     ///

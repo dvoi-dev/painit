@@ -70,7 +70,7 @@ use thiserror::Error;
 use crate::backend::UiBackend;
 pub use crate::backend::{
     BackendError, ChangeFeed, PluginCatalog, PluginCommand, PluginSummary, PluginTier,
-    PluginToggle, ThemeDefinition, UiBackend as UiBackendTrait,
+    PluginToggle, ThemeDefinition, UiBackend as UiBackendTrait, VaultScan,
 };
 pub use crate::session::{
     ConflictKind, ConflictNotice, ConflictResolution, ExternalUpdate, SaveMode, SaveOutcome,

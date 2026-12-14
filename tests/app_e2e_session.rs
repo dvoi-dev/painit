@@ -22,7 +22,7 @@ use painit_core::{
 use painit_platform::{FsVault, VaultLayout};
 use painit_ui::backend::{
     BackendError, ChangeFeed, PluginCatalog, PluginSummary, PluginTier, PluginToggle,
-    ThemeDefinition, UiBackend,
+    ThemeDefinition, UiBackend, VaultScan,
 };
 use painit_ui::session::{
     ConflictKind, ConflictResolution, SaveMode, SaveOutcome, Session, SessionError, VaultCacheKey,
@@ -51,6 +51,12 @@ impl UiBackend for TestBackend {
     fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, BackendError> {
         let vault = FsVault::new(root).map_err(|error| platform_error(&error))?;
         painit_core::VaultScanner::scan(&vault).map_err(BackendError::from)
+    }
+
+    fn scan_vault_entries(&self, root: &Path) -> Result<VaultScan, BackendError> {
+        let vault = FsVault::new(root).map_err(|error| platform_error(&error))?;
+        let (notes, attachments) = vault.scan_with_attachments().map_err(BackendError::from)?;
+        Ok(VaultScan { notes, attachments })
     }
 
     fn read_note(&self, root: &Path, path: &NotePath) -> Result<NoteContent, BackendError> {
@@ -994,4 +1000,33 @@ fn load_vault_discovers_plugins_into_snapshot_and_apply_plugin_catalog_updates_s
     assert_eq!(session.plugins(), &PluginCatalog::default());
     assert_eq!(session.theme().name, "painit dark");
     assert!(session.cache_key().plugin_generation > gen_before_catalog);
+}
+
+#[test]
+fn load_vault_and_resync_register_and_reconcile_attachments() {
+    let (directory, backend) = fixture_vault();
+    fs::create_dir_all(directory.path().join("Boards")).expect("boards dir");
+    fs::create_dir_all(directory.path().join("Views")).expect("views dir");
+    fs::write(directory.path().join("Boards/ideas.canvas"), "{}").expect("canvas");
+    fs::write(directory.path().join("Views/reading.base"), "views: []").expect("base");
+
+    let mut session = open_session(&directory, &backend);
+    let attachments: Vec<&str> = session.index().expect("index").attachments().collect();
+    assert_eq!(
+        attachments,
+        vec!["Boards/ideas.canvas", "Views/reading.base"]
+    );
+
+    fs::remove_file(directory.path().join("Boards/ideas.canvas")).expect("remove canvas");
+    fs::create_dir_all(directory.path().join("Assets")).expect("assets dir");
+    fs::write(directory.path().join("Assets/diagram.png"), "png").expect("png");
+
+    let resync_snapshot =
+        load_vault(backend.as_ref(), directory.path().to_path_buf()).expect("resync load");
+    session
+        .apply_resync_snapshot(resync_snapshot)
+        .expect("resync apply");
+
+    let updated: Vec<&str> = session.index().expect("index").attachments().collect();
+    assert_eq!(updated, vec!["Assets/diagram.png", "Views/reading.base"]);
 }

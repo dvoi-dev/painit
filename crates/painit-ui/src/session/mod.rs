@@ -518,12 +518,14 @@ impl Session {
 /// Returns [`SessionError::Backend`] when scanning fails and
 /// [`SessionError::Vault`] when the vault descriptor is invalid.
 pub fn load_vault(backend: &dyn UiBackend, root: PathBuf) -> Result<VaultSnapshot, SessionError> {
-    let paths = backend.scan_vault(&root).map_err(SessionError::Backend)?;
+    let scan = backend
+        .scan_vault_entries(&root)
+        .map_err(SessionError::Backend)?;
     let vault_id = VaultId::new(format!("vault:{}", root.display()))?;
     let vault = Vault::new(vault_id, &root)?;
     let mut index = VaultIndex::new();
     let mut diagnostics = Vec::new();
-    for path in paths {
+    for path in scan.notes {
         match backend.read_note(&root, &path) {
             Ok(content) => {
                 let note = Note::new(path.clone(), content);
@@ -534,6 +536,9 @@ pub fn load_vault(backend: &dyn UiBackend, root: PathBuf) -> Result<VaultSnapsho
             }
             Err(error) => diagnostics.push(format!("{}: {error}", path.as_str())),
         }
+    }
+    for attachment in scan.attachments {
+        let _inserted = index.insert_attachment(&attachment);
     }
     let roots = backend.plugin_roots(Some(&root));
     let plugins = backend.discover_plugins(&roots);

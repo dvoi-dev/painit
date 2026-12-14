@@ -119,6 +119,29 @@ impl Session {
             self.apply_removed(&path, &mut update);
         }
 
+        let incoming_attachments: BTreeSet<String> = snapshot
+            .index
+            .attachments()
+            .map(ToOwned::to_owned)
+            .collect();
+        let removed_attachments: Vec<String> = {
+            let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+            context
+                .index
+                .attachments()
+                .filter(|attachment| !incoming_attachments.contains(*attachment))
+                .map(ToOwned::to_owned)
+                .collect()
+        };
+        if let Some(context) = self.vault.as_mut() {
+            for attachment in removed_attachments {
+                let _removed = context.index.remove_attachment(&attachment);
+            }
+            for attachment in incoming_attachments {
+                let _inserted = context.index.insert_attachment(&attachment);
+            }
+        }
+
         if let Some(context) = self.vault.as_ref()
             && let Some(feed) = context.feed.as_ref()
         {

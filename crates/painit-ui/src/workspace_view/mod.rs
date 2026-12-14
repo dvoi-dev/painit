@@ -1018,7 +1018,7 @@ enum FileTreeRow {
         path: String,
         note: NoteId,
         title: String,
-        canvas: bool,
+        kind: ExternalKind,
         depth: usize,
     },
 }

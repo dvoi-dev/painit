@@ -39,16 +39,16 @@ impl WorkspaceView {
                 path,
                 note,
                 title,
-                canvas,
+                kind,
                 depth,
             } => self.render_external_row(
                 path,
                 note,
                 title,
-                if *canvas {
-                    IconName::LayoutGrid
-                } else {
-                    IconName::Table
+                match kind {
+                    ExternalKind::Canvas => IconName::LayoutGrid,
+                    ExternalKind::Bases => IconName::Table,
+                    ExternalKind::Pdf => IconName::FileText,
                 },
                 *depth,
                 cx,

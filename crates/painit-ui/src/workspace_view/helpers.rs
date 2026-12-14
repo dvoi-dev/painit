@@ -430,7 +430,7 @@ pub(super) enum FileTreeLeaf {
         path: String,
         note: NoteId,
         title: String,
-        canvas: bool,
+        kind: ExternalKind,
     },
 }
 
@@ -576,12 +576,12 @@ pub(super) fn flatten_folder_node(
                 path,
                 note,
                 title,
-                canvas,
+                kind,
             } => FileTreeRow::External {
                 path: path.clone(),
                 note: note.clone(),
                 title: title.clone(),
-                canvas: *canvas,
+                kind: *kind,
                 depth,
             },
         });
@@ -590,7 +590,7 @@ pub(super) fn flatten_folder_node(
 
 pub(super) fn build_file_tree_rows(
     notes: impl IntoIterator<Item = (NotePath, NoteId, String)>,
-    externals: impl IntoIterator<Item = (String, NoteId, String, bool)>,
+    externals: impl IntoIterator<Item = (String, NoteId, String, ExternalKind)>,
     created_folders: &BTreeSet<String>,
     expanded_folders: &HashSet<String>,
 ) -> Vec<FileTreeRow> {
@@ -604,7 +604,7 @@ pub(super) fn build_file_tree_rows(
             .files
             .push(FileTreeLeaf::Note { path, note, title });
     }
-    for (path, note, title, canvas) in externals {
+    for (path, note, title, kind) in externals {
         if is_hidden_vault_path(&path) {
             continue;
         }
@@ -618,7 +618,7 @@ pub(super) fn build_file_tree_rows(
                 path,
                 note,
                 title,
-                canvas,
+                kind,
             });
     }
     for folder in created_folders {

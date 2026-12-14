@@ -65,12 +65,7 @@ impl WorkspaceView {
                                     || attachment.to_owned(),
                                     |stem| stem.to_string_lossy().into_owned(),
                                 );
-                                externals.push((
-                                    attachment.to_owned(),
-                                    note,
-                                    title,
-                                    kind == ExternalKind::Canvas,
-                                ));
+                                externals.push((attachment.to_owned(), note, title, kind));
                             }
                         }
                         self.sidebar_cache.file_tree.rows = build_file_tree_rows(

@@ -323,6 +323,7 @@ impl FileDiagnostic {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScanReport {
     notes: Vec<NotePath>,
+    attachments: Vec<String>,
     diagnostics: Vec<FileDiagnostic>,
 }
 
@@ -331,6 +332,12 @@ impl ScanReport {
     #[must_use]
     pub fn notes(&self) -> &[NotePath] {
         &self.notes
+    }
+
+    /// Returns the discovered non-Markdown attachments in deterministic path order.
+    #[must_use]
+    pub fn attachments(&self) -> &[String] {
+        &self.attachments
     }
 
     /// Returns non-fatal diagnostics for entries that could not be scanned.
@@ -349,6 +356,12 @@ impl ScanReport {
     #[must_use]
     pub fn into_parts(self) -> (Vec<NotePath>, Vec<FileDiagnostic>) {
         (self.notes, self.diagnostics)
+    }
+
+    /// Consumes the report and returns its notes, attachments, and diagnostics.
+    #[must_use]
+    pub fn into_scan_parts(self) -> (Vec<NotePath>, Vec<String>, Vec<FileDiagnostic>) {
+        (self.notes, self.attachments, self.diagnostics)
     }
 }
 
@@ -458,6 +471,7 @@ impl FsVault {
         }
 
         report.notes.sort();
+        report.attachments.sort();
         report
             .diagnostics
             .sort_by(|left, right| left.path.cmp(&right.path).then(left.kind.cmp(&right.kind)));
@@ -586,7 +600,8 @@ impl FsVault {
             return;
         }
 
-        if !is_markdown_name(name) {
+        let is_markdown = is_markdown_name(name);
+        if !is_markdown && name.starts_with('.') {
             return;
         }
 
@@ -626,21 +641,35 @@ impl FsVault {
             ));
             return;
         };
-        match NotePath::parse(relative) {
-            Ok(note) => report.notes.push(note),
-            Err(error) => {
-                report.diagnostics.push(FileDiagnostic::new(
-                    path,
-                    FileDiagnosticKind::InvalidNotePath,
-                    error.to_string(),
-                ));
+        if is_markdown {
+            match NotePath::parse(relative) {
+                Ok(note) => report.notes.push(note),
+                Err(error) => {
+                    report.diagnostics.push(FileDiagnostic::new(
+                        path,
+                        FileDiagnosticKind::InvalidNotePath,
+                        error.to_string(),
+                    ));
+                }
+            }
+        } else {
+            let normalized = relative.replace('\\', "/");
+            if !normalized
+                .split('/')
+                .any(|segment| segment.starts_with('.'))
+            {
+                report.attachments.push(normalized);
             }
         }
     }
-}
 
-impl VaultScanner for FsVault {
-    fn scan(&self) -> Result<Vec<NotePath>, VaultError> {
+    /// Scans the vault for both Markdown notes and non-Markdown attachments.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::NotFound`] when the vault root disappeared and
+    /// [`VaultError::Io`] when the root or a subdirectory cannot be read.
+    pub fn scan_with_attachments(&self) -> Result<(Vec<NotePath>, Vec<String>), VaultError> {
         let report = self.scan_report()?;
         let mut blocking = None;
         for diagnostic in report.diagnostics() {
@@ -673,8 +702,14 @@ impl VaultScanner for FsVault {
                 kind.label()
             ))));
         }
-        let (notes, _) = report.into_parts();
-        Ok(notes)
+        let (notes, attachments, _) = report.into_scan_parts();
+        Ok((notes, attachments))
+    }
+}
+
+impl VaultScanner for FsVault {
+    fn scan(&self) -> Result<Vec<NotePath>, VaultError> {
+        self.scan_with_attachments().map(|(notes, _)| notes)
     }
 }
 
