@@ -11,9 +11,9 @@ description = "Pure domain models, errors, and service ports for painit."
 [dependencies]
 fancy-regex = "0.16"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-html5ever = "0.27"
+html5ever = "0.40"
 indexmap = { version = "2", features = ["serde"] }
-markup5ever_rcdom = "0.3"
+markup5ever_rcdom = "0.40"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
 serde_yaml_ng = "0.10"
