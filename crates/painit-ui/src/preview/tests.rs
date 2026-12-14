@@ -1,0 +1,598 @@
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use crate::theme::Theme;
+
+use super::parse::{
+    atx_heading, is_horizontal_rule, list_marker, list_marker_starts_list, parse_inlines,
+};
+use super::render::block_section;
+use super::{
+    InlineSpan, ListItem, ListMarker, MarkdownBlock, TableAlignment, TaskState, parse_markdown,
+};
+
+struct FixtureResolver;
+
+impl super::EmbedResolver for FixtureResolver {
+    fn resolve(&self, _target: &str) -> Option<String> {
+        Some("Note.md".to_owned())
+    }
+
+    fn read(&self, _path: &str) -> Option<String> {
+        Some("embedded **note**".to_owned())
+    }
+
+    fn absolute(&self, _path: &str) -> Option<PathBuf> {
+        Some(PathBuf::from("/tmp/image.png"))
+    }
+}
+
+#[test]
+fn headings_and_rules_parse() {
+    assert_eq!(atx_heading("## Title"), Some((2, "Title")));
+    assert_eq!(atx_heading("#NotAHeading"), None);
+    assert!(is_horizontal_rule("---"));
+    assert!(is_horizontal_rule("* * *"));
+    assert!(!is_horizontal_rule("--"));
+}
+
+#[test]
+fn list_markers_parse() {
+    assert_eq!(list_marker("- item"), Some((ListMarker::Unordered, "item")));
+    assert_eq!(
+        list_marker("3. item"),
+        Some((ListMarker::Ordered(3), "item"))
+    );
+    assert_eq!(list_marker("plain"), None);
+    assert_eq!(list_marker("+1. item"), None);
+}
+
+#[test]
+fn only_number_one_or_unordered_can_start_or_interrupt_lists() {
+    assert!(list_marker_starts_list("1. item"));
+    assert!(list_marker_starts_list("- item"));
+    assert!(!list_marker_starts_list("2026. not a list"));
+}
+
+#[test]
+fn year_at_block_start_and_mid_paragraph_stays_paragraph() {
+    let block_start = parse_markdown("2026. was a year\n");
+    assert_eq!(
+        block_start.blocks(),
+        &[
+            MarkdownBlock::Paragraph {
+                inlines: vec![InlineSpan::Text("2026. was a year".to_owned())],
+            },
+            MarkdownBlock::Blank,
+        ]
+    );
+
+    let mid_paragraph = parse_markdown("In\n2026. was a year\n");
+    assert_eq!(
+        mid_paragraph.blocks(),
+        &[
+            MarkdownBlock::Paragraph {
+                inlines: vec![InlineSpan::Text("In 2026. was a year".to_owned())],
+            },
+            MarkdownBlock::Blank,
+        ]
+    );
+
+    let ordered = parse_markdown("1. first\n2. second\n");
+    assert_eq!(
+        ordered.blocks(),
+        &[
+            MarkdownBlock::List {
+                items: vec![
+                    ListItem {
+                        marker: ListMarker::Ordered(1),
+                        indent_level: 0,
+                        line: 1,
+                        task: None,
+                        inlines: vec![InlineSpan::Text("first".to_owned())],
+                    },
+                    ListItem {
+                        marker: ListMarker::Ordered(2),
+                        indent_level: 0,
+                        line: 2,
+                        task: None,
+                        inlines: vec![InlineSpan::Text("second".to_owned())],
+                    },
+                ],
+            },
+            MarkdownBlock::Blank,
+        ]
+    );
+}
+
+#[test]
+fn inline_code_keeps_wikilinks_literal_regardless_of_position() {
+    assert_eq!(
+        parse_inlines("`[[x]]`"),
+        vec![InlineSpan::Code("[[x]]".to_owned())]
+    );
+    assert_eq!(
+        parse_inlines("foo `[[x]]` bar"),
+        vec![
+            InlineSpan::Text("foo ".to_owned()),
+            InlineSpan::Code("[[x]]".to_owned()),
+            InlineSpan::Text(" bar".to_owned()),
+        ]
+    );
+    assert_eq!(
+        parse_inlines("`code` [[link|Label]]"),
+        vec![
+            InlineSpan::Code("code".to_owned()),
+            InlineSpan::Text(" ".to_owned()),
+            InlineSpan::WikiLink {
+                target: "link".to_owned(),
+                label: "Label".to_owned(),
+            },
+        ]
+    );
+    assert_eq!(
+        parse_inlines("**bold** and *italic* then [[target]]"),
+        vec![
+            InlineSpan::Bold("bold".to_owned()),
+            InlineSpan::Text(" and ".to_owned()),
+            InlineSpan::Italic("italic".to_owned()),
+            InlineSpan::Text(" then ".to_owned()),
+            InlineSpan::WikiLink {
+                target: "target".to_owned(),
+                label: "target".to_owned(),
+            },
+        ]
+    );
+    assert_eq!(
+        parse_inlines("2 * 3 and [[link]]"),
+        vec![
+            InlineSpan::Text("2 * 3 and ".to_owned()),
+            InlineSpan::WikiLink {
+                target: "link".to_owned(),
+                label: "link".to_owned(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn frontmatter_and_bom_are_stripped_before_parsing_blocks() {
+    let source = "\u{feff}---\ntitle: Test\n---\n# Heading\n> Quoted\n\n```rust\nlet x = 1;\n```\n";
+    let parsed = parse_markdown(source);
+    assert_eq!(
+        parsed.blocks(),
+        &[
+            MarkdownBlock::Heading {
+                level: 1,
+                inlines: vec![InlineSpan::Text("Heading".to_owned())],
+            },
+            MarkdownBlock::Blockquote {
+                inlines: vec![InlineSpan::Text("Quoted".to_owned())],
+            },
+            MarkdownBlock::Blank,
+            MarkdownBlock::CodeBlock {
+                language: Some("rust".to_owned()),
+                lines: vec!["let x = 1;".to_owned()],
+            },
+            MarkdownBlock::Blank,
+        ]
+    );
+}
+
+#[test]
+fn nested_lists_and_checkboxes_preserve_indentation_levels() {
+    let source = "- [ ] root\n  - [x] child\n    * grandchild\n\t- tab child\n";
+    let parsed = parse_markdown(source);
+    assert_eq!(
+        parsed.blocks(),
+        &[
+            MarkdownBlock::List {
+                items: vec![
+                    ListItem {
+                        marker: ListMarker::Unordered,
+                        indent_level: 0,
+                        line: 1,
+                        task: Some(TaskState::Unchecked),
+                        inlines: vec![InlineSpan::Text("root".to_owned())],
+                    },
+                    ListItem {
+                        marker: ListMarker::Unordered,
+                        indent_level: 1,
+                        line: 2,
+                        task: Some(TaskState::Checked),
+                        inlines: vec![InlineSpan::Text("child".to_owned())],
+                    },
+                    ListItem {
+                        marker: ListMarker::Unordered,
+                        indent_level: 2,
+                        line: 3,
+                        task: None,
+                        inlines: vec![InlineSpan::Text("grandchild".to_owned())],
+                    },
+                    ListItem {
+                        marker: ListMarker::Unordered,
+                        indent_level: 2,
+                        line: 4,
+                        task: None,
+                        inlines: vec![InlineSpan::Text("tab child".to_owned())],
+                    },
+                ],
+            },
+            MarkdownBlock::Blank,
+        ]
+    );
+}
+
+#[test]
+fn task_items_carry_their_source_line_and_toggle_target() {
+    let parsed = parse_markdown("---\ntitle: x\n---\n- [ ] task\n");
+    assert!(matches!(
+        parsed.blocks().first(),
+        Some(MarkdownBlock::List { .. })
+    ));
+    let Some(MarkdownBlock::List { items }) = parsed.blocks().first() else {
+        return;
+    };
+    let Some(item) = items.first() else {
+        return;
+    };
+    assert_eq!(item.line, 4);
+    let target = format!("{}{}", super::TASK_TOGGLE_PREFIX, item.line);
+    assert_eq!(super::task_toggle_line(&target), Some(4));
+    assert_eq!(super::task_toggle_line("Note.md"), None);
+}
+
+#[test]
+fn comments_are_hidden_but_code_is_literal() {
+    let parsed = parse_markdown("a %% hidden %% b\n\n```\n%% code %%\n```\n");
+    assert_eq!(
+        parsed.blocks(),
+        &[
+            MarkdownBlock::Paragraph {
+                inlines: vec![InlineSpan::Text("a  b".to_owned())],
+            },
+            MarkdownBlock::Blank,
+            MarkdownBlock::CodeBlock {
+                language: None,
+                lines: vec!["%% code %%".to_owned()],
+            },
+            MarkdownBlock::Blank,
+        ]
+    );
+}
+
+#[test]
+fn callouts_carry_fold_and_nested_blocks() {
+    let parsed = parse_markdown("> [!tip]- Read me\n> Body text\n");
+    assert!(matches!(
+        parsed.blocks().first(),
+        Some(MarkdownBlock::Callout { fold: Some(_), .. })
+    ));
+}
+
+#[test]
+fn tables_parse_header_alignment_and_rows() {
+    let parsed = parse_markdown("| A | B |\n|---|--:|\n| 1 | 2 |\n");
+    assert!(matches!(
+        parsed.blocks().first(),
+        Some(MarkdownBlock::Table { .. })
+    ));
+    let Some(MarkdownBlock::Table {
+        alignments, rows, ..
+    }) = parsed.blocks().first()
+    else {
+        return;
+    };
+    assert_eq!(alignments, &[TableAlignment::None, TableAlignment::Right]);
+    assert_eq!(rows.len(), 1);
+}
+
+#[test]
+fn footnote_references_are_numbered_and_definitions_gathered() {
+    let parsed = parse_markdown("Text[^a]\n\n[^a]: note\n");
+    assert_eq!(
+        parsed.blocks().last(),
+        Some(&MarkdownBlock::Footnotes {
+            notes: vec![super::Footnote {
+                number: 1,
+                label: "a".to_owned(),
+                blocks: vec![MarkdownBlock::Paragraph {
+                    inlines: vec![InlineSpan::Text("note".to_owned())],
+                }],
+            }],
+        })
+    );
+}
+
+#[test]
+fn inline_embeds_consume_their_closing_delimiters() {
+    assert_eq!(
+        parse_inlines("![[note]] tail"),
+        vec![
+            InlineSpan::Embed(super::Embed {
+                target: "note".to_owned(),
+                label: None,
+                image: false,
+                width: None,
+                height: None,
+            }),
+            InlineSpan::Text(" tail".to_owned()),
+        ]
+    );
+    assert_eq!(
+        parse_inlines("![alt](image.png) tail"),
+        vec![
+            InlineSpan::Embed(super::Embed {
+                target: "image.png".to_owned(),
+                label: Some("alt".to_owned()),
+                image: true,
+                width: None,
+                height: None,
+            }),
+            InlineSpan::Text(" tail".to_owned()),
+        ]
+    );
+    assert_eq!(
+        parse_inlines("![[image.png|alt|300x200]]"),
+        vec![InlineSpan::Embed(super::Embed {
+            target: "image.png".to_owned(),
+            label: Some("alt".to_owned()),
+            image: true,
+            width: Some(300.0),
+            height: Some(200.0),
+        })]
+    );
+}
+
+#[test]
+fn standard_links_consume_their_closing_delimiters() {
+    assert_eq!(
+        parse_inlines("[text](https://example.com) after"),
+        vec![
+            InlineSpan::Link {
+                text: "text".to_owned(),
+                url: "https://example.com".to_owned(),
+            },
+            InlineSpan::Text(" after".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn wikilink_subpaths_render_as_paths() {
+    assert_eq!(
+        parse_inlines("[[Note#Heading]]"),
+        vec![InlineSpan::WikiLink {
+            target: "Note#Heading".to_owned(),
+            label: "Note > Heading".to_owned(),
+        }]
+    );
+    assert_eq!(
+        parse_inlines("[[Note#Heading|Alias]]"),
+        vec![InlineSpan::WikiLink {
+            target: "Note#Heading".to_owned(),
+            label: "Alias".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn highlights_tags_and_block_refs_parse() {
+    assert_eq!(
+        parse_inlines("==🔴red== #tag ((block-a))"),
+        vec![
+            InlineSpan::Highlight {
+                text: "red".to_owned(),
+                color: Some(painit_core::markdown::HighlightColor::Red),
+            },
+            InlineSpan::Text(" ".to_owned()),
+            InlineSpan::Tag("#tag".to_owned()),
+            InlineSpan::Text(" ".to_owned()),
+            InlineSpan::BlockRef("block-a".to_owned()),
+        ]
+    );
+    assert_eq!(
+        parse_inlines("C# and snake_case"),
+        vec![InlineSpan::Text("C# and snake_case".to_owned())]
+    );
+    assert_eq!(
+        parse_inlines("#café and #日本語"),
+        vec![
+            InlineSpan::Tag("#café".to_owned()),
+            InlineSpan::Text(" and ".to_owned()),
+            InlineSpan::Tag("#日本語".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn trailing_block_ref_is_split_from_the_paragraph() {
+    assert_eq!(
+        parse_inlines("body ^block-id"),
+        vec![InlineSpan::Text("body ^block-id".to_owned())]
+    );
+    let math = parse_markdown("x^2\n");
+    assert_eq!(
+        math.blocks().first(),
+        Some(&MarkdownBlock::Paragraph {
+            inlines: vec![InlineSpan::Text("x^2".to_owned())],
+        })
+    );
+    let parsed = parse_markdown("body ^block-id\n");
+    assert_eq!(
+        parsed.blocks().first(),
+        Some(&MarkdownBlock::Paragraph {
+            inlines: vec![
+                InlineSpan::Text("body".to_owned()),
+                InlineSpan::BlockRef("block-id".to_owned()),
+            ],
+        })
+    );
+}
+
+#[test]
+fn nested_callouts_get_distinct_fold_ids() {
+    let parsed = parse_markdown("> [!note] Outer\n> > [!tip] Inner\n> > body\n");
+    assert!(matches!(
+        parsed.blocks().first(),
+        Some(MarkdownBlock::Callout { .. })
+    ));
+    let Some(MarkdownBlock::Callout {
+        index: outer,
+        blocks,
+        ..
+    }) = parsed.blocks().first()
+    else {
+        return;
+    };
+    assert!(matches!(
+        blocks.first(),
+        Some(MarkdownBlock::Callout { .. })
+    ));
+    let Some(MarkdownBlock::Callout { index: inner, .. }) = blocks.first() else {
+        return;
+    };
+    assert_ne!(outer, inner);
+}
+
+#[test]
+fn inline_code_keeps_comment_syntax_literal() {
+    assert_eq!(
+        parse_markdown("`%%x%%` and %%hidden%%\n").blocks(),
+        &[
+            MarkdownBlock::Paragraph {
+                inlines: vec![
+                    InlineSpan::Code("%%x%%".to_owned()),
+                    InlineSpan::Text(" and".to_owned()),
+                ],
+            },
+            MarkdownBlock::Blank,
+        ]
+    );
+}
+
+#[test]
+fn inline_and_display_math_keep_their_tex() {
+    assert_eq!(
+        parse_inlines("$x^2$ and $$y+1$$ and cost $5 or $6"),
+        vec![
+            InlineSpan::Math {
+                tex: "x^2".to_owned(),
+                display: false,
+            },
+            InlineSpan::Text(" and ".to_owned()),
+            InlineSpan::Math {
+                tex: "y+1".to_owned(),
+                display: true,
+            },
+            InlineSpan::Text(" and cost $5 or $6".to_owned()),
+        ]
+    );
+    let parsed = parse_markdown("$$\na + b\n$$\n");
+    assert_eq!(
+        parsed.blocks().first(),
+        Some(&MarkdownBlock::Math {
+            tex: "a + b".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn unreferenced_footnotes_are_numbered_after_referenced_ones() {
+    let parsed = parse_markdown("Text[^b]\n\n[^b]: second\n[^a]: first\n");
+    assert!(matches!(
+        parsed.blocks().last(),
+        Some(MarkdownBlock::Footnotes { .. })
+    ));
+    let Some(MarkdownBlock::Footnotes { notes }) = parsed.blocks().last() else {
+        return;
+    };
+    assert_eq!(notes.len(), 2);
+    let Some(first) = notes.first() else {
+        return;
+    };
+    let Some(second) = notes.get(1) else {
+        return;
+    };
+    assert_eq!(first.label, "b");
+    assert_eq!(first.number, 1);
+    assert_eq!(second.label, "a");
+    assert_eq!(second.number, 2);
+}
+
+#[test]
+fn block_embeds_select_only_the_referenced_block() {
+    let parsed = parse_markdown("first ^one\n\nsecond\n");
+    let selected = block_section(parsed.blocks(), "one");
+    assert_eq!(selected.len(), 1);
+    assert!(matches!(
+        selected.first(),
+        Some(MarkdownBlock::Paragraph { .. })
+    ));
+}
+
+#[test]
+fn every_rendered_block_kind_builds_without_a_window() {
+    let source = "\
+# Heading
+
+Paragraph with **bold**, *italic*, ~~gone~~, `code`, ==🟢green==, #tag,
+[[Note#Heading|Alias]], [link](https://example.com), [^a], and ((block)).
+
+> [!tip]- Callout
+> Nested **body**.
+
+| Left | Right |
+|:-----|------:|
+| 1 | 2 |
+
+- [x] done
+- [ ] todo
+
+![[Note]]
+
+![alt](image.png)
+
+```rust
+fn main() {}
+```
+
+[^a]: Footnote body.
+";
+    let parsed = parse_markdown(source);
+    let theme = Theme::default();
+    let handler: super::LinkHandler = Rc::new(|_target, _app| {});
+    let _ = super::render_parsed_markdown_scaled(&parsed, &theme, 16.0, &handler);
+    let _ = super::render_parsed_markdown_with(&parsed, &theme, 16.0, &handler, &FixtureResolver);
+    let _ = super::render_hover_preview("Note", source, &theme, 16.0, &handler);
+}
+
+#[test]
+fn contiguous_non_space_inline_tokens_cluster_with_adjacent_punctuation() {
+    use super::render::{InlineToken, SpaceEdge, group_inline_clusters};
+
+    let token = |label: &'static str| InlineToken {
+        item: label,
+        start: if label.starts_with(char::is_whitespace) {
+            SpaceEdge::Space
+        } else {
+            SpaceEdge::None
+        },
+        end: if label.ends_with(char::is_whitespace) {
+            SpaceEdge::Space
+        } else {
+            SpaceEdge::None
+        },
+    };
+
+    let clusters = group_inline_clusters(vec![token("See "), token("Alpha"), token(".")]);
+    assert_eq!(clusters, vec![vec!["See "], vec!["Alpha", "."]]);
+
+    let wrapped = group_inline_clusters(vec![
+        token("("),
+        token("Alpha"),
+        token("), "),
+        token("next"),
+    ]);
+    assert_eq!(wrapped, vec![vec!["(", "Alpha", "), "], vec!["next"]]);
+}

@@ -21,7 +21,8 @@ use painit_core::{
 };
 use painit_platform::{FsVault, VaultLayout};
 use painit_ui::backend::{
-    ChangeFeed, PluginCatalog, PluginSummary, PluginTier, PluginToggle, ThemeDefinition, UiBackend,
+    BackendError, ChangeFeed, PluginCatalog, PluginSummary, PluginTier, PluginToggle,
+    ThemeDefinition, UiBackend, VaultScan,
 };
 use painit_ui::session::{
     ConflictKind, ConflictResolution, SaveMode, SaveOutcome, Session, SessionError, VaultCacheKey,
@@ -29,26 +30,40 @@ use painit_ui::session::{
 };
 use tempfile::TempDir;
 
+fn platform_error(error: &painit_platform::PlatformError) -> BackendError {
+    BackendError::InvalidRequest {
+        message: error.to_string(),
+    }
+}
+
 #[derive(Debug)]
 struct TestBackend;
 
 impl UiBackend for TestBackend {
-    fn create_vault(&self, root: &Path) -> Result<(), String> {
+    fn create_vault(&self, root: &Path) -> Result<(), BackendError> {
         VaultLayout::create(root)
             .map(|_| ())
-            .map_err(|error| error.to_string())
+            .map_err(|error| BackendError::InvalidPath {
+                message: error.to_string(),
+            })
     }
 
-    fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, String> {
-        let vault = FsVault::new(root).map_err(|error| error.to_string())?;
-        painit_core::VaultScanner::scan(&vault).map_err(|error| error.to_string())
+    fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, BackendError> {
+        let vault = FsVault::new(root).map_err(|error| platform_error(&error))?;
+        painit_core::VaultScanner::scan(&vault).map_err(BackendError::from)
     }
 
-    fn read_note(&self, root: &Path, path: &NotePath) -> Result<NoteContent, String> {
+    fn scan_vault_entries(&self, root: &Path) -> Result<VaultScan, BackendError> {
+        let vault = FsVault::new(root).map_err(|error| platform_error(&error))?;
+        let (notes, attachments) = vault.scan_with_attachments().map_err(BackendError::from)?;
+        Ok(VaultScan { notes, attachments })
+    }
+
+    fn read_note(&self, root: &Path, path: &NotePath) -> Result<NoteContent, BackendError> {
         FsVault::new(root)
-            .map_err(|error| error.to_string())?
+            .map_err(|error| platform_error(&error))?
             .read(path)
-            .map_err(|error| error.to_string())
+            .map_err(BackendError::from)
     }
 
     fn write_note(
@@ -56,43 +71,43 @@ impl UiBackend for TestBackend {
         root: &Path,
         path: &NotePath,
         content: &NoteContent,
-    ) -> Result<ContentDigest, String> {
+    ) -> Result<ContentDigest, BackendError> {
         FsVault::new(root)
-            .map_err(|error| error.to_string())?
+            .map_err(|error| platform_error(&error))?
             .write_atomically(path, content)
-            .map_err(|error| error.to_string())
+            .map_err(BackendError::from)
     }
 
-    fn rename_note(&self, root: &Path, from: &NotePath, to: &NotePath) -> Result<(), String> {
+    fn rename_note(&self, root: &Path, from: &NotePath, to: &NotePath) -> Result<(), BackendError> {
         FsVault::new(root)
-            .map_err(|error| error.to_string())?
+            .map_err(|error| platform_error(&error))?
             .rename(from, to)
-            .map_err(|error| error.to_string())
+            .map_err(BackendError::from)
     }
 
-    fn remove_note(&self, root: &Path, path: &NotePath) -> Result<(), String> {
+    fn remove_note(&self, root: &Path, path: &NotePath) -> Result<(), BackendError> {
         FsVault::new(root)
-            .map_err(|error| error.to_string())?
+            .map_err(|error| platform_error(&error))?
             .remove(path)
-            .map_err(|error| error.to_string())
+            .map_err(BackendError::from)
     }
 
     fn note_metadata(
         &self,
         root: &Path,
         path: &NotePath,
-    ) -> Result<Option<NoteFileMetadata>, String> {
+    ) -> Result<Option<NoteFileMetadata>, BackendError> {
         match FsVault::new(root)
-            .map_err(|error| error.to_string())?
+            .map_err(|error| platform_error(&error))?
             .metadata(path)
         {
             Ok(metadata) => Ok(Some(metadata)),
             Err(painit_core::VaultError::NotFound { .. }) => Ok(None),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(BackendError::from(error)),
         }
     }
 
-    fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, String> {
+    fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, BackendError> {
         Ok(Arc::new(NoopFeed))
     }
 
@@ -104,28 +119,42 @@ impl UiBackend for TestBackend {
         PluginCatalog::default()
     }
 
-    fn set_plugin_enabled(&self, _id: &PluginId, _toggle: PluginToggle) -> Result<(), String> {
-        Err("plugins are not available in this test backend".to_owned())
+    fn set_plugin_enabled(
+        &self,
+        _id: &PluginId,
+        _toggle: PluginToggle,
+    ) -> Result<(), BackendError> {
+        Err(BackendError::InvalidRequest {
+            message: "plugins are not available in this test backend".to_owned(),
+        })
     }
 
     fn run_plugin_command(
         &self,
         _id: &PluginId,
         _command: &painit_core::CommandId,
-    ) -> Result<(), String> {
-        Err("plugins are not available in this test backend".to_owned())
+    ) -> Result<(), BackendError> {
+        Err(BackendError::InvalidRequest {
+            message: "plugins are not available in this test backend".to_owned(),
+        })
     }
 
-    fn render_plugin_panel(&self, _id: &PluginId) -> Result<UiPanel, String> {
-        Err("plugins are not available in this test backend".to_owned())
+    fn render_plugin_panel(&self, _id: &PluginId) -> Result<UiPanel, BackendError> {
+        Err(BackendError::InvalidRequest {
+            message: "plugins are not available in this test backend".to_owned(),
+        })
     }
 
-    fn dispatch_plugin_event(&self, _id: &PluginId, _event: &UiEvent) -> Result<(), String> {
-        Err("plugins are not available in this test backend".to_owned())
+    fn dispatch_plugin_event(&self, _id: &PluginId, _event: &UiEvent) -> Result<(), BackendError> {
+        Err(BackendError::InvalidRequest {
+            message: "plugins are not available in this test backend".to_owned(),
+        })
     }
 
-    fn theme_for(&self, _id: &PluginId) -> Result<ThemeDefinition, String> {
-        Err("plugins are not available in this test backend".to_owned())
+    fn theme_for(&self, _id: &PluginId) -> Result<ThemeDefinition, BackendError> {
+        Err(BackendError::InvalidRequest {
+            message: "plugins are not available in this test backend".to_owned(),
+        })
     }
 }
 
@@ -150,15 +179,15 @@ struct FailingWriteBackend {
 }
 
 impl UiBackend for FailingWriteBackend {
-    fn create_vault(&self, root: &Path) -> Result<(), String> {
+    fn create_vault(&self, root: &Path) -> Result<(), BackendError> {
         TestBackend.create_vault(root)
     }
 
-    fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, String> {
+    fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, BackendError> {
         TestBackend.scan_vault(root)
     }
 
-    fn read_note(&self, root: &Path, path: &NotePath) -> Result<NoteContent, String> {
+    fn read_note(&self, root: &Path, path: &NotePath) -> Result<NoteContent, BackendError> {
         TestBackend.read_note(root, path)
     }
 
@@ -167,18 +196,21 @@ impl UiBackend for FailingWriteBackend {
         root: &Path,
         path: &NotePath,
         content: &NoteContent,
-    ) -> Result<ContentDigest, String> {
+    ) -> Result<ContentDigest, BackendError> {
         if path.as_str() == self.fail_path {
-            return Err("simulated link-rewrite failure".to_owned());
+            return Err(BackendError::Io {
+                context: "simulate a link-rewrite failure",
+                message: "write rejected by the test backend".to_owned(),
+            });
         }
         TestBackend.write_note(root, path, content)
     }
 
-    fn rename_note(&self, root: &Path, from: &NotePath, to: &NotePath) -> Result<(), String> {
+    fn rename_note(&self, root: &Path, from: &NotePath, to: &NotePath) -> Result<(), BackendError> {
         TestBackend.rename_note(root, from, to)
     }
 
-    fn remove_note(&self, root: &Path, path: &NotePath) -> Result<(), String> {
+    fn remove_note(&self, root: &Path, path: &NotePath) -> Result<(), BackendError> {
         TestBackend.remove_note(root, path)
     }
 
@@ -186,11 +218,11 @@ impl UiBackend for FailingWriteBackend {
         &self,
         root: &Path,
         path: &NotePath,
-    ) -> Result<Option<NoteFileMetadata>, String> {
+    ) -> Result<Option<NoteFileMetadata>, BackendError> {
         TestBackend.note_metadata(root, path)
     }
 
-    fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, String> {
+    fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, BackendError> {
         Ok(Arc::new(NoopFeed))
     }
 
@@ -202,7 +234,7 @@ impl UiBackend for FailingWriteBackend {
         TestBackend.discover_plugins(roots)
     }
 
-    fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), String> {
+    fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), BackendError> {
         TestBackend.set_plugin_enabled(id, toggle)
     }
 
@@ -210,19 +242,19 @@ impl UiBackend for FailingWriteBackend {
         &self,
         id: &PluginId,
         command: &painit_core::CommandId,
-    ) -> Result<(), String> {
+    ) -> Result<(), BackendError> {
         TestBackend.run_plugin_command(id, command)
     }
 
-    fn render_plugin_panel(&self, id: &PluginId) -> Result<UiPanel, String> {
+    fn render_plugin_panel(&self, id: &PluginId) -> Result<UiPanel, BackendError> {
         TestBackend.render_plugin_panel(id)
     }
 
-    fn dispatch_plugin_event(&self, id: &PluginId, event: &UiEvent) -> Result<(), String> {
+    fn dispatch_plugin_event(&self, id: &PluginId, event: &UiEvent) -> Result<(), BackendError> {
         TestBackend.dispatch_plugin_event(id, event)
     }
 
-    fn theme_for(&self, id: &PluginId) -> Result<ThemeDefinition, String> {
+    fn theme_for(&self, id: &PluginId) -> Result<ThemeDefinition, BackendError> {
         TestBackend.theme_for(id)
     }
 }
@@ -740,15 +772,15 @@ impl CountingPluginBackend {
 }
 
 impl UiBackend for CountingPluginBackend {
-    fn create_vault(&self, root: &Path) -> Result<(), String> {
+    fn create_vault(&self, root: &Path) -> Result<(), BackendError> {
         TestBackend.create_vault(root)
     }
 
-    fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, String> {
+    fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, BackendError> {
         TestBackend.scan_vault(root)
     }
 
-    fn read_note(&self, root: &Path, path: &NotePath) -> Result<NoteContent, String> {
+    fn read_note(&self, root: &Path, path: &NotePath) -> Result<NoteContent, BackendError> {
         TestBackend.read_note(root, path)
     }
 
@@ -757,15 +789,15 @@ impl UiBackend for CountingPluginBackend {
         root: &Path,
         path: &NotePath,
         content: &NoteContent,
-    ) -> Result<ContentDigest, String> {
+    ) -> Result<ContentDigest, BackendError> {
         TestBackend.write_note(root, path, content)
     }
 
-    fn rename_note(&self, root: &Path, from: &NotePath, to: &NotePath) -> Result<(), String> {
+    fn rename_note(&self, root: &Path, from: &NotePath, to: &NotePath) -> Result<(), BackendError> {
         TestBackend.rename_note(root, from, to)
     }
 
-    fn remove_note(&self, root: &Path, path: &NotePath) -> Result<(), String> {
+    fn remove_note(&self, root: &Path, path: &NotePath) -> Result<(), BackendError> {
         TestBackend.remove_note(root, path)
     }
 
@@ -773,11 +805,11 @@ impl UiBackend for CountingPluginBackend {
         &self,
         root: &Path,
         path: &NotePath,
-    ) -> Result<Option<NoteFileMetadata>, String> {
+    ) -> Result<Option<NoteFileMetadata>, BackendError> {
         TestBackend.note_metadata(root, path)
     }
 
-    fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, String> {
+    fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, BackendError> {
         Ok(Arc::new(NoopFeed))
     }
 
@@ -790,9 +822,9 @@ impl UiBackend for CountingPluginBackend {
         self.catalog()
     }
 
-    fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), String> {
+    fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), BackendError> {
         if id != &self.plugin_id {
-            return Err(format!("unknown plugin {id}"));
+            return Err(BackendError::PluginUnavailable { plugin: id.clone() });
         }
         self.theme_enabled
             .store(toggle == PluginToggle::Enable, Ordering::SeqCst);
@@ -803,21 +835,24 @@ impl UiBackend for CountingPluginBackend {
         &self,
         id: &PluginId,
         command: &painit_core::CommandId,
-    ) -> Result<(), String> {
+    ) -> Result<(), BackendError> {
         TestBackend.run_plugin_command(id, command)
     }
 
-    fn render_plugin_panel(&self, id: &PluginId) -> Result<UiPanel, String> {
+    fn render_plugin_panel(&self, id: &PluginId) -> Result<UiPanel, BackendError> {
         TestBackend.render_plugin_panel(id)
     }
 
-    fn dispatch_plugin_event(&self, id: &PluginId, event: &UiEvent) -> Result<(), String> {
+    fn dispatch_plugin_event(&self, id: &PluginId, event: &UiEvent) -> Result<(), BackendError> {
         TestBackend.dispatch_plugin_event(id, event)
     }
 
-    fn theme_for(&self, id: &PluginId) -> Result<ThemeDefinition, String> {
+    fn theme_for(&self, id: &PluginId) -> Result<ThemeDefinition, BackendError> {
         if id != &self.plugin_id {
-            return Err(format!("unknown theme {id}"));
+            return Err(BackendError::Plugin {
+                plugin: id.clone(),
+                message: format!("plugin `{id}` is not a theme"),
+            });
         }
         let mut colors = BTreeMap::new();
         colors.insert("background".to_owned(), "#2e3440".to_owned());
@@ -965,4 +1000,33 @@ fn load_vault_discovers_plugins_into_snapshot_and_apply_plugin_catalog_updates_s
     assert_eq!(session.plugins(), &PluginCatalog::default());
     assert_eq!(session.theme().name, "painit dark");
     assert!(session.cache_key().plugin_generation > gen_before_catalog);
+}
+
+#[test]
+fn load_vault_and_resync_register_and_reconcile_attachments() {
+    let (directory, backend) = fixture_vault();
+    fs::create_dir_all(directory.path().join("Boards")).expect("boards dir");
+    fs::create_dir_all(directory.path().join("Views")).expect("views dir");
+    fs::write(directory.path().join("Boards/ideas.canvas"), "{}").expect("canvas");
+    fs::write(directory.path().join("Views/reading.base"), "views: []").expect("base");
+
+    let mut session = open_session(&directory, &backend);
+    let attachments: Vec<&str> = session.index().expect("index").attachments().collect();
+    assert_eq!(
+        attachments,
+        vec!["Boards/ideas.canvas", "Views/reading.base"]
+    );
+
+    fs::remove_file(directory.path().join("Boards/ideas.canvas")).expect("remove canvas");
+    fs::create_dir_all(directory.path().join("Assets")).expect("assets dir");
+    fs::write(directory.path().join("Assets/diagram.png"), "png").expect("png");
+
+    let resync_snapshot =
+        load_vault(backend.as_ref(), directory.path().to_path_buf()).expect("resync load");
+    session
+        .apply_resync_snapshot(resync_snapshot)
+        .expect("resync apply");
+
+    let updated: Vec<&str> = session.index().expect("index").attachments().collect();
+    assert_eq!(updated, vec!["Assets/diagram.png", "Views/reading.base"]);
 }

@@ -4,7 +4,7 @@
 ;; it with the `wat` dev-dependency instead of requiring `cargo-component`.
 ;; It demonstrates command registration, declarative panel rendering, Markdown
 ;; transformation, lifecycle delivery, capability denial, panic isolation, and
-;; fuel exhaustion.
+;; fuel exhaustion. The `trap` and `spin` command ids drive the two fault paths.
 
 (component
   (type $host-ty
@@ -77,6 +77,8 @@
     (data (i32.const 80) "Hello")
     (data (i32.const 96) "transformed")
     (data (i32.const 160) "{\"id\":\"panel\",\"title\":\"Sample\",\"root\":{\"type\":\"stack\",\"direction\":\"vertical\",\"children\":[{\"type\":\"text\",\"text\":\"Hello\",\"role\":\"body\"},{\"type\":\"button\",\"label\":\"Run\",\"action\":\"com.example.sample:greet\"}]}}")
+    (data (i32.const 600) "trap")
+    (data (i32.const 640) "spin")
 
     (func (export "init") (result i32)
       (call $log (i32.const 1) (i32.const 0) (i32.const 5))
@@ -89,7 +91,31 @@
         (i32.const 48) (i32.const 2))
     )
 
-    (func (export "run-command") (param i32 i32) (result i32)
+    ;; Compares `len` bytes at `ptr` with the same bytes at `data`.
+    (func $eq (param $ptr i32) (param $data i32) (param $len i32) (result i32)
+      (local $index i32)
+      (block $same
+        (loop $next
+          (br_if $same (i32.ge_u (local.get $index) (local.get $len)))
+          (if
+            (i32.ne
+              (i32.load8_u (i32.add (local.get $ptr) (local.get $index)))
+              (i32.load8_u (i32.add (local.get $data) (local.get $index))))
+            (then (return (i32.const 0))))
+          (local.set $index (i32.add (local.get $index) (i32.const 1)))
+          (br $next)))
+      (i32.const 1)
+    )
+
+    ;; Command ids are scoped as `com.example.sample:<name>`. The `<name>`
+    ;; suffix selects the deterministic fault used by the host self-tests.
+    (func (export "run-command") (param $ptr i32) (param $len i32) (result i32)
+      (if (i32.eq (local.get $len) (i32.const 23))
+        (then
+          (if (call $eq (i32.add (local.get $ptr) (i32.const 19)) (i32.const 600) (i32.const 4))
+            (then unreachable))
+          (if (call $eq (i32.add (local.get $ptr) (i32.const 19)) (i32.const 640) (i32.const 4))
+            (then (loop $spin (br $spin))))))
       (i32.const 0)
     )
 
@@ -113,15 +139,6 @@
       (i32.const 0)
     )
 
-    (func (export "crash")
-      unreachable
-    )
-
-    (func (export "spin") (result i32)
-      (loop $spin
-        (br $spin))
-      (i32.const 0)
-    )
   )
 
   (core instance $guest-inst
@@ -179,14 +196,4 @@
       (realloc $realloc)
       string-encoding=utf8))
   (export "on-lifecycle" (func $lifecycle))
-
-  (alias core export $guest-inst "crash" (core func $crash-core))
-  (type $crash-ty (func))
-  (func $crash (type $crash-ty) (canon lift (core func $crash-core)))
-  (export "crash" (func $crash))
-
-  (alias core export $guest-inst "spin" (core func $spin-core))
-  (type $spin-ty (func (result u32)))
-  (func $spin (type $spin-ty) (canon lift (core func $spin-core)))
-  (export "spin" (func $spin))
 )

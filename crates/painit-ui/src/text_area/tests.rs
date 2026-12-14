@@ -1,0 +1,356 @@
+use super::buffer::{LineSlotCache, TextBuffer};
+use super::{
+    EditKind, EditOutcome, InputMode, TextAreaHistory, compute_vertical_reveal_offset,
+    normalize_for_mode, utf8_to_utf16_offset, utf16_to_utf8_offset,
+};
+use gpui::px;
+use painit_core::text::{MAX_UNDO_BYTES, MAX_UNDO_STEPS};
+
+fn line_starts(content: &str) -> Vec<usize> {
+    std::iter::once(0)
+        .chain(content.match_indices('\n').map(|(index, _)| index + 1))
+        .collect()
+}
+
+#[test]
+fn single_line_normalizes_line_breaks_and_tabs() {
+    assert_eq!(
+        normalize_for_mode(InputMode::SingleLine, "a\r\nb\tc\n").as_ref(),
+        "a b c "
+    );
+    assert_eq!(
+        normalize_for_mode(InputMode::MultiLine, "a\r\nb\rc").as_ref(),
+        "a\nb\nc"
+    );
+}
+
+#[test]
+fn utf16_conversion_floors_surrogate_boundaries() {
+    let text = "a\u{1f600}b";
+    assert_eq!(utf16_to_utf8_offset(text, 0), 0);
+    assert_eq!(utf16_to_utf8_offset(text, 1), 1);
+    // Offset 2 splits the emoji surrogate pair and floors before it.
+    assert_eq!(utf16_to_utf8_offset(text, 2), 1);
+    assert_eq!(utf16_to_utf8_offset(text, 3), 5);
+    assert_eq!(utf8_to_utf16_offset(text, 2), 1);
+    assert_eq!(utf8_to_utf16_offset(text, 6), 4);
+    assert_eq!(utf16_to_utf8_offset(text, 99), text.len());
+}
+
+#[test]
+fn utf16_conversion_handles_umlauts() {
+    let text = "\u{e4}bc";
+    assert_eq!(utf16_to_utf8_offset(text, 1), 2);
+    assert_eq!(utf8_to_utf16_offset(text, 2), 1);
+}
+
+#[test]
+fn reveal_uses_gpui_negative_scroll_offsets() {
+    // Caret already inside viewport [0, 100]: no scroll.
+    assert_eq!(
+        compute_vertical_reveal_offset(px(10.0), px(20.0), px(100.0), px(0.0), px(400.0)),
+        None
+    );
+    // Caret below viewport: scroll down -> negative GPUI offset.
+    assert_eq!(
+        compute_vertical_reveal_offset(px(300.0), px(20.0), px(100.0), px(0.0), px(400.0)),
+        Some(px(-220.0))
+    );
+    // Caret above scrolled viewport (-100 => visible [100, 200]): scroll up toward 0.
+    assert_eq!(
+        compute_vertical_reveal_offset(px(40.0), px(20.0), px(100.0), px(-100.0), px(400.0)),
+        Some(px(-40.0))
+    );
+    // Caret inside scrolled viewport (-100 => visible [100, 200]): no scroll.
+    assert_eq!(
+        compute_vertical_reveal_offset(px(120.0), px(20.0), px(100.0), px(-100.0), px(400.0)),
+        None
+    );
+    // Content shorter than viewport: no scroll.
+    assert_eq!(
+        compute_vertical_reveal_offset(px(0.0), px(20.0), px(200.0), px(0.0), px(100.0)),
+        None
+    );
+}
+
+#[test]
+fn ime_preedit_selection_uses_inserted_text_offsets_for_cjk_cases() {
+    // Case 1 from #64: multibyte prefix "你好", caret at end, IME composes "ni" with 2..2.
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.load_content("你好");
+    let end = buffer.content().len();
+    buffer.set_cursor_offset(end);
+    buffer.set_anchor_offset(end);
+    buffer.replace_and_mark_text_in_range(None, "ni", Some(&(2..2)));
+    assert_eq!(buffer.content(), "你好ni");
+    assert_eq!(buffer.cursor(), 8);
+    assert_eq!(buffer.anchor(), 8);
+    assert!(buffer.content().is_char_boundary(buffer.cursor()));
+
+    // Case 2 from #64: ASCII prefix "ab", IME composes "にほ" with 2..2.
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.load_content("ab");
+    buffer.set_cursor_offset(2);
+    buffer.set_anchor_offset(2);
+    buffer.replace_and_mark_text_in_range(None, "にほ", Some(&(2..2)));
+    assert_eq!(buffer.content(), "abにほ");
+    assert_eq!(buffer.cursor(), 8);
+    assert_eq!(buffer.anchor(), 8);
+    assert!(buffer.content().is_char_boundary(buffer.cursor()));
+
+    // Mid-composition selection inside multibyte preedit text.
+    buffer.replace_and_mark_text_in_range(None, "にほん", Some(&(1..2)));
+    assert_eq!(buffer.content(), "abにほん");
+    assert_eq!(buffer.anchor(), 5);
+    assert_eq!(buffer.cursor(), 8);
+    assert!(buffer.content().is_char_boundary(buffer.anchor()));
+    assert!(buffer.content().is_char_boundary(buffer.cursor()));
+}
+
+#[test]
+fn cancelled_ime_preedit_does_not_push_undo_or_clear_redo() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.load_content("hello");
+    buffer.set_cursor_offset(5);
+    buffer.set_anchor_offset(5);
+    assert_eq!(
+        buffer.replace_range(5..5, "!", EditKind::Other),
+        EditOutcome::Changed
+    );
+    assert_eq!(buffer.undo(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "hello");
+    assert_eq!(buffer.core.history().redo_len(), 1);
+
+    // Start composition and cancel back to original text.
+    buffer.replace_and_mark_text_in_range(None, "ni", Some(&(2..2)));
+    assert_eq!(buffer.content(), "helloni");
+    assert_eq!(
+        buffer.replace_text_in_range(None, ""),
+        EditOutcome::Unchanged
+    );
+    assert_eq!(buffer.content(), "hello");
+    assert_eq!(buffer.core.history().undo_len(), 0);
+    assert_eq!(buffer.core.history().redo_len(), 1);
+}
+
+#[test]
+fn non_ime_mutators_finalize_open_preedit_cleanly() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.load_content("hello");
+    buffer.set_cursor_offset(5);
+    buffer.set_anchor_offset(5);
+    buffer.replace_and_mark_text_in_range(None, "に", Some(&(1..1)));
+    assert_eq!(buffer.content(), "helloに");
+
+    // Regular edit while preedit is open commits the preedit first.
+    assert_eq!(
+        buffer.replace_range(8..8, "!", EditKind::Other),
+        EditOutcome::Changed
+    );
+    assert_eq!(buffer.content(), "helloに!");
+    assert!(buffer.preedit.is_none());
+    assert_eq!(buffer.undo(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "helloに");
+    assert_eq!(buffer.undo(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "hello");
+
+    // Undo while preedit is open reverts back to baseline.
+    buffer.replace_and_mark_text_in_range(None, "あ", Some(&(1..1)));
+    assert_eq!(buffer.undo(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "hello");
+    assert!(buffer.preedit.is_none());
+}
+
+#[test]
+fn line_starts_and_scoped_boundaries_stay_exact_across_edits() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.load_content("alpha\nbeta\ngamma");
+    assert_eq!(buffer.line_count(), 3);
+    assert_eq!(buffer.line_starts(), line_starts(buffer.content()));
+    assert_eq!(buffer.line_column(0), (0, 0));
+    assert_eq!(buffer.line_column(6), (1, 0));
+    assert_eq!(buffer.line_column(13), (2, 2));
+    assert_eq!(buffer.line_start_for(2), 11);
+
+    // Insert a newline inside line 1 and delete a line break.
+    buffer.replace_range(8..8, "\nmid", EditKind::Other);
+    assert_eq!(buffer.line_starts(), line_starts(buffer.content()));
+    assert_eq!(buffer.line_count(), 4);
+
+    buffer.replace_range(5..6, "", EditKind::Other);
+    assert_eq!(buffer.line_starts(), line_starts(buffer.content()));
+    assert_eq!(buffer.line_count(), 3);
+
+    // Scoped grapheme boundaries across newline and combining marks.
+    buffer.load_content("a\ne\u{301}b");
+    assert_eq!(buffer.next_boundary(0), 1); // 'a' -> before '\n'
+    assert_eq!(buffer.next_boundary(1), 2); // '\n' -> 'é'
+    assert_eq!(buffer.next_boundary(2), 5); // 'é' -> 'b'
+    assert_eq!(buffer.previous_boundary(5), 2);
+    assert_eq!(buffer.previous_boundary(2), 1);
+    assert_eq!(buffer.previous_boundary(1), 0);
+}
+
+#[test]
+fn moving_the_caret_keeps_the_selection_anchor() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.load_content("alpha beta");
+    buffer.collapse_to(6);
+    buffer.set_cursor_offset(10);
+    assert_eq!(buffer.selection_range(), 6..10);
+    buffer.collapse_to(2);
+    assert_eq!(buffer.selection_range(), 2..2);
+}
+
+#[test]
+fn per_line_cache_invalidates_only_touched_lines() {
+    let mut buffer: TextBuffer<i32> = TextBuffer::new(InputMode::MultiLine);
+    buffer.load_content("line0\nline1\nline2\nline3");
+    buffer.shaped_cache.set_all(vec![10, 11, 12, 13]);
+
+    // Edit within line 1: only line 1 is invalidated.
+    buffer.replace_range(7..7, "x", EditKind::Other);
+    assert_eq!(buffer.shaped_cache.get(0), Some(&10));
+    assert_eq!(buffer.shaped_cache.get(1), None);
+    assert_eq!(buffer.shaped_cache.get(2), Some(&12));
+    assert_eq!(buffer.shaped_cache.get(3), Some(&13));
+
+    // Insert a newline in line 1: lines 1 and 2 become dirty, line 0 and trailing lines shift.
+    buffer.shaped_cache.set_all(vec![20, 21, 22, 23]);
+    buffer.replace_range(8..8, "\n", EditKind::Other);
+    assert_eq!(buffer.shaped_cache.get(0), Some(&20));
+    assert_eq!(buffer.shaped_cache.get(1), None);
+    assert_eq!(buffer.shaped_cache.get(2), None);
+    assert_eq!(buffer.shaped_cache.get(3), Some(&22));
+    assert_eq!(buffer.shaped_cache.get(4), Some(&23));
+
+    // Pure LineSlotCache join test.
+    let mut cache = LineSlotCache::with_lines(3);
+    cache.set_all(vec![1, 2, 3]);
+    cache.splice_edit(3, 2, 0, 1, 0);
+    assert_eq!(cache.get(0), None);
+    assert_eq!(cache.get(1), Some(&3));
+}
+
+#[test]
+fn delta_undo_redo_coalesces_typing_and_backspace() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+
+    // Contiguous typing coalesces into one undo step.
+    for (index, ch) in "hi there".chars().enumerate() {
+        let mut one = [0u8; 4];
+        let s = ch.encode_utf8(&mut one);
+        buffer.replace_range(index..index, s, EditKind::Typing);
+    }
+    assert_eq!(buffer.content(), "hi there");
+    assert_eq!(buffer.core.history().undo_len(), 1);
+    assert_eq!(buffer.undo(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "");
+    assert_eq!(buffer.redo(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "hi there");
+
+    // Consecutive single-character backspaces coalesce into one undo step.
+    for _ in 0..3 {
+        let end = buffer.content().len();
+        let start = buffer.previous_boundary(end);
+        buffer.replace_range(start..end, "", EditKind::Backspace);
+    }
+    assert_eq!(buffer.content(), "hi th");
+    assert_eq!(buffer.core.history().undo_len(), 2);
+    assert_eq!(buffer.undo(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "hi there");
+}
+
+#[test]
+fn delta_undo_redo_handles_replace_all_set_content_and_ime() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.load_content("hi there");
+
+    // replace_all undo/redo.
+    assert_eq!(buffer.replace_all("h", "HH"), 2);
+    assert_eq!(buffer.content(), "HHi tHHere");
+    assert_eq!(buffer.undo(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "hi there");
+    assert_eq!(buffer.redo(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "HHi tHHere");
+
+    // set_content undo/redo.
+    buffer.set_content("replaced");
+    assert_eq!(buffer.content(), "replaced");
+    assert_eq!(buffer.undo(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "HHi tHHere");
+    assert_eq!(buffer.redo(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "replaced");
+
+    // IME commit undo/redo.
+    buffer.set_cursor_offset(8);
+    buffer.set_anchor_offset(8);
+    buffer.replace_and_mark_text_in_range(None, "n", Some(&(1..1)));
+    buffer.replace_and_mark_text_in_range(None, "ni", Some(&(2..2)));
+    assert_eq!(
+        buffer.replace_text_in_range(None, "你"),
+        EditOutcome::Changed
+    );
+    assert_eq!(buffer.content(), "replaced你");
+    assert_eq!(buffer.undo(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "replaced");
+    assert_eq!(buffer.redo(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "replaced你");
+}
+
+#[test]
+fn history_enforces_byte_and_count_limits_on_undo_and_redo() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    let chunk = "a".repeat(2 * 1024 * 1024);
+
+    // 5 * 2 MiB = 10 MiB > 8 MiB: oldest delta is evicted, leaving 4 entries (8 MiB).
+    for _ in 0..5 {
+        let end = buffer.content().len();
+        buffer.replace_range(end..end, &chunk, EditKind::Other);
+    }
+    assert_eq!(buffer.core.history().undo_len(), 4);
+    assert!(buffer.core.history().undo_bytes() <= MAX_UNDO_BYTES);
+
+    // Undo remaining 4 entries cleanly and check redo byte bound.
+    for _ in 0..4 {
+        assert_eq!(buffer.undo(), EditOutcome::Changed);
+    }
+    assert_eq!(buffer.undo(), EditOutcome::Unchanged);
+    assert_eq!(buffer.core.history().redo_len(), 4);
+    assert!(buffer.core.history().redo_bytes() <= MAX_UNDO_BYTES);
+
+    // Single edit > 8 MiB resets undo safely so delta invariants stay valid.
+    let oversized = "b".repeat(MAX_UNDO_BYTES + 1);
+    buffer.set_content(&oversized);
+    assert_eq!(buffer.core.history().undo_len(), 0);
+    assert_eq!(buffer.core.history().undo_bytes(), 0);
+    assert_eq!(buffer.undo(), EditOutcome::Unchanged);
+
+    // Entry count limit (MAX_UNDO_STEPS = 256).
+    buffer.load_content("");
+    for i in 0..(MAX_UNDO_STEPS + 20) {
+        let end = buffer.content().len();
+        buffer.replace_range(end..end, &format!("{i}\n"), EditKind::Other);
+    }
+    assert_eq!(buffer.core.history().undo_len(), MAX_UNDO_STEPS);
+}
+
+#[test]
+fn history_export_and_restore_round_trips() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.load_content("alpha");
+    buffer.replace_range(5..5, " beta", EditKind::Other);
+    let exported: TextAreaHistory = buffer.core.take_history();
+    assert!(buffer.core.history().is_empty());
+    assert_eq!(exported.undo_len(), 1);
+
+    // Simulate switching to another note and back.
+    buffer.load_content("other");
+    assert!(buffer.core.history().is_empty());
+    buffer.load_content("alpha beta");
+    buffer.core.restore_history(exported);
+    assert_eq!(buffer.undo(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "alpha");
+    assert_eq!(buffer.redo(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "alpha beta");
+}

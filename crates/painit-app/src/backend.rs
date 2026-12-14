@@ -15,14 +15,14 @@ use painit_core::{
     CapabilityGrant, CommandId, ContentDigest, NoteContent, NoteFileMetadata, NotePath, PluginId,
     UiEvent, UiPanel, VaultChangeBatch, VaultError,
 };
-use painit_platform::{FsVault, VaultLayout, VaultWatcher, WatcherOptions};
+use painit_platform::{FsVault, PlatformError, VaultLayout, VaultWatcher, WatcherOptions};
 use painit_plugin_host::{
     DeclarativeExtension, DeclarativeKind, PluginDescriptor, PluginHost, PluginLimits,
     PluginTier as HostTier, WasmPlugin,
 };
 use painit_ui::backend::{
-    ChangeFeed, PluginCatalog, PluginCommand, PluginSummary, PluginTier, PluginToggle,
-    RecoverySnapshot, ThemeDefinition, UiBackend, VaultSettings,
+    BackendError, ChangeFeed, PluginCatalog, PluginCommand, PluginSummary, PluginTier,
+    PluginToggle, RecoverySnapshot, ThemeDefinition, UiBackend, VaultScan, VaultSettings,
 };
 
 use painit_core::ports::{VaultScanner as _, VaultStorage as _};
@@ -94,25 +94,29 @@ impl DesktopBackend {
     fn wasm_handle(
         runtime: &PluginRuntime,
         id: &PluginId,
-    ) -> Result<Arc<Mutex<WasmPlugin>>, String> {
+    ) -> Result<Arc<Mutex<WasmPlugin>>, BackendError> {
         runtime
             .wasm
             .get(id)
             .cloned()
-            .ok_or_else(|| format!("plugin `{id}` is not enabled"))
+            .ok_or_else(|| BackendError::PluginUnavailable { plugin: id.clone() })
     }
 
-    fn lock_wasm(handle: &Arc<Mutex<WasmPlugin>>) -> Result<MutexGuard<'_, WasmPlugin>, String> {
-        handle
-            .lock()
-            .map_err(|_| "plugin runtime lock was poisoned".to_owned())
+    fn lock_wasm<'a>(
+        id: &PluginId,
+        handle: &'a Arc<Mutex<WasmPlugin>>,
+    ) -> Result<MutexGuard<'a, WasmPlugin>, BackendError> {
+        handle.lock().map_err(|_| BackendError::Plugin {
+            plugin: id.clone(),
+            message: format!("plugin `{id}` runtime lock was poisoned"),
+        })
     }
 
-    fn vault(&self, root: &Path) -> Result<FsVault, String> {
+    fn vault(&self, root: &Path) -> Result<FsVault, BackendError> {
         if let Some(vault) = self.cached_vault(root) {
             return Ok(vault);
         }
-        let vault = FsVault::new(root).map_err(|error| error.to_string())?;
+        let vault = FsVault::new(root).map_err(platform_error)?;
         let mut vaults = match self.vaults.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -139,10 +143,10 @@ impl DesktopBackend {
         vaults.get(root).cloned()
     }
 
-    fn initialize_vault(root: &Path) -> Result<(), String> {
+    fn initialize_vault(root: &Path) -> Result<(), BackendError> {
         VaultLayout::create(root)
             .map(|_| ())
-            .map_err(|error| error.to_string())
+            .map_err(platform_error)
     }
 }
 
@@ -168,7 +172,11 @@ impl UiBackend for DesktopBackend {
         }
     }
 
-    fn save_vault_settings(&self, root: &Path, settings: &VaultSettings) -> Result<(), String> {
+    fn save_vault_settings(
+        &self,
+        root: &Path,
+        settings: &VaultSettings,
+    ) -> Result<(), BackendError> {
         let config = painit_platform::VaultConfig {
             app: settings.app.clone(),
             appearance: settings.appearance.clone(),
@@ -181,7 +189,7 @@ impl UiBackend for DesktopBackend {
             workspaces: settings.workspaces.clone(),
             diagnostics: Vec::new(),
         };
-        painit_platform::write_vault_config(root, &config).map_err(|error| error.to_string())
+        painit_platform::write_vault_config(root, &config).map_err(platform_error)
     }
 
     fn save_recovery_snapshot(
@@ -190,17 +198,17 @@ impl UiBackend for DesktopBackend {
         path: &str,
         content: &str,
         keep_days: u32,
-    ) -> Result<(), String> {
+    ) -> Result<(), BackendError> {
         painit_platform::save_snapshot(root, path, content, keep_days)
             .map(|_| ())
-            .map_err(|error| error.to_string())
+            .map_err(platform_error)
     }
 
     fn list_recovery_snapshots(
         &self,
         root: &Path,
         path: &str,
-    ) -> Result<Vec<RecoverySnapshot>, String> {
+    ) -> Result<Vec<RecoverySnapshot>, BackendError> {
         painit_platform::list_snapshots(root, path)
             .map(|entries| {
                 entries
@@ -213,42 +221,56 @@ impl UiBackend for DesktopBackend {
                     })
                     .collect()
             })
-            .map_err(|error| error.to_string())
+            .map_err(platform_error)
     }
 
-    fn read_recovery_snapshot(&self, root: &Path, path: &str, id: &str) -> Result<String, String> {
-        painit_platform::read_snapshot(root, path, id).map_err(|error| error.to_string())
+    fn read_recovery_snapshot(
+        &self,
+        root: &Path,
+        path: &str,
+        id: &str,
+    ) -> Result<String, BackendError> {
+        painit_platform::read_snapshot(root, path, id).map_err(platform_error)
     }
 
-    fn delete_recovery_snapshot(&self, root: &Path, path: &str, id: &str) -> Result<(), String> {
-        painit_platform::delete_snapshot(root, path, id).map_err(|error| error.to_string())
+    fn delete_recovery_snapshot(
+        &self,
+        root: &Path,
+        path: &str,
+        id: &str,
+    ) -> Result<(), BackendError> {
+        painit_platform::delete_snapshot(root, path, id).map_err(platform_error)
     }
 
-    fn create_folder(&self, root: &Path, path: &str) -> Result<(), String> {
-        painit_platform::create_folder(root, path).map_err(|error| error.to_string())
+    fn create_folder(&self, root: &Path, path: &str) -> Result<(), BackendError> {
+        painit_platform::create_folder(root, path).map_err(platform_error)
     }
 
-    fn delete_folder(&self, root: &Path, path: &str) -> Result<(), String> {
-        painit_platform::delete_folder(root, path).map_err(|error| error.to_string())
+    fn delete_folder(&self, root: &Path, path: &str) -> Result<(), BackendError> {
+        painit_platform::delete_folder(root, path).map_err(platform_error)
     }
 
-    fn rename_folder(&self, root: &Path, from: &str, to: &str) -> Result<(), String> {
-        painit_platform::rename_folder(root, from, to).map_err(|error| error.to_string())
+    fn rename_folder(&self, root: &Path, from: &str, to: &str) -> Result<(), BackendError> {
+        painit_platform::rename_folder(root, from, to).map_err(platform_error)
     }
 
-    fn create_vault(&self, root: &Path) -> Result<(), String> {
+    fn create_vault(&self, root: &Path) -> Result<(), BackendError> {
         Self::initialize_vault(root)
     }
 
-    fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, String> {
+    fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, BackendError> {
         let vault = self.vault(root)?;
-        vault.scan().map_err(|error| error.to_string())
+        vault.scan().map_err(BackendError::from)
     }
 
-    fn read_note(&self, root: &Path, path: &NotePath) -> Result<NoteContent, String> {
-        self.vault(root)?
-            .read(path)
-            .map_err(|error| error.to_string())
+    fn scan_vault_entries(&self, root: &Path) -> Result<VaultScan, BackendError> {
+        let vault = self.vault(root)?;
+        let (notes, attachments) = vault.scan_with_attachments().map_err(BackendError::from)?;
+        Ok(VaultScan { notes, attachments })
+    }
+
+    fn read_note(&self, root: &Path, path: &NotePath) -> Result<NoteContent, BackendError> {
+        self.vault(root)?.read(path).map_err(BackendError::from)
     }
 
     fn write_note(
@@ -256,39 +278,37 @@ impl UiBackend for DesktopBackend {
         root: &Path,
         path: &NotePath,
         content: &NoteContent,
-    ) -> Result<ContentDigest, String> {
+    ) -> Result<ContentDigest, BackendError> {
         self.vault(root)?
             .write_atomically(path, content)
-            .map_err(|error| error.to_string())
+            .map_err(BackendError::from)
     }
 
-    fn rename_note(&self, root: &Path, from: &NotePath, to: &NotePath) -> Result<(), String> {
+    fn rename_note(&self, root: &Path, from: &NotePath, to: &NotePath) -> Result<(), BackendError> {
         self.vault(root)?
             .rename(from, to)
-            .map_err(|error| error.to_string())
+            .map_err(BackendError::from)
     }
 
-    fn remove_note(&self, root: &Path, path: &NotePath) -> Result<(), String> {
-        self.vault(root)?
-            .remove(path)
-            .map_err(|error| error.to_string())
+    fn remove_note(&self, root: &Path, path: &NotePath) -> Result<(), BackendError> {
+        self.vault(root)?.remove(path).map_err(BackendError::from)
     }
 
     fn note_metadata(
         &self,
         root: &Path,
         path: &NotePath,
-    ) -> Result<Option<NoteFileMetadata>, String> {
+    ) -> Result<Option<NoteFileMetadata>, BackendError> {
         match self.vault(root)?.metadata(path) {
             Ok(metadata) => Ok(Some(metadata)),
             Err(VaultError::NotFound { .. }) => Ok(None),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(BackendError::from(error)),
         }
     }
 
-    fn watch_vault(&self, root: &Path) -> Result<Arc<dyn ChangeFeed>, String> {
+    fn watch_vault(&self, root: &Path) -> Result<Arc<dyn ChangeFeed>, BackendError> {
         let watcher = VaultWatcher::new(root, WatcherOptions::new(Duration::from_millis(250)))
-            .map_err(|error| error.to_string())?;
+            .map_err(platform_error)?;
         Ok(Arc::new(WatcherFeed { watcher }))
     }
 
@@ -429,14 +449,17 @@ impl UiBackend for DesktopBackend {
         }
     }
 
-    fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), String> {
+    fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), BackendError> {
         let descriptor = {
             let runtime = self.runtime();
             runtime
                 .descriptors
                 .get(id)
                 .cloned()
-                .ok_or_else(|| format!("plugin `{id}` was not discovered"))?
+                .ok_or_else(|| BackendError::Plugin {
+                    plugin: id.clone(),
+                    message: format!("plugin `{id}` was not discovered"),
+                })?
         };
         match toggle {
             PluginToggle::Disable => {
@@ -451,10 +474,13 @@ impl UiBackend for DesktopBackend {
                         runtime.declarative.contains_key(id)
                     };
                     if !already_loaded {
-                        let extension = self
-                            .plugin_host
-                            .load_declarative(&descriptor)
-                            .map_err(|error| error.to_string())?;
+                        let extension =
+                            self.plugin_host
+                                .load_declarative(&descriptor)
+                                .map_err(|error| BackendError::Plugin {
+                                    plugin: id.clone(),
+                                    message: error.to_string(),
+                                })?;
                         let mut runtime = self.runtime();
                         runtime.declarative.insert(id.clone(), extension);
                     }
@@ -475,8 +501,14 @@ impl UiBackend for DesktopBackend {
                         let mut plugin = self
                             .plugin_host
                             .load_wasm(&descriptor, grant, PluginLimits::default())
-                            .map_err(|error| error.to_string())?;
-                        plugin.init().map_err(|error| error.to_string())?;
+                            .map_err(|error| BackendError::Plugin {
+                                plugin: id.clone(),
+                                message: error.to_string(),
+                            })?;
+                        plugin.init().map_err(|error| BackendError::Plugin {
+                            plugin: id.clone(),
+                            message: error.to_string(),
+                        })?;
                         let mut runtime = self.runtime();
                         runtime
                             .wasm
@@ -489,49 +521,64 @@ impl UiBackend for DesktopBackend {
         Ok(())
     }
 
-    fn run_plugin_command(&self, id: &PluginId, command: &CommandId) -> Result<(), String> {
+    fn run_plugin_command(&self, id: &PluginId, command: &CommandId) -> Result<(), BackendError> {
         let handle = {
             let runtime = self.runtime();
             Self::wasm_handle(&runtime, id)?
         };
-        let mut plugin = Self::lock_wasm(&handle)?;
+        let mut plugin = Self::lock_wasm(id, &handle)?;
         plugin
             .run_command(command.as_str())
-            .map_err(|error| error.to_string())
+            .map_err(|error| BackendError::Plugin {
+                plugin: id.clone(),
+                message: error.to_string(),
+            })
     }
 
-    fn render_plugin_panel(&self, id: &PluginId) -> Result<UiPanel, String> {
+    fn render_plugin_panel(&self, id: &PluginId) -> Result<UiPanel, BackendError> {
         let handle = {
             let runtime = self.runtime();
             Self::wasm_handle(&runtime, id)?
         };
-        let mut plugin = Self::lock_wasm(&handle)?;
-        plugin.render_panel().map_err(|error| error.to_string())
+        let mut plugin = Self::lock_wasm(id, &handle)?;
+        plugin.render_panel().map_err(|error| BackendError::Plugin {
+            plugin: id.clone(),
+            message: error.to_string(),
+        })
     }
 
-    fn dispatch_plugin_event(&self, id: &PluginId, event: &UiEvent) -> Result<(), String> {
+    fn dispatch_plugin_event(&self, id: &PluginId, event: &UiEvent) -> Result<(), BackendError> {
         let handle = {
             let runtime = self.runtime();
             Self::wasm_handle(&runtime, id)?
         };
-        let mut plugin = Self::lock_wasm(&handle)?;
+        let mut plugin = Self::lock_wasm(id, &handle)?;
         plugin
             .dispatch_ui_event(event)
-            .map_err(|error| error.to_string())
+            .map_err(|error| BackendError::Plugin {
+                plugin: id.clone(),
+                message: error.to_string(),
+            })
     }
 
-    fn theme_for(&self, id: &PluginId) -> Result<ThemeDefinition, String> {
+    fn theme_for(&self, id: &PluginId) -> Result<ThemeDefinition, BackendError> {
         let runtime = self.runtime();
         let extension = runtime
             .declarative
             .get(id)
-            .ok_or_else(|| format!("plugin `{id}` is not a declarative extension"))?;
+            .ok_or_else(|| BackendError::Plugin {
+                plugin: id.clone(),
+                message: format!("plugin `{id}` is not a declarative extension"),
+            })?;
         match extension {
             DeclarativeExtension::Theme(theme) => Ok(ThemeDefinition::new(
                 theme.name.clone(),
                 theme.colors.clone(),
             )),
-            _ => Err(format!("plugin `{id}` is not a theme")),
+            _ => Err(BackendError::Plugin {
+                plugin: id.clone(),
+                message: format!("plugin `{id}` is not a theme"),
+            }),
         }
     }
 }
@@ -564,6 +611,23 @@ impl ChangeFeed for WatcherFeed {
 
     fn reseed_known_notes(&self, notes: &[NotePath]) {
         self.watcher.reseed_known_notes(notes.iter().cloned());
+    }
+}
+
+/// Converts a platform adapter failure into the UI backend error.
+fn platform_error(error: PlatformError) -> BackendError {
+    match error {
+        PlatformError::ProjectDirsUnavailable => BackendError::ProjectDirsUnavailable,
+        PlatformError::InvalidVaultRoot { path, reason } => BackendError::InvalidPath {
+            message: format!("vault root `{}` is invalid: {reason}", path.display()),
+        },
+        PlatformError::VaultPathEscape { path } => BackendError::PathEscape { path },
+        PlatformError::Io { context, message } => BackendError::Io { context, message },
+        PlatformError::Config { message } => BackendError::Config { message },
+        PlatformError::WatcherUnavailable { message } => BackendError::Watcher { message },
+        PlatformError::UnsupportedDesktopFeature { feature } => {
+            BackendError::Unsupported { feature }
+        }
     }
 }
 

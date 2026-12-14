@@ -481,9 +481,12 @@ pub fn rasterize(face: Face, ch: char, em_px: f32, subpixel_x: f32) -> Option<Bi
     let len = usize::try_from(width).ok()? * usize::try_from(height).ok()?;
     let mut coverage = vec![0u8; len];
     outlined.draw(|x, y, c| {
-        let Some(index) = x
+        if x >= width || y >= height {
+            return;
+        }
+        let Some(index) = y
             .checked_mul(width)
-            .and_then(|i| i.checked_add(y))
+            .and_then(|i| i.checked_add(x))
             .and_then(|i| usize::try_from(i).ok())
         else {
             return;
@@ -791,5 +794,76 @@ mod tests {
         ] {
             typeset(tex, FormulaStyle::Display).unwrap();
         }
+    }
+
+    #[test]
+    fn rasterize_writes_row_major_rows_not_transposed() {
+        let main = Face {
+            family: "KaTeX_Main",
+            bold: false,
+            italic: false,
+        };
+        let eq = rasterize(main, '=', 24.0, 0.0).unwrap();
+        assert!(
+            eq.width > eq.height,
+            "expected '=' bitmap to be wider than tall: {}x{}",
+            eq.width,
+            eq.height
+        );
+        let row_max = |y: u32| -> u8 {
+            let start = usize::try_from(y * eq.width).unwrap();
+            let end = start + usize::try_from(eq.width).unwrap();
+            eq.coverage
+                .get(start..end)
+                .unwrap_or(&[])
+                .iter()
+                .copied()
+                .max()
+                .unwrap_or(0)
+        };
+        let row_ink_cols = |y: u32| -> usize {
+            let start = usize::try_from(y * eq.width).unwrap();
+            let end = start + usize::try_from(eq.width).unwrap();
+            eq.coverage
+                .get(start..end)
+                .unwrap_or(&[])
+                .iter()
+                .filter(|&&c| c > 64)
+                .count()
+        };
+        let mid = eq.height / 2;
+        assert!(
+            (mid.saturating_sub(1)..=(mid + 1).min(eq.height - 1)).any(|y| row_max(y) == 0),
+            "expected empty gap row separating the two bars of '='"
+        );
+        assert!(
+            (0..mid).any(|y| row_ink_cols(y) > usize::try_from(eq.width / 2).unwrap()),
+            "expected upper bar of '=' to span more than half the width"
+        );
+        assert!(
+            (mid..eq.height).any(|y| row_ink_cols(y) > usize::try_from(eq.width / 2).unwrap()),
+            "expected lower bar of '=' to span more than half the width"
+        );
+
+        let minus = rasterize(main, '-', 24.0, 0.0).unwrap();
+        assert!(
+            minus.width > minus.height,
+            "expected '-' bitmap to be wider than tall: {}x{}",
+            minus.width,
+            minus.height
+        );
+        let inked_cols = (0..minus.width)
+            .filter(|&x| {
+                (0..minus.height).any(|y| {
+                    let idx = usize::try_from(y * minus.width + x).unwrap();
+                    minus.coverage.get(idx).copied().unwrap_or(0) > 64
+                })
+            })
+            .count();
+        assert!(
+            inked_cols > usize::try_from(minus.width / 2).unwrap(),
+            "expected '-' horizontal ink across most columns, got {inked_cols}/{}",
+            minus.width
+        );
     }
 }

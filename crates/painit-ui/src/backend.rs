@@ -16,8 +16,9 @@ use painit_core::settings::{
 };
 use painit_core::{
     CapabilitySet, CommandId, ContentDigest, NoteContent, NoteFileMetadata, NotePath, PluginId,
-    UiEvent, UiPanel, VaultChangeBatch,
+    UiEvent, UiPanel, VaultChangeBatch, VaultError,
 };
+use thiserror::Error;
 
 /// Per-vault configuration loaded from `<vault>/.painit/`.
 ///
@@ -250,6 +251,15 @@ pub struct PluginSummary {
     pub diagnostics: Vec<String>,
 }
 
+/// Notes and non-Markdown attachments discovered by scanning a vault.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VaultScan {
+    /// Discovered Markdown notes in deterministic path order.
+    pub notes: Vec<NotePath>,
+    /// Discovered non-Markdown vault-relative attachment paths (using `/`).
+    pub attachments: Vec<String>,
+}
+
 /// Complete plugin discovery result.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PluginCatalog {
@@ -274,6 +284,104 @@ impl PluginCatalog {
                 && plugin.tier == PluginTier::Declarative
                 && plugin.kind.as_deref() == Some("theme")
         })
+    }
+}
+
+/// Failure reported by a [`UiBackend`] implementation.
+///
+/// Backends convert their own typed failures into these variants at the trait
+/// boundary, so the UI can match the failure class and its structured data
+/// instead of parsing a preformatted string.
+#[derive(Debug, Error)]
+pub enum BackendError {
+    /// A required vault path does not exist.
+    #[error("path `{path}` does not exist")]
+    NotFound {
+        /// Path that could not be found.
+        path: PathBuf,
+    },
+    /// A path resolved outside the vault root.
+    #[error("path `{path}` escapes the vault root")]
+    PathEscape {
+        /// Canonical path that escaped the vault.
+        path: PathBuf,
+    },
+    /// A path already exists where overwriting is forbidden.
+    #[error("path `{path}` already exists")]
+    AlreadyExists {
+        /// Path that already exists.
+        path: PathBuf,
+    },
+    /// A vault, folder, or note path is invalid.
+    #[error("{message}")]
+    InvalidPath {
+        /// Human-readable explanation of the violated invariant.
+        message: String,
+    },
+    /// A filesystem operation failed.
+    #[error("failed to {context}: {message}")]
+    Io {
+        /// Short description of the operation that failed.
+        context: &'static str,
+        /// Operating-system or adapter error message.
+        message: String,
+    },
+    /// A vault configuration document could not be read or written.
+    #[error("invalid vault configuration: {message}")]
+    Config {
+        /// Underlying configuration error message.
+        message: String,
+    },
+    /// The filesystem watcher could not be started or read.
+    #[error("filesystem watcher is unavailable: {message}")]
+    Watcher {
+        /// Backend-provided error message.
+        message: String,
+    },
+    /// A plugin operation failed.
+    #[error("{message}")]
+    Plugin {
+        /// Plugin that failed.
+        plugin: PluginId,
+        /// Backend-provided error message, including plugin context.
+        message: String,
+    },
+    /// The requested plugin is not enabled or not installed.
+    #[error("plugin `{plugin}` is not enabled")]
+    PluginUnavailable {
+        /// Plugin that is missing from the runtime.
+        plugin: PluginId,
+    },
+    /// A desktop integration is not available in this environment.
+    #[error("desktop feature `{feature}` is not available in this environment")]
+    Unsupported {
+        /// Human-readable feature name.
+        feature: &'static str,
+    },
+    /// The operating system did not expose its standard project directories.
+    #[error("could not determine OS-standard project directories")]
+    ProjectDirsUnavailable,
+    /// A request was rejected before it reached the backend.
+    #[error("{message}")]
+    InvalidRequest {
+        /// Human-readable explanation of the rejected request.
+        message: String,
+    },
+}
+
+impl From<VaultError> for BackendError {
+    fn from(error: VaultError) -> Self {
+        match error {
+            VaultError::NotFound { path } => Self::NotFound { path },
+            VaultError::AlreadyExists { path } => Self::AlreadyExists { path },
+            VaultError::Io(source) => Self::Io {
+                context: "access vault",
+                message: source.to_string(),
+            },
+            other => Self::InvalidPath {
+                message: other.to_string(),
+            },
+        }
     }
 }
 
@@ -319,8 +427,12 @@ pub trait UiBackend: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when a document cannot be rendered or replaced.
-    fn save_vault_settings(&self, _root: &Path, _settings: &VaultSettings) -> Result<(), String> {
+    /// Returns [`BackendError`] when a document cannot be rendered or replaced.
+    fn save_vault_settings(
+        &self,
+        _root: &Path,
+        _settings: &VaultSettings,
+    ) -> Result<(), BackendError> {
         Ok(())
     }
 
@@ -331,14 +443,14 @@ pub trait UiBackend: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the snapshot cannot be written.
+    /// Returns [`BackendError`] when the snapshot cannot be written.
     fn save_recovery_snapshot(
         &self,
         _root: &Path,
         _path: &str,
         _content: &str,
         _keep_days: u32,
-    ) -> Result<(), String> {
+    ) -> Result<(), BackendError> {
         Ok(())
     }
 
@@ -346,12 +458,12 @@ pub trait UiBackend: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the history cannot be read.
+    /// Returns [`BackendError`] when the history cannot be read.
     fn list_recovery_snapshots(
         &self,
         _root: &Path,
         _path: &str,
-    ) -> Result<Vec<RecoverySnapshot>, String> {
+    ) -> Result<Vec<RecoverySnapshot>, BackendError> {
         Ok(Vec::new())
     }
 
@@ -359,22 +471,29 @@ pub trait UiBackend: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the snapshot cannot be read.
+    /// Returns [`BackendError`] when the snapshot cannot be read.
     fn read_recovery_snapshot(
         &self,
         _root: &Path,
         _path: &str,
         _id: &str,
-    ) -> Result<String, String> {
-        Err("file recovery is not available".to_owned())
+    ) -> Result<String, BackendError> {
+        Err(BackendError::InvalidRequest {
+            message: "file recovery is not available".to_owned(),
+        })
     }
 
     /// Deletes one snapshot.
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the snapshot cannot be removed.
-    fn delete_recovery_snapshot(&self, _root: &Path, _path: &str, _id: &str) -> Result<(), String> {
+    /// Returns [`BackendError`] when the snapshot cannot be removed.
+    fn delete_recovery_snapshot(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _id: &str,
+    ) -> Result<(), BackendError> {
         Ok(())
     }
 
@@ -382,8 +501,8 @@ pub trait UiBackend: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the directory cannot be created.
-    fn create_folder(&self, _root: &Path, _path: &str) -> Result<(), String> {
+    /// Returns [`BackendError`] when the directory cannot be created.
+    fn create_folder(&self, _root: &Path, _path: &str) -> Result<(), BackendError> {
         Ok(())
     }
 
@@ -391,8 +510,8 @@ pub trait UiBackend: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the directory cannot be removed.
-    fn delete_folder(&self, _root: &Path, _path: &str) -> Result<(), String> {
+    /// Returns [`BackendError`] when the directory cannot be removed.
+    fn delete_folder(&self, _root: &Path, _path: &str) -> Result<(), BackendError> {
         Ok(())
     }
 
@@ -400,8 +519,8 @@ pub trait UiBackend: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the directory cannot be renamed.
-    fn rename_folder(&self, _root: &Path, _from: &str, _to: &str) -> Result<(), String> {
+    /// Returns [`BackendError`] when the directory cannot be renamed.
+    fn rename_folder(&self, _root: &Path, _from: &str, _to: &str) -> Result<(), BackendError> {
         Ok(())
     }
 
@@ -409,48 +528,63 @@ pub trait UiBackend: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the directory cannot be created.
-    fn create_vault(&self, root: &Path) -> Result<(), String>;
+    /// Returns [`BackendError`] when the directory cannot be created.
+    fn create_vault(&self, root: &Path) -> Result<(), BackendError>;
 
     /// Lists every Markdown note under `root`.
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when traversal fails.
-    fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, String>;
+    /// Returns [`BackendError`] when traversal fails.
+    fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, BackendError>;
+
+    /// Scans a vault for both Markdown notes and non-Markdown attachments.
+    ///
+    /// Defaults to [`Self::scan_vault`] with no attachments so test backends
+    /// only need to implement `scan_vault`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when traversal fails.
+    fn scan_vault_entries(&self, root: &Path) -> Result<VaultScan, BackendError> {
+        Ok(VaultScan {
+            notes: self.scan_vault(root)?,
+            attachments: Vec::new(),
+        })
+    }
 
     /// Reads a note from disk.
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the note cannot be read.
-    fn read_note(&self, root: &Path, path: &NotePath) -> Result<NoteContent, String>;
+    /// Returns [`BackendError`] when the note cannot be read.
+    fn read_note(&self, root: &Path, path: &NotePath) -> Result<NoteContent, BackendError>;
 
     /// Atomically writes a note and returns its new digest.
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the write fails.
+    /// Returns [`BackendError`] when the write fails.
     fn write_note(
         &self,
         root: &Path,
         path: &NotePath,
         content: &NoteContent,
-    ) -> Result<ContentDigest, String>;
+    ) -> Result<ContentDigest, BackendError>;
 
     /// Renames a note without overwriting an existing target.
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the rename fails.
-    fn rename_note(&self, root: &Path, from: &NotePath, to: &NotePath) -> Result<(), String>;
+    /// Returns [`BackendError`] when the rename fails.
+    fn rename_note(&self, root: &Path, from: &NotePath, to: &NotePath) -> Result<(), BackendError>;
 
     /// Deletes a note.
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the file cannot be removed.
-    fn remove_note(&self, root: &Path, path: &NotePath) -> Result<(), String>;
+    /// Returns [`BackendError`] when the file cannot be removed.
+    fn remove_note(&self, root: &Path, path: &NotePath) -> Result<(), BackendError>;
 
     /// Returns the current on-disk metadata for a note.
     ///
@@ -459,19 +593,19 @@ pub trait UiBackend: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when metadata cannot be read.
+    /// Returns [`BackendError`] when metadata cannot be read.
     fn note_metadata(
         &self,
         root: &Path,
         path: &NotePath,
-    ) -> Result<Option<NoteFileMetadata>, String>;
+    ) -> Result<Option<NoteFileMetadata>, BackendError>;
 
     /// Starts watching a vault for external changes.
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the platform watcher cannot start.
-    fn watch_vault(&self, root: &Path) -> Result<Arc<dyn ChangeFeed>, String>;
+    /// Returns [`BackendError`] when the platform watcher cannot start.
+    fn watch_vault(&self, root: &Path) -> Result<Arc<dyn ChangeFeed>, BackendError>;
 
     /// Resolves plugin search roots for a vault, if one is open.
     fn plugin_roots(&self, vault_root: Option<&Path>) -> Vec<PathBuf>;
@@ -483,20 +617,20 @@ pub trait UiBackend: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the plugin cannot be loaded or stopped.
-    fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), String>;
+    /// Returns [`BackendError`] when the plugin cannot be loaded or stopped.
+    fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), BackendError>;
 
     /// Toggles a plugin and returns the refreshed catalog from `roots`.
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the plugin cannot be loaded or stopped.
+    /// Returns [`BackendError`] when the plugin cannot be loaded or stopped.
     fn toggle_plugin_and_discover(
         &self,
         id: &PluginId,
         toggle: PluginToggle,
         roots: &[PathBuf],
-    ) -> Result<PluginCatalog, String> {
+    ) -> Result<PluginCatalog, BackendError> {
         self.set_plugin_enabled(id, toggle)?;
         Ok(self.discover_plugins(roots))
     }
@@ -505,36 +639,60 @@ pub trait UiBackend: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the plugin is missing, disabled, or trapped.
-    fn run_plugin_command(&self, id: &PluginId, command: &CommandId) -> Result<(), String>;
+    /// Returns [`BackendError`] when the plugin is missing, disabled, or trapped.
+    fn run_plugin_command(&self, id: &PluginId, command: &CommandId) -> Result<(), BackendError>;
 
     /// Renders the declarative panel contributed by an enabled Wasm plugin.
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the plugin cannot render a panel.
-    fn render_plugin_panel(&self, id: &PluginId) -> Result<UiPanel, String>;
+    /// Returns [`BackendError`] when the plugin cannot render a panel.
+    fn render_plugin_panel(&self, id: &PluginId) -> Result<UiPanel, BackendError>;
 
     /// Routes a declarative UI interaction back to a Wasm plugin.
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the plugin is missing or traps.
-    fn dispatch_plugin_event(&self, id: &PluginId, event: &UiEvent) -> Result<(), String>;
+    /// Returns [`BackendError`] when the plugin is missing or traps.
+    fn dispatch_plugin_event(&self, id: &PluginId, event: &UiEvent) -> Result<(), BackendError>;
 
     /// Resolves the theme tokens declared by an enabled declarative theme.
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the plugin is not a theme or cannot be loaded.
-    fn theme_for(&self, id: &PluginId) -> Result<ThemeDefinition, String>;
+    /// Returns [`BackendError`] when the plugin is not a theme or cannot be loaded.
+    fn theme_for(&self, id: &PluginId) -> Result<ThemeDefinition, BackendError>;
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use painit_core::VaultError;
     use painit_core::settings::AppConfig;
 
-    use super::{ThemeDefinition, VaultSettings};
+    use super::{BackendError, ThemeDefinition, VaultSettings};
+
+    #[test]
+    fn vault_errors_keep_a_matchable_backend_variant() {
+        let missing = BackendError::from(VaultError::NotFound {
+            path: PathBuf::from("notes/missing.md"),
+        });
+        assert!(matches!(missing, BackendError::NotFound { .. }));
+        assert_eq!(
+            missing.to_string(),
+            "path `notes/missing.md` does not exist"
+        );
+
+        let existing = BackendError::from(VaultError::AlreadyExists {
+            path: PathBuf::from("notes/taken.md"),
+        });
+        assert!(matches!(existing, BackendError::AlreadyExists { .. }));
+
+        let invalid = BackendError::from(VaultError::EmptyPath);
+        assert!(matches!(invalid, BackendError::InvalidPath { .. }));
+        assert_eq!(invalid.to_string(), "vault path must not be empty");
+    }
 
     #[test]
     fn default_theme_definition_uses_molten_ember_tokens() {

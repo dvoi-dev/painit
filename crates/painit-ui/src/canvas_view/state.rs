@@ -1,0 +1,445 @@
+use super::*;
+
+impl CanvasView {
+    /// Opens the canvas at `path`, resolving a relative path against `vault_root`.
+    pub fn new(cx: &mut Context<Self>, path: PathBuf, vault_root: PathBuf) -> Self {
+        let theme = Theme::default();
+        let full = resolve_path(&path, &vault_root);
+        let (canvas, error, saved_text) = match std::fs::read_to_string(&full) {
+            Ok(text) => match parse_canvas(&text) {
+                Ok(canvas) => (canvas, None, text),
+                Err(message) => (Canvas::default(), Some(message), text),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                (Canvas::default(), None, String::new())
+            }
+            Err(error) => (
+                Canvas::default(),
+                Some(format!("could not read {}: {error}", full.display())),
+                String::new(),
+            ),
+        };
+        let mut scene = Scene::new(canvas);
+        scene.mark_saved();
+        let editor = cx.new(|cx| {
+            let mut colors = TextAreaColors::from_theme(&theme);
+            colors.background = theme.surface_lowest;
+            TextArea::new(cx, InputMode::MultiLine, "Card text", colors)
+        });
+        let editor_subscription = cx.subscribe(
+            &editor,
+            |this: &mut Self, entity, event: &TextAreaEvent, cx| {
+                if matches!(event, TextAreaEvent::Changed { .. }) {
+                    let Some(mode) = this.editing.clone() else {
+                        return;
+                    };
+                    let text = entity.read(cx).content().to_owned();
+                    match mode {
+                        EditMode::Text(id) => this.scene.set_text(&id, &text),
+                        EditMode::GroupLabel(id) => this.scene.set_group_label(&id, &text),
+                    }
+                    this.scene.mark_dirty();
+                    cx.emit(CanvasEvent::Dirty(true));
+                    cx.notify();
+                }
+            },
+        );
+        Self {
+            scene,
+            path: full,
+            vault_root,
+            saved_text,
+            error,
+            status: None,
+            viewport: Viewport::default(),
+            framed: false,
+            bounds: Bounds::default(),
+            focus: cx.focus_handle(),
+            theme,
+            hovered: None,
+            drag: None,
+            space_held: false,
+            editing: None,
+            editor,
+            _editor_subscription: editor_subscription,
+            prompt: None,
+            guides: Vec::new(),
+            label_hits: Vec::new(),
+            previews: HashMap::new(),
+        }
+    }
+
+    /// Replaces the shell theme.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        self.editor.update(cx, |editor, cx| {
+            let mut colors = TextAreaColors::from_theme(&theme);
+            colors.background = theme.surface_lowest;
+            editor.set_colors(colors, cx);
+        });
+        cx.notify();
+    }
+
+    /// The absolute file path.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Returns whether the canvas differs from the bytes last read or written.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.scene.is_dirty()
+    }
+
+    /// Writes the canvas through Obsidian's formatter.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic when the file cannot be written.
+    pub fn save(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        if let Some(error) = &self.error {
+            return Err(format!(
+                "refusing to overwrite {} while it is unreadable: {error}",
+                self.path.display()
+            ));
+        }
+        let text = self.scene.to_json();
+        if text == self.saved_text {
+            self.scene.mark_saved();
+            self.status = Some("Saved".to_owned());
+            cx.emit(CanvasEvent::Dirty(false));
+            cx.notify();
+            return Ok(());
+        }
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+        }
+        let temp = self.path.with_extension("canvas.painit-tmp");
+        std::fs::write(&temp, &text)
+            .map_err(|error| format!("could not write {}: {error}", temp.display()))?;
+        if let Err(error) = std::fs::rename(&temp, &self.path) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(format!(
+                "could not replace {}: {error}",
+                self.path.display()
+            ));
+        }
+        self.saved_text = text;
+        self.scene.mark_saved();
+        self.status = Some("Saved".to_owned());
+        cx.emit(CanvasEvent::Dirty(false));
+        cx.notify();
+        Ok(())
+    }
+
+    // ---- geometry ---------------------------------------------------------
+
+    pub(super) fn size(&self) -> (f64, f64) {
+        (
+            f64::from(f32::from(self.bounds.size.width)),
+            f64::from(f32::from(self.bounds.size.height)),
+        )
+    }
+
+    pub(super) fn scale(&self) -> f64 {
+        self.viewport.scale()
+    }
+
+    pub(super) fn local(&self, position: gpui::Point<Pixels>) -> Point {
+        Point::new(
+            f64::from(f32::from(position.x - self.bounds.origin.x)),
+            f64::from(f32::from(position.y - self.bounds.origin.y)),
+        )
+    }
+
+    pub(super) fn to_canvas(&self, position: gpui::Point<Pixels>) -> Point {
+        self.viewport.to_canvas(self.local(position), self.size())
+    }
+
+    pub(super) fn screen_rect(&self, rect: &Rect) -> Rect {
+        self.viewport.rect_to_screen(*rect, self.size())
+    }
+
+    pub(super) fn frame_bounds(&self, node: &Node) -> Bounds<Pixels> {
+        let rect = self.screen_rect(&Rect::of(node));
+        Bounds::new(
+            point(
+                self.bounds.origin.x + px(rect.x as f32),
+                self.bounds.origin.y + px(rect.y as f32),
+            ),
+            size(px(rect.width as f32), px(rect.height as f32)),
+        )
+    }
+
+    pub(super) fn window_point(&self, at: Point) -> gpui::Point<Pixels> {
+        let screen = self.viewport.to_screen(at, self.size());
+        point(
+            self.bounds.origin.x + px(screen.x as f32),
+            self.bounds.origin.y + px(screen.y as f32),
+        )
+    }
+
+    pub(super) fn options() -> Options {
+        Options::default()
+    }
+
+    // ---- operations -------------------------------------------------------
+
+    pub(super) fn edited(cx: &mut Context<Self>) {
+        cx.emit(CanvasEvent::Dirty(true));
+        cx.notify();
+    }
+
+    pub(super) fn fit_all(&mut self) {
+        self.viewport =
+            Viewport::fit_nodes(self.scene.canvas.nodes.iter(), self.size(), FIT_PADDING)
+                .unwrap_or_default();
+        self.framed = true;
+    }
+
+    pub(super) fn fit_selection(&mut self) {
+        let nodes = self
+            .scene
+            .selection
+            .nodes
+            .iter()
+            .filter_map(|id| self.scene.node(id));
+        if let Some(viewport) = Viewport::fit_nodes(nodes, self.size(), FIT_PADDING) {
+            self.viewport = viewport;
+        }
+    }
+
+    pub(super) fn add_text_at(&mut self, at: Point, text: &str, cx: &mut Context<Self>) -> String {
+        self.scene.begin();
+        let id = self.scene.add_text_card(at, text);
+        self.scene.commit();
+        Self::edited(cx);
+        id
+    }
+
+    pub(super) fn add_text_at_center(&mut self, cx: &mut Context<Self>) {
+        let centre = self.viewport_center();
+        let (width, height) = painit_core::canvas::DEFAULT_CARD;
+        let id = self.add_text_at(
+            Point::new(
+                (centre.x - width / 2.0).round(),
+                (centre.y - height / 2.0).round(),
+            ),
+            "",
+            cx,
+        );
+        self.begin_edit(&id, cx);
+    }
+
+    pub(super) fn viewport_center(&self) -> Point {
+        Point::new(self.viewport.x, self.viewport.y)
+    }
+
+    pub(super) fn begin_edit(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.close_editor(cx);
+        let Some(text) = self.scene.node(id).and_then(|node| node.text.clone()) else {
+            return;
+        };
+        self.scene.begin();
+        self.editing = Some(EditMode::Text(id.to_owned()));
+        self.scene.selection = Selection::only_node(id);
+        self.editor.update(cx, |editor, cx| {
+            editor.set_content(text, cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn begin_group_edit(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.close_editor(cx);
+        let Some(label) = self
+            .scene
+            .node(id)
+            .filter(|node| node.kind == NodeType::Group)
+            .map(|node| node.label.clone().unwrap_or_default())
+        else {
+            return;
+        };
+        self.scene.begin();
+        self.editing = Some(EditMode::GroupLabel(id.to_owned()));
+        self.scene.selection = Selection::only_node(id);
+        self.editor.update(cx, |editor, cx| {
+            editor.set_content(label, cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_editor(&mut self, cx: &mut Context<Self>) {
+        if self.editing.take().is_some() {
+            self.scene.commit();
+            cx.emit(CanvasEvent::Dirty(self.scene.is_dirty()));
+        }
+    }
+
+    pub(super) fn delete_selection(&mut self, cx: &mut Context<Self>) {
+        if self.scene.selection.is_empty() {
+            return;
+        }
+        self.scene.begin();
+        self.scene.delete_selection();
+        self.scene.commit();
+        Self::edited(cx);
+    }
+
+    pub(super) fn nudge(&mut self, dx: f64, dy: f64, cx: &mut Context<Self>) {
+        self.scene.begin();
+        self.scene.nudge_selection(dx, dy);
+        self.scene.commit();
+        Self::edited(cx);
+    }
+
+    pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
+        if self.scene.undo() {
+            Self::edited(cx);
+        }
+    }
+
+    pub(super) fn redo(&mut self, cx: &mut Context<Self>) {
+        if self.scene.redo() {
+            Self::edited(cx);
+        }
+    }
+
+    pub(super) fn zoom_in(&mut self, cx: &mut Context<Self>) {
+        self.viewport.zoom_step(ZOOM_STEP, self.size());
+        cx.notify();
+    }
+
+    pub(super) fn zoom_out(&mut self, cx: &mut Context<Self>) {
+        self.viewport.zoom_step(-ZOOM_STEP, self.size());
+        cx.notify();
+    }
+
+    pub(super) fn reset_zoom(&mut self, cx: &mut Context<Self>) {
+        self.viewport.reset();
+        cx.notify();
+    }
+
+    pub(super) fn zoom_to_fit(&mut self, cx: &mut Context<Self>) {
+        self.fit_all();
+        cx.notify();
+    }
+
+    pub(super) fn zoom_to_selection(&mut self, cx: &mut Context<Self>) {
+        self.fit_selection();
+        cx.notify();
+    }
+
+    pub(super) fn duplicate(&mut self, cx: &mut Context<Self>) {
+        if self.scene.selection.is_empty() {
+            return;
+        }
+        self.scene.begin();
+        let _ = self.scene.duplicate_selection(Point::new(GRID, GRID));
+        self.scene.commit();
+        Self::edited(cx);
+    }
+
+    pub(super) fn group_selection(&mut self, cx: &mut Context<Self>) {
+        if self.scene.selection.nodes.is_empty() {
+            return;
+        }
+        self.scene.begin();
+        let _ = self.scene.group_selection(40.0);
+        self.scene.commit();
+        Self::edited(cx);
+    }
+
+    pub(super) fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        let clip = self.scene.copy_selection();
+        if clip.nodes.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(clip.to_json()));
+        self.status = Some("Copied".to_owned());
+        cx.notify();
+    }
+
+    pub(super) fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let Ok(clip) = Canvas::from_json(&text) else {
+            return;
+        };
+        self.scene.begin();
+        let _ = self.scene.paste(&clip, None);
+        self.scene.commit();
+        Self::edited(cx);
+    }
+
+    pub(super) fn add_file_card(&mut self, value: &str, cx: &mut Context<Self>) {
+        let centre = self.viewport_center();
+        let (width, height) = painit_core::canvas::DEFAULT_FILE_CARD;
+        let (file, subpath) = value
+            .split_once('#')
+            .map_or((value, None), |(file, heading)| (file, Some(heading)));
+        self.scene.begin();
+        let id = self.scene.add_file_card(
+            Point::new(
+                (centre.x - width / 2.0).round(),
+                (centre.y - height / 2.0).round(),
+            ),
+            file,
+            subpath,
+        );
+        self.scene.commit();
+        Self::edited(cx);
+        self.scene.selection = Selection::only_node(&id);
+    }
+
+    pub(super) fn add_link_card(&mut self, value: &str, cx: &mut Context<Self>) {
+        let centre = self.viewport_center();
+        let (width, height) = painit_core::canvas::DEFAULT_FILE_CARD;
+        self.scene.begin();
+        let id = self.scene.add_link_card(
+            Point::new(
+                (centre.x - width / 2.0).round(),
+                (centre.y - height / 2.0).round(),
+            ),
+            value,
+        );
+        self.scene.commit();
+        Self::edited(cx);
+        self.scene.selection = Selection::only_node(&id);
+    }
+
+    pub(super) fn open_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {
+        let theme = self.theme;
+        let input = cx.new(|cx| {
+            TextArea::new(
+                cx,
+                InputMode::SingleLine,
+                match kind {
+                    PromptKind::File => "Vault note or attachment path (file#heading)",
+                    PromptKind::Link => "https://example.com",
+                },
+                TextAreaColors::from_theme(&theme),
+            )
+        });
+        let subscription = cx.subscribe(&input, move |this: &mut Self, entity, event, cx| {
+            if let TextAreaEvent::Submitted { content } = event {
+                let kind = this.prompt.as_ref().map(|prompt| prompt.kind);
+                this.prompt = None;
+                match kind {
+                    Some(PromptKind::File) => this.add_file_card(content, cx),
+                    Some(PromptKind::Link) => this.add_link_card(content, cx),
+                    None => {}
+                }
+                let _ = entity;
+            }
+        });
+        self.prompt = Some(Prompt {
+            kind,
+            input,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+}

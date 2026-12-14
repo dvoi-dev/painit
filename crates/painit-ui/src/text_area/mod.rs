@@ -1,0 +1,1778 @@
+//! Reusable keyboard-first text area with IME, selection, undo, and find support.
+//!
+//! The widget implements GPUI's [`EntityInputHandler`] so Wayland and X11 IME
+//! composition works exactly as it does in native GPUI text fields. It renders
+//! either a single-line input or a multi-line Markdown editor depending on
+//! [`InputMode`].
+//!
+//! The text, selections, and undo history are [`painit_core::text::TextBuffer`]:
+//! grouped undo, multi-caret selections, one-step IME composition, smart-list
+//! Enter/Tab/Shift+Tab, and the formatting, table, and optional Vim commands
+//! all run against that core model while this module owns shaping and painting.
+//!
+//! The editor renders Live Preview text through [`crate::editor_preview`],
+//! shapes and wraps it through [`crate::editor_line`], can hide folded heading and list bodies through
+//! [`crate::editor_fold`], and draw an optional line-number gutter,
+//! indentation guides, and right-to-left alignment from `.painit/app.json`.
+
+use std::borrow::Cow;
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::{
+    App, BorderStyle, Bounds, Context, Corners, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font,
+    GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Style, TextRun,
+    TransformationMatrix, UTF16Selection, Window, actions, div, fill, point, prelude::*, px, quad,
+    relative, size,
+};
+use painit_core::CursorPosition;
+use painit_core::text::EditKind;
+
+use crate::editor_fold::{FoldOptions, Foldable, Folds};
+use crate::editor_line::{
+    BaseMetrics, EditorLine, FoldState, LineKey, LineMetrics, LinePosition, RowGuess, ShapeContext,
+};
+use crate::editor_preview::{
+    self, EditorChrome, LineContext, LineKind, PreviewRequest, indent_columns,
+};
+use crate::editor_widgets;
+use crate::icons::IconName;
+use crate::preview::EmbedResolver;
+use crate::theme::{FONT_TEXT, FONT_UI_SMALL, LINE_HEIGHT_NORMAL, Theme};
+
+mod buffer;
+
+use buffer::{MAX_MEASURED_LINES, TextBuffer};
+
+mod element;
+mod input;
+
+#[cfg(test)]
+mod tests;
+
+use element::{line_origin_x, line_point};
+use input::{VimClipboard, vim_key};
+
+actions!(
+    painit_text_area,
+    [
+        Backspace,
+        Delete,
+        MoveLeft,
+        MoveRight,
+        MoveUp,
+        MoveDown,
+        SelectLeft,
+        SelectRight,
+        SelectUp,
+        SelectDown,
+        SelectAll,
+        Home,
+        End,
+        Paste,
+        Cut,
+        Copy,
+        InsertNewline,
+        InsertTab,
+        Undo,
+        Redo,
+    ]
+);
+
+/// Maximum number of matches returned by [`find_all`].
+const MAX_FIND_MATCHES: usize = 10_000;
+
+/// Whether a text area accepts one line or many.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputMode {
+    /// Newlines are converted to spaces; Enter emits [`TextAreaEvent::Submitted`].
+    SingleLine,
+    /// Newlines are inserted normally.
+    MultiLine,
+}
+
+/// Horizontal caret movement direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HorizontalDirection {
+    /// Move toward the start of the buffer.
+    Left,
+    /// Move toward the end of the buffer.
+    Right,
+}
+
+/// Vertical caret movement direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerticalDirection {
+    /// Move toward the previous line.
+    Up,
+    /// Move toward the next line.
+    Down,
+}
+
+/// Whether a caret movement extends the selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionMode {
+    /// Collapse the selection at the new caret position.
+    Move,
+    /// Keep the previous anchor and extend the selection.
+    Extend,
+}
+
+/// Event emitted by [`TextArea`] after user edits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextAreaEvent {
+    /// The content changed.
+    ///
+    /// Subscribers that need the new text should read it from the emitting
+    /// [`TextArea`] so large documents are not cloned for every keystroke.
+    Changed {
+        /// Generation assigned by the last `load_content_with_generation`.
+        generation: u64,
+    },
+    /// Enter was pressed in single-line mode.
+    Submitted {
+        /// Current content.
+        content: String,
+    },
+    /// A link was followed with the platform modifier and a click.
+    LinkActivated {
+        /// The link target as written in the note.
+        target: String,
+    },
+}
+
+/// Colors used to paint a text area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextAreaColors {
+    /// Background color.
+    pub background: Hsla,
+    /// Text color.
+    pub foreground: Hsla,
+    /// Selection highlight.
+    pub selection: Hsla,
+    /// Caret color.
+    pub cursor: Hsla,
+    /// Placeholder text color.
+    pub muted: Hsla,
+    /// Heading text color.
+    pub heading: Hsla,
+    /// Inline code text color.
+    pub code: Hsla,
+    /// Inline code background.
+    pub code_background: Hsla,
+    /// Link, tag, and highlight color.
+    pub link: Hsla,
+    /// Line numbers and dimmed markers.
+    pub faint: Hsla,
+    /// Red highlight.
+    pub danger: Hsla,
+    /// Orange highlight.
+    pub warning: Hsla,
+    /// Green highlight.
+    pub success: Hsla,
+    /// Blue highlight.
+    pub info: Hsla,
+}
+
+impl TextAreaColors {
+    /// Derives editor colors from a resolved theme.
+    #[must_use]
+    pub const fn from_theme(theme: &crate::theme::Theme) -> Self {
+        Self {
+            background: theme.background,
+            foreground: theme.foreground,
+            selection: theme.selection,
+            cursor: theme.accent,
+            muted: theme.muted,
+            heading: theme.heading,
+            code: theme.code,
+            code_background: theme.code_background,
+            link: theme.link,
+            faint: theme.faint,
+            danger: theme.danger,
+            warning: theme.warning,
+            success: theme.success,
+            info: theme.info,
+        }
+    }
+}
+
+impl Default for TextAreaColors {
+    fn default() -> Self {
+        Self::from_theme(&crate::theme::Theme::default())
+    }
+}
+
+/// Normalizes pasted or programmatic text for the input mode.
+///
+/// Single-line inputs fold every line break and tab into a space; multi-line
+/// inputs canonicalize CRLF and lone CR to `\n`.
+#[must_use]
+pub fn normalize_for_mode(mode: InputMode, text: &str) -> Cow<'_, str> {
+    match mode {
+        InputMode::SingleLine => {
+            if text.contains(['\r', '\n', '\t']) {
+                let unified = text.replace("\r\n", "\n").replace('\r', "\n");
+                Cow::Owned(
+                    unified
+                        .chars()
+                        .map(|character| match character {
+                            '\n' | '\t' => ' ',
+                            other => other,
+                        })
+                        .collect(),
+                )
+            } else {
+                Cow::Borrowed(text)
+            }
+        }
+        InputMode::MultiLine => {
+            if text.contains('\r') {
+                Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+            } else {
+                Cow::Borrowed(text)
+            }
+        }
+    }
+}
+
+/// Converts a UTF-16 offset to a UTF-8 byte offset, flooring split surrogates.
+#[must_use]
+pub fn utf16_to_utf8_offset(text: &str, offset: usize) -> usize {
+    let mut utf16 = 0usize;
+    let mut utf8 = 0usize;
+    for character in text.chars() {
+        let next = utf16.saturating_add(character.len_utf16());
+        if next > offset {
+            break;
+        }
+        utf16 = next;
+        utf8 = utf8.saturating_add(character.len_utf8());
+    }
+    utf8
+}
+
+/// Converts a UTF-8 byte offset to a UTF-16 offset, flooring mid-character offsets.
+#[must_use]
+pub fn utf8_to_utf16_offset(text: &str, offset: usize) -> usize {
+    let mut utf16 = 0usize;
+    let mut utf8 = 0usize;
+    for character in text.chars() {
+        let next = utf8.saturating_add(character.len_utf8());
+        if next > offset {
+            break;
+        }
+        utf8 = next;
+        utf16 = utf16.saturating_add(character.len_utf16());
+    }
+    utf16
+}
+
+/// Returns a new GPUI vertical scroll offset (`<= 0`) that keeps `caret_y` in view.
+///
+/// GPUI's `ScrollHandle::offset().y` is `0.0` at the top and becomes more
+/// negative as the viewport scrolls downward (`[-scroll_max.height, 0.0]`).
+#[must_use]
+pub fn compute_vertical_reveal_offset(
+    caret_y: Pixels,
+    line_height: Pixels,
+    viewport_height: Pixels,
+    current_offset_y: Pixels,
+    content_height: Pixels,
+) -> Option<Pixels> {
+    if viewport_height <= px(0.0) || content_height <= viewport_height {
+        return None;
+    }
+    let max_scroll = (content_height - viewport_height).max(px(0.0));
+    let visible_top = (-current_offset_y).clamp(px(0.0), max_scroll);
+    if caret_y < visible_top {
+        return Some(-caret_y.clamp(px(0.0), max_scroll));
+    }
+    let caret_bottom = caret_y + line_height;
+    let visible_bottom = visible_top + viewport_height;
+    if caret_bottom > visible_bottom {
+        let target = (caret_bottom - viewport_height).clamp(px(0.0), max_scroll);
+        return Some(-target);
+    }
+    None
+}
+
+/// Whether the next paint pass must bring the caret into view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum RevealRequest {
+    #[default]
+    None,
+    EnsureCaretVisible,
+}
+
+/// Whether an edit or finalization changed the buffer content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditOutcome {
+    Changed,
+    Unchanged,
+}
+
+impl From<bool> for EditOutcome {
+    fn from(changed: bool) -> Self {
+        if changed {
+            Self::Changed
+        } else {
+            Self::Unchanged
+        }
+    }
+}
+
+/// An on/off setting as an enum, so setters do not take a bare `bool`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Toggle {
+    /// The setting is on.
+    On,
+    /// The setting is off.
+    Off,
+}
+
+impl From<bool> for Toggle {
+    fn from(enabled: bool) -> Self {
+        if enabled { Self::On } else { Self::Off }
+    }
+}
+
+impl Toggle {
+    /// Whether the setting is on.
+    #[must_use]
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+}
+
+/// Exported undo and redo history for a [`TextArea`].
+pub use painit_core::text::TextHistory as TextAreaHistory;
+
+/// Editable text state rendered by a custom GPUI element.
+pub struct TextArea {
+    focus_handle: FocusHandle,
+    buffer: TextBuffer,
+    placeholder: SharedString,
+    key_context: &'static str,
+    colors: TextAreaColors,
+    font_size: Pixels,
+    line_height: Pixels,
+    indent: String,
+    font: Font,
+    last_bounds: Option<Bounds<Pixels>>,
+    is_selecting: bool,
+    generation: u64,
+    scroll_handle: gpui::ScrollHandle,
+    vim: Option<painit_core::text::Vim>,
+    chrome: EditorChrome,
+    live_preview: bool,
+    fold_options: FoldOptions,
+    folds: Folds,
+    foldables: Vec<Foldable>,
+    visible_lines: Vec<usize>,
+    contexts: Vec<LineContext>,
+    /// The caret offset vertical movement left behind and the pixel column
+    /// it aims for, so crossing a short line does not lose the column.
+    goal: Option<(usize, Pixels)>,
+    /// Whether every height in `rows` was measured rather than estimated.
+    layout_settled: bool,
+    widgets: Vec<editor_widgets::Widget>,
+    rows: editor_widgets::Rows,
+    theme: Theme,
+    embed_source: Option<Rc<dyn EmbedResolver>>,
+}
+
+impl std::fmt::Debug for TextArea {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TextArea")
+            .field("mode", &self.buffer.mode)
+            .field("len", &self.buffer.content().len())
+            .field("cursor", &self.buffer.cursor())
+            .field("anchor", &self.buffer.anchor())
+            .finish_non_exhaustive()
+    }
+}
+
+impl EventEmitter<TextAreaEvent> for TextArea {}
+
+impl TextArea {
+    /// Creates a text area.
+    pub fn new(
+        cx: &mut Context<Self>,
+        mode: InputMode,
+        placeholder: impl Into<SharedString>,
+        colors: TextAreaColors,
+    ) -> Self {
+        let (font_size, line_height) = match mode {
+            InputMode::MultiLine => (px(FONT_TEXT), px(FONT_TEXT * LINE_HEIGHT_NORMAL)),
+            InputMode::SingleLine => (px(FONT_UI_SMALL), px(18.0)),
+        };
+        let multiline = mode == InputMode::MultiLine;
+        Self {
+            focus_handle: cx.focus_handle(),
+            buffer: TextBuffer::new(mode),
+            placeholder: placeholder.into(),
+            key_context: "TextArea",
+            colors,
+            font_size,
+            line_height,
+            indent: "    ".to_owned(),
+            font: gpui::font(crate::fonts::UI_FONT),
+            last_bounds: None,
+            is_selecting: false,
+            generation: 0,
+            scroll_handle: gpui::ScrollHandle::new(),
+            vim: None,
+            chrome: EditorChrome {
+                indent_guides: multiline,
+                ..EditorChrome::default()
+            },
+            live_preview: multiline,
+            fold_options: FoldOptions::default(),
+            folds: Folds::default(),
+            foldables: Vec::new(),
+            visible_lines: vec![0],
+            contexts: vec![LineContext::default()],
+            goal: None,
+            layout_settled: true,
+            widgets: Vec::new(),
+            rows: editor_widgets::Rows::default(),
+            theme: Theme::default(),
+            embed_source: None,
+        }
+    }
+
+    /// Returns the current content.
+    #[must_use]
+    pub fn content(&self) -> &str {
+        self.buffer.content()
+    }
+
+    /// Returns the caret byte offset.
+    #[must_use]
+    pub fn cursor_offset(&self) -> usize {
+        self.buffer.cursor()
+    }
+
+    /// Returns the input mode.
+    #[must_use]
+    pub const fn mode(&self) -> InputMode {
+        self.buffer.mode
+    }
+
+    /// Returns the caret as a one-based line/column position.
+    #[must_use]
+    pub fn cursor_position(&self) -> CursorPosition {
+        self.buffer.cursor_position()
+    }
+
+    /// Moves the caret to a one-based line/column position.
+    pub fn set_cursor_position(&mut self, position: CursorPosition, cx: &mut Context<Self>) {
+        self.buffer.set_cursor_position(position);
+        cx.notify();
+    }
+
+    /// Returns the selection range in byte offsets.
+    #[must_use]
+    pub fn selection_range(&self) -> Range<usize> {
+        self.buffer.selection_range()
+    }
+
+    /// Returns whether the text area has focus.
+    #[must_use]
+    pub fn is_focused(&self, window: &Window) -> bool {
+        self.focus_handle.is_focused(window)
+    }
+
+    /// Swaps out and returns the current undo/redo history, leaving empty stacks.
+    pub fn take_history(&mut self) -> TextAreaHistory {
+        self.buffer.core.take_history()
+    }
+
+    /// Restores previously exported undo/redo history without modifying content.
+    pub fn restore_history(&mut self, history: TextAreaHistory) {
+        self.buffer.core.restore_history(history);
+    }
+
+    /// Replaces the content without emitting an event.
+    ///
+    /// Used when a tab is loaded; user-driven edits go through the action or IME
+    /// handlers and do emit [`TextAreaEvent::Changed`].
+    pub fn load_content(&mut self, content: impl Into<String>, cx: &mut Context<Self>) {
+        self.load_content_with_generation(content, 0, cx);
+    }
+
+    /// Replaces content and tags subsequent change events with `generation`.
+    pub fn load_content_with_generation(
+        &mut self,
+        content: impl Into<String>,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.generation = generation;
+        let text = content.into();
+        self.buffer.load_content(&text);
+        if let Some(vim) = &mut self.vim {
+            vim.reset();
+        }
+        self.refresh_folds();
+        cx.notify();
+    }
+
+    /// Replaces the content programmatically and emits a change event.
+    pub fn set_content(&mut self, content: impl Into<String>, cx: &mut Context<Self>) {
+        let text = content.into();
+        self.buffer.set_content(&text);
+        self.emit_changed(cx);
+        cx.notify();
+    }
+
+    /// Replaces the placeholder text.
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.placeholder = placeholder.into();
+        cx.notify();
+    }
+
+    /// Replaces the paint colors.
+    pub fn set_colors(&mut self, colors: TextAreaColors, cx: &mut Context<Self>) {
+        if self.colors != colors {
+            self.colors = colors;
+            self.buffer.shaped_cache.invalidate_all();
+            cx.notify();
+        }
+    }
+
+    /// Replaces the theme Live Preview widgets are painted in.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        if self.theme != theme {
+            self.theme = theme;
+            self.buffer.shaped_cache.invalidate_all();
+            self.rows = editor_widgets::Rows::default();
+            cx.notify();
+        }
+    }
+
+    /// Hands Live Preview the vault resolver for image and note widgets.
+    pub fn set_embed_source(
+        &mut self,
+        source: Option<Rc<dyn EmbedResolver>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.embed_source = source;
+        self.rows = editor_widgets::Rows::default();
+        cx.notify();
+    }
+
+    /// Replaces the body font size and line height.
+    pub fn set_font_metrics(
+        &mut self,
+        font_size: Pixels,
+        line_height: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        if self.font_size != font_size || self.line_height != line_height {
+            self.font_size = font_size;
+            self.line_height = line_height;
+            self.buffer.shaped_cache.invalidate_all();
+            cx.notify();
+        }
+    }
+
+    /// The gutter, indentation-guide, and right-to-left toggles.
+    #[must_use]
+    pub const fn chrome(&self) -> EditorChrome {
+        self.chrome
+    }
+
+    /// Replaces the editor chrome toggles.
+    pub fn set_chrome(&mut self, chrome: EditorChrome, cx: &mut Context<Self>) {
+        if self.chrome != chrome {
+            self.chrome = chrome;
+            self.buffer.shaped_cache.invalidate_all();
+            cx.notify();
+        }
+    }
+
+    /// Whether Live Preview hides Markdown syntax away from the caret line.
+    #[must_use]
+    pub const fn live_preview_enabled(&self) -> bool {
+        self.live_preview
+    }
+
+    /// Turns Live Preview on or off.
+    pub fn set_live_preview(&mut self, setting: impl Into<Toggle>, cx: &mut Context<Self>) {
+        let enabled = setting.into().is_on();
+        if self.live_preview != enabled {
+            self.live_preview = enabled;
+            self.buffer.shaped_cache.invalidate_all();
+            cx.notify();
+        }
+    }
+
+    /// The heading and list folding toggles.
+    #[must_use]
+    pub const fn fold_options(&self) -> FoldOptions {
+        self.fold_options
+    }
+
+    /// Replaces the heading and list folding toggles.
+    pub fn set_fold_options(&mut self, options: FoldOptions, cx: &mut Context<Self>) {
+        if self.fold_options != options {
+            self.fold_options = options;
+            self.refresh_folds();
+            self.buffer.shaped_cache.invalidate_all();
+            cx.notify();
+        }
+    }
+
+    /// Toggles the fold starting on a zero-based buffer line.
+    pub fn toggle_fold_at(&mut self, line: usize, cx: &mut Context<Self>) {
+        if self.folds.toggle(&self.foldables, line) {
+            self.rebuild_visible_lines();
+            self.reveal_caret_row();
+            self.buffer.shaped_cache.invalidate_all();
+            cx.notify();
+        }
+    }
+
+    /// Closes every foldable heading and list.
+    pub fn fold_all(&mut self, cx: &mut Context<Self>) {
+        self.folds.fold_all(&self.foldables);
+        self.rebuild_visible_lines();
+        self.reveal_caret_row();
+        self.buffer.shaped_cache.invalidate_all();
+        cx.notify();
+    }
+
+    /// Opens every fold.
+    pub fn unfold_all(&mut self, cx: &mut Context<Self>) {
+        self.folds.unfold_all();
+        self.rebuild_visible_lines();
+        self.buffer.shaped_cache.invalidate_all();
+        cx.notify();
+    }
+
+    fn refresh_folds(&mut self) {
+        self.contexts = if self.buffer.mode == InputMode::MultiLine {
+            editor_preview::line_contexts(self.buffer.content())
+        } else {
+            Vec::new()
+        };
+        self.foldables = crate::editor_fold::foldables(self.buffer.content(), self.fold_options);
+        self.folds.reconcile(&self.foldables);
+        self.rebuild_visible_lines();
+    }
+
+    fn rebuild_visible_lines(&mut self) {
+        let count = self.buffer.line_count();
+        self.visible_lines = self.folds.visible_lines(&self.foldables, count);
+        if self.visible_lines.is_empty() {
+            self.visible_lines.push(0);
+        }
+        self.rows = editor_widgets::Rows::default();
+    }
+
+    /// The selection while it should reveal Markdown markers: as long as the
+    /// editor has focus, or keeps a selection such as a search match.
+    fn revealed_selection(&self, window: &Window) -> Option<Range<usize>> {
+        let selection = self.selection_range();
+        (self.is_focused(window) || !selection.is_empty()).then_some(selection)
+    }
+
+    fn line_key(&self, line: usize, revealed: Option<&Range<usize>>, folded: &[usize]) -> LineKey {
+        let context = self.contexts.get(line).cloned().unwrap_or_default();
+        let request = if !self.live_preview {
+            PreviewRequest::Source
+        } else if let Some(selection) = revealed {
+            let (first, start) = self.buffer.line_column(selection.start);
+            let (last, end) = self.buffer.line_column(selection.end);
+            let in_block = context
+                .block
+                .is_some_and(|(from, to)| first <= to && last >= from);
+            if (first..=last).contains(&line) {
+                PreviewRequest::LiveActive {
+                    start: if line == first { start } else { 0 },
+                    end: if line == last {
+                        end
+                    } else {
+                        self.buffer.line_str(line).len()
+                    },
+                }
+            } else if in_block && context.kind.is_code() {
+                PreviewRequest::LiveBlock
+            } else {
+                PreviewRequest::Live
+            }
+        } else {
+            PreviewRequest::Live
+        };
+        LineKey {
+            request,
+            context,
+            folded: if folded.binary_search(&line).is_ok() {
+                FoldState::Folded
+            } else {
+                FoldState::Open
+            },
+            position: if line == 0 {
+                LinePosition::First
+            } else {
+                LinePosition::Later
+            },
+        }
+    }
+
+    const fn base_metrics(&self) -> BaseMetrics {
+        BaseMetrics {
+            font_size: self.font_size,
+            line_height: self.line_height,
+        }
+    }
+
+    /// The width text wraps at inside a column of `width`.
+    fn wrap_width(&self, width: Pixels) -> Option<Pixels> {
+        (self.buffer.mode == InputMode::MultiLine).then_some(width)
+    }
+
+    /// The shaped form of `line`, from the cache when it is still current.
+    fn shaped_line(
+        &mut self,
+        line: usize,
+        key: LineKey,
+        width: Pixels,
+        window: &Window,
+    ) -> Rc<EditorLine> {
+        let width = self.wrap_width(width);
+        if let Some(cached) = self.buffer.shaped_cache.get(line)
+            && cached.matches(&key, width)
+        {
+            return Rc::clone(cached);
+        }
+        let shaped = Rc::new(EditorLine::shape(
+            self.buffer.line_str(line),
+            key,
+            &ShapeContext {
+                text_font: &self.font,
+                base: self.base_metrics(),
+                colors: &self.colors,
+                theme: &self.theme,
+                width,
+            },
+            window,
+        ));
+        self.buffer.shaped_cache.set(line, Rc::clone(&shaped));
+        shaped
+    }
+
+    /// Rescans the buffer for Live Preview widgets and lays the visible rows
+    /// out for `width`. Rows are rebuilt every frame: the selection decides
+    /// which blocks are widgets, and every height depends on the width.
+    fn rebuild_rows(&mut self, width: Pixels, window: &Window) {
+        let revealed = self.revealed_selection(window);
+        let active_line = if revealed.is_some() {
+            self.buffer.line_column(self.buffer.cursor()).0
+        } else {
+            usize::MAX
+        };
+        self.widgets = if self.live_preview {
+            editor_widgets::detect(self.buffer.content(), active_line)
+        } else {
+            Vec::new()
+        };
+        let folded = self.folds.folded_lines(&self.foldables);
+        let base = self.base_metrics();
+        let mut heights = vec![self.line_height; self.buffer.line_count()];
+        let mut budget = MAX_MEASURED_LINES;
+        let visible = std::mem::take(&mut self.visible_lines);
+        let mut widgets = self
+            .widgets
+            .iter()
+            .map(|widget| (widget.start, widget.end))
+            .peekable();
+        let mut plain = Vec::with_capacity(visible.len());
+        for &line in &visible {
+            while widgets.peek().is_some_and(|(_, end)| *end < line) {
+                widgets.next();
+            }
+            if widgets.peek().is_none_or(|(start, _)| *start > line) {
+                plain.push(line);
+            }
+        }
+        drop(widgets);
+        for line in plain {
+            let key = self.line_key(line, revealed.as_ref(), &folded);
+            let wrap = self.wrap_width(width);
+            let current = self
+                .buffer
+                .shaped_cache
+                .get(line)
+                .filter(|cached| cached.matches(&key, wrap))
+                .map(|cached| cached.height());
+            let height = if let Some(height) = current {
+                height
+            } else {
+                let source = self.buffer.line_str(line);
+                let metrics = LineMetrics::of(source, &key, base);
+                let guess = wrap.map_or(RowGuess::Exact(1), |width| metrics.guess(source, width));
+                match guess {
+                    RowGuess::Exact(rows) => metrics.height(rows),
+                    RowGuess::Estimate(rows) if budget == 0 => metrics.height(rows),
+                    RowGuess::Estimate(_) => {
+                        budget = budget.saturating_sub(1);
+                        self.shaped_line(line, key, width, window).height()
+                    }
+                }
+            };
+            if let Some(slot) = heights.get_mut(line) {
+                *slot = height;
+            }
+        }
+        self.visible_lines = visible;
+        self.rows = editor_widgets::layout(
+            &self.visible_lines,
+            &self.widgets,
+            &[],
+            self.line_height,
+            &|line| heights.get(line).copied().unwrap_or(base.line_height),
+            width.max(px(1.0)),
+            f32::from(self.font_size),
+            &self.theme,
+            self.embed_source.as_deref(),
+        );
+        self.layout_settled = budget > 0;
+    }
+
+    fn row_of_line(&self, line: usize) -> Option<usize> {
+        if self.rows.rows.is_empty() {
+            return self.visible_lines.binary_search(&line).ok();
+        }
+        self.rows.row_of_line(line)
+    }
+
+    fn visible_rows(&self) -> usize {
+        if self.rows.rows.is_empty() {
+            self.visible_lines.len()
+        } else {
+            self.rows.rows.len()
+        }
+        .max(1)
+    }
+
+    fn row_top(&self, row: usize) -> Pixels {
+        self.rows.rows.get(row).map_or(px(0.0), |row| row.top)
+    }
+
+    fn row_height(&self, row: usize) -> Pixels {
+        self.rows
+            .rows
+            .get(row)
+            .map_or(self.line_height, |row| row.height)
+    }
+
+    fn row_covering(&self, line: usize) -> Option<usize> {
+        if self.rows.rows.is_empty() {
+            return self.visible_lines.binary_search(&line).ok();
+        }
+        self.rows.row_covering(line)
+    }
+
+    /// Opens the closed fold that hides the caret's line, if any.
+    fn open_fold_over_caret(&mut self) {
+        let line = self.buffer.line_column(self.buffer.cursor()).0;
+        if self.visible_lines.binary_search(&line).is_ok() {
+            return;
+        }
+        let covering = self
+            .foldables
+            .iter()
+            .filter(|foldable| {
+                foldable.line < line
+                    && foldable.end >= line
+                    && self.folds.is_folded(&self.foldables, foldable.line)
+            })
+            .max_by_key(|foldable| foldable.line)
+            .map(|foldable| foldable.line);
+        if let Some(line) = covering {
+            self.folds.unfold(&self.foldables, line);
+            self.rebuild_visible_lines();
+        }
+    }
+
+    /// Moves the caret to the fold start when a closed fold swallowed it.
+    fn reveal_caret_row(&mut self) {
+        let line = self.buffer.line_column(self.buffer.cursor()).0;
+        if self.row_of_line(line).is_some() {
+            return;
+        }
+        let start = self
+            .foldables
+            .iter()
+            .filter(|foldable| foldable.line < line && foldable.end >= line)
+            .max_by_key(|foldable| foldable.line)
+            .map(|foldable| foldable.line)
+            .unwrap_or(line);
+        self.buffer.collapse_to(self.buffer.line_start_for(start));
+    }
+
+    fn apply_vim_view(&mut self, view: painit_core::text::View, cx: &mut Context<Self>) {
+        let line = self.buffer.line_column(self.buffer.cursor()).0;
+        match view {
+            painit_core::text::View::Center => {}
+            painit_core::text::View::ToggleFold => self.toggle_fold_at(line, cx),
+            painit_core::text::View::FoldAll => self.fold_all(cx),
+            painit_core::text::View::UnfoldAll => self.unfold_all(cx),
+        }
+    }
+
+    /// Replaces the string inserted by Tab in multi-line mode.
+    pub fn set_indent(&mut self, indent: impl Into<String>, cx: &mut Context<Self>) {
+        let indent = indent.into();
+        if self.indent != indent {
+            self.indent = indent;
+            cx.notify();
+        }
+    }
+
+    /// Overrides the key context used for action dispatch.
+    pub fn set_key_context(&mut self, key_context: &'static str) {
+        self.key_context = key_context;
+    }
+
+    /// Returns the key context.
+    #[must_use]
+    pub const fn key_context(&self) -> &'static str {
+        self.key_context
+    }
+
+    /// Focuses the text area.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus_handle, cx);
+    }
+
+    /// Returns the scroll handle used by the editor container.
+    #[must_use]
+    pub const fn scroll_handle(&self) -> &gpui::ScrollHandle {
+        &self.scroll_handle
+    }
+
+    /// Inserts text at the caret, replacing the selection.
+    pub fn insert_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let range = self.selection_range();
+        self.replace_range(range, text, cx);
+    }
+
+    /// The indent style and width the current `indent` string implies.
+    fn tab_settings(&self) -> (painit_core::text::IndentStyle, u8) {
+        let width = u8::try_from(self.indent.chars().count().max(1)).unwrap_or(4);
+        if self.indent.contains('\t') {
+            (painit_core::text::IndentStyle::Tabs, width)
+        } else {
+            (painit_core::text::IndentStyle::Spaces, width)
+        }
+    }
+
+    fn after_core_edit(&mut self, changed: EditOutcome, cx: &mut Context<Self>) {
+        if changed == EditOutcome::Changed {
+            self.buffer.shaped_cache.reset(self.buffer.line_count());
+            self.buffer.marked_range = None;
+            self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+            self.emit_changed(cx);
+        }
+        cx.notify();
+    }
+
+    /// Toggles `marker` around every selection, as `editor:toggle-bold` does.
+    pub fn toggle_format(&mut self, marker: &str, cx: &mut Context<Self>) {
+        let changed = self.buffer.core.toggle_wrap(marker);
+        self.after_core_edit(changed.into(), cx);
+    }
+
+    /// Toggles a coloured `==highlight==`, as the highlight commands do.
+    pub fn toggle_highlight(
+        &mut self,
+        color: Option<painit_core::markdown::HighlightColor>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.buffer.core.toggle_wrap_colored("==", color);
+        self.after_core_edit(changed.into(), cx);
+    }
+
+    /// Writes one of the link shapes around every selection.
+    pub fn insert_link(&mut self, kind: painit_core::text::LinkSyntax, cx: &mut Context<Self>) {
+        let changed = self.buffer.core.insert_link(kind);
+        self.after_core_edit(changed.into(), cx);
+    }
+
+    /// `editor:toggle-checklist-status`.
+    pub fn toggle_checklist(&mut self, cx: &mut Context<Self>) {
+        let changed = self.buffer.core.toggle_checklist();
+        self.after_core_edit(changed.into(), cx);
+    }
+
+    /// `editor:cycle-list-checklist`.
+    pub fn cycle_checklist(&mut self, cx: &mut Context<Self>) {
+        let changed = self.buffer.core.cycle_checklist();
+        self.after_core_edit(changed.into(), cx);
+    }
+
+    /// Sets the selected lines' heading level; 0 removes the `#`s.
+    pub fn set_heading(&mut self, level: u8, cx: &mut Context<Self>) {
+        let changed = self.buffer.core.set_heading(level);
+        self.after_core_edit(changed.into(), cx);
+    }
+
+    /// Toggles the bullet, ordered-list, or blockquote prefix.
+    pub fn toggle_line_prefix(
+        &mut self,
+        kind: painit_core::text::LinePrefix,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.buffer.core.toggle_line_prefix(kind);
+        self.after_core_edit(changed.into(), cx);
+    }
+
+    /// `editor:delete-paragraph`.
+    pub fn delete_paragraph(&mut self, cx: &mut Context<Self>) {
+        let changed = self.buffer.core.delete_paragraph();
+        self.after_core_edit(changed.into(), cx);
+    }
+
+    /// `editor:swap-line-up` or `-down`.
+    pub fn swap_lines(
+        &mut self,
+        direction: painit_core::text::LineDirection,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.buffer.core.swap_lines(direction);
+        self.after_core_edit(changed.into(), cx);
+    }
+
+    /// `editor:clear-formatting`.
+    pub fn clear_formatting(&mut self, cx: &mut Context<Self>) {
+        let changed = self.buffer.core.clear_formatting();
+        self.after_core_edit(changed.into(), cx);
+    }
+
+    /// `editor:insert-table`.
+    pub fn insert_table(&mut self, cx: &mut Context<Self>) {
+        let changed = self.buffer.core.insert_table();
+        self.after_core_edit(changed.into(), cx);
+    }
+
+    /// Runs one of Obsidian's table commands at the caret.
+    pub fn table_command(
+        &mut self,
+        command: painit_core::text::TableCommand,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.buffer.core.table_command(command);
+        self.after_core_edit(changed.into(), cx);
+    }
+
+    /// Whether a table command would change anything at the caret.
+    #[must_use]
+    pub fn table_command_applies(&self, command: painit_core::text::TableCommand) -> bool {
+        self.buffer.core.table_command_applies(command)
+    }
+
+    /// Whether the caret is inside a pipe table.
+    #[must_use]
+    pub fn in_table(&self) -> bool {
+        self.buffer.core.in_table()
+    }
+
+    /// Inserts a newline, continuing lists and quotes in multi-line mode.
+    pub fn insert_smart_newline(&mut self, cx: &mut Context<Self>) {
+        if self.buffer.mode == InputMode::SingleLine {
+            cx.emit(TextAreaEvent::Submitted {
+                content: self.buffer.content().to_owned(),
+            });
+            return;
+        }
+        let (_, tab_size) = self.tab_settings();
+        let changed =
+            if self.buffer.selection_range().is_empty() && self.buffer.core.extra.is_empty() {
+                self.buffer
+                    .core
+                    .newline(tab_size, painit_core::text::SmartLists::Enabled)
+            } else {
+                let range = self.buffer.selection_range();
+                self.buffer.replace_range(range, "\n", EditKind::Other) == EditOutcome::Changed
+            };
+        self.after_core_edit(changed.into(), cx);
+    }
+
+    /// Indents or outdents the selected lines with smart-list numbering.
+    pub fn indent_lines(
+        &mut self,
+        direction: painit_core::text::IndentDirection,
+        cx: &mut Context<Self>,
+    ) {
+        let (style, tab_size) = self.tab_settings();
+        let changed = match direction {
+            painit_core::text::IndentDirection::Indent => self.buffer.core.indent_with_unit(
+                &self.indent,
+                style,
+                tab_size,
+                painit_core::text::SmartLists::Enabled,
+            ),
+            painit_core::text::IndentDirection::Outdent => {
+                self.buffer
+                    .core
+                    .outdent(style, tab_size, painit_core::text::SmartLists::Enabled)
+            }
+        };
+        self.after_core_edit(changed.into(), cx);
+    }
+
+    /// Turns the Vim key state machine on or off.
+    pub fn set_vim_enabled(&mut self, setting: impl Into<Toggle>, cx: &mut Context<Self>) {
+        if setting.into().is_on() {
+            let (style, tab_size) = self.tab_settings();
+            let mut vim = painit_core::text::Vim::new();
+            vim.indent = style;
+            vim.tab_size = tab_size;
+            self.vim = Some(vim);
+        } else {
+            self.vim = None;
+        }
+        cx.notify();
+    }
+
+    /// Whether Vim key bindings are active.
+    #[must_use]
+    pub const fn vim_enabled(&self) -> bool {
+        self.vim.is_some()
+    }
+
+    /// The current Vim mode, when Vim is on.
+    #[must_use]
+    pub fn vim_mode(&self) -> Option<painit_core::text::Mode> {
+        self.vim.as_ref().map(painit_core::text::Vim::mode)
+    }
+
+    /// Adds a caret on the next line at the same column.
+    pub fn add_cursor_below(&mut self, cx: &mut Context<Self>) {
+        self.add_extra_cursor(1, cx);
+    }
+
+    /// Adds a caret on the previous line at the same column.
+    pub fn add_cursor_above(&mut self, cx: &mut Context<Self>) {
+        self.add_extra_cursor(-1, cx);
+    }
+
+    fn add_extra_cursor(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let primary = self.buffer.core.cursor_at(self.buffer.core.head);
+        let target_line = primary.line.saturating_add_signed(delta);
+        if target_line == primary.line || target_line >= self.buffer.line_count() {
+            return;
+        }
+        let start = self.buffer.core.line_range(target_line).start;
+        let column = self.buffer.core.clamp_col(target_line, primary.col);
+        let offset = start.saturating_add(column);
+        let mut cursors = self.buffer.core.cursors();
+        cursors.sels.push(painit_core::text::Sel::at(offset));
+        self.buffer.core.set_cursors(&cursors);
+        self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+        cx.notify();
+    }
+
+    /// Drops every caret but the primary one.
+    pub fn clear_extra_cursors(&mut self, cx: &mut Context<Self>) {
+        self.buffer.core.collapse_cursors();
+        cx.notify();
+    }
+
+    /// How many carets the editor has.
+    #[must_use]
+    pub fn cursor_count(&self) -> usize {
+        self.buffer.core.cursor_count()
+    }
+
+    fn vim_key_down(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some(vim) = self.vim.as_mut() else {
+            return false;
+        };
+        let Some(key) = vim_key(event) else {
+            return false;
+        };
+        let mut host = VimClipboard {
+            read: cx.read_from_clipboard().and_then(|item| item.text()),
+            write: None,
+        };
+        let outcome = vim.key(&mut self.buffer.core, key, &mut host);
+        if let Some(text) = host.write {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+        if outcome.handled {
+            if let Some(view) = outcome.view {
+                self.apply_vim_view(view, cx);
+            }
+            if outcome.edited {
+                self.buffer.shaped_cache.reset(self.buffer.line_count());
+                self.buffer.marked_range = None;
+                self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+                self.emit_changed(cx);
+            }
+            cx.notify();
+            cx.stop_propagation();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.buffer.mode == InputMode::MultiLine
+            && event.keystroke.key == "tab"
+            && event.keystroke.modifiers.shift
+        {
+            self.indent_lines(painit_core::text::IndentDirection::Outdent, cx);
+            cx.stop_propagation();
+            return;
+        }
+        self.vim_key_down(event, cx);
+    }
+
+    /// Selects the next occurrence of `needle` at or after the caret.
+    pub fn select_next_match(&mut self, needle: &str, cx: &mut Context<Self>) -> Option<usize> {
+        let matches = find_all(self.buffer.content(), needle);
+        if matches.is_empty() {
+            return None;
+        }
+        let next = matches
+            .iter()
+            .position(|range| range.start >= self.selection_range().end)
+            .unwrap_or(0);
+        let range = matches.get(next)?.clone();
+        self.set_selection(range.start, range.end, cx);
+        Some(next)
+    }
+
+    /// Selects the previous occurrence of `needle` before the caret.
+    pub fn select_previous_match(&mut self, needle: &str, cx: &mut Context<Self>) -> Option<usize> {
+        let matches = find_all(self.buffer.content(), needle);
+        if matches.is_empty() {
+            return None;
+        }
+        let index = matches
+            .iter()
+            .rposition(|range| range.end <= self.selection_range().start)
+            .unwrap_or_else(|| matches.len().saturating_sub(1));
+        let range = matches.get(index)?.clone();
+        self.set_selection(range.start, range.end, cx);
+        Some(index)
+    }
+
+    /// Replaces the current selection.
+    pub fn replace_selection(&mut self, replacement: &str, cx: &mut Context<Self>) {
+        let range = self.selection_range();
+        self.replace_range(range, replacement, cx);
+    }
+
+    /// Replaces every occurrence of `needle` and returns the replacement count.
+    pub fn replace_all(
+        &mut self,
+        needle: &str,
+        replacement: &str,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let count = self.buffer.replace_all(needle, replacement);
+        if count > 0 {
+            self.emit_changed(cx);
+            cx.notify();
+        }
+        count
+    }
+
+    /// Replaces an explicit byte range programmatically.
+    pub fn replace_text_at(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        self.replace_range(range, text, cx);
+    }
+
+    /// Selects an explicit byte range.
+    pub fn set_selection(&mut self, start: usize, end: usize, cx: &mut Context<Self>) {
+        self.buffer
+            .set_anchor_offset(self.buffer.floor_boundary(start));
+        self.buffer
+            .set_cursor_offset(self.buffer.floor_boundary(end));
+        self.buffer.marked_range = None;
+        self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+        cx.notify();
+    }
+
+    fn emit_changed(&mut self, cx: &mut Context<Self>) {
+        self.refresh_folds();
+        cx.emit(TextAreaEvent::Changed {
+            generation: self.generation,
+        });
+    }
+
+    /// Finalizes an open IME composition as at most one undo/change step.
+    pub fn commit_preedit(&mut self, cx: &mut Context<Self>) {
+        if self.buffer.preedit.is_some() {
+            if self.buffer.finalize_preedit() == EditOutcome::Changed {
+                self.emit_changed(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn replace_range(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        self.replace_range_with_kind(range, text, EditKind::Other, cx);
+    }
+
+    fn replace_range_with_kind(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        kind: EditKind,
+        cx: &mut Context<Self>,
+    ) {
+        if self.buffer.replace_range(range, text, kind) == EditOutcome::Changed {
+            self.emit_changed(cx);
+        }
+        cx.notify();
+    }
+
+    fn move_horizontal(
+        &mut self,
+        direction: HorizontalDirection,
+        selection: SelectionMode,
+        cx: &mut Context<Self>,
+    ) {
+        let target = if direction == HorizontalDirection::Left {
+            self.buffer.previous_boundary(self.buffer.cursor())
+        } else {
+            self.buffer.next_boundary(self.buffer.cursor())
+        };
+        self.buffer.set_cursor_offset(target);
+        if selection == SelectionMode::Move {
+            self.buffer.set_anchor_offset(target);
+        }
+        self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+        cx.notify();
+    }
+
+    fn move_vertical(
+        &mut self,
+        direction: VerticalDirection,
+        selection: SelectionMode,
+        cx: &mut Context<Self>,
+    ) {
+        match self.buffer.mode {
+            InputMode::SingleLine => {
+                let target = if direction == VerticalDirection::Up {
+                    0
+                } else {
+                    self.buffer.content().len()
+                };
+                self.buffer.set_cursor_offset(target);
+                if selection == SelectionMode::Move {
+                    self.buffer.set_anchor_offset(target);
+                }
+            }
+            InputMode::MultiLine => {
+                if let Some((target, x)) = self.visual_vertical_target(direction) {
+                    self.buffer.set_cursor_offset(target);
+                    if selection == SelectionMode::Move {
+                        self.buffer.set_anchor_offset(self.buffer.cursor());
+                    }
+                    self.goal = Some((self.buffer.cursor(), x));
+                    self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+                    cx.notify();
+                    return;
+                }
+                let (line, column) = self.buffer.line_column(self.buffer.cursor());
+                let target_line = if direction == VerticalDirection::Up {
+                    line.saturating_sub(1)
+                } else {
+                    line.saturating_add(1)
+                        .min(self.buffer.line_count().saturating_sub(1))
+                };
+                let start = self.buffer.line_start_for(target_line);
+                let (_, end) = self.buffer.line_bounds(start);
+                let target = start.saturating_add(column).min(end);
+                self.buffer
+                    .set_cursor_offset(self.buffer.floor_boundary(target));
+                if selection == SelectionMode::Move {
+                    self.buffer.set_anchor_offset(self.buffer.cursor());
+                }
+            }
+        }
+        self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+        cx.notify();
+    }
+
+    /// The offset one visual row away from the caret, and the pixel column
+    /// the movement keeps. `None` when the rows around it are not laid out.
+    fn visual_vertical_target(&self, direction: VerticalDirection) -> Option<(usize, Pixels)> {
+        let cursor = self.buffer.cursor();
+        let (line, column) = self.buffer.line_column(cursor);
+        let shaped = self.buffer.shaped_cache.get(line)?;
+        let x = self
+            .goal
+            .filter(|(offset, _)| *offset == cursor)
+            .map_or_else(|| shaped.point_of_source(column).x, |(_, x)| x);
+        let visual = shaped.row_of_source(column);
+        let within = match direction {
+            VerticalDirection::Up => visual.checked_sub(1),
+            VerticalDirection::Down => Some(visual + 1).filter(|row| *row < shaped.row_count()),
+        };
+        if let Some(visual) = within {
+            let start = self.buffer.line_start_for(line);
+            return Some((start + shaped.source_at_row(visual, x), x));
+        }
+        let row = self.row_of_line(line)?;
+        let row = match direction {
+            VerticalDirection::Up => row.checked_sub(1)?,
+            VerticalDirection::Down => row + 1,
+        };
+        let row = self.rows.rows.get(row)?;
+        if let Some(widget) = row.widget.and_then(|widget| self.widgets.get(widget)) {
+            // Stepping onto a widget opens its source at the near edge.
+            let edge = match direction {
+                VerticalDirection::Up => widget.end,
+                VerticalDirection::Down => widget.start,
+            };
+            return Some((self.buffer.line_start_for(edge), x));
+        }
+        let target = self.buffer.shaped_cache.get(row.line)?;
+        let visual = match direction {
+            VerticalDirection::Up => target.row_count().saturating_sub(1),
+            VerticalDirection::Down => 0,
+        };
+        let start = self.buffer.line_start_for(row.line);
+        Some((start + target.source_at_row(visual, x), x))
+    }
+
+    /// First and last offset of the visual row the caret is on.
+    fn visual_row_ends(&self) -> (usize, usize) {
+        let (line, column) = self.buffer.line_column(self.buffer.cursor());
+        let bounds = self.buffer.line_bounds(self.buffer.cursor());
+        self.buffer
+            .shaped_cache
+            .get(line)
+            .filter(|shaped| shaped.row_count() > 1)
+            .map_or(bounds, |shaped| {
+                let (start, end) = shaped.row_ends(shaped.row_of_source(column));
+                (bounds.0 + start, (bounds.0 + end).min(bounds.1))
+            })
+    }
+
+    fn move_home(&mut self, selection: SelectionMode, cx: &mut Context<Self>) {
+        let target = match self.buffer.mode {
+            InputMode::SingleLine => 0,
+            InputMode::MultiLine => self.visual_row_ends().0,
+        };
+        self.buffer.set_cursor_offset(target);
+        if selection == SelectionMode::Move {
+            self.buffer.set_anchor_offset(target);
+        }
+        self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+        cx.notify();
+    }
+
+    fn move_end(&mut self, selection: SelectionMode, cx: &mut Context<Self>) {
+        let target = match self.buffer.mode {
+            InputMode::SingleLine => self.buffer.content().len(),
+            InputMode::MultiLine => self.visual_row_ends().1,
+        };
+        self.buffer.set_cursor_offset(target);
+        if selection == SelectionMode::Move {
+            self.buffer.set_anchor_offset(target);
+        }
+        self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+        cx.notify();
+    }
+
+    fn backspace(&mut self, _: &Backspace, _window: &mut Window, cx: &mut Context<Self>) {
+        let range = self.selection_range();
+        if range.is_empty() {
+            let start = self.buffer.previous_boundary(range.start);
+            self.replace_range_with_kind(start..range.start, "", EditKind::Backspace, cx);
+        } else {
+            self.replace_range(range, "", cx);
+        }
+    }
+
+    fn delete(&mut self, _: &Delete, _window: &mut Window, cx: &mut Context<Self>) {
+        let range = self.selection_range();
+        if range.is_empty() {
+            let end = self.buffer.next_boundary(range.end);
+            self.replace_range_with_kind(range.end..end, "", EditKind::Delete, cx);
+        } else {
+            self.replace_range(range, "", cx);
+        }
+    }
+
+    fn move_left(&mut self, _: &MoveLeft, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_horizontal(HorizontalDirection::Left, SelectionMode::Move, cx);
+    }
+
+    fn move_right(&mut self, _: &MoveRight, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_horizontal(HorizontalDirection::Right, SelectionMode::Move, cx);
+    }
+
+    fn move_up(&mut self, _: &MoveUp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_vertical(VerticalDirection::Up, SelectionMode::Move, cx);
+    }
+
+    fn move_down(&mut self, _: &MoveDown, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_vertical(VerticalDirection::Down, SelectionMode::Move, cx);
+    }
+
+    fn select_left(&mut self, _: &SelectLeft, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_horizontal(HorizontalDirection::Left, SelectionMode::Extend, cx);
+    }
+
+    fn select_right(&mut self, _: &SelectRight, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_horizontal(HorizontalDirection::Right, SelectionMode::Extend, cx);
+    }
+
+    fn select_up(&mut self, _: &SelectUp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_vertical(VerticalDirection::Up, SelectionMode::Extend, cx);
+    }
+
+    fn select_down(&mut self, _: &SelectDown, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_vertical(VerticalDirection::Down, SelectionMode::Extend, cx);
+    }
+
+    /// Selects all text in the input so typing replaces the current value.
+    pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
+        self.buffer.set_anchor_offset(0);
+        self.buffer.set_cursor_offset(self.buffer.content().len());
+        self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+        cx.notify();
+    }
+
+    fn select_all(&mut self, _: &SelectAll, _window: &mut Window, cx: &mut Context<Self>) {
+        self.select_all_text(cx);
+    }
+
+    fn home(&mut self, _: &Home, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_home(SelectionMode::Move, cx);
+    }
+
+    fn end(&mut self, _: &End, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_end(SelectionMode::Move, cx);
+    }
+
+    fn insert_newline(&mut self, _: &InsertNewline, _window: &mut Window, cx: &mut Context<Self>) {
+        match self.buffer.mode {
+            InputMode::SingleLine => cx.emit(TextAreaEvent::Submitted {
+                content: self.buffer.content().to_owned(),
+            }),
+            InputMode::MultiLine => self.insert_smart_newline(cx),
+        }
+    }
+
+    fn insert_tab(&mut self, _: &InsertTab, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.buffer.mode == InputMode::MultiLine {
+            self.indent_lines(painit_core::text::IndentDirection::Indent, cx);
+        }
+    }
+
+    fn paste(&mut self, _: &Paste, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            let range = self.selection_range();
+            self.replace_range(range, &text, cx);
+        }
+    }
+
+    fn copy(&mut self, _: &Copy, _window: &mut Window, cx: &mut Context<Self>) {
+        let range = self.selection_range();
+        if let Some(selected) = self.buffer.content().get(range) {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected.to_owned()));
+        }
+    }
+
+    fn cut(&mut self, _: &Cut, _window: &mut Window, cx: &mut Context<Self>) {
+        let range = self.selection_range();
+        if let Some(selected) = self
+            .buffer
+            .content()
+            .get(range.clone())
+            .map(ToOwned::to_owned)
+        {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected));
+            self.replace_range(range, "", cx);
+        }
+    }
+
+    fn undo(&mut self, _: &Undo, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.buffer.undo() == EditOutcome::Changed {
+            self.emit_changed(cx);
+            cx.notify();
+        }
+    }
+
+    fn redo(&mut self, _: &Redo, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.buffer.redo() == EditOutcome::Changed {
+            self.emit_changed(cx);
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        if self.chrome.line_numbers
+            && let Some(bounds) = self.last_bounds
+        {
+            let gutter = px(editor_preview::GUTTER_WIDTH);
+            let in_gutter = if self.chrome.right_to_left {
+                event.position.x >= bounds.right() - gutter
+            } else {
+                event.position.x <= bounds.left() + gutter
+            };
+            if in_gutter {
+                let row = self
+                    .rows
+                    .row_at((event.position.y - bounds.top()).max(px(0.0)));
+                let line = row
+                    .and_then(|row| self.rows.rows.get(row))
+                    .map_or(0, |row| row.line);
+                self.toggle_fold_at(line, cx);
+                return;
+            }
+        }
+        if let Some(target) = event
+            .modifiers
+            .secondary(cx)
+            .then(|| self.hit_line(event.position, EditorLine::link_at))
+            .flatten()
+        {
+            let target = target.to_owned();
+            cx.emit(TextAreaEvent::LinkActivated { target });
+            return;
+        }
+        if let Some(state) = self.task_state_at(event.position) {
+            self.toggle_task(state, cx);
+            return;
+        }
+        self.is_selecting = true;
+        let offset = self.offset_for_position(event.position);
+        self.buffer.set_cursor_offset(offset);
+        if !event.modifiers.shift {
+            self.buffer.set_anchor_offset(offset);
+        }
+        cx.notify();
+    }
+
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.is_selecting = false;
+    }
+
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_selecting {
+            self.buffer
+                .set_cursor_offset(self.offset_for_position(event.position));
+            self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+            cx.notify();
+        }
+    }
+
+    /// Asks the shaped line under a window position about that point.
+    fn hit_line<'a, T>(
+        &'a self,
+        position: Point<Pixels>,
+        ask: impl FnOnce(&'a EditorLine, Point<Pixels>) -> Option<T>,
+    ) -> Option<T> {
+        let bounds = self.last_bounds?;
+        let row = self.rows.row_at(position.y - bounds.top())?;
+        let row = self.rows.rows.get(row).filter(|row| row.widget.is_none())?;
+        let line = self.buffer.shaped_cache.get(row.line)?;
+        ask(line, line_point(line, row, position, self.chrome, bounds))
+    }
+
+    /// The source offset of the state character of the checkbox at `position`.
+    fn task_state_at(&self, position: Point<Pixels>) -> Option<usize> {
+        let task = self.hit_line(position, EditorLine::task_at)?;
+        let bounds = self.last_bounds?;
+        let row = self.rows.row_at(position.y - bounds.top())?;
+        let row = self.rows.rows.get(row)?;
+        Some(self.buffer.line_start_for(row.line) + task.state)
+    }
+
+    /// Flips `[ ]` and `[x]` without moving the caret.
+    fn toggle_task(&mut self, state: usize, cx: &mut Context<Self>) {
+        let next = match self.buffer.content().get(state..state + 1) {
+            Some(" ") => "x",
+            Some("x" | "X") => " ",
+            _ => return,
+        };
+        let (anchor, cursor) = (self.buffer.anchor(), self.buffer.cursor());
+        self.replace_range(state..state + 1, next, cx);
+        self.buffer.set_cursor_offset(cursor);
+        self.buffer.set_anchor_offset(anchor);
+        self.buffer.reveal = RevealRequest::None;
+    }
+
+    fn offset_for_position(&self, position: Point<Pixels>) -> usize {
+        let Some(bounds) = self.last_bounds else {
+            return self.buffer.content().len();
+        };
+        if self.buffer.content().is_empty() {
+            return 0;
+        }
+        if position.y < bounds.top() {
+            return 0;
+        }
+        let relative_y = position.y - bounds.top();
+        let Some(row) = self
+            .rows
+            .row_at(relative_y)
+            .and_then(|row| self.rows.rows.get(row))
+        else {
+            return self.buffer.content().len();
+        };
+        let line_index = row.line;
+        let line_start = self.buffer.line_start_for(line_index);
+        if row.widget.is_some() {
+            return line_start;
+        }
+        let Some(line) = self.buffer.shaped_cache.get(line_index) else {
+            // Off-screen lines are shaped lazily; fall back to the line start
+            // instead of the end of the document when one is not cached yet.
+            return line_start;
+        };
+        let column = line.source_at(line_point(line, row, position, self.chrome, bounds));
+        self.buffer
+            .floor_boundary(line_start.saturating_add(column))
+    }
+}
+
+/// Returns every non-overlapping match of `needle` in `content`.
+#[must_use]
+pub fn find_all(content: &str, needle: &str) -> Vec<Range<usize>> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    content
+        .match_indices(needle)
+        .take(MAX_FIND_MATCHES)
+        .map(|(start, matched)| start..start.saturating_add(matched.len()))
+        .collect()
+}
