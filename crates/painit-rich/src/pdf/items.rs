@@ -301,12 +301,24 @@ struct ItemDevice {
 impl<'a> Device<'a> for ItemDevice {
     fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
     fn push_clip_path(&mut self, _: &ClipPath) {}
-    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+    fn push_transparency_group(
+        &mut self,
+        _: f32,
+        _: Option<SoftMask<'a>>,
+        _: BlendMode,
+        _: bool,
+        _: bool,
+    ) {
+    }
     fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {}
     fn pop_clip(&mut self) {}
     fn pop_transparency_group(&mut self) {}
 
-    fn begin_marked_content(&mut self, _tag: &[u8], _mcid: Option<i32>) {
+    fn begin_marked_content(
+        &mut self,
+        _tag: &[u8],
+        _properties: Option<&hayro::hayro_syntax::object::Dict<'_>>,
+    ) {
         self.builder.cut(Ending::Continue);
     }
 
@@ -342,7 +354,7 @@ impl<'a> Device<'a> for ItemDevice {
             let (advance, font) = match &**glyph {
                 Glyph::Outline(outline) => (
                     outline.advance_width().map(f64::from),
-                    outline.font_cache_key(),
+                    outline.identifier().font_key(),
                 ),
                 Glyph::Type3(_) => (None, 3),
             };

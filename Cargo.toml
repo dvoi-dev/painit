@@ -58,7 +58,7 @@ limu = "=0.2.1"
 rustybuzz = "0.20"
 # Pure-Rust PDF parsing and rasterization. The default features embed the 14
 # standard fonts and the CMaps, so a PDF renders without system fonts.
-hayro = "0.8"
+hayro = "0.10"
 wasmtime = { version = "51.0", default-features = false, features = [
     "component-model",
     "cranelift",
