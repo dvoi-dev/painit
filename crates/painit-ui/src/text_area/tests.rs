@@ -1,6 +1,7 @@
+use super::buffer::{LineSlotCache, TextBuffer};
 use super::{
-    EditKind, EditOutcome, InputMode, LineSlotCache, TextAreaHistory, TextBuffer,
-    compute_vertical_reveal_offset, normalize_for_mode, utf8_to_utf16_offset, utf16_to_utf8_offset,
+    EditKind, EditOutcome, InputMode, TextAreaHistory, compute_vertical_reveal_offset,
+    normalize_for_mode, utf8_to_utf16_offset, utf16_to_utf8_offset,
 };
 use gpui::px;
 use painit_core::text::{MAX_UNDO_BYTES, MAX_UNDO_STEPS};
