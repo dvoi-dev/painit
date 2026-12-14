@@ -1,0 +1,269 @@
+use super::*;
+
+impl WorkspaceView {
+    pub(super) fn render_bookmarks(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let items = self
+            .session
+            .vault_settings()
+            .map_or_else(Vec::new, |settings| settings.bookmarks.items.clone());
+        let rows = bookmark_rows(&items, &self.bookmark_collapsed, "");
+        let mut list = div()
+            .id("bookmark-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .p(px(6.0))
+            .gap(px(1.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .pb(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.outline)
+                            .child("Bookmarks"),
+                    )
+                    .child(self.action_button(
+                        "bookmark-active",
+                        "Bookmark note",
+                        cx.listener(|this, _event, _window, cx| {
+                            this.bookmark_active_note(cx);
+                        }),
+                    )),
+            );
+        if rows.is_empty() {
+            list = list.child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child("Bookmark the active note to keep it here"),
+            );
+        }
+        for row in &rows {
+            list = list.child(self.render_bookmark_row(row, cx));
+        }
+        list.into_any_element()
+    }
+
+    /// Renders one bookmark row.
+    pub(super) fn render_bookmark_row(
+        &self,
+        row: &BookmarkRow,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let depth = f32::from(u16::try_from(row.depth).unwrap_or(0));
+        let item = row.item.clone();
+        let at = row.at.clone();
+        let key = row.key.clone();
+        let group = item.kind() == "group";
+        let label = item.display_title();
+        let mut line = div()
+            .id(SharedString::from(format!("bookmark-{}", row.key)))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .pl(px(f32::mul_add(depth, 12.0, 6.0)))
+            .pr(px(4.0))
+            .py(px(3.0))
+            .rounded(px(RADIUS_M))
+            .text_size(px(FONT_UI_SMALL))
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover));
+        let row_icon = if group {
+            if row.collapsed {
+                icon(IconName::ChevronRight, 12.0, theme.muted)
+            } else {
+                icon(IconName::ChevronDown, 12.0, theme.muted)
+            }
+        } else {
+            let kind_icon = match item.kind() {
+                "file" => IconName::FileText,
+                "folder" => IconName::Folder,
+                "search" => IconName::Search,
+                "graph" => IconName::Graph,
+                _ => IconName::Bookmark,
+            };
+            icon(kind_icon, 13.0, theme.muted)
+        };
+        line = line.child(
+            div()
+                .w(px(14.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(row_icon),
+        );
+        if group {
+            line = line
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    if this.bookmark_collapsed.contains(&key) {
+                        this.bookmark_collapsed.remove(&key);
+                    } else {
+                        this.bookmark_collapsed.insert(key.clone());
+                    }
+                    cx.notify();
+                }))
+                .child(div().flex_1().text_color(theme.foreground).child(label));
+        } else {
+            line = line.child(
+                div()
+                    .id(SharedString::from(format!("bookmark-open-{}", row.key)))
+                    .flex_1()
+                    .text_color(theme.foreground)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.open_bookmark(&item, cx);
+                    }))
+                    .child(label),
+            );
+            line = line.child(
+                div()
+                    .id(SharedString::from(format!("bookmark-remove-{}", row.key)))
+                    .size(px(18.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(RADIUS_S))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.remove_bookmark_at(&at, cx);
+                    }))
+                    .child(icon(IconName::X, 12.0, theme.faint)),
+            );
+        }
+        line.into_any_element()
+    }
+
+    /// Adds the active note to `bookmarks.json`.
+    pub(super) fn bookmark_active_note(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        let Some(path) = self
+            .session
+            .index()
+            .and_then(|index| index.note(&note))
+            .map(|index| index.path().as_str().to_owned())
+        else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        if self
+            .session
+            .vault_settings()
+            .is_some_and(|settings| settings.bookmarks.has_file(&path))
+        {
+            self.status = "This note is already bookmarked".to_owned();
+            cx.notify();
+            return;
+        }
+        let bookmark = painit_core::Bookmark::file(&path, None, None, now_millis());
+        self.mutate_bookmarks(move |bookmarks| bookmarks.push(bookmark), cx);
+    }
+
+    /// Removes the active note's bookmark.
+    pub(super) fn remove_active_bookmark(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .session
+            .active_note()
+            .and_then(|note| self.session.index().and_then(|index| index.note(note)))
+            .map(|index| index.path().as_str().to_owned())
+        else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        self.mutate_bookmarks(
+            move |bookmarks| {
+                let _removed = bookmarks.remove_last_file(&path);
+            },
+            cx,
+        );
+    }
+
+    /// Removes the bookmark at an index path.
+    pub(super) fn remove_bookmark_at(&mut self, at: &[usize], cx: &mut Context<Self>) {
+        let at = at.to_vec();
+        self.mutate_bookmarks(
+            move |bookmarks| {
+                let _removed = bookmarks.remove_at(&at);
+            },
+            cx,
+        );
+    }
+
+    /// Applies one bookmark change and writes `bookmarks.json`.
+    pub(super) fn mutate_bookmarks(
+        &mut self,
+        mutate: impl FnOnce(&mut painit_core::Bookmarks),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        };
+        mutate(&mut settings.bookmarks);
+        match self.session.update_vault_settings(settings) {
+            Ok(()) => self.status = "Saved bookmarks".to_owned(),
+            Err(error) => self.status = format!("Could not save bookmarks: {error}"),
+        }
+        cx.notify();
+    }
+
+    /// Opens a bookmark's target.
+    pub(super) fn open_bookmark(
+        &mut self,
+        bookmark: &painit_core::Bookmark,
+        cx: &mut Context<Self>,
+    ) {
+        match bookmark.kind() {
+            "file" => {
+                let Some(path) = bookmark.path().and_then(|path| NotePath::parse(path).ok()) else {
+                    self.status = "Bookmark path is invalid".to_owned();
+                    cx.notify();
+                    return;
+                };
+                self.open_note(NoteId::from_path(&path), cx);
+            }
+            "search" => {
+                let query = bookmark.query().unwrap_or_default().to_owned();
+                self.search_input
+                    .update(cx, |input, cx| input.load_content(query.clone(), cx));
+                self.search_query = query;
+                self.sidebar_tab = SidebarTab::Search;
+                self.left_visible = true;
+                self.pending_focus = Some(FocusTarget::Search);
+                cx.notify();
+            }
+            "url" => {
+                self.status = format!("Bookmarked URL: {}", bookmark.url().unwrap_or_default());
+                cx.notify();
+            }
+            "folder" => {
+                self.status = format!("Bookmarked folder: {}", bookmark.path().unwrap_or_default());
+                cx.notify();
+            }
+            "graph" => {
+                self.status = "Graph view is not available yet".to_owned();
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+}

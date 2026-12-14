@@ -58,7 +58,11 @@ mod palette_actions;
 mod plugin_actions;
 mod settings;
 mod shell;
-mod sidebar;
+mod sidebar_bookmarks;
+mod sidebar_cache;
+mod sidebar_chrome;
+mod sidebar_file_tree;
+mod sidebar_note_panes;
 mod tab_actions;
 mod vault_actions;
 
