@@ -47,12 +47,4 @@ world plugin {
   /// Receive a typed lifecycle event serialized by the host. Note-bearing
   /// events require `vault:read`.
   export on-lifecycle: func(event: string) -> u32;
-
-  /// Diagnostic probe used by the host fault-isolation self-tests. Production
-  /// plugins should implement this as an immediate return.
-  export crash: func();
-
-  /// Diagnostic probe used by the host fuel-enforcement self-tests. Production
-  /// plugins should implement this as an immediate return.
-  export spin: func() -> u32;
 }
