@@ -566,3 +566,33 @@ fn main() {}
     let _ = super::render_parsed_markdown_with(&parsed, &theme, 16.0, &handler, &FixtureResolver);
     let _ = super::render_hover_preview("Note", source, &theme, 16.0, &handler);
 }
+
+#[test]
+fn contiguous_non_space_inline_tokens_cluster_with_adjacent_punctuation() {
+    use super::render::{InlineToken, SpaceEdge, group_inline_clusters};
+
+    let token = |label: &'static str| InlineToken {
+        item: label,
+        start: if label.starts_with(char::is_whitespace) {
+            SpaceEdge::Space
+        } else {
+            SpaceEdge::None
+        },
+        end: if label.ends_with(char::is_whitespace) {
+            SpaceEdge::Space
+        } else {
+            SpaceEdge::None
+        },
+    };
+
+    let clusters = group_inline_clusters(vec![token("See "), token("Alpha"), token(".")]);
+    assert_eq!(clusters, vec![vec!["See "], vec!["Alpha", "."]]);
+
+    let wrapped = group_inline_clusters(vec![
+        token("("),
+        token("Alpha"),
+        token("), "),
+        token("next"),
+    ]);
+    assert_eq!(wrapped, vec![vec!["(", "Alpha", "), "], vec!["next"]]);
+}

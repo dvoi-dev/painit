@@ -1072,13 +1072,13 @@ fn render_inlines(
         ids,
         ..
     } = ctx;
-    let mut chunks = Vec::new();
+    let mut tokens = Vec::new();
     let color = base_color.unwrap_or(theme.foreground);
 
     for span in inlines {
         match span {
-            InlineSpan::Text(text) => push_plain(&mut chunks, text, color),
-            InlineSpan::Code(code) => chunks.push(
+            InlineSpan::Text(text) => push_plain(&mut tokens, text, color),
+            InlineSpan::Code(code) => tokens.push(InlineToken::atomic(
                 div()
                     .font_family(crate::fonts::mono())
                     .text_color(theme.code)
@@ -1088,28 +1088,31 @@ fn render_inlines(
                     .rounded(px(RADIUS_S))
                     .child(code.clone())
                     .into_any_element(),
-            ),
+            )),
             InlineSpan::Math { tex, display } => {
                 let result = if *display {
                     crate::rich::math::typeset_block(tex)
                 } else {
                     crate::rich::math::typeset_inline(tex)
                 };
-                chunks.push(math_element(result, tex, body_size, color));
+                tokens.push(InlineToken::atomic(math_element(
+                    result, tex, body_size, color,
+                )));
             }
             InlineSpan::Bold(bold) => {
-                push_emphasis(&mut chunks, bold, color, Emphasis::Bold);
+                push_emphasis(&mut tokens, bold, color, Emphasis::Bold);
             }
             InlineSpan::Italic(italic) => {
-                push_emphasis(&mut chunks, italic, color, Emphasis::Italic);
+                push_emphasis(&mut tokens, italic, color, Emphasis::Italic);
             }
-            InlineSpan::Strike(strike) => chunks.push(
+            InlineSpan::Strike(strike) => tokens.push(InlineToken::around(
                 div()
                     .text_color(color)
                     .line_through()
                     .child(SharedString::from(strike.clone()))
                     .into_any_element(),
-            ),
+                strike,
+            )),
             InlineSpan::Highlight {
                 text,
                 color: highlight,
@@ -1122,7 +1125,7 @@ fn render_inlines(
                     HighlightColor::Blue => theme.info.opacity(0.30),
                     HighlightColor::Purple => theme.accent.opacity(0.30),
                 });
-                chunks.push(
+                tokens.push(InlineToken::around(
                     div()
                         .bg(bg)
                         .rounded(px(RADIUS_S))
@@ -1130,9 +1133,10 @@ fn render_inlines(
                         .text_color(color)
                         .child(SharedString::from(text.clone()))
                         .into_any_element(),
-                );
+                    text,
+                ));
             }
-            InlineSpan::Tag(tag) => chunks.push(
+            InlineSpan::Tag(tag) => tokens.push(InlineToken::atomic(
                 div()
                     .px(px(6.0))
                     .py(px(1.0))
@@ -1144,7 +1148,7 @@ fn render_inlines(
                     .text_color(theme.primary)
                     .child(SharedString::from(tag.clone()))
                     .into_any_element(),
-            ),
+            )),
             InlineSpan::WikiLink { target, label } => {
                 let handler = Rc::clone(on_link);
                 let click_target = target.clone();
@@ -1154,7 +1158,7 @@ fn render_inlines(
                 } else {
                     (theme.outline, theme.primary)
                 };
-                chunks.push(
+                tokens.push(InlineToken::around(
                     div()
                         .id(ids.id("wikilink"))
                         .text_color(base_color)
@@ -1164,13 +1168,14 @@ fn render_inlines(
                         .child(label.clone())
                         .on_click(move |_event, _window, cx| handler(click_target.clone(), cx))
                         .into_any_element(),
-                );
+                    label,
+                ));
             }
             InlineSpan::Link { text, url } => {
                 let handler = Rc::clone(on_link);
                 let click_target = url.clone();
                 let hover_color = theme.accent;
-                chunks.push(
+                tokens.push(InlineToken::around(
                     div()
                         .id(ids.id("link"))
                         .text_color(theme.primary)
@@ -1180,13 +1185,18 @@ fn render_inlines(
                         .child(text.clone())
                         .on_click(move |_event, _window, cx| handler(click_target.clone(), cx))
                         .into_any_element(),
-                );
+                    text,
+                ));
             }
             InlineSpan::Embed(embed) => {
                 if embed.image {
                     let target = embed.target.split('#').next().unwrap_or(&embed.target);
                     if media::is_remote(target) {
-                        chunks.push(image_element(target.to_owned(), embed, body_size * 8.0));
+                        tokens.push(InlineToken::atomic(image_element(
+                            target.to_owned(),
+                            embed,
+                            body_size * 8.0,
+                        )));
                         continue;
                     }
                     if let Some(resolver) = resolver
@@ -1194,7 +1204,11 @@ fn render_inlines(
                             .resolve(target)
                             .and_then(|path| resolver.absolute(&path))
                     {
-                        chunks.push(image_element(path, embed, body_size * 8.0));
+                        tokens.push(InlineToken::atomic(image_element(
+                            path,
+                            embed,
+                            body_size * 8.0,
+                        )));
                         continue;
                     }
                 }
@@ -1202,7 +1216,7 @@ fn render_inlines(
                     .label
                     .clone()
                     .unwrap_or_else(|| format!("![[{}]]", embed.target));
-                chunks.push(
+                tokens.push(InlineToken::atomic(
                     div()
                         .px(px(4.0))
                         .rounded(px(RADIUS_S))
@@ -1210,17 +1224,17 @@ fn render_inlines(
                         .text_color(theme.muted)
                         .child(SharedString::from(text))
                         .into_any_element(),
-                );
+                ));
             }
-            InlineSpan::FootnoteRef { number, .. } => chunks.push(
+            InlineSpan::FootnoteRef { number, .. } => tokens.push(InlineToken::atomic(
                 div()
                     .id(ids.id("footnote"))
                     .text_size(px(body_size * 0.75))
                     .text_color(theme.primary)
                     .child(SharedString::from(format!("[{number}]")))
                     .into_any_element(),
-            ),
-            InlineSpan::BlockRef(id) => chunks.push(
+            )),
+            InlineSpan::BlockRef(id) => tokens.push(InlineToken::atomic(
                 div()
                     .px(px(4.0))
                     .rounded(px(RADIUS_S))
@@ -1229,24 +1243,102 @@ fn render_inlines(
                     .text_size(px(body_size * 0.8))
                     .child(SharedString::from(format!("^{id}")))
                     .into_any_element(),
-            ),
+            )),
         }
     }
 
-    chunks
+    group_inline_clusters(tokens)
+        .into_iter()
+        .filter_map(|mut cluster| match cluster.len() {
+            0 => None,
+            1 => cluster.pop(),
+            _ => Some(
+                div()
+                    .flex()
+                    .flex_nowrap()
+                    .items_center()
+                    .children(cluster)
+                    .into_any_element(),
+            ),
+        })
+        .collect()
 }
 
-fn push_plain(chunks: &mut Vec<AnyElement>, text: &str, color: Hsla) {
-    for word in text.split_inclusive(' ') {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SpaceEdge {
+    None,
+    Space,
+}
+
+impl SpaceEdge {
+    fn from_leading(text: &str) -> Self {
+        if text.starts_with(char::is_whitespace) {
+            Self::Space
+        } else {
+            Self::None
+        }
+    }
+
+    fn from_trailing(text: &str) -> Self {
+        if text.ends_with(char::is_whitespace) {
+            Self::Space
+        } else {
+            Self::None
+        }
+    }
+}
+
+pub(super) struct InlineToken<T> {
+    pub(super) item: T,
+    pub(super) start: SpaceEdge,
+    pub(super) end: SpaceEdge,
+}
+
+impl<T> InlineToken<T> {
+    const fn atomic(item: T) -> Self {
+        Self {
+            item,
+            start: SpaceEdge::None,
+            end: SpaceEdge::None,
+        }
+    }
+
+    fn around(item: T, text: &str) -> Self {
+        Self {
+            item,
+            start: SpaceEdge::from_leading(text),
+            end: SpaceEdge::from_trailing(text),
+        }
+    }
+}
+
+pub(super) fn group_inline_clusters<T>(tokens: Vec<InlineToken<T>>) -> Vec<Vec<T>> {
+    let mut clusters: Vec<Vec<T>> = Vec::new();
+    let mut prev_end = SpaceEdge::Space;
+    for token in tokens {
+        if prev_end == SpaceEdge::None
+            && token.start == SpaceEdge::None
+            && let Some(last) = clusters.last_mut()
+        {
+            last.push(token.item);
+        } else {
+            clusters.push(vec![token.item]);
+        }
+        prev_end = token.end;
+    }
+    clusters
+}
+
+fn push_plain(tokens: &mut Vec<InlineToken<AnyElement>>, text: &str, color: Hsla) {
+    for word in text.split_inclusive(char::is_whitespace) {
         if word.is_empty() {
             continue;
         }
-        chunks.push(
-            div()
-                .text_color(color)
-                .child(SharedString::from(word.to_owned()))
-                .into_any_element(),
-        );
+        let element = div()
+            .text_color(color)
+            .child(SharedString::from(word.to_owned()))
+            .into_any_element();
+        tokens.push(InlineToken::around(element, word));
     }
 }
 
@@ -1256,7 +1348,12 @@ enum Emphasis {
     Italic,
 }
 
-fn push_emphasis(chunks: &mut Vec<AnyElement>, text: &str, color: Hsla, emphasis: Emphasis) {
+fn push_emphasis(
+    tokens: &mut Vec<InlineToken<AnyElement>>,
+    text: &str,
+    color: Hsla,
+    emphasis: Emphasis,
+) {
     let mut element = div()
         .text_color(color)
         .child(SharedString::from(text.to_owned()));
@@ -1264,5 +1361,5 @@ fn push_emphasis(chunks: &mut Vec<AnyElement>, text: &str, color: Hsla, emphasis
         Emphasis::Bold => element.font_weight(FontWeight::BOLD),
         Emphasis::Italic => element.italic().font_weight(FontWeight::NORMAL),
     };
-    chunks.push(element.into_any_element());
+    tokens.push(InlineToken::around(element.into_any_element(), text));
 }
