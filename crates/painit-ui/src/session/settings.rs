@@ -1,0 +1,103 @@
+use super::{
+    AppearanceConfig, CORE_PLUGINS, CommandRegistry, CorePlugins, Session, SessionError,
+    VaultSettings,
+};
+
+impl Session {
+    /// Returns the loaded per-vault configuration.
+    #[must_use]
+    pub fn vault_settings(&self) -> Option<&VaultSettings> {
+        self.vault.as_ref().map(|context| &context.settings)
+    }
+
+    /// Returns the command registry built from the active vault's
+    /// `.painit/hotkeys.json` and `core-plugins.json`.
+    #[must_use]
+    pub const fn commands(&self) -> &CommandRegistry {
+        &self.commands
+    }
+
+    /// Rebuilds the command registry after the settings change.
+    pub(super) fn rebuild_commands(&mut self) {
+        let hotkeys = self
+            .vault
+            .as_ref()
+            .map(|context| context.settings.hotkeys.clone())
+            .unwrap_or_default();
+        let mut commands = CommandRegistry::with_overrides(&hotkeys);
+        if let Some(plugins) = self
+            .vault
+            .as_ref()
+            .and_then(|context| context.settings.core_plugins.as_ref())
+        {
+            commands.retain_enabled(|plugin_id| {
+                CORE_PLUGINS
+                    .iter()
+                    .find(|plugin| plugin.id == plugin_id)
+                    .is_some_and(|plugin| CorePlugins::is_enabled_or_default(Some(plugins), plugin))
+            });
+        }
+        self.commands = commands;
+    }
+
+    /// Replaces the in-memory per-vault configuration and writes it back.
+    ///
+    /// Writes merge into `<vault>/.painit/*.json`, so unknown keys and
+    /// unchanged values keep their bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] without an open vault and
+    /// [`SessionError::Backend`] when the write fails.
+    pub fn update_vault_settings(&mut self, settings: VaultSettings) -> Result<(), SessionError> {
+        let root = self
+            .vault
+            .as_ref()
+            .ok_or(SessionError::NoVault)?
+            .vault
+            .root()
+            .to_path_buf();
+        self.backend
+            .save_vault_settings(&root, &settings)
+            .map_err(SessionError::Backend)?;
+        if let Some(context) = self.vault.as_mut() {
+            context.settings = settings;
+        }
+        self.rebuild_commands();
+        self.status = "Saved vault settings".to_owned();
+        Ok(())
+    }
+
+    /// Updates the appearance document and writes it back.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] without an open vault and
+    /// [`SessionError::Backend`] when the write fails.
+    pub fn update_appearance(&mut self, appearance: AppearanceConfig) -> Result<(), SessionError> {
+        let mut settings = self
+            .vault_settings()
+            .cloned()
+            .ok_or(SessionError::NoVault)?;
+        settings.appearance = appearance;
+        self.update_vault_settings(settings)
+    }
+
+    /// Updates the `app.json` document and writes it back.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] without an open vault and
+    /// [`SessionError::Backend`] when the write fails.
+    pub fn update_app(
+        &mut self,
+        app: painit_core::settings::AppConfig,
+    ) -> Result<(), SessionError> {
+        let mut settings = self
+            .vault_settings()
+            .cloned()
+            .ok_or(SessionError::NoVault)?;
+        settings.app = app;
+        self.update_vault_settings(settings)
+    }
+}
