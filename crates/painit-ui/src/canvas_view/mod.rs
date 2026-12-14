@@ -43,7 +43,6 @@ use painit_core::settings::{Canvas, Edge, Node, NodeType, Side};
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
 use crate::theme::{FONT_UI_SMALL, LINE_HEIGHT_NORMAL, RADIUS_L, RADIUS_M, RADIUS_S, Theme};
 
-/// Padding around the content when the view frames it (Shift+1).
 mod interaction;
 mod paint;
 mod render;
@@ -53,6 +52,7 @@ mod ui;
 #[cfg(test)]
 mod tests;
 
+/// Padding around the content when the view frames it (Shift+1).
 const FIT_PADDING: f64 = 40.0;
 /// Zoom change per control button press, in log2.
 const ZOOM_STEP: f64 = 0.5;

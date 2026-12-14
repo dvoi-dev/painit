@@ -41,8 +41,6 @@ use painit_core::note::{Note, NoteContent, NoteId, NotePath};
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
 use crate::theme::{FONT_UI_SMALL, RADIUS_M, RADIUS_S, ROW_HEIGHT, Theme};
 
-/// Vault files larger than this are skipped: a Bases view is a note index, not
-/// a binary attachment browser.
 mod scan;
 mod table;
 mod yaml;
@@ -51,6 +49,8 @@ use scan::{build_table, load_base, resolve_path};
 use table::{cell_display, column_editable, global_row, list_marker, row_body_cells, row_title};
 use yaml::write_note_property;
 
+/// Vault files larger than this are skipped: a Bases view is a note index, not
+/// a binary attachment browser.
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 /// How deep the vault walk goes below the vault root.
 const MAX_DEPTH: usize = 12;
