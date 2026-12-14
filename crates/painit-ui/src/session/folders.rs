@@ -1,6 +1,6 @@
 use super::{
-    ConflictError, Document, Draft, Note, NoteContent, NoteId, NotePath, NoteUpdate, Path, Session,
-    SessionError, TabId, plan_rename,
+    BackendError, ConflictError, Document, Draft, Note, NoteContent, NoteId, NotePath, NoteUpdate,
+    Path, Session, SessionError, TabId, plan_rename,
 };
 
 impl Session {
@@ -88,9 +88,9 @@ impl Session {
     pub fn delete_folder(&mut self, path: &str) -> Result<usize, SessionError> {
         let normalized = path.trim_matches('/');
         if normalized.is_empty() {
-            return Err(SessionError::Backend(
-                "folder path cannot be empty".to_owned(),
-            ));
+            return Err(SessionError::Backend(BackendError::InvalidPath {
+                message: "folder path cannot be empty".to_owned(),
+            }));
         }
         let prefix = format!("{normalized}/");
         let (root, affected_notes) = {
@@ -154,20 +154,20 @@ impl Session {
         let from_norm = from.trim_matches('/');
         let to_norm = to.trim_matches('/');
         if from_norm.is_empty() || to_norm.is_empty() {
-            return Err(SessionError::Backend(
-                "folder path cannot be empty".to_owned(),
-            ));
+            return Err(SessionError::Backend(BackendError::InvalidPath {
+                message: "folder path cannot be empty".to_owned(),
+            }));
         }
         if to_norm == from_norm {
-            return Err(SessionError::Backend(
-                "new folder path must differ from the current path".to_owned(),
-            ));
+            return Err(SessionError::Backend(BackendError::InvalidPath {
+                message: "new folder path must differ from the current path".to_owned(),
+            }));
         }
         let from_prefix = format!("{from_norm}/");
         if to_norm.starts_with(&from_prefix) {
-            return Err(SessionError::Backend(
-                "cannot move a folder inside itself".to_owned(),
-            ));
+            return Err(SessionError::Backend(BackendError::InvalidPath {
+                message: "cannot move a folder inside itself".to_owned(),
+            }));
         }
         let to_prefix = format!("{to_norm}/");
 

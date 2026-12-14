@@ -125,7 +125,7 @@ impl Session {
         let content = match self.backend.read_note(&root, to) {
             Ok(content) => content,
             Err(error) => {
-                update.diagnostics.push(error);
+                update.diagnostics.push(error.to_string());
                 return;
             }
         };

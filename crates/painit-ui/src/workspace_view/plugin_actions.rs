@@ -94,7 +94,7 @@ impl WorkspaceView {
         plugin: PluginId,
         epoch: u64,
         per_plugin_epoch: u64,
-        result: Result<UiPanel, String>,
+        result: Result<UiPanel, BackendError>,
         cx: &mut Context<Self>,
     ) {
         if !plugin_panel_epoch_matches(
@@ -254,7 +254,7 @@ impl WorkspaceView {
                         }
                     }
                     Err(error) => {
-                        this.status = error;
+                        this.status = error.to_string();
                         cx.notify();
                     }
                 }
@@ -298,7 +298,7 @@ impl WorkspaceView {
                         this.refresh_plugin_panels(PanelRefreshScope::All, cx);
                     }
                     Err(error) => {
-                        this.status = error;
+                        this.status = error.to_string();
                         cx.notify();
                     }
                 }

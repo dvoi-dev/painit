@@ -69,8 +69,8 @@ use thiserror::Error;
 
 use crate::backend::UiBackend;
 pub use crate::backend::{
-    ChangeFeed, PluginCatalog, PluginCommand, PluginSummary, PluginTier, PluginToggle,
-    ThemeDefinition, UiBackend as UiBackendTrait,
+    BackendError, ChangeFeed, PluginCatalog, PluginCommand, PluginSummary, PluginTier,
+    PluginToggle, ThemeDefinition, UiBackend as UiBackendTrait,
 };
 pub use crate::session::{
     ConflictKind, ConflictNotice, ConflictResolution, ExternalUpdate, SaveMode, SaveOutcome,
