@@ -1,15 +1,19 @@
 //! Versioned binary snapshot schema, framing, and reconciliation for the vault index cache.
 //!
 //! Each snapshot pairs a small binary header (magic bytes, format version,
-//! parser version, SHA-256 payload checksum, and payload length) with a
-//! `postcard`-encoded payload of parsed note records. Any mismatch or corruption
-//! is surfaced as [`IndexCacheError`] so callers can discard the stale cache
-//! and rebuild cleanly from the vault directory.
+//! parser version, `xxh3_128` payload checksum, and payload length) with a
+//! `postcard`-encoded payload of metadata-only parsed note records. Any mismatch
+//! or corruption is surfaced as [`IndexCacheError`] so callers can discard the
+//! stale cache and rebuild cleanly from the vault directory.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rayon::prelude::*;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use xxhash_rust::xxh3::xxh3_128;
 
 use crate::error::IndexCacheError;
 use crate::markdown::{Document, WikiLink};
@@ -19,7 +23,7 @@ use crate::note::{ContentDigest, NoteContent, NotePath};
 pub const INDEX_CACHE_MAGIC: [u8; 8] = *b"PNTIDX\0\0";
 
 /// Binary framing version for [`encode_snapshot`] and [`decode_snapshot`].
-pub const INDEX_CACHE_FORMAT_VERSION: u32 = 1;
+pub const INDEX_CACHE_FORMAT_VERSION: u32 = 2;
 
 /// Parser and index schema version; bumped whenever note extraction changes.
 pub const INDEX_CACHE_PARSER_VERSION: u32 = 1;
@@ -28,8 +32,8 @@ pub const INDEX_CACHE_PARSER_VERSION: u32 = 1;
 pub const MAX_CACHE_BYTES: usize = 512 * 1024 * 1024;
 
 /// Fixed byte length of the binary framing header:
-/// `magic(8) + format_version(4) + parser_version(4) + checksum(32) + payload_len(8)`.
-const HEADER_LEN: usize = 8 + 4 + 4 + 32 + 8;
+/// `magic(8) + format_version(4) + parser_version(4) + checksum(16) + payload_len(8)`.
+const HEADER_LEN: usize = 8 + 4 + 4 + 16 + 8;
 
 /// Length and last-modified timestamp observed for one note on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +138,8 @@ pub struct CachedNote {
     /// SHA-256 digest of the note's raw UTF-8 bytes.
     #[serde(with = "digest_bytes")]
     pub digest: ContentDigest,
+    /// Byte length of the note's raw UTF-8 source.
+    pub content_len: u64,
     /// Resolved display title (frontmatter title, first H1, or stem).
     pub title: String,
     /// Frontmatter aliases in declaration order.
@@ -144,24 +150,23 @@ pub struct CachedNote {
     pub headings: Vec<String>,
     /// Parsed outgoing links and embeds.
     pub links: Vec<WikiLink>,
-    /// Raw Markdown source.
-    pub content: String,
 }
 
 impl CachedNote {
-    /// Builds a cache entry from a note's parsed [`Document`] and raw content.
+    /// Builds a metadata-only cache entry from a note's parsed [`Document`].
     #[must_use]
-    pub fn from_parsed(
+    pub fn from_document(
         path: NotePath,
         fingerprint: FileFingerprint,
         digest: ContentDigest,
-        content: NoteContent,
+        content_len: u64,
         document: &Document,
     ) -> Self {
         Self {
             path,
             fingerprint,
             digest,
+            content_len,
             title: document.title.clone(),
             aliases: document.frontmatter.aliases.clone(),
             tags: document.tags.iter().map(|tag| tag.name.clone()).collect(),
@@ -171,7 +176,6 @@ impl CachedNote {
                 .map(|heading| heading.text.clone())
                 .collect(),
             links: document.links.clone(),
-            content: content.into_string(),
         }
     }
 }
@@ -218,6 +222,8 @@ impl CacheLoadStats {
 pub struct ReconciledVault<E> {
     /// Up-to-date note records ready for bulk index construction.
     pub entries: Vec<CachedNote>,
+    /// Note bodies read from disk during cache-miss or digest reconciliation.
+    pub loaded_contents: FxHashMap<NotePath, NoteContent>,
     /// Notes that failed to read from disk.
     pub read_errors: Vec<(NotePath, E)>,
     /// Hit/miss counters for observability and testing.
@@ -259,13 +265,13 @@ pub fn encode_snapshot(snapshot: &IndexCacheSnapshot) -> Result<Vec<u8>, IndexCa
         size: payload.len(),
         max: MAX_CACHE_BYTES,
     })?;
-    let checksum = ContentDigest::of(&payload);
+    let checksum = xxh3_128(&payload).to_be_bytes();
 
     let mut encoded = Vec::with_capacity(total_size);
     encoded.extend_from_slice(&INDEX_CACHE_MAGIC);
     encoded.extend_from_slice(&INDEX_CACHE_FORMAT_VERSION.to_le_bytes());
     encoded.extend_from_slice(&INDEX_CACHE_PARSER_VERSION.to_le_bytes());
-    encoded.extend_from_slice(checksum.as_bytes());
+    encoded.extend_from_slice(&checksum);
     encoded.extend_from_slice(&payload_len.to_le_bytes());
     encoded.extend_from_slice(&payload);
     Ok(encoded)
@@ -318,11 +324,10 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<IndexCacheSnapshot, IndexCacheErr
     }
 
     let (checksum_bytes, length_bytes) = rest
-        .split_at_checked(32)
+        .split_at_checked(16)
         .ok_or(IndexCacheError::Truncated)?;
-    let expected_checksum = ContentDigest::from_bytes(
-        <[u8; 32]>::try_from(checksum_bytes).map_err(|_| IndexCacheError::Truncated)?,
-    );
+    let expected_checksum =
+        <[u8; 16]>::try_from(checksum_bytes).map_err(|_| IndexCacheError::Truncated)?;
 
     let declared_len = u64::from_le_bytes(
         <[u8; 8]>::try_from(length_bytes).map_err(|_| IndexCacheError::Truncated)?,
@@ -353,7 +358,7 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<IndexCacheSnapshot, IndexCacheErr
         });
     }
 
-    if ContentDigest::of(payload) != expected_checksum {
+    if xxh3_128(payload).to_be_bytes() != expected_checksum {
         return Err(IndexCacheError::ChecksumMismatch);
     }
 
@@ -362,16 +367,307 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<IndexCacheSnapshot, IndexCacheErr
             message: error.to_string(),
         })?;
 
-    let mut seen = BTreeSet::new();
-    for entry in &snapshot.notes {
-        if !seen.insert(&entry.path) {
-            return Err(IndexCacheError::DuplicatePath {
-                path: entry.path.as_str().to_owned(),
-            });
+    validate_unique_snapshot_paths(&snapshot.notes)?;
+
+    Ok(snapshot)
+}
+
+fn validate_unique_snapshot_paths(notes: &[CachedNote]) -> Result<(), IndexCacheError> {
+    let mut sorted = true;
+    let mut prev: Option<&NotePath> = None;
+    for entry in notes {
+        if let Some(previous) = prev {
+            match previous.cmp(&entry.path) {
+                Ordering::Less => {}
+                Ordering::Equal => {
+                    return Err(IndexCacheError::DuplicatePath {
+                        path: entry.path.as_str().to_owned(),
+                    });
+                }
+                Ordering::Greater => {
+                    sorted = false;
+                    break;
+                }
+            }
+        }
+        prev = Some(&entry.path);
+    }
+
+    if !sorted {
+        let mut seen = FxHashSet::default();
+        seen.reserve(notes.len());
+        for entry in notes {
+            if !seen.insert(&entry.path) {
+                return Err(IndexCacheError::DuplicatePath {
+                    path: entry.path.as_str().to_owned(),
+                });
+            }
         }
     }
 
-    Ok(snapshot)
+    Ok(())
+}
+
+const PARALLEL_RECONCILE_THRESHOLD: usize = 16;
+
+enum MissKind {
+    DigestHit,
+    Parsed,
+}
+
+struct MissEntry {
+    entry: CachedNote,
+    content: NoteContent,
+    kind: MissKind,
+}
+
+enum MissOutcome<E> {
+    Entry(Box<MissEntry>),
+    Error { path: NotePath, error: E },
+}
+
+#[derive(Clone, Copy)]
+struct ReconcileMeta {
+    presence: CachePresence,
+    stat_hits: usize,
+    removed: usize,
+}
+
+struct PreparedReconciliation<'a> {
+    meta: ReconcileMeta,
+    slots: Vec<Option<CachedNote>>,
+    misses: Vec<(&'a ScannedNote, Option<CachedNote>)>,
+}
+
+fn is_strictly_sorted_scanned(scanned: &[ScannedNote]) -> bool {
+    let mut prev: Option<&NotePath> = None;
+    for item in scanned {
+        if let Some(previous) = prev
+            && previous >= &item.path
+        {
+            return false;
+        }
+        prev = Some(&item.path);
+    }
+    true
+}
+
+fn is_strictly_sorted_cached(notes: &[CachedNote]) -> bool {
+    let mut prev: Option<&NotePath> = None;
+    for note in notes {
+        if let Some(previous) = prev
+            && previous >= &note.path
+        {
+            return false;
+        }
+        prev = Some(&note.path);
+    }
+    true
+}
+
+fn prepare_reconciliation(
+    scanned: &[ScannedNote],
+    cached: Option<IndexCacheSnapshot>,
+) -> PreparedReconciliation<'_> {
+    match cached {
+        Some(snapshot)
+            if is_strictly_sorted_scanned(scanned)
+                && is_strictly_sorted_cached(&snapshot.notes) =>
+        {
+            prepare_reconciliation_sorted(scanned, snapshot)
+        }
+        other => prepare_reconciliation_fallback(scanned, other),
+    }
+}
+
+fn prepare_reconciliation_sorted(
+    scanned: &[ScannedNote],
+    snapshot: IndexCacheSnapshot,
+) -> PreparedReconciliation<'_> {
+    let mut cached_iter = snapshot.notes.into_iter().peekable();
+    let mut slots = Vec::with_capacity(scanned.len());
+    let mut misses = Vec::new();
+    let mut stat_hits = 0_usize;
+    let mut removed = 0_usize;
+
+    for item in scanned {
+        while cached_iter
+            .next_if(|peeked| peeked.path < item.path)
+            .is_some()
+        {
+            removed = removed.saturating_add(1);
+        }
+        let previous = cached_iter.next_if(|peeked| peeked.path == item.path);
+        if let (Some(prev), Some(fresh)) = (previous.as_ref(), item.fingerprint)
+            && prev.fingerprint.matches_fresh(fresh)
+            && let Some(reused) = previous
+        {
+            slots.push(Some(reused));
+            stat_hits = stat_hits.saturating_add(1);
+        } else {
+            slots.push(None);
+            misses.push((item, previous));
+        }
+    }
+    removed = removed.saturating_add(cached_iter.count());
+
+    PreparedReconciliation {
+        meta: ReconcileMeta {
+            presence: CachePresence::Present,
+            stat_hits,
+            removed,
+        },
+        slots,
+        misses,
+    }
+}
+
+fn prepare_reconciliation_fallback(
+    scanned: &[ScannedNote],
+    cached: Option<IndexCacheSnapshot>,
+) -> PreparedReconciliation<'_> {
+    let presence = if cached.is_some() {
+        CachePresence::Present
+    } else {
+        CachePresence::Absent
+    };
+    let mut cached_by_path: FxHashMap<NotePath, CachedNote> = cached.map_or_default(|snapshot| {
+        let mut map = FxHashMap::default();
+        map.reserve(snapshot.notes.len());
+        for entry in snapshot.notes {
+            map.insert(entry.path.clone(), entry);
+        }
+        map
+    });
+
+    let mut slots = Vec::with_capacity(scanned.len());
+    let mut misses = Vec::new();
+    let mut stat_hits = 0_usize;
+
+    for item in scanned {
+        let previous = cached_by_path.remove(&item.path);
+        if let (Some(prev), Some(fresh)) = (previous.as_ref(), item.fingerprint)
+            && prev.fingerprint.matches_fresh(fresh)
+            && let Some(reused) = previous
+        {
+            slots.push(Some(reused));
+            stat_hits = stat_hits.saturating_add(1);
+        } else {
+            slots.push(None);
+            misses.push((item, previous));
+        }
+    }
+
+    let meta = ReconcileMeta {
+        presence,
+        stat_hits,
+        removed: cached_by_path.len(),
+    };
+    PreparedReconciliation {
+        meta,
+        slots,
+        misses,
+    }
+}
+
+fn reconcile_miss<E>(
+    item: &ScannedNote,
+    previous: Option<CachedNote>,
+    read_result: Result<NoteContent, E>,
+) -> MissOutcome<E> {
+    match read_result {
+        Ok(content) => {
+            let digest = content.digest();
+            let content_len = u64::try_from(content.as_str().len()).unwrap_or(u64::MAX);
+            let fingerprint = item
+                .fingerprint
+                .unwrap_or_else(|| FileFingerprint::unknown(content_len));
+            if let Some(mut prev) = previous
+                && prev.digest == digest
+            {
+                prev.fingerprint = fingerprint;
+                MissOutcome::Entry(Box::new(MissEntry {
+                    entry: prev,
+                    content,
+                    kind: MissKind::DigestHit,
+                }))
+            } else {
+                let document = Document::parse(content.as_str(), item.path.title());
+                let entry = CachedNote::from_document(
+                    item.path.clone(),
+                    fingerprint,
+                    digest,
+                    content_len,
+                    &document,
+                );
+                MissOutcome::Entry(Box::new(MissEntry {
+                    entry,
+                    content,
+                    kind: MissKind::Parsed,
+                }))
+            }
+        }
+        Err(error) => MissOutcome::Error {
+            path: item.path.clone(),
+            error,
+        },
+    }
+}
+
+fn finalize_reconciliation<E>(
+    meta: ReconcileMeta,
+    slots: Vec<Option<CachedNote>>,
+    outcomes: Vec<MissOutcome<E>>,
+) -> ReconciledVault<E> {
+    let mut entries = Vec::with_capacity(slots.len());
+    let mut loaded_contents = FxHashMap::default();
+    loaded_contents.reserve(outcomes.len());
+    let mut read_errors = Vec::new();
+    let mut stats = CacheLoadStats {
+        stat_hits: meta.stat_hits,
+        digest_hits: 0,
+        parsed: 0,
+        removed: meta.removed,
+    };
+    let mut outcome_iter = outcomes.into_iter();
+
+    for slot in slots {
+        match slot {
+            Some(entry) => entries.push(entry),
+            None => match outcome_iter.next() {
+                Some(MissOutcome::Entry(miss)) => {
+                    let MissEntry {
+                        entry,
+                        content,
+                        kind,
+                    } = *miss;
+                    match kind {
+                        MissKind::DigestHit => {
+                            stats.digest_hits = stats.digest_hits.saturating_add(1);
+                        }
+                        MissKind::Parsed => {
+                            stats.parsed = stats.parsed.saturating_add(1);
+                        }
+                    }
+                    loaded_contents.insert(entry.path.clone(), content);
+                    entries.push(entry);
+                }
+                Some(MissOutcome::Error { path, error }) => {
+                    read_errors.push((path, error));
+                }
+                None => {}
+            },
+        }
+    }
+
+    let should_persist = matches!(meta.presence, CachePresence::Absent) || stats.needs_persist();
+    ReconciledVault {
+        entries,
+        loaded_contents,
+        read_errors,
+        stats,
+        should_persist,
+    }
 }
 
 /// Reconciles `scanned` disk entries against an optional `cached` snapshot.
@@ -388,72 +684,45 @@ pub fn reconcile_notes<E, R>(
 where
     R: FnMut(&NotePath) -> Result<NoteContent, E>,
 {
-    let presence = if cached.is_some() {
-        CachePresence::Present
-    } else {
-        CachePresence::Absent
-    };
-    let mut cached_by_path: BTreeMap<NotePath, CachedNote> = cached.map_or_default(|snapshot| {
-        snapshot
-            .notes
-            .into_iter()
-            .map(|entry| (entry.path.clone(), entry))
+    let prepared = prepare_reconciliation(scanned, cached);
+    let outcomes: Vec<_> = prepared
+        .misses
+        .into_iter()
+        .map(|(item, previous)| reconcile_miss(item, previous, read_note(&item.path)))
+        .collect();
+    finalize_reconciliation(prepared.meta, prepared.slots, outcomes)
+}
+
+/// Reconciles `scanned` disk entries in parallel when enough cache misses occur.
+///
+/// Identical in semantics and deterministic ordering to [`reconcile_notes`], but
+/// requires `read_note` to be `Sync` so cache misses (reads, SHA-256 checks, and
+/// Markdown parsing) run across `rayon` worker threads.
+#[must_use]
+pub fn reconcile_notes_par<E, R>(
+    scanned: &[ScannedNote],
+    cached: Option<IndexCacheSnapshot>,
+    read_note: R,
+) -> ReconciledVault<E>
+where
+    E: Send,
+    R: Fn(&NotePath) -> Result<NoteContent, E> + Sync,
+{
+    let prepared = prepare_reconciliation(scanned, cached);
+    let outcomes: Vec<_> = if prepared.misses.len() >= PARALLEL_RECONCILE_THRESHOLD {
+        prepared
+            .misses
+            .into_par_iter()
+            .map(|(item, previous)| reconcile_miss(item, previous, read_note(&item.path)))
             .collect()
-    });
-
-    let mut entries = Vec::with_capacity(scanned.len());
-    let mut read_errors = Vec::new();
-    let mut stats = CacheLoadStats::default();
-
-    for item in scanned {
-        let previous = cached_by_path.remove(&item.path);
-        if let (Some(prev), Some(fresh)) = (previous.as_ref(), item.fingerprint)
-            && prev.fingerprint.matches_fresh(fresh)
-            && let Some(reused) = previous
-        {
-            entries.push(reused);
-            stats.stat_hits = stats.stat_hits.saturating_add(1);
-            continue;
-        }
-
-        match read_note(&item.path) {
-            Ok(content) => {
-                let digest = content.digest();
-                let len = u64::try_from(content.as_str().len()).unwrap_or(u64::MAX);
-                let fingerprint = item
-                    .fingerprint
-                    .unwrap_or_else(|| FileFingerprint::unknown(len));
-                if let Some(mut prev) = previous
-                    && prev.digest == digest
-                {
-                    prev.fingerprint = fingerprint;
-                    entries.push(prev);
-                    stats.digest_hits = stats.digest_hits.saturating_add(1);
-                } else {
-                    let document = Document::parse(content.as_str(), item.path.title());
-                    entries.push(CachedNote::from_parsed(
-                        item.path.clone(),
-                        fingerprint,
-                        digest,
-                        content,
-                        &document,
-                    ));
-                    stats.parsed = stats.parsed.saturating_add(1);
-                }
-            }
-            Err(error) => read_errors.push((item.path.clone(), error)),
-        }
-    }
-
-    stats.removed = cached_by_path.len();
-    let should_persist = matches!(presence, CachePresence::Absent) || stats.needs_persist();
-
-    ReconciledVault {
-        entries,
-        read_errors,
-        stats,
-        should_persist,
-    }
+    } else {
+        prepared
+            .misses
+            .into_iter()
+            .map(|(item, previous)| reconcile_miss(item, previous, read_note(&item.path)))
+            .collect()
+    };
+    finalize_reconciliation(prepared.meta, prepared.slots, outcomes)
 }
 
 /// Encodes [`ContentDigest`] as a fixed 32-byte array without a varint prefix.
@@ -486,11 +755,11 @@ mod tests {
     use super::{
         CacheLoadStats, CachedNote, FileFingerprint, HEADER_LEN, INDEX_CACHE_FORMAT_VERSION,
         INDEX_CACHE_MAGIC, INDEX_CACHE_PARSER_VERSION, IndexCacheSnapshot, MAX_CACHE_BYTES,
-        ScannedNote, decode_snapshot, encode_snapshot, reconcile_notes,
+        ScannedNote, decode_snapshot, encode_snapshot, reconcile_notes, reconcile_notes_par,
     };
     use crate::error::IndexCacheError;
     use crate::markdown::Document;
-    use crate::note::{ContentDigest, NoteContent, NotePath};
+    use crate::note::{NoteContent, NotePath};
 
     fn note_path(raw: &str) -> NotePath {
         NotePath::parse(raw).expect("valid test path")
@@ -500,8 +769,9 @@ mod tests {
         let path = note_path(raw_path);
         let content = NoteContent::new(source);
         let digest = content.digest();
+        let content_len = u64::try_from(content.as_str().len()).unwrap_or(u64::MAX);
         let document = Document::parse(content.as_str(), path.title());
-        CachedNote::from_parsed(path, fingerprint, digest, content, &document)
+        CachedNote::from_document(path, fingerprint, digest, content_len, &document)
     }
 
     #[test]
@@ -633,7 +903,7 @@ mod tests {
         let mut oversized_header = encoded;
         let huge_len = u64::try_from(MAX_CACHE_BYTES).expect("fits u64") + 1;
         oversized_header
-            .get_mut(48..56)
+            .get_mut(HEADER_LEN - 8..HEADER_LEN)
             .expect("length slice")
             .copy_from_slice(&huge_len.to_le_bytes());
         assert!(matches!(
@@ -658,7 +928,7 @@ mod tests {
         crafted.extend_from_slice(&INDEX_CACHE_MAGIC);
         crafted.extend_from_slice(&INDEX_CACHE_FORMAT_VERSION.to_le_bytes());
         crafted.extend_from_slice(&INDEX_CACHE_PARSER_VERSION.to_le_bytes());
-        crafted.extend_from_slice(ContentDigest::of(&bad_path_payload).as_bytes());
+        crafted.extend_from_slice(&xxhash_rust::xxh3::xxh3_128(&bad_path_payload).to_be_bytes());
         crafted.extend_from_slice(
             &u64::try_from(bad_path_payload.len())
                 .expect("len")
@@ -726,6 +996,7 @@ mod tests {
                 removed: 0,
             }
         );
+        assert_eq!(cold.loaded_contents.len(), 3);
         assert!(cold.should_persist);
         assert_eq!(cold.read_errors, Vec::new());
 
@@ -736,6 +1007,7 @@ mod tests {
             Err("should not read")
         });
         assert_eq!(read_calls, 0);
+        assert!(warm.loaded_contents.is_empty());
         assert_eq!(
             warm.stats,
             CacheLoadStats {
@@ -842,5 +1114,177 @@ mod tests {
             .find(|entry| entry.path == note_path("b.md"))
             .expect("b present");
         assert_eq!(b_entry.fingerprint, fp_b_touched);
+    }
+
+    #[test]
+    fn reconcile_notes_par_matches_sequential_across_threshold() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut disk = BTreeMap::new();
+        let mut scanned = Vec::new();
+        for idx in 0..24_u32 {
+            let path = note_path(&format!("folder/note_{idx:02}.md"));
+            let body = format!("# Note {idx}\nLinks to [[note_{:02}]]\n", (idx + 1) % 24);
+            let fp = FileFingerprint {
+                len: u64::try_from(body.len()).expect("len"),
+                modified_secs: Some(1_700_000_000 + i64::from(idx)),
+                modified_nanos: Some(0),
+            };
+            disk.insert(path.clone(), Ok(NoteContent::new(body)));
+            scanned.push(ScannedNote {
+                path,
+                fingerprint: Some(fp),
+            });
+        }
+
+        let seq = reconcile_notes(&scanned, None, |path| {
+            disk.get(path).cloned().unwrap_or(Err("missing"))
+        });
+        let par = reconcile_notes_par(&scanned, None, |path| {
+            disk.get(path).cloned().unwrap_or(Err("missing"))
+        });
+        assert_eq!(par, seq);
+        assert_eq!(par.loaded_contents.len(), 24);
+
+        let snapshot = IndexCacheSnapshot::new(par.entries);
+        let reads = AtomicUsize::new(0);
+        let warm = reconcile_notes_par(&scanned, Some(snapshot), |_| {
+            reads.fetch_add(1, Ordering::Relaxed);
+            Err::<NoteContent, _>("should not read")
+        });
+        assert_eq!(reads.load(Ordering::Relaxed), 0);
+        assert!(warm.loaded_contents.is_empty());
+        assert_eq!(warm.stats.stat_hits, 24);
+        assert!(!warm.should_persist);
+    }
+
+    #[test]
+    fn decode_rejects_unsorted_snapshot_with_duplicate_path() {
+        let alpha = build_cached("alpha.md", "# Alpha\n", FileFingerprint::unknown(8));
+        let beta = build_cached("beta.md", "# Beta\n", FileFingerprint::unknown(7));
+        let zeta = build_cached("zeta.md", "# Zeta\n", FileFingerprint::unknown(7));
+
+        let unsorted_unique = IndexCacheSnapshot {
+            notes: vec![zeta.clone(), alpha.clone()],
+        };
+        let unique_encoded = encode_snapshot(&unsorted_unique).expect("encode unique");
+        assert_eq!(
+            decode_snapshot(&unique_encoded).expect("unsorted unique decodes"),
+            unsorted_unique
+        );
+
+        let unsorted_dup = IndexCacheSnapshot {
+            notes: vec![zeta, beta.clone(), alpha, beta],
+        };
+        let dup_encoded = encode_snapshot(&unsorted_dup).expect("encode dup");
+        assert_eq!(
+            decode_snapshot(&dup_encoded),
+            Err(IndexCacheError::DuplicatePath {
+                path: "beta.md".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn unsorted_reconciliation_matches_sorted_semantics() {
+        let mut disk: BTreeMap<NotePath, Result<NoteContent, &'static str>> = BTreeMap::new();
+        let mut sorted_cached = Vec::new();
+        let mut sorted_scanned = Vec::new();
+
+        for idx in 0..24_u32 {
+            let path = note_path(&format!("folder/note_{idx:02}.md"));
+            let body = format!("# Note {idx}\nBody\n");
+            let fp = FileFingerprint {
+                len: u64::try_from(body.len()).expect("len"),
+                modified_secs: Some(1_700_000_000 + i64::from(idx)),
+                modified_nanos: Some(0),
+            };
+            let entry = build_cached(path.as_str(), &body, fp);
+            if idx < 20 {
+                sorted_cached.push(entry);
+            }
+            if idx == 0 || idx == 1 {
+                // Deleted on disk (present in cache only)
+                continue;
+            }
+            let scan_fp = if idx == 2 || idx == 3 {
+                // Touched timestamp, unchanged bytes -> digest hit
+                Some(FileFingerprint {
+                    modified_secs: Some(1_800_000_000 + i64::from(idx)),
+                    ..fp
+                })
+            } else if idx == 4 || idx == 5 {
+                // Modified content -> parsed
+                let updated = format!("# Note {idx}\nUpdated body\n");
+                let updated_fp = FileFingerprint {
+                    len: u64::try_from(updated.len()).expect("len"),
+                    modified_secs: Some(1_850_000_000 + i64::from(idx)),
+                    modified_nanos: Some(0),
+                };
+                disk.insert(path.clone(), Ok(NoteContent::new(updated)));
+                sorted_scanned.push(ScannedNote {
+                    path,
+                    fingerprint: Some(updated_fp),
+                });
+                continue;
+            } else if idx == 6 {
+                // Read error on disk
+                disk.insert(path.clone(), Err("io error"));
+                sorted_scanned.push(ScannedNote {
+                    path,
+                    fingerprint: None,
+                });
+                continue;
+            } else {
+                Some(fp)
+            };
+            disk.insert(path.clone(), Ok(NoteContent::new(body)));
+            sorted_scanned.push(ScannedNote {
+                path,
+                fingerprint: scan_fp,
+            });
+        }
+
+        let sorted_snapshot = IndexCacheSnapshot {
+            notes: sorted_cached.clone(),
+        };
+        let mut unsorted_cached = sorted_cached;
+        unsorted_cached.reverse();
+        let unsorted_snapshot = IndexCacheSnapshot {
+            notes: unsorted_cached,
+        };
+        let mut unsorted_scanned = sorted_scanned.clone();
+        unsorted_scanned.reverse();
+
+        let read = |path: &NotePath| disk.get(path).cloned().unwrap_or(Err("missing"));
+
+        let expected = reconcile_notes(&sorted_scanned, Some(sorted_snapshot.clone()), read);
+        let expected_par =
+            reconcile_notes_par(&sorted_scanned, Some(sorted_snapshot.clone()), read);
+        assert_eq!(expected_par, expected);
+
+        for (scan_slice, snap) in [
+            (unsorted_scanned.as_slice(), sorted_snapshot),
+            (sorted_scanned.as_slice(), unsorted_snapshot.clone()),
+            (unsorted_scanned.as_slice(), unsorted_snapshot),
+        ] {
+            let mut seq = reconcile_notes(scan_slice, Some(snap.clone()), read);
+            let mut par = reconcile_notes_par(scan_slice, Some(snap), read);
+            seq.entries.sort_by(|a, b| a.path.cmp(&b.path));
+            par.entries.sort_by(|a, b| a.path.cmp(&b.path));
+            seq.read_errors.sort_by(|a, b| a.0.cmp(&b.0));
+            par.read_errors.sort_by(|a, b| a.0.cmp(&b.0));
+
+            assert_eq!(seq.stats, expected.stats);
+            assert_eq!(par.stats, expected.stats);
+            assert_eq!(seq.should_persist, expected.should_persist);
+            assert_eq!(par.should_persist, expected.should_persist);
+            assert_eq!(seq.loaded_contents, expected.loaded_contents);
+            assert_eq!(par.loaded_contents, expected.loaded_contents);
+            assert_eq!(seq.read_errors, expected.read_errors);
+            assert_eq!(par.read_errors, expected.read_errors);
+            assert_eq!(seq.entries, expected.entries);
+            assert_eq!(par.entries, expected.entries);
+        }
     }
 }

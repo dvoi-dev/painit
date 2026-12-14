@@ -242,7 +242,8 @@ fn rewrite_note(
 
     let target = to.link_target();
     let old_path = NotePath::parse(from.as_str()).ok();
-    let source = note.content().as_str();
+    let content = note.content()?;
+    let source = content.as_str();
     let mut rewritten = String::with_capacity(source.len());
     let mut replacements = Vec::new();
 
@@ -274,8 +275,8 @@ fn rewrite_note(
 
     Some(NoteUpdate {
         note: note.id().clone(),
-        expected_digest: note.content().digest(),
-        original: note.content().clone(),
+        expected_digest: content.digest(),
+        original: content.clone(),
         rewritten: NoteContent::new(rewritten),
         replacements,
     })

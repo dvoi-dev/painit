@@ -11,7 +11,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use painit_core::{Bookmark, Document, Frontmatter, MetadataValue, NoteId, VaultIndex};
+use painit_core::{
+    Bookmark, Document, Frontmatter, MetadataValue, NoteContent, NoteId, VaultIndex,
+};
 
 /// The most unlinked mentions one section lists.
 pub const MAX_MENTIONS: usize = 200;
@@ -278,7 +280,10 @@ pub fn unlinked_incoming(index: &VaultIndex, target: &NoteId) -> MentionSection 
     let mut groups: Vec<MentionGroup> = Vec::new();
     let mut count = 0_usize;
     for note in index.notes().filter(|note| note.id() != target) {
-        let found = finder.find(note.content().as_str());
+        let Some(content) = note.content().map(NoteContent::as_str) else {
+            continue;
+        };
+        let found = finder.find(content);
         if found.is_empty() {
             continue;
         }
@@ -287,7 +292,7 @@ pub fn unlinked_incoming(index: &VaultIndex, target: &NoteId) -> MentionSection 
             if count >= MAX_MENTIONS {
                 break;
             }
-            matches.push(mention_match(note.content().as_str(), mention.range, None));
+            matches.push(mention_match(content, mention.range, None));
             count = count.saturating_add(1);
         }
         if !matches.is_empty() {
@@ -312,13 +317,16 @@ pub fn unlinked_outgoing(index: &VaultIndex, source: &NoteId) -> Vec<MentionMatc
     let Some(note) = index.note(source) else {
         return Vec::new();
     };
+    let Some(content) = note.content().map(NoteContent::as_str) else {
+        return Vec::new();
+    };
     let finder = MentionFinder::for_all(index);
     let mut matches: Vec<MentionMatch> = finder
-        .find(note.content().as_str())
+        .find(content)
         .into_iter()
         .filter(|mention| &mention.note != source)
         .take(MAX_MENTIONS)
-        .map(|mention| mention_match(note.content().as_str(), mention.range, Some(mention.note)))
+        .map(|mention| mention_match(content, mention.range, Some(mention.note)))
         .collect();
     matches.sort_by_key(|mention| mention.offset);
     matches
@@ -772,5 +780,41 @@ mod tests {
         let filtered = bookmark_rows(&items, &std::collections::BTreeSet::new(), "alph");
         assert_eq!(filtered.len(), 2);
         assert_eq!(filtered[1].item.path(), Some("Alpha.md"));
+    }
+
+    #[test]
+    fn unlinked_mentions_skip_unloaded_notes() {
+        let path_a = NotePath::parse("Alpha.md").expect("alpha path");
+        let path_b = NotePath::parse("Beta.md").expect("beta path");
+        let content_a = painit_core::NoteContent::new("# Alpha\n");
+        let doc_a = Document::parse(content_a.as_str(), "Alpha");
+        let len_a = u64::try_from(content_a.as_str().len()).expect("len fits u64");
+        let cached_a = painit_core::CachedNote::from_document(
+            path_a,
+            painit_core::FileFingerprint::unknown(len_a),
+            content_a.digest(),
+            len_a,
+            &doc_a,
+        );
+        let content_b = painit_core::NoteContent::new("# Beta\n\nAlpha is mentioned here.\n");
+        let doc_b = Document::parse(content_b.as_str(), "Beta");
+        let len_b = u64::try_from(content_b.as_str().len()).expect("len fits u64");
+        let cached_b = painit_core::CachedNote::from_document(
+            path_b,
+            painit_core::FileFingerprint::unknown(len_b),
+            content_b.digest(),
+            len_b,
+            &doc_b,
+        );
+        let mut index = VaultIndex::from_cached(vec![cached_a, cached_b], &[]).expect("index");
+        let alpha = id("Alpha.md");
+        let beta = id("Beta.md");
+
+        assert_eq!(unlinked_incoming(&index, &alpha).count, 0);
+        assert_eq!(super::unlinked_outgoing(&index, &beta), Vec::new());
+
+        assert!(index.hydrate_content(&beta, content_b));
+        assert_eq!(unlinked_incoming(&index, &alpha).count, 1);
+        assert_eq!(super::unlinked_outgoing(&index, &beta).len(), 1);
     }
 }

@@ -203,6 +203,7 @@ impl WorkspaceView {
                 } else if let Some(note) = self.pending_note.take() {
                     self.open_note_at_path(&note, cx);
                 }
+                self.spawn_body_hydration(cx);
             }
             Err(error) => {
                 self.status = format!("Could not open vault: {error}");
@@ -211,6 +212,36 @@ impl WorkspaceView {
             }
         }
         cx.notify();
+    }
+
+    pub(super) fn spawn_body_hydration(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf) else {
+            return;
+        };
+        let paths = self.session.unloaded_note_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let epoch = self.session.cache_key().vault_epoch;
+        let backend = Arc::clone(&self.backend);
+        let task = cx
+            .background_executor()
+            .spawn_with_priority(gpui::Priority::Low, async move {
+                crate::session::read_note_bodies(backend.as_ref(), &root, paths)
+            });
+        cx.spawn(async move |this, cx| {
+            let bodies = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.session.cache_key().vault_epoch != epoch {
+                    return;
+                }
+                if this.session.hydrate_loaded_bodies(bodies) > 0 {
+                    this.sidebar_cache.mentions = MentionCache::default();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Applies the configuration loaded from `<vault>/.painit/`.

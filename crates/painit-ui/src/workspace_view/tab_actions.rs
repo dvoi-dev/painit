@@ -184,7 +184,7 @@ impl WorkspaceView {
         NotePath::parse(&candidate).map_err(|error| error.to_string())
     }
 
-    pub(super) fn expand_template(&self, template: &str, title: &str) -> String {
+    pub(super) fn expand_template(&mut self, template: &str, title: &str) -> String {
         if template.is_empty() {
             return String::new();
         }
@@ -193,12 +193,23 @@ impl WorkspaceView {
         } else {
             format!("{template}.md")
         };
-        let Some(content) = NoteId::new(template_path.clone())
-            .ok()
-            .and_then(|note| self.session.index()?.note(&note))
-            .map(|indexed| indexed.content().as_str().to_owned())
+        let Ok(note) = NoteId::new(template_path) else {
+            return String::new();
+        };
+        let Some(cached_content) = self
+            .session
+            .index()
+            .and_then(|index| index.note(&note))
+            .map(|indexed| indexed.content().map(|body| body.as_str().to_owned()))
         else {
             return String::new();
+        };
+        let content = match cached_content {
+            Some(content) => content,
+            None => match self.session.ensure_note_loaded(&note) {
+                Ok(content) => content.into_string(),
+                Err(_) => return String::new(),
+            },
         };
         let stamp = stamp_from(&chrono::Local::now());
         painit_core::templates::expand(

@@ -41,7 +41,7 @@ pub use index::{
 };
 pub use index_cache::{
     CacheLoadStats, CachedNote, FileFingerprint, IndexCacheSnapshot, ReconciledVault, ScannedNote,
-    decode_snapshot, encode_snapshot, reconcile_notes,
+    decode_snapshot, encode_snapshot, reconcile_notes, reconcile_notes_par,
 };
 pub use markdown::{
     Document, Heading, HeadingLevel, ParseWarning, Tag, TagSource, WarningKind, WikiLink,

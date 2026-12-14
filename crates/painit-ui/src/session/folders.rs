@@ -1,6 +1,6 @@
 use super::{
-    BackendError, ConflictError, Document, Draft, Note, NoteContent, NoteId, NotePath, NoteUpdate,
-    Path, Session, SessionError, TabId, plan_rename,
+    BTreeSet, BackendError, ConflictError, Document, Draft, Note, NoteContent, NoteId, NotePath,
+    NoteUpdate, Path, RenamePlan, Session, SessionError, TabId, plan_rename,
 };
 
 impl Session {
@@ -173,27 +173,29 @@ impl Session {
         }
         let to_prefix = format!("{to_norm}/");
 
-        let (root, affected_notes) = {
+        let (root, targets) = {
             let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
             let root = context.vault.root().to_path_buf();
-            let mut notes = Vec::new();
+            let mut targets = Vec::new();
             for indexed in context.index.notes() {
                 if let Some(rest) = indexed.path().as_str().strip_prefix(&from_prefix) {
                     let next_path = NotePath::parse(&format!("{to_prefix}{rest}"))?;
-                    notes.push((
-                        indexed.id().clone(),
-                        next_path,
-                        indexed.content().as_str().to_owned(),
-                    ));
+                    targets.push((indexed.id().clone(), next_path));
                 }
             }
-            (root, notes)
+            (root, targets)
         };
 
-        for (note_id, _, _) in &affected_notes {
+        for (note_id, _) in &targets {
             if self.is_dirty(note_id) {
                 return Err(SessionError::DirtyRename(note_id.clone()));
             }
+        }
+
+        let mut affected_notes = Vec::with_capacity(targets.len());
+        for (note_id, next_path) in targets {
+            let content = self.ensure_note_loaded_with_error(&note_id)?;
+            affected_notes.push((note_id, next_path, content));
         }
 
         self.backend
@@ -201,46 +203,58 @@ impl Session {
             .map_err(SessionError::Backend)?;
 
         let moved_count = affected_notes.len();
-        let mut remapped_tabs = Vec::with_capacity(moved_count);
-        if let Some(context) = self.vault.as_mut() {
-            for (old_id, _, _) in &affected_notes {
-                context.index.remove_note(old_id)?;
-                let _cache = context.cache_meta.remove(old_id);
-            }
-            for (old_id, new_path, raw_content) in affected_notes {
-                let note = Note::new(new_path.clone(), NoteContent::new(raw_content));
-                let document = Document::parse(note.content().as_str(), new_path.title());
-                let new_id = note.id().clone();
-                let title = document.title.clone();
-                context.index.upsert_note(&note, &document)?;
-                context.cache_meta.remove(&new_id);
-                if let Some(draft) = context.drafts.remove(&old_id) {
-                    context.drafts.insert(new_id.clone(), draft);
-                }
-                if context.conflicts.forget(&old_id) {
-                    context.conflicts.record_loaded(&new_id, note.digest());
-                }
-                remapped_tabs.push((old_id, new_id, title));
-            }
-            let affected_attachments: Vec<(String, String)> = context
-                .index
-                .attachments()
-                .filter_map(|attachment| {
-                    attachment
-                        .strip_prefix(&from_prefix)
-                        .map(|rest| (attachment.to_owned(), format!("{to_prefix}{rest}")))
-                })
-                .collect();
-            for (old_attachment, new_attachment) in affected_attachments {
-                let _removed = context.index.remove_attachment(&old_attachment);
-                let _inserted = context.index.insert_attachment(&new_attachment);
-            }
-        }
+        let remapped_tabs =
+            self.apply_folder_rename_updates(affected_notes, &from_prefix, &to_prefix)?;
         for (old_id, new_id, title) in &remapped_tabs {
             let _retargeted = self.workspace.retarget_tabs(old_id, new_id, title);
         }
         self.status = format!("Renamed folder {from_norm} to {to_norm}");
         Ok(moved_count)
+    }
+
+    fn apply_folder_rename_updates(
+        &mut self,
+        affected_notes: Vec<(NoteId, NotePath, NoteContent)>,
+        from_prefix: &str,
+        to_prefix: &str,
+    ) -> Result<Vec<(NoteId, NoteId, String)>, SessionError> {
+        let mut remapped_tabs = Vec::with_capacity(affected_notes.len());
+        let Some(context) = self.vault.as_mut() else {
+            return Ok(remapped_tabs);
+        };
+        for (old_id, _, _) in &affected_notes {
+            context.index.remove_note(old_id)?;
+            let _cache = context.cache_meta.remove(old_id);
+        }
+        for (old_id, new_path, content) in affected_notes {
+            let note = Note::new(new_path.clone(), content);
+            let document = Document::parse(note.content().as_str(), new_path.title());
+            let new_id = note.id().clone();
+            let title = document.title.clone();
+            context.index.upsert_note(&note, &document)?;
+            let _cache = context.cache_meta.remove(&new_id);
+            if let Some(draft) = context.drafts.remove(&old_id) {
+                context.drafts.insert(new_id.clone(), draft);
+            }
+            if context.conflicts.forget(&old_id) {
+                context.conflicts.record_loaded(&new_id, note.digest());
+            }
+            remapped_tabs.push((old_id, new_id, title));
+        }
+        let affected_attachments: Vec<(String, String)> = context
+            .index
+            .attachments()
+            .filter_map(|attachment| {
+                attachment
+                    .strip_prefix(from_prefix)
+                    .map(|rest| (attachment.to_owned(), format!("{to_prefix}{rest}")))
+            })
+            .collect();
+        for (old_attachment, new_attachment) in affected_attachments {
+            let _removed = context.index.remove_attachment(&old_attachment);
+            let _inserted = context.index.insert_attachment(&new_attachment);
+        }
+        Ok(remapped_tabs)
     }
 
     /// Renames a note and rewrites incoming `[[wikilinks]]` atomically.
@@ -260,87 +274,7 @@ impl Session {
         from: &NoteId,
         new_path: NotePath,
     ) -> Result<NoteId, SessionError> {
-        let root = self
-            .vault
-            .as_ref()
-            .ok_or(SessionError::NoVault)?
-            .vault
-            .root()
-            .to_path_buf();
-        let plan = {
-            let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
-            plan_rename(&context.index, from, &new_path)?
-        };
-        let from_path = {
-            let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
-            context
-                .index
-                .note(from)
-                .ok_or_else(|| SessionError::NoteNotFound(from.clone()))?
-                .path()
-                .clone()
-        };
-
-        if self.is_dirty(from) {
-            return Err(SessionError::DirtyRename(from.clone()));
-        }
-        for update in &plan.updates {
-            if self.is_dirty(&update.note) {
-                return Err(SessionError::DirtyRename(update.note.clone()));
-            }
-        }
-
-        // Abort before touching the filesystem when any affected note was
-        // edited or deleted externally since it was indexed, so a rename can
-        // never silently overwrite someone else's work.
-        let preflight = {
-            let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
-            let from_digest = context
-                .index
-                .note(from)
-                .map(|indexed| indexed.content().digest())
-                .ok_or_else(|| SessionError::NoteNotFound(from.clone()))?;
-            let mut checks = Vec::with_capacity(plan.updates.len().saturating_add(1));
-            checks.push((from.clone(), from_path.clone(), from_digest));
-            for update in &plan.updates {
-                if update.note == *from {
-                    continue;
-                }
-                let path = context
-                    .index
-                    .note(&update.note)
-                    .ok_or_else(|| SessionError::NoteNotFound(update.note.clone()))?
-                    .path()
-                    .clone();
-                checks.push((update.note.clone(), path, update.expected_digest));
-            }
-            checks
-        };
-        for (note, path, expected) in preflight {
-            match self
-                .backend
-                .note_metadata(&root, &path)
-                .map_err(SessionError::Backend)?
-            {
-                None => return Err(SessionError::NoteNotFound(note)),
-                Some(metadata) => {
-                    let check = if let Some(update) = plan.update_for(&note) {
-                        update.verify_disk_digest(metadata.digest)
-                    } else if metadata.digest == expected {
-                        Ok(())
-                    } else {
-                        Err(ConflictError::ExternalModification {
-                            note: note.clone(),
-                            expected,
-                            observed: metadata.digest,
-                        })
-                    };
-                    if let Err(error) = check {
-                        return Err(SessionError::Conflict(error));
-                    }
-                }
-            }
-        }
+        let (root, from_path, plan) = self.prepare_rename_plan(from, &new_path)?;
 
         self.backend
             .rename_note(&root, &from_path, &new_path)
@@ -366,7 +300,98 @@ impl Session {
             applied.push(update);
         }
 
-        let (new_id, title, renamed_content) = {
+        let (new_id, title) = self.commit_rename_updates(from, &new_path, &plan)?;
+        if self.workspace.retarget_tabs(from, &new_id, &title) == 0 {
+            self.workspace.open_note(new_id.clone(), title)?;
+        }
+        self.status = format!("Renamed note to {}", new_path.as_str());
+        Ok(new_id)
+    }
+
+    fn prepare_rename_plan(
+        &mut self,
+        from: &NoteId,
+        new_path: &NotePath,
+    ) -> Result<(std::path::PathBuf, NotePath, RenamePlan), SessionError> {
+        let (root, from_path, targets) = {
+            let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+            let from_entry = context
+                .index
+                .note(from)
+                .ok_or_else(|| ConflictError::NoteNotFound(from.clone()))?;
+            let new_id = NoteId::from_path(new_path);
+            if new_id != *from && context.index.contains_path(new_path) {
+                return Err(ConflictError::TargetExists(new_path.as_str().to_owned()).into());
+            }
+            let from_path = from_entry.path().clone();
+            let sources = context.index.backlink_sources(from)?;
+            let mut seen = BTreeSet::new();
+            let mut targets = Vec::with_capacity(sources.len().saturating_add(1));
+            seen.insert(from.clone());
+            targets.push((from.clone(), from_path.clone(), from_entry.content_digest()));
+            for source in sources {
+                if seen.insert(source.clone())
+                    && let Some(entry) = context.index.note(&source)
+                {
+                    targets.push((source, entry.path().clone(), entry.content_digest()));
+                }
+            }
+            (context.vault.root().to_path_buf(), from_path, targets)
+        };
+
+        for (note_id, _, _) in &targets {
+            if self.is_dirty(note_id) {
+                return Err(SessionError::DirtyRename(note_id.clone()));
+            }
+        }
+
+        // Abort before touching the filesystem when any affected note was
+        // edited or deleted externally since it was indexed, so a rename can
+        // never silently overwrite someone else's work.
+        for (note_id, path, expected) in &targets {
+            let metadata = self
+                .backend
+                .note_metadata(&root, path)
+                .map_err(SessionError::Backend)?
+                .ok_or_else(|| SessionError::NoteNotFound(note_id.clone()))?;
+            if metadata.digest != *expected {
+                return Err(SessionError::Conflict(
+                    ConflictError::ExternalModification {
+                        note: note_id.clone(),
+                        expected: *expected,
+                        observed: metadata.digest,
+                    },
+                ));
+            }
+        }
+
+        for (note_id, _, expected) in &targets {
+            let loaded = self.ensure_note_loaded_with_error(note_id)?;
+            if loaded.digest() != *expected {
+                return Err(SessionError::Conflict(
+                    ConflictError::ExternalModification {
+                        note: note_id.clone(),
+                        expected: *expected,
+                        observed: loaded.digest(),
+                    },
+                ));
+            }
+        }
+
+        let plan = {
+            let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+            plan_rename(&context.index, from, new_path)?
+        };
+        Ok((root, from_path, plan))
+    }
+
+    fn commit_rename_updates(
+        &mut self,
+        from: &NoteId,
+        new_path: &NotePath,
+        plan: &RenamePlan,
+    ) -> Result<(NoteId, String), SessionError> {
+        let (new_id, title, renamed_note, renamed_document) = {
             let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
             let content = plan
                 .update_for(from)
@@ -380,51 +405,44 @@ impl Session {
                 .ok_or_else(|| SessionError::NoteNotFound(from.clone()))?;
             let note = Note::new(new_path.clone(), content.clone());
             let document = Document::parse(content.as_str(), new_path.title());
-            (note.id().clone(), document.title.clone(), (note, document))
+            (note.id().clone(), document.title.clone(), note, document)
         };
 
-        {
-            let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
-            let _removed = context.index.remove_note(from);
-            context
-                .index
-                .upsert_note(&renamed_content.0, &renamed_content.1)?;
-            let _old_meta = context.cache_meta.remove(from);
-            let _new_meta = context.cache_meta.remove(&new_id);
-            for update in &plan.updates {
-                if update.note == *from {
-                    continue;
+        let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
+        let _removed = context.index.remove_note(from);
+        context
+            .index
+            .upsert_note(&renamed_note, &renamed_document)?;
+        let _old_meta = context.cache_meta.remove(from);
+        let _new_meta = context.cache_meta.remove(&new_id);
+        for update in &plan.updates {
+            if update.note == *from {
+                continue;
+            }
+            if let Some(indexed) = context.index.note(&update.note) {
+                let path = indexed.path().clone();
+                let note = Note::new(path, update.rewritten.clone());
+                let document = Document::parse(note.content().as_str(), note.title());
+                context.index.upsert_note(&note, &document)?;
+                let _meta = context.cache_meta.remove(&update.note);
+                if let Some(draft) = context.drafts.get_mut(&update.note) {
+                    draft.reload(update.rewritten.clone());
                 }
-                if let Some(indexed) = context.index.note(&update.note) {
-                    let path = indexed.path().clone();
-                    let note = Note::new(path, update.rewritten.clone());
-                    let document = Document::parse(note.content().as_str(), note.title());
-                    context.index.upsert_note(&note, &document)?;
-                    let _meta = context.cache_meta.remove(&update.note);
-                    if let Some(draft) = context.drafts.get_mut(&update.note) {
-                        draft.reload(update.rewritten.clone());
-                    }
-                    if context.conflicts.is_tracking(&update.note) {
-                        context
-                            .conflicts
-                            .acknowledge_save(&update.note, update.rewritten.digest());
-                    }
+                if context.conflicts.is_tracking(&update.note) {
+                    context
+                        .conflicts
+                        .acknowledge_save(&update.note, update.rewritten.digest());
                 }
             }
-            if let Some(draft) = context.drafts.remove(from) {
-                context.drafts.insert(new_id.clone(), draft);
-            }
-            context.conflicts.forget(from);
-            context
-                .conflicts
-                .record_loaded(&new_id, renamed_content.0.digest());
         }
-
-        if self.workspace.retarget_tabs(from, &new_id, &title) == 0 {
-            self.workspace.open_note(new_id.clone(), title)?;
+        if let Some(draft) = context.drafts.remove(from) {
+            context.drafts.insert(new_id.clone(), draft);
         }
-        self.status = format!("Renamed note to {}", new_path.as_str());
-        Ok(new_id)
+        context.conflicts.forget(from);
+        context
+            .conflicts
+            .record_loaded(&new_id, renamed_note.digest());
+        Ok((new_id, title))
     }
 
     /// Deletes a note and closes every tab that showed it.
@@ -485,11 +503,14 @@ impl Session {
         {
             return Err(SessionError::NoteExists(path.as_str().to_owned()));
         }
-        let content = self
+        let content = match self
             .note_content(note)
             .or_else(|| self.saved_content(note))
             .map(ToOwned::to_owned)
-            .ok_or_else(|| SessionError::NoteNotFound(note.clone()))?;
+        {
+            Some(text) => NoteContent::new(text),
+            None => self.ensure_note_loaded_with_error(note)?,
+        };
         let root = self
             .vault
             .as_ref()
@@ -497,7 +518,6 @@ impl Session {
             .vault
             .root()
             .to_path_buf();
-        let content = NoteContent::new(content);
         self.backend
             .write_note(&root, &path, &content)
             .map_err(SessionError::Backend)?;

@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::index::VaultIndex;
+use crate::note::NoteContent;
 
 use crate::graph::layout::{Forces, Layout};
 use crate::graph::settings::{GraphColor, GraphConfig};
@@ -175,7 +176,7 @@ impl GraphSource {
                 note.title(),
                 note.aliases().join("\n"),
                 tags.join("\n"),
-                note.content().as_str()
+                note.content().map_or("", NoteContent::as_str)
             )
             .to_lowercase();
             let label = label_of(&path);

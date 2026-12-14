@@ -195,12 +195,12 @@ mod tests {
                 modified_nanos: Some(123),
             },
             digest,
+            content_len: u64::try_from(content.len()).expect("len"),
             title: "Alpha".to_owned(),
             aliases: vec!["A".to_owned()],
             tags: BTreeSet::from(["tag".to_owned()]),
             headings: vec!["Alpha".to_owned()],
             links: Vec::new(),
-            content: content.to_owned(),
         }])
     }
 

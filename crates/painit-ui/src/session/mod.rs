@@ -16,11 +16,12 @@ use painit_core::settings::CORE_PLUGINS;
 use painit_core::{
     AppearanceConfig, Backlink, CacheLoadStats, ConflictError, ConflictTracker, ContentDigest,
     Document, FileFingerprint, FullTextQuery, IndexCacheSnapshot, IndexError, Note, NoteContent,
-    NoteId, NotePath, NoteUpdate, PluginId, SearchDocument, SearchHit, SearchIndex, SearchQuery,
-    SearchResult, SwitcherCandidate, SwitcherItem, Tab, TabId, UiEvent, UiPanel, Vault,
-    VaultChange, VaultError, VaultId, VaultIndex, Workspace, WorkspaceError, plan_rename,
-    rank_switcher, reconcile_notes,
+    NoteId, NotePath, NoteUpdate, PluginId, RenamePlan, ScannedNote, SearchDocument, SearchHit,
+    SearchIndex, SearchQuery, SearchResult, SwitcherCandidate, SwitcherItem, Tab, TabId, UiEvent,
+    UiPanel, Vault, VaultChange, VaultError, VaultId, VaultIndex, Workspace, WorkspaceError,
+    plan_rename, rank_switcher, reconcile_notes_par,
 };
+use rayon::prelude::*;
 use thiserror::Error;
 
 use crate::backend::{
@@ -499,12 +500,21 @@ impl Session {
 
     /// Drops the local draft for `note`, restoring the indexed content.
     pub fn discard_draft(&mut self, note: &NoteId) {
-        let Some(context) = self.vault.as_mut() else {
-            return;
-        };
-        if let Some(indexed) = context.index.note(note) {
-            let content = indexed.content().clone();
-            if let Some(draft) = context.drafts.get_mut(note) {
+        let has_draft = self
+            .vault
+            .as_ref()
+            .is_some_and(|context| context.drafts.contains_key(note));
+        if has_draft {
+            let loaded = self
+                .vault
+                .as_ref()
+                .and_then(|context| context.index.note(note))
+                .and_then(|indexed| indexed.content().cloned())
+                .or_else(|| self.ensure_note_loaded(note).ok());
+            if let Some(context) = self.vault.as_mut()
+                && let Some(draft) = context.drafts.get_mut(note)
+            {
+                let content = loaded.unwrap_or_else(|| draft.saved.clone());
                 draft.reload(content);
             }
         }
@@ -527,6 +537,100 @@ impl Session {
             .map(painit_core::IndexedNote::title)
     }
 
+    /// Ensures the Markdown body for `id` is hydrated in the active index and returns it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message when no vault is open, `id` is not indexed, or
+    /// reading the note from the backend fails.
+    pub fn ensure_note_loaded(&mut self, id: &NoteId) -> Result<NoteContent, String> {
+        self.ensure_note_loaded_with_error(id)
+            .map_err(|error| error.to_string())
+    }
+
+    pub(super) fn ensure_note_loaded_with_error(
+        &mut self,
+        id: &NoteId,
+    ) -> Result<NoteContent, SessionError> {
+        let (root, path, expected_digest) = {
+            let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+            let indexed = context
+                .index
+                .note(id)
+                .ok_or_else(|| SessionError::NoteNotFound(id.clone()))?;
+            if let Some(content) = indexed.content() {
+                return Ok(content.clone());
+            }
+            (
+                context.vault.root().to_path_buf(),
+                indexed.path().clone(),
+                indexed.content_digest(),
+            )
+        };
+        let content = self
+            .backend
+            .read_note(&root, &path)
+            .map_err(SessionError::Backend)?;
+        if let Some(context) = self.vault.as_mut() {
+            if content.digest() == expected_digest {
+                let _hydrated = context.index.hydrate_content(id, content.clone());
+            } else {
+                let note = Note::new(path.clone(), content.clone());
+                let document = Document::parse(content.as_str(), path.title());
+                context.index.upsert_note(&note, &document)?;
+                let _meta = context.cache_meta.remove(id);
+            }
+        }
+        Ok(content)
+    }
+
+    /// Returns the paths of indexed notes whose bodies are not yet hydrated in memory.
+    #[must_use]
+    pub fn unloaded_note_paths(&self) -> Vec<NotePath> {
+        self.vault
+            .as_ref()
+            .map_or_else(Vec::new, |context| context.index.unloaded_note_paths())
+    }
+
+    /// Hydrates unloaded note entries whose recorded digest still matches `content`.
+    ///
+    /// Notes that were already hydrated or whose content digest changed since
+    /// reconciliation are skipped so stale background reads cannot overwrite newer
+    /// state. Returns the number of notes hydrated.
+    pub fn hydrate_loaded_bodies(&mut self, bodies: Vec<(NotePath, NoteContent)>) -> usize {
+        let Some(context) = self.vault.as_mut() else {
+            return 0;
+        };
+        let mut hydrated = 0_usize;
+        for (path, content) in bodies {
+            let id = NoteId::from_path(&path);
+            let should_hydrate = context.index.note(&id).is_some_and(|indexed| {
+                indexed.content().is_none() && indexed.content_digest() == content.digest()
+            });
+            if should_hydrate && context.index.hydrate_content(&id, content) {
+                hydrated = hydrated.saturating_add(1);
+            }
+        }
+        hydrated
+    }
+
+    /// Lazily reads and hydrates every still-unloaded note body in the active vault.
+    pub fn ensure_all_bodies_loaded(&mut self) {
+        let Some(root) = self
+            .vault
+            .as_ref()
+            .map(|context| context.vault.root().to_path_buf())
+        else {
+            return;
+        };
+        let paths = self.unloaded_note_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let bodies = read_note_bodies(self.backend.as_ref(), &root, paths);
+        let _hydrated = self.hydrate_loaded_bodies(bodies);
+    }
+
     /// Builds a serializable cache snapshot for the active vault and its index generation.
     #[must_use]
     pub fn index_cache_snapshot(&self) -> Option<(PathBuf, u64, IndexCacheSnapshot)> {
@@ -535,15 +639,15 @@ impl Session {
             .index
             .notes()
             .map(|indexed| {
-                let (fingerprint, digest) = context.cache_meta.get(indexed.id()).map_or_else(
-                    || {
-                        let len =
-                            u64::try_from(indexed.content().as_str().len()).unwrap_or(u64::MAX);
-                        (FileFingerprint::unknown(len), indexed.content().digest())
-                    },
-                    |meta| (meta.fingerprint, meta.digest),
-                );
-                indexed.to_cached(fingerprint, digest)
+                let fingerprint = context
+                    .cache_meta
+                    .get(indexed.id())
+                    .filter(|meta| meta.digest == indexed.content_digest())
+                    .map_or_else(
+                        || FileFingerprint::unknown(indexed.content_len()),
+                        |meta| meta.fingerprint,
+                    );
+                indexed.to_cached(fingerprint)
             })
             .collect();
         Some((
@@ -551,6 +655,36 @@ impl Session {
             context.index.generation(),
             IndexCacheSnapshot::new(notes),
         ))
+    }
+}
+
+const PARALLEL_HYDRATE_THRESHOLD: usize = 16;
+
+pub(crate) fn read_note_bodies(
+    backend: &dyn UiBackend,
+    root: &Path,
+    paths: Vec<NotePath>,
+) -> Vec<(NotePath, NoteContent)> {
+    if paths.len() >= PARALLEL_HYDRATE_THRESHOLD {
+        paths
+            .into_par_iter()
+            .filter_map(|path| {
+                backend
+                    .read_note(root, &path)
+                    .ok()
+                    .map(|content| (path, content))
+            })
+            .collect()
+    } else {
+        paths
+            .into_iter()
+            .filter_map(|path| {
+                backend
+                    .read_note(root, &path)
+                    .ok()
+                    .map(|content| (path, content))
+            })
+            .collect()
     }
 }
 
@@ -568,7 +702,8 @@ pub fn load_vault(backend: &dyn UiBackend, root: PathBuf) -> Result<VaultSnapsho
     let vault = Vault::new(vault_id, &root)?;
 
     let cached = backend.load_index_cache(&root);
-    let reconciled = reconcile_notes(&scan.notes, cached, |path| backend.read_note(&root, path));
+    let reconciled =
+        reconcile_notes_par(&scan.notes, cached, |path| backend.read_note(&root, path));
 
     let mut diagnostics: Vec<String> = reconciled
         .read_errors
@@ -587,24 +722,39 @@ pub fn load_vault(backend: &dyn UiBackend, root: PathBuf) -> Result<VaultSnapsho
         );
     }
 
-    let index = build_reconciled_index(
-        &root,
-        &reconciled.entries,
-        &scan.attachments,
-        &mut diagnostics,
-        &mut cache_meta,
-    );
-
+    let snapshot_to_persist = reconciled
+        .should_persist
+        .then(|| IndexCacheSnapshot::new(reconciled.entries.clone()));
     let stats = reconciled.stats;
-    if reconciled.should_persist {
-        let snapshot = IndexCacheSnapshot::new(reconciled.entries);
-        if let Err(error) = backend.save_index_cache(&root, &snapshot) {
-            tracing::warn!(
-                %error,
-                vault = %root.display(),
-                "failed to persist vault index cache"
-            );
-        }
+    let (index, bulk_ok) = match VaultIndex::from_cached_with_contents(
+        reconciled.entries,
+        &scan.attachments,
+        reconciled.loaded_contents,
+    ) {
+        Ok(index) => (index, true),
+        Err(error) => (
+            fallback_reconciled_index(
+                backend,
+                &root,
+                &scan.notes,
+                &scan.attachments,
+                &mut diagnostics,
+                &mut cache_meta,
+                &error,
+            ),
+            false,
+        ),
+    };
+
+    if bulk_ok
+        && let Some(snapshot) = snapshot_to_persist
+        && let Err(error) = backend.save_index_cache(&root, &snapshot)
+    {
+        tracing::warn!(
+            %error,
+            vault = %root.display(),
+            "failed to persist vault index cache"
+        );
     }
 
     tracing::info!(
@@ -631,36 +781,41 @@ pub fn load_vault(backend: &dyn UiBackend, root: PathBuf) -> Result<VaultSnapsho
     })
 }
 
-fn build_reconciled_index(
+fn fallback_reconciled_index(
+    backend: &dyn UiBackend,
     root: &Path,
-    entries: &[painit_core::CachedNote],
+    scanned: &[ScannedNote],
     attachments: &[String],
     diagnostics: &mut Vec<String>,
     cache_meta: &mut BTreeMap<NoteId, NoteCacheMeta>,
+    error: &IndexError,
 ) -> VaultIndex {
-    match VaultIndex::from_cached(entries, attachments) {
-        Ok(index) => index,
-        Err(error) => {
-            tracing::warn!(
-                %error,
-                vault = %root.display(),
-                "bulk index load hit a conflict; falling back to per-note insertion"
-            );
-            let mut fallback = VaultIndex::new();
-            for entry in entries {
-                let note = Note::new(entry.path.clone(), NoteContent::new(entry.content.clone()));
+    tracing::warn!(
+        %error,
+        vault = %root.display(),
+        "bulk index load hit a conflict; falling back to per-note insertion"
+    );
+    let mut fallback = VaultIndex::new();
+    for item in scanned {
+        match backend.read_note(root, &item.path) {
+            Ok(content) => {
+                let note = Note::new(item.path.clone(), content);
                 let document = Document::parse(note.content().as_str(), note.title());
                 if let Err(insert_error) = fallback.upsert_note(&note, &document) {
-                    diagnostics.push(format!("{}: {insert_error}", entry.path.as_str()));
+                    diagnostics.push(format!("{}: {insert_error}", item.path.as_str()));
                     cache_meta.remove(note.id());
                 }
             }
-            for attachment in attachments {
-                let _inserted = fallback.insert_attachment(attachment);
+            Err(read_error) => {
+                diagnostics.push(format!("{}: {read_error}", item.path.as_str()));
+                cache_meta.remove(&NoteId::from_path(&item.path));
             }
-            fallback
         }
     }
+    for attachment in attachments {
+        let _inserted = fallback.insert_attachment(attachment);
+    }
+    fallback
 }
 
 /// Milliseconds since the Unix epoch, saturating at zero for a pre-epoch clock.

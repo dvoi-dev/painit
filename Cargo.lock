@@ -4270,12 +4270,15 @@ dependencies = [
  "indexmap",
  "markup5ever_rcdom",
  "postcard",
+ "rayon",
+ "rustc-hash 2.1.4",
  "serde",
  "serde_json",
  "serde_yaml_ng",
  "sha2 0.11.3",
  "thiserror 2.0.21",
  "unicode-segmentation",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -4285,6 +4288,7 @@ dependencies = [
  "directories",
  "notify",
  "painit-core",
+ "rayon",
  "rustix",
  "serde",
  "serde_json",
@@ -4336,6 +4340,7 @@ dependencies = [
  "indexmap",
  "painit-core",
  "painit-rich",
+ "rayon",
  "serde_json",
  "thiserror 2.0.21",
  "tracing",

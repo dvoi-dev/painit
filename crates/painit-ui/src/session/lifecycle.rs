@@ -1,8 +1,17 @@
 use super::{
-    BTreeMap, BTreeSet, ConflictKind, ConflictNotice, ConflictTracker, Document, Draft,
-    ExternalUpdate, Note, NoteId, NotePath, PathBuf, PluginCatalog, PluginId, PluginToggle,
-    RefCell, SearchCache, Session, SessionError, VaultContext, VaultSnapshot, Workspace,
+    BTreeMap, BTreeSet, ConflictKind, ConflictNotice, ConflictTracker, ContentDigest, Document,
+    Draft, ExternalUpdate, Note, NoteCacheMeta, NoteContent, NoteId, NotePath, Path, PathBuf,
+    PluginCatalog, PluginId, PluginToggle, RefCell, SearchCache, Session, SessionError,
+    VaultContext, VaultSnapshot, Workspace,
 };
+
+struct IncomingResyncNote {
+    id: NoteId,
+    path: NotePath,
+    digest: ContentDigest,
+    incoming_content: Option<NoteContent>,
+    meta: Option<NoteCacheMeta>,
+}
 
 impl Session {
     /// Applies a fully loaded vault snapshot and resets the workspace.
@@ -59,6 +68,13 @@ impl Session {
         &mut self,
         snapshot: VaultSnapshot,
     ) -> Result<ExternalUpdate, SessionError> {
+        let root = self
+            .vault
+            .as_ref()
+            .ok_or(SessionError::NoVault)?
+            .vault
+            .root()
+            .to_path_buf();
         let mut update = ExternalUpdate::default();
         update
             .diagnostics
@@ -67,16 +83,21 @@ impl Session {
             .diagnostics
             .extend(snapshot.settings.diagnostics.iter().cloned());
 
-        let incoming: Vec<(NoteId, Note, Document)> = snapshot
+        let incoming: Vec<IncomingResyncNote> = snapshot
             .index
             .notes()
             .map(|indexed| {
-                let note = Note::new(indexed.path().clone(), indexed.content().clone());
-                let document = Document::parse(note.content().as_str(), note.title());
-                (indexed.id().clone(), note, document)
+                let id = indexed.id().clone();
+                IncomingResyncNote {
+                    meta: snapshot.cache_meta.get(&id).copied(),
+                    id,
+                    path: indexed.path().clone(),
+                    digest: indexed.content_digest(),
+                    incoming_content: indexed.content().cloned(),
+                }
             })
             .collect();
-        let incoming_ids: BTreeSet<NoteId> = incoming.iter().map(|(id, _, _)| id.clone()).collect();
+        let incoming_ids: BTreeSet<NoteId> = incoming.iter().map(|item| item.id.clone()).collect();
 
         let removed: Vec<(NotePath, NoteId)> = {
             let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
@@ -88,37 +109,8 @@ impl Session {
                 .collect()
         };
 
-        for (id, note, document) in incoming {
-            let digest = note.digest();
-            let path = note.path().clone();
-            let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
-            let dirty = context.drafts.get(&id).is_some_and(Draft::is_modified);
-            let draft_digest = context.drafts.get(&id).map(|draft| draft.digest);
-            context.index.upsert_note(&note, &document)?;
-            if let Some(meta) = snapshot.cache_meta.get(&id).copied() {
-                context.cache_meta.insert(id.clone(), meta);
-            } else {
-                context.cache_meta.remove(&id);
-            }
-            if dirty {
-                if let Some(expected) = draft_digest
-                    && expected != digest
-                {
-                    update.conflicts.push(ConflictNotice {
-                        note: id,
-                        path,
-                        kind: ConflictKind::Modified,
-                        expected,
-                        observed: digest,
-                    });
-                }
-            } else {
-                if let Some(draft) = context.drafts.get_mut(&id) {
-                    draft.reload(note.content().clone());
-                    update.reloaded.push(id.clone());
-                }
-                context.conflicts.record_loaded(&id, digest);
-            }
+        for item in incoming {
+            self.apply_resync_note(&root, item, &mut update)?;
         }
 
         for (path, _id) in removed {
@@ -166,6 +158,94 @@ impl Session {
             self.status = "Resynced vault from disk".to_owned();
         }
         Ok(update)
+    }
+
+    fn apply_resync_note(
+        &mut self,
+        root: &Path,
+        item: IncomingResyncNote,
+        update: &mut ExternalUpdate,
+    ) -> Result<(), SessionError> {
+        let IncomingResyncNote {
+            id,
+            path,
+            digest,
+            incoming_content,
+            meta,
+        } = item;
+        let (old_matches, preserved_content, needs_draft_reload) = {
+            let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+            let old_entry = context.index.note(&id);
+            let old_matches =
+                old_entry.is_some_and(|old| old.path() == &path && old.content_digest() == digest);
+            let preserved = old_entry
+                .filter(|old| old.content_digest() == digest)
+                .and_then(|old| old.content().cloned());
+            let clean_draft = context
+                .drafts
+                .get(&id)
+                .is_some_and(|draft| !draft.is_modified());
+            (old_matches, preserved, clean_draft)
+        };
+
+        let (needs_upsert, resolved_content) = if let Some(content) = incoming_content {
+            (true, Some(content))
+        } else if old_matches {
+            let content = if preserved_content.is_some() {
+                preserved_content
+            } else if needs_draft_reload {
+                self.backend.read_note(root, &path).ok()
+            } else {
+                None
+            };
+            (false, content)
+        } else {
+            match self.backend.read_note(root, &path) {
+                Ok(content) => (true, Some(content)),
+                Err(error) => {
+                    update
+                        .diagnostics
+                        .push(format!("{}: {error}", path.as_str()));
+                    return Ok(());
+                }
+            }
+        };
+
+        let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
+        if needs_upsert && let Some(content) = resolved_content.as_ref() {
+            let note = Note::new(path.clone(), content.clone());
+            let document = Document::parse(note.content().as_str(), note.title());
+            context.index.upsert_note(&note, &document)?;
+        }
+        if let Some(meta) = meta {
+            context.cache_meta.insert(id.clone(), meta);
+        } else {
+            context.cache_meta.remove(&id);
+        }
+
+        let dirty = context.drafts.get(&id).is_some_and(Draft::is_modified);
+        let draft_digest = context.drafts.get(&id).map(|draft| draft.digest);
+        if dirty {
+            if let Some(expected) = draft_digest
+                && expected != digest
+            {
+                update.conflicts.push(ConflictNotice {
+                    note: id,
+                    path,
+                    kind: ConflictKind::Modified,
+                    expected,
+                    observed: digest,
+                });
+            }
+        } else {
+            if let Some(draft) = context.drafts.get_mut(&id) {
+                let reload_content = resolved_content.unwrap_or_else(|| draft.saved.clone());
+                draft.reload(reload_content);
+                update.reloaded.push(id.clone());
+            }
+            context.conflicts.record_loaded(&id, digest);
+        }
+        Ok(())
     }
 
     pub(super) fn refresh_theme(&mut self) {

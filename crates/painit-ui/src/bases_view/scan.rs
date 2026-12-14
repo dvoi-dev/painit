@@ -71,12 +71,12 @@ fn collect_files(root: &Path) -> Vec<Arc<FileData>> {
         .zip(ids)
         .map(|(mut note, id)| {
             if let Some(id) = id
-                && let Ok(links) = index.backlinks(&id)
+                && let Ok(sources) = index.backlink_sources(&id)
             {
-                note.data.backlinks = links
-                    .iter()
-                    .map(|link| {
-                        let path = link.source_path.as_str().to_owned();
+                note.data.backlinks = sources
+                    .into_iter()
+                    .map(|source| {
+                        let path = source.as_str().to_owned();
                         LinkValue {
                             display: Some(last_segment(&path).to_owned()),
                             path,
