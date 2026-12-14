@@ -9,7 +9,7 @@ repository.workspace = true
 description = "Pure domain models, errors, and service ports for painit."
 
 [dependencies]
-fancy-regex = "0.16"
+fancy-regex = "0.21"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 html5ever = "0.27"
 indexmap = { version = "2", features = ["serde"] }
