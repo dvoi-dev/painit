@@ -1,0 +1,651 @@
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use painit_core::{PluginId, SplitAxis, ViewMode, Workspace};
+
+use super::helpers::{fuzzy_score, looks_like_date, natural_cmp};
+
+use super::{
+    CoreCommand, DialogMode, ExternalKind, FileTreeCacheKey, FileTreeRow, FocusTarget,
+    IndexCacheKey, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, NoteId, NotePath, Overlay, PaletteAction,
+    PaletteCacheKey, PaletteEntry, PaletteMode, SearchCacheKey, SidebarEdge, VaultCacheKey,
+    build_file_tree_rows, clamp_context_menu_position, clamp_sidebar_width, collect_preview_notes,
+    core_command_for, external_kind, focus_target_for_view, has_markdown_extension,
+    is_hidden_vault_path, overlay_focus_target, plugin_panel_epoch_matches,
+    prune_plugin_input_maps, rank_command_entries, resized_sidebar_width, resolve_file_selection,
+    resolve_inline_folder_target,
+};
+
+#[test]
+fn fuzzy_matching_prefers_prefix_and_consecutive_runs() {
+    assert!(fuzzy_score("sv", "Save Note").is_some());
+    let prefix = fuzzy_score("save", "Save Note").unwrap_or(0.0);
+    let scattered = fuzzy_score("save", "saxvxe").unwrap_or(0.0);
+    assert!(prefix > scattered);
+    assert!(fuzzy_score("zzz", "Save Note").is_none());
+    assert!(fuzzy_score("", "anything").is_some());
+    assert!(fuzzy_score("ü", "Überblick").is_some());
+}
+
+#[test]
+fn markdown_extension_detection_ignores_case() {
+    assert!(has_markdown_extension("Note.md"));
+    assert!(has_markdown_extension("Note.MD"));
+    assert!(has_markdown_extension("folder/Note.Md"));
+    assert!(!has_markdown_extension("Note.markdown"));
+    assert!(!has_markdown_extension(".md"));
+    assert!(!has_markdown_extension("Note"));
+}
+
+#[test]
+fn command_ranking_scores_detail_matches_and_sorts_deterministically() {
+    let entries = vec![
+        PaletteEntry {
+            title: "View: Toggle preview".to_owned(),
+            detail: "Ctrl+E".to_owned(),
+            action: PaletteAction::Core(CoreCommand::TogglePreview),
+            ranges: Vec::new(),
+        },
+        PaletteEntry {
+            title: "Note: Save".to_owned(),
+            detail: "Ctrl+S".to_owned(),
+            action: PaletteAction::Core(CoreCommand::SaveNote),
+            ranges: Vec::new(),
+        },
+        PaletteEntry {
+            title: "Pane: Split down".to_owned(),
+            detail: "Ctrl+Shift+\\".to_owned(),
+            action: PaletteAction::Core(CoreCommand::SplitDown),
+            ranges: Vec::new(),
+        },
+    ];
+    let ranked = rank_command_entries("ctrl+s", entries);
+    assert_eq!(ranked.len(), 2);
+    assert_eq!(
+        ranked.first().map(|entry| entry.title.as_str()),
+        Some("Note: Save")
+    );
+    assert_eq!(
+        ranked.get(1).map(|entry| entry.title.as_str()),
+        Some("Pane: Split down")
+    );
+}
+
+#[test]
+fn cache_keys_invalidate_across_vault_index_plugin_and_filter_changes() {
+    let base = VaultCacheKey {
+        vault_epoch: 1,
+        index_generation: 3,
+        plugin_generation: 2,
+    };
+    let next_vault = VaultCacheKey {
+        vault_epoch: 2,
+        ..base
+    };
+    let next_index = VaultCacheKey {
+        index_generation: 4,
+        ..base
+    };
+    let next_plugin = VaultCacheKey {
+        plugin_generation: 3,
+        ..base
+    };
+    assert_ne!(
+        IndexCacheKey::from_vault_key(base),
+        IndexCacheKey::from_vault_key(next_vault)
+    );
+    assert_ne!(
+        IndexCacheKey::from_vault_key(base),
+        IndexCacheKey::from_vault_key(next_index)
+    );
+    assert_eq!(
+        IndexCacheKey::from_vault_key(base),
+        IndexCacheKey::from_vault_key(next_plugin)
+    );
+    assert_ne!(
+        PaletteCacheKey {
+            vault: base,
+            mode: PaletteMode::Commands,
+            query: "save".to_owned(),
+        },
+        PaletteCacheKey {
+            vault: next_plugin,
+            mode: PaletteMode::Commands,
+            query: "save".to_owned(),
+        }
+    );
+    assert_ne!(
+        SearchCacheKey {
+            index: IndexCacheKey::from_vault_key(base),
+            query: "alpha".to_owned(),
+            tag_filter: None,
+        },
+        SearchCacheKey {
+            index: IndexCacheKey::from_vault_key(base),
+            query: "alpha".to_owned(),
+            tag_filter: Some("tag".to_owned()),
+        }
+    );
+}
+
+#[test]
+fn plugin_epoch_and_input_pruning_reject_stale_renders_and_removed_inputs() {
+    assert!(plugin_panel_epoch_matches(3, Some(5), 3, 5));
+    assert!(!plugin_panel_epoch_matches(4, Some(5), 3, 5));
+    assert!(!plugin_panel_epoch_matches(3, Some(6), 3, 5));
+    assert!(!plugin_panel_epoch_matches(3, None, 3, 5));
+
+    let alpha = PluginId::new("alpha").unwrap();
+    let beta = PluginId::new("beta").unwrap();
+    let mut inputs = BTreeMap::from([
+        ("alpha:keep".to_owned(), 1_u8),
+        ("alpha:stale".to_owned(), 2_u8),
+        ("beta:keep".to_owned(), 3_u8),
+    ]);
+    let mut subs = BTreeMap::from([
+        ("alpha:keep".to_owned(), 1_u8),
+        ("alpha:stale".to_owned(), 2_u8),
+        ("beta:keep".to_owned(), 3_u8),
+    ]);
+    let active = BTreeSet::from(["alpha:keep".to_owned()]);
+    prune_plugin_input_maps(&mut inputs, &mut subs, &alpha, &active);
+
+    assert!(inputs.contains_key("alpha:keep"));
+    assert!(!inputs.contains_key("alpha:stale"));
+    assert!(inputs.contains_key("beta:keep"));
+    assert_eq!(subs.len(), 2);
+
+    prune_plugin_input_maps(&mut inputs, &mut subs, &beta, &BTreeSet::new());
+    assert!(!inputs.contains_key("beta:keep"));
+    assert_eq!(inputs.len(), 1);
+}
+
+#[test]
+fn collect_preview_notes_skips_focused_source_pane_and_includes_preview_and_unfocused_panes() {
+    let mut workspace = Workspace::new();
+    let alpha = NoteId::new("alpha.md").unwrap();
+    let beta = NoteId::new("beta.md").unwrap();
+    let _tab_a = workspace.open_note(alpha.clone(), "Alpha");
+    let _pane_b = workspace
+        .split(
+            SplitAxis::Horizontal,
+            Some((beta.clone(), "Beta".to_owned())),
+        )
+        .unwrap();
+
+    // Focused pane is pane_b in Source mode; unfocused pane holds alpha.
+    let mut notes = Vec::new();
+    collect_preview_notes(&workspace, &mut notes);
+    assert_eq!(notes, vec![alpha.clone()]);
+
+    // Switching focused pane_b to Preview mode includes beta as well.
+    let focused_tab = workspace.focused_tab().unwrap().id();
+    workspace
+        .tab_mut(focused_tab)
+        .unwrap()
+        .set_view(ViewMode::Preview);
+    notes.clear();
+    collect_preview_notes(&workspace, &mut notes);
+    assert!(notes.contains(&alpha));
+    assert!(notes.contains(&beta));
+}
+
+#[test]
+fn registered_command_ids_map_to_workspace_commands() {
+    assert!(core_command_for("editor:save-file").is_some());
+    assert!(core_command_for("backlink:open").is_some());
+    assert!(core_command_for("outline:open").is_some());
+    assert!(core_command_for("tag-pane:open").is_some());
+    assert!(core_command_for("bookmarks:open").is_some());
+    assert_eq!(core_command_for("graph:open"), Some(CoreCommand::OpenGraph));
+    assert!(core_command_for("unimplemented:command").is_none());
+}
+
+#[test]
+fn external_kind_detects_canvas_bases_and_pdf() {
+    assert_eq!(
+        external_kind(std::path::Path::new("boards/idea.canvas")),
+        Some(ExternalKind::Canvas)
+    );
+    assert_eq!(
+        external_kind(std::path::Path::new("tasks/Tasks.base")),
+        Some(ExternalKind::Bases)
+    );
+    assert_eq!(
+        external_kind(std::path::Path::new("papers/doc.pdf")),
+        Some(ExternalKind::Pdf)
+    );
+    assert_eq!(external_kind(std::path::Path::new("notes/alpha.md")), None);
+}
+
+#[test]
+fn file_selection_prefers_existing_notes_then_active_then_first() {
+    let notes = vec![
+        NoteId::new("alpha.md").unwrap(),
+        NoteId::new("beta.md").unwrap(),
+    ];
+    let selected = NoteId::new("beta.md").unwrap();
+    let active = NoteId::new("alpha.md").unwrap();
+    assert_eq!(
+        resolve_file_selection(Some(&selected), Some(&active), &notes),
+        Some(selected)
+    );
+
+    let removed = NoteId::new("removed.md").unwrap();
+    assert_eq!(
+        resolve_file_selection(Some(&removed), Some(&active), &notes),
+        Some(active)
+    );
+    assert_eq!(
+        resolve_file_selection(Some(&removed), None, &notes),
+        notes.first().cloned()
+    );
+    assert_eq!(resolve_file_selection(None, None, &[]), None);
+}
+
+#[test]
+fn focus_target_avoids_unrendered_editors() {
+    assert_eq!(
+        focus_target_for_view(Some(ViewMode::Source)),
+        FocusTarget::Editor
+    );
+    assert_eq!(
+        focus_target_for_view(Some(ViewMode::Preview)),
+        FocusTarget::Workspace
+    );
+    assert_eq!(focus_target_for_view(None), FocusTarget::Workspace);
+}
+
+#[test]
+fn overlays_restore_focus_to_a_rendered_surface() {
+    assert_eq!(overlay_focus_target(&Overlay::None), None);
+    assert_eq!(
+        overlay_focus_target(&Overlay::Palette(PaletteMode::Commands)),
+        Some(FocusTarget::Palette)
+    );
+    assert_eq!(
+        overlay_focus_target(&Overlay::Dialog(DialogMode::NewNote)),
+        Some(FocusTarget::Dialog)
+    );
+    assert_eq!(
+        overlay_focus_target(&Overlay::CreateLink("note".to_owned())),
+        Some(FocusTarget::Workspace)
+    );
+    assert_eq!(
+        overlay_focus_target(&Overlay::Settings),
+        Some(FocusTarget::Settings)
+    );
+    assert_eq!(
+        overlay_focus_target(&Overlay::Graph),
+        Some(FocusTarget::Graph)
+    );
+    assert_eq!(
+        overlay_focus_target(&Overlay::SidebarMenu {
+            folder: None,
+            position: gpui::Point::default(),
+        }),
+        Some(FocusTarget::Workspace)
+    );
+    assert_eq!(
+        overlay_focus_target(&Overlay::SidebarMenu {
+            folder: Some("projects".to_owned()),
+            position: gpui::Point::default(),
+        }),
+        Some(FocusTarget::Workspace)
+    );
+    assert_eq!(
+        overlay_focus_target(&Overlay::ConfirmDeleteFolder("projects".to_owned())),
+        Some(FocusTarget::Workspace)
+    );
+    assert_eq!(
+        overlay_focus_target(&Overlay::Dialog(DialogMode::NewNoteIn("notes".to_owned()))),
+        Some(FocusTarget::Dialog)
+    );
+    assert_eq!(
+        overlay_focus_target(&Overlay::Dialog(DialogMode::NewFolderIn(
+            "notes".to_owned()
+        ))),
+        Some(FocusTarget::Dialog)
+    );
+    assert_eq!(
+        overlay_focus_target(&Overlay::Dialog(DialogMode::Move(NoteId::from_path(
+            &NotePath::parse("projects/a.md").unwrap()
+        )))),
+        Some(FocusTarget::Dialog)
+    );
+}
+
+#[test]
+fn hierarchical_file_tree_builds_nested_folders_sorted_folders_first_and_respects_collapse() {
+    let make_note = |raw: &str, title: &str| {
+        let path = NotePath::parse(raw).unwrap();
+        let note = NoteId::from_path(&path);
+        (path, note, title.to_owned())
+    };
+    let notes = vec![
+        make_note("zeta.md", "Zeta"),
+        make_note("projects/alpha/roadmap.md", "Roadmap"),
+        make_note("projects/Beta/spec.md", "Spec"),
+        make_note("projects/overview.md", "Overview"),
+        make_note("Archive/old.md", "Old"),
+    ];
+    let created = BTreeSet::from(["projects/Empty".to_owned()]);
+    let summarize = |rows: &[FileTreeRow]| -> Vec<(String, usize, Option<bool>)> {
+        rows.iter()
+            .map(|row| match row {
+                FileTreeRow::Directory {
+                    name,
+                    depth,
+                    collapsed,
+                    ..
+                } => (format!("dir:{name}"), *depth, Some(*collapsed)),
+                FileTreeRow::Note { title, depth, .. }
+                | FileTreeRow::External { title, depth, .. } => {
+                    (format!("file:{title}"), *depth, None)
+                }
+            })
+            .collect()
+    };
+
+    // Empty expanded_folders defaults all folders to collapsed; only top-level items show.
+    let mut expanded = HashSet::new();
+    let default_collapsed = build_file_tree_rows(notes.clone(), Vec::new(), &created, &expanded);
+    assert_eq!(
+        summarize(&default_collapsed),
+        vec![
+            ("dir:Archive".to_owned(), 0, Some(true)),
+            ("dir:projects".to_owned(), 0, Some(true)),
+            ("file:Zeta".to_owned(), 0, None),
+        ]
+    );
+
+    // Expanding `projects` reveals direct children while nested subfolders stay collapsed.
+    expanded.insert("projects".to_owned());
+    let projects_expanded = build_file_tree_rows(notes.clone(), Vec::new(), &created, &expanded);
+    assert_eq!(
+        summarize(&projects_expanded),
+        vec![
+            ("dir:Archive".to_owned(), 0, Some(true)),
+            ("dir:projects".to_owned(), 0, Some(false)),
+            ("dir:alpha".to_owned(), 1, Some(true)),
+            ("dir:Beta".to_owned(), 1, Some(true)),
+            ("dir:Empty".to_owned(), 1, Some(true)),
+            ("file:Overview".to_owned(), 1, None),
+            ("file:Zeta".to_owned(), 0, None),
+        ]
+    );
+
+    // Expanding nested folders reveals all descendants.
+    expanded.extend([
+        "Archive".to_owned(),
+        "projects/alpha".to_owned(),
+        "projects/Beta".to_owned(),
+        "projects/Empty".to_owned(),
+    ]);
+    let all_expanded = build_file_tree_rows(notes.clone(), Vec::new(), &created, &expanded);
+    assert_eq!(
+        summarize(&all_expanded),
+        vec![
+            ("dir:Archive".to_owned(), 0, Some(false)),
+            ("file:Old".to_owned(), 1, None),
+            ("dir:projects".to_owned(), 0, Some(false)),
+            ("dir:alpha".to_owned(), 1, Some(false)),
+            ("file:Roadmap".to_owned(), 2, None),
+            ("dir:Beta".to_owned(), 1, Some(false)),
+            ("file:Spec".to_owned(), 2, None),
+            ("dir:Empty".to_owned(), 1, Some(false)),
+            ("file:Overview".to_owned(), 1, None),
+            ("file:Zeta".to_owned(), 0, None),
+        ]
+    );
+
+    // Removing `projects` hides its descendants again.
+    expanded.remove("projects");
+    let projects_collapsed = build_file_tree_rows(notes, Vec::new(), &created, &expanded);
+    assert_eq!(
+        summarize(&projects_collapsed),
+        vec![
+            ("dir:Archive".to_owned(), 0, Some(false)),
+            ("file:Old".to_owned(), 1, None),
+            ("dir:projects".to_owned(), 0, Some(true)),
+            ("file:Zeta".to_owned(), 0, None),
+        ]
+    );
+
+    let key_a = FileTreeCacheKey {
+        index: IndexCacheKey {
+            vault_epoch: 1,
+            index_generation: 1,
+        },
+        collapsed_version: 0,
+    };
+    let key_b = FileTreeCacheKey {
+        collapsed_version: 1,
+        ..key_a
+    };
+    assert_ne!(key_a, key_b);
+}
+
+#[test]
+fn natural_cmp_orders_numbered_folders_and_leading_zeros_naturally() {
+    let mut names = vec![
+        "10 - Archiv",
+        "Excalidraw",
+        "2 - Notes",
+        "9 - System",
+        "1 - Inbox",
+    ];
+    names.sort_by(|left, right| natural_cmp(left, right));
+    assert_eq!(
+        names,
+        vec![
+            "1 - Inbox",
+            "2 - Notes",
+            "9 - System",
+            "10 - Archiv",
+            "Excalidraw",
+        ]
+    );
+
+    assert_eq!(
+        natural_cmp("note2.md", "note10.md"),
+        std::cmp::Ordering::Less
+    );
+    assert_eq!(natural_cmp("note02", "note10"), std::cmp::Ordering::Less);
+    assert_eq!(natural_cmp("note2", "note02"), std::cmp::Ordering::Less);
+    assert_eq!(
+        natural_cmp(
+            "item 999999999999999999999999",
+            "item 1000000000000000000000000"
+        ),
+        std::cmp::Ordering::Less
+    );
+}
+
+#[test]
+fn build_file_tree_rows_sorts_naturally_and_hides_dot_paths() {
+    let make_note = |raw: &str, title: &str| {
+        let path = NotePath::parse(raw).unwrap();
+        let note = NoteId::from_path(&path);
+        (path, note, title.to_owned())
+    };
+    let notes = vec![
+        make_note("10 - Archiv/note10.md", "Note 10"),
+        make_note("10 - Archiv/note2.md", "Note 2"),
+        make_note("2 - Notes/beta.md", "Beta"),
+        make_note("9 - System/sys.md", "System"),
+        make_note("1 - Inbox/alpha.md", "Alpha"),
+        make_note("Excalidraw/sketch.md", "Sketch"),
+        make_note(".agents/secret.md", "Secret"),
+        make_note(".trash/deleted.md", "Deleted"),
+        make_note("1 - Inbox/.hidden.md", "Hidden"),
+    ];
+    let created = BTreeSet::from([".obsidian".to_owned(), "20 - Empty".to_owned()]);
+    let expanded = HashSet::from(
+        [
+            "1 - Inbox",
+            "2 - Notes",
+            "9 - System",
+            "10 - Archiv",
+            "Excalidraw",
+        ]
+        .map(str::to_owned),
+    );
+
+    assert!(is_hidden_vault_path(".agents/secret.md"));
+    assert!(is_hidden_vault_path("folder/.hidden.md"));
+    assert!(!is_hidden_vault_path("1 - Inbox/alpha.md"));
+
+    let default_rows = build_file_tree_rows(notes.clone(), Vec::new(), &created, &HashSet::new());
+    let default_summary: Vec<String> = default_rows
+        .iter()
+        .map(|row| match row {
+            FileTreeRow::Directory { name, .. } => format!("dir:{name}"),
+            FileTreeRow::Note { title, .. } | FileTreeRow::External { title, .. } => {
+                format!("file:{title}")
+            }
+        })
+        .collect();
+    assert_eq!(
+        default_summary,
+        vec![
+            "dir:1 - Inbox",
+            "dir:2 - Notes",
+            "dir:9 - System",
+            "dir:10 - Archiv",
+            "dir:20 - Empty",
+            "dir:Excalidraw",
+        ]
+    );
+
+    let rows = build_file_tree_rows(notes, Vec::new(), &created, &expanded);
+    let summary: Vec<String> = rows
+        .iter()
+        .map(|row| match row {
+            FileTreeRow::Directory { name, .. } => format!("dir:{name}"),
+            FileTreeRow::Note { title, .. } | FileTreeRow::External { title, .. } => {
+                format!("file:{title}")
+            }
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            "dir:1 - Inbox",
+            "file:Alpha",
+            "dir:2 - Notes",
+            "file:Beta",
+            "dir:9 - System",
+            "file:System",
+            "dir:10 - Archiv",
+            "file:Note 2",
+            "file:Note 10",
+            "dir:20 - Empty",
+            "dir:Excalidraw",
+            "file:Sketch",
+        ]
+    );
+}
+
+#[test]
+fn the_outline_follows_the_caret() {
+    let entry = |line| super::OutlineEntry {
+        level: 1,
+        text: String::new(),
+        line,
+    };
+    let outline = [entry(3), entry(8)];
+    assert_eq!(super::heading_at_line(&outline, 2), None);
+    assert_eq!(super::heading_at_line(&outline, 3), Some(3));
+    assert_eq!(super::heading_at_line(&outline, 7), Some(3));
+    assert_eq!(super::heading_at_line(&outline, 90), Some(8));
+}
+
+#[test]
+fn only_iso_dates_look_like_dates() {
+    assert!(looks_like_date("2026-11-30"));
+    assert!(looks_like_date("2026-11-30T10:00"));
+    assert!(!looks_like_date("2026/11/30"));
+    assert!(!looks_like_date("30-11-2026"));
+    assert!(!looks_like_date(""));
+}
+
+#[test]
+fn sidebar_width_clamping_and_resize_direction() {
+    assert!((clamp_sidebar_width(120.0) - MIN_SIDEBAR_WIDTH).abs() < f32::EPSILON);
+    assert!((clamp_sidebar_width(300.0) - 300.0).abs() < f32::EPSILON);
+    assert!((clamp_sidebar_width(800.0) - MAX_SIDEBAR_WIDTH).abs() < f32::EPSILON);
+
+    // Left sidebar grows when dragged right and shrinks when dragged left.
+    assert!((resized_sidebar_width(SidebarEdge::Left, 300.0, 50.0) - 350.0).abs() < f32::EPSILON);
+    assert!((resized_sidebar_width(SidebarEdge::Left, 300.0, -50.0) - 250.0).abs() < f32::EPSILON);
+    assert!(
+        (resized_sidebar_width(SidebarEdge::Left, 300.0, -500.0) - MIN_SIDEBAR_WIDTH).abs()
+            < f32::EPSILON
+    );
+    assert!(
+        (resized_sidebar_width(SidebarEdge::Left, 300.0, 500.0) - MAX_SIDEBAR_WIDTH).abs()
+            < f32::EPSILON
+    );
+
+    // Right sidebar grows when dragged left (negative delta_x) and shrinks when dragged right.
+    assert!((resized_sidebar_width(SidebarEdge::Right, 300.0, -50.0) - 350.0).abs() < f32::EPSILON);
+    assert!((resized_sidebar_width(SidebarEdge::Right, 300.0, 50.0) - 250.0).abs() < f32::EPSILON);
+    assert!(
+        (resized_sidebar_width(SidebarEdge::Right, 300.0, 500.0) - MIN_SIDEBAR_WIDTH).abs()
+            < f32::EPSILON
+    );
+    assert!(
+        (resized_sidebar_width(SidebarEdge::Right, 300.0, -500.0) - MAX_SIDEBAR_WIDTH).abs()
+            < f32::EPSILON
+    );
+}
+
+#[test]
+fn context_menu_position_preserves_normal_and_clamps_bottom_right() {
+    let viewport = gpui::size(gpui::px(1280.0), gpui::px(800.0));
+    let normal = gpui::point(gpui::px(140.0), gpui::px(220.0));
+    let (x, y) = clamp_context_menu_position(normal, viewport, 210.0, 200.0);
+    assert!((x - 140.0).abs() < f32::EPSILON);
+    assert!((y - 220.0).abs() < f32::EPSILON);
+
+    let bottom_right = gpui::point(gpui::px(1250.0), gpui::px(770.0));
+    let (clamped_x, clamped_y) = clamp_context_menu_position(bottom_right, viewport, 210.0, 200.0);
+    assert!((clamped_x - 1062.0).abs() < f32::EPSILON);
+    assert!((clamped_y - 592.0).abs() < f32::EPSILON);
+
+    let top_left = gpui::point(gpui::px(0.0), gpui::px(2.0));
+    let (min_x, min_y) = clamp_context_menu_position(top_left, viewport, 210.0, 200.0);
+    assert!((min_x - 8.0).abs() < f32::EPSILON);
+    assert!((min_y - 8.0).abs() < f32::EPSILON);
+
+    let tiny_viewport = gpui::size(gpui::px(100.0), gpui::px(100.0));
+    let (tiny_x, tiny_y) = clamp_context_menu_position(bottom_right, tiny_viewport, 210.0, 200.0);
+    assert!((tiny_x - 8.0).abs() < f32::EPSILON);
+    assert!((tiny_y - 8.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn inline_folder_rename_target_resolution() {
+    assert_eq!(
+        resolve_inline_folder_target("projects/alpha", "beta"),
+        Some("projects/beta".to_owned())
+    );
+    assert_eq!(
+        resolve_inline_folder_target("alpha", "beta"),
+        Some("beta".to_owned())
+    );
+    assert_eq!(
+        resolve_inline_folder_target("projects/alpha", " /archive/beta/ "),
+        Some("archive/beta".to_owned())
+    );
+    assert_eq!(
+        resolve_inline_folder_target("projects/alpha", "alpha"),
+        None
+    );
+    assert_eq!(
+        resolve_inline_folder_target("projects/alpha", "projects/alpha"),
+        None
+    );
+    assert_eq!(resolve_inline_folder_target("projects/alpha", "   "), None);
+    assert_eq!(resolve_inline_folder_target("projects/alpha", " / "), None);
+}

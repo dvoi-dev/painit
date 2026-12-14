@@ -1,0 +1,724 @@
+use super::*;
+
+/// Collects every declarative text input in a plugin panel tree.
+pub(super) fn collect_text_inputs(
+    node: &DeclarativeUiNode,
+    out: &mut Vec<(String, String, Option<String>)>,
+) {
+    match node {
+        DeclarativeUiNode::TextInput {
+            id,
+            value,
+            placeholder,
+            ..
+        } => out.push((id.clone(), value.clone(), placeholder.clone())),
+        DeclarativeUiNode::List { items, .. } => {
+            for item in items {
+                collect_text_inputs(item, out);
+            }
+        }
+        DeclarativeUiNode::Stack { children, .. } => {
+            for child in children {
+                collect_text_inputs(child, out);
+            }
+        }
+        DeclarativeUiNode::Text { .. }
+        | DeclarativeUiNode::Button { .. }
+        | DeclarativeUiNode::Table { .. } => {}
+    }
+}
+
+/// Collects every note currently displayed in a preview or unfocused split pane.
+pub(super) fn collect_preview_notes(workspace: &Workspace, out: &mut Vec<NoteId>) {
+    let focused_pane = workspace.focused_pane_id();
+    let mut stack = vec![workspace.root()];
+    while let Some(node) = stack.pop() {
+        match node {
+            PaneNode::Leaf(pane) => {
+                if let Some(tab) = pane.active_tab()
+                    && (pane.id() != focused_pane || tab.view() == ViewMode::Preview)
+                {
+                    out.push(tab.note().clone());
+                }
+            }
+            PaneNode::Split(split) => {
+                stack.push(&split.second);
+                stack.push(&split.first);
+            }
+        }
+    }
+}
+
+/// Checks that both the global catalog/panel epoch and the per-plugin panel
+/// epoch still match the in-flight render task.
+pub(super) fn plugin_panel_epoch_matches(
+    current_global: u64,
+    current_per_plugin: Option<u64>,
+    task_global: u64,
+    task_per_plugin: u64,
+) -> bool {
+    current_global == task_global && current_per_plugin == Some(task_per_plugin)
+}
+
+/// Removes stale input entities and subscriptions belonging to `plugin` that
+/// are no longer present in `active_keys`.
+pub(super) fn prune_plugin_input_maps<V, S>(
+    inputs: &mut BTreeMap<String, V>,
+    subscriptions: &mut BTreeMap<String, S>,
+    plugin: &PluginId,
+    active_keys: &BTreeSet<String>,
+) {
+    let prefix = format!("{}:", plugin.as_str());
+    inputs.retain(|key, _| !key.starts_with(&prefix) || active_keys.contains(key));
+    subscriptions.retain(|key, _| !key.starts_with(&prefix) || active_keys.contains(key));
+}
+
+/// Scores a fuzzy subsequence match with the shared `painit-core` matcher.
+///
+/// Higher is better and `None` means no match. Delegating here keeps command
+/// palette ranking aligned with the quick switcher and link completion.
+pub(super) fn fuzzy_score(needle: &str, haystack: &str) -> Option<f64> {
+    painit_core::fuzzy_match(needle.trim(), haystack).map(|matched| matched.score)
+}
+
+/// Returns whether `value` already ends in a Markdown extension, ignoring case.
+pub(super) fn has_markdown_extension(value: &str) -> bool {
+    value
+        .rsplit_once('.')
+        .is_some_and(|(stem, extension)| !stem.is_empty() && extension.eq_ignore_ascii_case("md"))
+}
+
+/// Returns the label shown under a full-text result.
+pub(super) fn search_field_label(field: SearchField) -> &'static str {
+    match field {
+        SearchField::Title => "Title",
+        SearchField::Alias => "Alias",
+        SearchField::Tag => "Tag",
+        SearchField::Path => "Path",
+        SearchField::Content => "Content",
+        SearchField::All => "Every note",
+    }
+}
+
+/// Builds single-line input colors seated on the recessed lowest surface.
+pub(super) fn single_line_input_colors(theme: &Theme) -> TextAreaColors {
+    let mut colors = TextAreaColors::from_theme(theme);
+    colors.background = theme.surface_lowest;
+    colors
+}
+
+/// Renders a wikilink as it was written in the note.
+pub(super) fn link_written(link: &painit_core::WikiLink) -> String {
+    let mut out = link.target.clone();
+    if let Some(heading) = &link.heading {
+        out.push('#');
+        out.push_str(heading);
+    }
+    if let Some(alias) = &link.alias {
+        out.push('|');
+        out.push_str(alias);
+    }
+    out
+}
+
+/// A row label that truncates instead of widening its sidebar.
+pub(super) fn ellipsis_label(label: String) -> gpui::Div {
+    div()
+        .flex_1()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(label)
+}
+
+/// The line of the last outline entry at or above a one-based source line.
+pub(super) fn heading_at_line(outline: &[OutlineEntry], line: u32) -> Option<u32> {
+    outline
+        .iter()
+        .map(|entry| entry.line)
+        .take_while(|entry| *entry <= line)
+        .last()
+}
+
+/// Whether a property value starts with an ISO date.
+pub(super) fn looks_like_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 10
+        && bytes.iter().take(10).enumerate().all(|(index, byte)| {
+            if matches!(index, 4 | 7) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        })
+}
+
+/// The glyph a property row shows for its type.
+pub(super) fn property_icon(row: &PropertyRow) -> IconName {
+    match row.kind {
+        "tags" => IconName::Hash,
+        "list" | "object" => IconName::List,
+        "bool" => IconName::CheckCircle,
+        _ if looks_like_date(&row.value) => IconName::Calendar,
+        _ => IconName::FileText,
+    }
+}
+
+/// Returns the current Unix time in milliseconds for bookmark `ctime`.
+pub(super) fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
+/// Renders `text` with `ranges` highlighted in `color`.
+///
+/// Ranges outside the text or on a non-character boundary are dropped rather
+/// than handed to GPUI, whose debug assertions reject them.
+pub(super) fn highlighted_text(
+    text: &str,
+    ranges: &[Range<usize>],
+    color: gpui::Hsla,
+) -> AnyElement {
+    let highlights: Vec<(Range<usize>, HighlightStyle)> = ranges
+        .iter()
+        .filter(|range| {
+            range.start < range.end
+                && range.end <= text.len()
+                && text.is_char_boundary(range.start)
+                && text.is_char_boundary(range.end)
+        })
+        .map(|range| {
+            (
+                range.clone(),
+                HighlightStyle {
+                    color: Some(color),
+                    ..HighlightStyle::default()
+                },
+            )
+        })
+        .collect();
+    if highlights.is_empty() {
+        return div()
+            .child(SharedString::from(text.to_owned()))
+            .into_any_element();
+    }
+    StyledText::new(text.to_owned())
+        .with_highlights(highlights)
+        .into_any_element()
+}
+
+/// Decorates each matching palette entry with its fuzzy score once, sorts by
+/// score descending (then title ascending), and strips the scores.
+pub(super) fn rank_command_entries(query: &str, entries: Vec<PaletteEntry>) -> Vec<PaletteEntry> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return entries;
+    }
+    let mut scored: Vec<(f64, PaletteEntry)> = entries
+        .into_iter()
+        .filter_map(|entry| {
+            let title_score = fuzzy_score(trimmed, &entry.title);
+            let detail_score = fuzzy_score(trimmed, &entry.detail);
+            let best = match (title_score, detail_score) {
+                (Some(title), Some(detail)) => (title + 4.0).max(detail),
+                (Some(title), None) => title,
+                (None, Some(detail)) => detail,
+                (None, None) => return None,
+            };
+            Some((best, entry))
+        })
+        .collect();
+    scored.sort_by(|left, right| {
+        right
+            .0
+            .total_cmp(&left.0)
+            .then_with(|| left.1.title.cmp(&right.1.title))
+    });
+    scored.into_iter().map(|(_, entry)| entry).collect()
+}
+
+/// Keeps the file selection on a note that still exists, preferring the active
+/// note and then the first note when the previous selection disappeared.
+pub(super) fn resolve_file_selection(
+    selected: Option<&NoteId>,
+    active: Option<&NoteId>,
+    notes: &[NoteId],
+) -> Option<NoteId> {
+    selected
+        .filter(|note| notes.contains(note))
+        .or_else(|| active.filter(|note| notes.contains(note)))
+        .or_else(|| notes.first())
+        .cloned()
+}
+
+/// Picks a focus target that corresponds to a rendered surface.
+pub(super) fn focus_target_for_view(view: Option<ViewMode>) -> FocusTarget {
+    match view {
+        Some(ViewMode::Source) => FocusTarget::Editor,
+        Some(ViewMode::Preview) | None => FocusTarget::Workspace,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExternalKind {
+    Canvas,
+    Bases,
+    Pdf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TabDirty {
+    Clean,
+    Dirty,
+}
+
+impl TabDirty {
+    pub(super) const fn is_dirty(self) -> bool {
+        matches!(self, Self::Dirty)
+    }
+}
+
+impl From<bool> for TabDirty {
+    fn from(dirty: bool) -> Self {
+        if dirty { Self::Dirty } else { Self::Clean }
+    }
+}
+
+pub(super) fn recovery_time(created_ms: u64) -> String {
+    let millis = i64::try_from(created_ms).unwrap_or(i64::MAX);
+    chrono::DateTime::from_timestamp_millis(millis).map_or_else(
+        || format!("{created_ms} ms"),
+        |at| {
+            at.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        },
+    )
+}
+
+pub(super) fn stamp_from(at: &chrono::DateTime<chrono::Local>) -> painit_core::templates::Stamp {
+    painit_core::templates::Stamp {
+        year: i64::from(at.year()),
+        month: at.month(),
+        day: at.day(),
+        hour: at.hour(),
+        minute: at.minute(),
+        second: at.second(),
+    }
+}
+
+pub(super) fn workspace_node_value(node: &PaneNode) -> Value {
+    match node {
+        PaneNode::Leaf(pane) => {
+            let active = pane
+                .active_tab_id()
+                .and_then(|id| pane.tabs().iter().position(|tab| tab.id() == id));
+            let tabs: Vec<Value> = pane
+                .tabs()
+                .iter()
+                .map(|tab| {
+                    json!({
+                        "note": tab.note().as_str(),
+                        "title": tab.title(),
+                        "view": match tab.view() {
+                            ViewMode::Source => "source",
+                            ViewMode::Preview => "preview",
+                        },
+                    })
+                })
+                .collect();
+            json!({"type": "leaf", "active": active, "tabs": tabs})
+        }
+        PaneNode::Split(split) => json!({
+            "type": "split",
+            "axis": match split.direction {
+                SplitAxis::Horizontal => "horizontal",
+                SplitAxis::Vertical => "vertical",
+            },
+            "first": workspace_node_value(&split.first),
+            "second": workspace_node_value(&split.second),
+        }),
+    }
+}
+
+pub(super) fn restore_workspace_node(
+    workspace: &mut Workspace,
+    pane: PaneId,
+    value: &Value,
+) -> Result<(), String> {
+    let kind = value
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if kind == "split" {
+        let axis = match value.get("axis").and_then(Value::as_str) {
+            Some("horizontal") => SplitAxis::Horizontal,
+            Some("vertical") => SplitAxis::Vertical,
+            _ => return Err("Saved workspace has an invalid split axis".to_owned()),
+        };
+        workspace
+            .focus_pane(pane)
+            .map_err(|error| error.to_string())?;
+        let second = workspace
+            .split(axis, None)
+            .map_err(|error| error.to_string())?;
+        let (Some(first_value), Some(second_value)) = (value.get("first"), value.get("second"))
+        else {
+            return Err("Saved workspace split has no children".to_owned());
+        };
+        restore_workspace_node(workspace, pane, first_value)?;
+        restore_workspace_node(workspace, second, second_value)?;
+        return Ok(());
+    }
+    let Some(tabs) = value.get("tabs").and_then(Value::as_array) else {
+        return Err("Saved workspace leaf has no tabs".to_owned());
+    };
+    let mut tab_ids = Vec::new();
+    for tab in tabs {
+        let Some(note) = tab.get("note").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(note_id) = NoteId::new(note.to_owned()) else {
+            continue;
+        };
+        let title = tab
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or(note)
+            .to_owned();
+        if let Ok(tab_id) = workspace.open_note_in_pane(pane, note_id, title.clone()) {
+            if let Some(saved) = workspace.tab_mut(tab_id) {
+                saved.set_view(
+                    if tab.get("view").and_then(Value::as_str) == Some("preview") {
+                        ViewMode::Preview
+                    } else {
+                        ViewMode::Source
+                    },
+                );
+            }
+            tab_ids.push(tab_id);
+        }
+    }
+    if let Some(active) = value
+        .get("active")
+        .and_then(Value::as_u64)
+        .and_then(|index| usize::try_from(index).ok())
+        .and_then(|index| tab_ids.get(index))
+    {
+        let _already_active = workspace.activate_tab(*active);
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub(super) struct FolderTreeNode {
+    subfolders: BTreeMap<String, Self>,
+    files: Vec<FileTreeLeaf>,
+}
+
+pub(super) enum FileTreeLeaf {
+    Note {
+        path: NotePath,
+        note: NoteId,
+        title: String,
+    },
+    External {
+        path: String,
+        note: NoteId,
+        title: String,
+        canvas: bool,
+    },
+}
+
+impl FileTreeLeaf {
+    pub(super) fn title_and_path(&self) -> (&str, &str) {
+        match self {
+            Self::Note { path, title, .. } => (title.as_str(), path.as_str()),
+            Self::External { path, title, .. } => (title.as_str(), path.as_str()),
+        }
+    }
+
+    pub(super) fn cmp_natural(&self, other: &Self) -> std::cmp::Ordering {
+        let (left_title, left_path) = self.title_and_path();
+        let (right_title, right_path) = other.title_and_path();
+        natural_cmp(left_title, right_title).then_with(|| natural_cmp(left_path, right_path))
+    }
+}
+
+pub(super) fn natural_cmp(left: &str, right: &str) -> std::cmp::Ordering {
+    let mut left_rest = left;
+    let mut right_rest = right;
+
+    while !left_rest.is_empty() && !right_rest.is_empty() {
+        let left_is_digit = left_rest.as_bytes().first().is_some_and(u8::is_ascii_digit);
+        let right_is_digit = right_rest
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_digit);
+
+        if left_is_digit && right_is_digit {
+            let left_len = left_rest.bytes().take_while(u8::is_ascii_digit).count();
+            let right_len = right_rest.bytes().take_while(u8::is_ascii_digit).count();
+            let (left_run, next_left) = left_rest.split_at(left_len);
+            let (right_run, next_right) = right_rest.split_at(right_len);
+
+            let left_trimmed = left_run.trim_start_matches('0');
+            let right_trimmed = right_run.trim_start_matches('0');
+            let ordering = left_trimmed
+                .len()
+                .cmp(&right_trimmed.len())
+                .then_with(|| left_trimmed.cmp(right_trimmed))
+                .then_with(|| left_run.len().cmp(&right_run.len()));
+            if ordering != std::cmp::Ordering::Equal {
+                return ordering;
+            }
+            left_rest = next_left;
+            right_rest = next_right;
+        } else {
+            let mut left_chars = left_rest.chars();
+            let mut right_chars = right_rest.chars();
+            let Some(lc) = left_chars.next() else {
+                break;
+            };
+            let Some(rc) = right_chars.next() else {
+                break;
+            };
+            let ordering = lc.to_lowercase().cmp(rc.to_lowercase());
+            if ordering != std::cmp::Ordering::Equal {
+                return ordering;
+            }
+            left_rest = left_chars.as_str();
+            right_rest = right_chars.as_str();
+        }
+    }
+
+    left_rest
+        .len()
+        .cmp(&right_rest.len())
+        .then_with(|| left.cmp(right))
+}
+
+pub(super) fn is_hidden_vault_path(path: &str) -> bool {
+    path.split('/').any(|segment| segment.starts_with('.'))
+}
+
+pub(super) fn collect_ancestor_folders(dir_path: &str, out: &mut BTreeSet<String>) {
+    let mut prefix = String::new();
+    for segment in dir_path
+        .replace('\\', "/")
+        .split('/')
+        .filter(|part| !part.is_empty())
+    {
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(segment);
+        out.insert(prefix.clone());
+    }
+}
+
+pub(super) fn ensure_folder_node<'a>(
+    root: &'a mut FolderTreeNode,
+    dir_path: &str,
+) -> &'a mut FolderTreeNode {
+    let mut current = root;
+    for segment in dir_path
+        .replace('\\', "/")
+        .split('/')
+        .filter(|part| !part.is_empty())
+    {
+        current = current.subfolders.entry(segment.to_owned()).or_default();
+    }
+    current
+}
+
+pub(super) fn flatten_folder_node(
+    node: &FolderTreeNode,
+    prefix: &str,
+    depth: usize,
+    expanded_folders: &HashSet<String>,
+    rows: &mut Vec<FileTreeRow>,
+) {
+    let mut subfolders: Vec<(&String, &FolderTreeNode)> = node.subfolders.iter().collect();
+    subfolders.sort_by(|(left, _), (right, _)| natural_cmp(left, right));
+    for (name, child) in subfolders {
+        let folder_path = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        let collapsed = !expanded_folders.contains(&folder_path);
+        rows.push(FileTreeRow::Directory {
+            path: folder_path.clone(),
+            name: name.clone(),
+            depth,
+            collapsed,
+        });
+        if !collapsed {
+            flatten_folder_node(child, &folder_path, depth + 1, expanded_folders, rows);
+        }
+    }
+    let mut files: Vec<&FileTreeLeaf> = node.files.iter().collect();
+    files.sort_by(|left, right| left.cmp_natural(right));
+    for leaf in files {
+        rows.push(match leaf {
+            FileTreeLeaf::Note { path, note, title } => FileTreeRow::Note {
+                path: path.clone(),
+                note: note.clone(),
+                title: title.clone(),
+                depth,
+            },
+            FileTreeLeaf::External {
+                path,
+                note,
+                title,
+                canvas,
+            } => FileTreeRow::External {
+                path: path.clone(),
+                note: note.clone(),
+                title: title.clone(),
+                canvas: *canvas,
+                depth,
+            },
+        });
+    }
+}
+
+pub(super) fn build_file_tree_rows(
+    notes: impl IntoIterator<Item = (NotePath, NoteId, String)>,
+    externals: impl IntoIterator<Item = (String, NoteId, String, bool)>,
+    created_folders: &BTreeSet<String>,
+    expanded_folders: &HashSet<String>,
+) -> Vec<FileTreeRow> {
+    let mut root = FolderTreeNode::default();
+    for (path, note, title) in notes {
+        if is_hidden_vault_path(path.as_str()) {
+            continue;
+        }
+        let parent = path.parent().unwrap_or_default().to_owned();
+        ensure_folder_node(&mut root, &parent)
+            .files
+            .push(FileTreeLeaf::Note { path, note, title });
+    }
+    for (path, note, title, canvas) in externals {
+        if is_hidden_vault_path(&path) {
+            continue;
+        }
+        let parent = std::path::Path::new(&path)
+            .parent()
+            .map(|dir| dir.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        ensure_folder_node(&mut root, &parent)
+            .files
+            .push(FileTreeLeaf::External {
+                path,
+                note,
+                title,
+                canvas,
+            });
+    }
+    for folder in created_folders {
+        if is_hidden_vault_path(folder) {
+            continue;
+        }
+        let _ = ensure_folder_node(&mut root, folder);
+    }
+    let mut rows = Vec::new();
+    flatten_folder_node(&root, "", 0, expanded_folders, &mut rows);
+    rows
+}
+
+pub(super) fn external_kind(path: &std::path::Path) -> Option<ExternalKind> {
+    if crate::canvas_view::handles(path) {
+        Some(ExternalKind::Canvas)
+    } else if crate::bases_view::handles(path) {
+        Some(ExternalKind::Bases)
+    } else if crate::rich::pdf_view::handles(path) {
+        Some(ExternalKind::Pdf)
+    } else {
+        None
+    }
+}
+
+pub(super) fn remap_folder_entry(
+    entry: &str,
+    from_norm: &str,
+    to_norm: &str,
+    from_prefix: &str,
+    to_prefix: &str,
+) -> String {
+    if entry == from_norm {
+        to_norm.to_owned()
+    } else if let Some(rest) = entry.strip_prefix(from_prefix) {
+        format!("{to_prefix}{rest}")
+    } else {
+        entry.to_owned()
+    }
+}
+
+pub(super) fn remap_folder_note_id(
+    note: &NoteId,
+    from_prefix: &str,
+    to_prefix: &str,
+) -> Option<NoteId> {
+    let rest = note.as_str().strip_prefix(from_prefix)?;
+    NoteId::new(format!("{to_prefix}{rest}")).ok()
+}
+
+pub(super) fn remap_note_map<V>(map: &mut HashMap<NoteId, V>, from_prefix: &str, to_prefix: &str) {
+    let entries: Vec<(NoteId, V)> = map
+        .drain()
+        .map(|(note_id, value)| {
+            let next_id = remap_folder_note_id(&note_id, from_prefix, to_prefix).unwrap_or(note_id);
+            (next_id, value)
+        })
+        .collect();
+    map.extend(entries);
+}
+
+/// Resolves an inline folder rename input into a new vault-relative folder path.
+pub(super) fn resolve_inline_folder_target(current_path: &str, input: &str) -> Option<String> {
+    let current = current_path.trim().trim_matches('/');
+    let trimmed = input.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let target = if trimmed.contains('/') {
+        trimmed.to_owned()
+    } else {
+        current.rsplit_once('/').map_or_else(
+            || trimmed.to_owned(),
+            |(parent, _)| format!("{parent}/{trimmed}"),
+        )
+    };
+    if target == current {
+        return None;
+    }
+    Some(target)
+}
+
+/// Returns the focus target that keeps an open overlay keyboard-modal.
+pub(super) fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
+    match overlay {
+        Overlay::None => None,
+        Overlay::Welcome => Some(FocusTarget::Welcome),
+        Overlay::Palette(_) => Some(FocusTarget::Palette),
+        Overlay::Graph => Some(FocusTarget::Graph),
+        Overlay::Settings => Some(FocusTarget::Settings),
+        Overlay::Conflict => Some(FocusTarget::Conflict),
+        Overlay::ConfirmUnsaved(_) => Some(FocusTarget::ConfirmUnsaved),
+        Overlay::Dialog(_) => Some(FocusTarget::Dialog),
+        Overlay::CreateLink(_)
+        | Overlay::FileMenu { .. }
+        | Overlay::SidebarMenu { .. }
+        | Overlay::ConfirmDelete(_)
+        | Overlay::ConfirmDeleteFolder(_)
+        | Overlay::Recovery
+        | Overlay::Help => Some(FocusTarget::Workspace),
+        Overlay::Slides => Some(FocusTarget::Slides),
+    }
+}
