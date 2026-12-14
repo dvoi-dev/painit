@@ -107,16 +107,7 @@ fn run() -> anyhow::Result<()> {
     }
 
     let metadata = painit_core::AppMetadata::current();
-    let platform_paths = painit_platform::PlatformPaths::detect()
-        .context("failed to resolve OS-standard application directories")?;
-    let plugin_host = painit_plugin_host::PluginHost::new()
-        .context("failed to initialize the WebAssembly plugin runtime")?;
-    let config_dir = platform_paths
-        .config_dir()
-        .context("failed to resolve the configuration directory")?;
-    let global_plugins = plugin_root(platform_paths, &config_dir);
-    let desktop = Arc::new(DesktopBackend::new(plugin_host, global_plugins));
-    let backend: Arc<dyn UiBackend> = desktop;
+    let (config_dir, backend) = build_backend()?;
 
     #[cfg(unix)]
     let server = if options.single_instance() {
@@ -190,6 +181,29 @@ fn write_stdout(text: &str) -> anyhow::Result<()> {
     stdout.write_all(text.as_bytes())?;
     stdout.flush()?;
     Ok(())
+}
+
+fn build_backend() -> anyhow::Result<(PathBuf, Arc<dyn UiBackend>)> {
+    let platform_paths = painit_platform::PlatformPaths::detect()
+        .context("failed to resolve OS-standard application directories")?;
+    let plugin_host = painit_plugin_host::PluginHost::new()
+        .context("failed to initialize the WebAssembly plugin runtime")?;
+    let config_dir = platform_paths
+        .config_dir()
+        .context("failed to resolve the configuration directory")?;
+    let index_cache = match painit_platform::IndexCacheStore::from_platform_paths(&platform_paths) {
+        Ok(store) => Some(store),
+        Err(error) => {
+            tracing::warn!(%error, "persistent index cache disabled; cache directory unavailable");
+            None
+        }
+    };
+    let global_plugins = plugin_root(platform_paths, &config_dir);
+    let mut desktop = DesktopBackend::new(plugin_host, global_plugins);
+    if let Some(store) = index_cache {
+        desktop = desktop.with_index_cache(store);
+    }
+    Ok((config_dir, Arc::new(desktop)))
 }
 
 /// Resolves the user-global plugin directory.

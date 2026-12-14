@@ -2,7 +2,6 @@
 
 Features and work still to come, in no particular order. Remove an entry in the PR that finishes it.
 
-- Persistent index cache for faster startup on large vaults (needs an ADR)
 - Paste and drop images into notes
 - Auto-close brackets and Markdown syntax while typing (the settings exist, the behavior does not)
 - Keyboard navigation in the backlinks and tags panels

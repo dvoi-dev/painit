@@ -8,6 +8,8 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
+use serde::{Deserialize, Serialize};
+
 use crate::frontmatter::{Frontmatter, parse_yaml, split_document};
 
 /// Maximum number of consecutive `#` characters recognized as a heading.
@@ -74,7 +76,7 @@ pub struct Heading {
 }
 
 /// Byte span of a construct within its original source line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkSpan {
     /// Inclusive byte offset where the construct starts.
     pub start: usize,
@@ -83,7 +85,7 @@ pub struct LinkSpan {
 }
 
 /// A parsed `[[wikilink]]` or `![[embed]]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WikiLink {
     /// Raw link target as typed, trimmed but still including any `.md` suffix.
     pub target: String,

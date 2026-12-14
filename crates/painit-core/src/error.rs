@@ -89,6 +89,62 @@ pub enum IndexError {
     },
 }
 
+/// Errors raised while encoding or decoding a persisted vault index cache.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum IndexCacheError {
+    /// The encoded cache file exceeds the configured byte limit.
+    #[error("index cache size {size} bytes exceeds limit of {max} bytes")]
+    TooLarge {
+        /// Observed or declared cache size in bytes.
+        size: usize,
+        /// Maximum supported cache size in bytes.
+        max: usize,
+    },
+    /// The cache header or payload ended before the expected byte length.
+    #[error("index cache header or payload is truncated")]
+    Truncated,
+    /// The cache file does not begin with the expected magic bytes.
+    #[error("index cache magic header is invalid")]
+    InvalidMagic,
+    /// The cache file uses an unsupported binary framing version.
+    #[error("unsupported index cache format version {found}; expected {supported}")]
+    UnsupportedFormatVersion {
+        /// Format version stored in the cache header.
+        found: u32,
+        /// Format version supported by this build.
+        supported: u32,
+    },
+    /// The cache file was built by an incompatible Markdown/frontmatter parser.
+    #[error("index cache parser version {found} does not match {supported}")]
+    ParserVersionMismatch {
+        /// Parser version stored in the cache header.
+        found: u32,
+        /// Parser version required by this build.
+        supported: u32,
+    },
+    /// The SHA-256 payload checksum stored in the header did not match.
+    #[error("index cache checksum verification failed")]
+    ChecksumMismatch,
+    /// The decoded snapshot contained more than one record for the same note path.
+    #[error("index cache contains duplicate note path `{path}`")]
+    DuplicatePath {
+        /// Duplicated vault-relative path.
+        path: String,
+    },
+    /// Encoding the cache snapshot failed.
+    #[error("failed to encode index cache: {message}")]
+    Encode {
+        /// Underlying serializer failure message.
+        message: String,
+    },
+    /// Decoding the cache snapshot failed.
+    #[error("failed to decode index cache: {message}")]
+    Decode {
+        /// Underlying deserializer failure message.
+        message: String,
+    },
+}
+
 /// Errors raised by workspace tab and pane operations.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum WorkspaceError {

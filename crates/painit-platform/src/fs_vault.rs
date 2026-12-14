@@ -16,13 +16,14 @@
 //! [`VaultError::Io`] when an entry could not be read, so trait-only callers
 //! cannot mistake unreadable notes for deletions.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use painit_core::{
-    ContentDigest, NoteContent, NoteFileMetadata, NotePath, VaultError, VaultScanner, VaultStorage,
+    ContentDigest, FileFingerprint, NoteContent, NoteFileMetadata, NotePath, ScannedNote,
+    VaultError, VaultScanner, VaultStorage,
 };
 use tracing::warn;
 
@@ -323,6 +324,7 @@ impl FileDiagnostic {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScanReport {
     notes: Vec<NotePath>,
+    note_fingerprints: BTreeMap<NotePath, FileFingerprint>,
     attachments: Vec<String>,
     diagnostics: Vec<FileDiagnostic>,
 }
@@ -332,6 +334,18 @@ impl ScanReport {
     #[must_use]
     pub fn notes(&self) -> &[NotePath] {
         &self.notes
+    }
+
+    /// Returns discovered Markdown notes paired with any stat fingerprint observed during scanning.
+    #[must_use]
+    pub fn scanned_notes(&self) -> Vec<ScannedNote> {
+        self.notes
+            .iter()
+            .map(|path| ScannedNote {
+                path: path.clone(),
+                fingerprint: self.note_fingerprints.get(path).copied(),
+            })
+            .collect()
     }
 
     /// Returns the discovered non-Markdown attachments in deterministic path order.
@@ -643,7 +657,21 @@ impl FsVault {
         };
         if is_markdown {
             match NotePath::parse(relative) {
-                Ok(note) => report.notes.push(note),
+                Ok(note) => {
+                    if !is_symlink
+                        && let Ok(metadata) = entry.metadata()
+                        && metadata.is_file()
+                    {
+                        report.note_fingerprints.insert(
+                            note.clone(),
+                            FileFingerprint::from_system_time(
+                                metadata.len(),
+                                metadata.modified().ok(),
+                            ),
+                        );
+                    }
+                    report.notes.push(note);
+                }
                 Err(error) => {
                     report.diagnostics.push(FileDiagnostic::new(
                         path,
@@ -671,40 +699,69 @@ impl FsVault {
     /// [`VaultError::Io`] when the root or a subdirectory cannot be read.
     pub fn scan_with_attachments(&self) -> Result<(Vec<NotePath>, Vec<String>), VaultError> {
         let report = self.scan_report()?;
-        let mut blocking = None;
-        for diagnostic in report.diagnostics() {
-            warn!(
-                path = %diagnostic.path().display(),
-                kind = diagnostic.kind().label(),
-                message = diagnostic.message(),
-                "vault scan diagnostic"
-            );
-            if blocking.is_none()
-                && matches!(
-                    diagnostic.kind(),
-                    FileDiagnosticKind::PermissionDenied
-                        | FileDiagnosticKind::Io
-                        | FileDiagnosticKind::SymlinkLoop
-                        | FileDiagnosticKind::DepthLimit
-                )
-            {
-                blocking = Some((
-                    diagnostic.path().to_path_buf(),
-                    diagnostic.kind(),
-                    diagnostic.message().to_owned(),
-                ));
-            }
-        }
-        if let Some((path, kind, message)) = blocking {
-            return Err(VaultError::Io(io::Error::other(format!(
-                "vault scan could not fully read `{}` ({}): {message}; use `FsVault::scan_report` for partial results",
-                path.display(),
-                kind.label()
-            ))));
-        }
+        check_scan_diagnostics(&report)?;
         let (notes, attachments, _) = report.into_scan_parts();
         Ok((notes, attachments))
     }
+
+    /// Scans the vault for Markdown notes with stat fingerprints and non-Markdown attachments.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::NotFound`] when the vault root disappeared and
+    /// [`VaultError::Io`] when the root or a subdirectory cannot be read.
+    pub fn scan_with_fingerprints(&self) -> Result<(Vec<ScannedNote>, Vec<String>), VaultError> {
+        let report = self.scan_report()?;
+        check_scan_diagnostics(&report)?;
+        let scanned = report.scanned_notes();
+        let (_, attachments, _) = report.into_scan_parts();
+        Ok((scanned, attachments))
+    }
+
+    /// Reads only `(len, modified)` metadata for `path` without hashing file bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::NotFound`] when the note does not exist and
+    /// [`VaultError::Io`] when metadata cannot be read or `path` is a symlink.
+    pub fn note_fingerprint(&self, path: &NotePath) -> Result<FileFingerprint, VaultError> {
+        storage_fingerprint(self.root(), path)
+    }
+}
+
+fn check_scan_diagnostics(report: &ScanReport) -> Result<(), VaultError> {
+    let mut blocking = None;
+    for diagnostic in report.diagnostics() {
+        warn!(
+            path = %diagnostic.path().display(),
+            kind = diagnostic.kind().label(),
+            message = diagnostic.message(),
+            "vault scan diagnostic"
+        );
+        if blocking.is_none()
+            && matches!(
+                diagnostic.kind(),
+                FileDiagnosticKind::PermissionDenied
+                    | FileDiagnosticKind::Io
+                    | FileDiagnosticKind::SymlinkLoop
+                    | FileDiagnosticKind::DepthLimit
+            )
+        {
+            blocking = Some((
+                diagnostic.path().to_path_buf(),
+                diagnostic.kind(),
+                diagnostic.message().to_owned(),
+            ));
+        }
+    }
+    if let Some((path, kind, message)) = blocking {
+        return Err(VaultError::Io(io::Error::other(format!(
+            "vault scan could not fully read `{}` ({}): {message}; use `FsVault::scan_report` for partial results",
+            path.display(),
+            kind.label()
+        ))));
+    }
+    Ok(())
 }
 
 impl VaultScanner for FsVault {
@@ -765,7 +822,7 @@ mod unix_fs {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use painit_core::{ContentDigest, NoteFileMetadata, NotePath, VaultError};
+    use painit_core::{ContentDigest, FileFingerprint, NoteFileMetadata, NotePath, VaultError};
     use rustix::fs::{
         AtFlags, FileType, Mode, OFlags, RenameFlags, fchmod, fsync, mkdirat, open, openat,
         renameat, renameat_with, statat, unlinkat,
@@ -1046,6 +1103,26 @@ mod unix_fs {
         })
     }
 
+    pub(super) fn storage_fingerprint(
+        root: &Path,
+        path: &NotePath,
+    ) -> Result<FileFingerprint, VaultError> {
+        let target = target_path(root, path);
+        let (parent, file_name) = open_parent(root, path, DirOpenMode::ExistingOnly)?;
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let descriptor = openat(&parent, file_name.as_str(), flags, Mode::empty())
+            .map_err(|error| vault_error(&target, error))?;
+        let file = File::from(descriptor);
+        let metadata = file.metadata().map_err(VaultError::Io)?;
+        if !metadata.is_file() {
+            return Err(wrong_file_type(&target));
+        }
+        Ok(FileFingerprint::from_system_time(
+            metadata.len(),
+            metadata.modified().ok(),
+        ))
+    }
+
     pub(super) fn ensure_layout_directories(root: &Path) -> Result<(), PlatformError> {
         let mut current = open(root, DIR_FLAGS, Mode::empty())
             .map_err(|error| PlatformError::io("open vault root", &io::Error::from(error)))?;
@@ -1147,8 +1224,8 @@ mod unix_fs {
 
 #[cfg(unix)]
 use unix_fs::{
-    ensure_layout_directories, storage_metadata, storage_read, storage_remove, storage_rename,
-    storage_write,
+    ensure_layout_directories, storage_fingerprint, storage_metadata, storage_read, storage_remove,
+    storage_rename, storage_write,
 };
 
 #[cfg(not(unix))]
@@ -1157,7 +1234,7 @@ mod portable_fs {
     use std::io::{self, Read as _, Write as _};
     use std::path::{Path, PathBuf};
 
-    use painit_core::{ContentDigest, NoteFileMetadata, NotePath, VaultError};
+    use painit_core::{ContentDigest, FileFingerprint, NoteFileMetadata, NotePath, VaultError};
     use tempfile::Builder;
 
     use super::DirOpenMode;
@@ -1350,6 +1427,29 @@ mod portable_fs {
         })
     }
 
+    pub(super) fn storage_fingerprint(
+        root: &Path,
+        path: &NotePath,
+    ) -> Result<FileFingerprint, VaultError> {
+        let target = target_path(root, path);
+        verify_inside(root, &target, DirOpenMode::ExistingOnly)?;
+        let metadata = fs::symlink_metadata(&target)
+            .map_err(|error| super::vault_io_for_path(target.clone(), error))?;
+        if metadata.file_type().is_symlink() {
+            return Err(permission_denied(
+                &target,
+                "is a symlink and is not allowed",
+            ));
+        }
+        if !metadata.is_file() {
+            return Err(wrong_file_type(&target));
+        }
+        Ok(FileFingerprint::from_system_time(
+            metadata.len(),
+            metadata.modified().ok(),
+        ))
+    }
+
     pub(super) fn ensure_layout_directories(root: &Path) -> Result<(), PlatformError> {
         ensure_directory_inside(root, &[".painit"])
             .and_then(|()| ensure_directory_inside(root, &[".painit", "plugins"]))
@@ -1406,8 +1506,8 @@ mod portable_fs {
 
 #[cfg(not(unix))]
 use portable_fs::{
-    ensure_layout_directories, storage_metadata, storage_read, storage_remove, storage_rename,
-    storage_write,
+    ensure_layout_directories, storage_fingerprint, storage_metadata, storage_read, storage_remove,
+    storage_rename, storage_write,
 };
 
 /// Creates a folder inside a vault, rejecting absolute paths, traversal, and
@@ -1797,5 +1897,53 @@ mod tests {
             rename_folder(root, "archive/projects", "archive/projects/nested"),
             Err(crate::PlatformError::VaultPathEscape { .. })
         ));
+    }
+
+    #[test]
+    fn scan_with_fingerprints_and_note_fingerprint_handle_regular_and_symlinked_notes() {
+        let directory = TempDir::new().expect("temporary vault");
+        let root = directory.path();
+        fs::write(root.join("alpha.md"), "# Alpha\n").expect("write alpha");
+        fs::write(root.join("pic.png"), "png").expect("write attachment");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(root.join("alpha.md"), root.join("alias.md")).expect("symlink note");
+        }
+
+        let vault = FsVault::new(root).expect("open vault");
+        let (scanned, attachments) = vault
+            .scan_with_fingerprints()
+            .expect("scan with fingerprints");
+        assert_eq!(attachments, vec!["pic.png".to_owned()]);
+
+        let alpha = note("alpha.md");
+        let alpha_entry = scanned
+            .iter()
+            .find(|item| item.path == alpha)
+            .expect("alpha scanned");
+        let scanned_fp = alpha_entry.fingerprint.expect("alpha fingerprint");
+        assert!(scanned_fp.has_timestamp());
+        assert_eq!(scanned_fp.len, 8);
+
+        let direct_fp = vault.note_fingerprint(&alpha).expect("direct fingerprint");
+        assert_eq!(direct_fp, scanned_fp);
+
+        assert!(matches!(
+            vault.note_fingerprint(&note("missing.md")),
+            Err(painit_core::VaultError::NotFound { .. })
+        ));
+
+        #[cfg(unix)]
+        {
+            let alias = note("alias.md");
+            let alias_entry = scanned
+                .iter()
+                .find(|item| item.path == alias)
+                .expect("symlinked note still appears in scan");
+            assert_eq!(alias_entry.fingerprint, None);
+            assert!(vault.note_fingerprint(&alias).is_err());
+        }
     }
 }

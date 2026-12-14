@@ -104,6 +104,8 @@ model are preserved when it saves.
 | `file-recovery.json` | Local snapshot interval and retention |
 | `workspaces.json` | Saved workspace layouts |
 
+Derived index caches live outside the vault in your OS cache directory so `.painit/` stays clean for Git and file sync; deleting the cache directory is safe because painit rebuilds it automatically on the next open.
+
 Common `app.json` keys include `vimMode`, `livePreview`,
 `defaultViewMode` (`source` or `preview`), `showLineNumber`,
 `showIndentGuide`, `foldHeading`, `foldIndent`, `readableLineLength`,

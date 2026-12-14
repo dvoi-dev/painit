@@ -15,6 +15,7 @@
 pub mod desktop_env;
 pub mod error;
 pub mod fs_vault;
+pub mod index_cache;
 pub mod paths;
 pub mod recovery;
 pub mod vault_config;
@@ -29,6 +30,7 @@ pub use fs_vault::{
     FileDiagnostic, FileDiagnosticKind, FsVault, ScanReport, VaultLayout, create_folder,
     delete_folder, rename_folder,
 };
+pub use index_cache::IndexCacheStore;
 pub use paths::PlatformPaths;
 pub use recovery::{
     RecoverySnapshot, clear_snapshots, delete_snapshot, list_snapshots, read_snapshot,

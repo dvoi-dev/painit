@@ -13,16 +13,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
 
 use painit_core::VaultStorage as _;
 use painit_core::{
-    CapabilitySet, ContentDigest, NoteContent, NoteFileMetadata, NoteId, NotePath, PluginId,
-    SplitAxis, Tab, UiEvent, UiPanel, VaultChange, VaultChangeBatch,
+    CacheLoadStats, CapabilitySet, ContentDigest, FileFingerprint, FullTextQuery,
+    IndexCacheSnapshot, NoteContent, NoteFileMetadata, NoteId, NotePath, PluginId, SplitAxis, Tab,
+    UiEvent, UiPanel, VaultChange, VaultChangeBatch,
 };
-use painit_platform::{FsVault, VaultLayout};
+use painit_platform::{FsVault, IndexCacheStore, VaultLayout};
 use painit_ui::backend::{
     BackendError, ChangeFeed, PluginCatalog, PluginSummary, PluginTier, PluginToggle,
-    ThemeDefinition, UiBackend, VaultScan,
+    ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan,
 };
 use painit_ui::session::{
     ConflictKind, ConflictResolution, SaveMode, SaveOutcome, Session, SessionError, VaultCacheKey,
@@ -1029,4 +1031,360 @@ fn load_vault_and_resync_register_and_reconcile_attachments() {
 
     let updated: Vec<&str> = session.index().expect("index").attachments().collect();
     assert_eq!(updated, vec!["Assets/diagram.png", "Views/reading.base"]);
+}
+
+#[derive(Debug)]
+struct CountingCacheBackend {
+    store: IndexCacheStore,
+    read_calls: AtomicUsize,
+    save_calls: AtomicUsize,
+    load_errors: AtomicUsize,
+}
+
+impl CountingCacheBackend {
+    fn new(cache_dir: &Path) -> Self {
+        Self {
+            store: IndexCacheStore::new(cache_dir.to_path_buf()),
+            read_calls: AtomicUsize::new(0),
+            save_calls: AtomicUsize::new(0),
+            load_errors: AtomicUsize::new(0),
+        }
+    }
+
+    fn reset_counts(&self) {
+        self.read_calls.store(0, Ordering::SeqCst);
+        self.save_calls.store(0, Ordering::SeqCst);
+        self.load_errors.store(0, Ordering::SeqCst);
+    }
+}
+
+impl UiBackend for CountingCacheBackend {
+    fn create_vault(&self, root: &Path) -> Result<(), BackendError> {
+        TestBackend.create_vault(root)
+    }
+
+    fn scan_vault(&self, root: &Path) -> Result<Vec<NotePath>, BackendError> {
+        TestBackend.scan_vault(root)
+    }
+
+    fn scan_vault_entries(&self, root: &Path) -> Result<VaultScan, BackendError> {
+        TestBackend.scan_vault_entries(root)
+    }
+
+    fn scan_vault_fingerprints(&self, root: &Path) -> Result<VaultFingerprintScan, BackendError> {
+        let vault = FsVault::new(root).map_err(|error| platform_error(&error))?;
+        let (notes, attachments) = vault.scan_with_fingerprints().map_err(BackendError::from)?;
+        Ok(VaultFingerprintScan { notes, attachments })
+    }
+
+    fn load_index_cache(&self, root: &Path) -> Option<IndexCacheSnapshot> {
+        self.store.load(root).unwrap_or_else(|_| {
+            self.load_errors.fetch_add(1, Ordering::SeqCst);
+            None
+        })
+    }
+
+    fn save_index_cache(
+        &self,
+        root: &Path,
+        snapshot: &IndexCacheSnapshot,
+    ) -> Result<(), BackendError> {
+        self.save_calls.fetch_add(1, Ordering::SeqCst);
+        let needs_hydration = snapshot
+            .notes
+            .iter()
+            .any(|entry| !entry.fingerprint.has_timestamp());
+        if !needs_hydration {
+            return self
+                .store
+                .save(root, snapshot)
+                .map_err(|error| platform_error(&error));
+        }
+        let vault = FsVault::new(root).map_err(|error| platform_error(&error))?;
+        let mut hydrated = snapshot.clone();
+        for entry in &mut hydrated.notes {
+            if !entry.fingerprint.has_timestamp()
+                && let Ok(meta) = vault.metadata(&entry.path)
+                && meta.digest == entry.digest
+            {
+                entry.fingerprint = FileFingerprint::from_system_time(meta.len, meta.modified);
+            }
+        }
+        self.store
+            .save(root, &hydrated)
+            .map_err(|error| platform_error(&error))
+    }
+
+    fn read_note(&self, root: &Path, path: &NotePath) -> Result<NoteContent, BackendError> {
+        self.read_calls.fetch_add(1, Ordering::SeqCst);
+        TestBackend.read_note(root, path)
+    }
+
+    fn write_note(
+        &self,
+        root: &Path,
+        path: &NotePath,
+        content: &NoteContent,
+    ) -> Result<ContentDigest, BackendError> {
+        TestBackend.write_note(root, path, content)
+    }
+
+    fn rename_note(&self, root: &Path, from: &NotePath, to: &NotePath) -> Result<(), BackendError> {
+        TestBackend.rename_note(root, from, to)
+    }
+
+    fn remove_note(&self, root: &Path, path: &NotePath) -> Result<(), BackendError> {
+        TestBackend.remove_note(root, path)
+    }
+
+    fn note_metadata(
+        &self,
+        root: &Path,
+        path: &NotePath,
+    ) -> Result<Option<NoteFileMetadata>, BackendError> {
+        TestBackend.note_metadata(root, path)
+    }
+
+    fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, BackendError> {
+        Ok(Arc::new(NoopFeed))
+    }
+
+    fn plugin_roots(&self, vault_root: Option<&Path>) -> Vec<PathBuf> {
+        TestBackend.plugin_roots(vault_root)
+    }
+
+    fn discover_plugins(&self, roots: &[PathBuf]) -> PluginCatalog {
+        TestBackend.discover_plugins(roots)
+    }
+
+    fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), BackendError> {
+        TestBackend.set_plugin_enabled(id, toggle)
+    }
+
+    fn run_plugin_command(
+        &self,
+        id: &PluginId,
+        command: &painit_core::CommandId,
+    ) -> Result<(), BackendError> {
+        TestBackend.run_plugin_command(id, command)
+    }
+
+    fn render_plugin_panel(&self, id: &PluginId) -> Result<UiPanel, BackendError> {
+        TestBackend.render_plugin_panel(id)
+    }
+
+    fn dispatch_plugin_event(&self, id: &PluginId, event: &UiEvent) -> Result<(), BackendError> {
+        TestBackend.dispatch_plugin_event(id, event)
+    }
+
+    fn theme_for(&self, id: &PluginId) -> Result<ThemeDefinition, BackendError> {
+        TestBackend.theme_for(id)
+    }
+}
+
+#[test]
+fn persistent_index_cache_cold_warm_and_search_work_without_rereading_notes() {
+    let (vault_dir, _) = fixture_vault();
+    let cache_dir = TempDir::new().expect("cache dir");
+    let backend = Arc::new(CountingCacheBackend::new(cache_dir.path()));
+    let backend_dyn: Arc<dyn UiBackend> = backend.clone();
+    let alpha = NoteId::new("alpha.md").expect("alpha id");
+
+    let cold = load_vault(backend_dyn.as_ref(), vault_dir.path().to_path_buf()).expect("cold load");
+    assert_eq!(
+        cold.cache_stats,
+        CacheLoadStats {
+            stat_hits: 0,
+            digest_hits: 0,
+            parsed: 2,
+            removed: 0,
+        }
+    );
+    assert_eq!(backend.read_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(backend.save_calls.load(Ordering::SeqCst), 1);
+
+    let mut cold_session = Session::new(Arc::clone(&backend_dyn));
+    cold_session.apply_snapshot(cold).expect("apply cold");
+    let cold_hits = cold_session.search_full_text(&FullTextQuery::new("tag"));
+    let cold_backlinks = cold_session.backlinks(&alpha);
+    let cold_tags = cold_session.tags();
+    assert_eq!(cold_hits.len(), 1);
+    assert_eq!(cold_backlinks.len(), 2);
+    assert_eq!(cold_tags.len(), 1);
+
+    backend.reset_counts();
+    let warm = load_vault(backend_dyn.as_ref(), vault_dir.path().to_path_buf()).expect("warm load");
+    assert_eq!(
+        warm.cache_stats,
+        CacheLoadStats {
+            stat_hits: 2,
+            digest_hits: 0,
+            parsed: 0,
+            removed: 0,
+        }
+    );
+    assert_eq!(backend.read_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(backend.save_calls.load(Ordering::SeqCst), 0);
+    assert!(warm.index.generation() > 0);
+
+    let mut warm_session = Session::new(Arc::clone(&backend_dyn));
+    warm_session.apply_snapshot(warm).expect("apply warm");
+    assert_eq!(
+        warm_session.search_full_text(&FullTextQuery::new("tag")),
+        cold_hits
+    );
+    assert_eq!(warm_session.backlinks(&alpha), cold_backlinks);
+    assert_eq!(warm_session.tags(), cold_tags);
+}
+
+#[test]
+fn persistent_index_cache_reconciles_external_modify_add_delete_and_touch() {
+    let (vault_dir, _) = fixture_vault();
+    fs::write(
+        vault_dir.path().join("keep.md"),
+        "# Keep\n\nUnchanged note.\n",
+    )
+    .expect("write keep");
+    fs::write(
+        vault_dir.path().join("gamma.md"),
+        "# Gamma\n\nWill be deleted externally.\n",
+    )
+    .expect("write gamma");
+
+    let cache_dir = TempDir::new().expect("cache dir");
+    let backend = Arc::new(CountingCacheBackend::new(cache_dir.path()));
+    let backend_dyn: Arc<dyn UiBackend> = backend.clone();
+
+    let cold = load_vault(backend_dyn.as_ref(), vault_dir.path().to_path_buf()).expect("cold load");
+    assert_eq!(cold.cache_stats.parsed, 4);
+    assert_eq!(backend.read_calls.load(Ordering::SeqCst), 4);
+    assert_eq!(backend.save_calls.load(Ordering::SeqCst), 1);
+
+    // Touch alpha without changing bytes -> digest hit on reload.
+    let alpha_file = fs::OpenOptions::new()
+        .write(true)
+        .open(vault_dir.path().join("alpha.md"))
+        .expect("open alpha for mtime update");
+    let past = SystemTime::now()
+        .checked_sub(Duration::from_secs(3600))
+        .expect("past timestamp");
+    alpha_file.set_modified(past).expect("set modified time");
+    drop(alpha_file);
+
+    // Modify beta, add delta, remove gamma; keep.md remains untouched.
+    fs::write(
+        vault_dir.path().join("beta.md"),
+        "# Beta Updated\n\nNow links to [[keep]] and [[delta]].\n",
+    )
+    .expect("rewrite beta");
+    fs::write(
+        vault_dir.path().join("delta.md"),
+        "# Delta\n\nFreshly created with #fresh.\n",
+    )
+    .expect("write delta");
+    fs::remove_file(vault_dir.path().join("gamma.md")).expect("remove gamma");
+
+    backend.reset_counts();
+    let reloaded =
+        load_vault(backend_dyn.as_ref(), vault_dir.path().to_path_buf()).expect("reload");
+    assert_eq!(
+        reloaded.cache_stats,
+        CacheLoadStats {
+            stat_hits: 1,
+            digest_hits: 1,
+            parsed: 2,
+            removed: 1,
+        }
+    );
+    assert_eq!(backend.read_calls.load(Ordering::SeqCst), 3);
+    assert_eq!(backend.save_calls.load(Ordering::SeqCst), 1);
+
+    let delta = NoteId::new("delta.md").expect("delta id");
+    let beta = NoteId::new("beta.md").expect("beta id");
+    let gamma = NoteId::new("gamma.md").expect("gamma id");
+    assert_eq!(
+        reloaded.index.note(&beta).expect("beta").title(),
+        "Beta Updated"
+    );
+    assert!(reloaded.index.contains(&delta));
+    assert!(!reloaded.index.contains(&gamma));
+
+    backend.reset_counts();
+    let third =
+        load_vault(backend_dyn.as_ref(), vault_dir.path().to_path_buf()).expect("third load");
+    assert_eq!(
+        third.cache_stats,
+        CacheLoadStats {
+            stat_hits: 4,
+            digest_hits: 0,
+            parsed: 0,
+            removed: 0,
+        }
+    );
+    assert_eq!(backend.read_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(backend.save_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn persistent_index_cache_recovers_from_corrupt_cache_and_persists_live_saves() {
+    let (vault_dir, _) = fixture_vault();
+    let cache_dir = TempDir::new().expect("cache dir");
+    let backend = Arc::new(CountingCacheBackend::new(cache_dir.path()));
+    let backend_dyn: Arc<dyn UiBackend> = backend.clone();
+    let alpha = NoteId::new("alpha.md").expect("alpha id");
+
+    let _cold =
+        load_vault(backend_dyn.as_ref(), vault_dir.path().to_path_buf()).expect("cold load");
+    let cache_file = backend.store.cache_path(vault_dir.path());
+    fs::write(&cache_file, b"corrupt-index-cache-bytes").expect("corrupt cache file");
+
+    backend.reset_counts();
+    let recovered =
+        load_vault(backend_dyn.as_ref(), vault_dir.path().to_path_buf()).expect("recover load");
+    assert_eq!(backend.load_errors.load(Ordering::SeqCst), 1);
+    assert_eq!(recovered.cache_stats.parsed, 2);
+    assert_eq!(backend.read_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(backend.save_calls.load(Ordering::SeqCst), 1);
+
+    let mut session = Session::new(Arc::clone(&backend_dyn));
+    session.apply_snapshot(recovered).expect("apply recovered");
+    let _tab = session.open_note(alpha.clone()).expect("open alpha");
+    let edited = "# Alpha\n\nSaved inside session with #live.\n";
+    session.set_note_content(&alpha, edited.to_owned());
+    let outcome = session
+        .save_note(&alpha, SaveMode::CheckConflict)
+        .expect("save alpha");
+    assert!(matches!(outcome, SaveOutcome::Saved(_)));
+
+    let (root, _generation, snapshot) = session
+        .index_cache_snapshot()
+        .expect("session index cache snapshot");
+    backend_dyn
+        .save_index_cache(&root, &snapshot)
+        .expect("flush live save to index cache");
+
+    backend.reset_counts();
+    let reopened =
+        load_vault(backend_dyn.as_ref(), vault_dir.path().to_path_buf()).expect("reopen");
+    assert_eq!(backend.load_errors.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        reopened.cache_stats,
+        CacheLoadStats {
+            stat_hits: 2,
+            digest_hits: 0,
+            parsed: 0,
+            removed: 0,
+        }
+    );
+    assert_eq!(backend.read_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(backend.save_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        reopened
+            .index
+            .note(&alpha)
+            .expect("alpha")
+            .content()
+            .as_str(),
+        edited
+    );
 }

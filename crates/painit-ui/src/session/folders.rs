@@ -50,6 +50,7 @@ impl Session {
         {
             let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
             context.index.upsert_note(&note, &document)?;
+            context.cache_meta.remove(&note_id);
             context
                 .drafts
                 .insert(note_id.clone(), Draft::new(note.content().clone()));
@@ -115,6 +116,7 @@ impl Session {
         if let Some(context) = self.vault.as_mut() {
             for note_id in &affected_notes {
                 context.index.remove_note(note_id)?;
+                let _cache = context.cache_meta.remove(note_id);
                 let _draft = context.drafts.remove(note_id);
                 let _forgotten = context.conflicts.forget(note_id);
             }
@@ -203,6 +205,7 @@ impl Session {
         if let Some(context) = self.vault.as_mut() {
             for (old_id, _, _) in &affected_notes {
                 context.index.remove_note(old_id)?;
+                let _cache = context.cache_meta.remove(old_id);
             }
             for (old_id, new_path, raw_content) in affected_notes {
                 let note = Note::new(new_path.clone(), NoteContent::new(raw_content));
@@ -210,6 +213,7 @@ impl Session {
                 let new_id = note.id().clone();
                 let title = document.title.clone();
                 context.index.upsert_note(&note, &document)?;
+                context.cache_meta.remove(&new_id);
                 if let Some(draft) = context.drafts.remove(&old_id) {
                     context.drafts.insert(new_id.clone(), draft);
                 }
@@ -385,6 +389,8 @@ impl Session {
             context
                 .index
                 .upsert_note(&renamed_content.0, &renamed_content.1)?;
+            let _old_meta = context.cache_meta.remove(from);
+            let _new_meta = context.cache_meta.remove(&new_id);
             for update in &plan.updates {
                 if update.note == *from {
                     continue;
@@ -394,6 +400,7 @@ impl Session {
                     let note = Note::new(path, update.rewritten.clone());
                     let document = Document::parse(note.content().as_str(), note.title());
                     context.index.upsert_note(&note, &document)?;
+                    let _meta = context.cache_meta.remove(&update.note);
                     if let Some(draft) = context.drafts.get_mut(&update.note) {
                         draft.reload(update.rewritten.clone());
                     }
@@ -447,6 +454,7 @@ impl Session {
             .map_err(SessionError::Backend)?;
         if let Some(context) = self.vault.as_mut() {
             context.index.remove_note(note)?;
+            let _meta = context.cache_meta.remove(note);
             let _draft = context.drafts.remove(note);
             let _forgotten = context.conflicts.forget(note);
         }
@@ -499,6 +507,7 @@ impl Session {
         {
             let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
             context.index.upsert_note(&copied, &document)?;
+            let _meta = context.cache_meta.remove(&copied_id);
             context
                 .drafts
                 .insert(copied_id.clone(), Draft::new(copied.content().clone()));

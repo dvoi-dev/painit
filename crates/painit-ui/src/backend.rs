@@ -15,8 +15,8 @@ use painit_core::settings::{
     Hotkeys, Workspaces, ZkPrefixerConfig,
 };
 use painit_core::{
-    CapabilitySet, CommandId, ContentDigest, NoteContent, NoteFileMetadata, NotePath, PluginId,
-    UiEvent, UiPanel, VaultChangeBatch, VaultError,
+    CapabilitySet, CommandId, ContentDigest, IndexCacheSnapshot, NoteContent, NoteFileMetadata,
+    NotePath, PluginId, ScannedNote, UiEvent, UiPanel, VaultChangeBatch, VaultError,
 };
 use thiserror::Error;
 
@@ -256,6 +256,15 @@ pub struct PluginSummary {
 pub struct VaultScan {
     /// Discovered Markdown notes in deterministic path order.
     pub notes: Vec<NotePath>,
+    /// Discovered non-Markdown vault-relative attachment paths (using `/`).
+    pub attachments: Vec<String>,
+}
+
+/// Notes with stat fingerprints and non-Markdown attachments discovered by scanning a vault.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VaultFingerprintScan {
+    /// Discovered Markdown notes paired with any available stat fingerprint.
+    pub notes: Vec<ScannedNote>,
     /// Discovered non-Markdown vault-relative attachment paths (using `/`).
     pub attachments: Vec<String>,
 }
@@ -551,6 +560,47 @@ pub trait UiBackend: Send + Sync + 'static {
             notes: self.scan_vault(root)?,
             attachments: Vec::new(),
         })
+    }
+
+    /// Scans a vault for Markdown notes with stat fingerprints and attachments.
+    ///
+    /// Defaults to [`Self::scan_vault_entries`] with `fingerprint: None` so
+    /// test backends only need to implement `scan_vault`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when traversal fails.
+    fn scan_vault_fingerprints(&self, root: &Path) -> Result<VaultFingerprintScan, BackendError> {
+        let scan = self.scan_vault_entries(root)?;
+        Ok(VaultFingerprintScan {
+            notes: scan
+                .notes
+                .into_iter()
+                .map(|path| ScannedNote {
+                    path,
+                    fingerprint: None,
+                })
+                .collect(),
+            attachments: scan.attachments,
+        })
+    }
+
+    /// Loads a previously persisted index cache snapshot for `root`, if available.
+    fn load_index_cache(&self, _root: &Path) -> Option<IndexCacheSnapshot> {
+        None
+    }
+
+    /// Persists the index cache snapshot for `root`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when encoding or writing the cache fails.
+    fn save_index_cache(
+        &self,
+        _root: &Path,
+        _snapshot: &IndexCacheSnapshot,
+    ) -> Result<(), BackendError> {
+        Ok(())
     }
 
     /// Reads a note from disk.

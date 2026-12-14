@@ -55,6 +55,7 @@ impl Session {
         {
             let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
             context.index.upsert_note(&note, &document)?;
+            context.cache_meta.remove(&note_id);
             if let Some(draft) = context.drafts.get_mut(&note_id) {
                 if draft.is_modified() && draft.digest != content.digest() {
                     conflict = Some((draft.digest, content.digest()));
@@ -97,6 +98,7 @@ impl Session {
             return;
         }
         let _removed = context.index.remove_note(&note_id);
+        let _cache = context.cache_meta.remove(&note_id);
         let _draft = context.drafts.remove(&note_id);
         let _forgotten = context.conflicts.forget(&note_id);
         let tab_ids: Vec<TabId> = self
@@ -136,7 +138,9 @@ impl Session {
             return;
         };
         let _removed = context.index.remove_note(&old_id);
+        let _cache = context.cache_meta.remove(&old_id);
         let upsert = context.index.upsert_note(&note, &document);
+        context.cache_meta.remove(&new_id);
         if let Err(error) = upsert {
             update.diagnostics.push(error.to_string());
         }

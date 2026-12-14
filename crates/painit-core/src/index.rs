@@ -8,8 +8,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::IndexError;
+use crate::index_cache::{CachedNote, FileFingerprint};
 use crate::markdown::{Document, WikiLink, parse_wikilink_body};
-use crate::note::{Note, NoteContent, NoteId, NotePath};
+use crate::note::{ContentDigest, Note, NoteContent, NoteId, NotePath};
 
 /// Maximum number of characters retained in a backlink snippet.
 pub const BACKLINK_SNIPPET_CHARS: usize = 160;
@@ -121,6 +122,22 @@ impl IndexedNote {
         &self.links
     }
 
+    /// Converts this indexed entry into a serializable cache record.
+    #[must_use]
+    pub fn to_cached(&self, fingerprint: FileFingerprint, digest: ContentDigest) -> CachedNote {
+        CachedNote {
+            path: self.path.clone(),
+            fingerprint,
+            digest,
+            title: self.title.clone(),
+            aliases: self.aliases.clone(),
+            tags: self.tags.clone(),
+            headings: self.headings.clone(),
+            links: self.links.clone(),
+            content: self.content.as_str().to_owned(),
+        }
+    }
+
     /// Builds an index entry from a note and its parsed document.
     fn from_note(note: &Note, document: &Document) -> Self {
         let tags: BTreeSet<String> = document.tags.iter().map(|tag| tag.name.clone()).collect();
@@ -149,6 +166,34 @@ impl IndexedNote {
             content_lower: note.content().as_str().to_lowercase(),
             links: document.links.clone(),
             resolved: Vec::with_capacity(document.links.len()),
+        }
+    }
+
+    /// Builds an index entry from a cached note record.
+    fn from_cached(cached: &CachedNote) -> Self {
+        let id = NoteId::from_path(&cached.path);
+        let content = NoteContent::new(cached.content.clone());
+        let content_lower = content.as_str().to_lowercase();
+        let tags_lower = cached.tags.iter().map(|tag| normalize_tag(tag)).collect();
+        Self {
+            id,
+            path: cached.path.clone(),
+            path_lower: cached.path.as_str().to_lowercase(),
+            title: cached.title.clone(),
+            title_lower: cached.title.to_lowercase(),
+            aliases: cached.aliases.clone(),
+            aliases_lower: cached
+                .aliases
+                .iter()
+                .map(|alias| alias.to_lowercase())
+                .collect(),
+            tags: cached.tags.clone(),
+            tags_lower,
+            headings: cached.headings.clone(),
+            content,
+            content_lower,
+            links: cached.links.clone(),
+            resolved: Vec::with_capacity(cached.links.len()),
         }
     }
 }
@@ -367,6 +412,89 @@ impl VaultIndex {
         self.notes.get(id).map(|note| note.content.as_str())
     }
 
+    /// Builds a complete index in two phases from pre-parsed cache records.
+    ///
+    /// Phase 1 registers every note and attachment in the lookup tables.
+    /// Phase 2 resolves outgoing links and backlinks once per note, avoiding
+    /// the repeated link re-resolution churn of incremental startup inserts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError::PathConflict`] when `entries` contains two notes
+    /// claiming the same vault-relative path.
+    pub fn from_cached(entries: &[CachedNote], attachments: &[String]) -> Result<Self, IndexError> {
+        let mut index = Self::new();
+
+        for cached in entries {
+            let entry = IndexedNote::from_cached(cached);
+            if let Some(existing) = index.path_to_id.get(entry.path.as_str()) {
+                return Err(IndexError::PathConflict {
+                    path: entry.path.as_str().to_owned(),
+                    existing: existing.clone(),
+                });
+            }
+            index.add_name_keys(&entry);
+            index.add_tags(&entry);
+            index
+                .path_to_id
+                .insert(entry.path.as_str().to_owned(), entry.id.clone());
+            index.resolver.insert(entry.path.as_str());
+            index.notes.insert(entry.id.clone(), entry);
+        }
+
+        for raw_attachment in attachments {
+            if let Some(path) = index.normalize_new_attachment(raw_attachment) {
+                index.resolver.insert(&path);
+                index.attachments.insert(path);
+            }
+        }
+
+        let lookup = LinkLookup {
+            notes: &index.notes,
+            path_to_id: &index.path_to_id,
+            path_index: &index.path_index,
+            stem_index: &index.stem_index,
+            title_index: &index.title_index,
+            alias_index: &index.alias_index,
+            attachments: &index.attachments,
+            resolver: &index.resolver,
+        };
+        let mut backlinks: BTreeMap<NoteId, Vec<Backlink>> = BTreeMap::new();
+        let mut pending: BTreeMap<String, BTreeSet<NoteId>> = BTreeMap::new();
+        let mut pending_by_source: BTreeMap<NoteId, BTreeSet<String>> = BTreeMap::new();
+        let mut resolved_by_key: BTreeMap<String, BTreeSet<NoteId>> = BTreeMap::new();
+        let mut targets = BacklinkTargets {
+            backlinks: &mut backlinks,
+            pending: &mut pending,
+            pending_by_source: &mut pending_by_source,
+            resolved_by_key: &mut resolved_by_key,
+        };
+        let mut resolved_by_note = Vec::with_capacity(index.notes.len());
+        for entry in index.notes.values() {
+            let resolved = resolve_links_for_entry(&lookup, &mut targets, entry);
+            resolved_by_note.push((entry.id.clone(), resolved));
+        }
+
+        for (id, resolved) in resolved_by_note {
+            if let Some(entry) = index.notes.get_mut(&id) {
+                entry.resolved = resolved;
+            }
+        }
+        for incoming in backlinks.values_mut() {
+            incoming.sort_unstable();
+        }
+        index.backlinks = backlinks;
+        index.pending = pending;
+        index.pending_by_source = pending_by_source;
+        index.resolved_by_key = resolved_by_key;
+
+        if !index.notes.is_empty() || !index.attachments.is_empty() {
+            index.bump_generation();
+        }
+
+        Ok(index)
+    }
+
     /// Inserts or replaces a note and its parsed document.
     ///
     /// Incoming backlinks are updated immediately. Links that temporarily stop
@@ -482,12 +610,7 @@ impl VaultIndex {
         self.resolve_from(target, source.as_str())
     }
 
-    /// Registers a non-note file (attachment) for link resolution.
-    ///
-    /// The path is normalized to `/` separators. Returns `false` for empty,
-    /// absolute, traversal, or Markdown-note paths, paths already registered,
-    /// and paths that collide with a note [case-insensitively](Self::resolve_link).
-    pub fn insert_attachment(&mut self, path: &str) -> bool {
+    fn normalize_new_attachment(&self, path: &str) -> Option<String> {
         let raw = path.trim().replace('\\', "/");
         let path = normalize_path(&raw);
         if raw.starts_with('/')
@@ -497,8 +620,20 @@ impl VaultIndex {
             || self.attachments.contains(&path)
             || self.resolver.exact(&path).is_some()
         {
-            return false;
+            return None;
         }
+        Some(path)
+    }
+
+    /// Registers a non-note file (attachment) for link resolution.
+    ///
+    /// The path is normalized to `/` separators. Returns `false` for empty,
+    /// absolute, traversal, or Markdown-note paths, paths already registered,
+    /// and paths that collide with a note [case-insensitively](Self::resolve_link).
+    pub fn insert_attachment(&mut self, path: &str) -> bool {
+        let Some(path) = self.normalize_new_attachment(path) else {
+            return false;
+        };
         self.resolver.insert(&path);
         self.attachments.insert(path.clone());
         let keys = path_lookup_keys(&path);
@@ -933,62 +1068,23 @@ impl VaultIndex {
 
     /// Recomputes link resolutions and backlinks for `entry`.
     fn resolve_outgoing(&mut self, entry: &mut IndexedNote) {
-        let mut resolved = Vec::with_capacity(entry.links.len());
-        let link_lines: BTreeSet<u32> = entry.links.iter().map(|link| link.line).collect();
-        let snippets = entry
-            .content
-            .snippets_for_lines(&link_lines, BACKLINK_SNIPPET_CHARS);
-        for link in &entry.links {
-            let target = if link.target.trim().is_empty() {
-                if link.heading.is_some() {
-                    self.resolve_from("", entry.path.as_str())
-                } else {
-                    None
-                }
-            } else {
-                self.resolve_from(&link.target, entry.path.as_str())
-            };
-            let keys = lookup_keys(&link.target, entry.path.as_str());
-            match &target {
-                Some(ResolvedTarget::Note(target_id)) => {
-                    self.backlinks
-                        .entry(target_id.clone())
-                        .or_default()
-                        .push(make_backlink(
-                            entry,
-                            link,
-                            snippets.get(&link.line).cloned().unwrap_or_default(),
-                        ));
-                    for key in &keys {
-                        self.resolved_by_key
-                            .entry(key.clone())
-                            .or_default()
-                            .insert(entry.id.clone());
-                    }
-                }
-                Some(ResolvedTarget::Attachment(_)) => {
-                    for key in &keys {
-                        self.resolved_by_key
-                            .entry(key.clone())
-                            .or_default()
-                            .insert(entry.id.clone());
-                    }
-                }
-                None => {
-                    for key in &keys {
-                        self.pending
-                            .entry(key.clone())
-                            .or_default()
-                            .insert(entry.id.clone());
-                        self.pending_by_source
-                            .entry(entry.id.clone())
-                            .or_default()
-                            .insert(key.clone());
-                    }
-                }
-            }
-            resolved.push(target);
-        }
+        let lookup = LinkLookup {
+            notes: &self.notes,
+            path_to_id: &self.path_to_id,
+            path_index: &self.path_index,
+            stem_index: &self.stem_index,
+            title_index: &self.title_index,
+            alias_index: &self.alias_index,
+            attachments: &self.attachments,
+            resolver: &self.resolver,
+        };
+        let mut targets_bundle = BacklinkTargets {
+            backlinks: &mut self.backlinks,
+            pending: &mut self.pending,
+            pending_by_source: &mut self.pending_by_source,
+            resolved_by_key: &mut self.resolved_by_key,
+        };
+        let resolved = resolve_links_for_entry(&lookup, &mut targets_bundle, entry);
         let mut targets: Vec<&NoteId> = resolved
             .iter()
             .flatten()
@@ -1005,6 +1101,34 @@ impl VaultIndex {
     }
 
     /// Resolves a raw target using Obsidian path rules, then title/alias keys.
+    fn resolve_from(&self, target: &str, source_path: &str) -> Option<ResolvedTarget> {
+        let lookup = LinkLookup {
+            notes: &self.notes,
+            path_to_id: &self.path_to_id,
+            path_index: &self.path_index,
+            stem_index: &self.stem_index,
+            title_index: &self.title_index,
+            alias_index: &self.alias_index,
+            attachments: &self.attachments,
+            resolver: &self.resolver,
+        };
+        lookup.resolve_from(target, source_path)
+    }
+}
+
+/// Read-only view of the name and path tables used to resolve links.
+struct LinkLookup<'a> {
+    notes: &'a BTreeMap<NoteId, IndexedNote>,
+    path_to_id: &'a BTreeMap<String, NoteId>,
+    path_index: &'a BTreeMap<String, BTreeSet<NoteId>>,
+    stem_index: &'a BTreeMap<String, BTreeSet<NoteId>>,
+    title_index: &'a BTreeMap<String, BTreeSet<NoteId>>,
+    alias_index: &'a BTreeMap<String, BTreeSet<NoteId>>,
+    attachments: &'a BTreeSet<String>,
+    resolver: &'a LinkPathResolver,
+}
+
+impl LinkLookup<'_> {
     fn resolve_from(&self, target: &str, source_path: &str) -> Option<ResolvedTarget> {
         let path = parse_wikilink_body(target).target;
         if let Some(path) = self.resolver.resolve(&path, source_path) {
@@ -1027,14 +1151,14 @@ impl VaultIndex {
         if key.is_empty() {
             return None;
         }
-        for index in [&self.title_index, &self.alias_index] {
+        for index in [self.title_index, self.alias_index] {
             if let Some(ids) = index.get(&key) {
                 return self.pick_note(ids).map(ResolvedTarget::Note);
             }
         }
         // Path/stem tiers remain a fallback for names the resolver rejects,
         // such as a bare `.md` target typed without its stem.
-        for index in [&self.path_index, &self.stem_index] {
+        for index in [self.path_index, self.stem_index] {
             if let Some(ids) = index.get(&key) {
                 return self.pick_note(ids).map(ResolvedTarget::Note);
             }
@@ -1051,7 +1175,86 @@ impl VaultIndex {
             })
             .cloned()
     }
+}
 
+/// Mutable backlink and pending-link maps populated during link resolution.
+struct BacklinkTargets<'a> {
+    backlinks: &'a mut BTreeMap<NoteId, Vec<Backlink>>,
+    pending: &'a mut BTreeMap<String, BTreeSet<NoteId>>,
+    pending_by_source: &'a mut BTreeMap<NoteId, BTreeSet<String>>,
+    resolved_by_key: &'a mut BTreeMap<String, BTreeSet<NoteId>>,
+}
+
+fn resolve_links_for_entry(
+    lookup: &LinkLookup<'_>,
+    targets: &mut BacklinkTargets<'_>,
+    entry: &IndexedNote,
+) -> Vec<Option<ResolvedTarget>> {
+    let mut resolved = Vec::with_capacity(entry.links.len());
+    let link_lines: BTreeSet<u32> = entry.links.iter().map(|link| link.line).collect();
+    let snippets = entry
+        .content
+        .snippets_for_lines(&link_lines, BACKLINK_SNIPPET_CHARS);
+    for link in &entry.links {
+        let target = if link.target.trim().is_empty() {
+            if link.heading.is_some() {
+                lookup.resolve_from("", entry.path.as_str())
+            } else {
+                None
+            }
+        } else {
+            lookup.resolve_from(&link.target, entry.path.as_str())
+        };
+        let keys = lookup_keys(&link.target, entry.path.as_str());
+        match &target {
+            Some(ResolvedTarget::Note(target_id)) => {
+                targets
+                    .backlinks
+                    .entry(target_id.clone())
+                    .or_default()
+                    .push(make_backlink(
+                        entry,
+                        link,
+                        snippets.get(&link.line).cloned().unwrap_or_default(),
+                    ));
+                for key in &keys {
+                    targets
+                        .resolved_by_key
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(entry.id.clone());
+                }
+            }
+            Some(ResolvedTarget::Attachment(_)) => {
+                for key in &keys {
+                    targets
+                        .resolved_by_key
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(entry.id.clone());
+                }
+            }
+            None => {
+                for key in &keys {
+                    targets
+                        .pending
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(entry.id.clone());
+                    targets
+                        .pending_by_source
+                        .entry(entry.id.clone())
+                        .or_default()
+                        .insert(key.clone());
+                }
+            }
+        }
+        resolved.push(target);
+    }
+    resolved
+}
+
+impl VaultIndex {
     /// Removes every pending reference emitted by `id`.
     fn remove_pending_source(&mut self, id: &NoteId) {
         let Some(keys) = self.pending_by_source.remove(id) else {
@@ -2375,5 +2578,123 @@ mod tests {
                 .and_then(|(_, target)| target.cloned()),
             Some(later)
         );
+    }
+
+    #[test]
+    fn from_cached_matches_incremental_index_and_keeps_incremental_edits_working() {
+        use crate::index_cache::{CachedNote, FileFingerprint};
+
+        let samples = [
+            (
+                "Home.md",
+                "---\ntitle: Vault Home\naliases: [Start, Index]\ntags: [hub]\n---\nSee [[Alpha]], [[AliasName]], [[sub/Deep#H2]], [[#Top]], [[#^blk]], ![[Assets/pic.png]], and [[Missing]]. #inline\n# Top\nBlock ^blk\n",
+            ),
+            (
+                "Alpha.md",
+                "# Alpha Heading\nLinks to [[Home]] and [[./SameFolder]] and [[Shared]].\n",
+            ),
+            ("SameFolder.md", "Back to [[Start]].\n"),
+            ("Shared.md", "Root shared note.\n"),
+            (
+                "sub/Deep.md",
+                "---\naliases: [AliasName]\n---\n## H2\nRelative [[../Alpha]] and [[Shared]] and [[sub-only]].\n",
+            ),
+            ("sub/Shared.md", "Nested shared note.\n"),
+        ];
+        let attachments = [
+            "Assets/pic.png".to_owned(),
+            "Board.canvas".to_owned(),
+            "../invalid.png".to_owned(),
+            "Home.md".to_owned(),
+        ];
+
+        let mut incremental = VaultIndex::new();
+        for attachment in &attachments {
+            let _ = incremental.insert_attachment(attachment);
+        }
+        let mut cached_entries = Vec::new();
+        for (raw_path, source) in &samples {
+            let (note, document) = parse(raw_path, source);
+            incremental
+                .upsert_note(&note, &document)
+                .expect("incremental upsert");
+            cached_entries.push(CachedNote::from_parsed(
+                note.path().clone(),
+                FileFingerprint::unknown(u64::try_from(source.len()).expect("len")),
+                note.digest(),
+                note.content().clone(),
+                &document,
+            ));
+        }
+
+        let mut bulk =
+            VaultIndex::from_cached(&cached_entries, &attachments).expect("from_cached build");
+
+        assert!(bulk.generation() > 0);
+        assert_eq!(bulk.len(), incremental.len());
+        assert_eq!(
+            bulk.attachments().collect::<Vec<_>>(),
+            incremental.attachments().collect::<Vec<_>>()
+        );
+        assert_eq!(bulk.summaries(), incremental.summaries());
+        assert_eq!(
+            bulk.tags().collect::<Vec<_>>(),
+            incremental.tags().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            bulk.search(&SearchQuery::new("AliasName")),
+            incremental.search(&SearchQuery::new("AliasName"))
+        );
+        assert_eq!(
+            bulk.quick_switch("deep", 10),
+            incremental.quick_switch("deep", 10)
+        );
+
+        for (raw_path, _) in &samples {
+            let id = NoteId::from_path(&NotePath::parse(raw_path).expect("path"));
+            assert_eq!(
+                bulk.backlinks(&id).expect("bulk backlinks"),
+                incremental.backlinks(&id).expect("inc backlinks"),
+                "backlink mismatch for {raw_path}"
+            );
+            assert_eq!(
+                bulk.outgoing_targets(&id).expect("bulk outgoing"),
+                incremental.outgoing_targets(&id).expect("inc outgoing"),
+                "outgoing mismatch for {raw_path}"
+            );
+            assert_eq!(
+                bulk.unresolved_links(&id).expect("bulk unresolved"),
+                incremental.unresolved_links(&id).expect("inc unresolved"),
+                "unresolved mismatch for {raw_path}"
+            );
+        }
+
+        // Adding the missing note incrementally must resolve the previously pending link.
+        let home = NoteId::from_path(&NotePath::parse("Home.md").expect("home"));
+        assert_eq!(bulk.unresolved_links(&home).expect("home").len(), 1);
+        let missing = insert(&mut bulk, "Missing.md", "# Missing now present\n");
+        assert_eq!(bulk.unresolved_links(&home).expect("home").len(), 0);
+        assert_eq!(bulk.backlinks(&missing).expect("missing").len(), 1);
+    }
+
+    #[test]
+    fn from_cached_rejects_duplicate_paths_and_handles_empty_input() {
+        use crate::index_cache::{CachedNote, FileFingerprint};
+
+        let empty = VaultIndex::from_cached(&[], &[]).expect("empty bulk index");
+        assert_eq!(empty.generation(), 0);
+        assert!(empty.is_empty());
+
+        let (note, document) = parse("alpha.md", "# Alpha\n");
+        let cached = CachedNote::from_parsed(
+            note.path().clone(),
+            FileFingerprint::unknown(8),
+            note.digest(),
+            note.content().clone(),
+            &document,
+        );
+        let error = VaultIndex::from_cached(&[cached.clone(), cached], &[])
+            .expect_err("duplicate path should fail");
+        assert!(matches!(error, IndexError::PathConflict { ref path, .. } if path == "alpha.md"));
     }
 }

@@ -178,6 +178,7 @@ impl WorkspaceView {
         match self.session.save_note(&note, SaveMode::CheckConflict) {
             Ok(SaveOutcome::Saved(_digest)) => {
                 self.status = self.session.status().to_owned();
+                self.schedule_index_cache_flush(cx);
             }
             Ok(SaveOutcome::Conflict {
                 path,
@@ -235,6 +236,7 @@ impl WorkspaceView {
                 } else if self.loaded_note.as_ref() != self.session.active_note() {
                     self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                 }
+                self.schedule_index_cache_flush(cx);
                 self.show_next_conflict(cx);
             }
             Err(error) => {
@@ -290,6 +292,7 @@ impl WorkspaceView {
                 self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
+                self.schedule_index_cache_flush(cx);
             }
             Err(error) => self.status = error.to_string(),
         }
@@ -311,6 +314,7 @@ impl WorkspaceView {
                 self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
+                self.schedule_index_cache_flush(cx);
             }
             Err(error) => self.status = error.to_string(),
         }
@@ -329,6 +333,7 @@ impl WorkspaceView {
                 self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
+                self.schedule_index_cache_flush(cx);
             }
             Err(error) => self.status = error.to_string(),
         }
@@ -353,6 +358,7 @@ impl WorkspaceView {
                 self.sync_file_selection();
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = format!("Deleted {}", path.as_str());
+                self.schedule_index_cache_flush(cx);
             }
             Err(error) => self.status = error.to_string(),
         }
@@ -394,6 +400,7 @@ impl WorkspaceView {
                 self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
+                self.schedule_index_cache_flush(cx);
             }
             Err(error) => {
                 self.status = error.to_string();
@@ -446,6 +453,7 @@ impl WorkspaceView {
                 self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
+                self.schedule_index_cache_flush(cx);
             }
             Err(error) => self.status = error.to_string(),
         }

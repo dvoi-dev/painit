@@ -15,6 +15,7 @@ pub mod frontmatter;
 pub mod graph;
 pub mod highlight;
 pub mod index;
+pub mod index_cache;
 pub mod markdown;
 pub mod note;
 pub mod paste;
@@ -30,12 +31,17 @@ pub mod workspace;
 
 pub use conflict::{ConflictTracker, LinkReplacement, NoteUpdate, RenamePlan, plan_rename};
 pub use error::{
-    ConflictError, IndexError, ParseError, PluginContractError, VaultError, WorkspaceError,
+    ConflictError, IndexCacheError, IndexError, ParseError, PluginContractError, VaultError,
+    WorkspaceError,
 };
 pub use frontmatter::{Frontmatter, MetadataValue, SplitDocument, parse_yaml, split_document};
 pub use index::{
     Backlink, CaseSensitivity, IndexedNote, MatchField, NoteSummary, SearchHit, SearchQuery,
     VaultIndex,
+};
+pub use index_cache::{
+    CacheLoadStats, CachedNote, FileFingerprint, IndexCacheSnapshot, ReconciledVault, ScannedNote,
+    decode_snapshot, encode_snapshot, reconcile_notes,
 };
 pub use markdown::{
     Document, Heading, HeadingLevel, ParseWarning, Tag, TagSource, WarningKind, WikiLink,

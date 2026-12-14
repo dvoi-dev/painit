@@ -34,6 +34,7 @@ impl Session {
             feed,
             settings: snapshot.settings,
             search: RefCell::new(SearchCache::default()),
+            cache_meta: snapshot.cache_meta,
             diagnostics,
         });
         self.vault_epoch = self.vault_epoch.wrapping_add(1);
@@ -94,6 +95,11 @@ impl Session {
             let dirty = context.drafts.get(&id).is_some_and(Draft::is_modified);
             let draft_digest = context.drafts.get(&id).map(|draft| draft.digest);
             context.index.upsert_note(&note, &document)?;
+            if let Some(meta) = snapshot.cache_meta.get(&id).copied() {
+                context.cache_meta.insert(id.clone(), meta);
+            } else {
+                context.cache_meta.remove(&id);
+            }
             if dirty {
                 if let Some(expected) = draft_digest
                     && expected != digest

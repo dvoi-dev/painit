@@ -306,6 +306,7 @@ impl WorkspaceView {
                         let _removed = self.session.close_tab(tab);
                         self.finish_close_tab(&note, closed_kind, cx);
                         self.status = "Saved and closed tab".to_owned();
+                        self.schedule_index_cache_flush(cx);
                     }
                     Ok(SaveOutcome::Conflict {
                         path,
@@ -329,6 +330,7 @@ impl WorkspaceView {
             }
             UnsavedAction::CloseWindow => {
                 if self.save_all_dirty_notes(cx) {
+                    self.flush_index_cache_now();
                     window.remove_window();
                 }
             }
@@ -423,6 +425,7 @@ impl WorkspaceView {
                 self.preview_cache.clear();
                 self.conflict = None;
                 self.pending_conflicts.clear();
+                self.flush_index_cache_now();
                 window.remove_window();
             }
             UnsavedAction::OpenVault(path) => {

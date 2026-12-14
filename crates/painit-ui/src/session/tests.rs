@@ -1,10 +1,11 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use painit_core::{
-    CommandId, ContentDigest, Document, Note, NoteContent, NoteFileMetadata, NoteId, NotePath,
-    PluginId, UiEvent, UiPanel, Vault, VaultChangeBatch, VaultId, VaultIndex,
+    CacheLoadStats, CommandId, ContentDigest, Document, Note, NoteContent, NoteFileMetadata,
+    NoteId, NotePath, PluginId, UiEvent, UiPanel, Vault, VaultChangeBatch, VaultId, VaultIndex,
 };
 
 use super::{Session, SessionError, VaultSnapshot};
@@ -196,6 +197,8 @@ fn delete_folder_removes_notes_attachments_and_tabs_and_blocks_dirty_notes() {
             plugins: PluginCatalog::default(),
             settings: VaultSettings::default(),
             diagnostics: Vec::new(),
+            cache_meta: BTreeMap::new(),
+            cache_stats: CacheLoadStats::default(),
         })
         .unwrap();
 
@@ -256,6 +259,8 @@ fn setup_folder_session() -> (Arc<MockBackend>, Session, NoteId, NoteId, NoteId)
             plugins: PluginCatalog::default(),
             settings: VaultSettings::default(),
             diagnostics: Vec::new(),
+            cache_meta: BTreeMap::new(),
+            cache_stats: CacheLoadStats::default(),
         })
         .unwrap();
 

@@ -70,7 +70,7 @@ use thiserror::Error;
 use crate::backend::UiBackend;
 pub use crate::backend::{
     BackendError, ChangeFeed, PluginCatalog, PluginCommand, PluginSummary, PluginTier,
-    PluginToggle, ThemeDefinition, UiBackend as UiBackendTrait, VaultScan,
+    PluginToggle, ThemeDefinition, UiBackend as UiBackendTrait, VaultFingerprintScan, VaultScan,
 };
 pub use crate::session::{
     ConflictKind, ConflictNotice, ConflictResolution, ExternalUpdate, SaveMode, SaveOutcome,
@@ -192,6 +192,7 @@ pub fn launch_app_with_startup(
                                 close_view.update(cx, WorkspaceView::request_close_window);
                                 false
                             } else {
+                                close_view.update(cx, |view, _cx| view.flush_index_cache_now());
                                 true
                             }
                         });

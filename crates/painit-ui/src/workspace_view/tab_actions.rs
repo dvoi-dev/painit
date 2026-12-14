@@ -132,6 +132,7 @@ impl WorkspaceView {
                 self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
+                self.schedule_index_cache_flush(cx);
             }
             Err(error) => self.status = error.to_string(),
         }
@@ -277,6 +278,7 @@ impl WorkspaceView {
                 self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
+                self.schedule_index_cache_flush(cx);
             }
             Err(error) => self.status = error.to_string(),
         }
