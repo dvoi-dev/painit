@@ -172,7 +172,7 @@ impl WorkspaceView {
                                 this.refresh_plugin_panels(PanelRefreshScope::Plugin(plugin), cx);
                             }
                             Err(error) => {
-                                this.status = error;
+                                this.status = error.to_string();
                                 cx.notify();
                             }
                         }

@@ -23,7 +23,8 @@ use painit_core::{
 use thiserror::Error;
 
 use crate::backend::{
-    ChangeFeed, PluginCatalog, PluginToggle, ThemeDefinition, UiBackend, VaultSettings,
+    BackendError, ChangeFeed, PluginCatalog, PluginToggle, ThemeDefinition, UiBackend,
+    VaultSettings,
 };
 
 mod external;
@@ -60,9 +61,9 @@ pub enum SessionError {
     /// A note cannot be deleted while it or an open copy has unsaved edits.
     #[error("save the note before deleting `{0}`")]
     DirtyDelete(NoteId),
-    /// The backend reported a filesystem-level failure.
-    #[error("vault I/O error: {0}")]
-    Backend(String),
+    /// The backend reported a filesystem, configuration, or plugin failure.
+    #[error(transparent)]
+    Backend(#[from] BackendError),
     /// A vault domain operation failed.
     #[error(transparent)]
     Vault(#[from] VaultError),
