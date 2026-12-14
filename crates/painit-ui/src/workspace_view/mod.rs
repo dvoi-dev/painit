@@ -48,12 +48,19 @@ use crate::theme::{
     SIDEBAR_WIDTH, SUBHEADER_HEIGHT, TAB_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TREE_INDENT, Theme,
 };
 
-mod actions;
+mod click_actions;
+mod dialog_actions;
 mod helpers;
+mod keybinding_actions;
+mod note_actions;
 mod overlays;
+mod palette_actions;
+mod plugin_actions;
 mod settings;
 mod shell;
 mod sidebar;
+mod tab_actions;
+mod vault_actions;
 
 #[cfg(test)]
 mod tests;

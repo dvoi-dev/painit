@@ -1,0 +1,691 @@
+use super::*;
+
+impl WorkspaceView {
+    pub(super) fn open_welcome(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let current = self
+            .session
+            .vault_root()
+            .map(|root| root.display().to_string())
+            .unwrap_or_default();
+        self.welcome_input
+            .update(cx, |input, cx| input.load_content(current, cx));
+        self.overlay = Overlay::Welcome;
+        self.pending_focus = Some(FocusTarget::Welcome);
+        cx.notify();
+    }
+
+    pub(super) fn open_dialog(&mut self, mode: DialogMode, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let initial = match &mode {
+            DialogMode::NewNote => "Untitled.md".to_owned(),
+            DialogMode::NewNoteIn(dir) => {
+                if dir.is_empty() {
+                    "Untitled.md".to_owned()
+                } else {
+                    format!("{dir}/Untitled.md")
+                }
+            }
+            DialogMode::NewFolder => "New folder".to_owned(),
+            DialogMode::NewFolderIn(dir) => {
+                if dir.is_empty() {
+                    "New folder".to_owned()
+                } else {
+                    format!("{dir}/New folder")
+                }
+            }
+            DialogMode::Move(note) => self
+                .session
+                .note_path(note)
+                .map_or_else(String::new, |path| path.as_str().to_owned()),
+            DialogMode::Duplicate(note) => {
+                self.session
+                    .note_path(note)
+                    .map_or_else(String::new, |path| {
+                        let stem = format!("{} copy", path.file_stem());
+                        path.with_file_stem(&stem).map_or_else(
+                            |_| path.as_str().to_owned(),
+                            |copy| copy.as_str().to_owned(),
+                        )
+                    })
+            }
+            DialogMode::SettingText(field) => self
+                .session
+                .vault_settings()
+                .map_or_else(String::new, |settings| field.value(settings)),
+        };
+        self.dialog_input
+            .update(cx, |input, cx| input.load_content(initial, cx));
+        self.overlay = Overlay::Dialog(mode);
+        self.pending_focus = Some(FocusTarget::Dialog);
+        cx.notify();
+    }
+
+    pub(super) fn open_rename_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        self.start_inline_rename_note(note, InlineRenameLocation::PaneHeader, cx);
+    }
+
+    pub(super) fn start_inline_rename_note(
+        &mut self,
+        note: NoteId,
+        location: InlineRenameLocation,
+        cx: &mut Context<Self>,
+    ) {
+        if self.conflict.is_some() {
+            let _ = self.block_for_conflict(cx);
+            return;
+        }
+        let Some(indexed) = self.session.index().and_then(|index| index.note(&note)) else {
+            return;
+        };
+        let stem = indexed.path().file_stem().to_owned();
+        let parent = indexed.path().parent().map(str::to_owned);
+        if location == InlineRenameLocation::FileTree {
+            self.left_visible = true;
+            self.sidebar_tab = SidebarTab::Files;
+            if let Some(parent) = parent.as_deref() {
+                self.expand_folder_and_ancestors(parent);
+            }
+        }
+        self.overlay = Overlay::None;
+        self.inline_rename_input.update(cx, |input, cx| {
+            input.load_content(stem, cx);
+            input.select_all_text(cx);
+        });
+        self.inline_rename = Some(InlineRename::Note { note, location });
+        self.pending_focus = Some(FocusTarget::InlineRename);
+        cx.notify();
+    }
+
+    pub(super) fn start_inline_rename_folder(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.conflict.is_some() {
+            let _ = self.block_for_conflict(cx);
+            return;
+        }
+        let current = path.trim_matches('/');
+        let leaf = current.rsplit('/').next().unwrap_or(current).to_owned();
+        self.left_visible = true;
+        self.sidebar_tab = SidebarTab::Files;
+        if let Some((parent, _)) = current.rsplit_once('/') {
+            self.expand_folder_and_ancestors(parent);
+        }
+        self.overlay = Overlay::None;
+        self.inline_rename_input.update(cx, |input, cx| {
+            input.load_content(leaf, cx);
+            input.select_all_text(cx);
+        });
+        self.inline_rename = Some(InlineRename::Folder { path });
+        self.pending_focus = Some(FocusTarget::InlineRename);
+        cx.notify();
+    }
+
+    pub(super) fn cancel_inline_rename(&mut self, cx: &mut Context<Self>) {
+        if self.inline_rename.take().is_some() {
+            self.pending_focus = Some(self.note_focus_target());
+            cx.notify();
+        }
+    }
+
+    pub(super) fn commit_inline_rename(&mut self, raw: &str, cx: &mut Context<Self>) {
+        let Some(target) = self.inline_rename.take() else {
+            return;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            self.pending_focus = Some(self.note_focus_target());
+            cx.notify();
+            return;
+        }
+        match target {
+            InlineRename::Note { note, .. } => {
+                let stem = trimmed
+                    .rsplit_once('.')
+                    .filter(|(_, extension)| extension.eq_ignore_ascii_case("md"))
+                    .map_or(trimmed, |(stem, _)| stem);
+                let Some(current_path) = self
+                    .session
+                    .index()
+                    .and_then(|index| index.note(&note))
+                    .map(|indexed| indexed.path().clone())
+                else {
+                    self.pending_focus = Some(self.note_focus_target());
+                    cx.notify();
+                    return;
+                };
+                if stem == current_path.file_stem() {
+                    self.pending_focus = Some(self.note_focus_target());
+                    cx.notify();
+                    return;
+                }
+                let Ok(new_path) = current_path.with_file_stem(stem) else {
+                    self.status = "Invalid note name".to_owned();
+                    self.pending_focus = Some(self.note_focus_target());
+                    cx.notify();
+                    return;
+                };
+                self.rename_note(&note, new_path, cx);
+            }
+            InlineRename::Folder { path } => {
+                let Some(next_path) = resolve_inline_folder_target(&path, trimmed) else {
+                    self.pending_focus = Some(self.note_focus_target());
+                    cx.notify();
+                    return;
+                };
+                self.rename_folder(&path, &next_path, cx);
+            }
+        }
+    }
+
+    pub(super) fn render_inline_rename_box(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("inline-rename-box")
+            .flex_1()
+            .min_w(px(0.0))
+            .px(px(5.0))
+            .py(px(1.0))
+            .rounded(px(RADIUS_S))
+            .bg(self.theme.surface_lowest)
+            .border_1()
+            .border_color(self.theme.accent)
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|_this, _event, _window, cx| cx.stop_propagation()),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|_this, _event, _window, cx| cx.stop_propagation()),
+            )
+            .child(self.inline_rename_input.clone())
+            .into_any_element()
+    }
+
+    pub(super) fn apply_default_view(&mut self, tab: TabId) {
+        let view = if self
+            .session
+            .vault_settings()
+            .and_then(|settings| settings.app.default_view_mode.as_deref())
+            == Some("preview")
+        {
+            ViewMode::Preview
+        } else {
+            ViewMode::Source
+        };
+        if let Some(tab) = self.session.workspace_mut().tab_mut(tab) {
+            tab.set_view(view);
+        }
+    }
+
+    pub(super) fn open_help(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
+        self.overlay = Overlay::Help;
+        self.pending_focus = Some(FocusTarget::Workspace);
+        cx.notify();
+    }
+
+    pub(super) fn goto_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        let pane = self.session.workspace().focused_pane();
+        let Some(tab) = pane
+            .and_then(|pane| pane.tabs().get(index.saturating_sub(1)))
+            .map(Tab::id)
+        else {
+            self.status = format!("No tab #{index}");
+            cx.notify();
+            return;
+        };
+        let Some(note) = self
+            .session
+            .workspace()
+            .tab(tab)
+            .map(|tab| tab.note().clone())
+        else {
+            return;
+        };
+        self.activate_tab(tab, note, cx);
+    }
+
+    pub(super) fn render_help(&self, cx: &mut Context<Self>) -> AnyElement {
+        let weak = cx.weak_entity();
+        let handler: crate::help::HelpHandler = Rc::new(move |target: String, app: &mut App| {
+            let _ = weak.update(app, move |this: &mut Self, cx| {
+                this.status = if target == crate::help::SANDBOX_TARGET {
+                    "Sandbox vaults are not implemented yet".to_owned()
+                } else {
+                    format!("Help: {target}")
+                };
+                cx.notify();
+            });
+        });
+        crate::help::render_help(&self.theme, &handler)
+    }
+
+    pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_conflict(cx) {
+            return;
+        }
+        let plugin_count = self.session.plugins().plugins.len();
+        self.plugin_selection = self.plugin_selection.min(plugin_count.saturating_sub(1));
+        self.overlay = Overlay::Settings;
+        self.pending_focus = Some(FocusTarget::Settings);
+        self.plugin_catalog_epoch = self.plugin_catalog_epoch.wrapping_add(1);
+        let catalog_epoch = self.plugin_catalog_epoch;
+        let roots = self.session.plugin_roots();
+        let backend = Arc::clone(&self.backend);
+        let task = cx.background_spawn(async move { backend.discover_plugins(&roots) });
+        cx.spawn(async move |this, cx| {
+            let catalog = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.plugin_catalog_epoch != catalog_epoch {
+                    return;
+                }
+                this.session.apply_plugin_catalog(catalog);
+                let count = this.session.plugins().plugins.len();
+                this.plugin_selection = this.plugin_selection.min(count.saturating_sub(1));
+                this.theme = Theme::from_definition(this.session.theme());
+                this.apply_theme_to_inputs(cx);
+                this.refresh_plugin_panels(PanelRefreshScope::All, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn open_graph(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        self.graph_view = None;
+        self.graph_subscription = None;
+        let Some(index) = self.session.index() else {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        };
+        let source = painit_core::graph::GraphSource::capture(index);
+        let root = self.session.vault_root().map(std::path::Path::to_path_buf);
+        let current = self
+            .session
+            .active_note()
+            .and_then(|note| index.note(note))
+            .map(|note| note.path().as_str().to_owned());
+        let theme = self.theme;
+        let view = cx.new(|cx| {
+            crate::graph_view::GraphView::new(cx, source, root.as_deref(), current, theme)
+        });
+        let subscription = cx.subscribe(
+            &view,
+            |this: &mut Self,
+             _entity,
+             event: &crate::graph_view::GraphEvent,
+             cx: &mut Context<Self>| match event {
+                crate::graph_view::GraphEvent::OpenNote(path) => {
+                    this.overlay = Overlay::None;
+                    match NotePath::parse(path) {
+                        Ok(path) => this.open_note(NoteId::from_path(&path), cx),
+                        Err(error) => {
+                            this.status = error.to_string();
+                            cx.notify();
+                        }
+                    }
+                }
+                crate::graph_view::GraphEvent::Close => {
+                    this.overlay = Overlay::None;
+                    this.pending_focus = Some(this.note_focus_target());
+                    this.status = this.session.status().to_owned();
+                    cx.notify();
+                }
+            },
+        );
+        self.graph_view = Some(view);
+        self.graph_subscription = Some(subscription);
+        self.overlay = Overlay::Graph;
+        self.pending_focus = Some(FocusTarget::Graph);
+        cx.notify();
+    }
+
+    pub(super) fn open_graph_action(
+        &mut self,
+        _: &OpenGraph,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_graph(cx);
+    }
+
+    pub(super) fn open_external(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf) else {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        };
+        let raw = path.to_string_lossy();
+        let file = raw.split_once('#').map_or_else(
+            || raw.as_ref().to_owned(),
+            |(file, _fragment)| file.to_owned(),
+        );
+        let file_path = PathBuf::from(&file);
+        let Some(kind) = external_kind(&file_path) else {
+            self.status = "Unsupported file type".to_owned();
+            cx.notify();
+            return;
+        };
+        let note = match NoteId::new(file.clone()) {
+            Ok(note) => note,
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        let title = file_path.file_stem().map_or_else(
+            || note.as_str().to_owned(),
+            |stem| stem.to_string_lossy().into_owned(),
+        );
+        let tab = match self.session.workspace_mut().open_note(note.clone(), title) {
+            Ok(tab) => tab,
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        match kind {
+            ExternalKind::Canvas => {
+                if !self.canvas_views.contains_key(&note) {
+                    let event_note = note.clone();
+                    let entity = cx.new(|cx| {
+                        crate::canvas_view::CanvasView::new(cx, file_path.clone(), root.clone())
+                    });
+                    let subscription = cx.subscribe(
+                        &entity,
+                        move |this: &mut Self,
+                              _entity,
+                              event: &crate::canvas_view::CanvasEvent,
+                              cx: &mut Context<Self>| match event {
+                            crate::canvas_view::CanvasEvent::Dirty(dirty) => {
+                                let change = TabDirty::from(*dirty);
+                                this.set_note_tabs_dirty(&event_note, change);
+                                this.track_external_dirty(&event_note, change);
+                                cx.notify();
+                            }
+                            crate::canvas_view::CanvasEvent::RequestSave => {
+                                let _saved = this.save_external(&event_note, cx);
+                            }
+                            crate::canvas_view::CanvasEvent::Close => {
+                                this.close_tab(tab, &event_note, cx);
+                            }
+                        },
+                    );
+                    self.canvas_views.insert(note.clone(), entity);
+                    self.external_subscriptions
+                        .insert(note.clone(), subscription);
+                }
+            }
+            ExternalKind::Bases => {
+                if !self.bases_views.contains_key(&note) {
+                    let event_note = note.clone();
+                    let entity = cx.new(|cx| {
+                        crate::bases_view::BasesView::new(cx, file_path.clone(), root.clone())
+                    });
+                    let subscription = cx.subscribe(
+                        &entity,
+                        move |this: &mut Self,
+                              _entity,
+                              event: &crate::bases_view::BasesEvent,
+                              cx: &mut Context<Self>| match event {
+                            crate::bases_view::BasesEvent::Dirty(dirty) => {
+                                let change = TabDirty::from(*dirty);
+                                this.set_note_tabs_dirty(&event_note, change);
+                                this.track_external_dirty(&event_note, change);
+                                cx.notify();
+                            }
+                            crate::bases_view::BasesEvent::RequestSave => {
+                                let _saved = this.save_external(&event_note, cx);
+                            }
+                            crate::bases_view::BasesEvent::Close => {
+                                this.close_tab(tab, &event_note, cx);
+                            }
+                        },
+                    );
+                    self.bases_views.insert(note.clone(), entity);
+                    self.external_subscriptions
+                        .insert(note.clone(), subscription);
+                }
+            }
+            ExternalKind::Pdf => {
+                if !self.pdf_views.contains_key(&note) {
+                    let entity = cx.new(|cx| {
+                        crate::rich::pdf_view::PdfView::new(cx, path.clone(), root.clone())
+                    });
+                    self.pdf_views.insert(note.clone(), entity);
+                }
+                if let Some(view) = self.pdf_views.get(&note).cloned()
+                    && let Some((_, fragment)) = path.to_string_lossy().split_once('#')
+                    && let Some(page) = painit_rich::pdf::parse_subpath(fragment).page
+                {
+                    view.update(cx, |view, cx| view.goto_page(page, cx));
+                }
+            }
+        }
+        self.file_selection = Some(note.clone());
+        self.overlay = Overlay::None;
+        self.pending_focus = Some(FocusTarget::External);
+        self.status = match kind {
+            ExternalKind::Canvas => "Canvas opened".to_owned(),
+            ExternalKind::Bases => "Base opened".to_owned(),
+            ExternalKind::Pdf => "PDF opened".to_owned(),
+        };
+        cx.notify();
+    }
+
+    pub(super) fn save_external(&mut self, note: &NoteId, cx: &mut Context<Self>) -> bool {
+        let result = if let Some(view) = self.canvas_views.get(note) {
+            view.update(cx, crate::canvas_view::CanvasView::save)
+        } else if let Some(view) = self.bases_views.get(note) {
+            view.update(cx, crate::bases_view::BasesView::save)
+        } else {
+            return false;
+        };
+        match result {
+            Ok(()) => {
+                self.set_note_tabs_dirty(note, TabDirty::Clean);
+                self.track_external_dirty(note, TabDirty::Clean);
+                self.status = "Saved".to_owned();
+                true
+            }
+            Err(error) => {
+                self.status = error;
+                false
+            }
+        }
+    }
+
+    pub(super) fn set_note_tabs_dirty(&mut self, note: &NoteId, change: TabDirty) {
+        let tab_ids = self.session.workspace().find_tabs_by_note(note);
+        for tab in tab_ids {
+            if let Some(tab) = self.session.workspace_mut().tab_mut(tab) {
+                if change.is_dirty() {
+                    tab.mark_modified();
+                } else {
+                    tab.mark_clean();
+                }
+            }
+        }
+    }
+
+    pub(super) fn track_external_dirty(&mut self, note: &NoteId, change: TabDirty) {
+        if change.is_dirty() {
+            self.dirty_externals.insert(note.clone());
+        } else {
+            self.dirty_externals.remove(note);
+        }
+    }
+
+    pub(super) fn render_external(&self, note: &NoteId) -> Option<AnyElement> {
+        self.canvas_views
+            .get(note)
+            .map(|view| view.clone().into_any_element())
+            .or_else(|| {
+                self.bases_views
+                    .get(note)
+                    .map(|view| view.clone().into_any_element())
+            })
+            .or_else(|| {
+                self.pdf_views
+                    .get(note)
+                    .map(|view| view.clone().into_any_element())
+            })
+            .map(|content| {
+                div()
+                    .id(SharedString::from(format!("external-{}", note.as_str())))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(content)
+                    .into_any_element()
+            })
+    }
+
+    pub(super) fn submit_dialog(&mut self, content: String, cx: &mut Context<Self>) {
+        if let Overlay::CreateLink(target) = self.overlay.clone() {
+            self.create_link_note(target, cx);
+            return;
+        }
+        let value = content.trim().to_owned();
+        if value.is_empty() {
+            self.status = "Enter a name".to_owned();
+            cx.notify();
+            return;
+        }
+        match self.overlay.clone() {
+            Overlay::Dialog(DialogMode::NewNote | DialogMode::NewNoteIn(_)) => {
+                let candidate = if has_markdown_extension(&value) {
+                    value
+                } else {
+                    format!("{value}.md")
+                };
+                match NotePath::parse(&candidate) {
+                    Ok(path) => self.create_note(path, cx),
+                    Err(error) => {
+                        self.status = error.to_string();
+                        cx.notify();
+                    }
+                }
+            }
+            Overlay::Dialog(DialogMode::NewFolder | DialogMode::NewFolderIn(_)) => {
+                self.overlay = Overlay::None;
+                match self.session.create_folder(&value) {
+                    Ok(()) => {
+                        self.record_created_folder(&value);
+                        self.status = format!("Created folder {value}");
+                        self.pending_focus = Some(self.note_focus_target());
+                    }
+                    Err(error) => self.status = error.to_string(),
+                }
+                cx.notify();
+            }
+            Overlay::Dialog(DialogMode::Move(note)) => match NotePath::parse(&value) {
+                Ok(path) => self.rename_note(&note, path, cx),
+                Err(error) => {
+                    self.status = error.to_string();
+                    cx.notify();
+                }
+            },
+            Overlay::Dialog(DialogMode::Duplicate(note)) => match NotePath::parse(&value) {
+                Ok(path) => self.duplicate_note(&note, path, cx),
+                Err(error) => {
+                    self.status = error.to_string();
+                    cx.notify();
+                }
+            },
+            Overlay::Dialog(DialogMode::SettingText(field)) => {
+                self.overlay = Overlay::None;
+                let Some(mut settings) = self.session.vault_settings().cloned() else {
+                    self.status = "Open a vault to change settings".to_owned();
+                    cx.notify();
+                    return;
+                };
+                field.apply(&mut settings, value);
+                match self.session.update_vault_settings(settings) {
+                    Ok(()) => self.status = "Settings saved".to_owned(),
+                    Err(error) => self.status = error.to_string(),
+                }
+                self.pending_focus = Some(self.note_focus_target());
+                cx.notify();
+            }
+            Overlay::None
+            | Overlay::Welcome
+            | Overlay::Palette(_)
+            // Handled before this match so the stored link target, not the
+            // dialog text, is the value used to create the note.
+            | Overlay::CreateLink(_)
+            | Overlay::Graph
+            | Overlay::Settings
+            | Overlay::Conflict
+            | Overlay::ConfirmUnsaved(_)
+            | Overlay::FileMenu { .. }
+            | Overlay::SidebarMenu { .. }
+            | Overlay::ConfirmDelete(_)
+            | Overlay::ConfirmDeleteFolder(_)
+            | Overlay::Recovery
+            | Overlay::Slides
+            | Overlay::Help => {}
+        }
+    }
+
+    pub(super) fn open_find(&mut self, focus: FindFocus, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        self.find_visible = true;
+        self.pending_focus = Some(match focus {
+            FindFocus::Find => FocusTarget::Find,
+            FindFocus::Replace => FocusTarget::Replace,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn find_next(&mut self, cx: &mut Context<Self>) {
+        let query = self.find_input.read(cx).content().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        self.editor
+            .update(cx, |editor, cx| editor.select_next_match(&query, cx));
+        cx.notify();
+    }
+
+    pub(super) fn replace_current(&mut self, cx: &mut Context<Self>) {
+        let replacement = self.replace_input.read(cx).content().to_owned();
+        self.editor
+            .update(cx, |editor, cx| editor.replace_selection(&replacement, cx));
+        cx.notify();
+    }
+
+    pub(super) fn replace_all(&mut self, cx: &mut Context<Self>) {
+        let query = self.find_input.read(cx).content().to_owned();
+        let replacement = self.replace_input.read(cx).content().to_owned();
+        let count = self.editor.update(cx, |editor, cx| {
+            editor.replace_all(&query, &replacement, cx)
+        });
+        self.status = format!("Replaced {count} occurrences");
+        cx.notify();
+    }
+}

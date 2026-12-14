@@ -1,0 +1,258 @@
+use super::*;
+
+impl WorkspaceView {
+    pub(super) fn open_palette(&mut self, mode: PaletteMode, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        self.palette_selection = 0;
+        self.palette_cache.key = None;
+        self.palette_input
+            .update(cx, |input, cx| input.load_content(String::new(), cx));
+        self.overlay = Overlay::Palette(mode);
+        self.pending_focus = Some(FocusTarget::Palette);
+        cx.notify();
+    }
+
+    pub(super) fn on_palette_event(&mut self, event: &TextAreaEvent, cx: &mut Context<Self>) {
+        match event {
+            TextAreaEvent::Changed { .. } => {
+                self.palette_selection = 0;
+                cx.notify();
+            }
+            TextAreaEvent::Submitted { .. } => self.execute_palette_selection(cx),
+            TextAreaEvent::LinkActivated { .. } => {}
+        }
+    }
+
+    pub(super) fn ensure_palette_entries(&mut self, cx: &Context<Self>) -> &[PaletteEntry] {
+        let mode = match self.overlay {
+            Overlay::Palette(mode) => mode,
+            _ => {
+                self.palette_cache.key = None;
+                self.palette_cache.entries.clear();
+                return &self.palette_cache.entries;
+            }
+        };
+        let query = self.palette_input.read(cx).content().trim().to_owned();
+        let key = PaletteCacheKey {
+            vault: self.session.cache_key(),
+            mode,
+            query,
+        };
+        if self.palette_cache.key.as_ref() != Some(&key) {
+            let entries = self.build_palette_entries(mode, &key.query);
+            self.palette_cache.key = Some(key);
+            self.palette_cache.entries = entries;
+        }
+        &self.palette_cache.entries
+    }
+
+    pub(super) fn build_palette_entries(
+        &self,
+        mode: PaletteMode,
+        query: &str,
+    ) -> Vec<PaletteEntry> {
+        match mode {
+            PaletteMode::Notes => self
+                .session
+                .quick_switch_items(query, 40)
+                .into_iter()
+                .filter_map(|item| {
+                    let path = NotePath::parse(item.path.as_str()).ok()?;
+                    let note = NoteId::from_path(&path);
+                    Some(PaletteEntry {
+                        title: item.label,
+                        detail: item.path,
+                        action: PaletteAction::OpenNote(note),
+                        ranges: item.ranges,
+                    })
+                })
+                .collect(),
+            PaletteMode::Commands => {
+                let mut entries: Vec<PaletteEntry> = self
+                    .session
+                    .commands()
+                    .named()
+                    .filter_map(|command| {
+                        let action = core_command_for(&command.id)?;
+                        let detail = command
+                            .hotkeys
+                            .first()
+                            .map(painit_core::commands::hotkey_label)
+                            .unwrap_or_default();
+                        Some(PaletteEntry {
+                            title: command.name.clone(),
+                            detail,
+                            action: PaletteAction::Core(action),
+                            ranges: Vec::new(),
+                        })
+                    })
+                    .collect();
+                for plugin in self
+                    .session
+                    .plugins()
+                    .plugins
+                    .iter()
+                    .filter(|plugin| plugin.enabled)
+                {
+                    for command in &plugin.commands {
+                        entries.push(PaletteEntry {
+                            title: command.title.clone(),
+                            detail: format!("{} · {}", plugin.name, command.id.as_str()),
+                            action: PaletteAction::Plugin {
+                                plugin: plugin.id.clone(),
+                                command: command.id.clone(),
+                            },
+                            ranges: Vec::new(),
+                        });
+                    }
+                }
+                rank_command_entries(query, entries)
+            }
+        }
+    }
+
+    pub(super) fn execute_palette_selection(&mut self, cx: &mut Context<Self>) {
+        let selection = self.palette_selection;
+        let entry = {
+            let entries = self.ensure_palette_entries(cx);
+            if entries.is_empty() {
+                return;
+            }
+            let index = selection.min(entries.len().saturating_sub(1));
+            entries.get(index).cloned()
+        };
+        if let Some(entry) = entry {
+            self.overlay = Overlay::None;
+            self.execute_action(entry.action, cx);
+        }
+    }
+
+    pub(super) fn execute_palette_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        let entry = self.ensure_palette_entries(cx).get(index).cloned();
+        if let Some(entry) = entry {
+            self.overlay = Overlay::None;
+            self.execute_action(entry.action, cx);
+        }
+    }
+
+    pub(super) fn execute_action(&mut self, action: PaletteAction, cx: &mut Context<Self>) {
+        // A conflict owns the window. Palette execution clears the overlay
+        // before dispatching, so re-check the invariant here rather than relying
+        // on every routing path to do it.
+        if self.conflict.is_some() {
+            self.block_for_conflict(cx);
+            return;
+        }
+        match action {
+            PaletteAction::Core(command) => self.execute_core(command, cx),
+            PaletteAction::OpenNote(note) => self.open_note(note, cx),
+            PaletteAction::Plugin { plugin, command } => {
+                let epoch = self.plugin_epoch;
+                let catalog_epoch = self.plugin_catalog_epoch;
+                let backend = Arc::clone(&self.backend);
+                let task_plugin = plugin.clone();
+                let task_command = command.clone();
+                self.status = format!("Running {}…", command.as_str());
+                self.pending_focus = Some(self.note_focus_target());
+                let task = cx.background_spawn(async move {
+                    backend.run_plugin_command(&task_plugin, &task_command)
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = task.await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.plugin_epoch != epoch || this.plugin_catalog_epoch != catalog_epoch
+                        {
+                            return;
+                        }
+                        match result {
+                            Ok(()) => {
+                                this.status = format!("Ran {}", command.as_str());
+                                this.refresh_plugin_panels(PanelRefreshScope::Plugin(plugin), cx);
+                            }
+                            Err(error) => {
+                                this.status = error;
+                                cx.notify();
+                            }
+                        }
+                    });
+                })
+                .detach();
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn execute_core(&mut self, command: CoreCommand, cx: &mut Context<Self>) {
+        match command {
+            CoreCommand::OpenVault => self.open_welcome(cx),
+            CoreCommand::NewNote => self.open_dialog(DialogMode::NewNote, cx),
+            CoreCommand::SaveNote => self.save_active(cx),
+            CoreCommand::TogglePreview => self.toggle_preview(cx),
+            CoreCommand::Find => self.open_find(FindFocus::Find, cx),
+            CoreCommand::Replace => self.open_find(FindFocus::Replace, cx),
+            CoreCommand::ToggleLeftSidebar => {
+                self.left_visible = !self.left_visible;
+                self.pending_focus = Some(self.note_focus_target());
+                cx.notify();
+            }
+            CoreCommand::ToggleRightSidebar => {
+                self.right_visible = !self.right_visible;
+                self.pending_focus = Some(self.note_focus_target());
+                cx.notify();
+            }
+            CoreCommand::SplitRight => self.split_pane(SplitAxis::Horizontal, cx),
+            CoreCommand::SplitDown => self.split_pane(SplitAxis::Vertical, cx),
+            CoreCommand::CloseTab => self.close_focused_tab(cx),
+            CoreCommand::NextTab => self.cycle_tab(TabDirection::Next, cx),
+            CoreCommand::PreviousTab => self.cycle_tab(TabDirection::Previous, cx),
+            CoreCommand::Settings => self.open_settings(cx),
+            CoreCommand::RenameActiveNote => self.open_rename_dialog(cx),
+            CoreCommand::FocusFileTree => self.prepare_file_tree_focus(cx),
+            CoreCommand::BookmarkActive => self.bookmark_active_note(cx),
+            CoreCommand::RemoveActiveBookmark => self.remove_active_bookmark(cx),
+            CoreCommand::ShowBacklinks => self.show_note_pane(NotePane::Backlinks, cx),
+            CoreCommand::ShowOutline => self.show_note_pane(NotePane::Outline, cx),
+            CoreCommand::ShowProperties => self.show_note_pane(NotePane::Properties, cx),
+            CoreCommand::ShowTags => {
+                self.left_visible = true;
+                self.sidebar_tab = SidebarTab::Tags;
+                self.pending_focus = Some(FocusTarget::Workspace);
+                cx.notify();
+            }
+            CoreCommand::ShowBookmarks => {
+                self.left_visible = true;
+                self.sidebar_tab = SidebarTab::Bookmarks;
+                self.pending_focus = Some(FocusTarget::Workspace);
+                cx.notify();
+            }
+            CoreCommand::OpenGraph => self.open_graph(cx),
+            CoreCommand::TogglePin => self.toggle_active_pin(cx),
+            CoreCommand::ToggleStackedTabs => self.toggle_stacked_tabs(cx),
+            CoreCommand::SaveWorkspace => self.save_workspace(cx),
+            CoreCommand::LoadWorkspace => self.load_workspace(cx),
+            CoreCommand::DailyNote => self.open_daily_note(0, cx),
+            CoreCommand::DailyPrevious => self.open_daily_step(DailyStep::Previous, cx),
+            CoreCommand::DailyNext => self.open_daily_step(DailyStep::Next, cx),
+            CoreCommand::RandomNote => self.open_random_note(cx),
+            CoreCommand::UniqueNote => self.create_unique_note(cx),
+            CoreCommand::FileRecovery => self.open_recovery(cx),
+            CoreCommand::SlidesStart => self.open_slides(cx),
+            CoreCommand::PopoutActive => self.open_popout(cx),
+            CoreCommand::NewFolder => self.open_dialog(DialogMode::NewFolder, cx),
+            CoreCommand::MoveFile => {
+                if let Some(note) = self.session.active_note().cloned() {
+                    self.open_dialog(DialogMode::Move(note), cx);
+                }
+            }
+            CoreCommand::DuplicateFile => {
+                if let Some(note) = self.session.active_note().cloned() {
+                    self.open_dialog(DialogMode::Duplicate(note), cx);
+                }
+            }
+            CoreCommand::Help => self.open_help(cx),
+            CoreCommand::GotoTab(index) => self.goto_tab(index, cx),
+        }
+    }
+}

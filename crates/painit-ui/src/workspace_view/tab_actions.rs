@@ -1,0 +1,676 @@
+use super::*;
+
+impl WorkspaceView {
+    pub(super) fn move_note_to_directory(
+        &mut self,
+        note: &NoteId,
+        directory: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session.note_path(note).cloned() else {
+            self.status = "Select a note to move".to_owned();
+            cx.notify();
+            return;
+        };
+        if current.parent() == Some(directory) {
+            return;
+        }
+        let stem = current.file_stem();
+        let candidate = if directory.is_empty() {
+            format!("{stem}.md")
+        } else {
+            format!("{directory}/{stem}.md")
+        };
+        match NotePath::parse(&candidate) {
+            Ok(path) => self.rename_note(note, path, cx),
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn open_link(&mut self, target: String, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        if let Some(line) = crate::preview::task_toggle_line(target.trim()) {
+            self.toggle_task_line(line, cx);
+            return;
+        }
+        let full = target.trim();
+        if ["https://", "http://", "mailto:"]
+            .iter()
+            .any(|scheme| full.starts_with(scheme))
+        {
+            cx.open_url(full);
+            return;
+        }
+        let target = full.split('#').next().unwrap_or_default();
+        if target.is_empty() {
+            return;
+        }
+        if crate::rich::pdf_view::handles(std::path::Path::new(target)) {
+            self.open_external(PathBuf::from(full), cx);
+            return;
+        }
+        let resolved = self
+            .session
+            .index()
+            .and_then(|index| index.resolve_link(target));
+        match resolved {
+            Some(note) => self.open_note(note, cx),
+            None => {
+                self.overlay = Overlay::CreateLink(target.to_owned());
+                self.pending_focus = Some(FocusTarget::Workspace);
+                self.status = format!("No note matches [[{target}]]");
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn split_pane(&mut self, axis: SplitAxis, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        self.commit_active_preedit(cx);
+        let note = self.session.active_note().and_then(|note| {
+            self.session
+                .note_title(note)
+                .map(|title| (note.clone(), title.to_owned()))
+        });
+        match self.session.workspace_mut().split(axis, note) {
+            Ok(_pane) => {
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = "Pane split".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_focused_tab(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.session.workspace().focused_tab().cloned() else {
+            self.status = "No tab is focused".to_owned();
+            cx.notify();
+            return;
+        };
+        self.close_tab(tab.id(), tab.note(), cx);
+    }
+
+    pub(super) fn open_daily_note(&mut self, day_offset: i64, cx: &mut Context<Self>) {
+        let path = match self.daily_note_path(day_offset) {
+            Ok(path) => path,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        let note = NoteId::from_path(&path);
+        if self
+            .session
+            .index()
+            .is_some_and(|index| index.contains(&note))
+        {
+            self.open_note(note, cx);
+            return;
+        }
+        let template = self
+            .session
+            .vault_settings()
+            .map(crate::backend::VaultSettings::daily_notes)
+            .unwrap_or_default()
+            .template()
+            .to_owned();
+        let source = self.expand_template(&template, path.title());
+        match self.session.create_note_with_content(path, source) {
+            Ok(note) => {
+                self.file_selection = Some(note.clone());
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn open_daily_step(&mut self, step: DailyStep, cx: &mut Context<Self>) {
+        let Some(index) = self.session.index() else {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        };
+        for distance in 1..=3660_i64 {
+            let offset = if step == DailyStep::Next {
+                distance
+            } else {
+                -distance
+            };
+            let Ok(path) = self.daily_note_path(offset) else {
+                break;
+            };
+            if index.contains(&NoteId::from_path(&path)) {
+                self.open_note(NoteId::from_path(&path), cx);
+                return;
+            }
+        }
+        self.status = match step {
+            DailyStep::Next => "No next daily note".to_owned(),
+            DailyStep::Previous => "No previous daily note".to_owned(),
+        };
+        cx.notify();
+    }
+
+    pub(super) fn daily_note_path(&self, day_offset: i64) -> Result<NotePath, String> {
+        let options = self
+            .session
+            .vault_settings()
+            .map(crate::backend::VaultSettings::daily_notes)
+            .unwrap_or_default();
+        let at = chrono::Local::now() + chrono::Duration::days(day_offset);
+        let stamp = stamp_from(&at);
+        let name = painit_core::templates::format(options.format(), &stamp);
+        let folder = options.folder().trim_matches('/');
+        let candidate = if folder.is_empty() {
+            format!("{name}.md")
+        } else {
+            format!("{folder}/{name}.md")
+        };
+        NotePath::parse(&candidate).map_err(|error| error.to_string())
+    }
+
+    pub(super) fn expand_template(&self, template: &str, title: &str) -> String {
+        if template.is_empty() {
+            return String::new();
+        }
+        let template_path = if has_markdown_extension(template) {
+            template.to_owned()
+        } else {
+            format!("{template}.md")
+        };
+        let Some(content) = NoteId::new(template_path.clone())
+            .ok()
+            .and_then(|note| self.session.index()?.note(&note))
+            .map(|indexed| indexed.content().as_str().to_owned())
+        else {
+            return String::new();
+        };
+        let stamp = stamp_from(&chrono::Local::now());
+        painit_core::templates::expand(
+            &content,
+            &painit_core::templates::Context {
+                at: stamp,
+                date_format: painit_core::templates::DEFAULT_DATE_FORMAT,
+                time_format: painit_core::templates::DEFAULT_TIME_FORMAT,
+                title,
+            },
+        )
+    }
+
+    pub(super) fn open_random_note(&mut self, cx: &mut Context<Self>) {
+        let paths = self.session.note_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let active = self.session.active_note().cloned();
+        let candidates: Vec<NotePath> = paths
+            .into_iter()
+            .filter(|path| active.as_ref() != Some(&NoteId::from_path(path)))
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.subsec_nanos());
+        let index = usize::try_from(seed).unwrap_or(0) % candidates.len();
+        let Some(path) = candidates.into_iter().nth(index) else {
+            return;
+        };
+        self.open_note(NoteId::from_path(&path), cx);
+    }
+
+    pub(super) fn create_unique_note(&mut self, cx: &mut Context<Self>) {
+        let options = self
+            .session
+            .vault_settings()
+            .map(crate::backend::VaultSettings::zk_prefixer)
+            .unwrap_or_default();
+        let folder = options.folder().trim_matches('/');
+        let template = options.template().to_owned();
+        let Some(index) = self.session.index() else {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut created = None;
+        for offset in 0..=1440_i64 {
+            let at = chrono::Local::now() + chrono::Duration::minutes(offset);
+            let name = painit_core::templates::format(options.format(), &stamp_from(&at));
+            let candidate = if folder.is_empty() {
+                format!("{name}.md")
+            } else {
+                format!("{folder}/{name}.md")
+            };
+            let Ok(path) = NotePath::parse(&candidate) else {
+                continue;
+            };
+            if !index.contains(&NoteId::from_path(&path)) {
+                created = Some(path);
+                break;
+            }
+        }
+        let Some(path) = created else {
+            self.status = "Could not find a free unique note name".to_owned();
+            cx.notify();
+            return;
+        };
+        let source = self.expand_template(&template, path.title());
+        match self.session.create_note_with_content(path, source) {
+            Ok(note) => {
+                self.file_selection = Some(note);
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn open_slides(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "Open a note to start slides".to_owned();
+            cx.notify();
+            return;
+        };
+        let path = self
+            .session
+            .note_path(&note)
+            .map_or_else(|| note.as_str().to_owned(), |path| path.as_str().to_owned());
+        let source = self
+            .session
+            .note_content(&note)
+            .or_else(|| self.session.saved_content(&note))
+            .unwrap_or_default()
+            .to_owned();
+        if source.trim().is_empty() {
+            self.status = "The active note is empty".to_owned();
+            cx.notify();
+            return;
+        }
+        self.slides_view = None;
+        self.slides_subscription = None;
+        let theme = self.theme;
+        let view = cx.new(|cx| crate::slides_view::SlidesView::new(&source, path, theme, cx));
+        let subscription = cx.subscribe(
+            &view,
+            |this: &mut Self,
+             _entity,
+             event: &crate::slides_view::SlidesEvent,
+             cx: &mut Context<Self>| match event {
+                crate::slides_view::SlidesEvent::Close => {
+                    this.overlay = Overlay::None;
+                    this.slides_view = None;
+                    this.slides_subscription = None;
+                    this.pending_focus = Some(this.note_focus_target());
+                    cx.notify();
+                }
+            },
+        );
+        self.slides_view = Some(view);
+        self.slides_subscription = Some(subscription);
+        self.overlay = Overlay::Slides;
+        self.pending_focus = Some(FocusTarget::Slides);
+        self.status = "Slides started".to_owned();
+        cx.notify();
+    }
+
+    pub(super) fn open_popout(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "Open a note to pop it out".to_owned();
+            cx.notify();
+            return;
+        };
+        let title = self
+            .session
+            .note_title(&note)
+            .map_or_else(|| note.as_str().to_owned(), ToOwned::to_owned);
+        let source = self
+            .session
+            .note_content(&note)
+            .or_else(|| self.session.saved_content(&note))
+            .unwrap_or_default()
+            .to_owned();
+        let theme = self.theme;
+        cx.defer(move |cx| {
+            crate::popout::open_note_window(cx, title, source, theme);
+        });
+        self.status = "Opened note in a new window".to_owned();
+        cx.notify();
+    }
+
+    pub(super) fn open_recovery(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "Open a note to see its local history".to_owned();
+            cx.notify();
+            return;
+        };
+        match self.session.recovery_snapshots(&note) {
+            Ok(entries) => {
+                self.recovery_note = Some(note.clone());
+                self.recovery_entries = entries;
+                self.recovery_selection = 0;
+                self.recovery_preview = self
+                    .recovery_entries
+                    .first()
+                    .and_then(|entry| self.session.read_recovery_snapshot(&note, &entry.id).ok())
+                    .unwrap_or_default();
+                self.overlay = Overlay::Recovery;
+                self.pending_focus = Some(FocusTarget::Workspace);
+                if self.recovery_entries.is_empty() {
+                    self.status = "No local history for this note yet".to_owned();
+                }
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn select_recovery(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(note) = self.recovery_note.clone() else {
+            return;
+        };
+        let Some(entry) = self.recovery_entries.get(index) else {
+            return;
+        };
+        self.recovery_selection = index;
+        self.recovery_preview = self
+            .session
+            .read_recovery_snapshot(&note, &entry.id)
+            .unwrap_or_default();
+        cx.notify();
+    }
+
+    pub(super) fn restore_recovery(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.recovery_note.clone() else {
+            return;
+        };
+        let Some(entry) = self.recovery_entries.get(self.recovery_selection) else {
+            return;
+        };
+        match self.session.read_recovery_snapshot(&note, &entry.id) {
+            Ok(content) => {
+                let _modified = self.session.set_note_content(&note, content);
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = "Restored local history into the editor".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn delete_recovery(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.recovery_note.clone() else {
+            return;
+        };
+        let Some(entry) = self.recovery_entries.get(self.recovery_selection).cloned() else {
+            return;
+        };
+        match self.session.delete_recovery_snapshot(&note, &entry.id) {
+            Ok(()) => {
+                match self.session.recovery_snapshots(&note) {
+                    Ok(entries) => {
+                        self.recovery_entries = entries;
+                        self.recovery_selection = self
+                            .recovery_selection
+                            .min(self.recovery_entries.len().saturating_sub(1));
+                        self.recovery_preview = self
+                            .recovery_entries
+                            .get(self.recovery_selection)
+                            .and_then(|entry| {
+                                self.session.read_recovery_snapshot(&note, &entry.id).ok()
+                            })
+                            .unwrap_or_default();
+                    }
+                    Err(error) => self.status = error.to_string(),
+                }
+                self.status = "Snapshot deleted".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_active_pin(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.session.workspace().focused_tab().map(Tab::id) else {
+            self.status = "No tab is focused".to_owned();
+            cx.notify();
+            return;
+        };
+        self.toggle_tab_pin(tab, cx);
+    }
+
+    pub(super) fn toggle_tab_pin(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        if self.pinned_tabs.remove(&tab) {
+            self.status = "Tab unpinned".to_owned();
+        } else {
+            self.pinned_tabs.insert(tab);
+            self.status = "Tab pinned".to_owned();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn save_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(mut settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to save a workspace".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut saved = settings.workspaces.clone().unwrap_or_default();
+        let name = saved.active.clone().unwrap_or_else(|| "default".to_owned());
+        let pinned: Vec<String> = self
+            .pinned_tabs
+            .iter()
+            .filter_map(|tab| self.session.workspace().tab(*tab))
+            .map(|tab| tab.note().as_str().to_owned())
+            .collect();
+        let layout = json!({
+            "root": workspace_node_value(self.session.workspace().root()),
+            "stacked": self.stacked_tabs,
+            "pinned": pinned,
+        });
+        saved.insert(name.clone(), layout);
+        saved.active = Some(name.clone());
+        settings.workspaces = Some(saved);
+        match self.session.update_vault_settings(settings) {
+            Ok(()) => self.status = format!("Saved workspace {name}"),
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn load_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to load a workspace".to_owned();
+            cx.notify();
+            return;
+        };
+        let saved = settings.workspaces.clone().unwrap_or_default();
+        let name = saved.active.clone().unwrap_or_else(|| "default".to_owned());
+        let Some(layout) = saved.get(&name).cloned() else {
+            self.status = format!("No saved workspace named {name}");
+            cx.notify();
+            return;
+        };
+        let Some(root) = layout.get("root") else {
+            self.status = "Saved workspace has no layout".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut workspace = Workspace::new();
+        let first = workspace.focused_pane_id();
+        if let Err(error) = restore_workspace_node(&mut workspace, first, root) {
+            self.status = error;
+            cx.notify();
+            return;
+        }
+        self.stacked_tabs = layout
+            .get("stacked")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.pinned_tabs.clear();
+        if let Some(pinned) = layout.get("pinned").and_then(Value::as_array) {
+            for note in pinned.iter().filter_map(Value::as_str) {
+                if let Ok(note) = NoteId::new(note.to_owned()) {
+                    self.pinned_tabs.extend(workspace.find_tabs_by_note(&note));
+                }
+            }
+        }
+        let notes: Vec<NoteId> = workspace.tabs().map(|tab| tab.note().clone()).collect();
+        self.session.replace_workspace(workspace);
+        for note in notes {
+            self.session.ensure_draft(&note);
+        }
+        self.loaded_note = None;
+        self.loaded_tab = None;
+        self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+        self.pending_focus = Some(self.note_focus_target());
+        self.status = format!("Loaded workspace {name}");
+        cx.notify();
+    }
+
+    pub(super) fn toggle_stacked_tabs(&mut self, cx: &mut Context<Self>) {
+        self.stacked_tabs = !self.stacked_tabs;
+        self.status = if self.stacked_tabs {
+            "Stacked tabs".to_owned()
+        } else {
+            "Tabs".to_owned()
+        };
+        cx.notify();
+    }
+
+    pub(super) fn toggle_pin_action(
+        &mut self,
+        _: &TogglePin,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_active_pin(cx);
+    }
+
+    pub(super) fn toggle_stacked_action(
+        &mut self,
+        _: &ToggleStackedTabs,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_stacked_tabs(cx);
+    }
+
+    pub(super) fn open_help_action(
+        &mut self,
+        _: &OpenHelp,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_help(cx);
+    }
+
+    pub(super) fn goto_tab1_action(
+        &mut self,
+        _: &GotoTab1,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.goto_tab(1, cx);
+    }
+
+    pub(super) fn goto_tab2_action(
+        &mut self,
+        _: &GotoTab2,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.goto_tab(2, cx);
+    }
+
+    pub(super) fn goto_tab3_action(
+        &mut self,
+        _: &GotoTab3,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.goto_tab(3, cx);
+    }
+
+    pub(super) fn goto_tab4_action(
+        &mut self,
+        _: &GotoTab4,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.goto_tab(4, cx);
+    }
+
+    pub(super) fn goto_tab5_action(
+        &mut self,
+        _: &GotoTab5,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.goto_tab(5, cx);
+    }
+
+    pub(super) fn goto_tab6_action(
+        &mut self,
+        _: &GotoTab6,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.goto_tab(6, cx);
+    }
+
+    pub(super) fn goto_tab7_action(
+        &mut self,
+        _: &GotoTab7,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.goto_tab(7, cx);
+    }
+
+    pub(super) fn goto_tab8_action(
+        &mut self,
+        _: &GotoTab8,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.goto_tab(8, cx);
+    }
+
+    pub(super) fn cycle_tab(&mut self, direction: TabDirection, cx: &mut Context<Self>) {
+        if self.session.workspace().tab_count() == 0 {
+            self.status = "No tab is open".to_owned();
+            cx.notify();
+            return;
+        }
+        let workspace = self.session.workspace();
+        let Some(tab) = workspace.adjacent_tab(direction) else {
+            return;
+        };
+        if let Some(note) = workspace.tab(tab).map(|tab| tab.note().clone()) {
+            self.activate_tab(tab, note, cx);
+        }
+    }
+}

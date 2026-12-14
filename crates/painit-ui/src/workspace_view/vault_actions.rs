@@ -1,0 +1,631 @@
+use super::*;
+
+impl WorkspaceView {
+    /// Opens a vault supplied by the composition root at startup.
+    pub fn open_initial_vault(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.begin_open_vault(path, cx);
+    }
+
+    /// Applies a CLI, URI, or single-instance startup request.
+    pub fn apply_startup_request(
+        &mut self,
+        request: crate::startup::StartupRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let vault_matches = request.vault.as_ref().is_none_or(|root| {
+            self.session
+                .vault_root()
+                .is_some_and(|current| current == root.as_path())
+        });
+        if !vault_matches {
+            if let Some(root) = request.vault.clone() {
+                self.pending_startup = Some(request);
+                self.begin_open_vault(root, cx);
+                return;
+            }
+        }
+        self.apply_startup_action(request, cx);
+    }
+
+    pub(super) fn apply_startup_action(
+        &mut self,
+        request: crate::startup::StartupRequest,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(note) = request.note {
+            self.open_note_at_path(&note, cx);
+        }
+        if let Some(search) = request.search {
+            self.left_visible = true;
+            self.sidebar_tab = SidebarTab::Search;
+            self.search_query.clone_from(&search);
+            self.search_input
+                .update(cx, |input, cx| input.set_content(search, cx));
+            self.pending_focus = Some(FocusTarget::Search);
+            cx.notify();
+        }
+    }
+
+    /// Opens a vault-relative note path, or a note name the index resolves.
+    ///
+    /// When no vault is loaded yet the path is remembered and applied once the
+    /// initial vault finishes loading.
+    pub fn open_note_at_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        if self.session.index().is_none() {
+            self.pending_note = Some(path.to_owned());
+            return;
+        }
+        let trimmed = path.trim().trim_start_matches('/');
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Ok(note_path) = NotePath::parse(trimmed) {
+            let note = NoteId::from_path(&note_path);
+            if self
+                .session
+                .index()
+                .is_some_and(|index| index.contains(&note))
+            {
+                self.open_note(note, cx);
+                return;
+            }
+        }
+        let resolved = self
+            .session
+            .index()
+            .and_then(|index| index.resolve_link(trimmed));
+        if let Some(note) = resolved {
+            self.open_note(note, cx);
+            return;
+        }
+        if external_kind(std::path::Path::new(trimmed)).is_some() {
+            self.open_external(PathBuf::from(trimmed), cx);
+            return;
+        }
+        self.status = format!("No note found for {trimmed}");
+        cx.notify();
+    }
+
+    pub(super) fn begin_open_vault(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if path.as_os_str().is_empty() {
+            self.status = "Enter a vault directory".to_owned();
+            cx.notify();
+            return;
+        }
+        if self.has_unsaved_changes() {
+            self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::OpenVault(path));
+            self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
+            self.status = "Save changes before switching vaults?".to_owned();
+            cx.notify();
+            return;
+        }
+        self.start_open_vault(path, cx);
+    }
+
+    pub(super) fn start_open_vault(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !path.exists()
+            && let Err(error) = self.backend.create_vault(&path)
+        {
+            self.status = format!("Could not create vault: {error}");
+            self.overlay = Overlay::Welcome;
+            self.pending_focus = Some(FocusTarget::Welcome);
+            cx.notify();
+            return;
+        }
+        self.loading = true;
+        self.status = format!("Opening {}…", path.display());
+        self.overlay = Overlay::None;
+        self.inline_rename = None;
+        let backend = Arc::clone(&self.backend);
+        let task = cx.background_spawn(async move { load_vault(backend.as_ref(), path) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| this.finish_open_vault(result, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn finish_open_vault(
+        &mut self,
+        result: Result<VaultSnapshot, SessionError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.loading = false;
+        self.watcher_diagnostics.clear();
+        match result {
+            Ok(snapshot) => {
+                if let Err(error) = self.session.apply_snapshot(snapshot) {
+                    self.status = format!("Could not initialize vault: {error}");
+                    self.overlay = Overlay::Welcome;
+                    self.pending_focus = Some(FocusTarget::Welcome);
+                    cx.notify();
+                    return;
+                }
+                self.note_histories.clear();
+                self.preview_cache.clear();
+                self.palette_cache = PaletteCache::default();
+                self.sidebar_cache = SidebarCache::default();
+                self.expanded_folders.clear();
+                self.folder_state_version = 0;
+                self.created_folders.clear();
+                self.suggest_popover.clear();
+                self.search_debounce_task = None;
+                self.inline_rename = None;
+                self.loaded_note = None;
+                self.loaded_tab = None;
+                self.plugin_catalog_epoch = self.plugin_catalog_epoch.wrapping_add(1);
+                self.plugin_event_epochs.clear();
+                self.theme = Theme::from_definition(self.session.theme());
+                self.apply_vault_settings(cx);
+                self.apply_theme_to_inputs(cx);
+                self.left_visible = true;
+                self.right_visible = true;
+                self.sidebar_tab = SidebarTab::Files;
+                self.status = self.session.status().to_owned();
+                self.refresh_plugin_panels(PanelRefreshScope::All, cx);
+                self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+                if self.session.active_note().is_some() {
+                    self.pending_focus = Some(self.note_focus_target());
+                } else {
+                    self.prepare_file_tree_focus(cx);
+                }
+                self.start_watcher(cx);
+                let saved_workspace = self
+                    .session
+                    .vault_settings()
+                    .and_then(|settings| settings.workspaces.as_ref())
+                    .is_some_and(|workspaces| workspaces.active.is_some());
+                if saved_workspace && self.session.workspace().tab_count() == 0 {
+                    self.load_workspace(cx);
+                }
+                if let Some(request) = self.pending_startup.take() {
+                    self.apply_startup_action(request, cx);
+                } else if let Some(note) = self.pending_note.take() {
+                    self.open_note_at_path(&note, cx);
+                }
+            }
+            Err(error) => {
+                self.status = format!("Could not open vault: {error}");
+                self.overlay = Overlay::Welcome;
+                self.pending_focus = Some(FocusTarget::Welcome);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Applies the configuration loaded from `<vault>/.painit/`.
+    ///
+    /// `appearance.json` controls the editor body size, `app.json` controls
+    /// indentation, and a non-empty `hotkeys.json` becomes a user keymap layer
+    /// added after the built-in bindings so it takes precedence.
+    pub(super) fn apply_vault_settings(&mut self, cx: &mut Context<Self>) {
+        let settings = self.session.vault_settings().cloned();
+        for diagnostic in settings
+            .as_ref()
+            .map_or_else(Vec::new, |settings| settings.diagnostics.clone())
+        {
+            self.record_watcher_diagnostic(format!("Settings: {diagnostic}"));
+        }
+        let (base_font_size, indent) = settings.as_ref().map_or_else(
+            || (FONT_TEXT, "    ".to_owned()),
+            |settings| {
+                let base = settings
+                    .base_font_size()
+                    .filter(|size| (10.0..=32.0).contains(size))
+                    .unwrap_or(FONT_TEXT);
+                (base, settings.editor_indent())
+            },
+        );
+        self.text_scale = base_font_size / FONT_TEXT;
+        let vim = settings
+            .as_ref()
+            .and_then(|settings| settings.app.vim_mode)
+            .unwrap_or(false);
+        let app = settings.as_ref().map(|settings| &settings.app);
+        let chrome = app
+            .map(crate::editor_preview::EditorChrome::from_app)
+            .unwrap_or_default();
+        let live_preview = app.is_some_and(crate::editor_preview::EditorChrome::live_preview);
+        let fold_options = app
+            .map(crate::editor_fold::FoldOptions::from_app)
+            .unwrap_or_default();
+        let editor = self.editor.clone();
+        let theme = self.theme;
+        let resolver = self.live_embed_resolver();
+        editor.update(cx, |area, cx| {
+            area.set_font_metrics(
+                px(base_font_size),
+                px(base_font_size * LINE_HEIGHT_NORMAL),
+                cx,
+            );
+            area.set_indent(indent, cx);
+            area.set_vim_enabled(vim, cx);
+            area.set_chrome(chrome, cx);
+            area.set_live_preview(live_preview, cx);
+            area.set_fold_options(fold_options, cx);
+            area.set_theme(theme, cx);
+            area.set_embed_source(resolver, cx);
+        });
+        crate::bind_vault_hotkeys(cx, Some(self.session.commands()));
+    }
+
+    /// The vault-backed embed resolver Live Preview widgets read images and
+    /// nested notes through.
+    pub(super) fn live_embed_resolver(&self) -> Option<Rc<dyn crate::preview::EmbedResolver>> {
+        let root = self.session.vault_root()?.to_path_buf();
+        let index = self.session.index()?;
+        let notes = index
+            .notes()
+            .map(|note| note.path().as_str().to_owned())
+            .collect();
+        let attachments = index.attachments().map(ToOwned::to_owned).collect();
+        Some(Rc::new(crate::editor_widgets::LiveEmbedResolver::new(
+            root,
+            notes,
+            attachments,
+        )))
+    }
+
+    pub(super) fn start_watcher(&mut self, cx: &mut Context<Self>) {
+        // Invalidate older watcher tasks before the feed lookup can fail so a
+        // stale task never keeps polling the previous vault.
+        self.watcher_generation = self.watcher_generation.wrapping_add(1);
+        let generation = self.watcher_generation;
+        let Some(feed) = self.session.change_feed() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            loop {
+                let feed = Arc::clone(&feed);
+                let drained = cx
+                    .background_spawn(async move { feed.wait_changed(Duration::from_secs(30)) })
+                    .await;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        if this.watcher_generation != generation {
+                            return false;
+                        }
+                        match drained {
+                            Ok(batch) => this.handle_change_batch(batch, cx),
+                            Err(error) => {
+                                this.record_watcher_diagnostic(format!("Watcher error: {error}"));
+                                this.status = format!("Watcher error: {error}");
+                                cx.notify();
+                            }
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn handle_change_batch(&mut self, batch: VaultChangeBatch, cx: &mut Context<Self>) {
+        let resync = batch.resync == ResyncRequirement::Required;
+        let had_errors = !batch.errors.is_empty();
+        for diagnostic in batch.errors {
+            self.record_watcher_diagnostic(diagnostic);
+        }
+        let update = self.session.apply_external_changes(batch.changes);
+        if update.is_empty() {
+            if had_errors {
+                self.status = "Vault watcher reported an issue".to_owned();
+                cx.notify();
+            }
+            if resync {
+                self.request_resync(cx);
+            }
+            return;
+        }
+        for diagnostic in update.diagnostics {
+            self.record_watcher_diagnostic(diagnostic);
+        }
+        self.status = self.session.status().to_owned();
+        for note in update.reloaded.iter().chain(&update.removed) {
+            self.note_histories.remove(note);
+            self.preview_cache.remove(note);
+        }
+        let active = self.session.active_note().cloned();
+        if active
+            .as_ref()
+            .is_some_and(|note| update.reloaded.contains(note) || update.removed.contains(note))
+        {
+            self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+        } else if self.loaded_note.as_ref() != active.as_ref() {
+            self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+        }
+        self.sync_file_selection();
+        for conflict in update.conflicts {
+            self.queue_conflict(conflict, cx);
+        }
+        if resync {
+            self.request_resync(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn request_resync(&mut self, cx: &mut Context<Self>) {
+        if self.resync_state == ResyncState::Running {
+            self.resync_state = ResyncState::PendingFollowup;
+            return;
+        }
+        let Some(root) = self.session.vault().map(|vault| vault.root().to_path_buf()) else {
+            self.resync_state = ResyncState::Idle;
+            return;
+        };
+        self.resync_state = ResyncState::Running;
+        let backend = Arc::clone(&self.backend);
+        let task = cx.background_spawn(async move { load_vault(backend.as_ref(), root) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| this.finish_resync(result, cx));
+        })
+        .detach();
+    }
+
+    pub(super) fn finish_resync(
+        &mut self,
+        result: Result<VaultSnapshot, SessionError>,
+        cx: &mut Context<Self>,
+    ) {
+        let followup = self.resync_state == ResyncState::PendingFollowup;
+        self.resync_state = ResyncState::Idle;
+        match result {
+            Ok(snapshot) => match self.session.apply_resync_snapshot(snapshot) {
+                Ok(update) => {
+                    for diagnostic in update.diagnostics {
+                        self.record_watcher_diagnostic(diagnostic);
+                    }
+                    self.status = self.session.status().to_owned();
+                    for note in update.reloaded.iter().chain(&update.removed) {
+                        self.note_histories.remove(note);
+                        self.preview_cache.remove(note);
+                    }
+                    let active = self.session.active_note().cloned();
+                    if active.as_ref().is_some_and(|note| {
+                        update.reloaded.contains(note) || update.removed.contains(note)
+                    }) {
+                        self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+                    } else if self.loaded_note.as_ref() != active.as_ref() {
+                        self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                    }
+                    self.sync_file_selection();
+                    for conflict in update.conflicts {
+                        self.queue_conflict(conflict, cx);
+                    }
+                }
+                Err(error) => self.record_watcher_diagnostic(format!("Resync failed: {error}")),
+            },
+            Err(error) => self.record_watcher_diagnostic(format!("Resync failed: {error}")),
+        }
+        if followup {
+            self.request_resync(cx);
+        }
+        cx.notify();
+    }
+
+    /// Records one watcher diagnostic, deduplicating and capping the history.
+    pub(super) fn record_watcher_diagnostic(&mut self, message: impl Into<SharedString>) {
+        let message = message.into();
+        if self.watcher_diagnostics.contains(&message) {
+            return;
+        }
+        if self.watcher_diagnostics.len() >= MAX_WATCHER_DIAGNOSTICS {
+            let _dropped = self.watcher_diagnostics.pop_front();
+        }
+        self.watcher_diagnostics.push_back(message);
+    }
+
+    pub(super) fn queue_conflict(&mut self, conflict: ConflictNotice, cx: &mut Context<Self>) {
+        self.pending_conflicts.push_back(conflict);
+        self.show_next_conflict(cx);
+    }
+
+    pub(super) fn block_for_conflict(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.conflict.is_some() {
+            self.overlay = Overlay::Conflict;
+            self.pending_focus = Some(FocusTarget::Conflict);
+            self.status = "Resolve the external edit first".to_owned();
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Blocks workspace-level shortcuts while an overlay owns the window,
+    /// restoring focus to the overlay's input so the key cannot act behind it.
+    pub(super) fn block_for_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.conflict.is_some() {
+            return self.block_for_conflict(cx);
+        }
+        let Some(target) = overlay_focus_target(&self.overlay) else {
+            return false;
+        };
+        self.pending_focus = Some(target);
+        cx.notify();
+        true
+    }
+
+    pub(super) fn show_next_conflict(&mut self, cx: &mut Context<Self>) {
+        if self.conflict.is_some() {
+            return;
+        }
+        if let Some(next) = self.pending_conflicts.pop_front() {
+            self.status = format!("External edit detected in {}", next.path.as_str());
+            self.conflict = Some(next);
+            self.overlay = Overlay::Conflict;
+            self.pending_focus = Some(FocusTarget::Conflict);
+        } else {
+            self.overlay = Overlay::None;
+            self.sync_file_selection();
+            if self.session.active_note().is_some() {
+                self.pending_focus = Some(self.note_focus_target());
+            } else {
+                self.prepare_file_tree_focus(cx);
+            }
+        }
+    }
+
+    /// Repaints the outline when the caret enters another section.
+    pub(super) fn track_active_heading(&mut self, cx: &mut Context<Self>) {
+        let caret = self.editor.read(cx).cursor_position().line;
+        let active = self
+            .pane_document
+            .as_ref()
+            .and_then(|document| heading_at_line(&document.outline, caret));
+        if self.active_heading != active {
+            self.active_heading = active;
+            if self.right_visible && self.note_pane == NotePane::Outline {
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn on_editor_event(&mut self, event: &TextAreaEvent, cx: &mut Context<Self>) {
+        if let TextAreaEvent::LinkActivated { target } = event {
+            self.open_link(target.clone(), cx);
+            return;
+        }
+        if let TextAreaEvent::Changed { generation } = event {
+            if *generation != self.editor_generation {
+                return;
+            }
+            let Some(loaded) = self.loaded_note.clone() else {
+                return;
+            };
+            if self.session.active_note() != Some(&loaded) {
+                return;
+            }
+            let content = self.editor.read(cx).content().to_owned();
+            let modified = self.session.set_note_content(&loaded, content);
+            let next_status = if modified {
+                "Unsaved changes"
+            } else {
+                self.session.status()
+            };
+            let status_changed = self.status != next_status;
+            if status_changed {
+                self.status = next_status.to_owned();
+            }
+            // The editor repaints itself. Notify the workspace only when it has
+            // something new to show, avoiding a full shell render per keystroke.
+            self.refresh_suggestions(cx);
+            let note_pane_follows_text = self.right_visible
+                && matches!(self.note_pane, NotePane::Outline | NotePane::Properties);
+            if status_changed
+                || note_pane_follows_text
+                || !self.suggest_popover.is_empty()
+                || self.has_visible_preview()
+            {
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn commit_active_preedit(&mut self, cx: &mut Context<Self>) {
+        if self.loaded_note.is_some() {
+            self.editor.update(cx, TextArea::commit_preedit);
+        }
+    }
+
+    pub(super) fn sync_editor(&mut self, mode: EditorSyncMode, cx: &mut Context<Self>) {
+        if let Some(tab_id) = self.loaded_tab
+            && let Some(tab) = self.session.workspace_mut().tab_mut(tab_id)
+        {
+            let cursor = self.editor.read(cx).cursor_position();
+            tab.set_cursor(Some(cursor));
+        }
+        let next_tab = self
+            .session
+            .workspace()
+            .focused_tab()
+            .map(|tab| (tab.id(), tab.cursor()));
+        let next_tab_id = next_tab.map(|(tab, _)| tab);
+        let next_note = self.session.active_note().cloned();
+
+        if mode == EditorSyncMode::PreserveIfUnchanged {
+            if self.loaded_tab == next_tab_id && self.loaded_note == next_note {
+                return;
+            }
+            if self.loaded_note == next_note {
+                self.loaded_tab = next_tab_id;
+                if let Some((_, Some(cursor))) = next_tab {
+                    self.editor
+                        .update(cx, |editor, cx| editor.set_cursor_position(cursor, cx));
+                }
+                return;
+            }
+            if let Some(outgoing) = self.loaded_note.take() {
+                let history = self.editor.update(cx, |editor, _cx| editor.take_history());
+                if history.is_empty() {
+                    self.note_histories.remove(&outgoing);
+                } else {
+                    self.note_histories.insert(outgoing, history);
+                }
+            }
+        } else if let Some(active) = &next_note {
+            self.note_histories.remove(active);
+            self.preview_cache.remove(active);
+        }
+
+        let content = next_note
+            .as_ref()
+            .and_then(|note| self.session.note_content(note).map(ToOwned::to_owned))
+            .unwrap_or_default();
+        self.loaded_note = next_note.clone();
+        self.loaded_tab = next_tab_id;
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        let generation = self.editor_generation;
+        let restored_history = next_note
+            .as_ref()
+            .and_then(|note| self.note_histories.remove(note));
+        let colors = TextAreaColors::from_theme(&self.theme);
+        self.editor.update(cx, |editor, cx| {
+            editor.set_colors(colors, cx);
+            editor.load_content_with_generation(content, generation, cx);
+            if let Some(history) = restored_history {
+                editor.restore_history(history);
+            }
+            if let Some((_, Some(cursor))) = next_tab {
+                editor.set_cursor_position(cursor, cx);
+            }
+        });
+    }
+
+    pub(super) fn apply_theme_to_inputs(&mut self, cx: &mut Context<Self>) {
+        let colors = TextAreaColors::from_theme(&self.theme);
+        self.editor
+            .update(cx, |area, cx| area.set_colors(colors, cx));
+        let input_colors = single_line_input_colors(&self.theme);
+        for input in [
+            self.welcome_input.clone(),
+            self.search_input.clone(),
+            self.palette_input.clone(),
+            self.dialog_input.clone(),
+            self.inline_rename_input.clone(),
+            self.find_input.clone(),
+            self.replace_input.clone(),
+        ] {
+            input.update(cx, |area, cx| area.set_colors(input_colors, cx));
+        }
+        for input in self.plugin_inputs.values() {
+            input.update(cx, |area, cx| area.set_colors(input_colors, cx));
+        }
+        let theme = self.theme;
+        for view in self.canvas_views.values() {
+            view.update(cx, |view, cx| view.set_theme(theme, cx));
+        }
+        for view in self.bases_views.values() {
+            view.update(cx, |view, cx| view.set_theme(theme, cx));
+        }
+        for view in self.pdf_views.values() {
+            view.update(cx, |view, cx| view.set_theme(theme, cx));
+        }
+    }
+}

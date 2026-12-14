@@ -1,0 +1,493 @@
+use super::{
+    ClosedTabKind, ConflictKind, ConflictNotice, ConflictResolution, Context, EditorSyncMode,
+    FocusTarget, NoteId, NotePath, Overlay, PaneId, SaveMode, SaveOutcome, Tab, TabId, TextArea,
+    UnsavedAction, ViewMode, WorkspaceView, remap_folder_entry, remap_folder_note_id,
+    remap_note_map,
+};
+
+impl WorkspaceView {
+    pub(super) fn open_note(&mut self, note: NoteId, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        self.commit_active_preedit(cx);
+        let selection = note.clone();
+        match self.session.open_note(note) {
+            Ok(tab) => {
+                self.apply_default_view(tab);
+                self.file_selection = Some(selection);
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn activate_tab(&mut self, tab: TabId, note: NoteId, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        if self.loaded_tab == Some(tab) && self.loaded_note.as_ref() == Some(&note) {
+            self.overlay = Overlay::None;
+            self.pending_focus = Some(self.note_focus_target());
+            cx.notify();
+            return;
+        }
+        self.commit_active_preedit(cx);
+        if let Err(error) = self.session.workspace_mut().activate_tab(tab) {
+            self.status = error.to_string();
+            cx.notify();
+            return;
+        }
+        self.session.ensure_draft(&note);
+        self.file_selection = Some(note);
+        self.overlay = Overlay::None;
+        self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+        self.pending_focus = Some(self.note_focus_target());
+        self.status = self.session.status().to_owned();
+        cx.notify();
+    }
+
+    pub(super) fn focus_pane(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        if self.session.workspace().focused_pane_id() == pane_id {
+            return;
+        }
+        self.commit_active_preedit(cx);
+        if let Err(error) = self.session.workspace_mut().focus_pane(pane_id) {
+            self.status = error.to_string();
+            cx.notify();
+            return;
+        }
+        if let Some(note) = self.session.active_note().cloned() {
+            self.session.ensure_draft(&note);
+        }
+        self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+        self.sync_file_selection();
+        self.pending_focus = Some(self.note_focus_target());
+        cx.notify();
+    }
+
+    pub(super) fn close_tab(&mut self, tab: TabId, note: &NoteId, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        if self.pinned_tabs.contains(&tab) {
+            self.status = "Unpin the tab before closing it".to_owned();
+            cx.notify();
+            return;
+        }
+        let closed_kind = if self.loaded_tab == Some(tab) {
+            self.commit_active_preedit(cx);
+            ClosedTabKind::Active
+        } else {
+            ClosedTabKind::Background
+        };
+        let external_dirty = self
+            .canvas_views
+            .get(note)
+            .is_some_and(|view| view.read(cx).is_dirty())
+            || self
+                .bases_views
+                .get(note)
+                .is_some_and(|view| view.read(cx).is_dirty());
+        if (external_dirty || self.session.is_dirty(note))
+            && self.session.workspace().find_tabs_by_note(note).len() <= 1
+        {
+            self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::CloseTab {
+                tab,
+                note: note.clone(),
+            });
+            self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
+            self.status = "Save changes before closing?".to_owned();
+            cx.notify();
+            return;
+        }
+        if let Err(error) = self.session.close_tab(tab) {
+            self.status = error.to_string();
+        } else {
+            self.pinned_tabs.remove(&tab);
+            self.finish_close_tab(note, closed_kind, cx);
+            self.status = "Tab closed".to_owned();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn finish_close_tab(
+        &mut self,
+        note: &NoteId,
+        closed_kind: ClosedTabKind,
+        cx: &mut Context<Self>,
+    ) {
+        let still_open = self
+            .session
+            .workspace()
+            .tabs()
+            .any(|candidate| candidate.note() == note);
+        if !still_open {
+            self.note_histories.remove(note);
+            self.preview_cache.remove(note);
+            self.canvas_views.remove(note);
+            self.bases_views.remove(note);
+            self.pdf_views.remove(note);
+            self.external_subscriptions.remove(note);
+            self.dirty_externals.remove(note);
+        }
+        if closed_kind == ClosedTabKind::Active {
+            self.loaded_tab = None;
+            if !still_open {
+                self.loaded_note = None;
+            }
+            self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+            if self.session.active_note().is_some() {
+                self.pending_focus = Some(self.note_focus_target());
+            } else {
+                self.prepare_file_tree_focus(cx);
+            }
+        }
+        self.sync_file_selection();
+    }
+
+    pub(super) fn save_active(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        if self.canvas_views.contains_key(&note) || self.bases_views.contains_key(&note) {
+            let _saved = self.save_external(&note, cx);
+            cx.notify();
+            return;
+        }
+        if self.pdf_views.contains_key(&note) {
+            self.status = "PDF is read-only".to_owned();
+            cx.notify();
+            return;
+        }
+        // Commit any open IME composition before the draft is written.
+        self.editor.update(cx, TextArea::commit_preedit);
+        let _snapshotted = self.session.save_recovery_snapshot(&note);
+        match self.session.save_note(&note, SaveMode::CheckConflict) {
+            Ok(SaveOutcome::Saved(_digest)) => {
+                self.status = self.session.status().to_owned();
+            }
+            Ok(SaveOutcome::Conflict {
+                path,
+                kind,
+                expected,
+                observed,
+            }) => {
+                self.queue_conflict(
+                    ConflictNotice {
+                        note,
+                        path,
+                        kind,
+                        expected,
+                        observed,
+                    },
+                    cx,
+                );
+                self.status = match kind {
+                    ConflictKind::Modified => "The note changed on disk".to_owned(),
+                    ConflictKind::Deleted => "The note was deleted on disk".to_owned(),
+                };
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn resolve_conflict(
+        &mut self,
+        resolution: ConflictResolution,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(conflict) = self.conflict.take() else {
+            self.overlay = Overlay::None;
+            cx.notify();
+            return;
+        };
+        match self
+            .session
+            .resolve_conflict(&conflict.note, resolution, conflict.kind)
+        {
+            Ok(copy) => {
+                self.status = self.session.status().to_owned();
+                if let Some(copy) = copy {
+                    self.status = format!("Preserved conflict copy at {}", copy.as_str());
+                }
+                let mutating_content = !matches!(resolution, ConflictResolution::KeepLocal);
+                if mutating_content {
+                    self.note_histories.remove(&conflict.note);
+                    self.preview_cache.remove(&conflict.note);
+                }
+                if mutating_content && self.loaded_note.as_ref() == Some(&conflict.note) {
+                    self.loaded_note = None;
+                    self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+                } else if self.loaded_note.as_ref() != self.session.active_note() {
+                    self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                }
+                self.show_next_conflict(cx);
+            }
+            Err(error) => {
+                self.status = error.to_string();
+                self.conflict = Some(conflict);
+                // Restore the overlay as well: the conflict invariant is that a
+                // present notice always owns the window.
+                self.overlay = Overlay::Conflict;
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_preview(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(tab) = self.session.workspace().focused_tab().map(Tab::id) else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        let Some(tab) = self.session.workspace_mut().tab_mut(tab) else {
+            return;
+        };
+        let next = match tab.view() {
+            ViewMode::Source => ViewMode::Preview,
+            ViewMode::Preview => ViewMode::Source,
+        };
+        tab.set_view(next);
+        if matches!(self.overlay, Overlay::None) {
+            self.pending_focus = Some(match next {
+                ViewMode::Source => FocusTarget::Editor,
+                ViewMode::Preview => FocusTarget::Workspace,
+            });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn create_note(&mut self, path: NotePath, cx: &mut Context<Self>) {
+        self.commit_active_preedit(cx);
+        let parent = path.parent().map(str::to_owned);
+        match self.session.create_note(path) {
+            Ok(note) => {
+                if let Some(parent) = parent.as_deref() {
+                    self.expand_folder_and_ancestors(parent);
+                }
+                if let Some(tab) = self.session.workspace().focused_tab().map(Tab::id) {
+                    self.apply_default_view(tab);
+                }
+                self.file_selection = Some(note);
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn rename_note(&mut self, note: &NoteId, path: NotePath, cx: &mut Context<Self>) {
+        self.commit_active_preedit(cx);
+        match self.session.rename_note(note, path) {
+            Ok(new_id) => {
+                self.preview_cache.remove(note);
+                if self.loaded_note.as_ref() == Some(note) {
+                    self.loaded_note = Some(new_id.clone());
+                } else if let Some(history) = self.note_histories.remove(note) {
+                    self.note_histories.insert(new_id.clone(), history);
+                }
+                self.file_selection = Some(new_id);
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn duplicate_note(&mut self, note: &NoteId, path: NotePath, cx: &mut Context<Self>) {
+        self.commit_active_preedit(cx);
+        match self.session.duplicate_note(note, path) {
+            Ok(copy) => {
+                if let Some(tab) = self.session.workspace().focused_tab().map(Tab::id) {
+                    self.apply_default_view(tab);
+                }
+                self.file_selection = Some(copy);
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn delete_note(&mut self, note: &NoteId, cx: &mut Context<Self>) {
+        self.commit_active_preedit(cx);
+        match self.session.delete_note(note) {
+            Ok(path) => {
+                self.note_histories.remove(note);
+                self.preview_cache.remove(note);
+                if self.loaded_note.as_ref() == Some(note) {
+                    self.loaded_note = None;
+                    self.loaded_tab = None;
+                }
+                if self.file_selection.as_ref() == Some(note) {
+                    self.file_selection = None;
+                }
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.sync_file_selection();
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = format!("Deleted {}", path.as_str());
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn delete_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
+        self.commit_active_preedit(cx);
+        let normalized = folder.trim_matches('/');
+        let prefix = format!("{normalized}/");
+        match self.session.delete_folder(normalized) {
+            Ok(_removed) => {
+                self.created_folders
+                    .retain(|entry| entry != normalized && !entry.starts_with(&prefix));
+                self.expanded_folders
+                    .retain(|entry| entry != normalized && !entry.starts_with(&prefix));
+                self.folder_state_version = self.folder_state_version.wrapping_add(1);
+                self.note_histories
+                    .retain(|note, _| !note.as_str().starts_with(&prefix));
+                self.preview_cache
+                    .retain(|note, _| !note.as_str().starts_with(&prefix));
+                if self
+                    .loaded_note
+                    .as_ref()
+                    .is_some_and(|note| note.as_str().starts_with(&prefix))
+                {
+                    self.loaded_note = None;
+                    self.loaded_tab = None;
+                }
+                if self
+                    .file_selection
+                    .as_ref()
+                    .is_some_and(|note| note.as_str().starts_with(&prefix))
+                {
+                    self.file_selection = None;
+                }
+                self.overlay = Overlay::None;
+                self.sync_file_selection();
+                self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => {
+                self.status = error.to_string();
+                self.overlay = Overlay::None;
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn rename_folder(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        self.commit_active_preedit(cx);
+        let from_norm = from.trim_matches('/');
+        let to_norm = to.trim_matches('/');
+        let from_prefix = format!("{from_norm}/");
+        let to_prefix = format!("{to_norm}/");
+        match self.session.rename_folder(from_norm, to_norm) {
+            Ok(_moved) => {
+                self.expanded_folders = self
+                    .expanded_folders
+                    .iter()
+                    .map(|entry| {
+                        remap_folder_entry(entry, from_norm, to_norm, &from_prefix, &to_prefix)
+                    })
+                    .collect();
+                self.created_folders = self
+                    .created_folders
+                    .iter()
+                    .map(|entry| {
+                        remap_folder_entry(entry, from_norm, to_norm, &from_prefix, &to_prefix)
+                    })
+                    .collect();
+                if let Some((parent, _)) = to_norm.rsplit_once('/') {
+                    self.expand_folder_and_ancestors(parent);
+                }
+                self.folder_state_version = self.folder_state_version.wrapping_add(1);
+                remap_note_map(&mut self.preview_cache, &from_prefix, &to_prefix);
+                remap_note_map(&mut self.note_histories, &from_prefix, &to_prefix);
+                if let Some(loaded) = self.loaded_note.as_ref()
+                    && let Some(next_id) = remap_folder_note_id(loaded, &from_prefix, &to_prefix)
+                {
+                    self.loaded_note = Some(next_id);
+                }
+                if let Some(selected) = self.file_selection.as_ref()
+                    && let Some(next_id) = remap_folder_note_id(selected, &from_prefix, &to_prefix)
+                {
+                    self.file_selection = Some(next_id);
+                }
+                self.overlay = Overlay::None;
+                self.sync_file_selection();
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_task_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        let Some(content) = self
+            .session
+            .note_content(&note)
+            .or_else(|| self.session.saved_content(&note))
+            .map(ToOwned::to_owned)
+        else {
+            return;
+        };
+        let Some(index) = line.checked_sub(1) else {
+            return;
+        };
+        let mut lines: Vec<String> = content
+            .split_inclusive('\n')
+            .map(ToOwned::to_owned)
+            .collect();
+        let Some(target) = lines.get_mut(index) else {
+            self.status = format!("No line {line} in the active note");
+            cx.notify();
+            return;
+        };
+        if let Some(position) = target.find("[ ]") {
+            target.replace_range(position..position + 3, "[x]");
+        } else if let Some(position) = target.find("[x]").or_else(|| target.find("[X]")) {
+            target.replace_range(position..position + 3, "[ ]");
+        } else {
+            return;
+        }
+        let updated = lines.concat();
+        let _modified = self.session.set_note_content(&note, updated);
+        self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+        self.save_active(cx);
+    }
+}
