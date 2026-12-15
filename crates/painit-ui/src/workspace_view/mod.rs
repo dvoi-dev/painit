@@ -702,6 +702,9 @@ const MAX_WATCHER_DIAGNOSTICS: usize = 32;
 /// Debounce interval for sidebar search input updates.
 const SEARCH_DEBOUNCE_DELAY: Duration = Duration::from_millis(150);
 
+/// Debounce interval before persisting an updated index cache snapshot to disk.
+const INDEX_CACHE_FLUSH_DELAY: Duration = Duration::from_secs(2);
+
 /// Minimum resizable width for left and right sidebars.
 const MIN_SIDEBAR_WIDTH: f32 = 180.0;
 
@@ -1153,6 +1156,8 @@ pub struct WorkspaceView {
     palette_cache: PaletteCache,
     sidebar_cache: SidebarCache,
     search_debounce_task: Option<Task<()>>,
+    cache_flush_task: Option<Task<()>>,
+    last_flushed_cache_key: Option<IndexCacheKey>,
     resync_state: ResyncState,
     text_scale: f32,
     left_sidebar_width: f32,
@@ -1371,6 +1376,8 @@ impl WorkspaceView {
             palette_cache: PaletteCache::default(),
             sidebar_cache: SidebarCache::default(),
             search_debounce_task: None,
+            cache_flush_task: None,
+            last_flushed_cache_key: None,
             resync_state: ResyncState::Idle,
             text_scale: 1.0,
             left_sidebar_width: SIDEBAR_WIDTH,

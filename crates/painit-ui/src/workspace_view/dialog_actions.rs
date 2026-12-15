@@ -309,6 +309,12 @@ impl WorkspaceView {
         }
         self.graph_view = None;
         self.graph_subscription = None;
+        if self.session.index().is_none() {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        }
+        self.session.ensure_all_bodies_loaded();
         let Some(index) = self.session.index() else {
             self.status = "Open a vault first".to_owned();
             cx.notify();

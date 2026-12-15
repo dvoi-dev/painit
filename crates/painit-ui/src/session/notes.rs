@@ -9,17 +9,17 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// Returns [`SessionError::NoteNotFound`] when the note is not indexed.
+    /// Returns [`SessionError::NoteNotFound`] when the note is not indexed, or
+    /// [`SessionError::Backend`] when reading an unloaded note fails.
     pub fn open_note(&mut self, note: NoteId) -> Result<TabId, SessionError> {
-        let (title, content) = {
-            let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
-            let indexed = context
-                .index
-                .note(&note)
-                .ok_or_else(|| SessionError::NoteNotFound(note.clone()))?;
-            (indexed.title().to_owned(), indexed.content().clone())
-        };
+        let content = self.ensure_note_loaded_with_error(&note)?;
         let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
+        let title = context
+            .index
+            .note(&note)
+            .ok_or_else(|| SessionError::NoteNotFound(note.clone()))?
+            .title()
+            .to_owned();
         let digest = content.digest();
         let newly_opened = match context.drafts.entry(note.clone()) {
             std::collections::btree_map::Entry::Occupied(_) => false,
@@ -38,13 +38,12 @@ impl Session {
 
     /// Loads a draft for a note without opening a tab.
     pub fn ensure_draft(&mut self, note: &NoteId) {
+        let Ok(content) = self.ensure_note_loaded(note) else {
+            return;
+        };
         let Some(context) = self.vault.as_mut() else {
             return;
         };
-        let Some(indexed) = context.index.note(note) else {
-            return;
-        };
-        let content = indexed.content().clone();
         let digest = content.digest();
         context
             .drafts
@@ -170,6 +169,7 @@ impl Session {
         {
             let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
             context.index.upsert_note(&note_value, &document)?;
+            context.cache_meta.remove(note);
             context.conflicts.acknowledge_save(note, new_digest);
             if let Some(draft) = context.drafts.get_mut(note) {
                 draft.saved = content;
@@ -210,6 +210,7 @@ impl Session {
         {
             let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
             context.index.upsert_note(&note_value, &document)?;
+            context.cache_meta.remove(note);
             if let Some(draft) = context.drafts.get_mut(note) {
                 draft.reload(content);
             }
@@ -273,6 +274,7 @@ impl Session {
         {
             let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
             let _removed = context.index.remove_note(note);
+            let _cache = context.cache_meta.remove(note);
             let _draft = context.drafts.remove(note);
             let _forgotten = context.conflicts.forget(note);
         }
@@ -360,6 +362,7 @@ impl Session {
         {
             let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
             context.index.upsert_note(&copy_note, &document)?;
+            let _meta = context.cache_meta.remove(&copy_id);
             context
                 .drafts
                 .insert(copy_id.clone(), Draft::new(copy_note.content().clone()));

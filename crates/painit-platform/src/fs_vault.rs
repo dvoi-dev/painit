@@ -20,10 +20,13 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use painit_core::{
-    ContentDigest, NoteContent, NoteFileMetadata, NotePath, VaultError, VaultScanner, VaultStorage,
+    ContentDigest, FileFingerprint, NoteContent, NoteFileMetadata, NotePath, ScannedNote,
+    VaultError, VaultScanner, VaultStorage,
 };
+use rayon::prelude::*;
 use tracing::warn;
 
 use crate::error::PlatformError;
@@ -48,6 +51,10 @@ pub(crate) fn is_internal_directory_name(name: &str) -> bool {
 /// The limit is defence in depth against pathological trees; symlink cycles are
 /// detected independently through canonical directory tracking.
 const MAX_SCAN_DEPTH: usize = 64;
+
+/// Minimum number of plain, non-hidden top-level subdirectories before scanning
+/// fans out across `rayon` worker threads.
+const PARALLEL_SCAN_THRESHOLD: usize = 4;
 
 /// Whether directory traversal may create missing vault directories.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -323,6 +330,8 @@ impl FileDiagnostic {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScanReport {
     notes: Vec<NotePath>,
+    /// Discovered Markdown notes paired with any stat fingerprint observed during scanning.
+    pub scanned_notes: Vec<ScannedNote>,
     attachments: Vec<String>,
     diagnostics: Vec<FileDiagnostic>,
 }
@@ -332,6 +341,12 @@ impl ScanReport {
     #[must_use]
     pub fn notes(&self) -> &[NotePath] {
         &self.notes
+    }
+
+    /// Returns discovered Markdown notes paired with any stat fingerprint observed during scanning.
+    #[must_use]
+    pub fn scanned_notes(&self) -> &[ScannedNote] {
+        &self.scanned_notes
     }
 
     /// Returns the discovered non-Markdown attachments in deterministic path order.
@@ -362,6 +377,68 @@ impl ScanReport {
     #[must_use]
     pub fn into_scan_parts(self) -> (Vec<NotePath>, Vec<String>, Vec<FileDiagnostic>) {
         (self.notes, self.attachments, self.diagnostics)
+    }
+
+    fn merge(&mut self, mut buffer: ScanBuffer) {
+        self.notes.append(&mut buffer.notes);
+        self.scanned_notes.append(&mut buffer.scanned_notes);
+        self.attachments.append(&mut buffer.attachments);
+        self.diagnostics.append(&mut buffer.diagnostics);
+    }
+
+    fn sort_deterministically(&mut self) {
+        self.notes.sort();
+        self.scanned_notes
+            .sort_by(|left, right| left.path.cmp(&right.path));
+        self.attachments.sort();
+        self.diagnostics.sort_by(|left, right| {
+            left.path
+                .cmp(&right.path)
+                .then(left.kind.cmp(&right.kind))
+                .then_with(|| left.message.cmp(&right.message))
+        });
+    }
+}
+
+#[derive(Debug, Default)]
+struct ScanBuffer {
+    notes: Vec<NotePath>,
+    scanned_notes: Vec<ScannedNote>,
+    attachments: Vec<String>,
+    diagnostics: Vec<FileDiagnostic>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryLinkKind {
+    Regular,
+    Symlink,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiscoveredDirKind {
+    PlainVisible,
+    SymlinkOrHidden,
+}
+
+#[derive(Debug)]
+struct DiscoveredDir {
+    path: PathBuf,
+    canonical: PathBuf,
+    depth: usize,
+    kind: DiscoveredDirKind,
+}
+
+struct ScanContext<'a> {
+    root: &'a Path,
+    visited: &'a Mutex<HashSet<PathBuf>>,
+}
+
+impl ScanContext<'_> {
+    fn mark_visited(&self, canonical: PathBuf) -> bool {
+        self.visited
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(canonical)
     }
 }
 
@@ -416,7 +493,6 @@ impl FsVault {
         }
 
         let mut report = ScanReport::default();
-        let mut visited = HashSet::new();
         let root_canonical = match fs::canonicalize(root) {
             Ok(canonical) => canonical,
             Err(error) => {
@@ -426,241 +502,77 @@ impl FsVault {
                 return Ok(report);
             }
         };
-        visited.insert(root_canonical.clone());
 
-        let mut pending = vec![(root.to_path_buf(), root_canonical, 0_usize)];
-        while let Some((directory, canonical_parent, depth)) = pending.pop() {
-            if depth > MAX_SCAN_DEPTH {
-                report.diagnostics.push(FileDiagnostic::new(
-                    directory,
-                    FileDiagnosticKind::DepthLimit,
-                    format!("directory nesting exceeds {MAX_SCAN_DEPTH} levels"),
-                ));
-                continue;
-            }
-
-            let entries = match fs::read_dir(&directory) {
-                Ok(entries) => entries,
-                Err(error) => {
-                    report
-                        .diagnostics
-                        .push(FileDiagnostic::from_io(directory, &error));
-                    continue;
-                }
-            };
-
-            for entry in entries {
-                let entry = match entry {
-                    Ok(entry) => entry,
-                    Err(error) => {
-                        report
-                            .diagnostics
-                            .push(FileDiagnostic::from_io(directory.clone(), &error));
-                        continue;
-                    }
-                };
-                self.collect_entry(
-                    &entry,
-                    &canonical_parent,
-                    depth,
-                    &mut visited,
-                    &mut report,
-                    &mut pending,
-                );
-            }
-        }
-
-        report.notes.sort();
-        report.attachments.sort();
-        report
-            .diagnostics
-            .sort_by(|left, right| left.path.cmp(&right.path).then(left.kind.cmp(&right.kind)));
-        Ok(report)
-    }
-
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one directory entry's metadata, symlink, and note-path handling stays together"
-    )]
-    #[cfg_attr(
-        not(unix),
-        allow(
-            unused_variables,
-            reason = "Windows re-canonicalizes each directory instead of deriving the child path"
-        )
-    )]
-    fn collect_entry(
-        &self,
-        entry: &fs::DirEntry,
-        canonical_parent: &Path,
-        depth: usize,
-        visited: &mut HashSet<PathBuf>,
-        report: &mut ScanReport,
-        pending: &mut Vec<(PathBuf, PathBuf, usize)>,
-    ) {
-        let path = entry.path();
-        let file_name = entry.file_name();
-        let Some(name) = file_name.to_str() else {
-            report.diagnostics.push(FileDiagnostic::new(
-                path,
-                FileDiagnosticKind::NonUtf8Path,
-                "file name is not valid UTF-8",
-            ));
-            return;
+        let visited = Mutex::new(HashSet::from([root_canonical.clone()]));
+        let ctx = ScanContext {
+            root,
+            visited: &visited,
         };
 
-        let file_type = match entry.file_type() {
-            Ok(file_type) => file_type,
+        let entries = match fs::read_dir(root) {
+            Ok(entries) => entries,
             Err(error) => {
                 report
                     .diagnostics
-                    .push(FileDiagnostic::from_io(path, &error));
-                return;
+                    .push(FileDiagnostic::from_io(root.to_path_buf(), &error));
+                return Ok(report);
             }
         };
 
-        // A non-symlink entry's type is already known from the directory read,
-        // so avoid an extra `stat` per file. Symlinks must be followed to learn
-        // what they point at.
-        let is_symlink = file_type.is_symlink();
-        let is_dir = if is_symlink {
-            match fs::metadata(&path) {
-                Ok(metadata) => metadata.is_dir(),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    report.diagnostics.push(FileDiagnostic::new(
-                        path,
-                        FileDiagnosticKind::EscapedSymlink,
-                        "symlink target does not resolve inside the vault",
-                    ));
-                    return;
-                }
+        let mut root_buffer = ScanBuffer::default();
+        let mut root_pending = Vec::new();
+        let mut top_level_subdirs = Vec::new();
+
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
                 Err(error) => {
-                    report
+                    root_buffer
                         .diagnostics
-                        .push(FileDiagnostic::from_io(path, &error));
-                    return;
-                }
-            }
-        } else {
-            file_type.is_dir()
-        };
-
-        if is_dir {
-            if is_internal_directory_name(name) {
-                return;
-            }
-            // Only symlinked directories can alias another subtree, so a plain
-            // directory's canonical path can be derived from its parent without
-            // a `canonicalize` syscall.
-            let canonical = if is_symlink {
-                match fs::canonicalize(&path) {
-                    Ok(canonical) => canonical,
-                    Err(error) => {
-                        report
-                            .diagnostics
-                            .push(FileDiagnostic::from_io(path, &error));
-                        return;
-                    }
-                }
-            } else {
-                #[cfg(unix)]
-                {
-                    canonical_parent.join(&file_name)
-                }
-                #[cfg(not(unix))]
-                {
-                    match fs::canonicalize(&path) {
-                        Ok(canonical) => canonical,
-                        Err(error) => {
-                            report
-                                .diagnostics
-                                .push(FileDiagnostic::from_io(path, &error));
-                            return;
-                        }
-                    }
+                        .push(FileDiagnostic::from_io(root.to_path_buf(), &error));
+                    continue;
                 }
             };
-            if !canonical.starts_with(self.root()) {
-                report.diagnostics.push(FileDiagnostic::new(
-                    path,
-                    FileDiagnosticKind::EscapedSymlink,
-                    "symlink target resolves outside the vault root",
-                ));
-                return;
-            }
-            if !visited.insert(canonical.clone()) {
-                report.diagnostics.push(FileDiagnostic::new(
-                    path,
-                    FileDiagnosticKind::SymlinkLoop,
-                    "directory was already visited through another path",
-                ));
-                return;
-            }
-            pending.push((path, canonical, depth.saturating_add(1)));
-            return;
-        }
-
-        let is_markdown = is_markdown_name(name);
-        if !is_markdown && name.starts_with('.') {
-            return;
-        }
-
-        if is_symlink {
-            match fs::canonicalize(&path) {
-                Ok(canonical) if !canonical.starts_with(self.root()) => {
-                    report.diagnostics.push(FileDiagnostic::new(
-                        path,
-                        FileDiagnosticKind::EscapedSymlink,
-                        "symlink target resolves outside the vault root",
-                    ));
-                    return;
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    report
-                        .diagnostics
-                        .push(FileDiagnostic::from_io(path, &error));
-                    return;
+            if let Some(dir) = collect_entry(&ctx, &entry, &root_canonical, 0, &mut root_buffer) {
+                match dir.kind {
+                    DiscoveredDirKind::PlainVisible => {
+                        top_level_subdirs.push((dir.path, dir.canonical, dir.depth));
+                    }
+                    DiscoveredDirKind::SymlinkOrHidden => {
+                        root_pending.push((dir.path, dir.canonical, dir.depth));
+                    }
                 }
             }
         }
 
-        let Ok(relative) = path.strip_prefix(self.root()) else {
-            report.diagnostics.push(FileDiagnostic::new(
-                path,
-                FileDiagnosticKind::InvalidNotePath,
-                "note is outside the vault root",
-            ));
-            return;
-        };
-        let Some(relative) = relative.to_str() else {
-            report.diagnostics.push(FileDiagnostic::new(
-                path,
-                FileDiagnosticKind::NonUtf8Path,
-                "note path is not valid UTF-8",
-            ));
-            return;
-        };
-        if is_markdown {
-            match NotePath::parse(relative) {
-                Ok(note) => report.notes.push(note),
-                Err(error) => {
-                    report.diagnostics.push(FileDiagnostic::new(
-                        path,
-                        FileDiagnosticKind::InvalidNotePath,
-                        error.to_string(),
-                    ));
-                }
-            }
+        if !root_pending.is_empty() {
+            scan_pending(&ctx, root_pending, &mut root_buffer);
+        }
+        report.merge(root_buffer);
+
+        let subdir_buffers: Vec<ScanBuffer> = if top_level_subdirs.len() >= PARALLEL_SCAN_THRESHOLD
+        {
+            top_level_subdirs
+                .par_iter()
+                .map(|(directory, canonical, depth)| {
+                    scan_subtree(&ctx, directory, canonical, *depth)
+                })
+                .collect()
         } else {
-            let normalized = relative.replace('\\', "/");
-            if !normalized
-                .split('/')
-                .any(|segment| segment.starts_with('.'))
-            {
-                report.attachments.push(normalized);
-            }
+            top_level_subdirs
+                .iter()
+                .map(|(directory, canonical, depth)| {
+                    scan_subtree(&ctx, directory, canonical, *depth)
+                })
+                .collect()
+        };
+
+        for buffer in subdir_buffers {
+            report.merge(buffer);
         }
+
+        report.sort_deterministically();
+        Ok(report)
     }
 
     /// Scans the vault for both Markdown notes and non-Markdown attachments.
@@ -671,40 +583,358 @@ impl FsVault {
     /// [`VaultError::Io`] when the root or a subdirectory cannot be read.
     pub fn scan_with_attachments(&self) -> Result<(Vec<NotePath>, Vec<String>), VaultError> {
         let report = self.scan_report()?;
-        let mut blocking = None;
-        for diagnostic in report.diagnostics() {
-            warn!(
-                path = %diagnostic.path().display(),
-                kind = diagnostic.kind().label(),
-                message = diagnostic.message(),
-                "vault scan diagnostic"
-            );
-            if blocking.is_none()
-                && matches!(
-                    diagnostic.kind(),
-                    FileDiagnosticKind::PermissionDenied
-                        | FileDiagnosticKind::Io
-                        | FileDiagnosticKind::SymlinkLoop
-                        | FileDiagnosticKind::DepthLimit
-                )
-            {
-                blocking = Some((
-                    diagnostic.path().to_path_buf(),
-                    diagnostic.kind(),
-                    diagnostic.message().to_owned(),
-                ));
-            }
-        }
-        if let Some((path, kind, message)) = blocking {
-            return Err(VaultError::Io(io::Error::other(format!(
-                "vault scan could not fully read `{}` ({}): {message}; use `FsVault::scan_report` for partial results",
-                path.display(),
-                kind.label()
-            ))));
-        }
+        check_scan_diagnostics(&report)?;
         let (notes, attachments, _) = report.into_scan_parts();
         Ok((notes, attachments))
     }
+
+    /// Scans the vault for Markdown notes with stat fingerprints and non-Markdown attachments.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::NotFound`] when the vault root disappeared and
+    /// [`VaultError::Io`] when the root or a subdirectory cannot be read.
+    pub fn scan_with_fingerprints(&self) -> Result<(Vec<ScannedNote>, Vec<String>), VaultError> {
+        let report = self.scan_report()?;
+        check_scan_diagnostics(&report)?;
+        Ok((report.scanned_notes, report.attachments))
+    }
+
+    /// Reads only `(len, modified)` metadata for `path` without hashing file bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::NotFound`] when the note does not exist and
+    /// [`VaultError::Io`] when metadata cannot be read or `path` is a symlink.
+    pub fn note_fingerprint(&self, path: &NotePath) -> Result<FileFingerprint, VaultError> {
+        storage_fingerprint(self.root(), path)
+    }
+}
+
+fn scan_subtree(
+    ctx: &ScanContext<'_>,
+    directory: &Path,
+    canonical: &Path,
+    depth: usize,
+) -> ScanBuffer {
+    let mut buffer = ScanBuffer::default();
+    let pending = vec![(directory.to_path_buf(), canonical.to_path_buf(), depth)];
+    scan_pending(ctx, pending, &mut buffer);
+    buffer
+}
+
+fn scan_pending(
+    ctx: &ScanContext<'_>,
+    mut pending: Vec<(PathBuf, PathBuf, usize)>,
+    buffer: &mut ScanBuffer,
+) {
+    while let Some((directory, canonical_parent, depth)) = pending.pop() {
+        if depth > MAX_SCAN_DEPTH {
+            buffer.diagnostics.push(FileDiagnostic::new(
+                directory,
+                FileDiagnosticKind::DepthLimit,
+                format!("directory nesting exceeds {MAX_SCAN_DEPTH} levels"),
+            ));
+            continue;
+        }
+
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) => {
+                buffer
+                    .diagnostics
+                    .push(FileDiagnostic::from_io(directory, &error));
+                continue;
+            }
+        };
+
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    buffer
+                        .diagnostics
+                        .push(FileDiagnostic::from_io(directory.clone(), &error));
+                    continue;
+                }
+            };
+            if let Some(dir) = collect_entry(ctx, &entry, &canonical_parent, depth, buffer) {
+                pending.push((dir.path, dir.canonical, dir.depth));
+            }
+        }
+    }
+}
+
+fn collect_entry(
+    ctx: &ScanContext<'_>,
+    entry: &fs::DirEntry,
+    canonical_parent: &Path,
+    depth: usize,
+    buffer: &mut ScanBuffer,
+) -> Option<DiscoveredDir> {
+    let path = entry.path();
+    let file_name = entry.file_name();
+    let Some(name) = file_name.to_str() else {
+        buffer.diagnostics.push(FileDiagnostic::new(
+            path,
+            FileDiagnosticKind::NonUtf8Path,
+            "file name is not valid UTF-8",
+        ));
+        return None;
+    };
+
+    let file_type = match entry.file_type() {
+        Ok(file_type) => file_type,
+        Err(error) => {
+            buffer
+                .diagnostics
+                .push(FileDiagnostic::from_io(path, &error));
+            return None;
+        }
+    };
+
+    // A non-symlink entry's type is already known from the directory read,
+    // so avoid an extra `stat` per file. Symlinks must be followed to learn
+    // what they point at.
+    let link_kind = if file_type.is_symlink() {
+        EntryLinkKind::Symlink
+    } else {
+        EntryLinkKind::Regular
+    };
+    let is_dir = match link_kind {
+        EntryLinkKind::Symlink => match fs::metadata(&path) {
+            Ok(metadata) => metadata.is_dir(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                buffer.diagnostics.push(FileDiagnostic::new(
+                    path,
+                    FileDiagnosticKind::EscapedSymlink,
+                    "symlink target does not resolve inside the vault",
+                ));
+                return None;
+            }
+            Err(error) => {
+                buffer
+                    .diagnostics
+                    .push(FileDiagnostic::from_io(path, &error));
+                return None;
+            }
+        },
+        EntryLinkKind::Regular => file_type.is_dir(),
+    };
+
+    if is_dir {
+        let (path, canonical, kind) =
+            collect_directory_entry(ctx, path, name, link_kind, canonical_parent, buffer)?;
+        return Some(DiscoveredDir {
+            path,
+            canonical,
+            depth: depth.saturating_add(1),
+            kind,
+        });
+    }
+
+    collect_file_entry(ctx, entry, path, name, link_kind, buffer);
+    None
+}
+
+#[cfg_attr(
+    not(unix),
+    allow(
+        unused_variables,
+        reason = "Windows re-canonicalizes each directory instead of deriving the child path"
+    )
+)]
+fn collect_directory_entry(
+    ctx: &ScanContext<'_>,
+    path: PathBuf,
+    name: &str,
+    link_kind: EntryLinkKind,
+    canonical_parent: &Path,
+    buffer: &mut ScanBuffer,
+) -> Option<(PathBuf, PathBuf, DiscoveredDirKind)> {
+    if is_internal_directory_name(name) {
+        return None;
+    }
+
+    // Only symlinked directories can alias another subtree, so a plain
+    // directory's canonical path can be derived from its parent without
+    // a `canonicalize` syscall.
+    let canonical = match link_kind {
+        EntryLinkKind::Symlink => match fs::canonicalize(&path) {
+            Ok(canonical) => canonical,
+            Err(error) => {
+                buffer
+                    .diagnostics
+                    .push(FileDiagnostic::from_io(path, &error));
+                return None;
+            }
+        },
+        EntryLinkKind::Regular => {
+            #[cfg(unix)]
+            {
+                canonical_parent.join(name)
+            }
+            #[cfg(not(unix))]
+            {
+                match fs::canonicalize(&path) {
+                    Ok(canonical) => canonical,
+                    Err(error) => {
+                        buffer
+                            .diagnostics
+                            .push(FileDiagnostic::from_io(path, &error));
+                        return None;
+                    }
+                }
+            }
+        }
+    };
+
+    if !canonical.starts_with(ctx.root) {
+        buffer.diagnostics.push(FileDiagnostic::new(
+            path,
+            FileDiagnosticKind::EscapedSymlink,
+            "symlink target resolves outside the vault root",
+        ));
+        return None;
+    }
+    if !ctx.mark_visited(canonical.clone()) {
+        buffer.diagnostics.push(FileDiagnostic::new(
+            path,
+            FileDiagnosticKind::SymlinkLoop,
+            "directory was already visited through another path",
+        ));
+        return None;
+    }
+
+    let kind = if matches!(link_kind, EntryLinkKind::Regular) && !name.starts_with('.') {
+        DiscoveredDirKind::PlainVisible
+    } else {
+        DiscoveredDirKind::SymlinkOrHidden
+    };
+    Some((path, canonical, kind))
+}
+
+fn collect_file_entry(
+    ctx: &ScanContext<'_>,
+    entry: &fs::DirEntry,
+    path: PathBuf,
+    name: &str,
+    link_kind: EntryLinkKind,
+    buffer: &mut ScanBuffer,
+) {
+    let is_markdown = is_markdown_name(name);
+    if !is_markdown && name.starts_with('.') {
+        return;
+    }
+
+    if matches!(link_kind, EntryLinkKind::Symlink) {
+        match fs::canonicalize(&path) {
+            Ok(canonical) if !canonical.starts_with(ctx.root) => {
+                buffer.diagnostics.push(FileDiagnostic::new(
+                    path,
+                    FileDiagnosticKind::EscapedSymlink,
+                    "symlink target resolves outside the vault root",
+                ));
+                return;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                buffer
+                    .diagnostics
+                    .push(FileDiagnostic::from_io(path, &error));
+                return;
+            }
+        }
+    }
+
+    let Ok(relative) = path.strip_prefix(ctx.root) else {
+        buffer.diagnostics.push(FileDiagnostic::new(
+            path,
+            FileDiagnosticKind::InvalidNotePath,
+            "note is outside the vault root",
+        ));
+        return;
+    };
+    let Some(relative) = relative.to_str() else {
+        buffer.diagnostics.push(FileDiagnostic::new(
+            path,
+            FileDiagnosticKind::NonUtf8Path,
+            "note path is not valid UTF-8",
+        ));
+        return;
+    };
+    if is_markdown {
+        match NotePath::parse(relative) {
+            Ok(note) => {
+                let fingerprint = if matches!(link_kind, EntryLinkKind::Regular)
+                    && let Ok(metadata) = entry.metadata()
+                    && metadata.is_file()
+                {
+                    Some(FileFingerprint::from_system_time(
+                        metadata.len(),
+                        metadata.modified().ok(),
+                    ))
+                } else {
+                    None
+                };
+                buffer.scanned_notes.push(ScannedNote {
+                    path: note.clone(),
+                    fingerprint,
+                });
+                buffer.notes.push(note);
+            }
+            Err(error) => {
+                buffer.diagnostics.push(FileDiagnostic::new(
+                    path,
+                    FileDiagnosticKind::InvalidNotePath,
+                    error.to_string(),
+                ));
+            }
+        }
+    } else {
+        let normalized = relative.replace('\\', "/");
+        if !normalized
+            .split('/')
+            .any(|segment| segment.starts_with('.'))
+        {
+            buffer.attachments.push(normalized);
+        }
+    }
+}
+
+fn check_scan_diagnostics(report: &ScanReport) -> Result<(), VaultError> {
+    let mut blocking = None;
+    for diagnostic in report.diagnostics() {
+        warn!(
+            path = %diagnostic.path().display(),
+            kind = diagnostic.kind().label(),
+            message = diagnostic.message(),
+            "vault scan diagnostic"
+        );
+        if blocking.is_none()
+            && matches!(
+                diagnostic.kind(),
+                FileDiagnosticKind::PermissionDenied
+                    | FileDiagnosticKind::Io
+                    | FileDiagnosticKind::SymlinkLoop
+                    | FileDiagnosticKind::DepthLimit
+            )
+        {
+            blocking = Some((
+                diagnostic.path().to_path_buf(),
+                diagnostic.kind(),
+                diagnostic.message().to_owned(),
+            ));
+        }
+    }
+    if let Some((path, kind, message)) = blocking {
+        return Err(VaultError::Io(io::Error::other(format!(
+            "vault scan could not fully read `{}` ({}): {message}; use `FsVault::scan_report` for partial results",
+            path.display(),
+            kind.label()
+        ))));
+    }
+    Ok(())
 }
 
 impl VaultScanner for FsVault {
@@ -765,7 +995,7 @@ mod unix_fs {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use painit_core::{ContentDigest, NoteFileMetadata, NotePath, VaultError};
+    use painit_core::{ContentDigest, FileFingerprint, NoteFileMetadata, NotePath, VaultError};
     use rustix::fs::{
         AtFlags, FileType, Mode, OFlags, RenameFlags, fchmod, fsync, mkdirat, open, openat,
         renameat, renameat_with, statat, unlinkat,
@@ -1046,6 +1276,26 @@ mod unix_fs {
         })
     }
 
+    pub(super) fn storage_fingerprint(
+        root: &Path,
+        path: &NotePath,
+    ) -> Result<FileFingerprint, VaultError> {
+        let target = target_path(root, path);
+        let (parent, file_name) = open_parent(root, path, DirOpenMode::ExistingOnly)?;
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let descriptor = openat(&parent, file_name.as_str(), flags, Mode::empty())
+            .map_err(|error| vault_error(&target, error))?;
+        let file = File::from(descriptor);
+        let metadata = file.metadata().map_err(VaultError::Io)?;
+        if !metadata.is_file() {
+            return Err(wrong_file_type(&target));
+        }
+        Ok(FileFingerprint::from_system_time(
+            metadata.len(),
+            metadata.modified().ok(),
+        ))
+    }
+
     pub(super) fn ensure_layout_directories(root: &Path) -> Result<(), PlatformError> {
         let mut current = open(root, DIR_FLAGS, Mode::empty())
             .map_err(|error| PlatformError::io("open vault root", &io::Error::from(error)))?;
@@ -1147,8 +1397,8 @@ mod unix_fs {
 
 #[cfg(unix)]
 use unix_fs::{
-    ensure_layout_directories, storage_metadata, storage_read, storage_remove, storage_rename,
-    storage_write,
+    ensure_layout_directories, storage_fingerprint, storage_metadata, storage_read, storage_remove,
+    storage_rename, storage_write,
 };
 
 #[cfg(not(unix))]
@@ -1157,7 +1407,7 @@ mod portable_fs {
     use std::io::{self, Read as _, Write as _};
     use std::path::{Path, PathBuf};
 
-    use painit_core::{ContentDigest, NoteFileMetadata, NotePath, VaultError};
+    use painit_core::{ContentDigest, FileFingerprint, NoteFileMetadata, NotePath, VaultError};
     use tempfile::Builder;
 
     use super::DirOpenMode;
@@ -1350,6 +1600,29 @@ mod portable_fs {
         })
     }
 
+    pub(super) fn storage_fingerprint(
+        root: &Path,
+        path: &NotePath,
+    ) -> Result<FileFingerprint, VaultError> {
+        let target = target_path(root, path);
+        verify_inside(root, &target, DirOpenMode::ExistingOnly)?;
+        let metadata = fs::symlink_metadata(&target)
+            .map_err(|error| super::vault_io_for_path(target.clone(), error))?;
+        if metadata.file_type().is_symlink() {
+            return Err(permission_denied(
+                &target,
+                "is a symlink and is not allowed",
+            ));
+        }
+        if !metadata.is_file() {
+            return Err(wrong_file_type(&target));
+        }
+        Ok(FileFingerprint::from_system_time(
+            metadata.len(),
+            metadata.modified().ok(),
+        ))
+    }
+
     pub(super) fn ensure_layout_directories(root: &Path) -> Result<(), PlatformError> {
         ensure_directory_inside(root, &[".painit"])
             .and_then(|()| ensure_directory_inside(root, &[".painit", "plugins"]))
@@ -1406,8 +1679,8 @@ mod portable_fs {
 
 #[cfg(not(unix))]
 use portable_fs::{
-    ensure_layout_directories, storage_metadata, storage_read, storage_remove, storage_rename,
-    storage_write,
+    ensure_layout_directories, storage_fingerprint, storage_metadata, storage_read, storage_remove,
+    storage_rename, storage_write,
 };
 
 /// Creates a folder inside a vault, rejecting absolute paths, traversal, and
@@ -1797,5 +2070,164 @@ mod tests {
             rename_folder(root, "archive/projects", "archive/projects/nested"),
             Err(crate::PlatformError::VaultPathEscape { .. })
         ));
+    }
+
+    #[test]
+    fn scan_with_fingerprints_and_note_fingerprint_handle_regular_and_symlinked_notes() {
+        let directory = TempDir::new().expect("temporary vault");
+        let root = directory.path();
+        fs::write(root.join("alpha.md"), "# Alpha\n").expect("write alpha");
+        fs::write(root.join("pic.png"), "png").expect("write attachment");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(root.join("alpha.md"), root.join("alias.md")).expect("symlink note");
+        }
+
+        let vault = FsVault::new(root).expect("open vault");
+        let (scanned, attachments) = vault
+            .scan_with_fingerprints()
+            .expect("scan with fingerprints");
+        assert_eq!(attachments, vec!["pic.png".to_owned()]);
+
+        let alpha = note("alpha.md");
+        let alpha_entry = scanned
+            .iter()
+            .find(|item| item.path == alpha)
+            .expect("alpha scanned");
+        let scanned_fp = alpha_entry.fingerprint.expect("alpha fingerprint");
+        assert!(scanned_fp.has_timestamp());
+        assert_eq!(scanned_fp.len, 8);
+
+        let direct_fp = vault.note_fingerprint(&alpha).expect("direct fingerprint");
+        assert_eq!(direct_fp, scanned_fp);
+
+        assert!(matches!(
+            vault.note_fingerprint(&note("missing.md")),
+            Err(painit_core::VaultError::NotFound { .. })
+        ));
+
+        #[cfg(unix)]
+        {
+            let alias = note("alias.md");
+            let alias_entry = scanned
+                .iter()
+                .find(|item| item.path == alias)
+                .expect("symlinked note still appears in scan");
+            assert_eq!(alias_entry.fingerprint, None);
+            assert!(vault.note_fingerprint(&alias).is_err());
+        }
+    }
+
+    #[test]
+    fn parallel_scan_produces_deterministic_sorted_output_and_rejects_cycles() {
+        let directory = TempDir::new().expect("temporary vault");
+        let root = directory.path();
+
+        fs::create_dir_all(root.join(".git")).expect(".git");
+        fs::write(root.join(".git/ignored.md"), "ignored").expect("git note");
+        fs::create_dir_all(root.join(".obsidian")).expect(".obsidian");
+        fs::write(root.join(".obsidian/app.json"), "{}").expect("obsidian config");
+
+        fs::write(root.join("root.md"), "# Root").expect("root note");
+        fs::write(root.join("cover.png"), "png").expect("root attachment");
+
+        for folder in ["zeta", "epsilon", "delta", "gamma", "beta", "alpha"] {
+            fs::create_dir_all(root.join(folder)).expect("top-level folder");
+        }
+        fs::create_dir_all(root.join("alpha/sub/deep")).expect("nested alpha");
+        fs::create_dir_all(root.join("delta/nested")).expect("nested delta");
+
+        fs::write(root.join("zeta/last.md"), "zeta").expect("zeta note");
+        fs::write(root.join("epsilon/five.md"), "five").expect("epsilon note");
+        fs::write(root.join("delta/four.md"), "four").expect("delta note");
+        fs::write(root.join("delta/nested/diagram.png"), "img").expect("delta attachment");
+        fs::write(root.join("gamma/three.md"), "three").expect("gamma note");
+        fs::write(root.join("gamma/board.canvas"), "{}").expect("gamma attachment");
+        fs::write(root.join("beta/two.md"), "two").expect("beta note");
+        fs::write(root.join("alpha/sub/deep/one.md"), "one").expect("alpha deep note");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(root.join("beta"), root.join("beta/self-loop")).expect("self loop");
+            symlink(root.join("alpha"), root.join("epsilon/cross-loop")).expect("cross loop");
+        }
+
+        let vault = FsVault::new(root).expect("open vault");
+        let first = vault.scan_report().expect("first parallel scan");
+        let second = vault.scan_report().expect("second parallel scan");
+        assert_eq!(first, second);
+
+        let expected_notes = vec![
+            note("alpha/sub/deep/one.md"),
+            note("beta/two.md"),
+            note("delta/four.md"),
+            note("epsilon/five.md"),
+            note("gamma/three.md"),
+            note("root.md"),
+            note("zeta/last.md"),
+        ];
+        assert_eq!(first.notes(), expected_notes.as_slice());
+
+        let scanned_paths: Vec<_> = first
+            .scanned_notes()
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        assert_eq!(scanned_paths, expected_notes);
+        assert_eq!(first.scanned_notes.as_slice(), first.scanned_notes());
+        assert!(
+            first
+                .scanned_notes()
+                .iter()
+                .all(|entry| entry.fingerprint.is_some())
+        );
+
+        assert_eq!(
+            first.attachments(),
+            &[
+                "cover.png".to_owned(),
+                "delta/nested/diagram.png".to_owned(),
+                "gamma/board.canvas".to_owned(),
+            ]
+        );
+
+        #[cfg(unix)]
+        {
+            let loop_paths: Vec<_> = first
+                .diagnostics()
+                .iter()
+                .filter(|diagnostic| diagnostic.kind() == FileDiagnosticKind::SymlinkLoop)
+                .map(|diagnostic| diagnostic.path().to_path_buf())
+                .collect();
+            let canonical_root = vault.root();
+            assert_eq!(
+                loop_paths,
+                vec![
+                    canonical_root.join("beta/self-loop"),
+                    canonical_root.join("epsilon/cross-loop"),
+                ]
+            );
+            assert!(matches!(
+                vault.scan_with_fingerprints(),
+                Err(painit_core::VaultError::Io(_))
+            ));
+            assert!(matches!(
+                vault.scan_with_attachments(),
+                Err(painit_core::VaultError::Io(_))
+            ));
+        }
+
+        #[cfg(not(unix))]
+        {
+            assert!(first.is_clean());
+            let (scanned, attachments) = vault
+                .scan_with_fingerprints()
+                .expect("clean scan_with_fingerprints");
+            assert_eq!(scanned.len(), expected_notes.len());
+            assert_eq!(attachments, first.attachments());
+        }
     }
 }

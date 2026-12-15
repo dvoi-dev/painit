@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Persistent per-vault v2 metadata-only index cache stored under the OS cache directory (keeping `<vault>/.painit/` clean): `postcard` snapshots in a 40-byte framing header with format/parser versions and `xxh3_128` payload checksums, two-stage `(len, mtime)` stat fast-path + SHA-256 digest invalidation so unchanged vaults reopen with zero note file reads or parsing, lazy on-demand and low-priority background note body hydration, lazy backlink snippet materialization, parallel scanning, cache reconciliation, and bulk index construction (`rayon`, `rustc-hash`, `Arc<str>` `NoteId`), debounced saves with vault-switch/close flushes, and automatic rebuilds when caches are corrupt or incompatible ([ADR-0007](docs/adr/0007-persistent-index-cache.md)).
 - The file tree can rename and delete folders from the right-click menu. Deleting asks first, names the number of notes inside, and is permanent; both are refused while a note in the folder has unsaved edits, and reject paths outside the vault, internal directories, and symlinks.
 - Notes and folders are renamed in place in the file tree, and notes also in the pane header, instead of in a dialog.
 - Both sidebars can be resized by dragging their edge, between 180 and 560 px.

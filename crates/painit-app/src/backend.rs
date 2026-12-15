@@ -12,17 +12,20 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use painit_core::{
-    CapabilityGrant, CommandId, ContentDigest, NoteContent, NoteFileMetadata, NotePath, PluginId,
-    UiEvent, UiPanel, VaultChangeBatch, VaultError,
+    CapabilityGrant, CommandId, ContentDigest, FileFingerprint, IndexCacheSnapshot, NoteContent,
+    NoteFileMetadata, NotePath, PluginId, UiEvent, UiPanel, VaultChangeBatch, VaultError,
 };
-use painit_platform::{FsVault, PlatformError, VaultLayout, VaultWatcher, WatcherOptions};
+use painit_platform::{
+    FsVault, IndexCacheStore, PlatformError, VaultLayout, VaultWatcher, WatcherOptions,
+};
 use painit_plugin_host::{
     DeclarativeExtension, DeclarativeKind, PluginDescriptor, PluginHost, PluginLimits,
     PluginTier as HostTier, WasmPlugin,
 };
 use painit_ui::backend::{
     BackendError, ChangeFeed, PluginCatalog, PluginCommand, PluginSummary, PluginTier,
-    PluginToggle, RecoverySnapshot, ThemeDefinition, UiBackend, VaultScan, VaultSettings,
+    PluginToggle, RecoverySnapshot, ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan,
+    VaultSettings,
 };
 
 use painit_core::ports::{VaultScanner as _, VaultStorage as _};
@@ -31,6 +34,7 @@ use painit_core::ports::{VaultScanner as _, VaultStorage as _};
 pub(crate) struct DesktopBackend {
     plugin_host: PluginHost,
     global_plugin_root: PathBuf,
+    index_cache: Option<IndexCacheStore>,
     runtime: Mutex<PluginRuntime>,
     vaults: Mutex<BTreeMap<PathBuf, FsVault>>,
 }
@@ -79,9 +83,17 @@ impl DesktopBackend {
         Self {
             plugin_host,
             global_plugin_root,
+            index_cache: None,
             runtime: Mutex::new(PluginRuntime::default()),
             vaults: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// Configures a persistent per-vault index cache store.
+    #[must_use]
+    pub(crate) fn with_index_cache(mut self, store: IndexCacheStore) -> Self {
+        self.index_cache = Some(store);
+        self
     }
 
     fn runtime(&self) -> MutexGuard<'_, PluginRuntime> {
@@ -267,6 +279,55 @@ impl UiBackend for DesktopBackend {
         let vault = self.vault(root)?;
         let (notes, attachments) = vault.scan_with_attachments().map_err(BackendError::from)?;
         Ok(VaultScan { notes, attachments })
+    }
+
+    fn scan_vault_fingerprints(&self, root: &Path) -> Result<VaultFingerprintScan, BackendError> {
+        let vault = self.vault(root)?;
+        let (notes, attachments) = vault.scan_with_fingerprints().map_err(BackendError::from)?;
+        Ok(VaultFingerprintScan { notes, attachments })
+    }
+
+    fn load_index_cache(&self, root: &Path) -> Option<IndexCacheSnapshot> {
+        let store = self.index_cache.as_ref()?;
+        match store.load(root) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    vault = %root.display(),
+                    "index cache unreadable or incompatible; rebuilding from disk"
+                );
+                None
+            }
+        }
+    }
+
+    fn save_index_cache(
+        &self,
+        root: &Path,
+        snapshot: &IndexCacheSnapshot,
+    ) -> Result<(), BackendError> {
+        let Some(store) = self.index_cache.as_ref() else {
+            return Ok(());
+        };
+        let needs_hydration = snapshot
+            .notes
+            .iter()
+            .any(|entry| !entry.fingerprint.has_timestamp());
+        if !needs_hydration {
+            return store.save(root, snapshot).map_err(platform_error);
+        }
+        let vault = self.vault(root)?;
+        let mut hydrated = snapshot.clone();
+        for entry in &mut hydrated.notes {
+            if !entry.fingerprint.has_timestamp()
+                && let Ok(meta) = vault.metadata(&entry.path)
+                && meta.digest == entry.digest
+            {
+                entry.fingerprint = FileFingerprint::from_system_time(meta.len, meta.modified);
+            }
+        }
+        store.save(root, &hydrated).map_err(platform_error)
     }
 
     fn read_note(&self, root: &Path, path: &NotePath) -> Result<NoteContent, BackendError> {
@@ -624,6 +685,10 @@ fn platform_error(error: PlatformError) -> BackendError {
         PlatformError::VaultPathEscape { path } => BackendError::PathEscape { path },
         PlatformError::Io { context, message } => BackendError::Io { context, message },
         PlatformError::Config { message } => BackendError::Config { message },
+        PlatformError::IndexCache { message } => BackendError::Io {
+            context: "access index cache",
+            message,
+        },
         PlatformError::WatcherUnavailable { message } => BackendError::Watcher { message },
         PlatformError::UnsupportedDesktopFeature { feature } => {
             BackendError::Unsupported { feature }

@@ -73,9 +73,17 @@ impl<'de> Deserialize<'de> for VaultId {
 /// The identifier is derived from the note's normalized vault-relative path.
 /// Renaming a note therefore changes its [`NoteId`], which is why rename flows
 /// must update both the index and incoming `[[wikilinks]]`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-#[serde(transparent)]
-pub struct NoteId(String);
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NoteId(std::sync::Arc<str>);
+
+impl serde::Serialize for NoteId {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(&self.0)
+    }
+}
 
 impl NoteId {
     /// Creates a note identifier from an already-normalized value.
@@ -89,19 +97,25 @@ impl NoteId {
         if value.trim().is_empty() || value.chars().any(char::is_control) {
             return Err(VaultError::InvalidNoteId(value));
         }
-        Ok(Self(value))
+        Ok(Self(std::sync::Arc::from(value)))
     }
 
     /// Derives the identifier from a validated note path.
     #[must_use]
     pub fn from_path(path: &NotePath) -> Self {
-        Self(path.as_str().to_owned())
+        Self(std::sync::Arc::from(path.as_str()))
     }
 
     /// Returns the identifier as a string slice.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Returns a cloned handle to the underlying shared identifier string.
+    #[must_use]
+    pub(crate) fn as_arc(&self) -> std::sync::Arc<str> {
+        std::sync::Arc::clone(&self.0)
     }
 }
 
@@ -148,6 +162,19 @@ impl NotePath {
         let normalized = path.replace('\\', "/");
         validate_note_path(path, &normalized)?;
         Ok(Self(normalized))
+    }
+
+    /// Validates an already-owned path string without reallocating when no
+    /// backslash normalization is needed.
+    fn from_owned_string(raw: String) -> Result<Self, VaultError> {
+        if raw.contains('\\') {
+            let normalized = raw.replace('\\', "/");
+            validate_note_path(&raw, &normalized)?;
+            Ok(Self(normalized))
+        } else {
+            validate_note_path(&raw, &raw)?;
+            Ok(Self(raw))
+        }
     }
 
     /// Returns the path as a string slice using `/` separators.
@@ -259,7 +286,7 @@ impl<'de> Deserialize<'de> for NotePath {
         D: Deserializer<'de>,
     {
         let value = String::deserialize(deserializer)?;
-        Self::parse(&value).map_err(D::Error::custom)
+        Self::from_owned_string(value).map_err(D::Error::custom)
     }
 }
 
@@ -796,5 +823,22 @@ mod tests {
             content.snippet(2, 6).as_deref()
         );
         assert!(content.snippets_for_lines(&BTreeSet::new(), 6).is_empty());
+    }
+
+    #[test]
+    fn note_id_as_arc_shares_allocation_and_note_path_deserializes() {
+        let path = NotePath::parse("daily/2026-12-06.md").expect("path should parse");
+        let id = NoteId::from_path(&path);
+        assert!(std::sync::Arc::ptr_eq(&id.as_arc(), &id.as_arc()));
+
+        let forward: NotePath =
+            serde_json::from_str("\"daily/2026-12-06.md\"").expect("forward path deserializes");
+        assert_eq!(forward, path);
+
+        let backslash: NotePath =
+            serde_json::from_str(r#""daily\\2026-12-06.md""#).expect("backslash deserializes");
+        assert_eq!(backslash, path);
+
+        assert!(serde_json::from_str::<NotePath>("\"../escape.md\"").is_err());
     }
 }

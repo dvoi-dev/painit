@@ -1,10 +1,11 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use painit_core::{
-    CommandId, ContentDigest, Document, Note, NoteContent, NoteFileMetadata, NoteId, NotePath,
-    PluginId, UiEvent, UiPanel, Vault, VaultChangeBatch, VaultId, VaultIndex,
+    CacheLoadStats, CommandId, ContentDigest, Document, Note, NoteContent, NoteFileMetadata,
+    NoteId, NotePath, PluginId, UiEvent, UiPanel, Vault, VaultChangeBatch, VaultId, VaultIndex,
 };
 
 use super::{Session, SessionError, VaultSnapshot};
@@ -196,6 +197,8 @@ fn delete_folder_removes_notes_attachments_and_tabs_and_blocks_dirty_notes() {
             plugins: PluginCatalog::default(),
             settings: VaultSettings::default(),
             diagnostics: Vec::new(),
+            cache_meta: BTreeMap::new(),
+            cache_stats: CacheLoadStats::default(),
         })
         .unwrap();
 
@@ -256,6 +259,8 @@ fn setup_folder_session() -> (Arc<MockBackend>, Session, NoteId, NoteId, NoteId)
             plugins: PluginCatalog::default(),
             settings: VaultSettings::default(),
             diagnostics: Vec::new(),
+            cache_meta: BTreeMap::new(),
+            cache_stats: CacheLoadStats::default(),
         })
         .unwrap();
 
@@ -333,4 +338,430 @@ fn rename_folder_updates_notes_tabs_and_attachments() {
     assert_eq!(session.workspace().find_tabs_by_note(&moved_beta).len(), 1);
     assert_eq!(session.workspace().find_tabs_by_note(&other).len(), 1);
     assert_eq!(session.status(), "Renamed folder projects to archive");
+}
+
+#[derive(Debug, Default)]
+struct MemoryVaultBackend {
+    notes: Mutex<BTreeMap<NotePath, (String, painit_core::FileFingerprint)>>,
+    cache: Mutex<Option<painit_core::IndexCacheSnapshot>>,
+    read_calls: Mutex<Vec<NotePath>>,
+}
+
+impl MemoryVaultBackend {
+    fn insert(&self, raw_path: &str, body: &str, mtime_secs: i64) {
+        let path = NotePath::parse(raw_path).unwrap();
+        let len = u64::try_from(body.len()).unwrap();
+        let fp = painit_core::FileFingerprint {
+            len,
+            modified_secs: Some(mtime_secs),
+            modified_nanos: Some(0),
+        };
+        self.notes
+            .lock()
+            .unwrap()
+            .insert(path, (body.to_owned(), fp));
+    }
+
+    fn take_read_calls(&self) -> Vec<NotePath> {
+        std::mem::take(&mut *self.read_calls.lock().unwrap())
+    }
+}
+
+impl UiBackend for MemoryVaultBackend {
+    fn create_vault(&self, _root: &Path) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    fn rename_folder(&self, _root: &Path, from: &str, to: &str) -> Result<(), BackendError> {
+        let from_prefix = format!("{}/", from.trim_matches('/'));
+        let to_prefix = format!("{}/", to.trim_matches('/'));
+        let mut notes = self.notes.lock().unwrap();
+        let moved: Vec<_> = notes
+            .keys()
+            .filter(|path| path.as_str().starts_with(&from_prefix))
+            .cloned()
+            .collect();
+        for old_path in moved {
+            if let Some(entry) = notes.remove(&old_path) {
+                let rest = old_path.as_str().strip_prefix(&from_prefix).unwrap();
+                let next_path = NotePath::parse(&format!("{to_prefix}{rest}")).unwrap();
+                notes.insert(next_path, entry);
+            }
+        }
+        drop(notes);
+        Ok(())
+    }
+
+    fn scan_vault(&self, _root: &Path) -> Result<Vec<NotePath>, BackendError> {
+        Ok(self.notes.lock().unwrap().keys().cloned().collect())
+    }
+
+    fn scan_vault_fingerprints(
+        &self,
+        _root: &Path,
+    ) -> Result<crate::backend::VaultFingerprintScan, BackendError> {
+        let notes = self
+            .notes
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(path, (_, fp))| painit_core::ScannedNote {
+                path: path.clone(),
+                fingerprint: Some(*fp),
+            })
+            .collect();
+        Ok(crate::backend::VaultFingerprintScan {
+            notes,
+            attachments: Vec::new(),
+        })
+    }
+
+    fn load_index_cache(&self, _root: &Path) -> Option<painit_core::IndexCacheSnapshot> {
+        self.cache.lock().unwrap().clone()
+    }
+
+    fn save_index_cache(
+        &self,
+        _root: &Path,
+        snapshot: &painit_core::IndexCacheSnapshot,
+    ) -> Result<(), BackendError> {
+        *self.cache.lock().unwrap() = Some(snapshot.clone());
+        Ok(())
+    }
+
+    fn read_note(&self, _root: &Path, path: &NotePath) -> Result<NoteContent, BackendError> {
+        self.read_calls.lock().unwrap().push(path.clone());
+        self.notes
+            .lock()
+            .unwrap()
+            .get(path)
+            .map(|(body, _)| NoteContent::new(body.clone()))
+            .ok_or_else(|| BackendError::NotFound {
+                path: path.to_path_buf(),
+            })
+    }
+
+    fn write_note(
+        &self,
+        _root: &Path,
+        path: &NotePath,
+        content: &NoteContent,
+    ) -> Result<ContentDigest, BackendError> {
+        let len = u64::try_from(content.as_str().len()).unwrap();
+        let fp = painit_core::FileFingerprint {
+            len,
+            modified_secs: Some(9_000),
+            modified_nanos: Some(0),
+        };
+        self.notes
+            .lock()
+            .unwrap()
+            .insert(path.clone(), (content.as_str().to_owned(), fp));
+        Ok(content.digest())
+    }
+
+    fn rename_note(
+        &self,
+        _root: &Path,
+        from: &NotePath,
+        to: &NotePath,
+    ) -> Result<(), BackendError> {
+        let mut notes = self.notes.lock().unwrap();
+        let entry = notes.remove(from).ok_or_else(|| BackendError::NotFound {
+            path: from.to_path_buf(),
+        })?;
+        notes.insert(to.clone(), entry);
+        drop(notes);
+        Ok(())
+    }
+
+    fn remove_note(&self, _root: &Path, path: &NotePath) -> Result<(), BackendError> {
+        let _ = self.notes.lock().unwrap().remove(path);
+        Ok(())
+    }
+
+    fn note_metadata(
+        &self,
+        _root: &Path,
+        path: &NotePath,
+    ) -> Result<Option<NoteFileMetadata>, BackendError> {
+        Ok(self.notes.lock().unwrap().get(path).map(|(body, _)| {
+            let content = NoteContent::new(body.clone());
+            NoteFileMetadata {
+                digest: content.digest(),
+                len: u64::try_from(body.len()).unwrap(),
+                modified: None,
+            }
+        }))
+    }
+
+    fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, BackendError> {
+        Ok(Arc::new(NoopFeed))
+    }
+
+    fn plugin_roots(&self, _vault_root: Option<&Path>) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    fn discover_plugins(&self, _roots: &[PathBuf]) -> PluginCatalog {
+        PluginCatalog::default()
+    }
+
+    fn set_plugin_enabled(
+        &self,
+        _id: &PluginId,
+        _toggle: PluginToggle,
+    ) -> Result<(), BackendError> {
+        Err(BackendError::InvalidRequest {
+            message: "unused".to_owned(),
+        })
+    }
+
+    fn run_plugin_command(&self, _id: &PluginId, _command: &CommandId) -> Result<(), BackendError> {
+        Err(BackendError::InvalidRequest {
+            message: "unused".to_owned(),
+        })
+    }
+
+    fn render_plugin_panel(&self, _id: &PluginId) -> Result<UiPanel, BackendError> {
+        Err(BackendError::InvalidRequest {
+            message: "unused".to_owned(),
+        })
+    }
+
+    fn dispatch_plugin_event(&self, _id: &PluginId, _event: &UiEvent) -> Result<(), BackendError> {
+        Err(BackendError::InvalidRequest {
+            message: "unused".to_owned(),
+        })
+    }
+
+    fn theme_for(&self, _id: &PluginId) -> Result<ThemeDefinition, BackendError> {
+        Err(BackendError::InvalidRequest {
+            message: "unused".to_owned(),
+        })
+    }
+}
+
+#[test]
+fn warm_cache_load_stays_unloaded_and_hydrates_lazily_on_open_and_query() {
+    let backend = Arc::new(MemoryVaultBackend::default());
+    backend.insert("alpha.md", "# Alpha\n\nAlpha body.\n", 10);
+    backend.insert("beta.md", "# Beta\n\nLinks to [[alpha]] with #rust.\n", 20);
+    backend.insert("gamma.md", "# Gamma\n\nUnique haystack needle.\n", 30);
+    let backend_dyn: Arc<dyn UiBackend> = backend.clone();
+    let root = PathBuf::from("/memory-vault");
+
+    let cold_snap = super::load_vault(backend_dyn.as_ref(), root.clone()).unwrap();
+    assert_eq!(cold_snap.cache_stats.parsed, 3);
+    assert_eq!(backend.take_read_calls().len(), 3);
+    let mut cold_session = Session::new(Arc::clone(&backend_dyn));
+    cold_session.apply_snapshot(cold_snap).unwrap();
+    let cold_hits = cold_session.search(&painit_core::SearchQuery::new("haystack"));
+    let cold_ft = cold_session.search_full_text(&painit_core::FullTextQuery::new("haystack"));
+
+    let warm_snap = super::load_vault(backend_dyn.as_ref(), root).unwrap();
+    assert_eq!(warm_snap.cache_stats.stat_hits, 3);
+    assert_eq!(backend.take_read_calls(), Vec::new());
+
+    let mut session = Session::new(Arc::clone(&backend_dyn));
+    session.apply_snapshot(warm_snap).unwrap();
+    assert_eq!(session.unloaded_note_paths().len(), 3);
+
+    let alpha = NoteId::new("alpha.md").unwrap();
+    let beta_path = NotePath::parse("beta.md").unwrap();
+    let gamma = NoteId::new("gamma.md").unwrap();
+
+    // Querying backlinks only reads the linking note (`beta.md`).
+    let backlinks = session.backlinks(&alpha);
+    assert_eq!(backlinks.len(), 1);
+    assert_eq!(backend.take_read_calls(), vec![beta_path]);
+
+    // Opening alpha lazily reads only alpha.
+    session.open_note(alpha.clone()).unwrap();
+    assert_eq!(
+        backend.take_read_calls(),
+        vec![NotePath::parse("alpha.md").unwrap()]
+    );
+    assert!(
+        session
+            .index()
+            .unwrap()
+            .note(&alpha)
+            .unwrap()
+            .content()
+            .is_some()
+    );
+    assert!(
+        session
+            .index()
+            .unwrap()
+            .note(&gamma)
+            .unwrap()
+            .content()
+            .is_none()
+    );
+
+    // Search and full-text search on a warm vault match cold load identically.
+    assert_eq!(
+        session.search(&painit_core::SearchQuery::new("haystack")),
+        cold_hits
+    );
+    assert_eq!(
+        session.search_full_text(&painit_core::FullTextQuery::new("haystack")),
+        cold_ft
+    );
+
+    session.ensure_all_bodies_loaded();
+    assert_eq!(session.unloaded_note_paths(), Vec::new());
+}
+
+#[test]
+fn hydrate_loaded_bodies_skips_hydrated_and_mismatched_digests() {
+    let backend = Arc::new(MemoryVaultBackend::default());
+    backend.insert("alpha.md", "# Alpha\n", 10);
+    backend.insert("beta.md", "# Beta\n", 20);
+    backend.insert("gamma.md", "# Gamma\n", 30);
+    let backend_dyn: Arc<dyn UiBackend> = backend.clone();
+    let root = PathBuf::from("/memory-vault");
+
+    let _cold = super::load_vault(backend_dyn.as_ref(), root.clone()).unwrap();
+    let warm = super::load_vault(backend_dyn.as_ref(), root).unwrap();
+    let mut session = Session::new(Arc::clone(&backend_dyn));
+    session.apply_snapshot(warm).unwrap();
+
+    let alpha = NoteId::new("alpha.md").unwrap();
+    let beta = NoteId::new("beta.md").unwrap();
+    let gamma = NoteId::new("gamma.md").unwrap();
+    session.open_note(alpha).unwrap();
+
+    let hydrated = session.hydrate_loaded_bodies(vec![
+        (
+            NotePath::parse("alpha.md").unwrap(),
+            NoteContent::new("# Alpha\n"),
+        ),
+        (
+            NotePath::parse("beta.md").unwrap(),
+            NoteContent::new("# Stale Beta\n"),
+        ),
+        (
+            NotePath::parse("gamma.md").unwrap(),
+            NoteContent::new("# Gamma\n"),
+        ),
+    ]);
+    assert_eq!(hydrated, 1);
+    assert!(
+        session
+            .index()
+            .unwrap()
+            .note(&beta)
+            .unwrap()
+            .content()
+            .is_none()
+    );
+    assert!(
+        session
+            .index()
+            .unwrap()
+            .note(&gamma)
+            .unwrap()
+            .content()
+            .is_some()
+    );
+}
+
+#[test]
+fn rename_note_and_rename_folder_hydrate_unloaded_notes_and_detect_conflicts() {
+    let backend = Arc::new(MemoryVaultBackend::default());
+    backend.insert("projects/alpha.md", "# Alpha\n", 10);
+    backend.insert("beta.md", "# Beta\n\nSee [[alpha]].\n", 20);
+    let backend_dyn: Arc<dyn UiBackend> = backend.clone();
+    let root = PathBuf::from("/memory-vault");
+
+    let _cold = super::load_vault(backend_dyn.as_ref(), root.clone()).unwrap();
+    let warm = super::load_vault(backend_dyn.as_ref(), root.clone()).unwrap();
+    let mut session = Session::new(Arc::clone(&backend_dyn));
+    session.apply_snapshot(warm).unwrap();
+
+    let alpha = NoteId::new("projects/alpha.md").unwrap();
+    let beta_path = NotePath::parse("beta.md").unwrap();
+    assert!(
+        session
+            .index()
+            .unwrap()
+            .note(&alpha)
+            .unwrap()
+            .content()
+            .is_none()
+    );
+
+    // External edit on unloaded beta blocks rename with a conflict.
+    backend.insert("beta.md", "# Beta\n\nEdited externally [[alpha]].\n", 25);
+    let conflict = session.rename_note(&alpha, NotePath::parse("projects/gamma.md").unwrap());
+    assert!(matches!(conflict, Err(SessionError::Conflict(_))));
+
+    // Reset beta to cached content and rename alpha -> projects/gamma.md.
+    backend.insert("beta.md", "# Beta\n\nSee [[alpha]].\n", 20);
+    let renamed = session
+        .rename_note(&alpha, NotePath::parse("projects/gamma.md").unwrap())
+        .unwrap();
+    assert_eq!(renamed.as_str(), "projects/gamma.md");
+    let rewritten_beta = backend.read_note(&root, &beta_path).unwrap();
+    assert!(rewritten_beta.as_str().contains("[[projects/gamma]]"));
+
+    // Rename folder with another unloaded note inside.
+    let warm_again = super::load_vault(backend_dyn.as_ref(), root).unwrap();
+    let mut folder_session = Session::new(Arc::clone(&backend_dyn));
+    folder_session.apply_snapshot(warm_again).unwrap();
+    let moved = folder_session.rename_folder("projects", "archive").unwrap();
+    assert_eq!(moved, 1);
+    assert!(
+        folder_session
+            .index()
+            .unwrap()
+            .contains(&NoteId::new("archive/gamma.md").unwrap())
+    );
+}
+
+#[test]
+fn apply_resync_snapshot_preserves_hydrated_content_on_stat_hit() {
+    let backend = Arc::new(MemoryVaultBackend::default());
+    backend.insert("alpha.md", "# Alpha\n", 10);
+    backend.insert("beta.md", "# Beta\n", 20);
+    let backend_dyn: Arc<dyn UiBackend> = backend.clone();
+    let root = PathBuf::from("/memory-vault");
+
+    let _cold = super::load_vault(backend_dyn.as_ref(), root.clone()).unwrap();
+    let warm = super::load_vault(backend_dyn.as_ref(), root.clone()).unwrap();
+    let mut session = Session::new(Arc::clone(&backend_dyn));
+    session.apply_snapshot(warm).unwrap();
+
+    let alpha = NoteId::new("alpha.md").unwrap();
+    let beta = NoteId::new("beta.md").unwrap();
+    session.open_note(alpha.clone()).unwrap();
+    let _ = backend.take_read_calls();
+
+    let resync_snap = super::load_vault(backend_dyn.as_ref(), root).unwrap();
+    assert_eq!(resync_snap.cache_stats.stat_hits, 2);
+    assert!(resync_snap.index.note(&alpha).unwrap().content().is_none());
+
+    let _update = session.apply_resync_snapshot(resync_snap).unwrap();
+    assert_eq!(backend.take_read_calls(), Vec::new());
+    assert!(
+        session
+            .index()
+            .unwrap()
+            .note(&alpha)
+            .unwrap()
+            .content()
+            .is_some()
+    );
+    assert!(
+        session
+            .index()
+            .unwrap()
+            .note(&beta)
+            .unwrap()
+            .content()
+            .is_none()
+    );
 }

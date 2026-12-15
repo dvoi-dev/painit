@@ -1,25 +1,44 @@
+use std::collections::HashMap;
+
+use painit_core::index::BACKLINK_SNIPPET_CHARS;
+use painit_core::{CaseSensitivity, IndexedNote, MatchField, VaultIndex};
+use rayon::prelude::*;
+
 use super::{
-    BTreeSet, Backlink, FullTextQuery, NoteId, NotePath, Ref, SearchDocument, SearchHit,
-    SearchIndex, SearchQuery, SearchResult, Session, SwitcherCandidate, SwitcherItem,
-    rank_switcher,
+    BTreeSet, Backlink, FullTextQuery, NoteContent, NoteId, NotePath, PARALLEL_HYDRATE_THRESHOLD,
+    Path, Ref, SearchDocument, SearchHit, SearchIndex, SearchQuery, SearchResult, Session,
+    SwitcherCandidate, SwitcherItem, UiBackend, rank_switcher,
 };
 
 impl Session {
     /// Returns incoming backlinks for a note.
     #[must_use]
     pub fn backlinks(&self, note: &NoteId) -> Vec<Backlink> {
-        self.vault
-            .as_ref()
-            .and_then(|context| context.index.backlinks(note).ok())
-            .map_or_else(Vec::new, <[Backlink]>::to_vec)
+        let Some(context) = self.vault.as_ref() else {
+            return Vec::new();
+        };
+        let root = context.vault.root();
+        context
+            .index
+            .backlinks_with_reader(note, |path| self.backend.read_note(root, path))
+            .unwrap_or_default()
     }
 
     /// Runs a full-text search.
     #[must_use]
     pub fn search(&self, query: &SearchQuery) -> Vec<SearchHit> {
-        self.vault
-            .as_ref()
-            .map_or_else(Vec::new, |context| context.index.search(query))
+        let Some(context) = self.vault.as_ref() else {
+            return Vec::new();
+        };
+        if query.text.trim().is_empty()
+            || context.index.notes().all(|note| note.content().is_some())
+        {
+            return context.index.search(query);
+        }
+        let Some(prepared) = self.full_text_index() else {
+            return Vec::new();
+        };
+        search_with_prepared_bodies(&context.index, &prepared, query)
     }
 
     /// Returns quick-switcher matches.
@@ -98,14 +117,31 @@ impl Session {
             cache.generation != generation
         };
         if stale {
+            let root = context.vault.root();
+            let unloaded: Vec<&NotePath> = context
+                .index
+                .notes()
+                .filter(|note| note.content().is_none())
+                .map(IndexedNote::path)
+                .collect();
+            let loaded_bodies = if unloaded.is_empty() {
+                HashMap::new()
+            } else {
+                read_note_bodies_borrowed(self.backend.as_ref(), root, unloaded)
+            };
             let mut prepared = SearchIndex::new();
             for note in context.index.notes() {
+                let body = note
+                    .content()
+                    .map(NoteContent::as_str)
+                    .or_else(|| loaded_bodies.get(note.path()).map(NoteContent::as_str))
+                    .unwrap_or_default();
                 prepared.upsert(
                     SearchDocument::new(
                         note.id().clone(),
                         note.title(),
                         note.path().as_str(),
-                        note.content().as_str(),
+                        body,
                     )
                     .with_aliases(note.aliases().to_vec())
                     .with_tags(note.tags().iter().cloned()),
@@ -148,4 +184,227 @@ impl Session {
             .as_ref()
             .map_or_else(BTreeSet::new, |context| context.index.notes_with_tag(tag))
     }
+}
+
+fn read_note_bodies_borrowed<'a>(
+    backend: &dyn UiBackend,
+    root: &Path,
+    paths: Vec<&'a NotePath>,
+) -> HashMap<&'a NotePath, NoteContent> {
+    if paths.len() >= PARALLEL_HYDRATE_THRESHOLD {
+        paths
+            .into_par_iter()
+            .filter_map(|path| {
+                backend
+                    .read_note(root, path)
+                    .ok()
+                    .map(|content| (path, content))
+            })
+            .collect()
+    } else {
+        paths
+            .into_iter()
+            .filter_map(|path| {
+                backend
+                    .read_note(root, path)
+                    .ok()
+                    .map(|content| (path, content))
+            })
+            .collect()
+    }
+}
+
+fn search_with_prepared_bodies(
+    index: &VaultIndex,
+    prepared: &SearchIndex,
+    query: &SearchQuery,
+) -> Vec<SearchHit> {
+    let needle = match query.case_sensitivity {
+        CaseSensitivity::Sensitive => query.text.trim().to_owned(),
+        CaseSensitivity::Insensitive => query.text.trim().to_lowercase(),
+    };
+    let tags: Vec<String> = query
+        .tags
+        .iter()
+        .map(|tag| normalize_tag(tag))
+        .filter(|tag| !tag.is_empty())
+        .collect();
+
+    let mut hits = Vec::new();
+    for note in index.notes() {
+        let has_tags = tags.iter().all(|tag| {
+            note.tags()
+                .iter()
+                .any(|note_tag| normalize_tag(note_tag) == *tag)
+        });
+        if !has_tags {
+            continue;
+        }
+        let fallback_body = prepared
+            .get(note.id())
+            .map(|document| document.content.as_str());
+        if let Some(hit) = score_note_with_body(
+            note,
+            fallback_body,
+            &needle,
+            query.case_sensitivity,
+            tags.len(),
+        ) {
+            hits.push(hit);
+        }
+    }
+
+    hits.sort_by(|left, right| {
+        right
+            .score
+            .cmp(&left.score)
+            .then_with(|| left.note.cmp(&right.note))
+    });
+    if query.limit > 0 {
+        hits.truncate(query.limit);
+    }
+    hits
+}
+
+fn score_note_with_body(
+    note: &IndexedNote,
+    fallback_body: Option<&str>,
+    needle: &str,
+    sensitivity: CaseSensitivity,
+    tag_bonus: usize,
+) -> Option<SearchHit> {
+    let tag_bonus = u32::try_from(tag_bonus).map_or(u32::MAX, |count| count.saturating_mul(300));
+    let mut best_score = 0;
+    let mut matched_field = MatchField::Content;
+    let mut line = None;
+    let mut snippet = None;
+
+    if let Some(score) = title_score(note, needle, sensitivity) {
+        best_score = score;
+        matched_field = MatchField::Title;
+    }
+    if let Some(score) = alias_score(note, needle, sensitivity)
+        && score > best_score
+    {
+        best_score = score;
+        matched_field = MatchField::Alias;
+    }
+    let note_path_score = path_score(note, needle, sensitivity);
+    if note_path_score > best_score {
+        best_score = note_path_score;
+        matched_field = MatchField::Path;
+    }
+    if let Some((matched_line, matched_snippet)) =
+        content_match_with_body(note, fallback_body, needle, sensitivity)
+    {
+        if best_score == 0 {
+            best_score = 100;
+            matched_field = MatchField::Content;
+        }
+        line = Some(matched_line);
+        snippet = matched_snippet;
+    }
+
+    if best_score == 0 {
+        return None;
+    }
+
+    Some(SearchHit {
+        note: note.id().clone(),
+        title: note.title().to_owned(),
+        score: best_score.saturating_add(tag_bonus),
+        matched_field,
+        line,
+        snippet,
+    })
+}
+
+fn fold_for_sensitivity(text: &str, sensitivity: CaseSensitivity) -> std::borrow::Cow<'_, str> {
+    match sensitivity {
+        CaseSensitivity::Sensitive => std::borrow::Cow::Borrowed(text),
+        CaseSensitivity::Insensitive => std::borrow::Cow::Owned(text.to_lowercase()),
+    }
+}
+
+fn title_score(note: &IndexedNote, needle: &str, sensitivity: CaseSensitivity) -> Option<u32> {
+    let title = fold_for_sensitivity(note.title(), sensitivity);
+    if title.as_ref() == needle {
+        Some(1000)
+    } else if title.starts_with(needle) {
+        Some(900)
+    } else if title.contains(needle) {
+        Some(800)
+    } else {
+        None
+    }
+}
+
+fn alias_score(note: &IndexedNote, needle: &str, sensitivity: CaseSensitivity) -> Option<u32> {
+    note.aliases()
+        .iter()
+        .filter_map(|alias| {
+            let value = fold_for_sensitivity(alias, sensitivity);
+            if value.as_ref() == needle {
+                Some(700)
+            } else if value.contains(needle) {
+                Some(600)
+            } else {
+                None
+            }
+        })
+        .max()
+}
+
+fn path_score(note: &IndexedNote, needle: &str, sensitivity: CaseSensitivity) -> u32 {
+    let matched = fold_for_sensitivity(note.path().as_str(), sensitivity).contains(needle);
+    if matched { 500 } else { 0 }
+}
+
+fn content_match_with_body(
+    note: &IndexedNote,
+    fallback_body: Option<&str>,
+    needle: &str,
+    sensitivity: CaseSensitivity,
+) -> Option<(u32, Option<String>)> {
+    let text = note.content().map(NoteContent::as_str).or(fallback_body)?;
+    let line_offset = match sensitivity {
+        CaseSensitivity::Sensitive => {
+            let byte_index = text.find(needle)?;
+            text.get(..byte_index)
+                .map_or(0, |prefix| prefix.matches('\n').count())
+        }
+        CaseSensitivity::Insensitive if text.is_ascii() && needle.is_ascii() => {
+            let byte_index = find_ascii_case_insensitive(text, needle)?;
+            text.get(..byte_index)
+                .map_or(0, |prefix| prefix.matches('\n').count())
+        }
+        CaseSensitivity::Insensitive => {
+            let lowered = text.to_lowercase();
+            let byte_index = lowered.find(needle)?;
+            lowered
+                .get(..byte_index)
+                .map_or(0, |prefix| prefix.matches('\n').count())
+        }
+    };
+    let line = u32::try_from(line_offset).map_or(u32::MAX, |offset| offset.saturating_add(1));
+    let snippet = note.content().map_or_else(
+        || NoteContent::new(text).snippet(line, BACKLINK_SNIPPET_CHARS),
+        |content| content.snippet(line, BACKLINK_SNIPPET_CHARS),
+    );
+    Some((line, snippet))
+}
+
+fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
+    let needle_bytes = needle.as_bytes();
+    if needle_bytes.is_empty() {
+        return Some(0);
+    }
+    haystack
+        .as_bytes()
+        .windows(needle_bytes.len())
+        .position(|window| window.eq_ignore_ascii_case(needle_bytes))
+}
+
+fn normalize_tag(tag: &str) -> String {
+    tag.trim().trim_start_matches('#').to_lowercase()
 }

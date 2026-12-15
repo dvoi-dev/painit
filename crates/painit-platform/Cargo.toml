@@ -12,6 +12,7 @@ description = "Operating-system and desktop adapters for painit."
 painit-core.workspace = true
 directories.workspace = true
 notify = "9.0"
+rayon.workspace = true
 serde = "1.0"
 serde_json = "1"
 tempfile.workspace = true

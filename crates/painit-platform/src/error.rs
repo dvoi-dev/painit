@@ -43,6 +43,12 @@ pub enum PlatformError {
         /// Underlying configuration error message.
         message: String,
     },
+    /// A persisted index cache file could not be read, decoded, or written.
+    #[error("invalid index cache: {message}")]
+    IndexCache {
+        /// Underlying cache error message.
+        message: String,
+    },
     /// The operating system watcher could not be created or started.
     #[error("filesystem watcher is unavailable: {message}")]
     WatcherUnavailable {

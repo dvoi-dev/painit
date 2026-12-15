@@ -116,8 +116,24 @@ impl WorkspaceView {
         self.status = format!("Opening {}…", path.display());
         self.overlay = Overlay::None;
         self.inline_rename = None;
+        self.cache_flush_task = None;
+        let prev_key = IndexCacheKey::from_vault_key(self.session.cache_key());
+        let pending_flush = if self.last_flushed_cache_key == Some(prev_key) {
+            None
+        } else {
+            self.session
+                .index_cache_snapshot()
+                .map(|(root, _generation, snapshot)| (root, snapshot))
+        };
         let backend = Arc::clone(&self.backend);
-        let task = cx.background_spawn(async move { load_vault(backend.as_ref(), path) });
+        let task = cx.background_spawn(async move {
+            if let Some((prev_root, snapshot)) = pending_flush
+                && let Err(error) = backend.save_index_cache(&prev_root, &snapshot)
+            {
+                tracing::warn!(%error, root = %prev_root.display(), "failed to save index cache");
+            }
+            load_vault(backend.as_ref(), path)
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| this.finish_open_vault(result, cx));
@@ -151,6 +167,9 @@ impl WorkspaceView {
                 self.created_folders.clear();
                 self.suggest_popover.clear();
                 self.search_debounce_task = None;
+                self.cache_flush_task = None;
+                self.last_flushed_cache_key =
+                    Some(IndexCacheKey::from_vault_key(self.session.cache_key()));
                 self.inline_rename = None;
                 self.loaded_note = None;
                 self.loaded_tab = None;
@@ -184,6 +203,7 @@ impl WorkspaceView {
                 } else if let Some(note) = self.pending_note.take() {
                     self.open_note_at_path(&note, cx);
                 }
+                self.spawn_body_hydration(cx);
             }
             Err(error) => {
                 self.status = format!("Could not open vault: {error}");
@@ -192,6 +212,36 @@ impl WorkspaceView {
             }
         }
         cx.notify();
+    }
+
+    pub(super) fn spawn_body_hydration(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf) else {
+            return;
+        };
+        let paths = self.session.unloaded_note_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let epoch = self.session.cache_key().vault_epoch;
+        let backend = Arc::clone(&self.backend);
+        let task = cx
+            .background_executor()
+            .spawn_with_priority(gpui::Priority::Low, async move {
+                crate::session::read_note_bodies(backend.as_ref(), &root, paths)
+            });
+        cx.spawn(async move |this, cx| {
+            let bodies = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.session.cache_key().vault_epoch != epoch {
+                    return;
+                }
+                if this.session.hydrate_loaded_bodies(bodies) > 0 {
+                    this.sidebar_cache.mentions = MentionCache::default();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Applies the configuration loaded from `<vault>/.painit/`.
@@ -340,6 +390,7 @@ impl WorkspaceView {
             self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
         }
         self.sync_file_selection();
+        self.schedule_index_cache_flush(cx);
         for conflict in update.conflicts {
             self.queue_conflict(conflict, cx);
         }
@@ -347,6 +398,69 @@ impl WorkspaceView {
             self.request_resync(cx);
         }
         cx.notify();
+    }
+
+    pub(super) fn schedule_index_cache_flush(&mut self, cx: &mut Context<Self>) {
+        if self.session.vault().is_none() {
+            return;
+        }
+        let key = IndexCacheKey::from_vault_key(self.session.cache_key());
+        if self.last_flushed_cache_key == Some(key) {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(INDEX_CACHE_FLUSH_DELAY)
+                .await;
+            let prepared = this
+                .update(cx, |this, _cx| {
+                    let current = IndexCacheKey::from_vault_key(this.session.cache_key());
+                    if this.last_flushed_cache_key == Some(current) {
+                        return None;
+                    }
+                    this.session
+                        .index_cache_snapshot()
+                        .map(|(root, _generation, snapshot)| {
+                            (current, root, snapshot, Arc::clone(&this.backend))
+                        })
+                })
+                .ok()
+                .flatten();
+            let Some((flushed_key, root, snapshot, backend)) = prepared else {
+                return;
+            };
+            let saved = cx
+                .background_spawn(async move { backend.save_index_cache(&root, &snapshot) })
+                .await;
+            let _ = this.update(cx, |this, _cx| match saved {
+                Ok(()) => {
+                    if IndexCacheKey::from_vault_key(this.session.cache_key()) == flushed_key {
+                        this.last_flushed_cache_key = Some(flushed_key);
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "failed to flush index cache");
+                }
+            });
+        });
+        self.cache_flush_task = Some(task);
+    }
+
+    /// Immediately persists any pending index cache changes for the active vault.
+    pub fn flush_index_cache_now(&mut self) {
+        self.cache_flush_task = None;
+        let key = IndexCacheKey::from_vault_key(self.session.cache_key());
+        if self.last_flushed_cache_key == Some(key) {
+            return;
+        }
+        let Some((root, _generation, snapshot)) = self.session.index_cache_snapshot() else {
+            return;
+        };
+        if let Err(error) = self.backend.save_index_cache(&root, &snapshot) {
+            tracing::warn!(%error, root = %root.display(), "failed to save index cache");
+            return;
+        }
+        self.last_flushed_cache_key = Some(key);
     }
 
     pub(super) fn request_resync(&mut self, cx: &mut Context<Self>) {
@@ -395,6 +509,7 @@ impl WorkspaceView {
                         self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                     }
                     self.sync_file_selection();
+                    self.schedule_index_cache_flush(cx);
                     for conflict in update.conflicts {
                         self.queue_conflict(conflict, cx);
                     }
