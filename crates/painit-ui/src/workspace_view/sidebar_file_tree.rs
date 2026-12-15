@@ -722,6 +722,7 @@ impl WorkspaceView {
             .id("tag-list")
             .track_focus(&self.tag_list_focus)
             .key_context("TagList")
+            .track_scroll(&self.tag_scroll)
             .on_action(cx.listener(Self::tag_list_up))
             .on_action(cx.listener(Self::tag_list_down))
             .on_action(cx.listener(Self::tag_list_open))
@@ -740,19 +741,19 @@ impl WorkspaceView {
             );
         }
         for (index, (depth, node)) in flat.into_iter().enumerate() {
-            list = list.children(self.render_tag_node(node, depth, index, cx));
+            list = list.child(self.render_tag_node(node, depth, index, cx));
         }
         list.into_any_element()
     }
 
-    /// Renders one tag tree node and its children.
+    /// Renders one row of the flattened tag tree.
     pub(super) fn render_tag_node(
         &self,
         node: &TagNode,
         depth: usize,
         index: usize,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> AnyElement {
         let theme = self.theme;
         let selected = self.tag_selection == Some(index);
         let full = node.full.clone();
@@ -778,27 +779,25 @@ impl WorkspaceView {
         if !selected {
             row = row.hover(|style| style.bg(theme.hover));
         }
-        let row = row
-            .on_click(cx.listener(move |this, _event, window, cx| {
-                this.tag_selection = Some(index);
-                window.focus(&this.tag_list_focus, cx);
-                this.apply_tag_filter(full.clone());
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .text_size(px(FONT_UI_SMALL))
-                    .text_color(theme.primary)
-                    .child(format!("#{}", node.name)),
-            )
-            .child(
-                div()
-                    .text_size(px(FONT_UI_SMALLER))
-                    .text_color(theme.outline)
-                    .child(node.count.to_string()),
-            )
-            .into_any_element();
-        vec![row]
+        row.on_click(cx.listener(move |this, _event, window, cx| {
+            this.tag_selection = Some(index);
+            window.focus(&this.tag_list_focus, cx);
+            this.apply_tag_filter(full.clone());
+            cx.notify();
+        }))
+        .child(
+            div()
+                .text_size(px(FONT_UI_SMALL))
+                .text_color(theme.primary)
+                .child(format!("#{}", node.name)),
+        )
+        .child(
+            div()
+                .text_size(px(FONT_UI_SMALLER))
+                .text_color(theme.outline)
+                .child(node.count.to_string()),
+        )
+        .into_any_element()
     }
 
     /// Flattens the tag tree depth-first in render order.
@@ -827,6 +826,11 @@ impl WorkspaceView {
         }
         let len = Self::flatten_tag_nodes(&self.sidebar_cache.tags.tree).len();
         self.tag_selection = step_list_selection(self.tag_selection, len, step);
+        // Each tag is a direct child of the list, so the row index is the
+        // child index.
+        if let Some(index) = self.tag_selection {
+            self.tag_scroll.scroll_to_item(index);
+        }
         cx.notify();
     }
 

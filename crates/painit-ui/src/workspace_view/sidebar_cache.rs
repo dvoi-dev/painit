@@ -112,6 +112,17 @@ impl WorkspaceView {
                     note: note.clone(),
                 };
                 if self.sidebar_cache.backlinks.key.as_ref() != Some(&key) {
+                    if self
+                        .sidebar_cache
+                        .backlinks
+                        .key
+                        .as_ref()
+                        .map(|key| &key.note)
+                        != Some(note)
+                    {
+                        // A different note lists different rows.
+                        self.backlink_selection = None;
+                    }
                     self.sidebar_cache.backlinks.backlinks = self.session.backlinks(note);
                     self.sidebar_cache.backlinks.key = Some(key);
                 }

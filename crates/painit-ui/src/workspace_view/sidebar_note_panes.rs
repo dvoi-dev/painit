@@ -329,10 +329,59 @@ impl WorkspaceView {
         row_index: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let collapsed = self.collapsed_groups.contains(&group);
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .pb(px(8.0))
+            .child(self.note_pane_group_header(group, label, count, row_index, cx));
+        if !collapsed {
+            if rows.is_empty() {
+                section = section.child(self.note_pane_group_none());
+            }
+            section = section.children(rows);
+        }
+        section.into_any_element()
+    }
+
+    /// Renders a group as flat direct children for a scrollable list: the
+    /// header, its rows (or the "None" placeholder), and the group's bottom
+    /// spacer. The child count matches `backlink_child_index`.
+    pub(super) fn note_pane_group_rows(
+        &self,
+        group: NotePaneGroup,
+        label: &'static str,
+        count: usize,
+        rows: Vec<AnyElement>,
+        row_index: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let collapsed = self.collapsed_groups.contains(&group);
+        let mut children = vec![self.note_pane_group_header(group, label, count, row_index, cx)];
+        if !collapsed {
+            if rows.is_empty() {
+                children.push(self.note_pane_group_none());
+            } else {
+                children.extend(rows);
+            }
+        }
+        children.push(div().h(px(8.0)).flex_shrink_0().into_any_element());
+        children
+    }
+
+    /// The clickable header shared by both group renderings.
+    fn note_pane_group_header(
+        &self,
+        group: NotePaneGroup,
+        label: &'static str,
+        count: usize,
+        row_index: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = self.theme;
         let collapsed = self.collapsed_groups.contains(&group);
         let selected = row_index.is_some_and(|index| self.backlink_selection == Some(index));
-        let header = div()
+        div()
             .id(label)
             .flex()
             .flex_row()
@@ -379,22 +428,20 @@ impl WorkspaceView {
                     .font_weight(gpui::FontWeight::NORMAL)
                     .text_color(theme.outline)
                     .child(SharedString::from(count.to_string())),
-            );
-        let mut section = div().flex().flex_col().pb(px(8.0)).child(header);
-        if !collapsed {
-            if rows.is_empty() {
-                section = section.child(
-                    div()
-                        .pl(px(20.0))
-                        .py(px(4.0))
-                        .text_size(px(FONT_UI_SMALLER))
-                        .text_color(theme.outline)
-                        .child("None"),
-                );
-            }
-            section = section.children(rows);
-        }
-        section.into_any_element()
+            )
+            .into_any_element()
+    }
+
+    /// The placeholder of an expanded group with no rows.
+    fn note_pane_group_none(&self) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .pl(px(20.0))
+            .py(px(4.0))
+            .text_size(px(FONT_UI_SMALLER))
+            .text_color(theme.outline)
+            .child("None")
+            .into_any_element()
     }
 
     pub(super) fn render_backlinks(&self, cx: &mut Context<Self>) -> (Option<usize>, AnyElement) {
@@ -447,31 +494,36 @@ impl WorkspaceView {
                 unlinked.push(element);
             }
         }
+        let mut children = self.note_pane_group_rows(
+            NotePaneGroup::Linked,
+            "Linked mentions",
+            backlinks.len(),
+            linked,
+            linked_index,
+            cx,
+        );
+        children.extend(self.note_pane_group_rows(
+            NotePaneGroup::UnlinkedIncoming,
+            "Unlinked mentions",
+            mentions.count,
+            unlinked,
+            unlinked_index,
+            cx,
+        ));
         let content = div()
             .id("backlink-list")
             .track_focus(&self.backlink_list_focus)
             .key_context("BacklinkList")
+            .track_scroll(&self.backlink_scroll)
             .on_action(cx.listener(Self::backlink_list_up))
             .on_action(cx.listener(Self::backlink_list_down))
             .on_action(cx.listener(Self::backlink_list_open))
             .flex()
             .flex_col()
-            .child(self.note_pane_group(
-                NotePaneGroup::Linked,
-                "Linked mentions",
-                backlinks.len(),
-                linked,
-                linked_index,
-                cx,
-            ))
-            .child(self.note_pane_group(
-                NotePaneGroup::UnlinkedIncoming,
-                "Unlinked mentions",
-                mentions.count,
-                unlinked,
-                unlinked_index,
-                cx,
-            ));
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .children(children);
         (Some(backlinks.len()), content.into_any_element())
     }
 
@@ -535,6 +587,49 @@ impl WorkspaceView {
         rows
     }
 
+    /// The direct child index inside the backlinks scroll container for a
+    /// flattened row, accounting for placeholders and group spacers.
+    fn backlink_child_index(
+        rows: &[BacklinkListRow],
+        collapsed_groups: &BTreeSet<NotePaneGroup>,
+        row_index: usize,
+    ) -> Option<usize> {
+        let mut child = 0usize;
+        let mut index = 0usize;
+        while let Some(row) = rows.get(index) {
+            let BacklinkListRow::Group(group) = row else {
+                if index == row_index {
+                    return Some(child);
+                }
+                child += 1;
+                index += 1;
+                continue;
+            };
+            if index == row_index {
+                return Some(child);
+            }
+            child += 1;
+            index += 1;
+            let rows_start = index;
+            while let Some(next) = rows.get(index)
+                && !matches!(next, BacklinkListRow::Group(_))
+            {
+                if index == row_index {
+                    return Some(child);
+                }
+                child += 1;
+                index += 1;
+            }
+            if rows_start == index && !collapsed_groups.contains(group) {
+                // The "None" placeholder takes a child slot.
+                child += 1;
+            }
+            // The group's bottom spacer takes a child slot.
+            child += 1;
+        }
+        None
+    }
+
     /// Toggles whether a backlinks group shows its rows.
     fn toggle_note_pane_group(&mut self, group: NotePaneGroup, cx: &mut Context<Self>) {
         if !self.collapsed_groups.remove(&group) {
@@ -561,8 +656,15 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
-        let len = self.backlink_list_rows().len();
+        let rows = self.backlink_list_rows();
+        let len = rows.len();
         self.backlink_selection = step_list_selection(self.backlink_selection, len, step);
+        if let Some(row_index) = self.backlink_selection
+            && let Some(child_index) =
+                Self::backlink_child_index(&rows, &self.collapsed_groups, row_index)
+        {
+            self.backlink_scroll.scroll_to_item(child_index);
+        }
         cx.notify();
     }
 

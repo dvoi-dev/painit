@@ -214,7 +214,10 @@ impl WorkspaceView {
             CoreCommand::RemoveActiveBookmark => self.remove_active_bookmark(cx),
             CoreCommand::ShowBacklinks => {
                 self.show_note_pane(NotePane::Backlinks, cx);
-                self.pending_focus = Some(FocusTarget::BacklinkList);
+                // Without an open note the pane renders no list to focus.
+                if self.session.active_note().is_some() {
+                    self.pending_focus = Some(FocusTarget::BacklinkList);
+                }
             }
             CoreCommand::ShowOutline => self.show_note_pane(NotePane::Outline, cx),
             CoreCommand::ShowProperties => self.show_note_pane(NotePane::Properties, cx),

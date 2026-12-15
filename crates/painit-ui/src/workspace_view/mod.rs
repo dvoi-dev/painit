@@ -1143,10 +1143,14 @@ pub struct WorkspaceView {
     tag_list_focus: FocusHandle,
     /// Keyboard-selected row in the flattened tag tree.
     tag_selection: Option<usize>,
+    /// Scroll position of the tags panel list.
+    tag_scroll: gpui::ScrollHandle,
     /// Focus of the backlinks pane list.
     backlink_list_focus: FocusHandle,
     /// Keyboard-selected row among the visible backlinks pane rows.
     backlink_selection: Option<usize>,
+    /// Scroll position of the backlinks pane list.
+    backlink_scroll: gpui::ScrollHandle,
     workspace_focus: FocusHandle,
     file_selection: Option<NoteId>,
     /// Sorted note order reused by file-tree navigation between index changes.
@@ -1370,8 +1374,10 @@ impl WorkspaceView {
             file_tree_focus: cx.focus_handle(),
             tag_list_focus: cx.focus_handle(),
             tag_selection: None,
+            tag_scroll: gpui::ScrollHandle::new(),
             backlink_list_focus: cx.focus_handle(),
             backlink_selection: None,
+            backlink_scroll: gpui::ScrollHandle::new(),
             workspace_focus: cx.focus_handle(),
             file_selection: None,
             file_order: Vec::new(),
