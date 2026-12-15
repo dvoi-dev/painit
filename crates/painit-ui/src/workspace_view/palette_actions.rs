@@ -212,13 +212,16 @@ impl WorkspaceView {
             CoreCommand::FocusFileTree => self.prepare_file_tree_focus(cx),
             CoreCommand::BookmarkActive => self.bookmark_active_note(cx),
             CoreCommand::RemoveActiveBookmark => self.remove_active_bookmark(cx),
-            CoreCommand::ShowBacklinks => self.show_note_pane(NotePane::Backlinks, cx),
+            CoreCommand::ShowBacklinks => {
+                self.show_note_pane(NotePane::Backlinks, cx);
+                self.pending_focus = Some(FocusTarget::BacklinkList);
+            }
             CoreCommand::ShowOutline => self.show_note_pane(NotePane::Outline, cx),
             CoreCommand::ShowProperties => self.show_note_pane(NotePane::Properties, cx),
             CoreCommand::ShowTags => {
                 self.left_visible = true;
                 self.sidebar_tab = SidebarTab::Tags;
-                self.pending_focus = Some(FocusTarget::Workspace);
+                self.pending_focus = Some(FocusTarget::TagList);
                 cx.notify();
             }
             CoreCommand::ShowBookmarks => {

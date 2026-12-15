@@ -1,5 +1,30 @@
 use super::*;
 
+/// One navigable row of the backlinks pane in render order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BacklinkListRow {
+    Group(NotePaneGroup),
+    Note {
+        id: String,
+        title: String,
+        note: NoteId,
+    },
+    Snippet {
+        id: String,
+        text: String,
+        ranges: Vec<Range<usize>>,
+        note: NoteId,
+        line: Option<u32>,
+    },
+}
+
+/// Keyboard navigation target for a snippet row.
+#[derive(Clone, Copy)]
+pub(super) struct SnippetNavigation {
+    index: usize,
+    line: Option<u32>,
+}
+
 impl WorkspaceView {
     /// Opens the right sidebar on `pane`.
     pub(super) fn show_note_pane(&mut self, pane: NotePane, cx: &mut Context<Self>) {
@@ -301,10 +326,12 @@ impl WorkspaceView {
         label: &'static str,
         count: usize,
         rows: Vec<AnyElement>,
+        row_index: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
         let collapsed = self.collapsed_groups.contains(&group);
+        let selected = row_index.is_some_and(|index| self.backlink_selection == Some(index));
         let header = div()
             .id(label)
             .flex()
@@ -315,11 +342,22 @@ impl WorkspaceView {
             .px(px(4.0))
             .rounded(px(RADIUS_S))
             .cursor_pointer()
-            .hover(|style| style.bg(theme.hover))
+            .when(selected, |header| header.bg(theme.secondary_container))
+            .when(!selected, |header| {
+                header.hover(|style| style.bg(theme.hover))
+            })
             .text_size(px(FONT_UI_SMALLER))
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(theme.muted)
-            .on_click(cx.listener(move |this, _event, _window, cx| {
+            .text_color(if selected {
+                theme.foreground
+            } else {
+                theme.muted
+            })
+            .on_click(cx.listener(move |this, _event, window, cx| {
+                if let Some(index) = row_index {
+                    this.backlink_selection = Some(index);
+                    window.focus(&this.backlink_list_focus, cx);
+                }
                 if !this.collapsed_groups.remove(&group) {
                     this.collapsed_groups.insert(group);
                 }
@@ -368,41 +406,54 @@ impl WorkspaceView {
         }
         let backlinks = &self.sidebar_cache.backlinks.backlinks;
         let mentions = &self.sidebar_cache.mentions.incoming;
+        let rows = self.backlink_list_rows();
         let mut linked = Vec::new();
-        let mut previous: Option<(&NoteId, u32)> = None;
-        for backlink in backlinks {
-            let place = (&backlink.source, backlink.line);
-            // Several links on one line share one excerpt.
-            if previous == Some(place) {
-                continue;
-            }
-            if previous.map(|(source, _)| source) != Some(&backlink.source) {
-                let title = self
-                    .session
-                    .note_title(&backlink.source)
-                    .unwrap_or_else(|| backlink.source_path.as_str())
-                    .to_owned();
-                let id = format!("backlink-{}", backlink.source.as_str());
-                linked.push(self.linked_note_row(id, title, backlink.source.clone(), cx));
-            }
-            previous = Some(place);
-            linked.push(self.snippet_row(
-                format!("backlink-{}:{}", backlink.source.as_str(), backlink.line),
-                &backlink.snippet,
-                &[],
-                backlink.source.clone(),
-                cx,
-            ));
-        }
         let mut unlinked = Vec::new();
-        for group in &mentions.groups {
-            let id = format!("mentions-{}", group.note.as_str());
-            unlinked.push(self.linked_note_row(id, group.label.clone(), group.note.clone(), cx));
-            for mention in &group.matches {
-                unlinked.push(self.mention_row(&group.note, mention, cx));
+        let mut linked_index = None;
+        let mut unlinked_index = None;
+        let mut in_linked = true;
+        for (index, row) in rows.iter().enumerate() {
+            let element = match row {
+                BacklinkListRow::Group(NotePaneGroup::Linked) => {
+                    linked_index = Some(index);
+                    continue;
+                }
+                BacklinkListRow::Group(_) => {
+                    unlinked_index = Some(index);
+                    in_linked = false;
+                    continue;
+                }
+                BacklinkListRow::Note { id, title, note } => {
+                    self.linked_note_row(id.clone(), title.clone(), note.clone(), Some(index), cx)
+                }
+                BacklinkListRow::Snippet {
+                    id,
+                    text,
+                    ranges,
+                    note,
+                    line,
+                } => self.snippet_row(
+                    id.clone(),
+                    text,
+                    ranges,
+                    note.clone(),
+                    Some(SnippetNavigation { index, line: *line }),
+                    cx,
+                ),
+            };
+            if in_linked {
+                linked.push(element);
+            } else {
+                unlinked.push(element);
             }
         }
         let content = div()
+            .id("backlink-list")
+            .track_focus(&self.backlink_list_focus)
+            .key_context("BacklinkList")
+            .on_action(cx.listener(Self::backlink_list_up))
+            .on_action(cx.listener(Self::backlink_list_down))
+            .on_action(cx.listener(Self::backlink_list_open))
             .flex()
             .flex_col()
             .child(self.note_pane_group(
@@ -410,6 +461,7 @@ impl WorkspaceView {
                 "Linked mentions",
                 backlinks.len(),
                 linked,
+                linked_index,
                 cx,
             ))
             .child(self.note_pane_group(
@@ -417,9 +469,151 @@ impl WorkspaceView {
                 "Unlinked mentions",
                 mentions.count,
                 unlinked,
+                unlinked_index,
                 cx,
             ));
         (Some(backlinks.len()), content.into_any_element())
+    }
+
+    /// Flattens the visible backlinks pane rows in render order.
+    fn backlink_list_rows(&self) -> Vec<BacklinkListRow> {
+        let backlinks = &self.sidebar_cache.backlinks.backlinks;
+        let mentions = &self.sidebar_cache.mentions.incoming;
+        let mut rows = vec![BacklinkListRow::Group(NotePaneGroup::Linked)];
+        if !self.collapsed_groups.contains(&NotePaneGroup::Linked) {
+            let mut previous: Option<(&NoteId, u32)> = None;
+            for backlink in backlinks {
+                let place = (&backlink.source, backlink.line);
+                // Several links on one line share one excerpt.
+                if previous == Some(place) {
+                    continue;
+                }
+                if previous.map(|(source, _)| source) != Some(&backlink.source) {
+                    let title = self
+                        .session
+                        .note_title(&backlink.source)
+                        .unwrap_or_else(|| backlink.source_path.as_str())
+                        .to_owned();
+                    rows.push(BacklinkListRow::Note {
+                        id: format!("backlink-{}", backlink.source.as_str()),
+                        title,
+                        note: backlink.source.clone(),
+                    });
+                }
+                previous = Some(place);
+                rows.push(BacklinkListRow::Snippet {
+                    id: format!("backlink-{}:{}", backlink.source.as_str(), backlink.line),
+                    text: backlink.snippet.clone(),
+                    ranges: Vec::new(),
+                    note: backlink.source.clone(),
+                    line: Some(backlink.line),
+                });
+            }
+        }
+        rows.push(BacklinkListRow::Group(NotePaneGroup::UnlinkedIncoming));
+        if !self
+            .collapsed_groups
+            .contains(&NotePaneGroup::UnlinkedIncoming)
+        {
+            for group in &mentions.groups {
+                rows.push(BacklinkListRow::Note {
+                    id: format!("mentions-{}", group.note.as_str()),
+                    title: group.label.clone(),
+                    note: group.note.clone(),
+                });
+                for mention in &group.matches {
+                    rows.push(BacklinkListRow::Snippet {
+                        id: format!("mention-{}:{}", group.note.as_str(), mention.offset),
+                        text: mention.text.clone(),
+                        ranges: mention.ranges.clone(),
+                        note: group.note.clone(),
+                        line: None,
+                    });
+                }
+            }
+        }
+        rows
+    }
+
+    /// Toggles whether a backlinks group shows its rows.
+    fn toggle_note_pane_group(&mut self, group: NotePaneGroup, cx: &mut Context<Self>) {
+        if !self.collapsed_groups.remove(&group) {
+            self.collapsed_groups.insert(group);
+        }
+        cx.notify();
+    }
+
+    /// Opens a backlink target and, when known, moves the caret to its line.
+    fn open_backlink_note(&mut self, note: NoteId, line: Option<u32>, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let target = note.clone();
+        self.open_note(note, cx);
+        if let Some(line) = line
+            && self.session.active_note() == Some(&target)
+        {
+            self.jump_to_heading(line, cx);
+        }
+    }
+
+    fn move_backlink_selection(&mut self, step: FileTreeStep, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let len = self.backlink_list_rows().len();
+        self.backlink_selection = step_list_selection(self.backlink_selection, len, step);
+        cx.notify();
+    }
+
+    fn backlink_list_up(
+        &mut self,
+        _: &SidebarListUp,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_backlink_selection(FileTreeStep::Previous, cx);
+    }
+
+    fn backlink_list_down(
+        &mut self,
+        _: &SidebarListDown,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_backlink_selection(FileTreeStep::Next, cx);
+    }
+
+    fn backlink_list_open(
+        &mut self,
+        _: &SidebarListOpen,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let rows = self.backlink_list_rows();
+        let selection = self.backlink_selection.filter(|index| *index < rows.len());
+        if self.backlink_selection != selection {
+            self.backlink_selection = selection;
+            cx.notify();
+        }
+        let Some(row) = selection.and_then(|index| rows.get(index)) else {
+            return;
+        };
+        match row {
+            BacklinkListRow::Group(group) => {
+                self.toggle_note_pane_group(*group, cx);
+            }
+            BacklinkListRow::Note { note, .. } => {
+                self.open_backlink_note(note.clone(), None, cx);
+            }
+            BacklinkListRow::Snippet { note, line, .. } => {
+                self.open_backlink_note(note.clone(), *line, cx);
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn render_outgoing(&self, cx: &mut Context<Self>) -> (Option<usize>, AnyElement) {
@@ -447,7 +641,7 @@ impl WorkspaceView {
                 (IconName::FilePlus, theme.outline)
             };
             linked.push(
-                self.note_pane_row(format!("outgoing-{}:{}", link.line, link.column))
+                self.note_pane_row(format!("outgoing-{}:{}", link.line, link.column), None)
                     .text_color(color)
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.open_link(written.clone(), cx);
@@ -469,26 +663,39 @@ impl WorkspaceView {
                 .unwrap_or_else(|| target.as_str())
                 .to_owned();
             let id = format!("unlinked-{}", mention.offset);
-            unlinked.push(self.linked_note_row(id, title, target.clone(), cx));
+            unlinked.push(self.linked_note_row(id, title, target.clone(), None, cx));
             unlinked.push(self.mention_row(target, mention, cx));
         }
         let content = div()
             .flex()
             .flex_col()
-            .child(self.note_pane_group(NotePaneGroup::Links, "Links", links.len(), linked, cx))
+            .child(self.note_pane_group(
+                NotePaneGroup::Links,
+                "Links",
+                links.len(),
+                linked,
+                None,
+                cx,
+            ))
             .child(self.note_pane_group(
                 NotePaneGroup::UnlinkedOutgoing,
                 "Unlinked mentions",
                 unlinked.len() / 2,
                 unlinked,
+                None,
                 cx,
             ));
         (Some(links.len()), content.into_any_element())
     }
 
     /// The shared look of a clickable right sidebar row.
-    pub(super) fn note_pane_row(&self, id: String) -> gpui::Stateful<gpui::Div> {
+    pub(super) fn note_pane_row(
+        &self,
+        id: String,
+        row_index: Option<usize>,
+    ) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme;
+        let selected = row_index.is_some_and(|index| self.backlink_selection == Some(index));
         div()
             .id(SharedString::from(id))
             .w_full()
@@ -503,9 +710,16 @@ impl WorkspaceView {
             .py(px(4.0))
             .rounded(px(RADIUS_S))
             .text_size(px(FONT_UI_SMALL))
-            .text_color(theme.muted)
+            .text_color(if selected {
+                theme.foreground
+            } else {
+                theme.muted
+            })
+            .when(selected, |row| row.bg(theme.secondary_container))
             .cursor_pointer()
-            .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+            .when(!selected, |row| {
+                row.hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+            })
     }
 
     /// The title row of a note other rows belong to.
@@ -514,10 +728,15 @@ impl WorkspaceView {
         id: String,
         title: String,
         note: NoteId,
+        row_index: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.note_pane_row(id)
-            .on_click(cx.listener(move |this, _event, _window, cx| {
+        self.note_pane_row(id, row_index)
+            .on_click(cx.listener(move |this, _event, window, cx| {
+                if let Some(index) = row_index {
+                    this.backlink_selection = Some(index);
+                    window.focus(&this.backlink_list_focus, cx);
+                }
                 this.open_note(note.clone(), cx);
             }))
             .child(icon(IconName::FileText, 14.0, self.theme.outline))
@@ -532,9 +751,11 @@ impl WorkspaceView {
         text: &str,
         ranges: &[Range<usize>],
         note: NoteId,
+        navigation: Option<SnippetNavigation>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
+        let selected = navigation.is_some_and(|nav| self.backlink_selection == Some(nav.index));
         div()
             .id(SharedString::from(id))
             .ml(px(40.0))
@@ -545,13 +766,27 @@ impl WorkspaceView {
             .min_w(px(0.0))
             .overflow_hidden()
             .rounded(px(RADIUS_S))
-            .bg(theme.background)
+            .bg(if selected {
+                theme.secondary_container
+            } else {
+                theme.background
+            })
             .text_size(px(FONT_UI_SMALLER))
-            .text_color(theme.muted)
+            .text_color(if selected {
+                theme.foreground
+            } else {
+                theme.muted
+            })
             .cursor_pointer()
-            .hover(|style| style.bg(theme.hover))
-            .on_click(cx.listener(move |this, _event, _window, cx| {
-                this.open_note(note.clone(), cx);
+            .when(!selected, |row| row.hover(|style| style.bg(theme.hover)))
+            .on_click(cx.listener(move |this, _event, window, cx| {
+                if let Some(navigation) = navigation {
+                    this.backlink_selection = Some(navigation.index);
+                    window.focus(&this.backlink_list_focus, cx);
+                    this.open_backlink_note(note.clone(), navigation.line, cx);
+                } else {
+                    this.open_note(note.clone(), cx);
+                }
             }))
             .child(highlighted_text(text, ranges, theme.primary))
             .into_any_element()
@@ -569,6 +804,7 @@ impl WorkspaceView {
             &mention.text,
             &mention.ranges,
             source.clone(),
+            None,
             cx,
         )
     }

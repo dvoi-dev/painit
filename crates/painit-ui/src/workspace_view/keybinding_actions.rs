@@ -18,6 +18,8 @@ impl WorkspaceView {
             FocusTarget::Settings => self.settings_focus.clone(),
             FocusTarget::Conflict => self.conflict_focus.clone(),
             FocusTarget::FileTree => self.file_tree_focus.clone(),
+            FocusTarget::TagList => self.tag_list_focus.clone(),
+            FocusTarget::BacklinkList => self.backlink_list_focus.clone(),
             FocusTarget::Graph => self.graph_view.as_ref().map_or_else(
                 || self.workspace_focus.clone(),
                 |view| view.read(cx).focus_handle(cx),
@@ -109,8 +111,12 @@ impl WorkspaceView {
         let file_tree_hidden = !self.left_visible || self.sidebar_tab != SidebarTab::Files;
         let search_hidden = !self.left_visible || self.sidebar_tab != SidebarTab::Search;
         let search_focus = self.search_input.read(cx).focus_handle(cx);
+        let tags_hidden = !self.left_visible || self.sidebar_tab != SidebarTab::Tags;
+        let backlinks_hidden = !self.right_visible || self.note_pane != NotePane::Backlinks;
         if (file_tree_hidden && focused == self.file_tree_focus)
             || (search_hidden && focused == search_focus)
+            || (tags_hidden && focused == self.tag_list_focus)
+            || (backlinks_hidden && focused == self.backlink_list_focus)
         {
             self.sync_file_selection();
             self.pending_focus = Some(self.note_focus_target());
