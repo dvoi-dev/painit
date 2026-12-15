@@ -1,6 +1,16 @@
 use super::*;
 
 impl WorkspaceView {
+    /// The note editor's auto-pair toggles from `app.json`, defaulting to on.
+    pub(super) fn editor_pairing(
+        app: &painit_core::settings::AppConfig,
+    ) -> painit_core::text::Pairing {
+        painit_core::text::Pairing {
+            brackets: app.auto_pair_brackets.unwrap_or(true),
+            markdown: app.auto_pair_markdown.unwrap_or(true),
+        }
+    }
+
     /// Opens a vault supplied by the composition root at startup.
     pub fn open_initial_vault(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.begin_open_vault(path, cx);
@@ -280,6 +290,7 @@ impl WorkspaceView {
         let fold_options = app
             .map(crate::editor_fold::FoldOptions::from_app)
             .unwrap_or_default();
+        let pairing = app.map_or_else(painit_core::text::Pairing::default, Self::editor_pairing);
         let editor = self.editor.clone();
         let theme = self.theme;
         let resolver = self.live_embed_resolver();
@@ -291,6 +302,7 @@ impl WorkspaceView {
             );
             area.set_indent(indent, cx);
             area.set_vim_enabled(vim, cx);
+            area.set_auto_pair(pairing, cx);
             area.set_chrome(chrome, cx);
             area.set_live_preview(live_preview, cx);
             area.set_fold_options(fold_options, cx);

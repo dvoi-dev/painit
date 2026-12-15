@@ -471,6 +471,7 @@ impl TextArea {
 
     /// Moves the caret to a one-based line/column position.
     pub fn set_cursor_position(&mut self, position: CursorPosition, cx: &mut Context<Self>) {
+        self.buffer.core.forget_planted();
         self.buffer.set_cursor_position(position);
         cx.notify();
     }
@@ -1146,6 +1147,14 @@ impl TextArea {
         cx.notify();
     }
 
+    /// Sets the auto-pair toggles used by the typing path.
+    pub fn set_auto_pair(&mut self, pairing: painit_core::text::Pairing, cx: &mut Context<Self>) {
+        if self.buffer.pairing != pairing {
+            self.buffer.pairing = pairing;
+            cx.notify();
+        }
+    }
+
     /// Whether Vim key bindings are active.
     #[must_use]
     pub const fn vim_enabled(&self) -> bool {
@@ -1220,6 +1229,8 @@ impl TextArea {
                 self.buffer.marked_range = None;
                 self.buffer.reveal = RevealRequest::EnsureCaretVisible;
                 self.emit_changed(cx);
+            } else {
+                self.buffer.core.forget_planted();
             }
             cx.notify();
             cx.stop_propagation();
@@ -1353,6 +1364,7 @@ impl TextArea {
         selection: SelectionMode,
         cx: &mut Context<Self>,
     ) {
+        let before_line = self.buffer.line_column(self.buffer.cursor()).0;
         let target = if direction == HorizontalDirection::Left {
             self.buffer.previous_boundary(self.buffer.cursor())
         } else {
@@ -1361,6 +1373,9 @@ impl TextArea {
         self.buffer.set_cursor_offset(target);
         if selection == SelectionMode::Move {
             self.buffer.set_anchor_offset(target);
+        }
+        if self.buffer.line_column(self.buffer.cursor()).0 != before_line {
+            self.buffer.core.forget_planted();
         }
         self.buffer.reveal = RevealRequest::EnsureCaretVisible;
         cx.notify();
@@ -1372,6 +1387,7 @@ impl TextArea {
         selection: SelectionMode,
         cx: &mut Context<Self>,
     ) {
+        self.buffer.core.forget_planted();
         match self.buffer.mode {
             InputMode::SingleLine => {
                 let target = if direction == VerticalDirection::Up {
@@ -1499,13 +1515,10 @@ impl TextArea {
     }
 
     fn backspace(&mut self, _: &Backspace, _window: &mut Window, cx: &mut Context<Self>) {
-        let range = self.selection_range();
-        if range.is_empty() {
-            let start = self.buffer.previous_boundary(range.start);
-            self.replace_range_with_kind(start..range.start, "", EditKind::Backspace, cx);
-        } else {
-            self.replace_range(range, "", cx);
+        if self.buffer.backspace() == EditOutcome::Changed {
+            self.emit_changed(cx);
         }
+        cx.notify();
     }
 
     fn delete(&mut self, _: &Delete, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1552,6 +1565,7 @@ impl TextArea {
 
     /// Selects all text in the input so typing replaces the current value.
     pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
+        self.buffer.core.forget_planted();
         self.buffer.set_anchor_offset(0);
         self.buffer.set_cursor_offset(self.buffer.content().len());
         self.buffer.reveal = RevealRequest::EnsureCaretVisible;
@@ -1668,6 +1682,7 @@ impl TextArea {
             return;
         }
         self.is_selecting = true;
+        self.buffer.core.forget_planted();
         let offset = self.offset_for_position(event.position);
         self.buffer.set_cursor_offset(offset);
         if !event.modifiers.shift {
@@ -1687,6 +1702,7 @@ impl TextArea {
         cx: &mut Context<Self>,
     ) {
         if self.is_selecting {
+            self.buffer.core.forget_planted();
             self.buffer
                 .set_cursor_offset(self.offset_for_position(event.position));
             self.buffer.reveal = RevealRequest::EnsureCaretVisible;

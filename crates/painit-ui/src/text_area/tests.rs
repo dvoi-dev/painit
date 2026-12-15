@@ -4,7 +4,7 @@ use super::{
     normalize_for_mode, utf8_to_utf16_offset, utf16_to_utf8_offset,
 };
 use gpui::px;
-use painit_core::text::{MAX_UNDO_BYTES, MAX_UNDO_STEPS};
+use painit_core::text::{MAX_UNDO_BYTES, MAX_UNDO_STEPS, Pairing};
 
 fn line_starts(content: &str) -> Vec<usize> {
     std::iter::once(0)
@@ -353,4 +353,86 @@ fn history_export_and_restore_round_trips() {
     assert_eq!(buffer.content(), "alpha");
     assert_eq!(buffer.redo(), EditOutcome::Changed);
     assert_eq!(buffer.content(), "alpha beta");
+}
+
+#[test]
+fn paired_typing_through_the_input_handler_inserts_and_skips() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.pairing = Pairing::default();
+    buffer.load_content("");
+    buffer.collapse_to(0);
+
+    assert_eq!(
+        buffer.replace_text_in_range(None, "("),
+        EditOutcome::Changed
+    );
+    assert_eq!(buffer.content(), "()");
+    assert_eq!(buffer.cursor(), 1);
+
+    assert_eq!(
+        buffer.replace_text_in_range(None, ")"),
+        EditOutcome::Unchanged
+    );
+    assert_eq!(buffer.content(), "()");
+    assert_eq!(buffer.cursor(), 2);
+}
+
+#[test]
+fn paired_typing_wraps_a_selection_through_the_input_handler() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.pairing = Pairing::default();
+    buffer.load_content("alpha beta");
+    buffer.set_anchor_offset(0);
+    buffer.set_cursor_offset(5);
+    assert_eq!(
+        buffer.replace_text_in_range(None, "*"),
+        EditOutcome::Changed
+    );
+    assert_eq!(buffer.content(), "*alpha* beta");
+    assert_eq!(buffer.selection_range(), 1..6);
+}
+
+#[test]
+fn pairing_does_not_run_for_ranged_input_preedit_or_single_line_fields() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.pairing = Pairing::default();
+    buffer.load_content("");
+    buffer.collapse_to(0);
+    assert_eq!(
+        buffer.replace_text_in_range(Some(&(0..0)), "("),
+        EditOutcome::Changed
+    );
+    assert_eq!(buffer.content(), "(");
+
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.pairing = Pairing::default();
+    buffer.load_content("");
+    buffer.collapse_to(0);
+    buffer.replace_and_mark_text_in_range(None, "x", Some(&(1..1)));
+    assert_eq!(
+        buffer.replace_text_in_range(None, "("),
+        EditOutcome::Changed
+    );
+    assert_eq!(buffer.content(), "(");
+
+    let mut buffer = TextBuffer::<()>::new(InputMode::SingleLine);
+    buffer.pairing = Pairing::default();
+    buffer.load_content("");
+    buffer.collapse_to(0);
+    assert_eq!(
+        buffer.replace_text_in_range(None, "("),
+        EditOutcome::Changed
+    );
+    assert_eq!(buffer.content(), "(");
+}
+
+#[test]
+fn paired_backspace_removes_an_empty_pair_in_the_ui_buffer() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.pairing = Pairing::default();
+    buffer.load_content("()\n");
+    buffer.collapse_to(1);
+    assert_eq!(buffer.backspace(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "\n");
+    assert_eq!(buffer.cursor(), 0);
 }

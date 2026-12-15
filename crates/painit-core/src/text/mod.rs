@@ -15,6 +15,7 @@
 pub mod buffer;
 pub mod format;
 pub mod lists;
+pub mod pair;
 pub mod plan;
 pub mod table;
 pub mod vim;
@@ -28,6 +29,7 @@ pub use lists::{
     Continuation, IndentStyle, Marker, Prefix, SmartLists, continuation, indent_point, indent_unit,
     outdent_edit, outdent_range, parse_prefix, renumber_block, renumber_following,
 };
+pub use pair::{Act, CloserOrigin, Pairing, TypedOutcome};
 pub use plan::{IndentDirection, IndentSettings, indent_plan, newline_plan, shifted};
 pub use table::{Alignment, Axis, Table, TableAt, TableCommand, TableEdit};
 pub use vim::{Host, Key, Mode, NoClipboard, Outcome, View, Vim};

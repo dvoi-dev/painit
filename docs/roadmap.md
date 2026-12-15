@@ -3,7 +3,6 @@
 Features and work still to come, in no particular order. Remove an entry in the PR that finishes it.
 
 - Paste and drop images into notes
-- Auto-close brackets and Markdown syntax while typing (the settings exist, the behavior does not)
 - Keyboard navigation in the backlinks and tags panels
 - Performance test with a 5,000-note vault
 - Manual check of IME, HiDPI, and clean shutdown on Wayland and X11

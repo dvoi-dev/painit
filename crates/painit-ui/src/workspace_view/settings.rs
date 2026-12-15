@@ -1032,9 +1032,11 @@ impl WorkspaceView {
             " ".repeat(usize::from(app.tab_size.unwrap_or(4).clamp(1, 8)))
         };
         let vim = app.vim_mode.unwrap_or(false);
+        let pairing = Self::editor_pairing(app);
         self.editor.update(cx, |area, cx| {
             area.set_indent(indent, cx);
             area.set_vim_enabled(vim, cx);
+            area.set_auto_pair(pairing, cx);
         });
     }
 
