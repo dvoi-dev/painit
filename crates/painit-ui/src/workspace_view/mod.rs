@@ -77,7 +77,7 @@ use helpers::{
     prune_plugin_input_maps, rank_command_entries, recovery_time, remap_folder_entry,
     remap_folder_note_id, remap_note_map, resolve_file_selection, resolve_inline_folder_target,
     restore_workspace_node, search_field_label, single_line_input_colors, stamp_from,
-    workspace_node_value,
+    step_list_selection, workspace_node_value,
 };
 
 actions!(
@@ -127,6 +127,9 @@ actions!(
         FileTreeUp,
         FileTreeDown,
         FileTreeOpen,
+        SidebarListUp,
+        SidebarListDown,
+        SidebarListOpen,
         TogglePin,
         ToggleStackedTabs,
         OpenHelp,
@@ -691,6 +694,8 @@ enum FocusTarget {
     Conflict,
     ConfirmUnsaved,
     FileTree,
+    TagList,
+    BacklinkList,
     Graph,
     External,
     Slides,
@@ -1134,6 +1139,18 @@ pub struct WorkspaceView {
     settings_focus: FocusHandle,
     conflict_focus: FocusHandle,
     file_tree_focus: FocusHandle,
+    /// Focus of the tags panel list.
+    tag_list_focus: FocusHandle,
+    /// Keyboard-selected row in the flattened tag tree.
+    tag_selection: Option<usize>,
+    /// Scroll position of the tags panel list.
+    tag_scroll: gpui::ScrollHandle,
+    /// Focus of the backlinks pane list.
+    backlink_list_focus: FocusHandle,
+    /// Keyboard-selected row among the visible backlinks pane rows.
+    backlink_selection: Option<usize>,
+    /// Scroll position of the backlinks pane list.
+    backlink_scroll: gpui::ScrollHandle,
     workspace_focus: FocusHandle,
     file_selection: Option<NoteId>,
     /// Sorted note order reused by file-tree navigation between index changes.
@@ -1355,6 +1372,12 @@ impl WorkspaceView {
             settings_focus: cx.focus_handle(),
             conflict_focus: cx.focus_handle(),
             file_tree_focus: cx.focus_handle(),
+            tag_list_focus: cx.focus_handle(),
+            tag_selection: None,
+            tag_scroll: gpui::ScrollHandle::new(),
+            backlink_list_focus: cx.focus_handle(),
+            backlink_selection: None,
+            backlink_scroll: gpui::ScrollHandle::new(),
             workspace_focus: cx.focus_handle(),
             file_selection: None,
             file_order: Vec::new(),

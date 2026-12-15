@@ -64,6 +64,10 @@ With Vim mode on, normal-mode keys are handled by the Vim state machine; see
 | --- | --- | --- |
 | File tree | `Up`, `Down` | Move between files |
 | File tree | `Enter` | Open the selected file |
+| Tags panel | `Up`, `Down` | Move between tags |
+| Tags panel | `Enter` | Search notes with the selected tag |
+| Backlinks pane | `Up`, `Down` | Move between groups, notes, and mentions |
+| Backlinks pane | `Enter` | Open the selected note, or fold the selected group |
 | Settings | `Up`, `Down` | Move between settings |
 | Settings | `Enter` | Toggle the selected plugin |
 | Palette | `Up`, `Down` | Move between rows |

@@ -265,9 +265,9 @@ fn bind_keys(cx: &mut App) {
         ConflictSaveCopy, FileTreeDown, FileTreeOpen, FileTreeUp, FindInNote, FocusFileTree,
         NewNote, NextTab, OpenSettings, OpenVault, PaletteDown, PaletteUp, PreviousTab,
         QuickSwitch, RenameActiveNote, ReplaceInNote, SaveNote, SettingsDown, SettingsUp,
-        SplitDown, SplitRight, SuggestAccept, SuggestAcceptInside, SuggestDown, SuggestTyped,
-        SuggestUp, ToggleLeftSidebar, TogglePlugins, TogglePreview, ToggleRightSidebar,
-        ToggleSelectedPlugin,
+        SidebarListDown, SidebarListOpen, SidebarListUp, SplitDown, SplitRight, SuggestAccept,
+        SuggestAcceptInside, SuggestDown, SuggestTyped, SuggestUp, ToggleLeftSidebar,
+        TogglePlugins, TogglePreview, ToggleRightSidebar, ToggleSelectedPlugin,
     };
 
     // A heap-allocated Vec: on Windows `KeyBinding` is large enough that an
@@ -356,6 +356,13 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", FileTreeUp, Some("FileTree")),
         KeyBinding::new("down", FileTreeDown, Some("FileTree")),
         KeyBinding::new("enter", FileTreeOpen, Some("FileTree")),
+        // Tags panel and backlinks pane navigation.
+        KeyBinding::new("up", SidebarListUp, Some("TagList")),
+        KeyBinding::new("down", SidebarListDown, Some("TagList")),
+        KeyBinding::new("enter", SidebarListOpen, Some("TagList")),
+        KeyBinding::new("up", SidebarListUp, Some("BacklinkList")),
+        KeyBinding::new("down", SidebarListDown, Some("BacklinkList")),
+        KeyBinding::new("enter", SidebarListOpen, Some("BacklinkList")),
         // Palette navigation.
         KeyBinding::new("up", PaletteUp, Some("PaletteInput")),
         KeyBinding::new("down", PaletteDown, Some("PaletteInput")),

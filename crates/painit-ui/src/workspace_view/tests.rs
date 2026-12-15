@@ -5,14 +5,14 @@ use painit_core::{PluginId, SplitAxis, ViewMode, Workspace};
 use super::helpers::{fuzzy_score, looks_like_date, natural_cmp};
 
 use super::{
-    CoreCommand, DialogMode, ExternalKind, FileTreeCacheKey, FileTreeRow, FocusTarget,
-    IndexCacheKey, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, NoteId, NotePath, Overlay, PaletteAction,
-    PaletteCacheKey, PaletteEntry, PaletteMode, SearchCacheKey, SidebarEdge, VaultCacheKey,
-    build_file_tree_rows, clamp_context_menu_position, clamp_sidebar_width, collect_preview_notes,
-    core_command_for, external_kind, focus_target_for_view, has_markdown_extension,
-    is_hidden_vault_path, overlay_focus_target, plugin_panel_epoch_matches,
+    CoreCommand, DialogMode, ExternalKind, FileTreeCacheKey, FileTreeRow, FileTreeStep,
+    FocusTarget, IndexCacheKey, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, NoteId, NotePath, Overlay,
+    PaletteAction, PaletteCacheKey, PaletteEntry, PaletteMode, SearchCacheKey, SidebarEdge,
+    VaultCacheKey, build_file_tree_rows, clamp_context_menu_position, clamp_sidebar_width,
+    collect_preview_notes, core_command_for, external_kind, focus_target_for_view,
+    has_markdown_extension, is_hidden_vault_path, overlay_focus_target, plugin_panel_epoch_matches,
     prune_plugin_input_maps, rank_command_entries, resized_sidebar_width, resolve_file_selection,
-    resolve_inline_folder_target,
+    resolve_inline_folder_target, step_list_selection,
 };
 
 #[test]
@@ -648,4 +648,20 @@ fn inline_folder_rename_target_resolution() {
     );
     assert_eq!(resolve_inline_folder_target("projects/alpha", "   "), None);
     assert_eq!(resolve_inline_folder_target("projects/alpha", " / "), None);
+}
+
+#[test]
+fn list_selection_wraps_and_starts_at_the_edges() {
+    assert_eq!(step_list_selection(None, 0, FileTreeStep::Next), None);
+    assert_eq!(step_list_selection(None, 3, FileTreeStep::Next), Some(0));
+    assert_eq!(
+        step_list_selection(None, 3, FileTreeStep::Previous),
+        Some(2)
+    );
+    assert_eq!(step_list_selection(Some(2), 3, FileTreeStep::Next), Some(0));
+    assert_eq!(
+        step_list_selection(Some(0), 3, FileTreeStep::Previous),
+        Some(2)
+    );
+    assert_eq!(step_list_selection(Some(7), 3, FileTreeStep::Next), Some(0));
 }

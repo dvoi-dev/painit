@@ -722,3 +722,22 @@ pub(super) fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         Overlay::Slides => Some(FocusTarget::Slides),
     }
 }
+
+/// Moves a list selection one row with wrap-around. Without a selection,
+/// `Next` lands on the first row and `Previous` on the last.
+pub(super) fn step_list_selection(
+    current: Option<usize>,
+    len: usize,
+    step: FileTreeStep,
+) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let next = match (current.filter(|index| *index < len), step) {
+        (None, FileTreeStep::Next) => 0,
+        (None, FileTreeStep::Previous) => len - 1,
+        (Some(index), FileTreeStep::Next) => (index + 1) % len,
+        (Some(index), FileTreeStep::Previous) => (index + len - 1) % len,
+    };
+    Some(next)
+}
