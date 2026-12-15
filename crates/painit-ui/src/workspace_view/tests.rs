@@ -2,6 +2,10 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use painit_core::{PluginId, SplitAxis, ViewMode, Workspace};
 
+use super::editor_menu::{
+    EditorMenuContext, LinkActionContext, TableContext, clamp_submenu_position,
+    estimate_editor_menu_height, link_action_context,
+};
 use super::helpers::{fuzzy_score, looks_like_date, natural_cmp};
 
 use super::{
@@ -288,6 +292,20 @@ fn overlays_restore_focus_to_a_rendered_surface() {
     assert_eq!(
         overlay_focus_target(&Overlay::SidebarMenu {
             folder: Some("projects".to_owned()),
+            position: gpui::Point::default(),
+        }),
+        Some(FocusTarget::Workspace)
+    );
+    assert_eq!(
+        overlay_focus_target(&Overlay::EditorMenu {
+            position: gpui::Point::default(),
+            link_target: None,
+            submenu: None,
+        }),
+        Some(FocusTarget::Workspace)
+    );
+    assert_eq!(
+        overlay_focus_target(&Overlay::PreviewMenu {
             position: gpui::Point::default(),
         }),
         Some(FocusTarget::Workspace)
@@ -622,6 +640,53 @@ fn context_menu_position_preserves_normal_and_clamps_bottom_right() {
     let (tiny_x, tiny_y) = clamp_context_menu_position(bottom_right, tiny_viewport, 210.0, 200.0);
     assert!((tiny_x - 8.0).abs() < f32::EPSILON);
     assert!((tiny_y - 8.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn submenu_position_opens_right_flips_left_and_clamps_vertically() {
+    let viewport = gpui::size(gpui::px(1280.0), gpui::px(800.0));
+    let (right_x, right_y) =
+        clamp_submenu_position(100.0, 120.0, 224.0, 44.0, 216.0, 237.0, viewport);
+    assert!((right_x - 322.0).abs() < f32::EPSILON);
+    assert!((right_y - 164.0).abs() < f32::EPSILON);
+
+    let (left_x, _) = clamp_submenu_position(1000.0, 120.0, 224.0, 44.0, 216.0, 237.0, viewport);
+    assert!((left_x - 786.0).abs() < f32::EPSILON);
+
+    let (_, clamped_y) = clamp_submenu_position(100.0, 700.0, 224.0, 30.0, 216.0, 237.0, viewport);
+    assert!((clamped_y - 555.0).abs() < f32::EPSILON);
+
+    let (_, top_y) = clamp_submenu_position(100.0, 0.0, 224.0, 0.0, 216.0, 237.0, viewport);
+    assert!((top_y - 8.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn editor_menu_geometry_tracks_link_and_table_context() {
+    let plain = EditorMenuContext {
+        link: LinkActionContext::None,
+        table: TableContext::Outside,
+    };
+    assert!((estimate_editor_menu_height(plain) - 303.0).abs() < f32::EPSILON);
+
+    let full = EditorMenuContext {
+        link: LinkActionContext::Internal,
+        table: TableContext::Inside,
+    };
+    assert!((estimate_editor_menu_height(full) - 420.0).abs() < f32::EPSILON);
+
+    assert_eq!(link_action_context(None), LinkActionContext::None);
+    assert_eq!(
+        link_action_context(Some("Note#Heading")),
+        LinkActionContext::Internal
+    );
+    assert_eq!(
+        link_action_context(Some("https://example.com")),
+        LinkActionContext::External
+    );
+    assert_eq!(
+        link_action_context(Some("mailto:user@example.com")),
+        LinkActionContext::External
+    );
 }
 
 #[test]

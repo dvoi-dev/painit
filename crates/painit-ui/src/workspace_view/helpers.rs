@@ -715,6 +715,8 @@ pub(super) fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         Overlay::CreateLink(_)
         | Overlay::FileMenu { .. }
         | Overlay::SidebarMenu { .. }
+        | Overlay::EditorMenu { .. }
+        | Overlay::PreviewMenu { .. }
         | Overlay::ConfirmDelete(_)
         | Overlay::ConfirmDeleteFolder(_)
         | Overlay::Recovery

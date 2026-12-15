@@ -615,6 +615,28 @@ impl WorkspaceView {
     }
 
     pub(super) fn on_editor_event(&mut self, event: &TextAreaEvent, cx: &mut Context<Self>) {
+        if let TextAreaEvent::ContextMenuRequested {
+            position,
+            link_target,
+        } = event
+        {
+            if self.session.vault().is_none() {
+                return;
+            }
+            if self.conflict.is_some() {
+                let _blocked = self.block_for_conflict(cx);
+                return;
+            }
+            self.suggest_popover.clear();
+            self.overlay = Overlay::EditorMenu {
+                position: *position,
+                link_target: link_target.clone(),
+                submenu: None,
+            };
+            self.pending_focus = Some(FocusTarget::Workspace);
+            cx.notify();
+            return;
+        }
         if let TextAreaEvent::LinkActivated { target } = event {
             self.open_link(target.clone(), cx);
             return;

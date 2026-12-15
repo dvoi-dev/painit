@@ -674,6 +674,24 @@ impl WorkspaceView {
                     .overflow_y_scroll()
                     .track_scroll(&scroll)
                     .bg(theme.background)
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                            if this.conflict.is_some() {
+                                let _blocked = this.block_for_conflict(cx);
+                                return;
+                            }
+                            this.suggest_popover.clear();
+                            this.overlay = Overlay::EditorMenu {
+                                position: event.position,
+                                link_target: None,
+                                submenu: None,
+                            };
+                            this.pending_focus = Some(FocusTarget::Workspace);
+                            cx.notify();
+                        }),
+                    )
                     .child(
                         div()
                             .w_full()
@@ -703,6 +721,21 @@ impl WorkspaceView {
                     .min_h(px(0.0))
                     .overflow_y_scroll()
                     .bg(theme.background)
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                            if this.conflict.is_some() {
+                                let _blocked = this.block_for_conflict(cx);
+                                return;
+                            }
+                            this.overlay = Overlay::PreviewMenu {
+                                position: event.position,
+                            };
+                            this.pending_focus = Some(FocusTarget::Workspace);
+                            cx.notify();
+                        }),
+                    )
                     .child(
                         div()
                             .w_full()
