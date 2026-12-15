@@ -4248,7 +4248,7 @@ dependencies = [
 
 [[package]]
 name = "painit-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "painit-core",
@@ -4262,7 +4262,7 @@ dependencies = [
 
 [[package]]
 name = "painit-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "fancy-regex 0.21.0",
@@ -4283,7 +4283,7 @@ dependencies = [
 
 [[package]]
 name = "painit-platform"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "directories",
  "notify",
@@ -4300,7 +4300,7 @@ dependencies = [
 
 [[package]]
 name = "painit-plugin-host"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "painit-core",
  "serde",
@@ -4314,7 +4314,7 @@ dependencies = [
 
 [[package]]
 name = "painit-rich"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "hayro",
@@ -4331,7 +4331,7 @@ dependencies = [
 
 [[package]]
 name = "painit-ui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "gpui",

@@ -57,6 +57,25 @@ Enter and Tab understand Markdown structure:
 Undo and redo are grouped by edit, so a command or a multi-character insertion
 is one step (`Mod+Z`, `Mod+Shift+Z`, or `Mod+Y`).
 
+## Auto-pairing
+
+`autoPairBrackets` and `autoPairMarkdown` in `app.json` (both on by default,
+and both in **Settings → Editor**) pair characters while typing in the note
+editor:
+
+- `(` `[` `{` and `"` `'` close when whitespace, the end of the line, or a
+  closing bracket follows. Quotes and Markdown markers also need whitespace or
+  the start of the text before them.
+- `` ` `` `*` and `_` close by the same rule as quotes.
+- `~` `=` `$` and `%` never close but wrap a selection; `<` never pairs.
+- Typing a closing character over the closer the editor inserted steps past
+  it instead of doubling it. Backspace between an empty pair removes both
+  characters.
+- Typing a pair character with text selected wraps the selection and keeps it
+  selected.
+- Pairing applies with no special rules for code blocks, math, or frontmatter.
+  Ranged input such as an IME commit is inserted as typed.
+
 ## Headings, lists, and folding
 
 When `foldHeading` or `foldIndent` is on and line numbers are shown, click a

@@ -16,6 +16,7 @@
 use crate::markdown::HighlightColor;
 use crate::text::format;
 use crate::text::lists::{self, SmartLists};
+use crate::text::pair::{self, Act, CloserOrigin, Pairing, TypedOutcome};
 use crate::text::plan::{IndentDirection, IndentSettings, indent_plan, newline_plan, shifted};
 use crate::text::table;
 use std::ops::Range;
@@ -319,6 +320,11 @@ pub struct TextBuffer {
     pub extra: Vec<Sel>,
     /// IME composition range, absolute.
     pub marked: Option<Range<usize>>,
+    /// Offsets of closers auto-pairing planted that the cursor has not yet
+    /// left the line of. Typing the same character over one steps past it
+    /// instead of doubling it. Edits shift them, and one inside a replaced
+    /// range is forgotten.
+    planted: Vec<usize>,
     history: History,
     dirty: bool,
     /// A fingerprint of the bytes last known to be on disk: what was
@@ -390,6 +396,7 @@ impl TextBuffer {
         self.marked = None;
         self.goal = None;
         self.extra.clear();
+        self.planted.clear();
         self.dirty = false;
         self.disk = fingerprint(raw);
         self.history = History::default();
@@ -895,6 +902,37 @@ impl TextBuffer {
         self.set_cursors(&cursors);
     }
 
+    /// Moves planted closers with the text and forgets one that an edit
+    /// replaced.
+    fn remap_planted(&mut self, edits: &[(Range<usize>, usize)]) {
+        if self.planted.is_empty() {
+            return;
+        }
+        self.planted = self
+            .planted
+            .iter()
+            .filter_map(|&at| {
+                let mut moved = at;
+                for (range, new_len) in edits {
+                    if at >= range.end {
+                        let delta = isize::try_from(*new_len).unwrap_or(isize::MAX)
+                            - isize::try_from(range.len()).unwrap_or(isize::MAX);
+                        moved = moved.saturating_add_signed(delta);
+                    } else if at > range.start || (at == range.start && !range.is_empty()) {
+                        return None;
+                    }
+                }
+                Some(moved)
+            })
+            .collect();
+    }
+
+    /// Forgets the closers auto-pairing planted, so typing one again writes
+    /// it rather than stepping over it.
+    pub fn forget_planted(&mut self) {
+        self.planted.clear();
+    }
+
     // ----- editing -------------------------------------------------------------
 
     /// Replaces `range` with `insert` at the primary cursor, records it for
@@ -904,6 +942,7 @@ impl TextBuffer {
         let range = clamp_range(&self.text, range);
         let before = self.cursors();
         let old = self.text.get(range.clone()).unwrap_or_default().to_string();
+        self.remap_planted(&[(range.clone(), insert.len())]);
         self.text.replace_range(range.clone(), insert);
         self.rebuild_lines();
         self.head = range.start + insert.len();
@@ -929,6 +968,7 @@ impl TextBuffer {
     /// composition becomes one history step when it is finalized.
     pub fn edit_unrecorded(&mut self, range: Range<usize>, insert: &str) {
         let range = clamp_range(&self.text, range);
+        self.remap_planted(&[(range.clone(), insert.len())]);
         self.text.replace_range(range.clone(), insert);
         self.rebuild_lines();
         self.head = range.start + insert.len();
@@ -1103,6 +1143,11 @@ impl TextBuffer {
             .into_iter()
             .map(|(range, new)| (clamp_range(&self.text, range), new))
             .collect();
+        let spans: Vec<(Range<usize>, usize)> = edits
+            .iter()
+            .map(|(range, new)| (range.clone(), new.len()))
+            .collect();
+        self.remap_planted(&spans);
         // Back to front, so earlier offsets stay valid while later text
         // moves; of two edits at one offset the replacement goes before
         // the insertion.
@@ -1264,13 +1309,130 @@ impl TextBuffer {
         !self.history.undo.is_empty()
     }
 
-    const fn finish_history_step(&mut self) {
+    fn finish_history_step(&mut self) {
         self.marked = None;
         self.goal = None;
+        self.planted.clear();
         self.dirty = true;
     }
 
     // ----- the editing commands ------------------------------------------------
+
+    /// Auto-pairs one typed character at every cursor: the closer it brings
+    /// with it, the closer it steps over, or the pair a selection is wrapped
+    /// in. [`TypedOutcome::Unhandled`] means the caller inserts the character
+    /// the ordinary way.
+    pub fn type_pair(&mut self, typed: char, pairing: Pairing) -> TypedOutcome {
+        let line = self.cursor_at(self.head).line;
+        let planted = std::mem::take(&mut self.planted);
+        self.planted = planted
+            .into_iter()
+            .filter(|&at| self.cursor_at(at).line == line)
+            .collect();
+
+        let cursors = self.cursors();
+        let acts: Vec<Act> = cursors
+            .sels
+            .iter()
+            .map(|sel| {
+                let origin = if sel.is_empty() && self.planted.contains(&sel.head) {
+                    CloserOrigin::Planted
+                } else {
+                    CloserOrigin::NotPlanted
+                };
+                pair::act(&self.text, sel.range(), typed, pairing, origin)
+            })
+            .collect();
+        if acts.iter().all(|act| *act == Act::Insert) {
+            return TypedOutcome::Unhandled;
+        }
+
+        let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+        let mut after_sels: Vec<Sel> = Vec::with_capacity(acts.len());
+        let mut delta: isize = 0;
+        for (sel, act) in cursors.sels.iter().zip(&acts) {
+            let range = sel.range();
+            let start = range.start.saturating_add_signed(delta);
+            let end = range.end.saturating_add_signed(delta);
+            match *act {
+                Act::Insert | Act::Close(_) => {
+                    let mut new = String::new();
+                    new.push(typed);
+                    if let Act::Close(close) = *act {
+                        new.push(close);
+                    }
+                    after_sels.push(Sel::at(start.saturating_add(typed.len_utf8())));
+                    let change = isize::try_from(new.len()).unwrap_or(isize::MAX)
+                        - isize::try_from(range.len()).unwrap_or(isize::MAX);
+                    delta = delta.saturating_add(change);
+                    edits.push((range, new));
+                }
+                Act::Skip => {
+                    after_sels.push(Sel::at(start.saturating_add(typed.len_utf8())));
+                }
+                Act::Wrap(open, close) => {
+                    let inner_start = start.saturating_add(open.len_utf8());
+                    let inner_end = end.saturating_add(open.len_utf8());
+                    let reversed = sel.head < sel.anchor;
+                    after_sels.push(Sel {
+                        anchor: if reversed { inner_end } else { inner_start },
+                        head: if reversed { inner_start } else { inner_end },
+                        goal: None,
+                    });
+                    let mut new =
+                        String::with_capacity(range.len() + open.len_utf8() + close.len_utf8());
+                    new.push(open);
+                    if let Some(selected) = self.text.get(range.clone()) {
+                        new.push_str(selected);
+                    }
+                    new.push(close);
+                    let change = isize::try_from(new.len()).unwrap_or(isize::MAX)
+                        - isize::try_from(range.len()).unwrap_or(isize::MAX);
+                    delta = delta.saturating_add(change);
+                    edits.push((range, new));
+                }
+            }
+        }
+        let after = Cursors {
+            sels: after_sels,
+            primary: cursors.primary.min(acts.len().saturating_sub(1)),
+        };
+        if edits.is_empty() {
+            self.set_cursors(&after);
+            self.marked = None;
+            return TypedOutcome::Moved;
+        }
+        let kind = if acts.iter().any(|act| matches!(act, Act::Wrap(..))) {
+            EditKind::Other
+        } else {
+            EditKind::Typing
+        };
+        self.apply_edits(edits, &after, kind);
+        let closers: Vec<usize> = self
+            .cursors()
+            .sels
+            .iter()
+            .zip(&acts)
+            .filter(|(_, act)| matches!(act, Act::Close(_)))
+            .map(|(sel, _)| sel.head)
+            .collect();
+        self.planted.extend(closers);
+        TypedOutcome::Changed
+    }
+
+    /// Backspace with auto-pairing: an empty pair at a collapsed cursor goes
+    /// whole, and anything else deletes as [`TextBuffer::backspace`] does.
+    pub fn backspace_with_pairing(&mut self, pairing: Pairing) -> bool {
+        let kind = if self.selection().is_empty() {
+            EditKind::Backspace
+        } else {
+            EditKind::Other
+        };
+        self.delete_all(
+            |buffer, at| pair::backspace_range(buffer.text(), at, pairing),
+            kind,
+        )
+    }
 
     /// Backspace: the selection at every cursor, or the character before a
     /// collapsed one.
@@ -1892,7 +2054,10 @@ pub fn char_class(c: char) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cursors, EditKind, FileText, MAX_UNDO_STEPS, Sel, TextBuffer, char_class};
+    use super::{
+        Cursors, EditKind, FileText, MAX_UNDO_STEPS, Pairing, Sel, TextBuffer, TypedOutcome,
+        char_class,
+    };
     use crate::text::lists::{IndentStyle, SmartLists};
 
     #[test]
@@ -2348,5 +2513,248 @@ mod tests {
         assert_eq!(buffer.head, 4);
         buffer.edit(3..99, "x", EditKind::Other);
         assert_eq!(buffer.text(), "éax");
+    }
+
+    #[test]
+    fn a_typed_bracket_brings_its_closer_and_undoes_with_it() {
+        let mut buffer = TextBuffer::from_file("seed\n");
+        buffer.set_cursor(4, None);
+        assert_eq!(
+            buffer.type_pair('(', Pairing::default()),
+            TypedOutcome::Changed
+        );
+        assert_eq!(buffer.text(), "seed()\n");
+        assert_eq!(buffer.head, 5);
+
+        assert_eq!(
+            buffer.type_pair(')', Pairing::default()),
+            TypedOutcome::Moved
+        );
+        assert_eq!(buffer.text(), "seed()\n");
+        assert_eq!(buffer.head, 6);
+
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "seed\n");
+        assert_eq!(buffer.head, 4);
+    }
+
+    #[test]
+    fn a_pair_character_wraps_a_selection_and_keeps_it() {
+        let mut buffer = TextBuffer::from_file("alpha beta\n");
+        buffer.set_cursor(5, Some(0));
+        assert_eq!(
+            buffer.type_pair('*', Pairing::default()),
+            TypedOutcome::Changed
+        );
+        assert_eq!(buffer.text(), "*alpha* beta\n");
+        assert_eq!((buffer.anchor, buffer.head), (1, 6));
+
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "alpha beta\n");
+        assert_eq!(buffer.selection(), 0..5);
+    }
+
+    #[test]
+    fn a_backwards_selection_keeps_its_direction_through_the_wrap() {
+        let mut buffer = TextBuffer::from_file("alpha beta\n");
+        buffer.set_cursor(0, Some(5));
+        assert_eq!(
+            buffer.type_pair('_', Pairing::default()),
+            TypedOutcome::Changed
+        );
+        assert_eq!(buffer.text(), "_alpha_ beta\n");
+        assert_eq!((buffer.anchor, buffer.head), (6, 1));
+    }
+
+    #[test]
+    fn each_selection_is_wrapped_without_crossing() {
+        let mut buffer = TextBuffer::from_file("alpha beta\n");
+        buffer.set_cursor(5, Some(0));
+        buffer.extra = vec![Sel {
+            anchor: 6,
+            head: 10,
+            goal: None,
+        }];
+        assert_eq!(
+            buffer.type_pair('(', Pairing::default()),
+            TypedOutcome::Changed
+        );
+        assert_eq!(buffer.text(), "(alpha) (beta)\n");
+        let ranges: Vec<_> = buffer.cursors().sels.iter().map(Sel::range).collect();
+        assert_eq!(ranges, vec![1..6, 9..13]);
+
+        let mut touching = TextBuffer::from_file("alphabeta\n");
+        touching.set_cursor(5, Some(0));
+        touching.extra = vec![Sel {
+            anchor: 5,
+            head: 9,
+            goal: None,
+        }];
+        assert_eq!(
+            touching.type_pair('(', Pairing::default()),
+            TypedOutcome::Changed
+        );
+        assert_eq!(touching.text(), "(alpha)(beta)\n");
+        let ranges: Vec<_> = touching.cursors().sels.iter().map(Sel::range).collect();
+        assert_eq!(ranges, vec![1..6, 8..12]);
+    }
+
+    #[test]
+    fn each_cursor_decides_for_itself_whether_to_close() {
+        let mut buffer = TextBuffer::from_file("ab\ncd\n");
+        buffer.set_cursor(0, None);
+        buffer.extra = vec![Sel::at(5)];
+        assert_eq!(
+            buffer.type_pair('(', Pairing::default()),
+            TypedOutcome::Changed
+        );
+        assert_eq!(buffer.text(), "(ab\ncd()\n");
+    }
+
+    #[test]
+    fn a_closer_skips_only_when_it_was_planted() {
+        let mut buffer = TextBuffer::from_file("x)\n");
+        buffer.set_cursor(1, None);
+        assert_eq!(
+            buffer.type_pair(')', Pairing::default()),
+            TypedOutcome::Unhandled
+        );
+        assert_eq!(buffer.text(), "x)\n");
+
+        let mut buffer = TextBuffer::from_file("");
+        buffer.set_cursor(0, None);
+        assert_eq!(
+            buffer.type_pair('(', Pairing::default()),
+            TypedOutcome::Changed
+        );
+        buffer.edit(1..1, "a", EditKind::Typing);
+        assert_eq!(buffer.text(), "(a)");
+        assert_eq!(buffer.head, 2);
+        assert_eq!(
+            buffer.type_pair(')', Pairing::default()),
+            TypedOutcome::Moved
+        );
+        assert_eq!(buffer.text(), "(a)");
+        assert_eq!(buffer.head, 3);
+    }
+
+    #[test]
+    fn planted_closers_are_forgotten_on_leave_line_and_edits_on_them() {
+        let mut buffer = TextBuffer::from_file("first()\nsecond");
+        buffer.set_cursor(6, None);
+        assert_eq!(
+            buffer.type_pair('(', Pairing::default()),
+            TypedOutcome::Changed
+        );
+        assert_eq!(buffer.text(), "first(())\nsecond");
+        buffer.set_cursor(buffer.text().find("second").unwrap_or_default(), None);
+        assert_eq!(
+            buffer.type_pair('x', Pairing::default()),
+            TypedOutcome::Unhandled
+        );
+        buffer.set_cursor(7, None);
+        assert_eq!(
+            buffer.type_pair(')', Pairing::default()),
+            TypedOutcome::Unhandled
+        );
+
+        let mut buffer = TextBuffer::from_file("()");
+        buffer.set_cursor(1, None);
+        assert_eq!(
+            buffer.type_pair('(', Pairing::default()),
+            TypedOutcome::Changed
+        );
+        assert_eq!(buffer.text(), "(())");
+        buffer.edit(2..3, ")", EditKind::Other);
+        buffer.set_cursor(2, None);
+        assert_eq!(
+            buffer.type_pair(')', Pairing::default()),
+            TypedOutcome::Unhandled
+        );
+    }
+
+    #[test]
+    fn wikilink_brackets_nest_and_skip_out() {
+        let mut buffer = TextBuffer::from_file("");
+        buffer.set_cursor(0, None);
+        assert_eq!(
+            buffer.type_pair('[', Pairing::default()),
+            TypedOutcome::Changed
+        );
+        assert_eq!(
+            buffer.type_pair('[', Pairing::default()),
+            TypedOutcome::Changed
+        );
+        assert_eq!(buffer.text(), "[[]]");
+        assert_eq!(buffer.head, 2);
+        assert_eq!(
+            buffer.type_pair(']', Pairing::default()),
+            TypedOutcome::Moved
+        );
+        assert_eq!(
+            buffer.type_pair(']', Pairing::default()),
+            TypedOutcome::Moved
+        );
+        assert_eq!(buffer.text(), "[[]]");
+        assert_eq!(buffer.head, 4);
+    }
+
+    #[test]
+    fn toggles_are_independent_and_off_by_default_for_fields() {
+        let brackets = Pairing {
+            brackets: true,
+            markdown: false,
+        };
+        let markdown = Pairing {
+            brackets: false,
+            markdown: true,
+        };
+        let mut buffer = TextBuffer::from_file("say ");
+        buffer.set_cursor(4, None);
+        assert_eq!(buffer.type_pair('(', brackets), TypedOutcome::Changed);
+        assert_eq!(buffer.text(), "say ()");
+
+        let mut buffer = TextBuffer::from_file("say ");
+        buffer.set_cursor(4, None);
+        assert_eq!(buffer.type_pair('*', brackets), TypedOutcome::Unhandled);
+        assert_eq!(buffer.type_pair('*', markdown), TypedOutcome::Changed);
+        assert_eq!(buffer.text(), "say **");
+
+        let mut buffer = TextBuffer::from_file("say ");
+        buffer.set_cursor(4, None);
+        assert_eq!(
+            buffer.type_pair('(', Pairing::disabled()),
+            TypedOutcome::Unhandled
+        );
+        assert_eq!(buffer.text(), "say ");
+    }
+
+    #[test]
+    fn backspace_takes_an_empty_pair_whole_and_respects_toggles() {
+        let mut buffer = TextBuffer::from_file("()\n");
+        buffer.set_cursor(1, None);
+        assert!(buffer.backspace_with_pairing(Pairing::default()));
+        assert_eq!(buffer.text(), "\n");
+        assert_eq!(buffer.head, 0);
+
+        let mut buffer = TextBuffer::from_file("**\n");
+        buffer.set_cursor(1, None);
+        assert!(buffer.backspace_with_pairing(Pairing::default()));
+        assert_eq!(buffer.text(), "\n");
+
+        let mut buffer = TextBuffer::from_file("~~\n");
+        buffer.set_cursor(1, None);
+        assert!(buffer.backspace_with_pairing(Pairing::default()));
+        assert_eq!(buffer.text(), "~\n");
+
+        let mut buffer = TextBuffer::from_file("(x)\n");
+        buffer.set_cursor(1, None);
+        assert!(buffer.backspace_with_pairing(Pairing::default()));
+        assert_eq!(buffer.text(), "x)\n");
+
+        let mut buffer = TextBuffer::from_file("()\n");
+        buffer.set_cursor(1, None);
+        assert!(buffer.backspace_with_pairing(Pairing::disabled()));
+        assert_eq!(buffer.text(), ")\n");
     }
 }

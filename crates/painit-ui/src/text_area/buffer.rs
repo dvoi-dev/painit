@@ -1,4 +1,5 @@
 use super::*;
+use painit_core::text::{Pairing, TypedOutcome};
 
 /// Content and selection captured when IME composition starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +90,7 @@ pub(super) struct TextBuffer<L = Rc<EditorLine>> {
     pub(super) core: painit_core::text::TextBuffer,
     pub(super) shaped_cache: LineSlotCache<L>,
     pub(super) mode: InputMode,
+    pub(super) pairing: Pairing,
     pub(super) marked_range: Option<Range<usize>>,
     pub(super) preedit: Option<PreeditBaseline>,
     pub(super) preedit_depth: usize,
@@ -101,6 +103,7 @@ impl<L> TextBuffer<L> {
             core: painit_core::text::TextBuffer::new(),
             shaped_cache: LineSlotCache::with_lines(1),
             mode,
+            pairing: Pairing::disabled(),
             marked_range: None,
             preedit: None,
             preedit_depth: 0,
@@ -300,6 +303,7 @@ impl<L> TextBuffer<L> {
 
     pub(super) fn set_content(&mut self, content: &str) {
         let _preedit = self.finalize_preedit();
+        self.core.forget_planted();
         let normalized = normalize_for_mode(self.mode, content).into_owned();
         if self.content() != normalized {
             let end = self.content().len();
@@ -381,6 +385,29 @@ impl<L> TextBuffer<L> {
         range_utf16: Option<&Range<usize>>,
         new_text: &str,
     ) -> EditOutcome {
+        if range_utf16.is_none()
+            && self.preedit.is_none()
+            && self.mode == InputMode::MultiLine
+            && self.pairing != Pairing::disabled()
+        {
+            let mut chars = new_text.chars();
+            if let (Some(typed), None) = (chars.next(), chars.next()) {
+                match self.core.type_pair(typed, self.pairing) {
+                    TypedOutcome::Unhandled => {}
+                    TypedOutcome::Changed => {
+                        self.shaped_cache.reset(self.line_count());
+                        self.marked_range = None;
+                        self.reveal = RevealRequest::EnsureCaretVisible;
+                        return EditOutcome::Changed;
+                    }
+                    TypedOutcome::Moved => {
+                        self.marked_range = None;
+                        self.reveal = RevealRequest::EnsureCaretVisible;
+                        return EditOutcome::Unchanged;
+                    }
+                }
+            }
+        }
         let range = range_utf16
             .map(|range| self.range_from_utf16(range))
             .or_else(|| self.marked_range.clone())
@@ -391,6 +418,25 @@ impl<L> TextBuffer<L> {
             self.finalize_preedit()
         } else {
             self.replace_range(range, new_text, EditKind::Typing)
+        }
+    }
+
+    pub(super) fn backspace(&mut self) -> EditOutcome {
+        let preedit = self.finalize_preedit();
+        let range = self.selection_range();
+        let (range, kind) = if range.is_empty() {
+            (
+                painit_core::text::pair::backspace_range(self.content(), range.start, self.pairing),
+                EditKind::Backspace,
+            )
+        } else {
+            (range, EditKind::Other)
+        };
+        let result = self.replace_range(range, "", kind);
+        if result == EditOutcome::Changed {
+            result
+        } else {
+            preedit
         }
     }
 
