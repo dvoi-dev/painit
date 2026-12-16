@@ -252,11 +252,23 @@ impl WorkspaceView {
                 viewport,
             );
             let flyout = self.render_editor_submenu(kind, selection, cx);
+            // The flyout sits outside the main card's bounds, so the card
+            // wrapper's mouse-down guard does not cover it. Without its own
+            // guard the dismiss layer closes the menu on mouse down and the
+            // item's click never fires.
             layer = layer.child(
                 div()
                     .absolute()
                     .left(px(sub_x - menu_x))
                     .top(px(sub_y - menu_y))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|_this, _event, _window, cx| cx.stop_propagation()),
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(|_this, _event, _window, cx| cx.stop_propagation()),
+                    )
                     .child(flyout),
             );
         }
