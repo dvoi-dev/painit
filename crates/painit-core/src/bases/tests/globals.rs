@@ -1,9 +1,8 @@
 // Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The sixteen globals, against the observed run.
 //!
-//! Every case here is lifted from
-//! `tools/obsidian-probe/results/2026-10-25-bases-expr.json` (Obsidian 1.14.5,
-//! 2026-10-25) unless its row says otherwise: `e09-globals` for the values,
+//! Every case here is lifted from the 2026-10-25 Bases expression run on
+//! Obsidian 1.14.5 unless its row says otherwise: `e09-globals` for the values,
 //! `e15-globals-table` for every global's tries and every refusal,
 //! `e07-durations` for `date()` and `duration()`, `e18-completions` for the
 //! set itself.
@@ -399,10 +398,9 @@ fn unprobed_readings() {
     );
 }
 
-/// These four are `super::time`'s to answer, and they fail until
-/// `funcs/time.rs` lands its parser: `date()` and `duration()` call
-/// `parse_date` and `parse_duration`, which are stubs that answer `None`, and
-/// a Duration prints through `humanize`.
+/// These four are `super::time`'s to answer: `date()` and `duration()` call
+/// `parse_date` and `parse_duration`, and a Duration prints through
+/// `humanize`.
 mod needs_time {
     use super::{ctx, renders};
     use crate::bases::eval::eval_str;

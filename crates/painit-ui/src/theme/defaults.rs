@@ -1,9 +1,8 @@
-//! The default theme's declarations, written by
-//! `tools/obsidian-probe/theme-defaults.py` from `2026-11-02-theme-registry.json`
-//! (Alpha - probe-vault - Obsidian 1.14.5). Do not edit: re-run the probe and the script.
+//! The default theme's declarations, recorded from Obsidian 1.14.5's theme
+//! registry (Alpha - probe-vault, 2026-11-02).
 //!
 //! Every entry is a custom property of Obsidian's default stylesheet as
-//! the probe read it off the running app, with the selector it was declared
+//! read off the running app, with the selector it was declared
 //! under, which `theme::css::Cascade` ranks as CSS does on the body.
 //! The chains are kept (`--text-muted` is `var(--color-base-70)`, not
 //! `#b3b3b3`) so an override of a base colour propagates as it does in

@@ -3,8 +3,8 @@
 **painit** is a local-first Markdown note-taking desktop application. It keeps
 a folder of Markdown files (a **vault**) on your disk, reads and writes it
 directly, and never requires an account or a network connection. The
-application is written in pure Rust and runs on Linux (Wayland and X11),
-Windows, and macOS.
+application is written in pure Rust. Linux (Wayland and X11) comes first;
+Windows and macOS are kept possible.
 
 This guide describes what the current **Desktop MVP** can do and where its
 settings live. For build instructions and project governance, start at the
