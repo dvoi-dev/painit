@@ -1,0 +1,55 @@
+# Workspace windows
+
+A workspace window is a full second painit workspace with its own tab strip
+and split panes, beside the main window. Every window shares the same vault,
+note drafts, saving, conflicts, and external reloads.
+
+## Opening and arranging
+
+- **New window** (`workspace:new-window`) opens an empty workspace window. Use
+  its `+` button or `Ctrl+O`/`Ctrl+K`/`Ctrl+T` to open a note in it through the
+  note picker.
+- **Move current tab to new window** (`workspace:move-to-new-window`) moves the
+  active tab from the main window into a fresh workspace window.
+- Right-click any tab for **Move to new window**, **Move to main window**, or
+  **Move to window N** to move it between existing windows. Moving a tab leaves
+  its shared draft alone; unsaved edits arrive with it.
+- Right-click a tab in a workspace window for **Split right** or
+  **Split down**, or use `Ctrl+\` and `Ctrl+Shift+\`. Unfocused split panes draw
+  a read-only copy of the note until you click them.
+- A note can have tabs in several windows. Canvas, Bases, PDF, and slides stay
+  in the main window; only Markdown notes open or move into workspace windows.
+  [Popouts](popouts.md) remain the single-note shortcut for the active tab.
+
+## Editing and saving
+
+Each workspace window edits the same shared draft as the main window and any
+popout:
+
+- edits appear in every other tab or window showing the note;
+- `Ctrl+S` saves the active note through the normal conflict check, and a
+  conflict raised from a workspace window opens the conflict prompt in the main
+  window;
+- external reloads, conflict resolutions, renames, and deletes update the open
+  windows, and closing a deleted note's last tab closes the window;
+- theme and editor settings apply to open workspace windows immediately.
+
+## Keyboard shortcuts
+
+| Key | Action |
+| --- | --- |
+| `Ctrl+O`, `Ctrl+K`, `Ctrl+T` | Open the note picker for this window |
+| `Ctrl+S` | Save the active note |
+| `Ctrl+E` | Toggle source and reading view |
+| `Ctrl+\`, `Ctrl+Shift+\` | Split right or split down |
+| `Ctrl+Tab`, `Ctrl+Shift+Tab` | Next or previous tab |
+| `Ctrl+W` | Close the active tab |
+| `Ctrl+Shift+W` | Close the window |
+| `Esc` | Close the picker, menu, or unsaved prompt |
+
+## Closing
+
+Closing a dirty tab or window asks **Save**, **Discard**, or **Cancel** when
+that note would otherwise lose its only open copy. **Discard** reverts the
+shared draft in every window. Closing the main window or switching vaults
+closes every workspace window after the main window's unsaved-changes prompt.

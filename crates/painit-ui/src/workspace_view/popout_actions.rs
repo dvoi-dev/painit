@@ -31,7 +31,7 @@ impl WorkspaceView {
         })
     }
 
-    fn popout_editor_config(&self) -> PopoutEditorConfig {
+    pub(crate) fn secondary_editor_config(&self) -> PopoutEditorConfig {
         let settings = self.session.vault_settings();
         let base = settings
             .and_then(crate::backend::VaultSettings::base_font_size)
@@ -62,7 +62,7 @@ impl WorkspaceView {
             content: state.content.unwrap_or_default(),
             dirty: state.dirty,
             vault_epoch: self.session.cache_key().vault_epoch,
-            config: self.popout_editor_config(),
+            config: self.secondary_editor_config(),
         })
     }
 
@@ -183,11 +183,12 @@ impl WorkspaceView {
                 self.status = next_status.to_owned();
             }
         }
+        self.sync_workspace_windows_from_session(cx);
         cx.notify();
         modified
     }
 
-    fn sync_loaded_editor_content(&mut self, content: &str, cx: &mut Context<Self>) {
+    pub(crate) fn sync_loaded_editor_content(&mut self, content: &str, cx: &mut Context<Self>) {
         if self.editor.read(cx).content() == content {
             return;
         }
@@ -210,6 +211,7 @@ impl WorkspaceView {
             Ok(SaveOutcome::Saved(_)) => {
                 self.status = self.session.status().to_owned();
                 self.schedule_index_cache_flush(cx);
+                self.sync_workspace_windows_from_session(cx);
                 cx.notify();
                 PopoutSaveOutcome::Saved
             }
@@ -248,12 +250,14 @@ impl WorkspaceView {
                     }
                 };
                 self.status = message.to_owned();
+                self.sync_workspace_windows_from_session(cx);
                 cx.notify();
                 PopoutSaveOutcome::Conflict(message.to_owned())
             }
             Err(error) => {
                 let message = error.to_string();
                 self.status = message.clone();
+                self.sync_workspace_windows_from_session(cx);
                 cx.notify();
                 PopoutSaveOutcome::Error(message)
             }
@@ -274,6 +278,7 @@ impl WorkspaceView {
             self.sync_loaded_editor_content(&content, cx);
         }
         self.status = "Discarded changes".to_owned();
+        self.sync_workspace_windows_from_session(cx);
         cx.notify();
     }
 
@@ -283,6 +288,12 @@ impl WorkspaceView {
 
     /// Pushes shared draft, title, and dirty state to every popout.
     pub(super) fn sync_popouts_from_session(&mut self, cx: &mut Context<Self>) {
+        self.sync_popouts_only(cx);
+        self.sync_workspace_windows_from_session(cx);
+    }
+
+    /// Pushes shared state to popouts only, without touching secondary windows.
+    pub(super) fn sync_popouts_only(&mut self, cx: &mut Context<Self>) {
         if self.popouts.is_empty() {
             return;
         }
@@ -310,10 +321,7 @@ impl WorkspaceView {
 
     /// Pushes theme and editor settings to every open popout.
     pub(super) fn apply_editor_config_to_popouts(&mut self, cx: &mut Context<Self>) {
-        if self.popouts.is_empty() {
-            return;
-        }
-        let config = self.popout_editor_config();
+        let config = self.secondary_editor_config();
         let popouts = self.popouts.clone();
         let mut kept = Vec::with_capacity(popouts.len());
         for popout in popouts {
@@ -328,6 +336,7 @@ impl WorkspaceView {
             }
         }
         self.popouts = kept;
+        self.apply_editor_config_to_workspace_windows(cx);
     }
 
     /// Closes every popout without prompting.
@@ -339,6 +348,7 @@ impl WorkspaceView {
                 .handle
                 .update(cx, |_view, window, _cx| window.remove_window());
         }
+        self.close_workspace_windows(cx);
     }
 
     /// Points an open popout at a renamed note.
@@ -352,6 +362,7 @@ impl WorkspaceView {
                 });
             }
         }
+        self.remap_workspace_windows_note(old, new, cx);
     }
 
     /// Points open popouts at notes moved by a folder rename.
@@ -370,5 +381,6 @@ impl WorkspaceView {
                 view.set_note_id(next, cx);
             });
         }
+        self.remap_workspace_windows_folder(from_prefix, to_prefix, cx);
     }
 }

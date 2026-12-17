@@ -2,16 +2,6 @@
 
 Features and work still to come, grouped by area. Remove an entry in the PR that finishes it.
 
-## Editor, Writing & Everyday Workflows
-
-- Full multi-window workspace support (moving tabs between windows; single-note editable popouts are available today)
-
-## Vault, Navigation & Security
-
-- Multi-vault switcher in the UI: reopen the last vault by default on startup, recent-vaults list, and a native folder picker instead of typing paths manually
-- Vault diagnostics / health check (broken `[[wikilinks]]`, orphan notes, unused attachments, invalid frontmatter)
-- Client-side encryption for individual notes or folders (e.g. via `age`), so the rest of a vault can be synced safely with Git
-
 ## Git, Integrations & Automation
 
 - Built-in Git manager as a default core plugin, including per-note version history and diffs
@@ -49,8 +39,8 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 ## Suggested Order & Dependencies
 
 0. **Prerequisites (GitHub issues #151–#155):** Fix existing bugs first, especially `trashOption` (#154) and persisting community-plugin toggles (#155).
-1. **Everyday Workflows & Navigation:** Multi-vault switcher (native folder picker + reopen last vault) → finish UI wiring for existing core features (attachments, Note Composer, formatting commands) → vault-wide find & replace, outline editing, Markdown linter, vault diagnostics, and full multi-window workspace support.
+1. **Everyday Workflows & Navigation:** Finish UI wiring for existing core features (attachments, Note Composer, formatting commands) → vault-wide find & replace, outline editing, Markdown linter, and full multi-window workspace support.
 2. **Linux Release & Stability:** 5,000-note benchmark, Wayland/X11 manual check, and local crash reports → CI performance and memory budgets → AppStream metadata and Arch `PKGBUILD` / AppImage → automated release builds with checksums.
-3. **Git, Encryption & Agent Access:** Design client-side encryption alongside the built-in Git core plugin so locked files are cleanly ignored by search/diagnostics and never diffed as plaintext → attach the local CLI/MCP server to the running app's single-instance IPC.
+3. **Git & Agent Access:** Built-in Git manager with per-note history and diffs → attach the local CLI/MCP server to the running app's single-instance IPC.
 4. **Plugin Ecosystem (strict order):** Real vault access for Wasm plugins → runtime keymaps/transforms, CSS snippets, and theme browser → settings plugin manager → Plugin SDK, authoring guide, and example plugin once the API is stable.
 5. **Later:** Work through the deferred items in the **Later** section above.

@@ -16,8 +16,10 @@ decisions, see the [documentation hub](../README.md) and [ADR-0005](../adr/0005-
 | Page | What it covers |
 | --- | --- |
 | [Getting started](getting-started.md) | Opening or creating a vault, the workspace layout, and `.painit` settings |
+| [Vaults, diagnostics, and encryption](vaults.md) | Switching vaults, recent-vault list, vault health check, and age encryption for notes and folders |
 | [Editing notes](editing.md) | Source mode, Reading view, Live Preview, smart lists, tables, and Vim mode |
 | [Popout windows](popouts.md) | Editing a note in a separate window, saving, and closing with unsaved changes |
+| [Workspace windows](windows.md) | Multiple tabbed workspaces, split panes, and moving tabs between windows |
 | [Markdown and rich content](markdown.md) | Links, embeds, callouts, tags, footnotes, math, and Mermaid diagrams |
 | [Search and commands](search-and-commands.md) | Full-text search syntax, the quick switcher, and the command palette |
 | [Graph view](graph.md) | The global and local graph, filters, display settings, and forces |

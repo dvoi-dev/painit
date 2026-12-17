@@ -10,6 +10,7 @@ description = "Operating-system and desktop adapters for painit."
 
 [dependencies]
 painit-core.workspace = true
+age.workspace = true
 directories.workspace = true
 notify = "9.0"
 # Moves deleted notes and folders to the operating system trash for the

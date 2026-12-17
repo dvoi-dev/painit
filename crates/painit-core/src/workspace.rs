@@ -532,6 +532,39 @@ impl Workspace {
         Ok(tab_id)
     }
 
+    /// Inserts a detached tab into a pane, or the focused pane when `pane` is `None`.
+    ///
+    /// The incoming tab receives a fresh identifier from this workspace, so a
+    /// tab moved from another workspace cannot collide with an existing one.
+    /// When the target pane already shows the tab's note, that existing tab is
+    /// activated and returned and the incoming tab is discarded.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::PaneNotFound`] when `pane` does not exist.
+    pub fn attach_tab(&mut self, tab: Tab, pane: Option<PaneId>) -> Result<TabId, WorkspaceError> {
+        let pane_id = pane.unwrap_or(self.focused);
+        if self.pane(pane_id).is_none() {
+            return Err(WorkspaceError::PaneNotFound(pane_id));
+        }
+        if let Some(existing) = self.find_tab_in_pane(pane_id, tab.note()) {
+            self.activate_tab(existing)?;
+            return Ok(existing);
+        }
+        self.checkpoint();
+        let tab_id = TabId(self.next_tab);
+        self.next_tab = self.next_tab.saturating_add(1);
+        let mut attached = tab;
+        attached.id = tab_id;
+        let Some(pane) = find_pane_mut(&mut self.root, pane_id) else {
+            return Err(WorkspaceError::PaneNotFound(pane_id));
+        };
+        pane.tabs.push(attached);
+        pane.active = Some(tab_id);
+        self.focused = pane_id;
+        Ok(tab_id)
+    }
+
     /// Activates a tab and focuses its pane.
     ///
     /// # Errors
@@ -1290,5 +1323,69 @@ mod tests {
         );
         assert_eq!(workspace.find_tabs_by_note(&delta).len(), 2);
         assert_eq!(workspace.find_tabs_by_note(&gamma).len(), 0);
+    }
+
+    #[test]
+    fn a_tab_can_move_between_workspaces_with_a_fresh_identifier() {
+        let mut source = Workspace::new();
+        let mut target = Workspace::new();
+        let _gamma = target
+            .open_note(note("gamma.md"), "Gamma")
+            .expect("open gamma in target");
+        let alpha = note("alpha.md");
+        let tab_id = source
+            .open_note(alpha.clone(), "Alpha")
+            .expect("open alpha");
+        let _beta = source
+            .open_note(note("beta.md"), "Beta")
+            .expect("open beta");
+        let tab = source.close_tab(tab_id).expect("detach alpha");
+
+        let attached = target
+            .attach_tab(tab, None)
+            .expect("attach alpha in target");
+        assert_eq!(source.tab_count(), 1);
+        assert_eq!(source.focused_tab().map(Tab::title), Some("Beta"));
+        assert_eq!(target.tab_count(), 2);
+        assert_eq!(target.focused_tab().map(Tab::id), Some(attached));
+        assert_eq!(target.focused_tab().map(Tab::note), Some(&alpha));
+        assert!(source.tabs().all(|tab| tab.note() != &alpha));
+        assert_ne!(attached.value(), tab_id.value());
+    }
+
+    #[test]
+    fn attaching_a_note_already_in_the_target_pane_activates_it() {
+        let mut source = Workspace::new();
+        let mut target = Workspace::new();
+        let alpha = note("alpha.md");
+        let detached = source
+            .open_note(alpha.clone(), "Alpha")
+            .expect("open alpha");
+        let existing = target
+            .open_note(alpha, "Alpha")
+            .expect("open alpha in target");
+        let tab = source.close_tab(detached).expect("detach alpha");
+
+        let attached = target
+            .attach_tab(tab, None)
+            .expect("attach duplicate alpha");
+        assert_eq!(attached, existing);
+        assert_eq!(target.tab_count(), 1);
+        assert_eq!(target.focused_tab().map(Tab::id), Some(existing));
+    }
+
+    #[test]
+    fn attaching_into_an_unknown_pane_is_a_typed_error() {
+        let mut source = Workspace::new();
+        let mut target = Workspace::new();
+        let tab_id = source
+            .open_note(note("alpha.md"), "Alpha")
+            .expect("open alpha");
+        let tab = source.close_tab(tab_id).expect("detach alpha");
+        assert!(matches!(
+            target.attach_tab(tab, Some(PaneId(99))),
+            Err(WorkspaceError::PaneNotFound(_))
+        ));
+        assert_eq!(target.tab_count(), 0);
     }
 }

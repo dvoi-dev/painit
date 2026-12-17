@@ -5,6 +5,9 @@ workspace. Run **Open current tab in new window** (`workspace:open-in-new-window
 from the command palette while a note is active. A note has at most one
 popout; running the command again raises the existing window.
 
+For a full second workspace with tabs and split panes, see
+[Workspace windows](windows.md).
+
 ## Editing and saving
 
 The popout is a single-note editor with the same Live Preview, indentation,

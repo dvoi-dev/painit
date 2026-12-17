@@ -1,6 +1,6 @@
 use super::{
-    BTreeSet, BackendError, ConflictError, Document, Draft, Note, NoteContent, NoteId, NotePath,
-    NoteUpdate, Path, RenamePlan, Session, SessionError, TabId, plan_rename,
+    BTreeSet, BackendError, ConflictError, Document, Draft, DraftRetention, Note, NoteContent,
+    NoteId, NotePath, NoteUpdate, Path, RenamePlan, Session, SessionError, TabId, plan_rename,
 };
 
 impl Session {
@@ -572,11 +572,25 @@ impl Session {
     ///
     /// Returns [`SessionError::Workspace`] when the tab does not exist.
     pub fn close_tab(&mut self, tab: TabId) -> Result<(), SessionError> {
+        self.close_tab_with(tab, DraftRetention::DropIfUnused)
+    }
+
+    /// Closes a main-window tab, optionally keeping its shared draft.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Workspace`] when the tab does not exist.
+    pub fn close_tab_with(
+        &mut self,
+        tab: TabId,
+        retention: DraftRetention,
+    ) -> Result<(), SessionError> {
         let removed = self.workspace.close_tab(tab)?;
-        if !self
-            .workspace
-            .tabs()
-            .any(|candidate| candidate.note() == removed.note())
+        if retention == DraftRetention::DropIfUnused
+            && !self
+                .workspace
+                .tabs()
+                .any(|candidate| candidate.note() == removed.note())
         {
             if let Some(context) = self.vault.as_mut() {
                 let _draft = context.drafts.remove(removed.note());

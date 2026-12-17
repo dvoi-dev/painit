@@ -174,10 +174,14 @@ impl WorkspaceView {
                     return;
                 }
                 self.close_popout_windows(cx);
-                if let Some(listener) = self.vault_listener.as_ref()
-                    && let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf)
-                {
-                    listener(&root);
+                if let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf) {
+                    if let Some(listener) = self.vault_listener.as_ref() {
+                        listener(&root);
+                    }
+                    if let Err(error) = self.backend.record_recent_vault(&root) {
+                        tracing::warn!(%error, vault = %root.display(), "could not record recent vault");
+                    }
+                    self.refresh_recent_vaults();
                 }
                 self.note_histories.clear();
                 self.preview_cache.clear();
@@ -537,6 +541,8 @@ impl WorkspaceView {
         }
         if followup {
             self.request_resync(cx);
+        } else if let Some(note) = self.pending_note.take() {
+            self.open_note_at_path(&note, cx);
         }
         cx.notify();
     }
@@ -668,7 +674,7 @@ impl WorkspaceView {
             let content = self.editor.read(cx).content().to_owned();
             let stats = painit_core::text::statistics(&content);
             let modified = self.session.set_note_content(&loaded, content.clone());
-            if self.has_open_popout(&loaded) {
+            if self.has_open_popout(&loaded) || self.note_open_in_windows(&loaded) {
                 self.sync_popouts_from_session(cx);
             }
             let revision = self.session.note_revision(&loaded);

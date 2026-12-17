@@ -62,6 +62,21 @@ With Vim mode on, normal-mode keys are handled by the Vim state machine; see
 | `Mod+G` | Open graph view |
 | `Esc` | Close the active overlay |
 
+## Workspace windows
+
+These keys act inside a secondary workspace window. See
+[Workspace windows](windows.md) for moving tabs between windows.
+
+| Key | Action |
+| --- | --- |
+| `Mod+O`, `Mod+K`, `Mod+T` | Open the note picker for this window |
+| `Mod+S` | Save the active note |
+| `Mod+E` | Toggle Reading view |
+| `Ctrl+\`, `Ctrl+Shift+\` | Split right or split down |
+| `Ctrl+Tab`, `Ctrl+Shift+Tab` | Next or previous tab |
+| `Mod+W` | Close the active tab |
+| `Mod+Shift+W` | Close the window |
+
 ## Sidebar, settings, and dialogs
 
 | Context | Key | Action |

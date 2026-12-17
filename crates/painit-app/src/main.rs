@@ -73,6 +73,15 @@ fn run() -> anyhow::Result<()> {
             request.note = Some(note.to_owned());
         }
     }
+    // A bare `painit` reopens the last vault. The chooser still appears on a
+    // first run or after the remembered folder was removed.
+    if request.vault.is_none()
+        && let Ok(paths) = painit_platform::PlatformPaths::detect()
+        && let Ok(config_dir) = paths.config_dir()
+        && let Some(last) = painit_platform::open_default_vault(&config_dir)
+    {
+        request.vault = Some(last);
+    }
 
     #[cfg(unix)]
     let forward = forward_target(&options, &request);
@@ -218,7 +227,8 @@ fn build_backend() -> anyhow::Result<(PathBuf, Arc<dyn UiBackend>)> {
         }
     };
     let global_plugins = plugin_root(platform_paths, &config_dir);
-    let mut desktop = DesktopBackend::new(plugin_host, global_plugins);
+    let mut desktop =
+        DesktopBackend::new(plugin_host, global_plugins).with_config_dir(config_dir.clone());
     if let Some(store) = index_cache {
         desktop = desktop.with_index_cache(store);
     }

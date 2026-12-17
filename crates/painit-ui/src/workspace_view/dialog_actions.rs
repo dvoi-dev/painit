@@ -12,6 +12,7 @@ impl WorkspaceView {
             .unwrap_or_default();
         self.welcome_input
             .update(cx, |input, cx| input.load_content(current, cx));
+        self.refresh_recent_vaults();
         self.overlay = Overlay::Welcome;
         self.pending_focus = Some(FocusTarget::Welcome);
         cx.notify();
@@ -53,6 +54,15 @@ impl WorkspaceView {
                         )
                     })
             }
+            DialogMode::EncryptFolder => self
+                .session
+                .active_note()
+                .and_then(|note| {
+                    self.session
+                        .note_path(note)
+                        .map(|path| path.parent().unwrap_or("").to_owned())
+                })
+                .unwrap_or_default(),
             DialogMode::SettingText(field) => self
                 .session
                 .vault_settings()
@@ -589,7 +599,11 @@ impl WorkspaceView {
             return;
         }
         let value = content.trim().to_owned();
-        if value.is_empty() && !matches!(self.overlay, Overlay::Dialog(DialogMode::SettingText(_)))
+        if value.is_empty()
+            && !matches!(
+                self.overlay,
+                Overlay::Dialog(DialogMode::SettingText(_) | DialogMode::EncryptFolder)
+            )
         {
             self.status = "Enter a name".to_owned();
             cx.notify();
@@ -636,6 +650,10 @@ impl WorkspaceView {
                     cx.notify();
                 }
             },
+            Overlay::Dialog(DialogMode::EncryptFolder) => {
+                self.overlay = Overlay::None;
+                self.start_encrypt_folder(value, cx);
+            }
             Overlay::Dialog(DialogMode::SettingText(field)) => {
                 self.overlay = Overlay::None;
                 let Some(mut settings) = self.session.vault_settings().cloned() else {
@@ -670,6 +688,8 @@ impl WorkspaceView {
             | Overlay::Recovery
             | Overlay::Slides
             | Overlay::Help
+            | Overlay::Diagnostics
+            | Overlay::EncryptedFiles
             | Overlay::Composer(_) => {}
         }
     }

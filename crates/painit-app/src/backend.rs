@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use painit_core::PlatformPaths as _;
 use painit_core::settings::TrashOption;
 use painit_core::{
     CapabilityGrant, CommandId, ContentDigest, FileFingerprint, IndexCacheSnapshot, NoteContent,
@@ -35,6 +36,7 @@ use painit_core::ports::{VaultScanner as _, VaultStorage as _};
 pub(crate) struct DesktopBackend {
     plugin_host: PluginHost,
     global_plugin_root: PathBuf,
+    config_dir: Option<PathBuf>,
     index_cache: Option<IndexCacheStore>,
     runtime: Mutex<PluginRuntime>,
     vaults: Mutex<BTreeMap<PathBuf, FsVault>>,
@@ -46,6 +48,9 @@ pub(crate) struct DesktopBackend {
 /// should not repeatedly canonicalize the same roots; a small bound keeps the
 /// cache from growing with every directory the user ever opens.
 const MAX_CACHED_VAULTS: usize = 4;
+
+/// Upper bound for reading text attachments during vault diagnostics.
+const MAX_DIAGNOSTIC_ATTACHMENT_BYTES: u64 = 2 * 1024 * 1024;
 
 impl std::fmt::Debug for DesktopBackend {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -84,6 +89,7 @@ impl DesktopBackend {
         Self {
             plugin_host,
             global_plugin_root,
+            config_dir: None,
             index_cache: None,
             runtime: Mutex::new(PluginRuntime::default()),
             vaults: Mutex::new(BTreeMap::new()),
@@ -95,6 +101,24 @@ impl DesktopBackend {
     pub(crate) fn with_index_cache(mut self, store: IndexCacheStore) -> Self {
         self.index_cache = Some(store);
         self
+    }
+
+    /// Configures the application configuration directory used for the recent
+    /// vaults list and per-vault encryption keys.
+    #[must_use]
+    pub(crate) fn with_config_dir(mut self, config_dir: PathBuf) -> Self {
+        self.config_dir = Some(config_dir);
+        self
+    }
+
+    fn encryption_config_dir(&self) -> Result<PathBuf, BackendError> {
+        if let Some(config_dir) = &self.config_dir {
+            return Ok(config_dir.clone());
+        }
+        let paths = painit_platform::PlatformPaths::detect().map_err(platform_error)?;
+        paths
+            .config_dir()
+            .map_err(|_| BackendError::ProjectDirsUnavailable)
     }
 
     fn runtime(&self) -> MutexGuard<'_, PluginRuntime> {
@@ -164,6 +188,58 @@ impl DesktopBackend {
 }
 
 impl UiBackend for DesktopBackend {
+    fn recent_vaults(&self) -> Vec<PathBuf> {
+        self.config_dir
+            .as_ref()
+            .map_or_else(Vec::new, |config_dir| {
+                painit_platform::load_recent_vaults(config_dir)
+                    .recent()
+                    .to_vec()
+            })
+    }
+
+    fn record_recent_vault(&self, root: &Path) -> Result<(), BackendError> {
+        let Some(config_dir) = self.config_dir.as_ref() else {
+            return Ok(());
+        };
+        painit_platform::record_recent_vault(config_dir, root)
+            .map(|_| ())
+            .map_err(platform_error)
+    }
+
+    fn list_encrypted_notes(&self, root: &Path) -> Result<Vec<String>, BackendError> {
+        painit_platform::list_encrypted_notes(root).map_err(platform_error)
+    }
+
+    fn encrypt_note(&self, root: &Path, path: &str) -> Result<String, BackendError> {
+        let config_dir = self.encryption_config_dir()?;
+        painit_platform::encrypt_note(&config_dir, root, path).map_err(platform_error)
+    }
+
+    fn decrypt_note(&self, root: &Path, path: &str) -> Result<String, BackendError> {
+        let config_dir = self.encryption_config_dir()?;
+        painit_platform::decrypt_note(&config_dir, root, path).map_err(platform_error)
+    }
+
+    fn encrypt_folder(&self, root: &Path, folder: &str) -> Result<Vec<String>, BackendError> {
+        let config_dir = self.encryption_config_dir()?;
+        painit_platform::encrypt_folder(&config_dir, root, folder).map_err(platform_error)
+    }
+
+    fn decrypt_folder(&self, root: &Path, folder: &str) -> Result<Vec<String>, BackendError> {
+        let config_dir = self.encryption_config_dir()?;
+        painit_platform::decrypt_folder(&config_dir, root, folder).map_err(platform_error)
+    }
+
+    fn read_attachment_text(
+        &self,
+        root: &Path,
+        path: &str,
+    ) -> Result<Option<String>, BackendError> {
+        painit_platform::read_attachment_text(root, path, MAX_DIAGNOSTIC_ATTACHMENT_BYTES)
+            .map_err(platform_error)
+    }
+
     fn load_vault_settings(&self, root: &Path) -> VaultSettings {
         match painit_platform::load_vault_config(root) {
             Ok(config) => VaultSettings {
@@ -786,6 +862,7 @@ fn platform_error(error: PlatformError) -> BackendError {
             message,
         },
         PlatformError::WatcherUnavailable { message } => BackendError::Watcher { message },
+        PlatformError::Encryption { message } => BackendError::Encryption { message },
         PlatformError::UnsupportedDesktopFeature { feature } => {
             BackendError::Unsupported { feature }
         }
@@ -864,6 +941,46 @@ mod tests {
     fn plugin_backend(workspace: &Path) -> DesktopBackend {
         let host = PluginHost::with_watchdog(EpochWatchdog::Manual).expect("plugin host");
         DesktopBackend::new(host, workspace.join("global-plugins"))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vault_recall_and_encryption_flow_through_the_desktop_backend() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let config = TempDir::new().expect("config directory");
+        let root = workspace.path().join("vault");
+        fs::create_dir_all(&root).expect("vault root");
+        fs::write(root.join("secret.md"), "classified\n").expect("write note");
+        let backend = plugin_backend(workspace.path()).with_config_dir(config.path().to_path_buf());
+
+        backend
+            .record_recent_vault(&root)
+            .expect("record recent vault");
+        assert_eq!(
+            backend.recent_vaults(),
+            vec![fs::canonicalize(&root).expect("canonical root")]
+        );
+
+        let locked = backend
+            .encrypt_note(&root, "secret.md")
+            .expect("encrypt note");
+        assert_eq!(locked, "secret.md.age");
+        assert!(!root.join("secret.md").exists());
+        assert_eq!(
+            backend.list_encrypted_notes(&root).expect("list encrypted"),
+            vec!["secret.md.age".to_owned()]
+        );
+
+        let restored = backend.decrypt_note(&root, &locked).expect("decrypt note");
+        assert_eq!(restored, "secret.md");
+        assert_eq!(
+            fs::read_to_string(root.join("secret.md")).expect("restored note"),
+            "classified\n"
+        );
+        assert_eq!(
+            backend.list_encrypted_notes(&root).expect("list encrypted"),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

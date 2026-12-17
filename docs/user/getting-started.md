@@ -21,15 +21,18 @@ export `RUST_FONTCONFIG_DLOPEN=1` before building or running.
 A vault is any folder of Markdown files. painit reads and writes it in place;
 there is no import step and no hidden database.
 
-1. Start painit with no arguments. The welcome screen asks for
-   `/path/to/vault`.
-2. Type the absolute path to a folder and press `Enter`.
+1. Start painit with no arguments. It reopens the last vault on later runs; on
+   a first run the welcome screen asks for a vault folder.
+2. Use **Browse…** to pick a folder with the native dialog, choose a recent
+   vault, or type the absolute path and press `Enter`.
 3. A missing folder is created as a new vault. An existing folder is opened
    and indexed.
 
-To switch vaults later, open the command palette (`Mod+P`) and run **Open
-vault**, or press `Mod+Shift+O`. painit remembers settings per vault; opening
-a second vault does not change the first one's files.
+To switch vaults later, click the vault name in the sidebar footer, open the
+command palette (`Mod+P`) and run **Manage vaults**, or press `Mod+Shift+O`.
+painit remembers settings per vault; opening a second vault does not change
+the first one's files. See [Vaults, diagnostics, and encryption](vaults.md)
+for the recent-vault list, vault health checks, and locking notes with age.
 
 The same can be done from a terminal or a desktop launcher:
 

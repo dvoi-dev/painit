@@ -374,6 +374,12 @@ pub enum BackendError {
     /// The operating system did not expose its standard project directories.
     #[error("could not determine OS-standard project directories")]
     ProjectDirsUnavailable,
+    /// A note could not be encrypted or decrypted.
+    #[error("encryption failed: {message}")]
+    Encryption {
+        /// Human-readable explanation of the failure.
+        message: String,
+    },
     /// A request was rejected before it reached the backend.
     #[error("{message}")]
     InvalidRequest {
@@ -424,6 +430,94 @@ pub trait ChangeFeed: Send + Sync {
 /// filesystem methods from event handlers and from GPUI background tasks, never
 /// from render callbacks.
 pub trait UiBackend: Send + Sync + 'static {
+    /// Returns the remembered recent vaults, newest first.
+    ///
+    /// The default returns an empty list so headless test backends need no
+    /// application configuration directory.
+    fn recent_vaults(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    /// Records `root` as the most recently opened vault.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the vault list cannot be persisted.
+    fn record_recent_vault(&self, _root: &Path) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    /// Lists encrypted notes (`*.md.age`) in the vault, sorted by path.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the vault cannot be read.
+    fn list_encrypted_notes(&self, _root: &Path) -> Result<Vec<String>, BackendError> {
+        Ok(Vec::new())
+    }
+
+    /// Encrypts one vault-relative note to `<note>.age` and removes the plaintext.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the note cannot be encrypted.
+    fn encrypt_note(&self, _root: &Path, _path: &str) -> Result<String, BackendError> {
+        Err(BackendError::Unsupported {
+            feature: "note encryption",
+        })
+    }
+
+    /// Decrypts one vault-relative encrypted note and removes the ciphertext.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the note cannot be decrypted.
+    fn decrypt_note(&self, _root: &Path, _path: &str) -> Result<String, BackendError> {
+        Err(BackendError::Unsupported {
+            feature: "note encryption",
+        })
+    }
+
+    /// Encrypts every Markdown note below `folder` (empty for the whole vault).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when a note cannot be encrypted.
+    fn encrypt_folder(&self, _root: &Path, _folder: &str) -> Result<Vec<String>, BackendError> {
+        Err(BackendError::Unsupported {
+            feature: "note encryption",
+        })
+    }
+
+    /// Decrypts every encrypted note below `folder` (empty for the whole vault).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when a note cannot be decrypted.
+    fn decrypt_folder(&self, _root: &Path, _folder: &str) -> Result<Vec<String>, BackendError> {
+        Err(BackendError::Unsupported {
+            feature: "note encryption",
+        })
+    }
+
+    /// Reads a small UTF-8 non-Markdown vault file such as `.canvas` or `.base`.
+    ///
+    /// Returns `Ok(None)` when the file is missing, too large, binary, or when
+    /// the backend does not support reading attachment text. The default keeps
+    /// headless test backends working.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the path escapes the vault or reading
+    /// fails.
+    fn read_attachment_text(
+        &self,
+        _root: &Path,
+        _path: &str,
+    ) -> Result<Option<String>, BackendError> {
+        Ok(None)
+    }
+
     /// Loads the per-vault `.painit` configuration.
     ///
     /// The default returns an empty configuration so test backends and

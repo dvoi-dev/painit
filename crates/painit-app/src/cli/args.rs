@@ -235,8 +235,9 @@ pub fn usage() -> String {
          \u{20}                                      holding .painit or .obsidian\n\
          \u{20} painit [options] painit://open?file=Note\n\
          \n\
-         With no vault painit opens the vault chooser. A second run on a vault that is already\n\
-         open hands it the note or URI and raises its window; --new-window opts out.\n",
+         With no vault painit reopens the last vault, or opens the vault chooser when none is\n\
+         remembered. A second run on a vault that is already open hands it the note or URI and\n\
+         raises its window; --new-window opts out.\n",
         version()
     );
     let mut section = "";

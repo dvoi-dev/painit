@@ -856,6 +856,8 @@ pub(super) fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         | Overlay::ConfirmDeleteFolder(_)
         | Overlay::Recovery
         | Overlay::Help
+        | Overlay::Diagnostics
+        | Overlay::EncryptedFiles
         | Overlay::Composer(ComposerPrompt::ConfirmMerge { .. }) => Some(FocusTarget::Workspace),
         Overlay::Slides => Some(FocusTarget::Slides),
     }

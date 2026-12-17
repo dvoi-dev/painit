@@ -10,6 +10,7 @@ pub mod canvas;
 pub mod commands;
 pub mod composer;
 pub mod conflict;
+pub mod diagnostics;
 pub mod error;
 pub mod frontmatter;
 pub mod graph;
@@ -34,6 +35,9 @@ pub mod workspace;
 
 pub use conflict::{
     ConflictTracker, LinkReplacement, NoteUpdate, RenamePlan, plan_link_redirect, plan_rename,
+};
+pub use diagnostics::{
+    DiagnosticKind, VaultDiagnostic, VaultHealth, diagnose_vault, diagnose_vault_with_attachments,
 };
 pub use error::{
     ConflictError, IndexCacheError, IndexError, ParseError, PluginContractError, VaultError,

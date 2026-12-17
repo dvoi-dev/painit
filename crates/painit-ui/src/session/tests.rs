@@ -344,6 +344,7 @@ fn rename_folder_updates_notes_tabs_and_attachments() {
 #[derive(Debug, Default)]
 struct MemoryVaultBackend {
     notes: Mutex<BTreeMap<NotePath, (String, painit_core::FileFingerprint)>>,
+    attachments: Mutex<BTreeMap<String, String>>,
     cache: Mutex<Option<painit_core::IndexCacheSnapshot>>,
     read_calls: Mutex<Vec<NotePath>>,
 }
@@ -365,6 +366,13 @@ impl MemoryVaultBackend {
 
     fn take_read_calls(&self) -> Vec<NotePath> {
         std::mem::take(&mut *self.read_calls.lock().unwrap())
+    }
+
+    fn insert_attachment(&self, path: &str, body: &str) {
+        self.attachments
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), body.to_owned());
     }
 }
 
@@ -397,6 +405,13 @@ impl UiBackend for MemoryVaultBackend {
         Ok(self.notes.lock().unwrap().keys().cloned().collect())
     }
 
+    fn scan_vault_entries(&self, root: &Path) -> Result<crate::backend::VaultScan, BackendError> {
+        Ok(crate::backend::VaultScan {
+            notes: self.scan_vault(root)?,
+            attachments: self.attachments.lock().unwrap().keys().cloned().collect(),
+        })
+    }
+
     fn scan_vault_fingerprints(
         &self,
         _root: &Path,
@@ -413,7 +428,7 @@ impl UiBackend for MemoryVaultBackend {
             .collect();
         Ok(crate::backend::VaultFingerprintScan {
             notes,
-            attachments: Vec::new(),
+            attachments: self.attachments.lock().unwrap().keys().cloned().collect(),
         })
     }
 
@@ -440,6 +455,14 @@ impl UiBackend for MemoryVaultBackend {
             .ok_or_else(|| BackendError::NotFound {
                 path: path.to_path_buf(),
             })
+    }
+
+    fn read_attachment_text(
+        &self,
+        _root: &Path,
+        path: &str,
+    ) -> Result<Option<String>, BackendError> {
+        Ok(self.attachments.lock().unwrap().get(path).cloned())
     }
 
     fn write_note(
@@ -815,4 +838,124 @@ fn apply_resync_snapshot_preserves_hydrated_content_on_stat_hit() {
             .content()
             .is_none()
     );
+}
+
+#[test]
+fn compute_vault_diagnostics_reports_health_issues_from_the_backend() {
+    let backend = Arc::new(MemoryVaultBackend::default());
+    backend.insert(
+        "alpha.md",
+        "---\ntitle: [broken\n---\n\nSee [[missing]].\n",
+        1,
+    );
+    backend.insert("beta.md", "# Beta\n", 2);
+    let root = PathBuf::from("/memory-vault");
+
+    let health =
+        super::compute_vault_diagnostics(backend.as_ref(), &root).expect("diagnostics scan");
+    assert_eq!(health.count(painit_core::DiagnosticKind::BrokenLink), 1);
+    assert_eq!(health.count(painit_core::DiagnosticKind::OrphanNote), 2);
+    assert_eq!(
+        health.count(painit_core::DiagnosticKind::InvalidFrontmatter),
+        1
+    );
+}
+
+#[test]
+fn compute_vault_diagnostics_uses_canvas_and_base_attachment_references() {
+    let backend = Arc::new(MemoryVaultBackend::default());
+    backend.insert(
+        "index.md",
+        "[Board](Board.canvas) and [Table](Table.base)\n",
+        1,
+    );
+    backend.insert_attachment(
+        "Board.canvas",
+        r#"{"nodes":[{"type":"file","file":"assets/pic.png"}]}"#,
+    );
+    backend.insert_attachment(
+        "Table.base",
+        "filters:\n  and:\n    - 'file.path == \"assets/report.pdf\"'\n",
+    );
+    backend.insert_attachment("assets/pic.png", "binary");
+    backend.insert_attachment("assets/report.pdf", "binary");
+    backend.insert_attachment("assets/unused.png", "binary");
+    let root = PathBuf::from("/memory-vault");
+
+    let health =
+        super::compute_vault_diagnostics(backend.as_ref(), &root).expect("diagnostics scan");
+    assert_eq!(
+        health.count(painit_core::DiagnosticKind::UnusedAttachment),
+        1
+    );
+    assert_eq!(
+        health
+            .issues()
+            .iter()
+            .find(|issue| issue.kind == painit_core::DiagnosticKind::UnusedAttachment)
+            .map(|issue| issue.path.as_str()),
+        Some("assets/unused.png")
+    );
+}
+
+#[test]
+fn closing_a_tab_can_keep_the_shared_draft_for_another_window() {
+    use super::DraftRetention;
+    use super::test_support::session_with;
+
+    let (_, mut session) = session_with(&[("alpha.md", "# Alpha\n")], VaultSettings::default());
+    let alpha = NoteId::new("alpha.md").unwrap();
+    let tab = session.open_note(alpha.clone()).unwrap();
+    assert!(session.set_note_content(&alpha, "# Alpha\n\nEdited\n".to_owned()));
+
+    session.close_tab_with(tab, DraftRetention::Keep).unwrap();
+    assert_eq!(
+        session.note_content(&alpha),
+        Some("# Alpha\n\nEdited\n"),
+        "a window still showing the note keeps its draft"
+    );
+    assert!(session.is_dirty(&alpha));
+
+    let reopened = session.open_note(alpha.clone()).unwrap();
+    session
+        .close_tab_with(reopened, DraftRetention::DropIfUnused)
+        .unwrap();
+    assert!(session.note_content(&alpha).is_none());
+}
+
+#[test]
+fn forgetting_a_draft_removes_the_draft_and_conflict_tracking() {
+    use super::test_support::session_with;
+
+    let (_, mut session) = session_with(&[("alpha.md", "# Alpha\n")], VaultSettings::default());
+    let alpha = NoteId::new("alpha.md").unwrap();
+    session.open_note(alpha.clone()).unwrap();
+    assert!(session.set_note_content(&alpha, "# Alpha\n\nEdited\n".to_owned()));
+
+    session.forget_draft(&alpha);
+    assert!(session.note_content(&alpha).is_none());
+    assert!(!session.is_dirty(&alpha));
+    assert!(matches!(
+        session.save_note(&alpha, super::SaveMode::CheckConflict),
+        Err(SessionError::NoteNotOpen(_))
+    ));
+}
+
+#[test]
+fn quick_switch_orders_requested_open_notes_first_for_an_empty_query() {
+    use super::test_support::session_with;
+
+    let (_, mut session) = session_with(
+        &[
+            ("alpha.md", "# Alpha\n"),
+            ("beta.md", "# Beta\n"),
+            ("gamma.md", "# Gamma\n"),
+        ],
+        VaultSettings::default(),
+    );
+    let gamma = NoteId::new("gamma.md").unwrap();
+    session.open_note(NoteId::new("alpha.md").unwrap()).unwrap();
+
+    let rows = session.quick_switch_items_with_open(&[gamma], "", 5);
+    assert_eq!(rows.first().map(|row| row.path.as_str()), Some("gamma.md"));
 }
