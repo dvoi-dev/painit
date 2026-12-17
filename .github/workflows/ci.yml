@@ -101,22 +101,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      # `apt-get update` refreshes the package index on every run and costs
-      # time; run it only when installing from the image's index fails.
+      # Always refresh the package index first. The runner image's index goes
+      # stale quickly; installing without it can hit a 404 on a replaced
+      # package after a slow retry across mirrors, which cost 2.5 minutes in
+      # one run, against about 25 seconds for update plus install.
       - name: Install Linux GUI build dependencies
         run: |
-          packages=(
-            libfontconfig1-dev
-            libfreetype-dev
-            libwayland-dev
-            libx11-xcb-dev
-            libxkbcommon-dev
-            libxkbcommon-x11-dev
-            libvulkan-dev
+          sudo apt-get update
+          sudo apt-get install -y \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libvulkan-dev \
             nasm
-          )
-          sudo apt-get install -y "${packages[@]}" \
-            || { sudo apt-get update && sudo apt-get install -y "${packages[@]}"; }
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
