@@ -240,17 +240,18 @@ fn append_footnotes(blocks: &mut Vec<MarkdownBlock>, mut footnotes: Footnotes, l
     // A definition nobody referenced still gets a number, after the ones
     // that were referenced, so nothing silently disappears.
     let definitions = std::mem::take(&mut footnotes.definitions);
-    let mut ordered: Vec<(String, Vec<String>, usize)> = Vec::new();
-    for (label, lines, _line) in definitions {
+    let mut ordered: Vec<(String, Vec<String>, usize, usize)> = Vec::new();
+    for (label, lines, line) in definitions {
         let number = footnotes.number_for(&label);
-        ordered.push((label, lines, number));
+        ordered.push((label, lines, number, line));
     }
-    ordered.sort_by_key(|(_, _, number)| *number);
+    ordered.sort_by_key(|(_, _, number, _)| *number);
     let notes = ordered
         .into_iter()
-        .map(|(label, lines, number)| Footnote {
+        .map(|(label, lines, number, line)| Footnote {
             number,
             label,
+            line: u32::try_from(line.saturating_add(1)).unwrap_or(u32::MAX),
             blocks: parse_blocks(&lines, &mut footnotes, line_base),
         })
         .collect();

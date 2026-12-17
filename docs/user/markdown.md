@@ -79,7 +79,10 @@ Without a title, the type name supplies one.
 - Pipe tables use the usual header and delimiter rows, and the column
   alignment comes from `:--`, `:-:`, and `--:`.
 - `---`, `***`, and `___` draw a horizontal rule.
-- Footnotes use `[^label]` and a definition such as `[^label]: text`.
+- Footnotes use `[^label]` and a definition such as `[^label]: text`. The
+  Reading view gathers definitions into a numbered footnote section, and the
+  **Footnotes** sidebar pane lists the active note's footnotes by first
+  reference; click a row to jump to its definition line.
 
 Fenced code blocks carry an info string (` ```rust `) and are highlighted with
 the Prism grammars painit bundles. The language name is case-insensitive, and

@@ -16,20 +16,25 @@ pub mod graph;
 pub mod highlight;
 pub mod index;
 pub mod index_cache;
+pub mod lint;
 pub mod markdown;
 pub mod note;
+pub mod outline;
 pub mod paste;
 pub mod plugin_contract;
 pub mod ports;
 pub mod search;
 pub mod settings;
+pub mod slash;
 pub mod suggest;
 pub mod templates;
 pub mod text;
 pub mod vault;
 pub mod workspace;
 
-pub use conflict::{ConflictTracker, LinkReplacement, NoteUpdate, RenamePlan, plan_rename};
+pub use conflict::{
+    ConflictTracker, LinkReplacement, NoteUpdate, RenamePlan, plan_link_redirect, plan_rename,
+};
 pub use error::{
     ConflictError, IndexCacheError, IndexError, ParseError, PluginContractError, VaultError,
     WorkspaceError,
@@ -43,10 +48,12 @@ pub use index_cache::{
     CacheLoadStats, CachedNote, FileFingerprint, IndexCacheSnapshot, ReconciledVault, ScannedNote,
     decode_snapshot, encode_snapshot, reconcile_notes, reconcile_notes_par,
 };
+pub use lint::{FormatOptions, FormatResult, LintIssue, LintRule, format_markdown, lint_markdown};
 pub use markdown::{
     Document, Heading, HeadingLevel, ParseWarning, Tag, TagSource, WarningKind, WikiLink,
 };
 pub use note::{ContentDigest, Note, NoteContent, NoteId, NotePath, VaultId};
+pub use outline::{SectionMove, SectionPlacement, move_section};
 pub use plugin_contract::{
     ButtonState, Capability, CapabilityGrant, CapabilitySet, CommandId, CommandRegistration,
     CommandRegistry, DeclarativeUiNode, LifecycleEvent, LifecyclePayload, ListStyle,
@@ -60,8 +67,8 @@ pub use ports::{
 pub use search::{
     FullTextQuery, FuzzyMatch, MAX_SNIPPET_LINES, MAX_SWITCH_RESULTS, MatchLine, SearchDocument,
     SearchField, SearchIndex, SearchResult, SwitcherCandidate, SwitcherItem, SwitcherKind,
-    fuzzy_match, fuzzy_match_path, match_lines, rank_switcher, simple_search,
-    switcher_create_target,
+    find_literal, fuzzy_match, fuzzy_match_path, match_lines, rank_switcher, replace_literal,
+    simple_search, switcher_create_target,
 };
 pub use settings::{
     AppConfig, AppearanceConfig, BackgroundStyle, Bookmark, Bookmarks, Canvas, ConfigError,

@@ -17,6 +17,7 @@
 
 use std::borrow::Cow;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
@@ -156,6 +157,19 @@ pub enum TextAreaEvent {
         position: Point<Pixels>,
         /// Link target directly under the click, if any.
         link_target: Option<String>,
+    },
+    /// An image on the clipboard, to be saved as an attachment by its host.
+    PasteImage {
+        /// The clipboard image format's file extension (for example `png`).
+        extension: String,
+        /// The encoded image bytes.
+        bytes: Vec<u8>,
+    },
+    /// Local files on the clipboard (a file manager copy), to be imported as
+    /// attachments by the host.
+    PasteFiles {
+        /// Absolute paths of the copied files.
+        paths: Vec<PathBuf>,
     },
 }
 
@@ -315,6 +329,26 @@ pub fn compute_vertical_reveal_offset(
     None
 }
 
+/// Returns the GPUI scroll offset (`<= 0`) that centres the caret's row in the
+/// viewport, for typewriter mode.
+///
+/// The offset is clamped to the scrollable range. `None` means there is nothing
+/// to scroll (the content fits the viewport or the viewport has no height).
+#[must_use]
+pub fn compute_typewriter_offset(
+    caret_y: Pixels,
+    line_height: Pixels,
+    viewport_height: Pixels,
+    content_height: Pixels,
+) -> Option<Pixels> {
+    if viewport_height <= px(0.0) || content_height <= viewport_height {
+        return None;
+    }
+    let max_scroll = (content_height - viewport_height).max(px(0.0));
+    let centre = caret_y + line_height * 0.5 - viewport_height * 0.5;
+    Some(-centre.clamp(px(0.0), max_scroll))
+}
+
 /// Whether a right-click should move the caret to `click_offset`.
 ///
 /// A click inside an active selection keeps that selection so menu actions
@@ -421,6 +455,13 @@ pub struct TextArea {
     vim: Option<painit_core::text::Vim>,
     chrome: EditorChrome,
     live_preview: bool,
+    /// Focus mode dims paragraphs away from the caret and hides editor chrome.
+    focus_mode: bool,
+    /// Typewriter mode keeps the caret's row centred in the viewport.
+    typewriter: bool,
+    /// Zero-based line range of the paragraph holding the caret, refreshed
+    /// before rows are laid out while focus mode is on.
+    active_paragraph: Range<usize>,
     fold_options: FoldOptions,
     folds: Folds,
     foldables: Vec<Foldable>,
@@ -484,6 +525,9 @@ impl TextArea {
                 ..EditorChrome::default()
             },
             live_preview: multiline,
+            focus_mode: false,
+            typewriter: false,
+            active_paragraph: 0..1,
             fold_options: FoldOptions::default(),
             folds: Folds::default(),
             foldables: Vec::new(),
@@ -676,6 +720,53 @@ impl TextArea {
         }
     }
 
+    /// Whether focus mode is on.
+    #[must_use]
+    pub const fn focus_mode_enabled(&self) -> bool {
+        self.focus_mode
+    }
+
+    /// Turns focus mode on or off: paragraphs away from the caret dim.
+    pub fn set_focus_mode(&mut self, setting: impl Into<Toggle>, cx: &mut Context<Self>) {
+        let enabled = setting.into().is_on();
+        if self.focus_mode != enabled {
+            self.focus_mode = enabled;
+            self.buffer.shaped_cache.invalidate_all();
+            cx.notify();
+        }
+    }
+
+    /// Whether typewriter mode is on.
+    #[must_use]
+    pub const fn typewriter_enabled(&self) -> bool {
+        self.typewriter
+    }
+
+    /// Turns typewriter mode on or off: the caret's line stays centred.
+    pub fn set_typewriter(&mut self, setting: impl Into<Toggle>, cx: &mut Context<Self>) {
+        let enabled = setting.into().is_on();
+        if self.typewriter != enabled {
+            self.typewriter = enabled;
+            self.rows = editor_widgets::Rows::default();
+            self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+            cx.notify();
+        }
+    }
+
+    /// Applies a prepared multi-edit plan as one undo step.
+    pub fn apply_edit_plan(
+        &mut self,
+        edits: Vec<(Range<usize>, String)>,
+        selection: Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self
+            .buffer
+            .core
+            .edit_many(edits, selection.end, Some(selection.start));
+        self.after_core_edit(changed.into(), cx);
+    }
+
     /// The heading and list folding toggles.
     #[must_use]
     pub const fn fold_options(&self) -> FoldOptions {
@@ -700,6 +791,12 @@ impl TextArea {
             self.buffer.shaped_cache.invalidate_all();
             cx.notify();
         }
+    }
+
+    /// Whether the fold starting on a zero-based buffer line is closed.
+    #[must_use]
+    pub fn is_folded_at(&self, line: usize) -> bool {
+        self.folds.is_folded(&self.foldables, line)
     }
 
     /// Closes every foldable heading and list.
@@ -786,6 +883,7 @@ impl TextArea {
             } else {
                 LinePosition::Later
             },
+            dimmed: self.focus_mode && !self.active_paragraph.contains(&line),
         }
     }
 
@@ -835,6 +933,11 @@ impl TextArea {
     /// out for `width`. Rows are rebuilt every frame: the selection decides
     /// which blocks are widgets, and every height depends on the width.
     fn rebuild_rows(&mut self, width: Pixels, window: &Window) {
+        if self.focus_mode {
+            let active_line = self.buffer.line_column(self.buffer.cursor()).0;
+            self.active_paragraph =
+                painit_core::text::paragraph_lines(self.buffer.content(), active_line);
+        }
         let revealed = self.revealed_selection(window);
         let active_line = if revealed.is_some() {
             self.buffer.line_column(self.buffer.cursor()).0
@@ -906,6 +1009,19 @@ impl TextArea {
             &self.theme,
             self.embed_source.as_deref(),
         );
+        if self.typewriter {
+            let viewport = self.scroll_handle.bounds().size.height;
+            let viewport = if viewport > px(0.0) {
+                viewport
+            } else {
+                window.viewport_size().height
+            };
+            let padding = (viewport * 0.5).max(self.line_height);
+            for row in &mut self.rows.rows {
+                row.top += padding;
+            }
+            self.rows.height += padding * 2.0;
+        }
         self.layout_settled = budget > 0;
     }
 
@@ -1085,6 +1201,13 @@ impl TextArea {
     /// Sets the selected lines' heading level; 0 removes the `#`s.
     pub fn set_heading(&mut self, level: u8, cx: &mut Context<Self>) {
         let changed = self.buffer.core.set_heading(level);
+        self.after_core_edit(changed.into(), cx);
+    }
+
+    /// `editor:set-heading`: cycles the selected lines through body and the
+    /// six heading levels.
+    pub fn toggle_heading(&mut self, cx: &mut Context<Self>) {
+        let changed = self.buffer.core.toggle_heading();
         self.after_core_edit(changed.into(), cx);
     }
 
@@ -1661,7 +1784,31 @@ impl TextArea {
 
     /// Inserts clipboard text according to `mode`.
     pub fn paste_clipboard(&mut self, mode: PasteMode, cx: &mut Context<Self>) {
-        let Some(clipboard) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let mut paths = Vec::new();
+        let mut image = None;
+        for entry in item.entries() {
+            match entry {
+                gpui::ClipboardEntry::ExternalPaths(files) => {
+                    paths.extend(files.paths().iter().cloned());
+                }
+                gpui::ClipboardEntry::Image(file) if image.is_none() => {
+                    image = Some((file.format.extension().to_owned(), file.bytes.clone()));
+                }
+                gpui::ClipboardEntry::String(_) | gpui::ClipboardEntry::Image(_) => {}
+            }
+        }
+        if !paths.is_empty() {
+            cx.emit(TextAreaEvent::PasteFiles { paths });
+            return;
+        }
+        if let Some((extension, bytes)) = image {
+            cx.emit(TextAreaEvent::PasteImage { extension, bytes });
+            return;
+        }
+        let Some(clipboard) = item.text() else {
             return;
         };
         let range = self.selection_range();
@@ -1775,6 +1922,9 @@ impl TextArea {
         self.buffer.set_cursor_offset(offset);
         if !event.modifiers.shift {
             self.buffer.set_anchor_offset(offset);
+        }
+        if self.typewriter {
+            self.buffer.reveal = RevealRequest::EnsureCaretVisible;
         }
         cx.notify();
     }

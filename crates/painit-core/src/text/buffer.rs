@@ -1815,6 +1815,21 @@ impl TextBuffer {
         self.edit_many(edits, head, Some(anchor))
     }
 
+    /// `editor:set-heading`: cycles the selected lines through body, heading 1
+    /// through heading 6, then back to body.
+    pub fn toggle_heading(&mut self) -> bool {
+        let lines = self.selected_lines();
+        let level = format::heading_level(self.line_text(lines.start));
+        let next = if level == 0 {
+            1
+        } else if level < 6 {
+            level.saturating_add(1)
+        } else {
+            0
+        };
+        self.set_heading(next)
+    }
+
     /// `editor:toggle-bullet-list`, `-numbered-list` and `-blockquote`:
     /// adds the prefix to the selected lines, or takes it off when they all
     /// already have it.
@@ -2416,6 +2431,15 @@ mod tests {
         assert!(buffer.set_heading(2));
         assert_eq!(buffer.text(), "## alpha\n");
         assert!(buffer.set_heading(0));
+        assert_eq!(buffer.text(), "alpha\n");
+
+        let mut buffer = TextBuffer::from_file("alpha\n");
+        assert!(buffer.toggle_heading());
+        assert_eq!(buffer.text(), "# alpha\n");
+        assert!(buffer.toggle_heading());
+        assert_eq!(buffer.text(), "## alpha\n");
+        assert!(buffer.set_heading(6));
+        assert!(buffer.toggle_heading());
         assert_eq!(buffer.text(), "alpha\n");
 
         let mut buffer = TextBuffer::from_file("one\ntwo\n");

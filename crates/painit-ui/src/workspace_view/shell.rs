@@ -9,9 +9,11 @@ impl WorkspaceView {
             .flex_1()
             .min_h(px(0.0))
             .overflow_hidden()
-            .bg(theme.background)
-            .child(self.render_activity_rail(cx));
-        if self.left_visible {
+            .bg(theme.background);
+        if !self.focus_mode {
+            body = body.child(self.render_activity_rail(cx));
+        }
+        if !self.focus_mode && self.left_visible {
             body = body.child(self.render_left_sidebar(cx));
         }
         body = body.child(
@@ -23,7 +25,7 @@ impl WorkspaceView {
                 .min_h(px(0.0))
                 .child(self.render_pane_tree(cx)),
         );
-        if self.right_visible {
+        if !self.focus_mode && self.right_visible {
             body = body.child(self.render_right_sidebar(cx));
         }
         body.into_any_element()
@@ -169,15 +171,18 @@ impl WorkspaceView {
         let theme = self.theme;
         let focused = pane.id() == self.session.workspace().focused_pane_id();
         let pane_id = pane.id();
-        let tabs = self.render_tabs(pane, cx);
+        let tabs = (!self.focus_mode).then(|| self.render_tabs(pane, cx));
         let pane_focus = if focused {
             PaneFocusState::Focused
         } else {
             PaneFocusState::Unfocused
         };
-        let view_header = pane
-            .active_tab()
-            .map(|tab| self.render_pane_view_header(tab, pane_focus, cx));
+        let view_header = if self.focus_mode {
+            None
+        } else {
+            pane.active_tab()
+                .map(|tab| self.render_pane_view_header(tab, pane_focus, cx))
+        };
         let content = if self.stacked_tabs {
             self.render_stacked_pane(pane, cx)
         } else if focused {
@@ -199,7 +204,7 @@ impl WorkspaceView {
                     this.focus_pane(pane_id, cx);
                 }),
             )
-            .child(tabs);
+            .children(tabs);
         if let Some(header) = view_header {
             container = container.child(header);
         }
@@ -683,6 +688,7 @@ impl WorkspaceView {
                                 return;
                             }
                             this.suggest_popover.clear();
+                            this.slash_popover.clear();
                             this.overlay = Overlay::EditorMenu {
                                 position: event.position,
                                 link_target: None,
@@ -755,7 +761,27 @@ impl WorkspaceView {
             .flex_1()
             .min_h(px(0.0))
             .child(content);
-        if !self.suggest_popover.is_empty() {
+        if !self.slash_popover.is_empty() {
+            viewport = viewport.child(
+                div()
+                    .absolute()
+                    .bottom(px(16.0))
+                    .left(px(32.0))
+                    .w(px(420.0))
+                    .max_w(px(420.0))
+                    .rounded(px(RADIUS_M))
+                    .overflow_hidden()
+                    .shadow_lg()
+                    .child(self.slash_popover.render(&self.theme, {
+                        let weak = cx.weak_entity();
+                        Rc::new(move |index: usize, app: &mut App| {
+                            let _ = weak.update(app, move |this: &mut Self, cx| {
+                                this.accept_slash_at(index, cx);
+                            });
+                        })
+                    })),
+            );
+        } else if !self.suggest_popover.is_empty() {
             viewport = viewport.child(
                 div()
                     .absolute()
@@ -911,7 +937,14 @@ impl WorkspaceView {
                 ViewMode::Source => "Source",
                 ViewMode::Preview => "Reading",
             });
-        div()
+        let statistics = if self.session.core_plugin_enabled("word-count") {
+            self.status_stats
+                .as_ref()
+                .map(|cached| status_statistics_labels(cached.stats))
+        } else {
+            None
+        };
+        let mut bar = div()
             .flex()
             .flex_row()
             .items_center()
@@ -924,8 +957,27 @@ impl WorkspaceView {
             .text_size(px(FONT_UI_SMALLER))
             .text_color(theme.outline)
             .child(div().text_color(theme.muted).child(self.status.clone()))
-            .child(div().flex_1())
-            .child(format!("{note_count} notes"))
+            .child(div().flex_1());
+        if let Some((words, characters, reading)) = statistics {
+            bar = bar
+                .child(words)
+                .child(div().text_color(theme.divider).child("·"))
+                .child(characters)
+                .child(div().text_color(theme.divider).child("·"))
+                .child(reading)
+                .child(div().text_color(theme.divider).child("·"));
+        }
+        if self.focus_mode {
+            bar = bar
+                .child(div().text_color(theme.primary).child("Focus"))
+                .child(div().text_color(theme.divider).child("·"));
+        }
+        if self.typewriter {
+            bar = bar
+                .child(div().text_color(theme.primary).child("Typewriter"))
+                .child(div().text_color(theme.divider).child("·"));
+        }
+        bar.child(format!("{note_count} notes"))
             .child(div().text_color(theme.divider).child("·"))
             .child(
                 div()

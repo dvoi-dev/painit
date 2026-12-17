@@ -12,6 +12,9 @@ the command palette, to switch between:
 
 Edits always go to the Markdown source. Reading view is read-only.
 
+To edit the active note in its own window beside the workspace, run **Open
+current tab in new window**; see [Popout windows](popouts.md).
+
 **Settings → Editor** records a **Default view** preference
 (`defaultViewMode`: `source` or `preview`) in `.painit/app.json`.
 
@@ -41,6 +44,47 @@ Long lines wrap to the editor width, and wrapped list items line up with their
 text. When Live Preview is off, the editor is plain Markdown with line numbers
 and indent guides if those settings are on.
 
+## Status bar counts
+
+The status bar shows the active note's word count, character count, and an
+estimated reading time at 200 words per minute. The counts describe the note
+body with YAML frontmatter excluded; the character count includes whitespace
+and Markdown syntax, and words are runs of Unicode letters and digits.
+Turning off the **Word count** core plugin hides these entries.
+
+## Slash commands
+
+Type `/` at the start of a line or after whitespace to open the slash-command
+menu. Keep typing to filter by command name or keyword, use `Up`/`Down` to
+move, and press `Enter` or `Tab` to accept. `Escape` closes the menu; a space
+or a second `/` ends the query, so `/` in ordinary prose or paths does not
+open it.
+
+The menu offers **Callout**, **Table**, **Code block**, **Math block**, **Current
+date**, **Current time**, **Footnote**, **Template**, and **Horizontal rule**.
+Accepting one replaces the typed `/query` with the generated Markdown as a
+single undo step. **Current date** and **Current time** use `dateFormat` and
+`timeFormat` from `.painit/templates.json` (defaults `YYYY-MM-DD` and `HH:mm`).
+When the **Templates** core plugin is on and `folder` in `templates.json` names
+a vault folder, typing `/template` also lists the template notes in that folder
+and inserts the chosen one with its `{{date}}`, `{{time}}`, and `{{title}}`
+placeholders expanded. **Templates: Insert current date** and **Templates:
+Insert current time** are also available in the command palette.
+
+## Focus and typewriter modes
+
+- **Focus mode** (`Ctrl+Alt+F`, or **View: Toggle focus mode** in the palette)
+  hides the activity rail, both sidebars, the tab strip, and the pane header,
+  and dims every paragraph except the one holding the caret. The status bar
+  shows a **Focus** marker while it is on.
+- **Typewriter mode** (`Ctrl+Alt+T`, or **View: Toggle typewriter mode**)
+  adds scroll padding around the note and keeps the caret's line centred in
+  the viewport as the caret moves. The status bar shows a **Typewriter**
+  marker while it is on.
+
+Both modes are independent and apply to the editor without changing the note
+file. Run the command again to turn one off.
+
 ## Right-click context menu
 
 Right-click in the editor for an Obsidian-style editing menu. It preserves an
@@ -66,6 +110,56 @@ click outside closes the menu and returns focus to the editor.
 
 Right-click in Reading view for a compact menu with **Switch to Editing view**,
 **Find in note**, and **Copy note Markdown**.
+
+## Images and attachments
+
+Paste an image from the clipboard, or drop image and other files onto the
+note, and the editor saves them into the vault and inserts an embed at the
+cursor. A pasted image is always saved as a PNG named
+`Pasted image yyyyMMddHHmmss.png` using local time; a dropped or copied file
+keeps its own name. When a name is already taken, a number is added before the
+extension (`photo 1.png`, `photo 2.png`). Several files at once become embeds
+separated by blank lines.
+
+The destination folder comes from `attachmentFolderPath` in `app.json`, which
+**Settings → Files → Attachment folder** edits:
+
+- empty or `/` saves at the vault root;
+- `./` saves next to the current note, and `./Folder` in that folder beside the
+  note;
+- any other value such as `Assets` saves in that vault-relative folder.
+
+Missing folders are created as needed. Markdown files are notes, not
+attachments, and are refused when pasted or dropped.
+
+## Note Composer
+
+The Note Composer commands are in the command palette:
+
+- **Note composer: Merge current file with another file...** picks a target
+  note (or a new name in the same folder), merges the source body into it,
+  joins the frontmatter, rewrites links that pointed at the source, deletes
+  the source, and asks for confirmation unless **Don't ask again** is set.
+  **At top** places the source body before the target body.
+- **Note composer: Extract current selection...** moves the selected text into
+  an existing or new note and leaves a link behind.
+- **Note composer: Extract this heading...** moves the heading section under
+  the caret the same way, suggesting the heading text as the note name.
+
+Extracted links follow the vault's `newLinkFormat` and `useMarkdownLinks`
+settings. The destination note opens after the command completes.
+
+## Formatting commands
+
+The catalog's formatting, paragraph, insertion, and pipe-table commands are
+available in the command palette, including headings 0–6, bold, italic,
+strikethrough, highlights and their colours, code, inline math, blockquotes,
+comments, bullet and numbered lists, task toggles, callouts, code and math
+blocks, horizontal rules, tables and their row/column/alignment actions,
+link/embed/tag insertion, indentation, line movement, paragraph deletion, and
+extra cursors. Their Obsidian default hotkeys apply while the note editor is
+focused; for example `Mod+B` toggles bold there, `Mod+I` italic, and `Mod+L`
+the checklist status.
 
 ## Smart lists and indentation
 
@@ -108,6 +202,23 @@ When `foldHeading` or `foldIndent` is on and line numbers are shown, click a
 heading or list line's gutter marker to fold its body. In Vim mode the same
 operations are available as `za` (toggle), `zM` (fold all), and `zR` (unfold
 all).
+
+## Markdown formatting and format on save
+
+**Settings → Editor** has a **Format on save** toggle (`formatOnSave` in
+`.painit/app.json`). When it is on, saving a note formats the Markdown source
+before writing it; **Editor: Format current note** in the command palette
+formats the active note immediately, and **Editor: Toggle format on save**
+flips the setting.
+
+The formatter sorts top-level frontmatter keys, refreshes an existing
+`updated` field to today's date, normalizes ATX heading spacing and closing
+hashes, converts bullet markers to `-` and ordered markers to `1.` with one
+space, collapses repeated blank lines, pads headings with a blank line,
+strips trailing whitespace (keeping intentional two-space line breaks), and
+ends the note with one newline. Text inside fenced code blocks is copied
+verbatim, a `#tag` is not turned into a heading, and malformed or
+unterminated frontmatter is left alone.
 
 ## Vim mode
 

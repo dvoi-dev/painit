@@ -19,6 +19,8 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io;
+#[cfg(not(unix))]
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -1180,6 +1182,119 @@ mod unix_fs {
         Ok(())
     }
 
+    pub(super) fn storage_write_attachment(
+        root: &Path,
+        relative: &Path,
+        bytes: &[u8],
+    ) -> Result<(), PlatformError> {
+        let Some(relative) = relative.to_str() else {
+            return Err(PlatformError::VaultPathEscape {
+                path: relative.to_path_buf(),
+            });
+        };
+        let mut parts: Vec<&str> = relative.split('/').collect();
+        let Some(file_name) = parts.pop() else {
+            return Err(PlatformError::VaultPathEscape {
+                path: PathBuf::from(relative),
+            });
+        };
+        let mut current = open(root, DIR_FLAGS, Mode::empty())
+            .map_err(|error| PlatformError::io("open vault root", &io::Error::from(error)))?;
+        let mut walked = root.to_path_buf();
+        for component in parts {
+            if component.is_empty() || component == "." || component == ".." {
+                return Err(PlatformError::VaultPathEscape {
+                    path: PathBuf::from(relative),
+                });
+            }
+            walked.push(component);
+            current = match openat(&current, component, DIR_FLAGS, Mode::empty()) {
+                Ok(directory) => directory,
+                Err(Errno::NOENT) => {
+                    match mkdirat(&current, component, Mode::from_bits_truncate(0o755)) {
+                        Ok(()) | Err(Errno::EXIST) => {}
+                        Err(error) => {
+                            return Err(PlatformError::io(
+                                "create vault attachment folder",
+                                &io::Error::from(error),
+                            ));
+                        }
+                    }
+                    openat(&current, component, DIR_FLAGS, Mode::empty())
+                        .map_err(|error| attachment_path_error(&walked, error))?
+                }
+                Err(error) => return Err(attachment_path_error(&walked, error)),
+            };
+        }
+        let target = walked.join(file_name);
+        match statat(&current, file_name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) if FileType::from_raw_mode(stat.st_mode).is_symlink() => {
+                return Err(PlatformError::VaultPathEscape { path: target });
+            }
+            Ok(_) => {
+                return Err(PlatformError::Io {
+                    context: "write vault attachment",
+                    message: format!("path `{}` already exists", target.display()),
+                });
+            }
+            Err(Errno::NOENT) => {}
+            Err(error) => {
+                return Err(PlatformError::io(
+                    "read vault attachment metadata",
+                    &io::Error::from(error),
+                ));
+            }
+        }
+        let (temporary_descriptor, temporary_name) =
+            create_temporary(&current).map_err(|error| PlatformError::Io {
+                context: "create attachment temporary file",
+                message: error.to_string(),
+            })?;
+        let mut guard = TempFileGuard {
+            parent: &current,
+            name: temporary_name,
+            armed: true,
+        };
+        let mut temporary = File::from(temporary_descriptor);
+        temporary
+            .write_all(bytes)
+            .map_err(|error| PlatformError::io("write vault attachment", &error))?;
+        temporary
+            .flush()
+            .map_err(|error| PlatformError::io("flush vault attachment", &error))?;
+        temporary
+            .sync_all()
+            .map_err(|error| PlatformError::io("sync vault attachment", &error))?;
+        drop(temporary);
+        match rename_no_replace_at(&current, guard.name.as_str(), &current, file_name) {
+            Ok(()) => guard.disarm(),
+            Err(Errno::EXIST) => {
+                return Err(PlatformError::Io {
+                    context: "write vault attachment",
+                    message: format!("path `{}` already exists", target.display()),
+                });
+            }
+            Err(error) => {
+                return Err(PlatformError::io(
+                    "persist vault attachment",
+                    &io::Error::from(error),
+                ));
+            }
+        }
+        fsync(&current)
+            .map_err(|error| PlatformError::io("sync vault attachment", &io::Error::from(error)))?;
+        Ok(())
+    }
+
+    fn attachment_path_error(path: &Path, error: Errno) -> PlatformError {
+        match error {
+            Errno::LOOP | Errno::NOTDIR | Errno::ISDIR => PlatformError::VaultPathEscape {
+                path: path.to_path_buf(),
+            },
+            other => PlatformError::io("open vault attachment folder", &io::Error::from(other)),
+        }
+    }
+
     pub(super) fn storage_remove(root: &Path, path: &NotePath) -> Result<(), VaultError> {
         let target = target_path(root, path);
         let (parent, file_name) = open_parent(root, path, DirOpenMode::ExistingOnly)?;
@@ -1700,6 +1815,111 @@ pub fn create_folder(root: &Path, relative: &str) -> Result<(), PlatformError> {
     fs::create_dir_all(&target).map_err(|error| PlatformError::io("create vault folder", &error))
 }
 
+/// Writes a non-Markdown attachment (or any non-note vault file) inside
+/// `root`, creating missing parent folders and refusing to overwrite a file
+/// that already exists.
+///
+/// The bytes go through a same-directory temporary file, `sync_all`, and a
+/// no-clobber persist, matching the crash-safety of note writes without ever
+/// replacing a user file.
+///
+/// # Errors
+///
+/// Returns [`PlatformError::VaultPathEscape`] when `relative` is empty,
+/// absolute, traverses out of the vault, or names an internal directory,
+/// and [`PlatformError::Io`] when the file already exists or cannot be
+/// written.
+pub fn write_attachment(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), PlatformError> {
+    let layout = VaultLayout::new(root)?;
+    let candidate = validate_attachment_relative(relative)?;
+    let target = layout.root().join(&candidate);
+    layout.ensure_inside(&target)?;
+    #[cfg(unix)]
+    {
+        unix_fs::storage_write_attachment(layout.root(), &candidate, bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        if let Some(parent) = candidate.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let parent = parent.to_string_lossy().replace('\\', "/");
+            create_folder(root, &parent)?;
+        }
+        match fs::symlink_metadata(&target) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    return Err(PlatformError::VaultPathEscape { path: target });
+                }
+                return Err(PlatformError::Io {
+                    context: "write vault attachment",
+                    message: format!("path `{}` already exists", target.display()),
+                });
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(PlatformError::io("read vault attachment metadata", &error));
+            }
+        }
+        let Some(parent) = target.parent() else {
+            return Err(PlatformError::VaultPathEscape { path: target });
+        };
+        let mut temporary = tempfile::Builder::new()
+            .prefix(".painit-tmp-")
+            .suffix(".tmp")
+            .tempfile_in(parent)
+            .map_err(|error| PlatformError::io("create attachment temporary file", &error))?;
+        temporary
+            .write_all(bytes)
+            .map_err(|error| PlatformError::io("write vault attachment", &error))?;
+        temporary
+            .flush()
+            .map_err(|error| PlatformError::io("flush vault attachment", &error))?;
+        temporary
+            .as_file()
+            .sync_all()
+            .map_err(|error| PlatformError::io("sync vault attachment", &error))?;
+        temporary
+            .persist_noclobber(&target)
+            .map_err(|error| PlatformError::io("persist vault attachment", &error.error))?;
+        Ok(())
+    }
+}
+
+/// Copies an existing local file into `root` at `relative`, refusing to
+/// overwrite an existing target.
+///
+/// # Errors
+///
+/// Returns [`PlatformError::VaultPathEscape`] for an invalid target path and
+/// [`PlatformError::Io`] when `source` cannot be read or the target cannot be
+/// written.
+pub fn copy_attachment(root: &Path, source: &Path, relative: &str) -> Result<(), PlatformError> {
+    let bytes =
+        fs::read(source).map_err(|error| PlatformError::io("read source attachment", &error))?;
+    write_attachment(root, relative, &bytes)
+}
+
+fn validate_attachment_relative(relative: &str) -> Result<PathBuf, PlatformError> {
+    let normalized = relative.replace('\\', "/");
+    let candidate = Path::new(&normalized);
+    if normalized.is_empty()
+        || candidate.is_absolute()
+        || candidate
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        || candidate.components().any(|component| {
+            matches!(component, std::path::Component::Normal(segment)
+                if segment.to_str().is_some_and(is_internal_directory_name))
+        })
+    {
+        return Err(PlatformError::VaultPathEscape {
+            path: candidate.to_path_buf(),
+        });
+    }
+    Ok(candidate.to_path_buf())
+}
+
 fn validate_folder_relative(relative: &str) -> Result<&Path, PlatformError> {
     let candidate = Path::new(relative);
     if relative.is_empty()
@@ -1826,7 +2046,11 @@ mod tests {
 
     #[cfg(unix)]
     use super::FileDiagnosticKind;
-    use super::{FsVault, VaultLayout, create_folder, delete_folder, rename_folder};
+    use super::{
+        FsVault, VaultLayout, copy_attachment, create_folder, delete_folder, rename_folder,
+        write_attachment,
+    };
+    use crate::error::PlatformError;
 
     fn note(path: &str) -> NotePath {
         NotePath::parse(path).expect("test note path should parse")
@@ -2242,5 +2466,52 @@ mod tests {
             assert_eq!(scanned.len(), expected_notes.len());
             assert_eq!(attachments, first.attachments());
         }
+    }
+
+    #[test]
+    fn attachments_write_without_overwriting_and_stay_inside_the_vault() {
+        let directory = TempDir::new().expect("temporary vault");
+        let root = directory.path();
+        write_attachment(root, "Assets/diagram.png", b"png bytes").expect("attachment write");
+        assert_eq!(
+            fs::read(root.join("Assets/diagram.png")).expect("written attachment"),
+            b"png bytes"
+        );
+        assert!(
+            write_attachment(root, "Assets/diagram.png", b"replacement").is_err(),
+            "an existing attachment must not be overwritten"
+        );
+        assert!(matches!(
+            write_attachment(root, "../outside.png", b"x"),
+            Err(PlatformError::VaultPathEscape { .. })
+        ));
+        assert!(matches!(
+            write_attachment(root, ".painit/hidden.png", b"x"),
+            Err(PlatformError::VaultPathEscape { .. })
+        ));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            fs::create_dir(root.join("Real")).expect("real folder");
+            symlink(root.join("Real"), root.join("Linked")).expect("symlink parent");
+            assert!(matches!(
+                write_attachment(root, "Linked/hidden.png", b"x"),
+                Err(PlatformError::VaultPathEscape { .. })
+            ));
+            assert!(
+                fs::symlink_metadata(root.join("Real/hidden.png")).is_err(),
+                "a symlinked parent must not receive the attachment"
+            );
+        }
+
+        let outside = TempDir::new().expect("outside directory");
+        let source = outside.path().join("photo.png");
+        fs::write(&source, b"photo").expect("source file");
+        copy_attachment(root, &source, "Assets/photo 1.png").expect("attachment copy");
+        assert_eq!(
+            fs::read(root.join("Assets/photo 1.png")).expect("copied attachment"),
+            b"photo"
+        );
     }
 }

@@ -60,9 +60,10 @@ The main window is built around a tab strip:
 - **Left sidebar:** Files, Search, Tags, and Bookmarks panes.
 - **Editor area:** one or more tabs; tabs can be split right or down into
   panes.
-- **Right sidebar:** Outline, Backlinks, Outgoing links, and Properties panes
-  for the active note, plus Plugins when a plugin adds a panel.
-- **Status bar:** the current vault, save state, and short messages.
+- **Right sidebar:** Outline, Backlinks, Outgoing links, Properties, and
+  Footnotes panes for the active note, plus Plugins when a plugin adds a panel.
+- **Status bar:** the current vault, save state, short messages, word and
+  character counts, estimated reading time, and the active view.
 
 Drag the inner edge of a sidebar to resize it. Right-click a note or folder in
 the **Files** pane to create, rename, or delete it; the new name is typed
@@ -103,6 +104,7 @@ model are preserved when it saves.
 | `zk-prefixer.json` | Unique note prefix settings |
 | `file-recovery.json` | Local snapshot interval and retention |
 | `workspaces.json` | Saved workspace layouts |
+| `templates.json` | Template folder (`folder`), `dateFormat`, and `timeFormat` |
 
 Derived index caches live outside the vault in your OS cache directory so `.painit/` stays clean for Git and file sync; deleting the cache directory is safe because painit rebuilds it automatically on the next open.
 

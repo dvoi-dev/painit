@@ -1,6 +1,42 @@
 use super::*;
 
 impl WorkspaceView {
+    pub(super) fn editor_command_action(
+        &mut self,
+        action: &EditorCommandAction,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.execute_editor_command(action.command, cx);
+    }
+
+    pub(super) fn merge_file_action(
+        &mut self,
+        _: &MergeFile,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_composer_merge(cx);
+    }
+
+    pub(super) fn extract_selection_action(
+        &mut self,
+        _: &ExtractSelection,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_composer_extract_selection(cx);
+    }
+
+    pub(super) fn extract_heading_action(
+        &mut self,
+        _: &ExtractHeading,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_composer_extract_heading(cx);
+    }
+
     pub(super) fn flush_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.pending_focus.take() else {
             return;
@@ -13,6 +49,7 @@ impl WorkspaceView {
             FocusTarget::Dialog => self.dialog_input.read(cx).focus_handle(cx),
             FocusTarget::InlineRename => self.inline_rename_input.read(cx).focus_handle(cx),
             FocusTarget::Search => self.search_input.read(cx).focus_handle(cx),
+            FocusTarget::VaultReplace => self.vault_replace_input.read(cx).focus_handle(cx),
             FocusTarget::Find => self.find_input.read(cx).focus_handle(cx),
             FocusTarget::Replace => self.replace_input.read(cx).focus_handle(cx),
             FocusTarget::Settings => self.settings_focus.clone(),
@@ -111,10 +148,12 @@ impl WorkspaceView {
         let file_tree_hidden = !self.left_visible || self.sidebar_tab != SidebarTab::Files;
         let search_hidden = !self.left_visible || self.sidebar_tab != SidebarTab::Search;
         let search_focus = self.search_input.read(cx).focus_handle(cx);
+        let vault_replace_focus = self.vault_replace_input.read(cx).focus_handle(cx);
         let tags_hidden = !self.left_visible || self.sidebar_tab != SidebarTab::Tags;
         let backlinks_hidden = !self.right_visible || self.note_pane != NotePane::Backlinks;
         if (file_tree_hidden && focused == self.file_tree_focus)
             || (search_hidden && focused == search_focus)
+            || (search_hidden && focused == vault_replace_focus)
             || (tags_hidden && focused == self.tag_list_focus)
             || (backlinks_hidden && focused == self.backlink_list_focus)
         {
@@ -284,6 +323,12 @@ impl WorkspaceView {
             }
             self.overlay = Overlay::None;
             self.pending_focus = Some(self.note_focus_target());
+            cx.notify();
+            return;
+        }
+        if !self.slash_popover.is_empty() || !self.suggest_popover.is_empty() {
+            self.slash_popover.clear();
+            self.suggest_popover.clear();
             cx.notify();
         }
     }
@@ -703,8 +748,18 @@ impl WorkspaceView {
         Some((line, line_start, cursor.saturating_sub(line_start)))
     }
 
-    /// Recomputes the `[[`, `![[` or `#` suggestion list for the caret.
+    /// Recomputes the `/` slash menu, or the `[[`, `![[` or `#` suggestion
+    /// list, for the caret.
     pub(super) fn refresh_suggestions(&mut self, cx: &Context<Self>) {
+        if let Some((line, _, column)) = self.suggest_line(cx)
+            && let Some(triggered) = painit_core::slash::trigger(&line, column)
+        {
+            let rows = self.slash_rows(triggered.query);
+            self.slash_popover.set_rows(rows);
+            self.suggest_popover.clear();
+            return;
+        }
+        self.slash_popover.clear();
         match self.compute_suggestions(cx) {
             Some(next) => self.suggest_popover.set_rows(next),
             None => self.suggest_popover.clear(),
@@ -737,6 +792,10 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if self.block_for_overlay(cx) {
+            return;
+        }
+        if !self.slash_popover.is_empty() {
+            self.accept_slash_at(self.slash_popover.selected(), cx);
             return;
         }
         if self.suggest_popover.is_empty() {
@@ -812,6 +871,15 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.slash_popover.is_empty() {
+            let delta = match step {
+                SuggestionStep::Up => -1,
+                SuggestionStep::Down => 1,
+            };
+            self.slash_popover.select(delta);
+            cx.notify();
+            return;
+        }
         if self.suggest_popover.is_empty() {
             // The Editor-scoped bindings shadow the text area's MoveUp/MoveDown
             // bindings, so dispatch the real actions: they skip folded lines

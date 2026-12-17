@@ -14,6 +14,8 @@ pub mod attachment;
 pub mod clipboard;
 pub mod html;
 
-pub use attachment::{Civil, Incoming, joined_embeds, saved_name, split_name};
+pub use attachment::{
+    Civil, Incoming, folder_for, joined_embeds, saved_name, split_name, unique_name,
+};
 pub use clipboard::{ByteOrder, decode_text, uri_list_paths};
 pub use html::to_markdown;

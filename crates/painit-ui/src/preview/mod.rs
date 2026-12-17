@@ -131,6 +131,127 @@ impl ParsedMarkdown {
     pub fn blocks(&self) -> &[MarkdownBlock] {
         &self.blocks
     }
+
+    /// Returns the footnote definitions in the note, numbered by first
+    /// reference, with their text flattened to one line.
+    #[must_use]
+    pub fn footnote_summaries(&self) -> Vec<FootnoteSummary> {
+        let mut summaries = Vec::new();
+        collect_footnotes(&self.blocks, &mut summaries);
+        summaries.sort_by_key(|summary| summary.number);
+        summaries
+    }
+}
+
+/// One footnote as the footnotes sidebar lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FootnoteSummary {
+    /// Number assigned by first reference.
+    pub number: usize,
+    /// The `[^label]` label.
+    pub label: String,
+    /// One-based source line of the definition.
+    pub line: u32,
+    /// Definition text with block and inline markup flattened to one line.
+    pub text: String,
+}
+
+/// Collects footnote summaries from `blocks`, descending into callouts.
+fn collect_footnotes(blocks: &[MarkdownBlock], out: &mut Vec<FootnoteSummary>) {
+    for block in blocks {
+        match block {
+            MarkdownBlock::Footnotes { notes } => {
+                for note in notes {
+                    out.push(FootnoteSummary {
+                        number: note.number,
+                        label: note.label.clone(),
+                        line: note.line,
+                        text: collapse_whitespace(&blocks_text(&note.blocks)),
+                    });
+                }
+            }
+            MarkdownBlock::Callout { blocks, .. } => collect_footnotes(blocks, out),
+            _ => {}
+        }
+    }
+}
+
+/// Flattens a block sequence into plain text for a one-line summary.
+fn blocks_text(blocks: &[MarkdownBlock]) -> String {
+    let mut parts = Vec::new();
+    for block in blocks {
+        let text = match block {
+            MarkdownBlock::Blank
+            | MarkdownBlock::HorizontalRule
+            | MarkdownBlock::Footnotes { .. } => String::new(),
+            MarkdownBlock::Math { tex } => tex.clone(),
+            MarkdownBlock::Heading { inlines, .. }
+            | MarkdownBlock::Blockquote { inlines }
+            | MarkdownBlock::Paragraph { inlines } => inlines_text(inlines),
+            MarkdownBlock::CodeBlock { lines, .. } => lines.join(" "),
+            MarkdownBlock::Callout { title, blocks, .. } => {
+                let body = blocks_text(blocks);
+                if title.is_empty() {
+                    body
+                } else if body.is_empty() {
+                    title.clone()
+                } else {
+                    format!("{title} {body}")
+                }
+            }
+            MarkdownBlock::Table { header, rows, .. } => header
+                .iter()
+                .chain(rows.iter().flatten())
+                .map(|cell| inlines_text(cell))
+                .collect::<Vec<_>>()
+                .join(" "),
+            MarkdownBlock::Embed(embed) => {
+                embed.label.clone().unwrap_or_else(|| embed.target.clone())
+            }
+            MarkdownBlock::List { items } => items
+                .iter()
+                .map(|item| inlines_text(&item.inlines))
+                .collect::<Vec<_>>()
+                .join(" "),
+        };
+        if !text.trim().is_empty() {
+            parts.push(text);
+        }
+    }
+    parts.join(" ")
+}
+
+/// Flattens inline spans into their visible text.
+fn inlines_text(inlines: &[InlineSpan]) -> String {
+    inlines
+        .iter()
+        .map(|span| match span {
+            InlineSpan::Text(text)
+            | InlineSpan::Code(text)
+            | InlineSpan::Bold(text)
+            | InlineSpan::Italic(text)
+            | InlineSpan::Strike(text)
+            | InlineSpan::Tag(text)
+            | InlineSpan::BlockRef(text)
+            | InlineSpan::Highlight { text, .. }
+            | InlineSpan::Math { tex: text, .. }
+            | InlineSpan::Link { text, .. } => text.clone(),
+            InlineSpan::WikiLink { target, label } => {
+                if label.is_empty() {
+                    target.clone()
+                } else {
+                    label.clone()
+                }
+            }
+            InlineSpan::Embed(embed) => embed.label.clone().unwrap_or_else(|| embed.target.clone()),
+            InlineSpan::FootnoteRef { number, .. } => format!("[{number}]"),
+        })
+        .collect::<String>()
+}
+
+/// Collapses runs of whitespace into single spaces and trims the ends.
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// One top-level Markdown block in [`ParsedMarkdown`].
@@ -275,6 +396,8 @@ pub struct Footnote {
     pub number: usize,
     /// The `[^label]` label.
     pub label: String,
+    /// One-based source line of the definition.
+    pub line: u32,
     /// The definition's blocks.
     pub blocks: Vec<MarkdownBlock>,
 }

@@ -230,3 +230,6 @@ webviewer:zoom-reset	Web viewer: Reset zoom
 webviewer:zoom-out	Web viewer: Zoom out
 webviewer:search	Web viewer: Search the web
 webviewer:save-to-vault	Web viewer: Save to vault
+editor:format-note	Editor: Format current note
+editor:toggle-format-on-save	Editor: Toggle format on save
+global-search:open-replace	Search: Replace in vault

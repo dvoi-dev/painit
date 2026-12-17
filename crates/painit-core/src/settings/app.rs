@@ -143,6 +143,13 @@ pub struct AppConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub focus_new_tab: Option<bool>,
+    /// Whether saving a note formats it with the Markdown linter rules.
+    #[serde(
+        default,
+        rename = "formatOnSave",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub format_on_save: Option<bool>,
     // Files and links
     /// Whether deleting a file asks for confirmation.
     #[serde(
@@ -379,6 +386,16 @@ mod tests {
         assert_eq!(pdf.include_name, Some(true));
         assert_eq!(pdf.page_size.as_deref(), Some("A4"));
         assert_eq!(pdf.margin.as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn format_on_save_round_trips_through_app_json() {
+        let config: AppConfig = parse_config(r#"{"formatOnSave":true}"#).unwrap();
+        assert_eq!(config.format_on_save, Some(true));
+        assert_eq!(
+            serde_json::to_value(&config).unwrap(),
+            serde_json::json!({"formatOnSave": true})
+        );
     }
 
     #[test]

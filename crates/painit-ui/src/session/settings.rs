@@ -17,6 +17,20 @@ impl Session {
         &self.commands
     }
 
+    /// Whether the core plugin `id` is enabled, using the fresh-vault default
+    /// when `core-plugins.json` does not mention it.
+    #[must_use]
+    pub fn core_plugin_enabled(&self, id: &str) -> bool {
+        let plugins = self
+            .vault
+            .as_ref()
+            .and_then(|context| context.settings.core_plugins.as_ref());
+        CORE_PLUGINS
+            .iter()
+            .find(|plugin| plugin.id == id)
+            .is_some_and(|plugin| CorePlugins::is_enabled_or_default(plugins, plugin))
+    }
+
     /// Rebuilds the command registry after the settings change.
     pub(super) fn rebuild_commands(&mut self) {
         let hotkeys = self

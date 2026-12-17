@@ -67,6 +67,97 @@ pub fn split_name(name: &str) -> (String, String) {
     }
 }
 
+/// Returns the vault-relative folder attachments are saved in for the
+/// configured `attachmentFolderPath` and the note receiving them.
+///
+/// Obsidian's three forms are accepted: an empty value or `/` is the vault
+/// root, a value starting with `./` is resolved next to the current note (and
+/// `./` alone is the note's own folder), and any other value is a vault-relative
+/// folder. Paths that would escape the vault are treated as the vault root.
+#[must_use]
+pub fn folder_for(config: Option<&str>, note_path: &str) -> String {
+    let configured = config.unwrap_or_default().trim().replace('\\', "/");
+    if configured.is_empty() || configured == "/" {
+        return String::new();
+    }
+    let note_parent = note_path
+        .rsplit_once('/')
+        .map_or("", |(parent, _)| parent)
+        .trim_matches('/');
+    if let Some(rest) = configured.strip_prefix("./") {
+        let rest = normalize_folder(rest);
+        if contains_parent(&rest) {
+            return String::new();
+        }
+        if rest.is_empty() {
+            return normalize_folder(note_parent);
+        }
+        return join_folder(note_parent, &rest);
+    }
+    let normalized = normalize_folder(configured.trim_start_matches('/'));
+    if contains_parent(&normalized) {
+        return String::new();
+    }
+    normalized
+}
+
+/// Returns a file name under `stem`/`extension` that no candidate in `taken`
+/// already uses.
+///
+/// Names go `photo.png`, then `photo 1.png`, `photo 2.png`, and so on,
+/// numbering before the extension. A stem with no extension stays bare.
+#[must_use]
+pub fn unique_name(stem: &str, extension: &str, mut taken: impl FnMut(&str) -> bool) -> String {
+    let compose = |suffix: Option<usize>| {
+        let mut name = stem.to_owned();
+        if let Some(suffix) = suffix {
+            name.push(' ');
+            name.push_str(&suffix.to_string());
+        }
+        if !extension.is_empty() {
+            name.push('.');
+            name.push_str(extension);
+        }
+        name
+    };
+    let first = compose(None);
+    if !taken(&first) {
+        return first;
+    }
+    let mut number = 1_usize;
+    loop {
+        let candidate = compose(Some(number));
+        if !taken(&candidate) {
+            return candidate;
+        }
+        number = number.saturating_add(1);
+    }
+}
+
+/// Collapses repeated and leading/trailing `/` separators, dropping `.` parts.
+fn normalize_folder(folder: &str) -> String {
+    folder
+        .split('/')
+        .map(str::trim)
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn contains_parent(folder: &str) -> bool {
+    folder.split('/').any(|part| part == "..")
+}
+
+fn join_folder(parent: &str, child: &str) -> String {
+    if parent.is_empty() {
+        child.to_owned()
+    } else if child.is_empty() {
+        parent.to_owned()
+    } else {
+        format!("{parent}/{child}")
+    }
+}
+
 /// Returns the text a paste or a drop of several attachments writes: their
 /// embeds in order, a blank line between two.
 #[must_use]
@@ -80,7 +171,10 @@ pub fn joined_embeds<S: AsRef<str>>(embeds: &[S]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Civil, Incoming, joined_embeds, pasted_image_stem, saved_name, split_name};
+    use super::{
+        Civil, Incoming, folder_for, joined_embeds, pasted_image_stem, saved_name, split_name,
+        unique_name,
+    };
 
     const AT: Civil = Civil {
         year: 2026,
@@ -135,5 +229,53 @@ mod tests {
         );
         assert_eq!(joined_embeds(&["![[one.png]]"]), "![[one.png]]");
         assert_eq!(joined_embeds::<&str>(&[]), "");
+    }
+
+    #[test]
+    fn the_attachment_folder_follows_obsidians_three_forms() {
+        assert_eq!(folder_for(None, "notes/one.md"), "");
+        assert_eq!(folder_for(Some(""), "notes/one.md"), "");
+        assert_eq!(folder_for(Some("/"), "notes/one.md"), "");
+        assert_eq!(folder_for(Some("Assets"), "notes/one.md"), "Assets");
+        assert_eq!(folder_for(Some("/Assets/"), "notes/one.md"), "Assets");
+        assert_eq!(
+            folder_for(Some("Assets/Pictures"), "notes/one.md"),
+            "Assets/Pictures"
+        );
+        assert_eq!(folder_for(Some("./"), "notes/one.md"), "notes");
+        assert_eq!(folder_for(Some("./"), "one.md"), "");
+        assert_eq!(
+            folder_for(Some("./Attachments"), "notes/one.md"),
+            "notes/Attachments"
+        );
+        assert_eq!(folder_for(Some("./Attachments"), "one.md"), "Attachments");
+        assert_eq!(folder_for(Some("../outside"), "notes/one.md"), "");
+        assert_eq!(folder_for(Some("Assets/../outside"), "notes/one.md"), "");
+        assert_eq!(folder_for(Some("./../outside"), "notes/one.md"), "");
+        assert_eq!(
+            folder_for(Some("./Attachments/../outside"), "notes/one.md"),
+            ""
+        );
+    }
+
+    #[test]
+    fn a_taken_name_is_numbered_before_its_extension() {
+        let taken = ["photo.png", "photo 1.png", "notes.txt", "notes 1.txt"];
+        assert_eq!(
+            unique_name("photo", "png", |name| taken.contains(&name)),
+            "photo 2.png"
+        );
+        assert_eq!(
+            unique_name("notes", "txt", |name| taken.contains(&name)),
+            "notes 2.txt"
+        );
+        assert_eq!(
+            unique_name("fresh", "png", |name| taken.contains(&name)),
+            "fresh.png"
+        );
+        assert_eq!(
+            unique_name("README", "", |name| name == "README"),
+            "README 1"
+        );
     }
 }

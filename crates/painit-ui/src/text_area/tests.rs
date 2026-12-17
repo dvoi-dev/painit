@@ -1,8 +1,8 @@
 use super::buffer::{LineSlotCache, TextBuffer};
 use super::{
-    EditKind, EditOutcome, InputMode, PasteMode, TextAreaHistory, compute_vertical_reveal_offset,
-    normalize_for_mode, paste_replacement, should_move_caret_on_context_click,
-    utf8_to_utf16_offset, utf16_to_utf8_offset,
+    EditKind, EditOutcome, InputMode, PasteMode, TextAreaHistory, compute_typewriter_offset,
+    compute_vertical_reveal_offset, normalize_for_mode, paste_replacement,
+    should_move_caret_on_context_click, utf8_to_utf16_offset, utf16_to_utf8_offset,
 };
 use gpui::px;
 use painit_core::text::{MAX_UNDO_BYTES, MAX_UNDO_STEPS, Pairing};
@@ -146,6 +146,30 @@ fn reveal_uses_gpui_negative_scroll_offsets() {
     // Content shorter than viewport: no scroll.
     assert_eq!(
         compute_vertical_reveal_offset(px(0.0), px(20.0), px(200.0), px(0.0), px(100.0)),
+        None
+    );
+}
+
+#[test]
+fn typewriter_mode_centres_the_caret_row_and_clamps() {
+    // Centre row: caret at 300, 20 high, viewport 100 -> top = 300 + 10 - 50 = 260.
+    assert_eq!(
+        compute_typewriter_offset(px(300.0), px(20.0), px(100.0), px(1000.0)),
+        Some(px(-260.0))
+    );
+    // Near the top: never scrolls above the start of the document.
+    assert_eq!(
+        compute_typewriter_offset(px(10.0), px(20.0), px(100.0), px(1000.0)),
+        Some(px(0.0))
+    );
+    // Near the end: clamps to the last possible scroll position.
+    assert_eq!(
+        compute_typewriter_offset(px(980.0), px(20.0), px(100.0), px(1000.0)),
+        Some(px(-900.0))
+    );
+    // Nothing to scroll.
+    assert_eq!(
+        compute_typewriter_offset(px(10.0), px(20.0), px(200.0), px(100.0)),
         None
     );
 }

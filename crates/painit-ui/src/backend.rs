@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use painit_core::settings::{
     AppConfig, AppearanceConfig, Bookmarks, CorePlugins, DailyNotesConfig, FileRecoveryConfig,
-    Hotkeys, Workspaces, ZkPrefixerConfig,
+    Hotkeys, TemplatesConfig, Workspaces, ZkPrefixerConfig,
 };
 use painit_core::{
     CapabilitySet, CommandId, ContentDigest, IndexCacheSnapshot, NoteContent, NoteFileMetadata,
@@ -45,6 +45,8 @@ pub struct VaultSettings {
     pub file_recovery: Option<FileRecoveryConfig>,
     /// `workspaces.json`, or `None` when the file is absent.
     pub workspaces: Option<Workspaces>,
+    /// `templates.json`, or `None` when the file is absent.
+    pub templates: Option<TemplatesConfig>,
     /// Non-fatal configuration diagnostics, one per unreadable document.
     pub diagnostics: Vec<String>,
 }
@@ -85,6 +87,12 @@ impl VaultSettings {
     #[must_use]
     pub fn workspaces(&self) -> Workspaces {
         self.workspaces.clone().unwrap_or_default()
+    }
+
+    /// The Templates plugin options, or Obsidian's defaults when the file is absent.
+    #[must_use]
+    pub fn templates(&self) -> TemplatesConfig {
+        self.templates.clone().unwrap_or_default()
     }
 
     /// Returns the configured base font size in pixels, when present.
@@ -617,6 +625,41 @@ pub trait UiBackend: Send + Sync + 'static {
         path: &NotePath,
         content: &NoteContent,
     ) -> Result<ContentDigest, BackendError>;
+
+    /// Writes an attachment file into the open vault without overwriting an
+    /// existing file, creating any missing attachment folders.
+    ///
+    /// The default accepts the write without persisting anything, so read-only
+    /// test backends keep working.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the path is invalid, the target already
+    /// exists, or the write fails.
+    fn write_attachment(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _bytes: &[u8],
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    /// Copies a local file into the open vault as an attachment without
+    /// overwriting an existing file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the source cannot be read, the path is
+    /// invalid, the target already exists, or the write fails.
+    fn copy_attachment(
+        &self,
+        _root: &Path,
+        _source: &Path,
+        _path: &str,
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
 
     /// Renames a note without overwriting an existing target.
     ///

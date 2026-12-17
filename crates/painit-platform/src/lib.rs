@@ -28,8 +28,8 @@ pub use desktop_env::{
 };
 pub use error::PlatformError;
 pub use fs_vault::{
-    FileDiagnostic, FileDiagnosticKind, FsVault, ScanReport, VaultLayout, create_folder,
-    delete_folder, rename_folder,
+    FileDiagnostic, FileDiagnosticKind, FsVault, ScanReport, VaultLayout, copy_attachment,
+    create_folder, delete_folder, rename_folder, write_attachment,
 };
 pub use index_cache::IndexCacheStore;
 pub use paths::PlatformPaths;
@@ -42,6 +42,7 @@ pub use vault_config::{
     VaultConfig, load_app_config, load_community_plugins, load_vault_config, write_app_config,
     write_appearance_config, write_bookmarks_config, write_community_plugins,
     write_core_plugins_config, write_daily_notes_config, write_file_recovery_config,
-    write_hotkeys_config, write_vault_config, write_workspaces_config, write_zk_prefixer_config,
+    write_hotkeys_config, write_templates_config, write_vault_config, write_workspaces_config,
+    write_zk_prefixer_config,
 };
 pub use watcher::{VaultWatcher, WatcherOptions};

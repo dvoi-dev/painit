@@ -13,14 +13,15 @@ use gpui::{
     HighlightStyle, IntoElement, ParentElement, SharedString, Styled, StyledText, Subscription,
     Task, Window, actions, div, prelude::*, px, rgba, uniform_list,
 };
+use painit_core::composer::Placement;
 use painit_core::suggest::{
     self, Accept as SuggestAcceptKind, LinkFormat, Options as SuggestOptions, Suggestion,
     Vault as SuggestVault,
 };
 use painit_core::{
-    Backlink, CommandId, DeclarativeUiNode, FullTextQuery, NoteId, NotePath, Pane, PaneId,
-    PaneNode, PluginId, ResyncRequirement, SearchField, SearchResult, SplitAxis, Tab, TabDirection,
-    TabId, UiEvent, UiPanel, VaultChangeBatch, ViewMode, Workspace,
+    Backlink, CaseSensitivity, CommandId, DeclarativeUiNode, FullTextQuery, NoteId, NotePath, Pane,
+    PaneId, PaneNode, PluginId, ResyncRequirement, SearchField, SearchResult, SplitAxis, Tab,
+    TabDirection, TabId, UiEvent, UiPanel, VaultChangeBatch, ViewMode, Workspace,
 };
 use serde_json::{Value, json};
 
@@ -32,13 +33,14 @@ use crate::panes::{
     outline, property_rows, tag_tree, unlinked_incoming, unlinked_outgoing,
 };
 use crate::preview::{
-    EmbedResolver, LinkHandler, ParsedMarkdown, parse_markdown, render_parsed_markdown_scaled,
-    render_parsed_markdown_with,
+    EmbedResolver, FootnoteSummary, LinkHandler, ParsedMarkdown, parse_markdown,
+    render_parsed_markdown_scaled, render_parsed_markdown_with,
 };
 use crate::session::{
     ConflictKind, ConflictNotice, ConflictResolution, SaveMode, SaveOutcome, Session, SessionError,
     VaultCacheKey, VaultSnapshot, load_vault,
 };
+use crate::slash_popover::SlashPopover;
 use crate::suggest_popover::SuggestPopover;
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent, TextAreaHistory};
 use crate::theme::{
@@ -47,8 +49,11 @@ use crate::theme::{
     SIDEBAR_WIDTH, SUBHEADER_HEIGHT, TAB_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TREE_INDENT, Theme,
 };
 
+mod attachments;
 mod click_actions;
+mod composer_actions;
 mod dialog_actions;
+mod editor_commands;
 mod editor_menu;
 mod helpers;
 mod keybinding_actions;
@@ -56,6 +61,7 @@ mod note_actions;
 mod overlays;
 mod palette_actions;
 mod plugin_actions;
+mod popout_actions;
 mod settings;
 mod shell;
 mod sidebar_bookmarks;
@@ -63,6 +69,7 @@ mod sidebar_cache;
 mod sidebar_chrome;
 mod sidebar_file_tree;
 mod sidebar_note_panes;
+mod slash_actions;
 mod tab_actions;
 mod vault_actions;
 
@@ -78,8 +85,10 @@ use helpers::{
     rank_command_entries, recovery_time, remap_folder_entry, remap_folder_note_id, remap_note_map,
     resolve_bookmark_target, resolve_file_selection, resolve_inline_folder_target,
     restore_workspace_node, search_field_label, single_line_input_colors, stamp_from,
-    step_list_selection, subpath_line, workspace_node_value,
+    status_statistics_labels, step_list_selection, subpath_line, workspace_node_value,
 };
+
+pub(crate) use editor_commands::{EditorCommand, editor_command_for};
 
 actions!(
     painit_workspace,
@@ -115,8 +124,16 @@ actions!(
         ShowTags,
         ShowProperties,
         ShowBookmarks,
+        ShowFootnotes,
+        ToggleFocusMode,
+        ToggleTypewriterMode,
+        InsertCurrentDate,
+        InsertCurrentTime,
         OpenGraph,
         RenameActiveNote,
+        MergeFile,
+        ExtractSelection,
+        ExtractHeading,
         TogglePlugins,
         ConflictReload,
         ConflictKeepLocal,
@@ -144,6 +161,14 @@ actions!(
         GotoTab8,
     ]
 );
+
+/// A catalog editor formatting command triggered from a hotkey or the palette.
+#[derive(Clone, PartialEq, Eq, Debug, gpui::Action)]
+#[action(namespace = painit_workspace, no_json)]
+pub(crate) struct EditorCommandAction {
+    /// The mapped editor operation.
+    pub(crate) command: EditorCommand,
+}
 
 /// Window startup options owned by the composition root.
 #[derive(Clone, Default)]
@@ -180,6 +205,7 @@ enum NotePane {
     Backlinks,
     Outgoing,
     Properties,
+    Footnotes,
     Plugins,
 }
 
@@ -190,6 +216,7 @@ impl NotePane {
             Self::Backlinks => "Backlinks",
             Self::Outgoing => "Outgoing links",
             Self::Properties => "Properties",
+            Self::Footnotes => "Footnotes",
             Self::Plugins => "Plugins",
         }
     }
@@ -358,10 +385,11 @@ enum AppToggle {
     AlwaysUpdateLinks,
     UseMarkdownLinks,
     ShowUnsupportedFiles,
+    FormatOnSave,
 }
 
 impl AppToggle {
-    const EDITOR: [Self; 14] = [
+    const EDITOR: [Self; 15] = [
         Self::AutoPairBrackets,
         Self::AutoPairMarkdown,
         Self::SmartIndentList,
@@ -376,6 +404,7 @@ impl AppToggle {
         Self::RightToLeft,
         Self::LivePreview,
         Self::FocusNewTab,
+        Self::FormatOnSave,
     ];
 
     const FILES: [Self; 4] = [
@@ -405,6 +434,7 @@ impl AppToggle {
             Self::AlwaysUpdateLinks => "Update links on rename",
             Self::UseMarkdownLinks => "Use Markdown links",
             Self::ShowUnsupportedFiles => "Show unsupported files",
+            Self::FormatOnSave => "Format on save",
         }
     }
 
@@ -428,6 +458,7 @@ impl AppToggle {
             Self::AlwaysUpdateLinks => app.always_update_links.unwrap_or(true),
             Self::UseMarkdownLinks => app.use_markdown_links.unwrap_or(false),
             Self::ShowUnsupportedFiles => app.show_unsupported_files.unwrap_or(false),
+            Self::FormatOnSave => app.format_on_save.unwrap_or(false),
         }
     }
 
@@ -452,6 +483,7 @@ impl AppToggle {
             Self::AlwaysUpdateLinks => app.always_update_links = Some(enabled),
             Self::UseMarkdownLinks => app.use_markdown_links = Some(enabled),
             Self::ShowUnsupportedFiles => app.show_unsupported_files = Some(enabled),
+            Self::FormatOnSave => app.format_on_save = Some(enabled),
         }
     }
 }
@@ -548,17 +580,22 @@ enum SettingText {
     UniqueFormat,
     UniqueFolder,
     UniqueTemplate,
+    NewNoteFolder,
+    AttachmentFolder,
 }
 
 impl SettingText {
     const DAILY: [Self; 3] = [Self::DailyFormat, Self::DailyFolder, Self::DailyTemplate];
     const UNIQUE: [Self; 3] = [Self::UniqueFormat, Self::UniqueFolder, Self::UniqueTemplate];
+    const FILES: [Self; 2] = [Self::NewNoteFolder, Self::AttachmentFolder];
     const fn label(self) -> &'static str {
         match self {
             Self::DailyFormat => "Date format",
             Self::DailyFolder | Self::UniqueFolder => "New file location",
             Self::UniqueFormat => "Unique prefix format",
             Self::DailyTemplate | Self::UniqueTemplate => "Template file location",
+            Self::NewNoteFolder => "New note folder",
+            Self::AttachmentFolder => "Attachment folder",
         }
     }
 
@@ -570,6 +607,16 @@ impl SettingText {
             Self::UniqueFormat => settings.zk_prefixer().format().to_owned(),
             Self::UniqueFolder => settings.zk_prefixer().folder().to_owned(),
             Self::UniqueTemplate => settings.zk_prefixer().template().to_owned(),
+            Self::NewNoteFolder => settings
+                .app
+                .new_file_folder_path
+                .clone()
+                .unwrap_or_default(),
+            Self::AttachmentFolder => settings
+                .app
+                .attachment_folder_path
+                .clone()
+                .unwrap_or_default(),
         }
     }
 
@@ -604,6 +651,12 @@ impl SettingText {
                 let mut config = settings.zk_prefixer();
                 config.template = Some(value);
                 settings.zk_prefixer = Some(config);
+            }
+            Self::NewNoteFolder => {
+                settings.app.new_file_folder_path = (!value.trim().is_empty()).then_some(value);
+            }
+            Self::AttachmentFolder => {
+                settings.app.attachment_folder_path = (!value.trim().is_empty()).then_some(value);
             }
         }
     }
@@ -651,6 +704,34 @@ enum Overlay {
     Recovery,
     Slides,
     Help,
+    Composer(ComposerPrompt),
+}
+
+/// Interactive state of a Note Composer prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ComposerPrompt {
+    /// Choosing the target note to merge into or extract into.
+    Pick(ComposerPick),
+    /// Confirming a merge that deletes the source note.
+    ConfirmMerge {
+        source: NoteId,
+        target: NotePath,
+        place: Placement,
+    },
+}
+
+/// The note Composer destination prompt's action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ComposerPick {
+    source: NoteId,
+    kind: ComposerPickKind,
+}
+
+/// Which Composer operation is choosing a destination note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ComposerPickKind {
+    Merge,
+    Extract { range: Range<usize>, heading: bool },
 }
 
 /// Pending file action that required an unsaved-changes confirmation.
@@ -709,6 +790,7 @@ enum FocusTarget {
     Dialog,
     InlineRename,
     Search,
+    VaultReplace,
     Find,
     Replace,
     Settings,
@@ -867,6 +949,10 @@ enum CoreCommand {
     TogglePreview,
     Find,
     Replace,
+    SearchVault,
+    VaultReplace,
+    FormatNote,
+    ToggleFormatOnSave,
     ToggleLeftSidebar,
     ToggleRightSidebar,
     SplitRight,
@@ -884,6 +970,11 @@ enum CoreCommand {
     ShowTags,
     ShowProperties,
     ShowBookmarks,
+    ShowFootnotes,
+    ToggleFocusMode,
+    ToggleTypewriterMode,
+    InsertCurrentDate,
+    InsertCurrentTime,
     OpenGraph,
     TogglePin,
     ToggleStackedTabs,
@@ -902,6 +993,10 @@ enum CoreCommand {
     DuplicateFile,
     Help,
     GotoTab(usize),
+    MergeFile,
+    ExtractSelection,
+    ExtractHeading,
+    Editor(EditorCommand),
 }
 
 /// Maps an Obsidian command id to the workspace command painit implements.
@@ -922,6 +1017,10 @@ fn core_command_for(command: &str) -> Option<CoreCommand> {
         "markdown:toggle-preview" => CoreCommand::TogglePreview,
         "editor:open-search" => CoreCommand::Find,
         "editor:open-search-replace" => CoreCommand::Replace,
+        "editor:format-note" => CoreCommand::FormatNote,
+        "editor:toggle-format-on-save" => CoreCommand::ToggleFormatOnSave,
+        "global-search:open" => CoreCommand::SearchVault,
+        "global-search:open-replace" => CoreCommand::VaultReplace,
         "app:toggle-left-sidebar" => CoreCommand::ToggleLeftSidebar,
         "app:toggle-right-sidebar" => CoreCommand::ToggleRightSidebar,
         "workspace:split-vertical" => CoreCommand::SplitRight,
@@ -939,6 +1038,9 @@ fn core_command_for(command: &str) -> Option<CoreCommand> {
         "tag-pane:open" => CoreCommand::ShowTags,
         "properties:open" | "properties:open-local" => CoreCommand::ShowProperties,
         "bookmarks:open" => CoreCommand::ShowBookmarks,
+        "footnotes:open" => CoreCommand::ShowFootnotes,
+        "insert-current-date" => CoreCommand::InsertCurrentDate,
+        "insert-current-time" => CoreCommand::InsertCurrentTime,
         "graph:open" => CoreCommand::OpenGraph,
         "workspace:toggle-pin" => CoreCommand::TogglePin,
         "workspace:toggle-stacked-tabs" => CoreCommand::ToggleStackedTabs,
@@ -957,7 +1059,10 @@ fn core_command_for(command: &str) -> Option<CoreCommand> {
         "file-explorer:new-folder" => CoreCommand::NewFolder,
         "file-explorer:move-file" => CoreCommand::MoveFile,
         "file-explorer:duplicate-file" => CoreCommand::DuplicateFile,
-        _ => return None,
+        "note-composer:merge-file" => CoreCommand::MergeFile,
+        "note-composer:split-file" => CoreCommand::ExtractSelection,
+        "note-composer:extract-heading" => CoreCommand::ExtractHeading,
+        _ => return editor_command_for(command).map(CoreCommand::Editor),
     })
 }
 
@@ -1098,6 +1203,18 @@ struct BacklinkCache {
     backlinks: Vec<Backlink>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FootnoteCacheKey {
+    note: NoteId,
+    revision: u64,
+}
+
+#[derive(Debug, Default)]
+struct FootnoteCache {
+    key: Option<FootnoteCacheKey>,
+    entries: Vec<FootnoteSummary>,
+}
+
 #[derive(Debug, Default)]
 struct SidebarCache {
     file_tree: FileTreeCache,
@@ -1105,6 +1222,15 @@ struct SidebarCache {
     tags: TagsCache,
     backlinks: BacklinkCache,
     mentions: MentionCache,
+    footnotes: FootnoteCache,
+}
+
+/// Cached note statistics shown in the status bar.
+#[derive(Debug, Clone)]
+struct StatusStatistics {
+    note: NoteId,
+    revision: u64,
+    stats: painit_core::text::TextStatistics,
 }
 
 /// Parsed active note used by the properties and outline panes.
@@ -1131,6 +1257,7 @@ pub struct WorkspaceView {
     editor: Entity<TextArea>,
     welcome_input: Entity<TextArea>,
     search_input: Entity<TextArea>,
+    vault_replace_input: Entity<TextArea>,
     palette_input: Entity<TextArea>,
     dialog_input: Entity<TextArea>,
     inline_rename_input: Entity<TextArea>,
@@ -1153,6 +1280,10 @@ pub struct WorkspaceView {
     tag_filter: Option<String>,
     palette_selection: usize,
     suggest_popover: SuggestPopover,
+    slash_popover: SlashPopover,
+    focus_mode: bool,
+    typewriter: bool,
+    status_stats: Option<StatusStatistics>,
     find_visible: bool,
     loading: bool,
     status: String,
@@ -1225,6 +1356,71 @@ pub struct WorkspaceView {
     recovery_entries: Vec<crate::backend::RecoverySnapshot>,
     recovery_selection: usize,
     recovery_preview: String,
+    composer_dont_ask_again: bool,
+    popouts: Vec<PopoutWindow>,
+    pending_popouts: BTreeMap<NoteId, u64>,
+}
+
+/// One open editable popout window tracked by the main workspace.
+#[derive(Debug, Clone)]
+struct PopoutWindow {
+    note: NoteId,
+    handle: gpui::WindowHandle<crate::popout::PopoutView>,
+}
+
+/// The `app.json` editor options applied to the shared note editor.
+///
+/// Vault open and live Settings toggles both go through this snapshot, so
+/// every editor option is applied in the same way in both paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EditorOptions {
+    pub(super) indent: String,
+    pub(super) vim: bool,
+    pub(super) pairing: painit_core::text::Pairing,
+    pub(super) chrome: crate::editor_preview::EditorChrome,
+    pub(super) live_preview: bool,
+    pub(super) folds: crate::editor_fold::FoldOptions,
+}
+
+impl Default for EditorOptions {
+    fn default() -> Self {
+        Self {
+            indent: "    ".to_owned(),
+            vim: false,
+            pairing: painit_core::text::Pairing::default(),
+            chrome: crate::editor_preview::EditorChrome::default(),
+            live_preview: false,
+            folds: crate::editor_fold::FoldOptions::default(),
+        }
+    }
+}
+
+impl EditorOptions {
+    /// Derives every editor option from `app.json`, using the defaults for a
+    /// vault that has no settings loaded yet.
+    pub(crate) fn from_app(app: Option<&painit_core::settings::AppConfig>) -> Self {
+        let Some(app) = app else {
+            return Self::default();
+        };
+        Self {
+            indent: app.editor_indent(),
+            vim: app.vim_mode.unwrap_or(false),
+            pairing: WorkspaceView::editor_pairing(app),
+            chrome: crate::editor_preview::EditorChrome::from_app(app),
+            live_preview: crate::editor_preview::EditorChrome::live_preview(app),
+            folds: crate::editor_fold::FoldOptions::from_app(app),
+        }
+    }
+
+    /// Applies every option to the text area immediately.
+    pub(crate) fn apply(self, area: &mut TextArea, cx: &mut Context<TextArea>) {
+        area.set_indent(self.indent, cx);
+        area.set_vim_enabled(self.vim, cx);
+        area.set_auto_pair(self.pairing, cx);
+        area.set_chrome(self.chrome, cx);
+        area.set_live_preview(self.live_preview, cx);
+        area.set_fold_options(self.folds, cx);
+    }
 }
 
 impl std::fmt::Debug for WorkspaceView {
@@ -1258,6 +1454,12 @@ impl WorkspaceView {
         });
         let search_input = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::SingleLine, "Search notes…", input_colors);
+            area.set_key_context("SearchInput");
+            area
+        });
+        let vault_replace_input = cx.new(|cx| {
+            let mut area =
+                TextArea::new(cx, InputMode::SingleLine, "Replace in vault…", input_colors);
             area.set_key_context("SearchInput");
             area
         });
@@ -1319,7 +1521,17 @@ impl WorkspaceView {
                     this.commit_search_query(content.clone(), cx);
                 }
                 TextAreaEvent::LinkActivated { .. }
-                | TextAreaEvent::ContextMenuRequested { .. } => {}
+                | TextAreaEvent::ContextMenuRequested { .. }
+                | TextAreaEvent::PasteImage { .. }
+                | TextAreaEvent::PasteFiles { .. } => {}
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &vault_replace_input,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
+                if let TextAreaEvent::Submitted { .. } = event {
+                    this.vault_replace_all(cx);
+                }
             },
         ));
         subscriptions.push(cx.subscribe(
@@ -1367,6 +1579,7 @@ impl WorkspaceView {
             editor,
             welcome_input,
             search_input,
+            vault_replace_input,
             palette_input,
             dialog_input,
             inline_rename_input,
@@ -1388,6 +1601,10 @@ impl WorkspaceView {
             tag_filter: None,
             palette_selection: 0,
             suggest_popover: SuggestPopover::new(),
+            slash_popover: SlashPopover::new(),
+            focus_mode: false,
+            typewriter: false,
+            status_stats: None,
             find_visible: false,
             loading: false,
             status: "Ready".to_owned(),
@@ -1453,6 +1670,9 @@ impl WorkspaceView {
             recovery_entries: Vec::new(),
             recovery_selection: 0,
             recovery_preview: String::new(),
+            composer_dont_ask_again: false,
+            popouts: Vec::new(),
+            pending_popouts: BTreeMap::new(),
         }
     }
 
@@ -1688,6 +1908,7 @@ impl Render for WorkspaceView {
         if self.session.vault().is_some() {
             self.refresh_sidebar_cache();
             self.refresh_preview_cache();
+            self.refresh_status_statistics();
         }
         self.refresh_suggestions(cx);
         if matches!(self.overlay, Overlay::Palette(_)) {
@@ -1735,6 +1956,11 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::show_tags_action))
             .on_action(cx.listener(Self::show_properties_action))
             .on_action(cx.listener(Self::show_bookmarks_action))
+            .on_action(cx.listener(Self::show_footnotes_action))
+            .on_action(cx.listener(Self::toggle_focus_mode_action))
+            .on_action(cx.listener(Self::toggle_typewriter_mode_action))
+            .on_action(cx.listener(Self::insert_current_date_action))
+            .on_action(cx.listener(Self::insert_current_time_action))
             .on_action(cx.listener(Self::open_graph_action))
             .on_action(cx.listener(Self::toggle_pin_action))
             .on_action(cx.listener(Self::toggle_stacked_action))
@@ -1748,6 +1974,10 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::goto_tab7_action))
             .on_action(cx.listener(Self::goto_tab8_action))
             .on_action(cx.listener(Self::rename_active_note))
+            .on_action(cx.listener(Self::merge_file_action))
+            .on_action(cx.listener(Self::extract_selection_action))
+            .on_action(cx.listener(Self::extract_heading_action))
+            .on_action(cx.listener(Self::editor_command_action))
             .on_action(cx.listener(Self::toggle_plugins))
             .on_action(cx.listener(Self::conflict_reload_action))
             .on_action(cx.listener(Self::conflict_keep_local_action))
@@ -1759,6 +1989,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::file_tree_up))
             .on_action(cx.listener(Self::file_tree_down))
             .on_action(cx.listener(Self::file_tree_open))
+            .on_drop(cx.listener(Self::on_external_paths_drop))
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(Self::on_workspace_mouse_down),

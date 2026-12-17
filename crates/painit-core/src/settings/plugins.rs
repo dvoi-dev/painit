@@ -21,6 +21,12 @@ pub const DAILY_NOTE_DEFAULT_FORMAT: &str = "YYYY-MM-DD";
 /// What a unique note is named by when the format is empty or absent.
 pub const ZK_PREFIXER_DEFAULT_FORMAT: &str = "YYYYMMDDHHmm";
 
+/// The Templates plugin's default date format.
+pub const TEMPLATES_DEFAULT_DATE_FORMAT: &str = "YYYY-MM-DD";
+
+/// The Templates plugin's default time format.
+pub const TEMPLATES_DEFAULT_TIME_FORMAT: &str = "HH:mm";
+
 /// The File recovery plugin's default snapshot interval in minutes.
 pub const FILE_RECOVERY_DEFAULT_INTERVAL: i64 = 5;
 
@@ -108,6 +114,57 @@ impl ZkPrefixerConfig {
     }
 }
 
+/// `templates.json`: the Templates core plugin's options.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplatesConfig {
+    /// Vault-relative folder holding the template notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// A moment format used for `{{date}}` and the current-date command.
+    #[serde(
+        default,
+        rename = "dateFormat",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub date_format: Option<String>,
+    /// A moment format used for `{{time}}` and the current-time command.
+    #[serde(
+        default,
+        rename = "timeFormat",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub time_format: Option<String>,
+    /// Keys this crate does not model, kept for the round trip.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl TemplatesConfig {
+    /// The configured template folder, empty meaning none is set.
+    #[must_use]
+    pub fn folder(&self) -> &str {
+        self.folder.as_deref().unwrap_or_default()
+    }
+
+    /// The configured date format, or Obsidian's default when empty or absent.
+    #[must_use]
+    pub fn date_format(&self) -> &str {
+        self.date_format
+            .as_deref()
+            .filter(|format| !format.is_empty())
+            .unwrap_or(TEMPLATES_DEFAULT_DATE_FORMAT)
+    }
+
+    /// The configured time format, or Obsidian's default when empty or absent.
+    #[must_use]
+    pub fn time_format(&self) -> &str {
+        self.time_format
+            .as_deref()
+            .filter(|format| !format.is_empty())
+            .unwrap_or(TEMPLATES_DEFAULT_TIME_FORMAT)
+    }
+}
+
 /// `file-recovery.json`: the File recovery core plugin's options.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileRecoveryConfig {
@@ -188,7 +245,8 @@ impl Workspaces {
 #[cfg(test)]
 mod tests {
     use super::{
-        DAILY_NOTE_DEFAULT_FORMAT, DailyNotesConfig, FileRecoveryConfig, Workspaces,
+        DAILY_NOTE_DEFAULT_FORMAT, DailyNotesConfig, FileRecoveryConfig,
+        TEMPLATES_DEFAULT_DATE_FORMAT, TEMPLATES_DEFAULT_TIME_FORMAT, TemplatesConfig, Workspaces,
         ZK_PREFIXER_DEFAULT_FORMAT, ZkPrefixerConfig,
     };
     use crate::settings::{parse_config, write_config};
@@ -207,6 +265,20 @@ mod tests {
         let config = ZkPrefixerConfig::default();
         assert_eq!(config.format(), ZK_PREFIXER_DEFAULT_FORMAT);
         assert_eq!(config.folder(), "");
+    }
+
+    #[test]
+    fn templates_config_round_trips_and_falls_back() {
+        let text = "{\n  \"folder\": \"Templates\",\n  \"dateFormat\": \"DD.MM.YYYY\",\n  \"futureKey\": 1\n}";
+        let config: TemplatesConfig = parse_config(text).unwrap();
+        assert_eq!(config.folder(), "Templates");
+        assert_eq!(config.date_format(), "DD.MM.YYYY");
+        assert_eq!(config.time_format(), TEMPLATES_DEFAULT_TIME_FORMAT);
+        assert_eq!(write_config(Some(text), &config).unwrap(), text);
+
+        let defaults = TemplatesConfig::default();
+        assert_eq!(defaults.folder(), "");
+        assert_eq!(defaults.date_format(), TEMPLATES_DEFAULT_DATE_FORMAT);
     }
 
     #[test]

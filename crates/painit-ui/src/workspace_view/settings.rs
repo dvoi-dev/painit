@@ -193,20 +193,7 @@ impl WorkspaceView {
         for choice in AppChoice::FILES {
             pane = pane.child(self.settings_choice_row(choice, cx));
         }
-        if let Some(folder) = app
-            .new_file_folder_path
-            .as_deref()
-            .filter(|path| !path.is_empty())
-        {
-            pane = pane.child(self.settings_text_row("New note folder", folder));
-        }
-        if let Some(folder) = app
-            .attachment_folder_path
-            .as_deref()
-            .filter(|path| !path.is_empty())
-        {
-            pane = pane.child(self.settings_text_row("Attachment folder", folder));
-        }
+        pane = pane.child(self.render_text_settings(&SettingText::FILES, cx));
         pane.child(self.settings_text_row(
             "Excluded files",
             &format!("{} rule(s)", app.ignore_filters().len()),
@@ -1026,8 +1013,9 @@ impl WorkspaceView {
         app: &painit_core::settings::AppConfig,
         cx: &mut Context<Self>,
     ) {
-        let options = super::vault_actions::EditorOptions::from_app(Some(app));
+        let options = super::EditorOptions::from_app(Some(app));
         self.editor.update(cx, |area, cx| options.apply(area, cx));
+        self.apply_editor_config_to_popouts(cx);
     }
 
     pub(super) fn set_core_plugin(&mut self, id: &str, state: OnOff, cx: &mut Context<Self>) {
@@ -1157,6 +1145,7 @@ impl WorkspaceView {
                 editor.update(cx, |area, cx| {
                     area.set_font_metrics(px(base), px(base * LINE_HEIGHT_NORMAL), cx);
                 });
+                self.apply_editor_config_to_popouts(cx);
                 self.status = format!("Base font size set to {next}px");
             }
             Err(error) => self.status = format!("Could not save appearance: {error}"),

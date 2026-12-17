@@ -22,6 +22,17 @@ use crate::theme::{HEADINGS, Theme};
 const CODE_INSET: f32 = 14.0;
 /// Code size relative to body text, as `--code-size`.
 const CODE_SCALE: f32 = 0.875;
+/// Text opacity for paragraphs outside the caret's paragraph in focus mode.
+pub(crate) const DIM_OPACITY: f32 = 0.35;
+
+/// Whether focus mode dims a line's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dimming {
+    /// Normal contrast.
+    Normal,
+    /// Focus mode dims text outside the caret's paragraph.
+    Dimmed,
+}
 
 /// Everything besides the text that decides how a line looks. A cached line
 /// is reused while its key still matches.
@@ -31,6 +42,8 @@ pub(crate) struct LineKey {
     pub context: LineContext,
     pub folded: FoldState,
     pub position: LinePosition,
+    /// Focus mode dims lines outside the caret's paragraph.
+    pub dimmed: bool,
 }
 
 /// Whether a closed fold starts on the line.
@@ -205,7 +218,15 @@ impl EditorLine {
         let full = window.text_system().shape_line(
             SharedString::from(preview.text.clone()),
             metrics.font_size,
-            &text_runs(&preview, context),
+            &text_runs(
+                &preview,
+                context,
+                if key.dimmed {
+                    Dimming::Dimmed
+                } else {
+                    Dimming::Normal
+                },
+            ),
             None,
         );
         let natural_width = full.width();
@@ -554,11 +575,11 @@ fn is_ideograph(character: char) -> bool {
     matches!(u32::from(character), 0x3041..=0x30FF | 0x3400..=0x9FFF | 0x2_0000..=0x3_FFFF)
 }
 
-fn text_runs(preview: &PreviewLine, context: &ShapeContext<'_>) -> Vec<TextRun> {
+fn text_runs(preview: &PreviewLine, context: &ShapeContext<'_>, dimming: Dimming) -> Vec<TextRun> {
     let plain = TextRun {
         len: preview.text.len(),
         font: context.text_font.clone(),
-        color: context.colors.foreground,
+        color: dim_color(context.colors.foreground, dimming),
         background_color: None,
         underline: None,
         strikethrough: None,
@@ -595,27 +616,35 @@ fn text_runs(preview: &PreviewLine, context: &ShapeContext<'_>) -> Vec<TextRun> 
                 color: if reserved {
                     gpui::transparent_black()
                 } else {
-                    style_color(style, context)
+                    dim_color(style_color(style, context), dimming)
                 },
                 background_color: if style.code {
-                    Some(context.colors.code_background)
+                    Some(dim_color(context.colors.code_background, dimming))
                 } else {
                     style
                         .highlight
-                        .map(|color| highlight_color(color, context.colors))
+                        .map(|color| dim_color(highlight_color(color, context.colors), dimming))
                 },
                 underline: (style.link && !style.dim).then_some(UnderlineStyle {
                     thickness: px(1.0),
-                    color: Some(context.colors.link.opacity(0.55)),
+                    color: Some(dim_color(context.colors.link.opacity(0.55), dimming)),
                     wavy: false,
                 }),
                 strikethrough: style.strike.then_some(StrikethroughStyle {
                     thickness: px(1.0),
-                    color: Some(context.colors.muted),
+                    color: Some(dim_color(context.colors.muted, dimming)),
                 }),
             }
         })
         .collect()
+}
+
+/// Applies the focus-mode dimming to one color.
+fn dim_color(color: Hsla, dimming: Dimming) -> Hsla {
+    match dimming {
+        Dimming::Normal => color,
+        Dimming::Dimmed => color.opacity(DIM_OPACITY),
+    }
 }
 
 fn style_color(style: PreviewStyle, context: &ShapeContext<'_>) -> Hsla {
@@ -691,6 +720,7 @@ mod tests {
             },
             folded: FoldState::Open,
             position,
+            dimmed: false,
         }
     }
 

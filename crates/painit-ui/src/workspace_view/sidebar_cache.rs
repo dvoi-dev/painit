@@ -24,6 +24,51 @@ impl WorkspaceView {
         }
     }
 
+    /// Replaces the current search text across every note in the vault.
+    pub(super) fn vault_replace_all(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let query = self.search_input.read(cx).content().to_owned();
+        if query.trim().is_empty() {
+            self.status = "Enter a search term".to_owned();
+            cx.notify();
+            return;
+        }
+        let replacement = self.vault_replace_input.read(cx).content().to_owned();
+        match self
+            .session
+            .replace_in_vault(&query, &replacement, CaseSensitivity::Insensitive)
+        {
+            Ok(report) => {
+                if !report.changed.is_empty() {
+                    self.sidebar_cache.search.key = None;
+                    self.palette_cache.key = None;
+                    let active = self.session.active_note().cloned();
+                    if active
+                        .as_ref()
+                        .is_some_and(|note| report.changed.contains(note))
+                    {
+                        self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+                    }
+                    self.sync_popouts_from_session(cx);
+                    self.track_active_heading(cx);
+                }
+                self.status = if report.failures.is_empty() {
+                    self.session.status().to_owned()
+                } else {
+                    format!(
+                        "{} ({} file(s) failed)",
+                        self.session.status(),
+                        report.failures.len()
+                    )
+                };
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
     pub(super) fn refresh_sidebar_cache(&mut self) {
         let index_key = IndexCacheKey::from_vault_key(self.session.cache_key());
         if self.left_visible {
@@ -156,6 +201,21 @@ impl WorkspaceView {
                         outline: outline(&document),
                     });
                 }
+                if self.right_visible && self.note_pane == NotePane::Footnotes {
+                    let footnote_key = FootnoteCacheKey {
+                        note: note.clone(),
+                        revision,
+                    };
+                    if self.sidebar_cache.footnotes.key.as_ref() != Some(&footnote_key) {
+                        let entries = self
+                            .session
+                            .note_content(note)
+                            .map(|content| parse_markdown(content).footnote_summaries())
+                            .unwrap_or_default();
+                        self.sidebar_cache.footnotes.entries = entries;
+                        self.sidebar_cache.footnotes.key = Some(footnote_key);
+                    }
+                }
             }
             None => {
                 self.sidebar_cache.backlinks.key = None;
@@ -163,8 +223,35 @@ impl WorkspaceView {
                 self.sidebar_cache.mentions.key = None;
                 self.sidebar_cache.mentions.incoming = MentionSection::default();
                 self.sidebar_cache.mentions.outgoing.clear();
+                self.sidebar_cache.footnotes.key = None;
+                self.sidebar_cache.footnotes.entries.clear();
                 self.pane_document = None;
             }
+        }
+    }
+
+    /// Recomputes the word count, character count, and reading time for the
+    /// active note when its draft revision changed.
+    pub(super) fn refresh_status_statistics(&mut self) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status_stats = None;
+            return;
+        };
+        let revision = self.session.note_revision(&note);
+        let stale = self
+            .status_stats
+            .as_ref()
+            .is_none_or(|cached| cached.note != note || cached.revision != revision);
+        if stale {
+            let stats = self.session.note_content(&note).map_or_else(
+                painit_core::text::TextStatistics::default,
+                painit_core::text::statistics,
+            );
+            self.status_stats = Some(StatusStatistics {
+                note,
+                revision,
+                stats,
+            });
         }
     }
 

@@ -49,6 +49,7 @@ pub mod popout;
 pub mod preview;
 pub mod rich;
 pub mod session;
+pub mod slash_popover;
 pub mod slides_view;
 pub mod startup;
 pub mod suggest_popover;
@@ -197,7 +198,10 @@ pub fn launch_app_with_startup(
                                 close_view.update(cx, WorkspaceView::request_close_window);
                                 false
                             } else {
-                                close_view.update(cx, |view, _cx| view.flush_index_cache_now());
+                                close_view.update(cx, |view, cx| {
+                                    view.close_popout_windows(cx);
+                                    view.flush_index_cache_now();
+                                });
                                 true
                             }
                         });
@@ -271,8 +275,8 @@ fn bind_keys(cx: &mut App) {
         OpenSettings, OpenVault, PaletteDown, PaletteUp, PreviousTab, QuickSwitch,
         RenameActiveNote, ReplaceInNote, SaveNote, SettingsDown, SettingsUp, SidebarListDown,
         SidebarListOpen, SidebarListUp, SplitDown, SplitRight, SuggestAccept, SuggestAcceptInside,
-        SuggestDown, SuggestTyped, SuggestUp, ToggleLeftSidebar, TogglePlugins, TogglePreview,
-        ToggleRightSidebar, ToggleSelectedPlugin,
+        SuggestDown, SuggestTyped, SuggestUp, ToggleFocusMode, ToggleLeftSidebar, TogglePlugins,
+        TogglePreview, ToggleRightSidebar, ToggleSelectedPlugin, ToggleTypewriterMode,
     };
 
     // A heap-allocated Vec: on Windows `KeyBinding` is large enough that an
@@ -329,8 +333,17 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-\\", SplitDown, Some("Workspace")),
         KeyBinding::new("ctrl-w", CloseTab, Some("Workspace")),
         KeyBinding::new("cmd-w", CloseTab, Some("Workspace")),
+        // Popout window shortcuts.
+        KeyBinding::new("ctrl-s", SaveNote, Some("Popout")),
+        KeyBinding::new("cmd-s", SaveNote, Some("Popout")),
+        KeyBinding::new("ctrl-w", CloseTab, Some("Popout")),
+        KeyBinding::new("cmd-w", CloseTab, Some("Popout")),
         KeyBinding::new("ctrl-,", OpenSettings, Some("Workspace")),
         KeyBinding::new("ctrl-shift-p", TogglePlugins, Some("Workspace")),
+        KeyBinding::new("ctrl-alt-f", ToggleFocusMode, Some("Workspace")),
+        KeyBinding::new("cmd-alt-f", ToggleFocusMode, Some("Workspace")),
+        KeyBinding::new("ctrl-alt-t", ToggleTypewriterMode, Some("Workspace")),
+        KeyBinding::new("cmd-alt-t", ToggleTypewriterMode, Some("Workspace")),
         KeyBinding::new("ctrl-f", FindInNote, Some("Workspace")),
         KeyBinding::new("cmd-f", FindInNote, Some("Workspace")),
         KeyBinding::new("ctrl-h", ReplaceInNote, Some("Workspace")),
@@ -407,7 +420,12 @@ pub(crate) fn bind_vault_hotkeys(cx: &mut App, commands: Option<&CommandRegistry
 fn command_binding(command: &str, hotkey: &painit_core::Hotkey, cx: &App) -> Option<KeyBinding> {
     let action = command_action(command)?;
     let stroke = commands::keystroke(hotkey)?;
-    let context = gpui::KeyBindingContextPredicate::parse("Workspace")
+    let context_name = if workspace_view::editor_command_for(command).is_some() {
+        "Editor || PopoutEditor"
+    } else {
+        "Workspace"
+    };
+    let context = gpui::KeyBindingContextPredicate::parse(context_name)
         .ok()
         .map(Into::into);
     KeyBinding::load(&stroke, action, context, false, None, cx).ok()
@@ -417,12 +435,19 @@ fn command_binding(command: &str, hotkey: &painit_core::Hotkey, cx: &App) -> Opt
 fn command_action(command: &str) -> Option<Box<dyn gpui::Action>> {
     use workspace_view::{
         BookmarkActive, CloseTab, CommandPalette, FindInNote, FocusFileTree, GotoTab1, GotoTab2,
-        GotoTab3, GotoTab4, GotoTab5, GotoTab6, GotoTab7, GotoTab8, NewNote, NextTab, OpenGraph,
-        OpenHelp, OpenSettings, OpenVault, PreviousTab, QuickSwitch, RemoveBookmark,
-        RenameActiveNote, ReplaceInNote, SaveNote, ShowBacklinks, ShowBookmarks, ShowOutline,
-        ShowProperties, ShowTags, SplitDown, SplitRight, ToggleLeftSidebar, TogglePin,
-        TogglePreview, ToggleRightSidebar, ToggleStackedTabs,
+        GotoTab3, GotoTab4, GotoTab5, GotoTab6, GotoTab7, GotoTab8, InsertCurrentDate,
+        InsertCurrentTime, NewNote, NextTab, OpenGraph, OpenHelp, OpenSettings, OpenVault,
+        PreviousTab, QuickSwitch, RemoveBookmark, RenameActiveNote, ReplaceInNote, SaveNote,
+        ShowBacklinks, ShowBookmarks, ShowFootnotes, ShowOutline, ShowProperties, ShowTags,
+        SplitDown, SplitRight, ToggleLeftSidebar, TogglePin, TogglePreview, ToggleRightSidebar,
+        ToggleStackedTabs,
     };
+
+    if let Some(editor) = workspace_view::editor_command_for(command) {
+        return Some(Box::new(workspace_view::EditorCommandAction {
+            command: editor,
+        }));
+    }
 
     let action: Box<dyn gpui::Action> = match command {
         "switcher:open" => Box::new(QuickSwitch),
@@ -450,6 +475,9 @@ fn command_action(command: &str) -> Option<Box<dyn gpui::Action>> {
         "tag-pane:open" => Box::new(ShowTags),
         "properties:open" | "properties:open-local" => Box::new(ShowProperties),
         "bookmarks:open" => Box::new(ShowBookmarks),
+        "footnotes:open" => Box::new(ShowFootnotes),
+        "insert-current-date" => Box::new(InsertCurrentDate),
+        "insert-current-time" => Box::new(InsertCurrentTime),
         "graph:open" => Box::new(OpenGraph),
         "workspace:toggle-pin" => Box::new(TogglePin),
         "workspace:toggle-stacked-tabs" => Box::new(ToggleStackedTabs),
@@ -462,6 +490,9 @@ fn command_action(command: &str) -> Option<Box<dyn gpui::Action>> {
         "workspace:goto-tab-6" => Box::new(GotoTab6),
         "workspace:goto-tab-7" => Box::new(GotoTab7),
         "workspace:goto-tab-8" => Box::new(GotoTab8),
+        "note-composer:merge-file" => Box::new(workspace_view::MergeFile),
+        "note-composer:split-file" => Box::new(workspace_view::ExtractSelection),
+        "note-composer:extract-heading" => Box::new(workspace_view::ExtractHeading),
         _ => return None,
     };
     Some(action)
@@ -513,7 +544,12 @@ mod tests {
         assert!(command_action("bookmarks:open").is_some());
         assert!(command_action("graph:open").is_some());
         assert!(command_action("file-explorer:focus").is_some());
-        assert!(command_action("editor:toggle-bold").is_none());
+        assert!(command_action("editor:toggle-bold").is_some());
+        assert!(command_action("editor:toggle-highlight-blue").is_some());
+        assert!(command_action("editor:table-row-after").is_some());
+        assert!(command_action("note-composer:merge-file").is_some());
+        assert!(command_action("note-composer:split-file").is_some());
+        assert!(command_action("note-composer:extract-heading").is_some());
         assert!(command_action("unknown:command").is_none());
     }
 }

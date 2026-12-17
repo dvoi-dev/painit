@@ -173,6 +173,7 @@ impl WorkspaceView {
                     cx.notify();
                     return;
                 }
+                self.close_popout_windows(cx);
                 if let Some(listener) = self.vault_listener.as_ref()
                     && let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf)
                 {
@@ -298,6 +299,7 @@ impl WorkspaceView {
             area.set_theme(theme, cx);
             area.set_embed_source(resolver, cx);
         });
+        self.apply_editor_config_to_popouts(cx);
         crate::bind_vault_hotkeys(cx, Some(self.session.commands()));
     }
 
@@ -316,6 +318,18 @@ impl WorkspaceView {
             notes,
             attachments,
         )))
+    }
+
+    /// Rebuilds the vault embed resolver after vault files changed so new
+    /// images and notes render in Live Preview and every open popout.
+    pub(super) fn refresh_embed_sources(&mut self, cx: &mut Context<Self>) {
+        let resolver = self.live_embed_resolver();
+        let editor = self.editor.clone();
+        editor.update(cx, |area, cx| area.set_embed_source(resolver, cx));
+        let workspace = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = workspace.update(cx, super::WorkspaceView::apply_editor_config_to_popouts);
+        });
     }
 
     pub(super) fn start_watcher(&mut self, cx: &mut Context<Self>) {
@@ -391,6 +405,7 @@ impl WorkspaceView {
             self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
         }
         self.sync_file_selection();
+        self.sync_popouts_from_session(cx);
         self.schedule_index_cache_flush(cx);
         for conflict in update.conflicts {
             self.queue_conflict(conflict, cx);
@@ -510,6 +525,7 @@ impl WorkspaceView {
                         self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                     }
                     self.sync_file_selection();
+                    self.sync_popouts_from_session(cx);
                     self.schedule_index_cache_flush(cx);
                     for conflict in update.conflicts {
                         self.queue_conflict(conflict, cx);
@@ -604,6 +620,14 @@ impl WorkspaceView {
     }
 
     pub(super) fn on_editor_event(&mut self, event: &TextAreaEvent, cx: &mut Context<Self>) {
+        if let TextAreaEvent::PasteImage { extension, bytes } = event {
+            self.on_pasted_image(extension, bytes, cx);
+            return;
+        }
+        if let TextAreaEvent::PasteFiles { paths } = event {
+            self.on_pasted_files(paths, cx);
+            return;
+        }
         if let TextAreaEvent::ContextMenuRequested {
             position,
             link_target,
@@ -617,6 +641,7 @@ impl WorkspaceView {
                 return;
             }
             self.suggest_popover.clear();
+            self.slash_popover.clear();
             self.overlay = Overlay::EditorMenu {
                 position: *position,
                 link_target: link_target.clone(),
@@ -641,7 +666,22 @@ impl WorkspaceView {
                 return;
             }
             let content = self.editor.read(cx).content().to_owned();
-            let modified = self.session.set_note_content(&loaded, content);
+            let stats = painit_core::text::statistics(&content);
+            let modified = self.session.set_note_content(&loaded, content.clone());
+            if self.has_open_popout(&loaded) {
+                self.sync_popouts_from_session(cx);
+            }
+            let revision = self.session.note_revision(&loaded);
+            let stats_changed = self.status_stats.as_ref().is_none_or(|cached| {
+                cached.note != loaded || cached.revision != revision || cached.stats != stats
+            });
+            if stats_changed {
+                self.status_stats = Some(StatusStatistics {
+                    note: loaded.clone(),
+                    revision,
+                    stats,
+                });
+            }
             let next_status = if modified {
                 "Unsaved changes"
             } else {
@@ -655,10 +695,15 @@ impl WorkspaceView {
             // something new to show, avoiding a full shell render per keystroke.
             self.refresh_suggestions(cx);
             let note_pane_follows_text = self.right_visible
-                && matches!(self.note_pane, NotePane::Outline | NotePane::Properties);
+                && matches!(
+                    self.note_pane,
+                    NotePane::Outline | NotePane::Properties | NotePane::Footnotes
+                );
             if status_changed
+                || stats_changed
                 || note_pane_follows_text
                 || !self.suggest_popover.is_empty()
+                || !self.slash_popover.is_empty()
                 || self.has_visible_preview()
             {
                 cx.notify();
@@ -673,6 +718,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn sync_editor(&mut self, mode: EditorSyncMode, cx: &mut Context<Self>) {
+        self.slash_popover.clear();
         if let Some(tab_id) = self.loaded_tab
             && let Some(tab) = self.session.workspace_mut().tab_mut(tab_id)
         {
@@ -744,6 +790,7 @@ impl WorkspaceView {
         for input in [
             self.welcome_input.clone(),
             self.search_input.clone(),
+            self.vault_replace_input.clone(),
             self.palette_input.clone(),
             self.dialog_input.clone(),
             self.inline_rename_input.clone(),
@@ -765,60 +812,6 @@ impl WorkspaceView {
         for view in self.pdf_views.values() {
             view.update(cx, |view, cx| view.set_theme(theme, cx));
         }
-    }
-}
-
-/// The `app.json` editor options applied to the shared note editor.
-///
-/// Vault open and live Settings toggles both go through this snapshot, so
-/// every editor option is applied in the same way in both paths.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct EditorOptions {
-    pub(super) indent: String,
-    pub(super) vim: bool,
-    pub(super) pairing: painit_core::text::Pairing,
-    pub(super) chrome: crate::editor_preview::EditorChrome,
-    pub(super) live_preview: bool,
-    pub(super) folds: crate::editor_fold::FoldOptions,
-}
-
-impl Default for EditorOptions {
-    fn default() -> Self {
-        Self {
-            indent: "    ".to_owned(),
-            vim: false,
-            pairing: painit_core::text::Pairing::default(),
-            chrome: crate::editor_preview::EditorChrome::default(),
-            live_preview: false,
-            folds: crate::editor_fold::FoldOptions::default(),
-        }
-    }
-}
-
-impl EditorOptions {
-    /// Derives every editor option from `app.json`, using the defaults for a
-    /// vault that has no settings loaded yet.
-    pub(super) fn from_app(app: Option<&painit_core::settings::AppConfig>) -> Self {
-        let Some(app) = app else {
-            return Self::default();
-        };
-        Self {
-            indent: app.editor_indent(),
-            vim: app.vim_mode.unwrap_or(false),
-            pairing: WorkspaceView::editor_pairing(app),
-            chrome: crate::editor_preview::EditorChrome::from_app(app),
-            live_preview: crate::editor_preview::EditorChrome::live_preview(app),
-            folds: crate::editor_fold::FoldOptions::from_app(app),
-        }
-    }
-
-    /// Applies every option to the text area immediately.
-    pub(super) fn apply(self, area: &mut TextArea, cx: &mut Context<TextArea>) {
-        area.set_indent(self.indent, cx);
-        area.set_vim_enabled(self.vim, cx);
-        area.set_auto_pair(self.pairing, cx);
-        area.set_chrome(self.chrome, cx);
-        area.set_live_preview(self.live_preview, cx);
-        area.set_fold_options(self.folds, cx);
+        self.apply_editor_config_to_popouts(cx);
     }
 }

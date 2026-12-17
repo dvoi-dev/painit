@@ -4,17 +4,7 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 ## Editor, Writing & Everyday Workflows
 
-- Paste and drop images and attachments into notes, with a configurable attachment folder and file-name rules
-- Wire the Note Composer into the desktop UI (core logic already exists)
-- Wire the remaining formatting catalog commands into the desktop shell so the palette is complete
-- Word and character count, reading time, and a status bar
-- Find and replace across the whole vault
-- Outline editing: drag headings to move sections, fold and unfold sections from the outline
-- Slash commands (`/` menu in the editor for callouts, tables, templates, code blocks, and dates)
-- Footnotes sidebar view for the active note
-- Focus and typewriter mode (hide chrome, dim inactive paragraphs, keep the active line centered)
-- Markdown linter and format-on-save (sort frontmatter, maintain `updated` timestamps, normalize headings, lists, and blank lines)
-- Full multi-window support with editable popout windows (currently read-only)
+- Full multi-window workspace support (moving tabs between windows; single-note editable popouts are available today)
 
 ## Vault, Navigation & Security
 
@@ -59,7 +49,7 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 ## Suggested Order & Dependencies
 
 0. **Prerequisites (GitHub issues #151–#155):** Fix existing bugs first, especially `trashOption` (#154) and persisting community-plugin toggles (#155).
-1. **Everyday Workflows & Navigation:** Multi-vault switcher (native folder picker + reopen last vault) → finish UI wiring for existing core features (attachments, Note Composer, formatting commands) → status bar, footnotes view, slash commands, focus/typewriter mode → vault-wide find & replace, outline editing, Markdown linter, vault diagnostics, and editable popouts.
+1. **Everyday Workflows & Navigation:** Multi-vault switcher (native folder picker + reopen last vault) → finish UI wiring for existing core features (attachments, Note Composer, formatting commands) → vault-wide find & replace, outline editing, Markdown linter, vault diagnostics, and full multi-window workspace support.
 2. **Linux Release & Stability:** 5,000-note benchmark, Wayland/X11 manual check, and local crash reports → CI performance and memory budgets → AppStream metadata and Arch `PKGBUILD` / AppImage → automated release builds with checksums.
 3. **Git, Encryption & Agent Access:** Design client-side encryption alongside the built-in Git core plugin so locked files are cleanly ignored by search/diagnostics and never diffed as plaintext → attach the local CLI/MCP server to the running app's single-instance IPC.
 4. **Plugin Ecosystem (strict order):** Real vault access for Wasm plugins → runtime keymaps/transforms, CSS snippets, and theme browser → settings plugin manager → Plugin SDK, authoring guide, and example plugin once the API is stable.

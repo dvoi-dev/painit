@@ -187,14 +187,49 @@ pub fn plan_rename(
     from: &NoteId,
     to: &NotePath,
 ) -> Result<RenamePlan, ConflictError> {
+    plan_redirect(index, from, to, RenameTarget::MustBeFree)
+}
+
+/// Whether a redirect may target an already existing note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RenameTarget {
+    /// Renaming: another note at `to` would be overwritten.
+    MustBeFree,
+    /// Merging: the target note already exists and receives the links.
+    MayExist,
+}
+
+/// Computes the link rewrites for merging `from` into the existing note `to`.
+///
+/// Unlike [`plan_rename`], the target is allowed to exist; a note that links to
+/// `from` is rewritten to point at `to`. Callers that delete `from` should skip
+/// `from`'s own update because the note itself is removed.
+///
+/// # Errors
+///
+/// Returns [`ConflictError::NoteNotFound`] when `from` is not indexed.
+pub fn plan_link_redirect(
+    index: &VaultIndex,
+    from: &NoteId,
+    to: &NotePath,
+) -> Result<RenamePlan, ConflictError> {
+    plan_redirect(index, from, to, RenameTarget::MayExist)
+}
+
+fn plan_redirect(
+    index: &VaultIndex,
+    from: &NoteId,
+    to: &NotePath,
+    target: RenameTarget,
+) -> Result<RenamePlan, ConflictError> {
     if !index.contains(from) {
         return Err(ConflictError::NoteNotFound(from.clone()));
     }
     let new_id = NoteId::from_path(to);
-    if new_id != *from && index.contains_path(to) {
+    if target == RenameTarget::MustBeFree && new_id != *from && index.contains_path(to) {
         return Err(ConflictError::TargetExists(to.as_str().to_owned()));
     }
-    if new_id == *from {
+    if new_id == *from && target == RenameTarget::MustBeFree {
         return Ok(RenamePlan {
             from: from.clone(),
             to: to.clone(),
@@ -361,7 +396,7 @@ fn displays_title_or_alias(link: &WikiLink, old_path: &NotePath) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConflictTracker, plan_rename, rewrite_line};
+    use super::{ConflictTracker, plan_link_redirect, plan_rename, rewrite_line};
     use crate::error::ConflictError;
     use crate::index::VaultIndex;
     use crate::markdown::{Document, LinkSpan, WikiLink};
@@ -479,6 +514,29 @@ mod tests {
         let path = NotePath::parse("alpha.md").expect("path");
         let plan = plan_rename(&index, &alpha, &path).expect("plan");
         assert!(plan.is_empty());
+    }
+
+    #[test]
+    fn a_link_redirect_may_target_an_existing_note() {
+        let mut index = VaultIndex::new();
+        let source = insert(&mut index, "source.md", "body\n");
+        insert(&mut index, "target.md", "[[source]]\n");
+        insert(&mut index, "other.md", "See [[source#Part|here]].\n");
+        let path = NotePath::parse("target.md").expect("path");
+
+        let plan = plan_link_redirect(&index, &source, &path).expect("redirect");
+        let target_id = NoteId::from_path(&path);
+        assert_eq!(
+            plan.update_for(&target_id)
+                .map(|update| update.rewritten.as_str()),
+            Some("[[target]]\n")
+        );
+        assert_eq!(
+            plan.update_for(&NoteId::new("other.md").expect("id"))
+                .map(|update| update.rewritten.as_str()),
+            Some("See [[target#Part|here]].\n")
+        );
+        assert!(plan.update_for(&source).is_none());
     }
 
     fn bom_rewrite(source: &str) -> String {

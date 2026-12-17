@@ -246,3 +246,7 @@ insert-current-time
 zk-prefixer
 insert-unique-link
 random-note
+# Added by painit: document formatting and vault-wide replace.
+editor:format-note
+editor:toggle-format-on-save
+global-search:open-replace

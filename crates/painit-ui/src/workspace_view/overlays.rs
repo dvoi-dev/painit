@@ -116,6 +116,7 @@ impl WorkspaceView {
             Overlay::ConfirmDeleteFolder(folder) => self.render_confirm_delete_folder(&folder, cx),
             Overlay::Recovery => self.render_recovery(cx),
             Overlay::Help => self.render_help(cx),
+            Overlay::Composer(prompt) => self.render_composer_prompt(&prompt, cx),
         };
         div()
             .absolute()

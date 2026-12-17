@@ -844,7 +844,9 @@ pub(super) fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         Overlay::Settings => Some(FocusTarget::Settings),
         Overlay::Conflict => Some(FocusTarget::Conflict),
         Overlay::ConfirmUnsaved(_) => Some(FocusTarget::ConfirmUnsaved),
-        Overlay::Dialog(_) => Some(FocusTarget::Dialog),
+        Overlay::Dialog(_) | Overlay::Composer(ComposerPrompt::Pick(_)) => {
+            Some(FocusTarget::Dialog)
+        }
         Overlay::CreateLink(_)
         | Overlay::FileMenu { .. }
         | Overlay::SidebarMenu { .. }
@@ -853,9 +855,29 @@ pub(super) fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         | Overlay::ConfirmDelete(_)
         | Overlay::ConfirmDeleteFolder(_)
         | Overlay::Recovery
-        | Overlay::Help => Some(FocusTarget::Workspace),
+        | Overlay::Help
+        | Overlay::Composer(ComposerPrompt::ConfirmMerge { .. }) => Some(FocusTarget::Workspace),
         Overlay::Slides => Some(FocusTarget::Slides),
     }
+}
+
+/// Formats the status bar's word, character, and reading-time labels.
+pub(super) fn status_statistics_labels(
+    stats: painit_core::text::TextStatistics,
+) -> (String, String, String) {
+    let words = match stats.words {
+        1 => "1 word".to_owned(),
+        count => format!("{count} words"),
+    };
+    let characters = match stats.characters {
+        1 => "1 character".to_owned(),
+        count => format!("{count} characters"),
+    };
+    let reading = match stats.reading_minutes {
+        1 => "1 min read".to_owned(),
+        count => format!("{count} min read"),
+    };
+    (words, characters, reading)
 }
 
 /// Moves a list selection one row with wrap-around. Without a selection,

@@ -296,11 +296,39 @@ fn footnote_references_are_numbered_and_definitions_gathered() {
             notes: vec![super::Footnote {
                 number: 1,
                 label: "a".to_owned(),
+                line: 3,
                 blocks: vec![MarkdownBlock::Paragraph {
                     inlines: vec![InlineSpan::Text("note".to_owned())],
                 }],
             }],
         })
+    );
+}
+
+#[test]
+fn footnote_summaries_follow_first_reference_and_flatten_markup() {
+    let parsed = parse_markdown(
+        "Text[^b] and[^a].\n\n[^a]: **Second** with [[Note|alias]] and `code`.\n[^b]: First\n    continued\n[^orphan]: Never referenced\n",
+    );
+    let summaries = parsed.footnote_summaries();
+    assert_eq!(summaries.len(), 3);
+    assert_eq!(
+        summaries
+            .iter()
+            .map(|summary| (summary.number, summary.label.as_str(), summary.line))
+            .collect::<Vec<_>>(),
+        vec![(1, "b", 4), (2, "a", 3), (3, "orphan", 6)]
+    );
+    assert_eq!(
+        summaries
+            .iter()
+            .map(|summary| summary.text.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "First continued",
+            "Second with alias and code.",
+            "Never referenced"
+        ]
     );
 }
 

@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.4.2"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.100"
 authors = ["painit contributors"]
@@ -11,11 +11,11 @@ license = "Apache-2.0"
 repository = "https://github.com/dvoi-dev/painit"
 
 [workspace.dependencies]
-painit-core = { version = "0.4.2", path = "crates/painit-core" }
-painit-platform = { version = "0.4.2", path = "crates/painit-platform" }
-painit-plugin-host = { version = "0.4.2", path = "crates/painit-plugin-host" }
-painit-rich = { version = "0.4.2", path = "crates/painit-rich" }
-painit-ui = { version = "0.4.2", path = "crates/painit-ui" }
+painit-core = { version = "0.5.0", path = "crates/painit-core" }
+painit-platform = { version = "0.5.0", path = "crates/painit-platform" }
+painit-plugin-host = { version = "0.5.0", path = "crates/painit-plugin-host" }
+painit-rich = { version = "0.5.0", path = "crates/painit-rich" }
+painit-ui = { version = "0.5.0", path = "crates/painit-ui" }
 
 anyhow = "1.0"
 directories = "6.0"
@@ -33,7 +33,16 @@ tempfile = "3.27"
 jiff = "0.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "gif",
+    "webp",
+    "bmp",
+    "tiff",
+    "ico",
+    "pnm",
+] }
 # Rich content (ADR-0005): TeX math, Mermaid fences and PDF embeds live in
 # `painit-rich`, behind features, so `painit-core` stays rendering-free and
 # `painit-ui` only paints the display lists these engines return.

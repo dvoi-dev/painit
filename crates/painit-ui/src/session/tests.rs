@@ -618,6 +618,55 @@ fn warm_cache_load_stays_unloaded_and_hydrates_lazily_on_open_and_query() {
 }
 
 #[test]
+fn vault_replace_writes_drafts_reads_indexed_notes_and_skips_clean_ones() {
+    let backend = Arc::new(MemoryVaultBackend::default());
+    backend.insert("alpha.md", "# Alpha\n\nneedle and NEEDLE\n", 10);
+    backend.insert("beta.md", "# Beta\n\nno match\n", 20);
+    backend.insert("gamma.md", "# Gamma\n\nneedle on disk\n", 30);
+    backend.insert("delta.md", "# Delta\n\nuntouched\n", 40);
+    let backend_dyn: Arc<dyn UiBackend> = backend.clone();
+    let root = PathBuf::from("/memory-vault");
+    let snapshot = super::load_vault(backend_dyn.as_ref(), root).unwrap();
+    let mut session = Session::new(Arc::clone(&backend_dyn));
+    session.apply_snapshot(snapshot).unwrap();
+
+    let alpha = NoteId::new("alpha.md").unwrap();
+    session.open_note(alpha.clone()).unwrap();
+    session.set_note_content(&alpha, "# Alpha\n\nneedle in draft\n".to_owned());
+
+    let report = session
+        .replace_in_vault("needle", "pin", painit_core::CaseSensitivity::Insensitive)
+        .unwrap();
+    assert_eq!(report.files_changed, 2);
+    assert_eq!(report.replacements, 2);
+    assert_eq!(report.failures, Vec::<String>::new());
+    assert!(report.changed.contains(&alpha));
+    assert_eq!(
+        session.note_content(&alpha),
+        Some("# Alpha\n\npin in draft\n")
+    );
+    let notes = backend.notes.lock().unwrap();
+    let alpha_body = notes
+        .get(&NotePath::parse("alpha.md").unwrap())
+        .map(|(body, _)| body.as_str());
+    assert_eq!(alpha_body, Some("# Alpha\n\npin in draft\n"));
+    let gamma_body = notes
+        .get(&NotePath::parse("gamma.md").unwrap())
+        .map(|(body, _)| body.as_str());
+    assert_eq!(gamma_body, Some("# Gamma\n\npin on disk\n"));
+    let delta_body = notes
+        .get(&NotePath::parse("delta.md").unwrap())
+        .map(|(body, _)| body.as_str());
+    assert_eq!(delta_body, Some("# Delta\n\nuntouched\n"));
+    drop(notes);
+
+    let empty = session
+        .replace_in_vault("", "x", painit_core::CaseSensitivity::Sensitive)
+        .unwrap();
+    assert_eq!(empty, super::VaultReplaceReport::default());
+}
+
+#[test]
 fn hydrate_loaded_bodies_skips_hydrated_and_mismatched_digests() {
     let backend = Arc::new(MemoryVaultBackend::default());
     backend.insert("alpha.md", "# Alpha\n", 10);

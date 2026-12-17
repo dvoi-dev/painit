@@ -176,6 +176,7 @@ impl UiBackend for DesktopBackend {
                 zk_prefixer: config.zk_prefixer,
                 file_recovery: config.file_recovery,
                 workspaces: config.workspaces,
+                templates: config.templates,
                 diagnostics: config.diagnostics,
             },
             Err(error) => VaultSettings {
@@ -200,6 +201,7 @@ impl UiBackend for DesktopBackend {
             zk_prefixer: settings.zk_prefixer.clone(),
             file_recovery: settings.file_recovery.clone(),
             workspaces: settings.workspaces.clone(),
+            templates: settings.templates.clone(),
             diagnostics: Vec::new(),
         };
         painit_platform::write_vault_config(root, &config).map_err(platform_error)
@@ -345,6 +347,14 @@ impl UiBackend for DesktopBackend {
         self.vault(root)?
             .write_atomically(path, content)
             .map_err(BackendError::from)
+    }
+
+    fn write_attachment(&self, root: &Path, path: &str, bytes: &[u8]) -> Result<(), BackendError> {
+        painit_platform::write_attachment(root, path, bytes).map_err(platform_error)
+    }
+
+    fn copy_attachment(&self, root: &Path, source: &Path, path: &str) -> Result<(), BackendError> {
+        painit_platform::copy_attachment(root, source, path).map_err(platform_error)
     }
 
     fn rename_note(&self, root: &Path, from: &NotePath, to: &NotePath) -> Result<(), BackendError> {

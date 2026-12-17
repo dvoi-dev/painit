@@ -70,6 +70,7 @@ impl Render for TextArea {
             else {
                 continue;
             };
+            let dimmed = self.focus_mode && !self.active_paragraph.contains(&widget.start);
             let element = widget.element(
                 &self.theme,
                 f32::from(self.font_size),
@@ -85,6 +86,11 @@ impl Render for TextArea {
                     .pr(px(8.0))
                     .h(row.height)
                     .overflow_hidden()
+                    .opacity(if dimmed {
+                        crate::editor_line::DIM_OPACITY
+                    } else {
+                        1.0
+                    })
                     .child(element),
             );
         }
@@ -746,13 +752,19 @@ fn reveal_caret_in_viewport(input: &TextArea, bounds: Bounds<Pixels>, window: &W
     } else {
         row_height
     };
-    if let Some(next_y) = compute_vertical_reveal_offset(
-        caret_y,
-        reveal_height,
-        viewport_height,
-        offset.y,
-        content_height,
-    ) && next_y != offset.y
+    let next_y = if input.typewriter {
+        compute_typewriter_offset(caret_y, row_height, viewport_height, content_height)
+    } else {
+        compute_vertical_reveal_offset(
+            caret_y,
+            reveal_height,
+            viewport_height,
+            offset.y,
+            content_height,
+        )
+    };
+    if let Some(next_y) = next_y
+        && next_y != offset.y
     {
         input.scroll_handle.set_offset(point(offset.x, next_y));
         // `#editor-scroll` computed its frame scroll offset before this child

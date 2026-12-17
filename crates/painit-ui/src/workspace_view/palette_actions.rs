@@ -21,7 +21,10 @@ impl WorkspaceView {
                 cx.notify();
             }
             TextAreaEvent::Submitted { .. } => self.execute_palette_selection(cx),
-            TextAreaEvent::LinkActivated { .. } | TextAreaEvent::ContextMenuRequested { .. } => {}
+            TextAreaEvent::LinkActivated { .. }
+            | TextAreaEvent::ContextMenuRequested { .. }
+            | TextAreaEvent::PasteImage { .. }
+            | TextAreaEvent::PasteFiles { .. } => {}
         }
     }
 
@@ -89,6 +92,18 @@ impl WorkspaceView {
                         })
                     })
                     .collect();
+                entries.push(PaletteEntry {
+                    title: "View: Toggle focus mode".to_owned(),
+                    detail: "Ctrl+Alt+F".to_owned(),
+                    action: PaletteAction::Core(CoreCommand::ToggleFocusMode),
+                    ranges: Vec::new(),
+                });
+                entries.push(PaletteEntry {
+                    title: "View: Toggle typewriter mode".to_owned(),
+                    detail: "Ctrl+Alt+T".to_owned(),
+                    action: PaletteAction::Core(CoreCommand::ToggleTypewriterMode),
+                    ranges: Vec::new(),
+                });
                 for plugin in self
                     .session
                     .plugins()
@@ -192,6 +207,17 @@ impl WorkspaceView {
             CoreCommand::TogglePreview => self.toggle_preview(cx),
             CoreCommand::Find => self.open_find(FindFocus::Find, cx),
             CoreCommand::Replace => self.open_find(FindFocus::Replace, cx),
+            CoreCommand::SearchVault => self.open_search_sidebar(FocusTarget::Search, cx),
+            CoreCommand::VaultReplace => {
+                self.open_search_sidebar(FocusTarget::VaultReplace, cx);
+            }
+            CoreCommand::FormatNote => self.format_active_note(cx),
+            CoreCommand::ToggleFormatOnSave => self.toggle_format_on_save(cx),
+            CoreCommand::ShowFootnotes => self.show_note_pane(NotePane::Footnotes, cx),
+            CoreCommand::ToggleFocusMode => self.toggle_focus_mode(cx),
+            CoreCommand::ToggleTypewriterMode => self.toggle_typewriter_mode(cx),
+            CoreCommand::InsertCurrentDate => self.insert_current_date(cx),
+            CoreCommand::InsertCurrentTime => self.insert_current_time(cx),
             CoreCommand::ToggleLeftSidebar => {
                 self.left_visible = !self.left_visible;
                 self.pending_focus = Some(self.note_focus_target());
@@ -259,6 +285,10 @@ impl WorkspaceView {
             }
             CoreCommand::Help => self.open_help(cx),
             CoreCommand::GotoTab(index) => self.goto_tab(index, cx),
+            CoreCommand::MergeFile => self.open_composer_merge(cx),
+            CoreCommand::ExtractSelection => self.open_composer_extract_selection(cx),
+            CoreCommand::ExtractHeading => self.open_composer_extract_heading(cx),
+            CoreCommand::Editor(command) => self.execute_editor_command(command, cx),
         }
     }
 }

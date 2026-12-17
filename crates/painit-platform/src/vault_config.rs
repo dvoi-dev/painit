@@ -21,8 +21,8 @@ use painit_core::settings::{
     APP_CONFIG_FILE, APPEARANCE_CONFIG_FILE, AppConfig, AppearanceConfig, BOOKMARKS_FILE,
     Bookmarks, COMMUNITY_PLUGINS_FILE, CORE_PLUGINS_FILE, ConfigError, CorePlugins,
     DAILY_NOTES_FILE, DailyNotesConfig, FILE_RECOVERY_FILE, FileRecoveryConfig, HOTKEYS_FILE,
-    Hotkeys, WORKSPACES_FILE, Workspaces, ZK_PREFIXER_FILE, ZkPrefixerConfig, parse_config,
-    parse_config_or_default, replace_config, write_config,
+    Hotkeys, TEMPLATES_FILE, TemplatesConfig, WORKSPACES_FILE, Workspaces, ZK_PREFIXER_FILE,
+    ZkPrefixerConfig, parse_config, parse_config_or_default, replace_config, write_config,
 };
 
 use crate::error::PlatformError;
@@ -49,6 +49,8 @@ pub struct VaultConfig {
     pub file_recovery: Option<FileRecoveryConfig>,
     /// `workspaces.json`, or `None` when the file is absent.
     pub workspaces: Option<Workspaces>,
+    /// `templates.json`, or `None` when the file is absent.
+    pub templates: Option<TemplatesConfig>,
     /// Non-fatal parse diagnostics, one per unreadable document.
     pub diagnostics: Vec<String>,
 }
@@ -86,6 +88,8 @@ pub fn load_vault_config(root: &Path) -> Result<VaultConfig, PlatformError> {
     );
     let workspaces =
         load_optional_document::<Workspaces>(&directory, WORKSPACES_FILE, &mut diagnostics);
+    let templates =
+        load_optional_document::<TemplatesConfig>(&directory, TEMPLATES_FILE, &mut diagnostics);
 
     Ok(VaultConfig {
         app,
@@ -97,6 +101,7 @@ pub fn load_vault_config(root: &Path) -> Result<VaultConfig, PlatformError> {
         zk_prefixer,
         file_recovery,
         workspaces,
+        templates,
         diagnostics,
     })
 }
@@ -261,6 +266,16 @@ pub fn write_workspaces_config(root: &Path, workspaces: &Workspaces) -> Result<(
     write_atomic(&path, &rendered)
 }
 
+/// Writes `templates.json`, merging into the document already on disk.
+///
+/// # Errors
+///
+/// Returns an error when the vault metadata directory cannot be created or the
+/// file cannot be rendered or replaced.
+pub fn write_templates_config(root: &Path, config: &TemplatesConfig) -> Result<(), PlatformError> {
+    write_merged(root, TEMPLATES_FILE, config)
+}
+
 /// Writes every document in `config`.
 ///
 /// # Errors
@@ -286,6 +301,9 @@ pub fn write_vault_config(root: &Path, config: &VaultConfig) -> Result<(), Platf
     }
     if let Some(workspaces) = &config.workspaces {
         write_workspaces_config(root, workspaces)?;
+    }
+    if let Some(templates) = &config.templates {
+        write_templates_config(root, templates)?;
     }
     Ok(())
 }
@@ -543,6 +561,7 @@ mod tests {
         assert!(missing.zk_prefixer.is_none());
         assert!(missing.file_recovery.is_none());
         assert!(missing.workspaces.is_none());
+        assert!(missing.templates.is_none());
 
         let daily = painit_core::settings::DailyNotesConfig {
             folder: Some("Journal".to_owned()),
@@ -553,6 +572,11 @@ mod tests {
         workspaces.insert("research", serde_json::json!({"root": {"type": "leaf"}}));
         workspaces.active = Some("research".to_owned());
         super::write_workspaces_config(directory.path(), &workspaces).expect("write workspaces");
+        let templates = painit_core::settings::TemplatesConfig {
+            folder: Some("Templates".to_owned()),
+            ..painit_core::settings::TemplatesConfig::default()
+        };
+        super::write_templates_config(directory.path(), &templates).expect("write templates");
 
         let loaded = load_vault_config(directory.path()).expect("load written config");
         assert_eq!(
@@ -568,6 +592,13 @@ mod tests {
                 .as_ref()
                 .and_then(|workspaces| workspaces.active.as_deref()),
             Some("research")
+        );
+        assert_eq!(
+            loaded
+                .templates
+                .as_ref()
+                .map(painit_core::settings::TemplatesConfig::folder),
+            Some("Templates")
         );
         assert!(directory.path().join(".painit/daily-notes.json").is_file());
         assert!(directory.path().join(".painit/workspaces.json").is_file());

@@ -354,6 +354,60 @@ pub fn simple_search(query: &str, candidate: &str) -> Option<Vec<Range<usize>>> 
     Some(ranges)
 }
 
+/// Byte ranges of every non-overlapping occurrence of `needle`.
+///
+/// Matching is literal, not a pattern language. An empty needle matches
+/// nothing. Case-insensitive ranges still cover whole characters of `text`.
+#[must_use]
+pub fn find_literal(
+    text: &str,
+    needle: &str,
+    case_sensitivity: CaseSensitivity,
+) -> Vec<Range<usize>> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let folded = FoldedText::new(text.to_owned());
+    let literal = Literal::new(needle);
+    let mut ranges = Vec::new();
+    let mut cursor = 0;
+    for range in folded.find_all(&literal, case_sensitivity) {
+        if range.start < cursor || range.start >= range.end {
+            continue;
+        }
+        cursor = range.end;
+        ranges.push(range);
+    }
+    ranges
+}
+
+/// Replaces every occurrence of `needle` and returns the new text and count.
+#[must_use]
+pub fn replace_literal(
+    text: &str,
+    needle: &str,
+    replacement: &str,
+    case_sensitivity: CaseSensitivity,
+) -> (String, usize) {
+    let ranges = find_literal(text, needle, case_sensitivity);
+    if ranges.is_empty() {
+        return (text.to_owned(), 0);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for range in &ranges {
+        if let Some(before) = text.get(cursor..range.start) {
+            out.push_str(before);
+        }
+        out.push_str(replacement);
+        cursor = range.end;
+    }
+    if let Some(rest) = text.get(cursor..) {
+        out.push_str(rest);
+    }
+    (out, ranges.len())
+}
+
 // ---------------------------------------------------------------------------
 // Quick-switcher ranking
 // ---------------------------------------------------------------------------
@@ -1755,5 +1809,44 @@ mod tests {
         let needle = text.find("needle").expect("needle in text");
         let lines = match_lines(&text, &[needle..needle + 6]);
         assert_eq!(&lines[0].snippet[lines[0].ranges[0].clone()], "needle");
+    }
+}
+
+#[cfg(test)]
+mod replace_tests {
+    use super::{find_literal, replace_literal};
+    use crate::index::CaseSensitivity;
+
+    #[test]
+    fn replaces_literally_and_counts_each_hit() {
+        let (text, count) = replace_literal(
+            "cat sat on the CAT mat",
+            "cat",
+            "dog",
+            CaseSensitivity::Insensitive,
+        );
+        assert_eq!(count, 2);
+        assert_eq!(text, "dog sat on the dog mat");
+
+        let (text, count) = replace_literal("cat CAT", "cat", "dog", CaseSensitivity::Sensitive);
+        assert_eq!(count, 1);
+        assert_eq!(text, "dog CAT");
+    }
+
+    #[test]
+    fn empty_needle_changes_nothing() {
+        assert_eq!(
+            find_literal("abc", "", CaseSensitivity::Sensitive),
+            Vec::<std::ops::Range<usize>>::new()
+        );
+        let (text, count) = replace_literal("abc", "", "x", CaseSensitivity::Insensitive);
+        assert_eq!(text, "abc");
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn unicode_folding_keeps_whole_character_ranges() {
+        let ranges = find_literal("Grüße GEMÜSE", "grüße", CaseSensitivity::Insensitive);
+        assert_eq!(ranges, vec![0.."Grüße".len()]);
     }
 }

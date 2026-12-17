@@ -19,6 +19,7 @@ pub mod pair;
 pub mod plan;
 pub mod table;
 pub mod vim;
+pub mod writing;
 
 pub use buffer::{
     Cursor, Cursors, EditKind, FileText, MAX_UNDO_BYTES, MAX_UNDO_STEPS, Sel, TextBuffer,
@@ -33,3 +34,4 @@ pub use pair::{Act, CloserOrigin, Pairing, TypedOutcome};
 pub use plan::{IndentDirection, IndentSettings, indent_plan, newline_plan, shifted};
 pub use table::{Alignment, Axis, Table, TableAt, TableCommand, TableEdit};
 pub use vim::{Host, Key, Mode, NoClipboard, Outcome, View, Vim};
+pub use writing::{READING_WORDS_PER_MINUTE, TextStatistics, paragraph_lines, statistics};

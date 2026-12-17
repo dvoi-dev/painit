@@ -397,30 +397,6 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    pub(super) fn open_popout(&mut self, cx: &mut Context<Self>) {
-        let Some(note) = self.session.active_note().cloned() else {
-            self.status = "Open a note to pop it out".to_owned();
-            cx.notify();
-            return;
-        };
-        let title = self
-            .session
-            .note_title(&note)
-            .map_or_else(|| note.as_str().to_owned(), ToOwned::to_owned);
-        let source = self
-            .session
-            .note_content(&note)
-            .or_else(|| self.session.saved_content(&note))
-            .unwrap_or_default()
-            .to_owned();
-        let theme = self.theme;
-        cx.defer(move |cx| {
-            crate::popout::open_note_window(cx, title, source, theme);
-        });
-        self.status = "Opened note in a new window".to_owned();
-        cx.notify();
-    }
-
     pub(super) fn open_recovery(&mut self, cx: &mut Context<Self>) {
         let Some(note) = self.session.active_note().cloned() else {
             self.status = "Open a note to see its local history".to_owned();
@@ -475,6 +451,7 @@ impl WorkspaceView {
                 let _modified = self.session.set_note_content(&note, content);
                 self.overlay = Overlay::None;
                 self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+                self.sync_popouts_from_session(cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = "Restored local history into the editor".to_owned();
             }

@@ -584,8 +584,13 @@ impl WorkspaceView {
             self.create_link_note(target, cx);
             return;
         }
+        if matches!(self.overlay, Overlay::Composer(ComposerPrompt::Pick(_))) {
+            self.submit_composer_pick(content, Placement::Append, cx);
+            return;
+        }
         let value = content.trim().to_owned();
-        if value.is_empty() {
+        if value.is_empty() && !matches!(self.overlay, Overlay::Dialog(DialogMode::SettingText(_)))
+        {
             self.status = "Enter a name".to_owned();
             cx.notify();
             return;
@@ -664,7 +669,8 @@ impl WorkspaceView {
             | Overlay::ConfirmDeleteFolder(_)
             | Overlay::Recovery
             | Overlay::Slides
-            | Overlay::Help => {}
+            | Overlay::Help
+            | Overlay::Composer(_) => {}
         }
     }
 

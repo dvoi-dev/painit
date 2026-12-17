@@ -1,0 +1,258 @@
+//! Paste and drop of images and attachments into the active note.
+//!
+//! GPUI delivers the clipboard payload and the dropped paths; this module asks
+//! the session to write them under the configured attachment folder, registers
+//! them in the index, and inserts the resulting embeds at the editor's cursor.
+
+use std::io::Cursor;
+use std::path::PathBuf;
+
+use painit_core::paste::{self, Civil, Incoming};
+
+use super::*;
+
+impl WorkspaceView {
+    /// Handles files dropped onto the workspace from a file manager.
+    pub(super) fn on_external_paths_drop(
+        &mut self,
+        paths: &gpui::ExternalPaths,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.vault().is_none()
+            || !matches!(self.overlay, Overlay::None)
+            || self.conflict.is_some()
+        {
+            return;
+        }
+        let paths: Vec<PathBuf> = paths.paths().to_vec();
+        self.import_attachment_files(&paths, cx);
+    }
+
+    /// Handles an image copied to the system clipboard.
+    pub(super) fn on_pasted_image(
+        &mut self,
+        extension: &str,
+        bytes: &[u8],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(note) = self.attachable_note() else {
+            self.status = "Open a note to paste an image into".to_owned();
+            cx.notify();
+            return;
+        };
+        match self.save_pasted_image(&note, extension, bytes, cx) {
+            Ok(path) => {
+                if self.insert_attachments(&note, std::slice::from_ref(&path), cx) {
+                    self.status = format!("Attached {path}");
+                }
+            }
+            Err(error) => self.status = format!("Could not attach the image: {error}"),
+        }
+        cx.notify();
+    }
+
+    /// Handles local files copied in a file manager.
+    pub(super) fn on_pasted_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.import_attachment_files(paths, cx);
+    }
+
+    fn import_attachment_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        let Some(note) = self.attachable_note() else {
+            self.status = "Open a note to attach files to".to_owned();
+            cx.notify();
+            return;
+        };
+        let SavedAttachments { saved, failures } = self.save_attachment_files(&note, paths, cx);
+        if !saved.is_empty() && self.insert_attachments(&note, &saved, cx) {
+            self.status = saved_status(&saved);
+        }
+        if let Some(first) = failures.first() {
+            self.status = if saved.is_empty() {
+                format!("Could not attach: {first}")
+            } else {
+                format!("{} · {first}", self.status)
+            };
+        }
+        cx.notify();
+    }
+
+    /// Saves a clipboard image for `note`, refreshes embed sources, and
+    /// returns the attachment path.
+    fn save_pasted_image(
+        &mut self,
+        note: &NoteId,
+        extension: &str,
+        bytes: &[u8],
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let png = png_bytes(extension, bytes)?;
+        let (stem, ext) = paste::saved_name(Incoming::ClipboardImage, civil_now());
+        let path = self
+            .session
+            .save_attachment_bytes(note, &stem, &ext, &png)
+            .map_err(|error| error.to_string())?;
+        self.refresh_embed_sources(cx);
+        Ok(path)
+    }
+
+    /// Saves dropped or copied files for `note`, refreshing embed sources when
+    /// at least one file was written.
+    fn save_attachment_files(
+        &mut self,
+        note: &NoteId,
+        paths: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) -> SavedAttachments {
+        let mut saved = Vec::new();
+        let mut failures = Vec::new();
+        for source in paths {
+            let Some(name) = source.file_name().and_then(|name| name.to_str()) else {
+                failures.push("a dropped file has no readable name".to_owned());
+                continue;
+            };
+            let (stem, extension) = paste::saved_name(Incoming::File(name), civil_now());
+            match self
+                .session
+                .save_attachment_file(note, source, &stem, &extension)
+            {
+                Ok(path) => saved.push(path),
+                Err(error) => failures.push(format!("{}: {error}", source.display())),
+            }
+        }
+        if !saved.is_empty() {
+            self.refresh_embed_sources(cx);
+        }
+        SavedAttachments { saved, failures }
+    }
+
+    /// Saves a clipboard image from a popout and returns the embed to insert
+    /// there.
+    pub(crate) fn paste_image_embed(
+        &mut self,
+        note: &NoteId,
+        extension: &str,
+        bytes: &[u8],
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let path = self.save_pasted_image(note, extension, bytes, cx)?;
+        self.status = format!("Attached {path}");
+        cx.notify();
+        Ok(self.embeds_for(note, std::slice::from_ref(&path)))
+    }
+
+    /// Saves dropped or copied files from a popout and returns the embeds to
+    /// insert there.
+    pub(crate) fn paste_files_embed(
+        &mut self,
+        note: &NoteId,
+        paths: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        if paths.is_empty() {
+            return Err("No files to attach".to_owned());
+        }
+        let SavedAttachments { saved, failures } = self.save_attachment_files(note, paths, cx);
+        if saved.is_empty() {
+            let message = failures
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "No files to attach".to_owned());
+            self.status = format!("Could not attach: {message}");
+            cx.notify();
+            return Err(message);
+        }
+        self.status = saved_status(&saved);
+        let embeds = self.embeds_for(note, &saved);
+        if let Some(first) = failures.first() {
+            self.status = format!("{} · {first}", self.status);
+        }
+        cx.notify();
+        Ok(embeds)
+    }
+
+    /// Returns the active Markdown note that can receive an editor insertion.
+    fn attachable_note(&self) -> Option<NoteId> {
+        let note = self.session.active_note().cloned()?;
+        if external_kind(std::path::Path::new(note.as_str())).is_some() {
+            return None;
+        }
+        (self.loaded_note.as_ref() == Some(&note)).then_some(note)
+    }
+
+    /// Inserts embeds for `attachments` at the editor's cursor and returns
+    /// whether anything was inserted.
+    fn insert_attachments(
+        &mut self,
+        note: &NoteId,
+        attachments: &[String],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.loaded_note.as_ref() != Some(note) {
+            return false;
+        }
+        let text = self.embeds_for(note, attachments);
+        if text.is_empty() {
+            return false;
+        }
+        self.commit_active_preedit(cx);
+        self.editor
+            .update(cx, |editor, cx| editor.insert_text(&text, cx));
+        self.pending_focus = Some(FocusTarget::Editor);
+        true
+    }
+
+    fn embeds_for(&self, note: &NoteId, attachments: &[String]) -> String {
+        let embeds: Vec<String> = attachments
+            .iter()
+            .map(|path| self.session.attachment_embed(note, path))
+            .collect();
+        paste::joined_embeds(&embeds)
+    }
+}
+
+struct SavedAttachments {
+    saved: Vec<String>,
+    failures: Vec<String>,
+}
+
+fn saved_status(saved: &[String]) -> String {
+    if saved.len() == 1 {
+        format!(
+            "Attached {}",
+            saved.first().map(String::as_str).unwrap_or_default()
+        )
+    } else {
+        format!("Attached {} files", saved.len())
+    }
+}
+
+fn civil_now() -> Civil {
+    let at = local_now();
+    Civil {
+        year: i32::from(at.year()),
+        month: u32::try_from(at.month()).unwrap_or(1),
+        day: u32::try_from(at.day()).unwrap_or(1),
+        hour: u32::try_from(at.hour()).unwrap_or(0),
+        minute: u32::try_from(at.minute()).unwrap_or(0),
+        second: u32::try_from(at.second()).unwrap_or(0),
+    }
+}
+
+/// Returns PNG bytes for a clipboard image, re-encoding other formats because
+/// a pasted image is always saved as `.png`.
+fn png_bytes(extension: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if extension.eq_ignore_ascii_case("png") {
+        return Ok(bytes.to_vec());
+    }
+    let decoded = image::load_from_memory(bytes)
+        .map_err(|error| format!("unsupported image data: {error}"))?;
+    let mut encoded = Cursor::new(Vec::new());
+    decoded
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .map_err(|error| format!("could not encode PNG: {error}"))?;
+    Ok(encoded.into_inner())
+}

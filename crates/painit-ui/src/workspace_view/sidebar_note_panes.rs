@@ -1,5 +1,33 @@
 use super::*;
 
+/// A heading being dragged in the outline pane.
+#[derive(Debug, Clone)]
+struct OutlineDrag {
+    line: u32,
+    title: SharedString,
+}
+
+/// The floating card shown while an outline heading is dragged.
+struct OutlineGhost {
+    title: SharedString,
+    theme: Theme,
+}
+
+impl Render for OutlineGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(RADIUS_S))
+            .bg(self.theme.surface_high)
+            .border_1()
+            .border_color(self.theme.accent)
+            .text_size(px(FONT_UI_SMALL))
+            .text_color(self.theme.foreground)
+            .child(self.title.clone())
+    }
+}
+
 /// One navigable row of the backlinks pane in render order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum BacklinkListRow {
@@ -49,6 +77,7 @@ impl WorkspaceView {
             NotePane::Backlinks => self.render_backlinks(cx),
             NotePane::Outgoing => self.render_outgoing(cx),
             NotePane::Properties => self.render_properties(),
+            NotePane::Footnotes => self.render_footnotes(cx),
             NotePane::Plugins => self.render_plugins(cx),
         };
         let content = div()
@@ -91,6 +120,11 @@ impl WorkspaceView {
                 "note-pane-properties",
                 IconName::Properties,
                 NotePane::Properties,
+            ),
+            (
+                "note-pane-footnotes",
+                IconName::Superscript,
+                NotePane::Footnotes,
             ),
             ("note-pane-plugins", IconName::Puzzle, NotePane::Plugins),
         ] {
@@ -250,6 +284,69 @@ impl WorkspaceView {
         (Some(rows.len()), list.into_any_element())
     }
 
+    pub(super) fn render_footnotes(&self, cx: &mut Context<Self>) -> (Option<usize>, AnyElement) {
+        let theme = self.theme;
+        let entries = self.sidebar_cache.footnotes.entries.as_slice();
+        if entries.is_empty() {
+            return (
+                None,
+                self.empty_note_pane(IconName::Superscript, "No footnotes in this note"),
+            );
+        }
+        let mut list = div().flex().flex_col().gap(px(2.0));
+        for entry in entries {
+            let line = entry.line;
+            let number = SharedString::from(format!("{}.", entry.number));
+            let text = if entry.text.is_empty() {
+                "(empty footnote)".to_owned()
+            } else {
+                entry.text.clone()
+            };
+            let source = SharedString::from(format!("line {}", entry.line));
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("footnote-{}", entry.number)))
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(6.0))
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(RADIUS_S))
+                    .text_size(px(FONT_UI_SMALL))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.jump_to_heading(line, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(24.0))
+                            .flex_shrink_0()
+                            .text_color(theme.primary)
+                            .child(number),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(div().text_color(theme.foreground).child(text))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SMALLER))
+                                    .text_color(theme.outline)
+                                    .child(source),
+                            ),
+                    ),
+            );
+        }
+        (Some(entries.len()), list.into_any_element())
+    }
+
     pub(super) fn render_outline(&self, cx: &mut Context<Self>) -> (Option<usize>, AnyElement) {
         let theme = self.theme;
         let entries = self
@@ -263,44 +360,145 @@ impl WorkspaceView {
             );
         };
         let mut list = div().flex().flex_col();
-        for entry in entries {
+        let headings_foldable = self.editor.read(cx).fold_options().headings;
+        let mut hidden_levels: Vec<u8> = Vec::new();
+        let mut visible_count = 0usize;
+        for (index, entry) in entries.iter().enumerate() {
+            while hidden_levels
+                .last()
+                .is_some_and(|level| *level >= entry.level)
+            {
+                hidden_levels.pop();
+            }
+            if !hidden_levels.is_empty() {
+                continue;
+            }
+            visible_count = visible_count.saturating_add(1);
             let line = entry.line;
+            let line_index = usize::try_from(line.saturating_sub(1)).unwrap_or(usize::MAX);
+            let folded = self.editor.read(cx).is_folded_at(line_index);
+            let has_children = entries
+                .get(index.saturating_add(1))
+                .is_some_and(|next| next.level > entry.level);
+            let foldable = has_children && headings_foldable;
+            if folded && foldable {
+                hidden_levels.push(entry.level);
+            }
             let depth = entry.level.saturating_sub(top_level);
             let active = self.active_heading == Some(line);
-            list = list.child(
+            let title: SharedString = entry.text.clone().into();
+            let mut row = div()
+                .id(SharedString::from(format!("outline-{line}")))
+                .relative()
+                .w_full()
+                .min_h(px(ROW_HEIGHT))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .pl(px(f32::from(depth).mul_add(TREE_INDENT, 8.0)))
+                .pr(px(8.0))
+                .py(px(4.0))
+                .rounded(px(RADIUS_S))
+                .text_size(px(FONT_UI_SMALL))
+                .text_color(if active { theme.primary } else { theme.muted })
+                .when(active, |row| row.bg(theme.surface_high))
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.jump_to_heading(line, cx);
+                }))
+                .on_drag(
+                    OutlineDrag {
+                        line,
+                        title: title.clone(),
+                    },
+                    move |drag, _, _, cx| {
+                        cx.new(|_| OutlineGhost {
+                            title: drag.title.clone(),
+                            theme,
+                        })
+                    },
+                )
+                .on_drop(cx.listener(move |this, drag: &OutlineDrag, _window, cx| {
+                    this.move_outline_section(drag.line, line, cx);
+                }))
+                .children(self.render_indent_guides(usize::from(depth)));
+            if foldable {
+                let chevron = if folded {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                };
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!("outline-fold-{line}")))
+                        .size(px(15.0))
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(RADIUS_S))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.hover))
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            cx.stop_propagation();
+                            this.toggle_outline_fold(line, cx);
+                        }))
+                        .child(icon(chevron, 12.0, theme.muted)),
+                );
+            }
+            row = row.child(
                 div()
-                    .id(SharedString::from(format!("outline-{line}")))
-                    .relative()
-                    .w_full()
-                    .min_h(px(ROW_HEIGHT))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .pl(px(f32::from(depth).mul_add(TREE_INDENT, 8.0)))
-                    .pr(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(RADIUS_S))
-                    .text_size(px(FONT_UI_SMALL))
-                    .text_color(if active { theme.primary } else { theme.muted })
-                    .when(active, |row| row.bg(theme.surface_high))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        this.jump_to_heading(line, cx);
-                    }))
-                    .children(self.render_indent_guides(usize::from(depth)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(entry.text.clone()),
-                    ),
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(title),
             );
+            list = list.child(row);
         }
-        (Some(entries.len()), list.into_any_element())
+        (Some(visible_count), list.into_any_element())
+    }
+
+    /// Toggles the editor fold starting on a one-based outline line.
+    fn toggle_outline_fold(&mut self, line: u32, cx: &mut Context<Self>) {
+        let Ok(index) = usize::try_from(line.saturating_sub(1)) else {
+            return;
+        };
+        self.editor
+            .update(cx, |editor, cx| editor.toggle_fold_at(index, cx));
+        cx.notify();
+    }
+
+    /// Moves the section dragged from one outline heading before another.
+    fn move_outline_section(&mut self, from_line: u32, target_line: u32, cx: &mut Context<Self>) {
+        if from_line == target_line {
+            return;
+        }
+        let content = self.editor.read(cx).content().to_owned();
+        let Some(moved) = painit_core::move_section(
+            &content,
+            from_line,
+            target_line,
+            painit_core::SectionPlacement::Before,
+        ) else {
+            return;
+        };
+        self.editor.update(cx, |editor, cx| {
+            editor.set_content(moved.text, cx);
+            editor.set_cursor_position(
+                painit_core::CursorPosition {
+                    line: moved.heading_line,
+                    column: 1,
+                },
+                cx,
+            );
+        });
+        self.status = "Moved section".to_owned();
+        self.track_active_heading(cx);
+        cx.notify();
     }
 
     /// Moves the editor caret to a one-based source line.

@@ -45,7 +45,8 @@ pub use core_plugins::{CORE_PLUGINS, CorePlugin, CorePlugins};
 pub use hotkeys::{Hotkey, Hotkeys};
 pub use plugins::{
     DAILY_NOTE_DEFAULT_FORMAT, DailyNotesConfig, FILE_RECOVERY_DEFAULT_INTERVAL,
-    FILE_RECOVERY_DEFAULT_KEEP_DAYS, FileRecoveryConfig, Workspaces, ZK_PREFIXER_DEFAULT_FORMAT,
+    FILE_RECOVERY_DEFAULT_KEEP_DAYS, FileRecoveryConfig, TEMPLATES_DEFAULT_DATE_FORMAT,
+    TEMPLATES_DEFAULT_TIME_FORMAT, TemplatesConfig, Workspaces, ZK_PREFIXER_DEFAULT_FORMAT,
     ZkPrefixerConfig,
 };
 
@@ -76,6 +77,9 @@ pub const ZK_PREFIXER_FILE: &str = "zk-prefixer.json";
 
 /// File name of `file-recovery.json` inside the configuration directory.
 pub const FILE_RECOVERY_FILE: &str = "file-recovery.json";
+
+/// File name of `templates.json` inside the configuration directory.
+pub const TEMPLATES_FILE: &str = "templates.json";
 
 /// File name of `workspaces.json` inside the configuration directory.
 pub const WORKSPACES_FILE: &str = "workspaces.json";

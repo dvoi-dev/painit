@@ -5,6 +5,11 @@ use super::{
     remap_note_map,
 };
 
+/// Local date as `YYYY-MM-DD`, used by the `updated` formatter rule.
+fn current_date() -> String {
+    jiff::Zoned::now().date().to_string()
+}
+
 impl WorkspaceView {
     pub(super) fn open_note(&mut self, note: NoteId, cx: &mut Context<Self>) {
         if self.block_for_overlay(cx) {
@@ -23,6 +28,7 @@ impl WorkspaceView {
             }
             Err(error) => self.status = error.to_string(),
         }
+        self.sync_popouts_from_session(cx);
         cx.notify();
     }
 
@@ -88,6 +94,7 @@ impl WorkspaceView {
         } else {
             ClosedTabKind::Background
         };
+        self.prune_popouts(cx);
         let external_dirty = self
             .canvas_views
             .get(note)
@@ -98,6 +105,7 @@ impl WorkspaceView {
                 .is_some_and(|view| view.read(cx).is_dirty());
         if (external_dirty || self.session.is_dirty(note))
             && self.session.workspace().find_tabs_by_note(note).len() <= 1
+            && !self.has_open_popout(note)
         {
             self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::CloseTab {
                 tab,
@@ -172,8 +180,10 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
+        let popout_open = self.has_open_popout(&note);
         // Commit any open IME composition before the draft is written.
         self.editor.update(cx, TextArea::commit_preedit);
+        self.format_editor_for_save(cx);
         let _snapshotted = self.session.save_recovery_snapshot(&note);
         match self.session.save_note(&note, SaveMode::CheckConflict) {
             Ok(SaveOutcome::Saved(_digest)) => {
@@ -199,6 +209,114 @@ impl WorkspaceView {
                 self.status = match kind {
                     ConflictKind::Modified => "The note changed on disk".to_owned(),
                     ConflictKind::Deleted => "The note was deleted on disk".to_owned(),
+                };
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        if popout_open {
+            self.sync_popouts_from_session(cx);
+        }
+        cx.notify();
+    }
+
+    /// Formats the active note in place with the Markdown linter rules.
+    pub(super) fn format_active_note(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        if self.canvas_views.contains_key(&note)
+            || self.bases_views.contains_key(&note)
+            || self.pdf_views.contains_key(&note)
+        {
+            self.status = "This view is not Markdown".to_owned();
+            cx.notify();
+            return;
+        }
+        self.editor.update(cx, TextArea::commit_preedit);
+        let content = self.editor.read(cx).content().to_owned();
+        let cursor = self.editor.read(cx).cursor_offset();
+        let options = painit_core::FormatOptions::with_today(current_date());
+        let result = painit_core::format_markdown(&content, &options);
+        if result.changed {
+            let fixes = result.issues.len();
+            let len = result.text.len();
+            let cursor = cursor.min(len);
+            self.editor.update(cx, |editor, cx| {
+                editor.set_content(result.text, cx);
+                editor.set_selection(cursor, cursor, cx);
+            });
+            self.status = format!("Formatted note ({fixes} fix(es))");
+        } else {
+            self.status = "Note is already formatted".to_owned();
+        }
+        cx.notify();
+    }
+
+    /// Formats the editor buffer when `formatOnSave` is enabled.
+    fn format_editor_for_save(&mut self, cx: &mut Context<Self>) {
+        let enabled = self
+            .session
+            .vault_settings()
+            .and_then(|settings| settings.app.format_on_save)
+            .unwrap_or(false);
+        if !enabled {
+            return;
+        }
+        let content = self.editor.read(cx).content().to_owned();
+        let cursor = self.editor.read(cx).cursor_offset();
+        let options = painit_core::FormatOptions::with_today(current_date());
+        let result = painit_core::format_markdown(&content, &options);
+        if result.changed {
+            let len = result.text.len();
+            let cursor = cursor.min(len);
+            self.editor.update(cx, |editor, cx| {
+                editor.set_content(result.text, cx);
+                editor.set_selection(cursor, cursor, cx);
+            });
+        }
+    }
+
+    /// Formats a note's session draft before a popout saves it.
+    pub(super) fn format_note_for_save(&mut self, note: &NoteId) {
+        let enabled = self
+            .session
+            .vault_settings()
+            .and_then(|settings| settings.app.format_on_save)
+            .unwrap_or(false);
+        if !enabled {
+            return;
+        }
+        let Some(content) = self.session.note_content(note).map(ToOwned::to_owned) else {
+            return;
+        };
+        let options = painit_core::FormatOptions::with_today(current_date());
+        let result = painit_core::format_markdown(&content, &options);
+        if result.changed {
+            let _modified = self.session.set_note_content(note, result.text);
+        }
+    }
+
+    /// Flips the persisted `formatOnSave` setting.
+    pub(super) fn toggle_format_on_save(&mut self, cx: &mut Context<Self>) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut app = settings.app.clone();
+        let enabled = !app.format_on_save.unwrap_or(false);
+        app.format_on_save = Some(enabled);
+        match self.session.update_app(app) {
+            Ok(()) => {
+                self.status = if enabled {
+                    "Format on save enabled".to_owned()
+                } else {
+                    "Format on save disabled".to_owned()
                 };
             }
             Err(error) => self.status = error.to_string(),
@@ -236,6 +354,7 @@ impl WorkspaceView {
                 } else if self.loaded_note.as_ref() != self.session.active_note() {
                     self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                 }
+                self.sync_popouts_from_session(cx);
                 self.schedule_index_cache_flush(cx);
                 self.show_next_conflict(cx);
             }
@@ -309,9 +428,11 @@ impl WorkspaceView {
                 } else if let Some(history) = self.note_histories.remove(note) {
                     self.note_histories.insert(new_id.clone(), history);
                 }
+                self.remap_popout_note(note, &new_id, cx);
                 self.file_selection = Some(new_id);
                 self.overlay = Overlay::None;
                 self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.sync_popouts_from_session(cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
                 self.schedule_index_cache_flush(cx);
@@ -356,6 +477,7 @@ impl WorkspaceView {
                 self.overlay = Overlay::None;
                 self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                 self.sync_file_selection();
+                self.sync_popouts_from_session(cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = format!("Deleted {}", path.as_str());
                 self.schedule_index_cache_flush(cx);
@@ -398,6 +520,7 @@ impl WorkspaceView {
                 self.overlay = Overlay::None;
                 self.sync_file_selection();
                 self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+                self.sync_popouts_from_session(cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
                 self.schedule_index_cache_flush(cx);
@@ -450,7 +573,9 @@ impl WorkspaceView {
                 }
                 self.overlay = Overlay::None;
                 self.sync_file_selection();
+                self.remap_popout_folder(&from_prefix, &to_prefix, cx);
                 self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.sync_popouts_from_session(cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
                 self.schedule_index_cache_flush(cx);

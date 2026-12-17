@@ -609,7 +609,28 @@ impl WorkspaceView {
             .min_h(px(0.0))
             .p(px(8.0))
             .gap(px(6.0))
-            .child(self.recessed_input_well(self.search_input.clone()));
+            .child(self.recessed_input_well(self.search_input.clone()))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(self.recessed_input_well(self.vault_replace_input.clone())),
+                    )
+                    .child(self.styled_button(
+                        "vault-replace-all",
+                        "Replace all",
+                        ButtonTone::Secondary,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.vault_replace_all(cx);
+                        }),
+                    )),
+            );
         if let Some(tag) = &self.tag_filter {
             panel = panel.child(
                 div()

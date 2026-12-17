@@ -29,6 +29,8 @@ use crate::backend::{
     VaultSettings,
 };
 
+mod attachments;
+mod composer;
 mod external;
 mod folders;
 mod lifecycle;
@@ -36,11 +38,17 @@ mod notes;
 mod plugins;
 mod queries;
 mod recovery;
+mod replace;
 mod settings;
 mod tabs;
 
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod tests;
+
+pub use composer::Extraction;
+pub use replace::VaultReplaceReport;
 
 /// Errors raised by session operations.
 #[derive(Debug, Error)]
@@ -78,6 +86,9 @@ pub enum SessionError {
     /// Rename or conflict planning failed.
     #[error(transparent)]
     Conflict(#[from] ConflictError),
+    /// A request was rejected before it reached the backend.
+    #[error("{0}")]
+    InvalidRequest(String),
 }
 
 /// Behaviour of a save operation.

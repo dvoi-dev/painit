@@ -221,6 +221,14 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Opens the left sidebar on search and focuses one of its inputs.
+    pub(super) fn open_search_sidebar(&mut self, target: FocusTarget, cx: &mut Context<Self>) {
+        self.left_visible = true;
+        self.sidebar_tab = SidebarTab::Search;
+        self.pending_focus = Some(target);
+        cx.notify();
+    }
+
     pub(super) fn sidebar_tags_clicked(
         &mut self,
         _: &ClickEvent,
@@ -330,6 +338,7 @@ impl WorkspaceView {
             }
             UnsavedAction::CloseWindow => {
                 if self.save_all_dirty_notes(cx) {
+                    self.close_popout_windows(cx);
                     self.flush_index_cache_now();
                     window.remove_window();
                 }
@@ -343,6 +352,7 @@ impl WorkspaceView {
         if self.conflict.is_none() && self.pending_focus.is_none() {
             self.pending_focus = Some(self.note_focus_target());
         }
+        self.sync_popouts_from_session(cx);
         cx.notify();
     }
 
@@ -361,6 +371,7 @@ impl WorkspaceView {
             .collect();
         for note in dirty_external {
             if !self.save_external(&note, cx) {
+                self.sync_popouts_from_session(cx);
                 return false;
             }
         }
@@ -384,15 +395,19 @@ impl WorkspaceView {
                         },
                         cx,
                     );
+                    self.sync_popouts_from_session(cx);
                     return false;
                 }
                 Err(error) => {
                     self.status = error.to_string();
+                    self.sync_popouts_from_session(cx);
                     return false;
                 }
             }
         }
-        !self.has_unsaved_changes()
+        let clean = !self.has_unsaved_changes();
+        self.sync_popouts_from_session(cx);
+        clean
     }
 
     pub(super) fn confirm_unsaved_discard(
@@ -425,6 +440,7 @@ impl WorkspaceView {
                 self.preview_cache.clear();
                 self.conflict = None;
                 self.pending_conflicts.clear();
+                self.close_popout_windows(cx);
                 self.flush_index_cache_now();
                 window.remove_window();
             }
@@ -438,6 +454,7 @@ impl WorkspaceView {
         if self.conflict.is_none() && self.pending_focus.is_none() {
             self.pending_focus = Some(self.note_focus_target());
         }
+        self.sync_popouts_from_session(cx);
         cx.notify();
     }
 

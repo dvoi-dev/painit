@@ -29,6 +29,8 @@ binding below is the physical Ctrl key on every platform.
 
 The suggestion popover takes `Enter` to accept, `Tab` to accept and stay in
 the suggestion, `Shift+Enter` to keep what was typed, and `Up`/`Down` to move.
+The `/` slash-command menu uses the same `Up`/`Down` and `Enter`/`Tab` keys,
+and `Escape` closes it.
 With Vim mode on, normal-mode keys are handled by the Vim state machine; see
 [Editing notes](editing.md).
 
@@ -48,6 +50,8 @@ With Vim mode on, normal-mode keys are handled by the Vim state machine; see
 | `Mod+W` | Close current tab |
 | `Mod+Shift+O` | Open another vault |
 | `Mod+Shift+P` | Toggle the plugin manager |
+| `Ctrl+Alt+F` | Toggle focus mode |
+| `Ctrl+Alt+T` | Toggle typewriter mode |
 | `Mod+B` | Toggle left sidebar |
 | `Ctrl+Alt+B` | Toggle right sidebar |
 | `Ctrl+\` | Split right |
@@ -96,9 +100,12 @@ when the desktop shell registers the action:
 | `Ctrl+Tab`, `Ctrl+PageDown` | `workspace:next-tab` |
 | `Ctrl+Shift+Tab`, `Ctrl+PageUp` | `workspace:previous-tab` |
 
-The catalog also contains Obsidian commands painit has not wired to the
-desktop shell yet, such as some formatting, mobile, sync, and export actions.
-The palette lists only commands whose action exists.
+Formatting, paragraph, insertion, and pipe-table catalog commands are wired to
+the palette and bind in the `Editor` context with their Obsidian defaults
+(`Mod+B` bold, `Mod+I` italic, `Mod+/` comment, `Mod+L` checklist, and so on)
+while the note editor is focused. The catalog still contains commands painit
+has not wired to the desktop shell yet, such as mobile, sync, and export
+actions. The palette lists only commands whose action exists.
 
 ## Overriding a binding
 

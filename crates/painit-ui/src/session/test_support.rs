@@ -1,0 +1,257 @@
+//! Shared in-memory backend and snapshot helpers for session unit tests.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use painit_core::{
+    CacheLoadStats, CommandId, ContentDigest, Document, Note, NoteContent, NoteFileMetadata,
+    NotePath, PluginId, ScannedNote, UiEvent, UiPanel, Vault, VaultChangeBatch, VaultId,
+    VaultIndex,
+};
+
+use crate::backend::{
+    BackendError, ChangeFeed, PluginCatalog, PluginToggle, ThemeDefinition, UiBackend,
+    VaultFingerprintScan, VaultScan, VaultSettings,
+};
+use crate::session::{Session, VaultSnapshot};
+
+#[derive(Debug, Default)]
+pub(super) struct MemoryBackend {
+    pub(super) notes: Mutex<BTreeMap<String, String>>,
+    pub(super) attachments: Mutex<BTreeMap<String, Vec<u8>>>,
+}
+
+impl MemoryBackend {
+    pub(super) fn set_note(&self, path: &str, body: &str) {
+        self.notes
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), body.to_owned());
+    }
+
+    pub(super) fn note(&self, path: &str) -> Option<String> {
+        self.notes.lock().unwrap().get(path).cloned()
+    }
+
+    pub(super) fn has_note(&self, path: &str) -> bool {
+        self.notes.lock().unwrap().contains_key(path)
+    }
+
+    pub(super) fn attachment(&self, path: &str) -> Option<Vec<u8>> {
+        self.attachments.lock().unwrap().get(path).cloned()
+    }
+}
+
+#[derive(Debug)]
+struct NoopFeed;
+
+impl ChangeFeed for NoopFeed {
+    fn drain(&self) -> Result<VaultChangeBatch, String> {
+        Ok(VaultChangeBatch::default())
+    }
+
+    fn wait_changed(&self, _timeout: Duration) -> Result<VaultChangeBatch, String> {
+        Ok(VaultChangeBatch::default())
+    }
+
+    fn reseed_known_notes(&self, _notes: &[NotePath]) {}
+}
+
+impl UiBackend for MemoryBackend {
+    fn create_vault(&self, _root: &Path) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    fn scan_vault(&self, _root: &Path) -> Result<Vec<NotePath>, BackendError> {
+        Ok(self
+            .notes
+            .lock()
+            .unwrap()
+            .keys()
+            .filter_map(|path| NotePath::parse(path).ok())
+            .collect())
+    }
+
+    fn scan_vault_entries(&self, _root: &Path) -> Result<VaultScan, BackendError> {
+        Ok(VaultScan {
+            notes: self.scan_vault(Path::new("/mock-vault"))?,
+            attachments: self.attachments.lock().unwrap().keys().cloned().collect(),
+        })
+    }
+
+    fn scan_vault_fingerprints(&self, _root: &Path) -> Result<VaultFingerprintScan, BackendError> {
+        let notes = self
+            .scan_vault(Path::new("/mock-vault"))?
+            .into_iter()
+            .map(|path| ScannedNote {
+                path,
+                fingerprint: None,
+            })
+            .collect();
+        Ok(VaultFingerprintScan {
+            notes,
+            attachments: self.attachments.lock().unwrap().keys().cloned().collect(),
+        })
+    }
+
+    fn read_note(&self, _root: &Path, path: &NotePath) -> Result<NoteContent, BackendError> {
+        self.notes
+            .lock()
+            .unwrap()
+            .get(path.as_str())
+            .map(|body| NoteContent::new(body.clone()))
+            .ok_or_else(|| BackendError::NotFound {
+                path: path.to_path_buf(),
+            })
+    }
+
+    fn write_note(
+        &self,
+        _root: &Path,
+        path: &NotePath,
+        content: &NoteContent,
+    ) -> Result<ContentDigest, BackendError> {
+        self.notes
+            .lock()
+            .unwrap()
+            .insert(path.as_str().to_owned(), content.as_str().to_owned());
+        Ok(content.digest())
+    }
+
+    fn write_attachment(&self, _root: &Path, path: &str, bytes: &[u8]) -> Result<(), BackendError> {
+        self.attachments
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), bytes.to_vec());
+        Ok(())
+    }
+
+    fn copy_attachment(&self, root: &Path, source: &Path, path: &str) -> Result<(), BackendError> {
+        let bytes = std::fs::read(source).map_err(|error| BackendError::Io {
+            context: "read attachment",
+            message: error.to_string(),
+        })?;
+        self.write_attachment(root, path, &bytes)
+    }
+
+    fn rename_note(
+        &self,
+        _root: &Path,
+        from: &NotePath,
+        to: &NotePath,
+    ) -> Result<(), BackendError> {
+        let body = self
+            .notes
+            .lock()
+            .unwrap()
+            .remove(from.as_str())
+            .ok_or_else(|| BackendError::NotFound {
+                path: from.to_path_buf(),
+            })?;
+        self.notes
+            .lock()
+            .unwrap()
+            .insert(to.as_str().to_owned(), body);
+        Ok(())
+    }
+
+    fn remove_note(&self, _root: &Path, path: &NotePath) -> Result<(), BackendError> {
+        self.notes
+            .lock()
+            .unwrap()
+            .remove(path.as_str())
+            .map(|_| ())
+            .ok_or_else(|| BackendError::NotFound {
+                path: path.to_path_buf(),
+            })
+    }
+
+    fn note_metadata(
+        &self,
+        _root: &Path,
+        path: &NotePath,
+    ) -> Result<Option<NoteFileMetadata>, BackendError> {
+        Ok(self.notes.lock().unwrap().get(path.as_str()).map(|body| {
+            let content = NoteContent::new(body.clone());
+            NoteFileMetadata {
+                digest: content.digest(),
+                len: u64::try_from(body.len()).unwrap_or(0),
+                modified: None,
+            }
+        }))
+    }
+
+    fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, BackendError> {
+        Ok(Arc::new(NoopFeed))
+    }
+
+    fn plugin_roots(&self, _vault_root: Option<&Path>) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    fn discover_plugins(&self, _vault_root: Option<&Path>, _roots: &[PathBuf]) -> PluginCatalog {
+        PluginCatalog::default()
+    }
+
+    fn set_plugin_enabled(
+        &self,
+        _vault_root: Option<&Path>,
+        _id: &PluginId,
+        _toggle: PluginToggle,
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    fn run_plugin_command(&self, _id: &PluginId, _command: &CommandId) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported { feature: "plugins" })
+    }
+
+    fn render_plugin_panel(&self, _id: &PluginId) -> Result<UiPanel, BackendError> {
+        Err(BackendError::Unsupported { feature: "plugins" })
+    }
+
+    fn dispatch_plugin_event(&self, _id: &PluginId, _event: &UiEvent) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported { feature: "plugins" })
+    }
+
+    fn theme_for(&self, _id: &PluginId) -> Result<ThemeDefinition, BackendError> {
+        Err(BackendError::Unsupported { feature: "themes" })
+    }
+}
+
+/// Builds a session over `notes` with `settings`, indexing every note body.
+pub(super) fn session_with(
+    notes: &[(&str, &str)],
+    settings: VaultSettings,
+) -> (Arc<MemoryBackend>, Session) {
+    let backend = Arc::new(MemoryBackend::default());
+    let mut index = VaultIndex::new();
+    for (raw_path, body) in notes {
+        backend.set_note(raw_path, body);
+        let path = NotePath::parse(raw_path).unwrap();
+        let content = NoteContent::new(*body);
+        let document = Document::parse(content.as_str(), path.title());
+        let note = Note::new(path.clone(), content);
+        index.upsert_note(&note, &document).unwrap();
+    }
+    let vault = Vault::new(
+        VaultId::new("vault:test").unwrap(),
+        PathBuf::from("/mock-vault"),
+    )
+    .unwrap();
+    let mut session = Session::new(Arc::clone(&backend) as Arc<dyn UiBackend>);
+    session
+        .apply_snapshot(VaultSnapshot {
+            vault,
+            index,
+            plugins: PluginCatalog::default(),
+            settings,
+            diagnostics: Vec::new(),
+            cache_meta: BTreeMap::new(),
+            cache_stats: CacheLoadStats::default(),
+        })
+        .unwrap();
+    (backend, session)
+}

@@ -21,7 +21,7 @@ use super::{
     focus_target_for_view, has_markdown_extension, is_hidden_vault_path, overlay_focus_target,
     plugin_panel_epoch_matches, prune_plugin_input_maps, rank_command_entries,
     resized_sidebar_width, resolve_file_selection, resolve_inline_folder_target,
-    step_list_selection,
+    status_statistics_labels, step_list_selection,
 };
 
 #[test]
@@ -37,7 +37,7 @@ fn inactive_suggestion_keys_dispatch_real_editor_actions() {
 
 #[test]
 fn app_editor_options_include_chrome_live_preview_and_folds() {
-    use super::vault_actions::EditorOptions;
+    use super::EditorOptions;
     use painit_core::settings::AppConfig;
 
     let app = AppConfig {
@@ -317,7 +317,65 @@ fn registered_command_ids_map_to_workspace_commands() {
     assert!(core_command_for("tag-pane:open").is_some());
     assert!(core_command_for("bookmarks:open").is_some());
     assert_eq!(core_command_for("graph:open"), Some(CoreCommand::OpenGraph));
+    assert_eq!(
+        core_command_for("footnotes:open"),
+        Some(CoreCommand::ShowFootnotes)
+    );
+    assert_eq!(
+        core_command_for("insert-current-date"),
+        Some(CoreCommand::InsertCurrentDate)
+    );
+    assert_eq!(
+        core_command_for("insert-current-time"),
+        Some(CoreCommand::InsertCurrentTime)
+    );
+    assert_eq!(
+        core_command_for("global-search:open"),
+        Some(CoreCommand::SearchVault)
+    );
+    assert_eq!(
+        core_command_for("global-search:open-replace"),
+        Some(CoreCommand::VaultReplace)
+    );
+    assert_eq!(
+        core_command_for("editor:format-note"),
+        Some(CoreCommand::FormatNote)
+    );
+    assert_eq!(
+        core_command_for("editor:toggle-format-on-save"),
+        Some(CoreCommand::ToggleFormatOnSave)
+    );
     assert!(core_command_for("unimplemented:command").is_none());
+}
+
+#[test]
+fn status_statistics_labels_use_singular_and_plural_forms() {
+    use painit_core::text::TextStatistics;
+
+    assert_eq!(
+        status_statistics_labels(TextStatistics {
+            words: 1,
+            characters: 1,
+            reading_minutes: 1,
+        }),
+        (
+            "1 word".to_owned(),
+            "1 character".to_owned(),
+            "1 min read".to_owned()
+        )
+    );
+    assert_eq!(
+        status_statistics_labels(TextStatistics {
+            words: 250,
+            characters: 1200,
+            reading_minutes: 2,
+        }),
+        (
+            "250 words".to_owned(),
+            "1200 characters".to_owned(),
+            "2 min read".to_owned()
+        )
+    );
 }
 
 #[test]

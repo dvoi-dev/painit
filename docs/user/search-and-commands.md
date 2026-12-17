@@ -42,6 +42,13 @@ Search matches titles, aliases, paths, tags, and content. Files excluded by
 the **Excluded files** setting are left out of the index, and the Search pane
 does not scan fenced code specially: it searches the note's text as written.
 
+Below the search field, the **Replace in vault** input and **Replace all**
+button replace the literal query, ignoring case, in every note in the vault.
+Open drafts are included and written too, each rewritten note is re-indexed,
+and the active tab reloads. The field is also focused by the **Search:
+Replace in vault** command (`global-search:open-replace`); **Search: Search
+in all files** (`global-search:open`) opens the Search pane itself.
+
 ## Command palette
 
 Press `Mod+P`. The palette lists the commands painit supports, with each
@@ -53,13 +60,20 @@ Useful entries include:
 - **Open vault**, **Open settings**, **Toggle left sidebar**, **Toggle right
   sidebar**;
 - **Save current file**, **Toggle reading view**, **Find in note**, **Find
-  and replace in note**;
+  and replace in note**, **Format current note**, **Toggle format on save**;
 - **New note**, **Rename file**, **Close current tab**, **Split right**,
   **Split down**, **Next tab**, **Previous tab**;
 - **Open graph view**, **Open backlinks**, **Open outline**, **Open tags**,
-  **Open properties**, **Open bookmarks**;
+  **Open properties**, **Open bookmarks**, **Show footnotes**;
+- **Toggle focus mode** (`Ctrl+Alt+F`), **Toggle typewriter mode**
+  (`Ctrl+Alt+T`), **Insert current date**, **Insert current time**;
 - **Toggle pin** (also **Pin tab** in a tab's right-click menu), **Toggle
-  stacked tabs**.
+  stacked tabs**;
+- **Formatting, paragraph, insertion, and table commands** such as **Toggle
+  bold**, **Set as heading 2**, **Toggle bullet list**, **Insert callout**,
+  and **Table: Add row below**;
+- **Note composer** commands: **Merge current file with another file...**,
+  **Extract current selection...**, and **Extract this heading...**.
 
 Commands that the desktop shell does not implement are not listed. The
 Obsidian-compatible catalog is larger than the current palette; see
@@ -81,12 +95,16 @@ The left sidebar switches between **Files**, **Search**, **Tags**, and
 active note:
 
 - **Outline** lists the headings, highlights the section the caret is in, and
-  jumps to a heading on click.
+  jumps to a heading on click. Click a heading's chevron to fold or unfold its
+  sections (the editor folds with it), and drag a heading onto another heading
+  to move its section before it.
 - **Backlinks** lists notes that link to this one, with the linking text, and
   notes that mention its title without a link.
 - **Outgoing links** lists the links in this note and unlinked mentions of
   other notes.
 - **Properties** shows the frontmatter keys and values.
+- **Footnotes** lists the active note's footnotes by number and text; click a
+  row to jump to its definition. The pane updates while you edit.
 - **Plugins** appears when a plugin adds a panel.
 
 Click a group such as **Linked mentions** to fold it. The **Tags** pane lists

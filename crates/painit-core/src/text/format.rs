@@ -676,6 +676,12 @@ fn heading_at(line: &str) -> (Range<usize>, u8) {
     (start..i, level)
 }
 
+/// Returns the heading level of `line`, or `0` when it is not an ATX heading.
+#[must_use]
+pub fn heading_level(line: &str) -> u8 {
+    heading_at(line).1
+}
+
 /// What `editor:set-heading-<n>` writes on `lines`: the line's `#`s
 /// replaced by `level` of them, or removed when `level` is 0. Blank lines
 /// in a multi-line selection are left alone.
