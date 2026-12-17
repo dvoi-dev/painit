@@ -35,5 +35,3 @@ Desktop.ini
 .env*
 !.env.example
 
-# Local scratch space
-.temp/
