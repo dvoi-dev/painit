@@ -140,3 +140,35 @@ fn a_line_is_covered_by_its_own_row_or_the_widget_over_it() {
         vec![Some(0), Some(1), Some(1), Some(1), Some(2), Some(3)]
     );
 }
+
+#[test]
+fn a_table_widget_grows_when_its_cells_wrap() {
+    let source = "| flag | meaning | default |\n| --- | --- | --- |\n| -d, --delay | Pause between video frames in ms | automatic |";
+    let widget = detect(source, 99).remove(0);
+    let theme = Theme::default();
+    let wide = widget.height(px(900.0), 16.0, px(24.0), &theme, None);
+    let narrow = widget.height(px(360.0), 16.0, px(24.0), &theme, None);
+    assert!(narrow > wide, "{narrow:?} should exceed {wide:?}");
+    // Two rows with one line each: margins, borders, padding and text lines.
+    let one_line = px(2.0_f32.mul_add(12.0 + 24.0, 12.0 + 2.0) + 1.0);
+    assert!(wide >= one_line, "{wide:?} < {one_line:?}");
+    // The narrow middle cell wraps to several lines, not just two.
+    let wrapped = 3.0_f32.mul_add(24.0, 2.0_f32.mul_add(12.0, 12.0 + 2.0)) + 1.0;
+    assert!(narrow >= px(wrapped));
+}
+
+#[test]
+fn a_table_widget_is_tall_enough_for_all_its_rows_and_its_bottom_border() {
+    let mut source = String::from("| a | b |\n| --- | --- |");
+    for _ in 0..20 {
+        source.push_str("\n| 1 | 2 |");
+    }
+    let widget = detect(&source, 99).remove(0);
+    let height = widget.height(px(800.0), 16.0, px(24.0), &Theme::default(), None);
+    // 12 margins + 2 outer border + 21 rows * (12 padding + 24 line) + 20 row borders.
+    let expected = 21.0_f32.mul_add(36.0, 12.0 + 2.0) + 20.0;
+    assert!(
+        f32::from(height) >= expected - 0.01,
+        "{height:?} < {expected}"
+    );
+}

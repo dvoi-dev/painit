@@ -342,11 +342,7 @@ impl Widget {
                 |_| px(font_size * 1.5 * lines as f32) + px(WIDGET_MARGIN),
                 |formula| px(formula.total_height() as f32 * font_size) + px(WIDGET_MARGIN),
             ),
-            WidgetKind::Table => {
-                let rows = lines.saturating_sub(1);
-                px((rows as f32 + 1.0) * font_size.mul_add(LINE_HEIGHT_NORMAL, 10.0))
-                    + px(2.0_f32.mul_add(WIDGET_MARGIN, 16.0))
-            }
+            WidgetKind::Table => table_height(&self.source, width, font_size),
             WidgetKind::Callout => {
                 let inner_width = (width - 28.0).max(font_size);
                 let wrapped_lines: f32 = self
@@ -501,6 +497,113 @@ fn parsed_source(source: &str) -> ParsedMarkdown {
 
 fn link_handler() -> LinkHandler {
     Rc::new(|_, _| {})
+}
+
+/// Height the table widget needs at `width`, matching
+/// `preview::render_table`'s flex layout.
+///
+/// Cells wrap their text, so a row is as tall as its tallest cell and can
+/// span several lines. Counting source lines alone underestimated wrapped
+/// tables, and the widget row clips whatever exceeds its height, cutting off
+/// the table's bottom border and any rows that overflowed.
+fn table_height(source: &str, width: f32, font_size: f32) -> Pixels {
+    // Every constant here mirrors a value in `preview::render::render_table`.
+    const BORDER: f32 = 1.0;
+    const MARGIN_Y: f32 = 6.0;
+    const CELL_PAD_X: f32 = 10.0;
+    const CELL_PAD_Y: f32 = 6.0;
+    const MIN_CELL_WIDTH: f32 = 60.0;
+    // Average advance of the UI font as a fraction of the font size. It errs
+    // wide so wrapping can only overstate a row's height, never clip it.
+    const CHAR_WIDTH: f32 = 0.6;
+
+    let lines: Vec<&str> = source.split('\n').collect();
+    let columns = lines
+        .get(1)
+        .map_or(1, |line| preview::split_table_row(line).len())
+        .max(1);
+    let borders = BORDER.mul_add(columns.saturating_sub(1) as f32, BORDER * 2.0);
+    let column_width = ((width - borders) / columns as f32).max(MIN_CELL_WIDTH);
+    let cell_width = CELL_PAD_X.mul_add(-2.0, column_width).max(1.0);
+    let line_height = font_size * LINE_HEIGHT_NORMAL;
+
+    let mut height = BORDER.mul_add(2.0, MARGIN_Y * 2.0);
+    for (index, line) in lines.iter().enumerate() {
+        if index == 1 {
+            // The delimiter row is not drawn.
+            continue;
+        }
+        let wrapped = preview::split_table_row(line)
+            .iter()
+            .take(columns)
+            .map(|cell| wrapped_lines(cell, cell_width, font_size, CHAR_WIDTH))
+            .max()
+            .unwrap_or(0);
+        height += (wrapped as f32).mul_add(line_height, CELL_PAD_Y * 2.0);
+        if index > 1 {
+            // Body rows draw `border_t_1`.
+            height += BORDER;
+        }
+    }
+    px(height)
+}
+
+/// How many lines one cell's text occupies at `width`.
+fn wrapped_lines(cell: &str, width: f32, font_size: f32, char_width: f32) -> usize {
+    if cell.trim().is_empty() {
+        return 0;
+    }
+    let advance = font_size * char_width;
+    let space = advance * 0.5;
+    let mut lines = 1_usize;
+    let mut used = 0.0_f32;
+    for word in cell.split_whitespace() {
+        let word_width: f32 = word.chars().map(|ch| glyph_width(ch, advance)).sum();
+        if used > 0.0 && used + space + word_width > width {
+            lines = lines.saturating_add(1);
+            used = 0.0;
+        }
+        if word_width > width {
+            let chunks = (word_width / width).ceil().max(1.0);
+            let chunks = chunks as usize;
+            lines = lines.saturating_add(chunks.saturating_sub(1));
+            used = (chunks.saturating_sub(1) as f32).mul_add(-width, word_width);
+        } else {
+            used = if used > 0.0 {
+                used + space + word_width
+            } else {
+                word_width
+            };
+        }
+    }
+    lines
+}
+
+/// Approximate advance width of one character.
+fn glyph_width(ch: char, advance: f32) -> f32 {
+    if ch.is_whitespace() {
+        advance * 0.5
+    } else if is_wide_char(ch) {
+        advance * 2.0
+    } else {
+        advance
+    }
+}
+
+/// Whether a character takes a full-width cell, as CJK text and emoji do.
+fn is_wide_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x1100..=0x115F
+            | 0x2E80..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1FAFF
+            | 0x20000..=0x3FFFD
+    )
 }
 
 fn media_height(
