@@ -2,7 +2,7 @@
 
 ## Every PR
 
-- [ ] It covers one topic, or it is an `MPR` approved by the owner.
+- [ ] It covers one topic, or it is an `MPR` whose description lists every topic.
 - [ ] Title, branch, changelog, and version follow [workflow-and-git.md](workflow-and-git.md).
 - [ ] Affected documentation is updated, including the [user guide](../user/README.md) for visible changes.
 - [ ] Finished features are removed from the [roadmap](../roadmap.md).
