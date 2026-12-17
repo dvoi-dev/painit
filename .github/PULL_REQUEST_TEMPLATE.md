@@ -21,4 +21,4 @@
 ## Done
 
 - [ ] The [Definition of Done](../docs/rules/definition-of-done.md) is met.
-- [ ] This PR covers one topic, or the owner approved it as an `MPR`.
+- [ ] This PR covers one topic, or it is an `MPR` that lists every topic.

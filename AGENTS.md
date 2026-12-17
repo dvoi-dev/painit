@@ -18,9 +18,9 @@ This file is the entry point for agents and contributors. Each rule lives in exa
 ## Hard Limits
 
 - **Never** push to `main`, force-push shared history, or bypass CI.
-- **Never** merge a PR without explicit permission from the owner.
+- **Never** merge a PR without explicit permission from the owner, except an agent's own PR under the [self-merge rules](docs/rules/workflow-and-git.md#merging).
 - **Never** raise the MAJOR version. Only the owner decides that.
-- **Never** put a second topic into a PR unless the owner declared it an `MPR`.
+- **Never** put a second topic into a PR unless it is declared an [`MPR`](docs/rules/workflow-and-git.md#pull-requests).
 - **Never** change these rules without asking the owner first.
 - **Never** replace GPUI ([ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md)), the plugin runtime ([ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md)), or the rich-content engines ([ADR-0005](docs/adr/0005-rich-content-rendering-dependencies.md)) without a new accepted ADR.
 - **Never** report a check as passed unless you ran it after your final edit and saw it pass.

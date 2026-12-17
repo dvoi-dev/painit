@@ -33,11 +33,27 @@ Mark a breaking change with `!` before the colon and describe it in the PR. [pr-
 ## Pull Requests
 
 - **One topic per PR.** There is no line limit.
-- **`MPR` (Multi PR):** Only the owner can allow several topics in one PR. Such a PR carries `[MPR]` at the start of its summary, for example `feat: [MPR] add export and redesign settings`, and its description lists every topic.
+- **`MPR` (Multi PR):** Several topics may share one PR when they belong together. The agent or the owner decides; no separate approval is needed. Such a PR carries `[MPR]` at the start of its summary, for example `feat: [MPR] add export and redesign settings`, and its description lists every topic.
 - Issues are optional. Link one if it exists.
 - Fill out the [PR template](../../.github/PULL_REQUEST_TEMPLATE.md) and meet the [Definition of Done](definition-of-done.md).
 - All CI checks must pass.
-- PRs are squash-merged, and only with the owner's permission.
+- PRs are squash-merged.
+
+## Merging
+
+An agent may squash-merge its own PR without asking when all of these hold:
+
+- Every CI check has passed on the final commit.
+- The PR meets the [Definition of Done](definition-of-done.md).
+- A bug fix keeps existing behavior intact apart from the bug, and the existing tests pass without weaker assertions.
+
+Every other PR needs the owner's permission to merge. That always includes a PR that:
+
+- makes a [breaking change](#versioning),
+- changes `AGENTS.md` or anything in `docs/rules/`,
+- adds or changes an ADR,
+- is a release PR,
+- weakens a lint, a CI check, or [deny.toml](../../deny.toml).
 
 ## Architecture Decisions
 
@@ -69,4 +85,4 @@ The owner decides when to release. Then:
 
 1. Open a `chore/release-vX.Y.Z` PR that moves `[Unreleased]` in the changelog to `## [X.Y.Z] - YYYY-MM-DD`.
 2. Run every check in [engineering-standards.md](engineering-standards.md#required-checks) plus `cargo audit`.
-3. After the merge, and only with the owner's permission, push the annotated tag `vX.Y.Z`.
+3. After the owner merges the release PR, the agent pushes the annotated tag `vX.Y.Z`.
