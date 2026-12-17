@@ -5,6 +5,13 @@ on:
     branches:
       - main
   pull_request:
+    # `ready_for_review` is not a default type: it starts the run when a draft
+    # pull request is marked ready.
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
 
 # A new push to a pull request cancels that pull request's older run. Runs on
 # main are never cancelled, because they save the cache for pull requests.
@@ -18,6 +25,10 @@ permissions:
 jobs:
   repo-hygiene:
     name: Repository Hygiene
+    # Draft pull requests skip every job: the other jobs need this one, so they
+    # are skipped with it. Agents work in a draft and mark it ready for review
+    # when it should be checked (docs/rules/workflow-and-git.md).
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     outputs:
       has_cargo: ${{ steps.check-cargo.outputs.has_cargo }}
@@ -26,8 +37,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      # Skip apt entirely when the runner image already ships PyYAML.
       - name: Install PyYAML for the repository-hygiene YAML gate
-        run: sudo apt-get update && sudo apt-get install -y python3-yaml
+        run: |
+          python3 -c 'import yaml' 2>/dev/null \
+            || { sudo apt-get update && sudo apt-get install -y python3-yaml; }
 
       - name: Run repository hygiene checks
         run: ./scripts/check-repo.sh
@@ -59,6 +73,25 @@ jobs:
           fi
           echo "docs_only=${docs_only}" >> "$GITHUB_OUTPUT"
 
+      # Part of this job, not a job of its own: GitHub bills every job rounded
+      # up to whole minutes, so a 20-second audit job cost a full minute per
+      # run. It reads Cargo.lock only, so it also runs on documentation-only
+      # pull requests.
+      - name: Install Rust toolchain
+        if: steps.check-cargo.outputs.has_cargo == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      # Prebuilt binary instead of compiling cargo-audit on every run.
+      - name: Install cargo-audit
+        if: steps.check-cargo.outputs.has_cargo == 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      - name: Audit RustSec advisories
+        if: steps.check-cargo.outputs.has_cargo == 'true'
+        run: cargo audit
+
   rust-checks:
     name: Rust Checks
     needs: repo-hygiene
@@ -68,18 +101,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      # `apt-get update` refreshes the package index on every run and costs
+      # time; run it only when installing from the image's index fails.
       - name: Install Linux GUI build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libfontconfig1-dev \
-            libfreetype-dev \
-            libwayland-dev \
-            libx11-xcb-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            libvulkan-dev \
+          packages=(
+            libfontconfig1-dev
+            libfreetype-dev
+            libwayland-dev
+            libx11-xcb-dev
+            libxkbcommon-dev
+            libxkbcommon-x11-dev
+            libvulkan-dev
             nasm
+          )
+          sudo apt-get install -y "${packages[@]}" \
+            || { sudo apt-get update && sudo apt-get install -y "${packages[@]}"; }
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -107,30 +144,15 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo test --profile ci --workspace --doc
 
-      # Container action: only runs on Linux runners.
-      - name: Run cargo-deny check
-        if: runner.os == 'Linux'
-        uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check
-
-  security-audit:
-    name: Security Audit
-    needs: repo-hygiene
-    if: needs.repo-hygiene.outputs.has_cargo == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      # Prebuilt binary instead of compiling cargo-audit on every run.
-      - name: Install cargo-audit
+      # Prebuilt binary on the runner instead of EmbarkStudios/cargo-deny-action:
+      # that action builds a Docker image (about 25 s) and then lets rustup
+      # download a whole Rust toolchain inside the container, because of
+      # rust-toolchain.toml (another 20 s). `--all-features` is the action's
+      # default, so the check itself is unchanged.
+      - name: Install cargo-deny
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-audit
+          tool: cargo-deny
 
-      - name: Audit RustSec advisories
-        run: cargo audit
+      - name: Run cargo-deny check
+        run: cargo deny --all-features check

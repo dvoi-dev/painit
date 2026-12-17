@@ -36,7 +36,8 @@ Mark a breaking change with `!` before the colon and describe it in the PR. [pr-
 - **`MPR` (Multi PR):** Several topics may share one PR when they belong together. The agent or the owner decides; no separate approval is needed. Such a PR carries `[MPR]` at the start of its summary, for example `feat: [MPR] add export and redesign settings`, and its description lists every topic.
 - Issues are optional. Link one if it exists.
 - Fill out the [PR template](../../.github/PULL_REQUEST_TEMPLATE.md) and meet the [Definition of Done](definition-of-done.md).
-- All CI checks must pass.
+- **Open every PR as a draft.** CI skips draft PRs to save billed minutes, so pushes to a draft cost nothing. Run the [required checks](engineering-standards.md#required-checks) locally while it is a draft. When the PR should be checked or merged, mark it ready for review. CI then runs, and again on every later push.
+- All CI checks must pass, on a PR that is ready for review.
 - PRs are squash-merged.
 
 ## Merging
