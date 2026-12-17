@@ -289,8 +289,12 @@ impl WorkspaceView {
         self.plugin_catalog_epoch = self.plugin_catalog_epoch.wrapping_add(1);
         let catalog_epoch = self.plugin_catalog_epoch;
         let roots = self.session.plugin_roots();
+        let vault_root = self.session.vault_root().map(std::path::Path::to_path_buf);
         let backend = Arc::clone(&self.backend);
-        let task = cx.background_spawn(async move { backend.discover_plugins(&roots) });
+        let task =
+            cx.background_spawn(
+                async move { backend.discover_plugins(vault_root.as_deref(), &roots) },
+            );
         cx.spawn(async move |this, cx| {
             let catalog = task.await;
             let _ = this.update(cx, |this, cx| {

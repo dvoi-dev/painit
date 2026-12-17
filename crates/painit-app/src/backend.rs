@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use painit_core::settings::TrashOption;
 use painit_core::{
     CapabilityGrant, CommandId, ContentDigest, FileFingerprint, IndexCacheSnapshot, NoteContent,
     NoteFileMetadata, NotePath, PluginId, UiEvent, UiPanel, VaultChangeBatch, VaultError,
 };
-use painit_core::settings::TrashOption;
 use painit_platform::{
     FsVault, IndexCacheStore, PlatformError, VaultLayout, VaultWatcher, WatcherOptions,
 };
@@ -385,12 +385,25 @@ impl UiBackend for DesktopBackend {
         roots
     }
 
-    fn discover_plugins(&self, roots: &[PathBuf]) -> PluginCatalog {
+    fn discover_plugins(&self, vault_root: Option<&Path>, roots: &[PathBuf]) -> PluginCatalog {
         let report = self.plugin_host.discover(roots);
         let mut descriptors = BTreeMap::new();
         for descriptor in report.plugins() {
             descriptors.insert(descriptor.id().clone(), descriptor.clone());
         }
+
+        let mut extra_diagnostics = Vec::new();
+        let persisted: Option<BTreeSet<PluginId>> = match vault_root {
+            None => None,
+            Some(root) => match painit_platform::load_community_plugins(root) {
+                Ok(Some(ids)) => Some(ids.into_iter().collect()),
+                Ok(None) => None,
+                Err(error) => {
+                    extra_diagnostics.push(format!("community-plugins.json: {error}"));
+                    None
+                }
+            },
+        };
 
         // Load declarative packs outside the runtime lock: this performs disk
         // I/O and JSON/TOML parsing.
@@ -409,8 +422,41 @@ impl UiBackend for DesktopBackend {
         let mut failures = Vec::new();
         for descriptor in pending {
             match self.plugin_host.load_declarative(&descriptor) {
-                Ok(extension) => loaded.push((descriptor.id().clone(), descriptor, extension)),
+                Ok(extension) => loaded.push((descriptor.id().clone(), extension)),
                 Err(error) => failures.push((descriptor.id().clone(), error.to_string())),
+            }
+        }
+
+        // Restore Wasm plugins the vault's community-plugins.json still has
+        // enabled, outside the runtime lock just like declarative loading.
+        let wasm_restore: Vec<PluginDescriptor> = {
+            let runtime = self.runtime();
+            persisted.as_ref().map_or_else(Vec::new, |enabled| {
+                descriptors
+                    .values()
+                    .filter(|descriptor| {
+                        descriptor.tier() == HostTier::Wasm
+                            && enabled.contains(descriptor.id())
+                            && !runtime.wasm.contains_key(descriptor.id())
+                    })
+                    .cloned()
+                    .collect()
+            })
+        };
+        let mut restored_wasm = Vec::new();
+        for descriptor in wasm_restore {
+            let id = descriptor.id().clone();
+            let grant =
+                CapabilityGrant::new(id.clone(), descriptor.manifest().capabilities.clone());
+            match self
+                .plugin_host
+                .load_wasm(&descriptor, grant, PluginLimits::default())
+                .and_then(|mut plugin| {
+                    plugin.init()?;
+                    Ok(plugin)
+                }) {
+                Ok(plugin) => restored_wasm.push((id, plugin)),
+                Err(error) => failures.push((id, error.to_string())),
             }
         }
 
@@ -422,27 +468,49 @@ impl UiBackend for DesktopBackend {
         runtime
             .declarative
             .retain(|id, _| descriptors.contains_key(id));
-        runtime.enabled.retain(|id| descriptors.contains_key(id));
         runtime
             .diagnostics
             .retain(|id, _| descriptors.contains_key(id));
 
-        for (id, descriptor, extension) in loaded {
-            runtime.declarative.insert(id.clone(), extension);
-            // Keymaps stay opt-in so a plugin can never silently override core
-            // shortcuts.
-            if descriptor.declarative_kind() != Some(DeclarativeKind::Keymap) {
-                runtime.enabled.insert(id);
-            }
+        for (id, extension) in loaded {
+            runtime.declarative.insert(id, extension);
+        }
+        for (id, plugin) in restored_wasm {
+            runtime.wasm.insert(id, Arc::new(Mutex::new(plugin)));
         }
         for (id, message) in failures {
             let diagnostics = runtime.diagnostics.entry(id).or_default();
-            // Rediscovery retries a broken declarative plugin every time; keep
-            // one copy of each error instead of growing the list forever.
+            // Rediscovery retries a broken plugin every time; keep one copy
+            // of each error instead of growing the list forever.
             if !diagnostics.contains(&message) {
                 diagnostics.push(message);
             }
         }
+
+        // The persisted array is authoritative when it exists; without it,
+        // declarative packs other than keymaps keep their opt-out default.
+        runtime.enabled = match persisted {
+            Some(enabled) => enabled
+                .into_iter()
+                .filter(|id| {
+                    descriptors
+                        .get(id)
+                        .is_some_and(|descriptor| match descriptor.tier() {
+                            HostTier::Declarative => runtime.declarative.contains_key(id),
+                            HostTier::Wasm => runtime.wasm.contains_key(id),
+                        })
+                })
+                .collect(),
+            None => descriptors
+                .values()
+                .filter(|descriptor| {
+                    descriptor.tier() == HostTier::Declarative
+                        && descriptor.declarative_kind() != Some(DeclarativeKind::Keymap)
+                        && runtime.declarative.contains_key(descriptor.id())
+                })
+                .map(|descriptor| descriptor.id().clone())
+                .collect(),
+        };
         runtime.descriptors = descriptors.clone();
 
         let mut plugins = Vec::new();
@@ -502,18 +570,24 @@ impl UiBackend for DesktopBackend {
             });
         }
         plugins.sort_by(|left, right| left.id.cmp(&right.id));
-        let diagnostics = report
+        let mut diagnostics: Vec<String> = report
             .diagnostics()
             .iter()
             .map(|diagnostic| format!("{}: {}", diagnostic.path.display(), diagnostic.message))
             .collect();
+        diagnostics.extend(extra_diagnostics);
         PluginCatalog {
             plugins,
             diagnostics,
         }
     }
 
-    fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), BackendError> {
+    fn set_plugin_enabled(
+        &self,
+        vault_root: Option<&Path>,
+        id: &PluginId,
+        toggle: PluginToggle,
+    ) -> Result<(), BackendError> {
         let descriptor = {
             let runtime = self.runtime();
             runtime
@@ -581,6 +655,13 @@ impl UiBackend for DesktopBackend {
                     self.runtime().enabled.insert(id.clone());
                 }
             },
+        }
+        if let Some(root) = vault_root {
+            let enabled: Vec<PluginId> = {
+                let runtime = self.runtime();
+                runtime.enabled.iter().cloned().collect()
+            };
+            painit_platform::write_community_plugins(root, &enabled).map_err(platform_error)?;
         }
         Ok(())
     }
@@ -758,11 +839,95 @@ pub(crate) fn global_plugin_root(data_dir: &Path) -> PathBuf {
 mod tests {
     #[cfg(unix)]
     use std::fs;
+    use std::path::Path;
 
+    use painit_core::PluginId;
     use painit_core::settings::TrashOption;
+    use painit_plugin_host::{EpochWatchdog, PluginHost};
+    use painit_ui::backend::{PluginToggle, UiBackend as _};
     use tempfile::TempDir;
 
     use super::{DesktopBackend, delete_trash_option};
+
+    fn plugin_backend(workspace: &Path) -> DesktopBackend {
+        let host = PluginHost::with_watchdog(EpochWatchdog::Manual).expect("plugin host");
+        DesktopBackend::new(host, workspace.join("global-plugins"))
+    }
+
+    #[test]
+    fn plugin_enabled_state_persists_across_backend_restarts() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let root = workspace.path().join("vault");
+        painit_platform::VaultLayout::create(&root).expect("create vault");
+
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins/theme");
+        let plugin_dir = root.join(".painit/plugins/nord");
+        fs::create_dir_all(&plugin_dir).expect("plugin directory");
+        fs::copy(fixture.join("plugin.toml"), plugin_dir.join("plugin.toml"))
+            .expect("copy manifest");
+        fs::copy(fixture.join("theme.toml"), plugin_dir.join("theme.toml")).expect("copy theme");
+
+        let id = PluginId::new("com.example.nord").expect("plugin id");
+        let file = root.join(".painit/community-plugins.json");
+
+        let backend = plugin_backend(workspace.path());
+        let roots = backend.plugin_roots(Some(&root));
+        let catalog = backend.discover_plugins(Some(&root), &roots);
+        assert!(
+            catalog
+                .plugins
+                .iter()
+                .find(|plugin| plugin.id == id)
+                .is_some_and(|plugin| plugin.enabled),
+            "a declarative theme starts enabled without a persisted file"
+        );
+
+        backend
+            .set_plugin_enabled(Some(&root), &id, PluginToggle::Disable)
+            .expect("disable plugin");
+        assert_eq!(
+            fs::read_to_string(&file)
+                .expect("persisted plugin state")
+                .trim(),
+            "[]"
+        );
+        drop(backend);
+
+        let restarted = plugin_backend(workspace.path());
+        let catalog = restarted.discover_plugins(Some(&root), &roots);
+        assert!(
+            !catalog
+                .plugins
+                .iter()
+                .find(|plugin| plugin.id == id)
+                .expect("plugin discovered")
+                .enabled,
+            "a disabled plugin stays disabled after restart"
+        );
+
+        restarted
+            .set_plugin_enabled(Some(&root), &id, PluginToggle::Enable)
+            .expect("enable plugin");
+        assert!(
+            fs::read_to_string(&file)
+                .expect("persisted plugin state")
+                .contains("com.example.nord")
+        );
+        drop(restarted);
+
+        let restarted = plugin_backend(workspace.path());
+        let catalog = restarted.discover_plugins(Some(&root), &roots);
+        assert!(
+            catalog
+                .plugins
+                .iter()
+                .find(|plugin| plugin.id == id)
+                .expect("plugin discovered")
+                .enabled,
+            "an enabled plugin is restored after restart"
+        );
+    }
 
     #[test]
     fn delete_trash_option_reads_app_json_and_defaults_to_system() {
@@ -770,10 +935,7 @@ mod tests {
         fs::create_dir_all(directory.path().join(".painit")).expect(".painit");
         let path = directory.path().join(".painit/app.json");
 
-        assert_eq!(
-            delete_trash_option(directory.path()),
-            TrashOption::System
-        );
+        assert_eq!(delete_trash_option(directory.path()), TrashOption::System);
 
         fs::write(&path, r#"{"trashOption":"local"}"#).expect("write local trash option");
         assert_eq!(delete_trash_option(directory.path()), TrashOption::Local);
@@ -782,10 +944,7 @@ mod tests {
         assert_eq!(delete_trash_option(directory.path()), TrashOption::None);
 
         fs::write(&path, "not json").expect("write broken app json");
-        assert_eq!(
-            delete_trash_option(directory.path()),
-            TrashOption::System
-        );
+        assert_eq!(delete_trash_option(directory.path()), TrashOption::System);
     }
 
     #[test]

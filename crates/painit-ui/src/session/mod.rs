@@ -314,7 +314,7 @@ impl Session {
     #[must_use]
     pub fn new(backend: Arc<dyn UiBackend>) -> Self {
         let roots = backend.plugin_roots(None);
-        let plugins = backend.discover_plugins(&roots);
+        let plugins = backend.discover_plugins(None, &roots);
         let theme = plugins
             .active_theme()
             .and_then(|plugin| backend.theme_for(&plugin.id).ok())
@@ -768,7 +768,7 @@ pub fn load_vault(backend: &dyn UiBackend, root: PathBuf) -> Result<VaultSnapsho
     );
 
     let roots = backend.plugin_roots(Some(&root));
-    let plugins = backend.discover_plugins(&roots);
+    let plugins = backend.discover_plugins(Some(&root), &roots);
     let settings = backend.load_vault_settings(&root);
     Ok(VaultSnapshot {
         vault,

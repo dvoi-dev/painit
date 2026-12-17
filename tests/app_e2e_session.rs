@@ -117,12 +117,13 @@ impl UiBackend for TestBackend {
         vault_root.map_or_default(|root| vec![root.join(".painit").join("plugins")])
     }
 
-    fn discover_plugins(&self, _roots: &[PathBuf]) -> PluginCatalog {
+    fn discover_plugins(&self, _vault_root: Option<&Path>, _roots: &[PathBuf]) -> PluginCatalog {
         PluginCatalog::default()
     }
 
     fn set_plugin_enabled(
         &self,
+        _vault_root: Option<&Path>,
         _id: &PluginId,
         _toggle: PluginToggle,
     ) -> Result<(), BackendError> {
@@ -232,12 +233,17 @@ impl UiBackend for FailingWriteBackend {
         TestBackend.plugin_roots(vault_root)
     }
 
-    fn discover_plugins(&self, roots: &[PathBuf]) -> PluginCatalog {
-        TestBackend.discover_plugins(roots)
+    fn discover_plugins(&self, _vault_root: Option<&Path>, roots: &[PathBuf]) -> PluginCatalog {
+        TestBackend.discover_plugins(_vault_root, roots)
     }
 
-    fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), BackendError> {
-        TestBackend.set_plugin_enabled(id, toggle)
+    fn set_plugin_enabled(
+        &self,
+        vault_root: Option<&Path>,
+        id: &PluginId,
+        toggle: PluginToggle,
+    ) -> Result<(), BackendError> {
+        TestBackend.set_plugin_enabled(vault_root, id, toggle)
     }
 
     fn run_plugin_command(
@@ -819,12 +825,17 @@ impl UiBackend for CountingPluginBackend {
         TestBackend.plugin_roots(vault_root)
     }
 
-    fn discover_plugins(&self, _roots: &[PathBuf]) -> PluginCatalog {
+    fn discover_plugins(&self, _vault_root: Option<&Path>, _roots: &[PathBuf]) -> PluginCatalog {
         self.discover_calls.fetch_add(1, Ordering::SeqCst);
         self.catalog()
     }
 
-    fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), BackendError> {
+    fn set_plugin_enabled(
+        &self,
+        _vault_root: Option<&Path>,
+        id: &PluginId,
+        toggle: PluginToggle,
+    ) -> Result<(), BackendError> {
         if id != &self.plugin_id {
             return Err(BackendError::PluginUnavailable { plugin: id.clone() });
         }
@@ -988,7 +999,12 @@ fn load_vault_discovers_plugins_into_snapshot_and_apply_plugin_catalog_updates_s
     // Async toggle + apply_plugin_catalog / finish_plugin_toggle updates catalog, generation, and theme.
     let roots = session.plugin_roots();
     let toggled = backend_dyn
-        .toggle_plugin_and_discover(&theme_id, PluginToggle::Enable, &roots)
+        .toggle_plugin_and_discover(
+            session.vault_root(),
+            &theme_id,
+            PluginToggle::Enable,
+            &roots,
+        )
         .expect("toggle theme plugin");
     assert_eq!(backend.discover_calls.load(Ordering::SeqCst), 3);
 
@@ -1164,12 +1180,17 @@ impl UiBackend for CountingCacheBackend {
         TestBackend.plugin_roots(vault_root)
     }
 
-    fn discover_plugins(&self, roots: &[PathBuf]) -> PluginCatalog {
-        TestBackend.discover_plugins(roots)
+    fn discover_plugins(&self, _vault_root: Option<&Path>, roots: &[PathBuf]) -> PluginCatalog {
+        TestBackend.discover_plugins(_vault_root, roots)
     }
 
-    fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), BackendError> {
-        TestBackend.set_plugin_enabled(id, toggle)
+    fn set_plugin_enabled(
+        &self,
+        vault_root: Option<&Path>,
+        id: &PluginId,
+        toggle: PluginToggle,
+    ) -> Result<(), BackendError> {
+        TestBackend.set_plugin_enabled(vault_root, id, toggle)
     }
 
     fn run_plugin_command(

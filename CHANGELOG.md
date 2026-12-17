@@ -150,6 +150,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Community plugin enabled/disabled state is now persisted to the vault's `.painit/community-plugins.json` and restored when the vault reopens, reloading enabled Wasm plugins, instead of resetting on restart.
 - Deleting a note or folder now follows `app.json`'s `trashOption`: the default `system` moves it to the operating system's trash, `local` moves it to the vault's hidden `.trash` folder (which the scanner, watcher, and file tree ignore), and `none` removes it permanently. Previously every delete removed the file directly.
 - `Ctrl+G` opens Graph View as its default binding, matching Obsidian and the command catalog, instead of moving focus to the file tree; `Focus: Files` remains available from the command palette.
 - Editor suggestion keybindings no longer shadow `Enter`, `Tab`, and `Up`/`Down` when the suggestion popover is closed; the real text-area actions run instead, keeping smart list continuation, multi-line indentation, fold-aware navigation, and preferred-column tracking.

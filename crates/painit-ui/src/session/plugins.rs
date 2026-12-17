@@ -1,4 +1,4 @@
-use super::{PluginId, PluginToggle, Session, SessionError, UiEvent, UiPanel};
+use super::{Path, PluginId, PluginToggle, Session, SessionError, UiEvent, UiPanel};
 
 impl Session {
     /// Enables or disables a plugin and refreshes command registrations.
@@ -12,9 +12,10 @@ impl Session {
         toggle: PluginToggle,
     ) -> Result<(), SessionError> {
         let roots = self.plugin_roots();
+        let vault_root = self.vault_root().map(Path::to_path_buf);
         let catalog = self
             .backend
-            .toggle_plugin_and_discover(id, toggle, &roots)
+            .toggle_plugin_and_discover(vault_root.as_deref(), id, toggle, &roots)
             .map_err(SessionError::Backend)?;
         self.finish_plugin_toggle(id, toggle, catalog);
         Ok(())

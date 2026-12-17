@@ -656,15 +656,22 @@ pub trait UiBackend: Send + Sync + 'static {
     /// Resolves plugin search roots for a vault, if one is open.
     fn plugin_roots(&self, vault_root: Option<&Path>) -> Vec<PathBuf>;
 
-    /// Discovers plugins without loading executable code.
-    fn discover_plugins(&self, roots: &[PathBuf]) -> PluginCatalog;
+    /// Discovers plugins without loading executable code, restoring the
+    /// enabled state persisted for `vault_root` when one is open.
+    fn discover_plugins(&self, vault_root: Option<&Path>, roots: &[PathBuf]) -> PluginCatalog;
 
-    /// Enables or disables a plugin.
+    /// Enables or disables a plugin and persists the enabled set for
+    /// `vault_root`.
     ///
     /// # Errors
     ///
     /// Returns [`BackendError`] when the plugin cannot be loaded or stopped.
-    fn set_plugin_enabled(&self, id: &PluginId, toggle: PluginToggle) -> Result<(), BackendError>;
+    fn set_plugin_enabled(
+        &self,
+        vault_root: Option<&Path>,
+        id: &PluginId,
+        toggle: PluginToggle,
+    ) -> Result<(), BackendError>;
 
     /// Toggles a plugin and returns the refreshed catalog from `roots`.
     ///
@@ -673,12 +680,13 @@ pub trait UiBackend: Send + Sync + 'static {
     /// Returns [`BackendError`] when the plugin cannot be loaded or stopped.
     fn toggle_plugin_and_discover(
         &self,
+        vault_root: Option<&Path>,
         id: &PluginId,
         toggle: PluginToggle,
         roots: &[PathBuf],
     ) -> Result<PluginCatalog, BackendError> {
-        self.set_plugin_enabled(id, toggle)?;
-        Ok(self.discover_plugins(roots))
+        self.set_plugin_enabled(vault_root, id, toggle)?;
+        Ok(self.discover_plugins(vault_root, roots))
     }
 
     /// Dispatches a command registered by an enabled Wasm plugin.

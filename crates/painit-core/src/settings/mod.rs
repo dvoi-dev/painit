@@ -80,6 +80,10 @@ pub const FILE_RECOVERY_FILE: &str = "file-recovery.json";
 /// File name of `workspaces.json` inside the configuration directory.
 pub const WORKSPACES_FILE: &str = "workspaces.json";
 
+/// File name of `community-plugins.json` inside the configuration directory:
+/// the IDs of enabled community plugins, as an array.
+pub const COMMUNITY_PLUGINS_FILE: &str = "community-plugins.json";
+
 /// Extension of a JSON Canvas file, without the leading dot.
 pub const CANVAS_EXTENSION: &str = "canvas";
 

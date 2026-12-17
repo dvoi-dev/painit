@@ -107,4 +107,7 @@ Open Settings with `Mod+,` or `Mod+Shift+P` and use:
 - **Community plugins** – lists every discovered plugin with its version, tier
   badge, identifier, description, requested capabilities, and any details or
   diagnostics. Use **Enable** / **Disable** on each row to change its state.
-  Plugins are rediscovered when a vault opens and each time Settings opens.
+  The enabled plugin IDs are saved to `.painit/community-plugins.json` for the
+  active vault and restored when it reopens, including reloading enabled Wasm
+  plugins. Plugins are rediscovered when a vault opens and each time Settings
+  opens.

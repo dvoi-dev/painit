@@ -125,12 +125,13 @@ impl UiBackend for MockBackend {
         Vec::new()
     }
 
-    fn discover_plugins(&self, _roots: &[PathBuf]) -> PluginCatalog {
+    fn discover_plugins(&self, _vault_root: Option<&Path>, _roots: &[PathBuf]) -> PluginCatalog {
         PluginCatalog::default()
     }
 
     fn set_plugin_enabled(
         &self,
+        _vault_root: Option<&Path>,
         _id: &PluginId,
         _toggle: PluginToggle,
     ) -> Result<(), BackendError> {
@@ -503,12 +504,13 @@ impl UiBackend for MemoryVaultBackend {
         Vec::new()
     }
 
-    fn discover_plugins(&self, _roots: &[PathBuf]) -> PluginCatalog {
+    fn discover_plugins(&self, _vault_root: Option<&Path>, _roots: &[PathBuf]) -> PluginCatalog {
         PluginCatalog::default()
     }
 
     fn set_plugin_enabled(
         &self,
+        _vault_root: Option<&Path>,
         _id: &PluginId,
         _toggle: PluginToggle,
     ) -> Result<(), BackendError> {

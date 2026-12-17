@@ -16,11 +16,13 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use painit_core::PluginId;
 use painit_core::settings::{
     APP_CONFIG_FILE, APPEARANCE_CONFIG_FILE, AppConfig, AppearanceConfig, BOOKMARKS_FILE,
-    Bookmarks, CORE_PLUGINS_FILE, ConfigError, CorePlugins, DAILY_NOTES_FILE, DailyNotesConfig,
-    FILE_RECOVERY_FILE, FileRecoveryConfig, HOTKEYS_FILE, Hotkeys, WORKSPACES_FILE, Workspaces,
-    ZK_PREFIXER_FILE, ZkPrefixerConfig, parse_config_or_default, replace_config, write_config,
+    Bookmarks, COMMUNITY_PLUGINS_FILE, CORE_PLUGINS_FILE, ConfigError, CorePlugins,
+    DAILY_NOTES_FILE, DailyNotesConfig, FILE_RECOVERY_FILE, FileRecoveryConfig, HOTKEYS_FILE,
+    Hotkeys, WORKSPACES_FILE, Workspaces, ZK_PREFIXER_FILE, ZkPrefixerConfig, parse_config,
+    parse_config_or_default, replace_config, write_config,
 };
 
 use crate::error::PlatformError;
@@ -110,6 +112,38 @@ pub fn load_app_config(root: &Path) -> Result<AppConfig, PlatformError> {
     let path = directory.join(APP_CONFIG_FILE);
     let text = read_optional_text(&path)?;
     parse_config_or_default(text.as_deref()).map_err(|error| config_error(&error))
+}
+
+/// Reads `community-plugins.json`: the enabled plugin IDs, or `None` when the
+/// file is absent.
+///
+/// # Errors
+///
+/// Returns an error when the vault or metadata directory is invalid or the
+/// file exists but is unreadable or not a JSON array of valid plugin IDs.
+pub fn load_community_plugins(root: &Path) -> Result<Option<Vec<PluginId>>, PlatformError> {
+    let directory = existing_config_dir(root)?;
+    let path = directory.join(COMMUNITY_PLUGINS_FILE);
+    let Some(text) = read_optional_text(&path)? else {
+        return Ok(None);
+    };
+    parse_config::<Vec<PluginId>>(&text)
+        .map(Some)
+        .map_err(|error| config_error(&error))
+}
+
+/// Writes `community-plugins.json` as the exact array of enabled plugin IDs.
+///
+/// # Errors
+///
+/// Returns an error when the vault metadata directory cannot be created, an
+/// existing file is not valid JSON, or the array cannot be rendered.
+pub fn write_community_plugins(root: &Path, plugins: &[PluginId]) -> Result<(), PlatformError> {
+    let path = writable_config_path(root, COMMUNITY_PLUGINS_FILE)?;
+    let existing = read_optional_text(&path)?;
+    let rendered =
+        replace_config(existing.as_deref(), &plugins).map_err(|error| config_error(&error))?;
+    write_atomic(&path, &rendered)
 }
 
 /// Writes `app.json`, merging into the document already on disk.
@@ -384,11 +418,13 @@ fn write_atomic(path: &Path, contents: &str) -> Result<(), PlatformError> {
 mod tests {
     use std::fs;
 
+    use painit_core::PluginId;
     use painit_core::settings::{AppConfig, AppearanceConfig};
     use tempfile::TempDir;
 
     use super::{
-        load_vault_config, write_app_config, write_appearance_config, write_hotkeys_config,
+        load_community_plugins, load_vault_config, write_app_config, write_appearance_config,
+        write_community_plugins, write_hotkeys_config,
     };
 
     fn vault() -> TempDir {
@@ -535,5 +571,29 @@ mod tests {
         );
         assert!(directory.path().join(".painit/daily-notes.json").is_file());
         assert!(directory.path().join(".painit/workspaces.json").is_file());
+    }
+
+    #[test]
+    fn community_plugins_round_trip_and_replace_the_array() {
+        let directory = vault();
+        assert_eq!(
+            load_community_plugins(directory.path()).expect("load missing community plugins"),
+            None
+        );
+
+        let first = PluginId::new("com.example.alpha").expect("plugin id");
+        let second = PluginId::new("com.example.beta").expect("plugin id");
+        write_community_plugins(directory.path(), &[first.clone(), second.clone()])
+            .expect("write enabled plugins");
+        assert_eq!(
+            load_community_plugins(directory.path()).expect("reload community plugins"),
+            Some(vec![first, second])
+        );
+
+        write_community_plugins(directory.path(), &[]).expect("write empty enabled plugins");
+        assert_eq!(
+            load_community_plugins(directory.path()).expect("reload empty community plugins"),
+            Some(Vec::new())
+        );
     }
 }

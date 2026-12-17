@@ -286,7 +286,7 @@ impl Session {
     /// Discovers plugins for the active vault and global plugin roots.
     pub fn refresh_plugins(&mut self) {
         let roots = self.plugin_roots();
-        let catalog = self.backend.discover_plugins(&roots);
+        let catalog = self.backend.discover_plugins(self.vault_root(), &roots);
         self.apply_plugin_catalog(catalog);
     }
 }
