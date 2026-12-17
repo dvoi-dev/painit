@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata for software centers. The id must equal the GPUI app_id
+     and StartupWMClass; the launchable must equal the installed desktop file
+     name. See README.md in this directory. -->
+<component type="desktop-application">
+  <id>dev.dvoi.painit</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>painit</name>
+  <summary>Local-first Markdown knowledge base</summary>
+  <developer id="dev.dvoi">
+    <name>dvoi</name>
+  </developer>
+  <description>
+    <p>
+      painit opens a folder of Markdown notes as a vault and is compatible with
+      Obsidian vaults. Notes stay ordinary .md files in a folder you own; there
+      is no account and no cloud sync.
+    </p>
+    <ul>
+      <li>Wikilinks, backlinks, tags, outline, and a graph view</li>
+      <li>Source and reading views with math, Mermaid diagrams, and callouts</li>
+      <li>Vault-wide search and replace, a command palette, and split panes</li>
+      <li>Optional client-side encryption for individual notes and folders</li>
+      <li>Core plugins and sandboxed WebAssembly plugins</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">painit.desktop</launchable>
+  <provides>
+    <binary>painit</binary>
+    <id>painit.desktop</id>
+  </provides>
+  <url type="homepage">https://github.com/dvoi-dev/painit</url>
+  <url type="bugtracker">https://github.com/dvoi-dev/painit/issues</url>
+  <url type="vcs-browser">https://github.com/dvoi-dev/painit</url>
+  <categories>
+    <category>Office</category>
+  </categories>
+  <keywords>
+    <keyword>notes</keyword>
+    <keyword>markdown</keyword>
+    <keyword>vault</keyword>
+    <keyword>wiki</keyword>
+    <keyword>zettelkasten</keyword>
+    <keyword>knowledge</keyword>
+  </keywords>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+</component>

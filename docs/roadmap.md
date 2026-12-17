@@ -21,7 +21,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 - Manual check of IME, HiDPI, and clean shutdown on Wayland and X11
 - Measurable performance and memory budgets in CI
 - Local crash reports
-- AppStream metadata
 - Linux packages: Arch `PKGBUILD` and AppImage
 - Automated release builds with checksums
 
@@ -38,7 +37,7 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 ## Suggested Order & Dependencies
 
-1. **Linux Release & Stability:** 5,000-note benchmark, Wayland/X11 manual check, and local crash reports → CI performance and memory budgets → AppStream metadata and Arch `PKGBUILD` / AppImage → automated release builds with checksums.
+1. **Linux Release & Stability:** 5,000-note benchmark, Wayland/X11 manual check, and local crash reports → CI performance and memory budgets → Arch `PKGBUILD` / AppImage → automated release builds with checksums.
 2. **Git & Agent Access:** Built-in Git manager with per-note history and diffs → attach the local CLI/MCP server to the running app's single-instance IPC.
 3. **Plugin Ecosystem (strict order):** Real vault access for Wasm plugins → runtime keymaps/transforms, CSS snippets, and theme browser → settings plugin manager → Plugin SDK, authoring guide, and example plugin once the API is stable.
 4. **Later:** Work through the deferred items in the **Later** section above.

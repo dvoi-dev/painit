@@ -29,3 +29,6 @@ This directory holds static application assets for **painit**, such as applicati
   claims folders, Markdown files, and the `painit://` scheme, and passes its
   argument to `painit %u`. `linux/README.md` lists the icon and `app_id` values
   an installer must keep in step.
+- `linux/dev.dvoi.painit.metainfo.xml` is the AppStream metadata for software
+  centers; `scripts/check-repo.sh` keeps its id and launchable in step with the
+  desktop entry and the GPUI `app_id`.
