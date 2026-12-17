@@ -1,7 +1,8 @@
 use super::buffer::{LineSlotCache, TextBuffer};
 use super::{
-    EditKind, EditOutcome, InputMode, TextAreaHistory, compute_vertical_reveal_offset,
-    normalize_for_mode, utf8_to_utf16_offset, utf16_to_utf8_offset,
+    EditKind, EditOutcome, InputMode, PasteMode, TextAreaHistory, compute_vertical_reveal_offset,
+    normalize_for_mode, paste_replacement, should_move_caret_on_context_click,
+    utf8_to_utf16_offset, utf16_to_utf8_offset,
 };
 use gpui::px;
 use painit_core::text::{MAX_UNDO_BYTES, MAX_UNDO_STEPS, Pairing};
@@ -21,6 +22,82 @@ fn single_line_normalizes_line_breaks_and_tabs() {
     assert_eq!(
         normalize_for_mode(InputMode::MultiLine, "a\r\nb\rc").as_ref(),
         "a\nb\nc"
+    );
+}
+
+#[test]
+fn context_click_keeps_selection_only_when_inside_it() {
+    assert!(should_move_caret_on_context_click(0..0, 3));
+    assert!(!should_move_caret_on_context_click(2..7, 3));
+    assert!(!should_move_caret_on_context_click(2..7, 7));
+    assert!(should_move_caret_on_context_click(2..7, 1));
+    assert!(should_move_caret_on_context_click(2..7, 8));
+}
+
+#[test]
+fn smart_paste_wraps_urls_over_single_line_selections() {
+    assert_eq!(
+        paste_replacement(
+            InputMode::MultiLine,
+            PasteMode::Smart,
+            "example",
+            "http://example.com"
+        ),
+        "[example](http://example.com)"
+    );
+    assert_eq!(
+        paste_replacement(
+            InputMode::MultiLine,
+            PasteMode::Smart,
+            "example",
+            "https://example.com"
+        ),
+        "[example](https://example.com)"
+    );
+    assert_eq!(
+        paste_replacement(
+            InputMode::MultiLine,
+            PasteMode::PlainText,
+            "example",
+            "https://example.com"
+        ),
+        "https://example.com"
+    );
+    assert_eq!(
+        paste_replacement(
+            InputMode::MultiLine,
+            PasteMode::Smart,
+            "example",
+            "not a url"
+        ),
+        "not a url"
+    );
+    assert_eq!(
+        paste_replacement(
+            InputMode::MultiLine,
+            PasteMode::Smart,
+            "line one\nline two",
+            "https://example.com"
+        ),
+        "https://example.com"
+    );
+    assert_eq!(
+        paste_replacement(
+            InputMode::MultiLine,
+            PasteMode::Smart,
+            "",
+            "https://example.com"
+        ),
+        "https://example.com"
+    );
+    assert_eq!(
+        paste_replacement(
+            InputMode::MultiLine,
+            PasteMode::Smart,
+            "example",
+            "https://example.com more"
+        ),
+        "https://example.com more"
     );
 }
 

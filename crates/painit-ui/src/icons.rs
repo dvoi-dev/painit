@@ -89,6 +89,80 @@ pub enum IconName {
     CheckCircle,
     /// Quote callout (`quote.svg`).
     Quote,
+    /// Link target (`link.svg`).
+    Link,
+    /// External link (`external-link.svg`).
+    ExternalLink,
+    /// Format submenu (`paintbrush.svg`).
+    Paintbrush,
+    /// Paragraph submenu (`pilcrow.svg`).
+    Pilcrow,
+    /// Insert submenu (`list-plus.svg`).
+    ListPlus,
+    /// Cut (`scissors.svg`).
+    Scissors,
+    /// Copy (`copy.svg`).
+    Copy,
+    /// Paste (`clipboard.svg`).
+    Clipboard,
+    /// Paste as plain text (`clipboard-type.svg`).
+    ClipboardType,
+    /// Select all (`square-dashed.svg`).
+    SquareDashed,
+    /// Bold formatting (`bold.svg`).
+    Bold,
+    /// Italic formatting (`italic.svg`).
+    Italic,
+    /// Strikethrough formatting (`strikethrough.svg`).
+    Strikethrough,
+    /// Highlight formatting (`highlighter.svg`).
+    Highlighter,
+    /// Inline code formatting (`code.svg`).
+    Code,
+    /// Math formatting (`sigma.svg`).
+    Sigma,
+    /// Comment formatting (`percent.svg`).
+    Percent,
+    /// Clear formatting (`remove-formatting.svg`).
+    RemoveFormatting,
+    /// Numbered list (`list-ordered.svg`).
+    ListOrdered,
+    /// Task list (`list-todo.svg`).
+    ListTodo,
+    /// Heading 1 (`heading-1.svg`).
+    Heading1,
+    /// Heading 2 (`heading-2.svg`).
+    Heading2,
+    /// Heading 3 (`heading-3.svg`).
+    Heading3,
+    /// Heading 4 (`heading-4.svg`).
+    Heading4,
+    /// Heading 5 (`heading-5.svg`).
+    Heading5,
+    /// Heading 6 (`heading-6.svg`).
+    Heading6,
+    /// Body text (`superscript.svg`).
+    Superscript,
+    /// Horizontal rule (`minus.svg`).
+    Minus,
+    /// Code block (`square-code.svg`).
+    SquareCode,
+    /// Move up / add row above (`arrow-up.svg`).
+    ArrowUp,
+    /// Move down / add row below (`arrow-down.svg`).
+    ArrowDown,
+    /// Move column left (`arrow-left.svg`).
+    ArrowLeft,
+    /// Move column right (`arrow-right.svg`).
+    ArrowRight,
+    /// Align column left (`align-left.svg`).
+    AlignLeft,
+    /// Align column center (`align-center.svg`).
+    AlignCenter,
+    /// Align column right (`align-right.svg`).
+    AlignRight,
+    /// Delete row or column (`trash-2.svg`).
+    Trash2,
 }
 
 impl IconName {
@@ -135,6 +209,43 @@ impl IconName {
         Self::AlertCircle,
         Self::CheckCircle,
         Self::Quote,
+        Self::Link,
+        Self::ExternalLink,
+        Self::Paintbrush,
+        Self::Pilcrow,
+        Self::ListPlus,
+        Self::Scissors,
+        Self::Copy,
+        Self::Clipboard,
+        Self::ClipboardType,
+        Self::SquareDashed,
+        Self::Bold,
+        Self::Italic,
+        Self::Strikethrough,
+        Self::Highlighter,
+        Self::Code,
+        Self::Sigma,
+        Self::Percent,
+        Self::RemoveFormatting,
+        Self::ListOrdered,
+        Self::ListTodo,
+        Self::Heading1,
+        Self::Heading2,
+        Self::Heading3,
+        Self::Heading4,
+        Self::Heading5,
+        Self::Heading6,
+        Self::Superscript,
+        Self::Minus,
+        Self::SquareCode,
+        Self::ArrowUp,
+        Self::ArrowDown,
+        Self::ArrowLeft,
+        Self::ArrowRight,
+        Self::AlignLeft,
+        Self::AlignCenter,
+        Self::AlignRight,
+        Self::Trash2,
     ];
 
     /// Asset path passed to `gpui::svg().path(...)`.
@@ -182,6 +293,43 @@ impl IconName {
             Self::AlertCircle => "icons/alert-circle.svg",
             Self::CheckCircle => "icons/check-circle.svg",
             Self::Quote => "icons/quote.svg",
+            Self::Link => "icons/link.svg",
+            Self::ExternalLink => "icons/external-link.svg",
+            Self::Paintbrush => "icons/paintbrush.svg",
+            Self::Pilcrow => "icons/pilcrow.svg",
+            Self::ListPlus => "icons/list-plus.svg",
+            Self::Scissors => "icons/scissors.svg",
+            Self::Copy => "icons/copy.svg",
+            Self::Clipboard => "icons/clipboard.svg",
+            Self::ClipboardType => "icons/clipboard-type.svg",
+            Self::SquareDashed => "icons/square-dashed.svg",
+            Self::Bold => "icons/bold.svg",
+            Self::Italic => "icons/italic.svg",
+            Self::Strikethrough => "icons/strikethrough.svg",
+            Self::Highlighter => "icons/highlighter.svg",
+            Self::Code => "icons/code.svg",
+            Self::Sigma => "icons/sigma.svg",
+            Self::Percent => "icons/percent.svg",
+            Self::RemoveFormatting => "icons/remove-formatting.svg",
+            Self::ListOrdered => "icons/list-ordered.svg",
+            Self::ListTodo => "icons/list-todo.svg",
+            Self::Heading1 => "icons/heading-1.svg",
+            Self::Heading2 => "icons/heading-2.svg",
+            Self::Heading3 => "icons/heading-3.svg",
+            Self::Heading4 => "icons/heading-4.svg",
+            Self::Heading5 => "icons/heading-5.svg",
+            Self::Heading6 => "icons/heading-6.svg",
+            Self::Superscript => "icons/superscript.svg",
+            Self::Minus => "icons/minus.svg",
+            Self::SquareCode => "icons/square-code.svg",
+            Self::ArrowUp => "icons/arrow-up.svg",
+            Self::ArrowDown => "icons/arrow-down.svg",
+            Self::ArrowLeft => "icons/arrow-left.svg",
+            Self::ArrowRight => "icons/arrow-right.svg",
+            Self::AlignLeft => "icons/align-left.svg",
+            Self::AlignCenter => "icons/align-center.svg",
+            Self::AlignRight => "icons/align-right.svg",
+            Self::Trash2 => "icons/trash-2.svg",
         }
     }
 
@@ -228,6 +376,45 @@ impl IconName {
             Self::AlertCircle => include_bytes!("../../../assets/icons/ui/alert-circle.svg"),
             Self::CheckCircle => include_bytes!("../../../assets/icons/ui/check-circle.svg"),
             Self::Quote => include_bytes!("../../../assets/icons/ui/quote.svg"),
+            Self::Link => include_bytes!("../../../assets/icons/ui/link.svg"),
+            Self::ExternalLink => include_bytes!("../../../assets/icons/ui/external-link.svg"),
+            Self::Paintbrush => include_bytes!("../../../assets/icons/ui/paintbrush.svg"),
+            Self::Pilcrow => include_bytes!("../../../assets/icons/ui/pilcrow.svg"),
+            Self::ListPlus => include_bytes!("../../../assets/icons/ui/list-plus.svg"),
+            Self::Scissors => include_bytes!("../../../assets/icons/ui/scissors.svg"),
+            Self::Copy => include_bytes!("../../../assets/icons/ui/copy.svg"),
+            Self::Clipboard => include_bytes!("../../../assets/icons/ui/clipboard.svg"),
+            Self::ClipboardType => include_bytes!("../../../assets/icons/ui/clipboard-type.svg"),
+            Self::SquareDashed => include_bytes!("../../../assets/icons/ui/square-dashed.svg"),
+            Self::Bold => include_bytes!("../../../assets/icons/ui/bold.svg"),
+            Self::Italic => include_bytes!("../../../assets/icons/ui/italic.svg"),
+            Self::Strikethrough => include_bytes!("../../../assets/icons/ui/strikethrough.svg"),
+            Self::Highlighter => include_bytes!("../../../assets/icons/ui/highlighter.svg"),
+            Self::Code => include_bytes!("../../../assets/icons/ui/code.svg"),
+            Self::Sigma => include_bytes!("../../../assets/icons/ui/sigma.svg"),
+            Self::Percent => include_bytes!("../../../assets/icons/ui/percent.svg"),
+            Self::RemoveFormatting => {
+                include_bytes!("../../../assets/icons/ui/remove-formatting.svg")
+            }
+            Self::ListOrdered => include_bytes!("../../../assets/icons/ui/list-ordered.svg"),
+            Self::ListTodo => include_bytes!("../../../assets/icons/ui/list-todo.svg"),
+            Self::Heading1 => include_bytes!("../../../assets/icons/ui/heading-1.svg"),
+            Self::Heading2 => include_bytes!("../../../assets/icons/ui/heading-2.svg"),
+            Self::Heading3 => include_bytes!("../../../assets/icons/ui/heading-3.svg"),
+            Self::Heading4 => include_bytes!("../../../assets/icons/ui/heading-4.svg"),
+            Self::Heading5 => include_bytes!("../../../assets/icons/ui/heading-5.svg"),
+            Self::Heading6 => include_bytes!("../../../assets/icons/ui/heading-6.svg"),
+            Self::Superscript => include_bytes!("../../../assets/icons/ui/superscript.svg"),
+            Self::Minus => include_bytes!("../../../assets/icons/ui/minus.svg"),
+            Self::SquareCode => include_bytes!("../../../assets/icons/ui/square-code.svg"),
+            Self::ArrowUp => include_bytes!("../../../assets/icons/ui/arrow-up.svg"),
+            Self::ArrowDown => include_bytes!("../../../assets/icons/ui/arrow-down.svg"),
+            Self::ArrowLeft => include_bytes!("../../../assets/icons/ui/arrow-left.svg"),
+            Self::ArrowRight => include_bytes!("../../../assets/icons/ui/arrow-right.svg"),
+            Self::AlignLeft => include_bytes!("../../../assets/icons/ui/align-left.svg"),
+            Self::AlignCenter => include_bytes!("../../../assets/icons/ui/align-center.svg"),
+            Self::AlignRight => include_bytes!("../../../assets/icons/ui/align-right.svg"),
+            Self::Trash2 => include_bytes!("../../../assets/icons/ui/trash-2.svg"),
         }
     }
 }
@@ -276,7 +463,7 @@ mod tests {
 
     #[test]
     fn all_icons_load_with_valid_svg_header_and_viewbox() {
-        assert_eq!(IconName::ALL.len(), 41);
+        assert_eq!(IconName::ALL.len(), 78);
         let mut seen = HashSet::new();
         for &name in IconName::ALL {
             assert!(

@@ -50,6 +50,7 @@ use crate::theme::{
 
 mod click_actions;
 mod dialog_actions;
+mod editor_menu;
 mod helpers;
 mod keybinding_actions;
 mod note_actions;
@@ -623,6 +624,14 @@ enum Overlay {
     },
     SidebarMenu {
         folder: Option<String>,
+        position: gpui::Point<gpui::Pixels>,
+    },
+    EditorMenu {
+        position: gpui::Point<gpui::Pixels>,
+        link_target: Option<String>,
+        submenu: Option<editor_menu::EditorSubmenu>,
+    },
+    PreviewMenu {
         position: gpui::Point<gpui::Pixels>,
     },
     ConfirmDelete(NoteId),
@@ -1296,7 +1305,8 @@ impl WorkspaceView {
                 TextAreaEvent::Submitted { content } => {
                     this.commit_search_query(content.clone(), cx);
                 }
-                TextAreaEvent::LinkActivated { .. } => {}
+                TextAreaEvent::LinkActivated { .. }
+                | TextAreaEvent::ContextMenuRequested { .. } => {}
             },
         ));
         subscriptions.push(cx.subscribe(

@@ -648,6 +648,8 @@ impl WorkspaceView {
             | Overlay::ConfirmUnsaved(_)
             | Overlay::FileMenu { .. }
             | Overlay::SidebarMenu { .. }
+            | Overlay::EditorMenu { .. }
+            | Overlay::PreviewMenu { .. }
             | Overlay::ConfirmDelete(_)
             | Overlay::ConfirmDeleteFolder(_)
             | Overlay::Recovery

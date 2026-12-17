@@ -21,7 +21,7 @@ impl WorkspaceView {
                 cx.notify();
             }
             TextAreaEvent::Submitted { .. } => self.execute_palette_selection(cx),
-            TextAreaEvent::LinkActivated { .. } => {}
+            TextAreaEvent::LinkActivated { .. } | TextAreaEvent::ContextMenuRequested { .. } => {}
         }
     }
 
