@@ -102,11 +102,7 @@ impl VaultSettings {
     /// defaulting to four when the document omits both keys.
     #[must_use]
     pub fn editor_indent(&self) -> String {
-        if self.app.use_tab == Some(true) {
-            return "\t".to_owned();
-        }
-        let width = self.app.tab_size.map_or(4, |size| size.clamp(1, 8));
-        " ".repeat(usize::from(width))
+        self.app.editor_indent()
     }
 }
 

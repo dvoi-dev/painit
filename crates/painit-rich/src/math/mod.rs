@@ -414,8 +414,10 @@ pub const FONT_FILES: [&str; 20] = [
 
 /// The fonts' licence notice, for an About box or a bundle.
 #[must_use]
-pub fn font_notice() -> Option<std::borrow::Cow<'static, [u8]>> {
-    ratex_katex_fonts::ttf_bytes("OFL.txt")
+pub const fn font_notice() -> &'static [u8] {
+    // `ratex-katex-fonts` no longer serves its licence text (0.1.16 embeds only
+    // the `.ttf` files), so the repository's copy of the SIL OFL is bundled here.
+    include_bytes!("../../../../assets/fonts/OFL-KaTeX.txt")
 }
 
 impl Face {
@@ -708,7 +710,7 @@ mod tests {
         for f in fonts {
             assert_eq!(f.get(..4), Some(&[0, 1, 0, 0][..]));
         }
-        assert!(font_notice().is_some());
+        assert!(font_notice().starts_with(b"SIL OPEN FONT LICENSE"));
     }
 
     #[test]

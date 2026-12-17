@@ -215,12 +215,12 @@ pub fn compute(name: &str, custom: Option<&str>, values: &[Value]) -> String {
         "Earliest" => dates
             .iter()
             .min_by_key(|d| d.at)
-            .map(|d| d.at.format("%Y-%m-%dT%H:%M:%S").to_string())
+            .map(|d| d.at.strftime("%Y-%m-%dT%H:%M:%S").to_string())
             .unwrap_or_default(),
         "Latest" => dates
             .iter()
             .max_by_key(|d| d.at)
-            .map(|d| d.at.format("%Y-%m-%dT%H:%M:%S").to_string())
+            .map(|d| d.at.strftime("%Y-%m-%dT%H:%M:%S").to_string())
             .unwrap_or_default(),
         "Range" if !dates.is_empty() && numbers.is_empty() => {
             let (Some(earliest), Some(latest)) = (
@@ -279,18 +279,14 @@ fn evaluate_custom(statement: &str, values: &[Value]) -> String {
 mod tests {
     use super::*;
     use crate::bases::value::DateValue;
-    use chrono::NaiveDate;
 
     fn n(v: f64) -> Value {
         Value::Number(v)
     }
 
-    fn date(y: i32, m: u32, d: u32) -> Value {
+    fn date(y: i16, m: i8, d: i8) -> Value {
         Value::Date(DateValue {
-            at: NaiveDate::from_ymd_opt(y, m, d)
-                .unwrap()
-                .and_hms_opt(0, 0, 0)
-                .unwrap(),
+            at: jiff::civil::date(y, m, d).at(0, 0, 0, 0),
             has_time: false,
         })
     }

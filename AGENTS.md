@@ -17,7 +17,8 @@ This file is the entry point for agents and contributors. Each rule lives in exa
 
 ## Hard Limits
 
-- **Never** push to `main`, force-push shared history, or bypass CI.
+- **Never** force-push shared history or bypass CI. Pushing straight to `main` is allowed under the [direct-push rules](docs/rules/workflow-and-git.md#direct-pushes-to-main).
+- **Never** put agent or tool names into commits: no AI `Co-Authored-By` trailers and no agent as author ([commits](docs/rules/workflow-and-git.md#commits-and-pr-titles)).
 - **Never** merge a PR without explicit permission from the owner, except an agent's own PR under the [self-merge rules](docs/rules/workflow-and-git.md#merging).
 - **Never** raise the MAJOR version. Only the owner decides that.
 - **Never** put a second topic into a PR unless it is declared an [`MPR`](docs/rules/workflow-and-git.md#pull-requests).
@@ -36,5 +37,4 @@ This file is the entry point for agents and contributors. Each rule lives in exa
 | [`docs/`](docs/README.md) | Rules, architecture, ADRs, user guide |
 | [`docs/roadmap.md`](docs/roadmap.md) | Plain list of features still to come |
 | [`scripts/`](scripts/README.md) | Repository checks |
-| [`vendor/`](vendor/xattr/README.md) | Compatibility shims for upstream breakages (currently unused) |
 | `.github/` | CI, issue forms, PR template, CODEOWNERS, Dependabot |

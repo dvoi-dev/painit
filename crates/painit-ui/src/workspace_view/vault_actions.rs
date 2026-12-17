@@ -16,6 +16,11 @@ impl WorkspaceView {
         self.begin_open_vault(path, cx);
     }
 
+    /// Sets the callback that rebinds per-vault handover after a vault opens.
+    pub(crate) fn set_vault_listener(&mut self, listener: Option<crate::startup::VaultListener>) {
+        self.vault_listener = listener;
+    }
+
     /// Applies a CLI, URI, or single-instance startup request.
     pub fn apply_startup_request(
         &mut self,
@@ -168,6 +173,11 @@ impl WorkspaceView {
                     cx.notify();
                     return;
                 }
+                if let Some(listener) = self.vault_listener.as_ref()
+                    && let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf)
+                {
+                    listener(&root);
+                }
                 self.note_histories.clear();
                 self.preview_cache.clear();
                 self.palette_cache = PaletteCache::default();
@@ -267,30 +277,14 @@ impl WorkspaceView {
         {
             self.record_watcher_diagnostic(format!("Settings: {diagnostic}"));
         }
-        let (base_font_size, indent) = settings.as_ref().map_or_else(
-            || (FONT_TEXT, "    ".to_owned()),
-            |settings| {
-                let base = settings
-                    .base_font_size()
-                    .filter(|size| (10.0..=32.0).contains(size))
-                    .unwrap_or(FONT_TEXT);
-                (base, settings.editor_indent())
-            },
-        );
-        self.text_scale = base_font_size / FONT_TEXT;
-        let vim = settings
+        let base_font_size = settings
             .as_ref()
-            .and_then(|settings| settings.app.vim_mode)
-            .unwrap_or(false);
+            .and_then(crate::backend::VaultSettings::base_font_size)
+            .filter(|size| (10.0..=32.0).contains(size))
+            .unwrap_or(FONT_TEXT);
+        self.text_scale = base_font_size / FONT_TEXT;
         let app = settings.as_ref().map(|settings| &settings.app);
-        let chrome = app
-            .map(crate::editor_preview::EditorChrome::from_app)
-            .unwrap_or_default();
-        let live_preview = app.is_some_and(crate::editor_preview::EditorChrome::live_preview);
-        let fold_options = app
-            .map(crate::editor_fold::FoldOptions::from_app)
-            .unwrap_or_default();
-        let pairing = app.map_or_else(painit_core::text::Pairing::default, Self::editor_pairing);
+        let options = EditorOptions::from_app(app);
         let editor = self.editor.clone();
         let theme = self.theme;
         let resolver = self.live_embed_resolver();
@@ -300,12 +294,7 @@ impl WorkspaceView {
                 px(base_font_size * LINE_HEIGHT_NORMAL),
                 cx,
             );
-            area.set_indent(indent, cx);
-            area.set_vim_enabled(vim, cx);
-            area.set_auto_pair(pairing, cx);
-            area.set_chrome(chrome, cx);
-            area.set_live_preview(live_preview, cx);
-            area.set_fold_options(fold_options, cx);
+            options.apply(area, cx);
             area.set_theme(theme, cx);
             area.set_embed_source(resolver, cx);
         });
@@ -615,6 +604,28 @@ impl WorkspaceView {
     }
 
     pub(super) fn on_editor_event(&mut self, event: &TextAreaEvent, cx: &mut Context<Self>) {
+        if let TextAreaEvent::ContextMenuRequested {
+            position,
+            link_target,
+        } = event
+        {
+            if self.session.vault().is_none() {
+                return;
+            }
+            if self.conflict.is_some() {
+                let _blocked = self.block_for_conflict(cx);
+                return;
+            }
+            self.suggest_popover.clear();
+            self.overlay = Overlay::EditorMenu {
+                position: *position,
+                link_target: link_target.clone(),
+                submenu: None,
+            };
+            self.pending_focus = Some(FocusTarget::Workspace);
+            cx.notify();
+            return;
+        }
         if let TextAreaEvent::LinkActivated { target } = event {
             self.open_link(target.clone(), cx);
             return;
@@ -754,5 +765,60 @@ impl WorkspaceView {
         for view in self.pdf_views.values() {
             view.update(cx, |view, cx| view.set_theme(theme, cx));
         }
+    }
+}
+
+/// The `app.json` editor options applied to the shared note editor.
+///
+/// Vault open and live Settings toggles both go through this snapshot, so
+/// every editor option is applied in the same way in both paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct EditorOptions {
+    pub(super) indent: String,
+    pub(super) vim: bool,
+    pub(super) pairing: painit_core::text::Pairing,
+    pub(super) chrome: crate::editor_preview::EditorChrome,
+    pub(super) live_preview: bool,
+    pub(super) folds: crate::editor_fold::FoldOptions,
+}
+
+impl Default for EditorOptions {
+    fn default() -> Self {
+        Self {
+            indent: "    ".to_owned(),
+            vim: false,
+            pairing: painit_core::text::Pairing::default(),
+            chrome: crate::editor_preview::EditorChrome::default(),
+            live_preview: false,
+            folds: crate::editor_fold::FoldOptions::default(),
+        }
+    }
+}
+
+impl EditorOptions {
+    /// Derives every editor option from `app.json`, using the defaults for a
+    /// vault that has no settings loaded yet.
+    pub(super) fn from_app(app: Option<&painit_core::settings::AppConfig>) -> Self {
+        let Some(app) = app else {
+            return Self::default();
+        };
+        Self {
+            indent: app.editor_indent(),
+            vim: app.vim_mode.unwrap_or(false),
+            pairing: WorkspaceView::editor_pairing(app),
+            chrome: crate::editor_preview::EditorChrome::from_app(app),
+            live_preview: crate::editor_preview::EditorChrome::live_preview(app),
+            folds: crate::editor_fold::FoldOptions::from_app(app),
+        }
+    }
+
+    /// Applies every option to the text area immediately.
+    pub(super) fn apply(self, area: &mut TextArea, cx: &mut Context<TextArea>) {
+        area.set_indent(self.indent, cx);
+        area.set_vim_enabled(self.vim, cx);
+        area.set_auto_pair(self.pairing, cx);
+        area.set_chrome(self.chrome, cx);
+        area.set_live_preview(self.live_preview, cx);
+        area.set_fold_options(self.folds, cx);
     }
 }

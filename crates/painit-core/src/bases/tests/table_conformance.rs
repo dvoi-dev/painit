@@ -30,7 +30,6 @@ use std::sync::Arc;
 use crate::bases::base::Base;
 use crate::bases::table::{self, Env};
 use crate::bases::{CellKind, DateValue, FileData, LinkValue, Table, Value};
-use chrono::NaiveDate;
 use indexmap::IndexMap;
 
 // ---------------------------------------------------------------------------
@@ -49,12 +48,9 @@ fn text(s: &str) -> Value {
     Value::Str(s.to_string())
 }
 
-fn date(y: i32, m: u32, d: u32) -> Value {
+fn date(y: i16, m: i8, d: i8) -> Value {
     Value::Date(DateValue {
-        at: NaiveDate::from_ymd_opt(y, m, d)
-            .unwrap()
-            .and_hms_opt(0, 0, 0)
-            .unwrap(),
+        at: jiff::civil::date(y, m, d).at(0, 0, 0, 0),
         has_time: false,
     })
 }
@@ -169,10 +165,7 @@ fn env(files: Vec<Arc<FileData>>) -> Env {
     Env {
         files,
         base_file: None,
-        now: NaiveDate::from_ymd_opt(2026, 10, 25)
-            .unwrap()
-            .and_hms_opt(15, 29, 15)
-            .unwrap(),
+        now: jiff::civil::date(2026, 10, 25).at(15, 29, 15, 0),
     }
 }
 

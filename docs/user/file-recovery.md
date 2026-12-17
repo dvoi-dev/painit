@@ -1,0 +1,44 @@
+# File recovery
+
+File recovery keeps local history snapshots of Markdown notes so you can
+restore earlier content after an accidental edit. The snapshots live inside
+the vault under `.painit/recovery/`.
+
+## When snapshots are taken
+
+painit snapshots a note before saving it, before closing a tab with unsaved
+changes, and when a window flush saves dirty notes. A snapshot is written only
+when the configured interval has elapsed since the latest snapshot of that
+note. Snapshots older than the configured history length are pruned
+automatically.
+
+Only Markdown files have local history.
+
+## Settings
+
+Open `Mod+,` and choose **File recovery** in Settings. The tab has two
+controls:
+
+- **Snapshot interval** – the minimum minutes between two snapshots of the
+  same file, from 1 to 120 (default 5).
+- **History length** – the days a snapshot is kept, from 1 to 365 (default 7).
+
+The values are stored in `.painit/file-recovery.json` as `intervalMinutes` and
+`keepDays`; unknown keys in the file are preserved. The **File recovery** core
+plugin can be turned off in **Settings → Core plugins**.
+
+## Opening local history
+
+Open the note you want to recover, open the command palette (`Mod+P`), and run
+**File recovery: Open local history** (`file-recovery:open`). The dialog
+shows:
+
+- the note's snapshots, newest first, with the time each was taken;
+- a preview of the selected snapshot's Markdown;
+- **Restore** to put the snapshot's content into the editor (it becomes an
+  unsaved change, so save it to keep the restored version);
+- **Delete snapshot** to remove the selected snapshot from the history;
+- **Close** to return to the note.
+
+If the note has no snapshots yet, the list says so. Removing the
+`.painit/recovery/` folder clears the local history for the vault.

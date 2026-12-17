@@ -68,6 +68,34 @@ impl WorkspaceView {
                 cx,
             );
         }
+        if let Overlay::EditorMenu {
+            position,
+            link_target,
+            submenu,
+        } = &overlay
+        {
+            return self.render_editor_context_menu(
+                *position,
+                link_target.as_deref(),
+                *submenu,
+                window,
+                cx,
+            );
+        }
+        if let Overlay::PreviewMenu { position } = &overlay {
+            let (menu_x, menu_y) = clamp_context_menu_position(
+                *position,
+                window.viewport_size(),
+                editor_menu::PREVIEW_MENU_WIDTH,
+                editor_menu::preview_menu_height(),
+            );
+            return Self::render_context_menu_layer(
+                menu_x,
+                menu_y,
+                self.render_preview_menu(cx),
+                cx,
+            );
+        }
         let content = match overlay {
             Overlay::None => return div().into_any_element(),
             Overlay::Welcome if self.session.vault().is_none() => return div().into_any_element(),
@@ -81,7 +109,9 @@ impl WorkspaceView {
             Overlay::Graph
             | Overlay::Slides
             | Overlay::FileMenu { .. }
-            | Overlay::SidebarMenu { .. } => div().into_any_element(),
+            | Overlay::SidebarMenu { .. }
+            | Overlay::EditorMenu { .. }
+            | Overlay::PreviewMenu { .. } => div().into_any_element(),
             Overlay::ConfirmDelete(note) => self.render_confirm_delete(&note, cx),
             Overlay::ConfirmDeleteFolder(folder) => self.render_confirm_delete_folder(&folder, cx),
             Overlay::Recovery => self.render_recovery(cx),

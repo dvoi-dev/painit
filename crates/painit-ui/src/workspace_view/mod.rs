@@ -8,7 +8,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use chrono::{Datelike as _, Timelike as _};
 use gpui::{
     AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable,
     HighlightStyle, IntoElement, ParentElement, SharedString, Styled, StyledText, Subscription,
@@ -50,6 +49,7 @@ use crate::theme::{
 
 mod click_actions;
 mod dialog_actions;
+mod editor_menu;
 mod helpers;
 mod keybinding_actions;
 mod note_actions;
@@ -70,14 +70,15 @@ mod vault_actions;
 mod tests;
 
 use helpers::{
-    ExternalKind, TabDirty, build_file_tree_rows, collect_ancestor_folders, collect_preview_notes,
-    collect_text_inputs, ellipsis_label, external_kind, focus_target_for_view,
-    has_markdown_extension, heading_at_line, highlighted_text, is_hidden_vault_path, link_written,
-    now_millis, overlay_focus_target, plugin_panel_epoch_matches, property_icon,
-    prune_plugin_input_maps, rank_command_entries, recovery_time, remap_folder_entry,
-    remap_folder_note_id, remap_note_map, resolve_file_selection, resolve_inline_folder_target,
+    BookmarkTarget, ExternalKind, TabDirty, add_days, add_minutes, build_file_tree_rows,
+    collect_ancestor_folders, collect_preview_notes, collect_text_inputs, ellipsis_label,
+    external_kind, focus_target_for_view, has_markdown_extension, heading_at_line,
+    highlighted_text, is_hidden_vault_path, link_written, local_now, now_millis,
+    overlay_focus_target, plugin_panel_epoch_matches, property_icon, prune_plugin_input_maps,
+    rank_command_entries, recovery_time, remap_folder_entry, remap_folder_note_id, remap_note_map,
+    resolve_bookmark_target, resolve_file_selection, resolve_inline_folder_target,
     restore_workspace_node, search_field_label, single_line_input_colors, stamp_from,
-    step_list_selection, workspace_node_value,
+    step_list_selection, subpath_line, workspace_node_value,
 };
 
 actions!(
@@ -145,10 +146,22 @@ actions!(
 );
 
 /// Window startup options owned by the composition root.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct AppOptions {
     /// Vault opened automatically after the window appears.
     pub initial_vault: Option<PathBuf>,
+    /// Notified after a vault finishes opening or switching.
+    pub vault_listener: Option<crate::startup::VaultListener>,
+}
+
+impl std::fmt::Debug for AppOptions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AppOptions")
+            .field("initial_vault", &self.initial_vault)
+            .field("vault_listener", &self.vault_listener.is_some())
+            .finish()
+    }
 }
 
 /// Sidebar pane currently displayed.
@@ -623,6 +636,14 @@ enum Overlay {
     },
     SidebarMenu {
         folder: Option<String>,
+        position: gpui::Point<gpui::Pixels>,
+    },
+    EditorMenu {
+        position: gpui::Point<gpui::Pixels>,
+        link_target: Option<String>,
+        submenu: Option<editor_menu::EditorSubmenu>,
+    },
+    PreviewMenu {
         position: gpui::Point<gpui::Pixels>,
     },
     ConfirmDelete(NoteId),
@@ -1105,6 +1126,7 @@ struct CachedPreview {
 pub struct WorkspaceView {
     backend: Arc<dyn UiBackend>,
     session: Session,
+    vault_listener: Option<crate::startup::VaultListener>,
     theme: Theme,
     editor: Entity<TextArea>,
     welcome_input: Entity<TextArea>,
@@ -1296,7 +1318,8 @@ impl WorkspaceView {
                 TextAreaEvent::Submitted { content } => {
                     this.commit_search_query(content.clone(), cx);
                 }
-                TextAreaEvent::LinkActivated { .. } => {}
+                TextAreaEvent::LinkActivated { .. }
+                | TextAreaEvent::ContextMenuRequested { .. } => {}
             },
         ));
         subscriptions.push(cx.subscribe(
@@ -1339,6 +1362,7 @@ impl WorkspaceView {
         Self {
             backend,
             session,
+            vault_listener: None,
             theme,
             editor,
             welcome_input,

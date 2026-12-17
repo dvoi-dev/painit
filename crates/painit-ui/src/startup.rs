@@ -6,11 +6,14 @@
 //! the request to [`crate::WorkspaceView::apply_startup_request`].
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// Requests received from a second launch, waiting for the UI thread.
 pub type RequestQueue = Arc<Mutex<VecDeque<StartupRequest>>>;
+
+/// Called after the window finishes opening or switching to a vault.
+pub type VaultListener = Arc<dyn Fn(&Path) + Send + Sync>;
 
 /// One startup action: a vault, a note inside it, and an optional search.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

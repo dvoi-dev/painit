@@ -1,0 +1,110 @@
+# Plugins
+
+painit supports two plugin tiers: zero-code declarative extensions and
+sandboxed WebAssembly components. Both are discovered from per-vault and
+per-user plugin folders and are managed from **Settings → Community plugins**.
+
+## Where plugins live
+
+Plugins are read from two roots:
+
+- **Vault plugins:** `<vault>/.painit/plugins/`, so a vault can carry its own
+  extensions.
+- **User plugins:** the OS data directory's `plugins` folder, for example
+  `$XDG_DATA_HOME/painit/plugins` (usually
+  `~/.local/share/painit/plugins`) on Linux. Setting the
+  `PAINIT_PLUGIN_DIR` environment variable overrides this folder.
+
+Each plugin is a directory directly inside one of those roots with a
+`plugin.toml` manifest and its entry file beside it. Missing roots are
+ignored. A plugin with an invalid manifest or entry point is reported as a
+diagnostic and does not stop the other plugins from loading.
+
+## The manifest
+
+`plugin.toml` declares what the plugin is and what it may do:
+
+```toml
+id = "com.example.snippets"
+name = "Journal Snippets"
+version = "1.0.0"
+api_version = 1
+description = "Markdown snippets for journal entries."
+tier = "declarative"
+kind = "snippets"
+entry_point = "snippets.toml"
+capabilities = []
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Stable plugin identifier, used in settings and diagnostics |
+| `name`, `version`, `description` | Shown in **Settings → Community plugins** |
+| `api_version` | Plugin contract version; painit currently supports `1` |
+| `capabilities` | Capabilities the plugin requests (see below) |
+| `tier` | `declarative` for themes, keymaps, and snippets, or `wasm` for a WebAssembly component |
+| `kind` | For declarative plugins: `theme`, `keymap`, or `snippets` |
+| `entry_point` | The theme, keymap, snippets, or `.wasm` file inside the plugin folder |
+
+Capabilities are opt-in: a plugin receives nothing it does not declare, and
+a Wasm plugin's requested capabilities are granted only when you enable it.
+
+| Capability | Grants |
+| --- | --- |
+| `vault:read` | Read notes from the active vault |
+| `vault:write` | Write notes in the active vault |
+| `index:query` | Query the search index for matching note paths |
+| `commands:register` | Register commands in the command palette |
+| `ui:panel` | Render a declarative panel in the right sidebar |
+| `markdown:transform` | Transform Markdown source |
+| `keymap:override` | Supply a keymap pack (required for `kind = "keymap"`) |
+
+## Declarative extensions
+
+`tier = "declarative"` plugins are typed `TOML` or `JSON` files validated by
+the plugin host; no plugin code runs.
+
+- **Themes (`kind = "theme"`):** a named palette of hexadecimal colour tokens.
+  An enabled theme plugin supplies the active colour theme.
+- **Keymaps (`kind = "keymap"`):** a JSON object with a `bindings` list of
+  `command` and `keys` chords, such as `<C-s>`. Keymaps require the
+  `keymap:override` capability and start disabled, so they never silently
+  replace core shortcuts.
+- **Snippets (`kind = "snippets"`):** a TOML pack of Markdown snippet
+  `trigger` and `body` entries, with an optional `description`.
+
+Declarative themes are applied when enabled. Keymap and snippet packs are
+validated and listed in **Settings → Community plugins** with their entries,
+but are not yet applied to the editor or key bindings.
+
+## WebAssembly plugins
+
+`tier = "wasm"` plugins are WebAssembly Component Model modules executed in a
+capability-gated `wasmtime` sandbox. They implement the WIT contract in
+[`crates/painit-plugin-host/wit/painit-plugin.wit`](../../crates/painit-plugin-host/wit/painit-plugin.wit)
+and can:
+
+- register commands in the command palette;
+- render a declarative panel in the right sidebar;
+- write diagnostic logs that appear under the plugin in settings.
+
+The WIT contract also defines Markdown transforms, lifecycle events, and
+vault-note and index operations. Those are capability-checked by the host;
+vault access currently works on an in-memory copy of the vault, and Markdown
+transforms are not yet applied to the editor.
+
+Each plugin runs with fuel, memory, and epoch limits. A trap or fuel
+exhaustion is quarantined and shown as a diagnostic instead of taking down
+the window.
+
+## Plugin settings
+
+Open Settings with `Mod+,` or `Mod+Shift+P` and use:
+
+- **Core plugins** – enable or disable painit's built-in plugins, written to
+  `.painit/core-plugins.json`. Disabled core plugins drop their commands from
+  the command palette.
+- **Community plugins** – lists every discovered plugin with its version, tier
+  badge, identifier, description, requested capabilities, and any details or
+  diagnostics. Use **Enable** / **Disable** on each row to change its state.
+  Plugins are rediscovered when a vault opens and each time Settings opens.

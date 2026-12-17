@@ -260,11 +260,17 @@ impl WorkspaceView {
     pub(super) fn render_help(&self, cx: &mut Context<Self>) -> AnyElement {
         let weak = cx.weak_entity();
         let handler: crate::help::HelpHandler = Rc::new(move |target: String, app: &mut App| {
+            let dispatch = crate::help::classify_target(&target);
             let _ = weak.update(app, move |this: &mut Self, cx| {
-                this.status = if target == crate::help::SANDBOX_TARGET {
-                    "Sandbox vaults are not implemented yet".to_owned()
-                } else {
-                    format!("Help: {target}")
+                this.status = match dispatch {
+                    crate::help::HelpDispatch::OpenUrl => {
+                        cx.open_url(&target);
+                        format!("Opening {target}")
+                    }
+                    crate::help::HelpDispatch::SandboxUnavailable => {
+                        "Sandbox vaults are not implemented yet".to_owned()
+                    }
+                    crate::help::HelpDispatch::Unsupported => format!("Help: {target}"),
                 };
                 cx.notify();
             });
@@ -648,6 +654,8 @@ impl WorkspaceView {
             | Overlay::ConfirmUnsaved(_)
             | Overlay::FileMenu { .. }
             | Overlay::SidebarMenu { .. }
+            | Overlay::EditorMenu { .. }
+            | Overlay::PreviewMenu { .. }
             | Overlay::ConfirmDelete(_)
             | Overlay::ConfirmDeleteFolder(_)
             | Overlay::Recovery

@@ -69,6 +69,56 @@ impl WorkspaceView {
         }
     }
 
+    /// Opens an internal link target in a horizontal split to the right.
+    pub(super) fn open_link_to_right(&mut self, target: String, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let target = target.trim();
+        let target = target.split('#').next().unwrap_or_default();
+        if target.is_empty() {
+            return;
+        }
+        let resolved = self
+            .session
+            .index()
+            .and_then(|index| index.resolve_link(target));
+        match resolved {
+            Some(note) => {
+                let title = self.session.note_title(&note).map(ToOwned::to_owned);
+                self.commit_active_preedit(cx);
+                match self.session.workspace_mut().split(
+                    SplitAxis::Horizontal,
+                    title.map(|title| (note.clone(), title)),
+                ) {
+                    Ok(pane) => {
+                        if let Some(tab_id) = self
+                            .session
+                            .workspace()
+                            .pane(pane)
+                            .and_then(Pane::active_tab_id)
+                        {
+                            self.apply_default_view(tab_id);
+                        }
+                        self.session.ensure_draft(&note);
+                        self.file_selection = Some(note);
+                        self.overlay = Overlay::None;
+                        self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                        self.pending_focus = Some(self.note_focus_target());
+                        self.status = "Opened link in a split".to_owned();
+                    }
+                    Err(error) => self.status = error.to_string(),
+                }
+            }
+            None => {
+                self.overlay = Overlay::CreateLink(target.to_owned());
+                self.pending_focus = Some(FocusTarget::Workspace);
+                self.status = format!("No note matches [[{target}]]");
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn split_pane(&mut self, axis: SplitAxis, cx: &mut Context<Self>) {
         if self.block_for_overlay(cx) {
             return;
@@ -172,7 +222,7 @@ impl WorkspaceView {
             .vault_settings()
             .map(crate::backend::VaultSettings::daily_notes)
             .unwrap_or_default();
-        let at = chrono::Local::now() + chrono::Duration::days(day_offset);
+        let at = add_days(local_now(), day_offset);
         let stamp = stamp_from(&at);
         let name = painit_core::templates::format(options.format(), &stamp);
         let folder = options.folder().trim_matches('/');
@@ -211,7 +261,7 @@ impl WorkspaceView {
                 Err(_) => return String::new(),
             },
         };
-        let stamp = stamp_from(&chrono::Local::now());
+        let stamp = stamp_from(&local_now());
         painit_core::templates::expand(
             &content,
             &painit_core::templates::Context {
@@ -261,7 +311,7 @@ impl WorkspaceView {
         };
         let mut created = None;
         for offset in 0..=1440_i64 {
-            let at = chrono::Local::now() + chrono::Duration::minutes(offset);
+            let at = add_minutes(local_now(), offset);
             let name = painit_core::templates::format(options.format(), &stamp_from(&at));
             let candidate = if folder.is_empty() {
                 format!("{name}.md")

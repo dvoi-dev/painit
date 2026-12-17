@@ -13,7 +13,6 @@
 //! line and an `ok` answer; the window's UI thread drains the requests and
 //! applies them in order.
 
-use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -175,27 +174,31 @@ pub fn forward(uri: &str, vault: Option<&Path>) -> Result<Forward, String> {
 /// A listening instance for one vault.
 #[derive(Debug)]
 pub struct InstanceServer {
+    vault: PathBuf,
     socket: PathBuf,
     name_file: PathBuf,
-    requests: RequestQueue,
     stop: Arc<AtomicBool>,
 }
 
 impl InstanceServer {
-    /// Binds the vault's socket and starts the accepting thread.
+    /// Binds the vault's socket with the given request queue.
+    ///
+    /// A stale socket left behind by a crashed process is removed and bound
+    /// again; a socket with a live listener returns `Ok(None)`.
     ///
     /// # Errors
     ///
     /// Returns an I/O error when the socket cannot be bound or the thread
     /// cannot be spawned.
-    pub fn start(vault: &Path) -> std::io::Result<Option<Self>> {
+    pub fn start_with_requests(
+        vault: &Path,
+        requests: &RequestQueue,
+    ) -> std::io::Result<Option<Self>> {
         let Some(socket) = prepare(vault)? else {
             return Ok(None);
         };
-        let listener = match std::os::unix::net::UnixListener::bind(&socket) {
-            Ok(listener) => listener,
-            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => return Ok(None),
-            Err(error) => return Err(error),
+        let Some(listener) = bind_listener(&socket)? else {
+            return Ok(None);
         };
         listener.set_nonblocking(true)?;
         let name_file = socket.with_extension("name");
@@ -203,11 +206,11 @@ impl InstanceServer {
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         let _ = std::fs::write(&name_file, folder);
-        let requests: RequestQueue = Arc::new(Mutex::new(VecDeque::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let worker_requests = Arc::clone(&requests);
+        let worker_requests = Arc::clone(requests);
         let worker_stop = Arc::clone(&stop);
         let vault = vault.to_path_buf();
+        let worker_vault = vault.clone();
         let fallback_name = vault
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
@@ -217,7 +220,7 @@ impl InstanceServer {
                 while !worker_stop.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _address)) => {
-                            accept_one(stream, &vault, &fallback_name, &worker_requests);
+                            accept_one(stream, &worker_vault, &fallback_name, &worker_requests);
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(50));
@@ -227,17 +230,82 @@ impl InstanceServer {
                 }
             })?;
         Ok(Some(Self {
+            vault,
             socket,
             name_file,
-            requests,
             stop,
         }))
     }
 
-    /// The queue the UI thread drains.
+    /// The vault this server listens for.
     #[must_use]
-    pub fn requests(&self) -> RequestQueue {
-        Arc::clone(&self.requests)
+    pub fn vault(&self) -> &Path {
+        &self.vault
+    }
+}
+
+/// Binds `socket`, replacing a stale socket whose listener is gone.
+fn bind_listener(socket: &Path) -> std::io::Result<Option<std::os::unix::net::UnixListener>> {
+    match std::os::unix::net::UnixListener::bind(socket) {
+        Ok(listener) => Ok(Some(listener)),
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            if std::os::unix::net::UnixStream::connect(socket).is_ok() {
+                return Ok(None);
+            }
+            let _ = std::fs::remove_file(socket);
+            let _ = std::fs::remove_file(socket.with_extension("name"));
+            match std::os::unix::net::UnixListener::bind(socket) {
+                Ok(listener) => Ok(Some(listener)),
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => Ok(None),
+                Err(error) => Err(error),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Keeps one listening instance bound to the vault the window currently shows.
+///
+/// The composition root creates one supervisor per process, starts it with
+/// the initial vault when there is one, and calls [`Self::set_vault`] whenever
+/// the window opens or switches vaults.
+#[derive(Debug)]
+pub struct InstanceSupervisor {
+    requests: RequestQueue,
+    server: Mutex<Option<InstanceServer>>,
+}
+
+impl InstanceSupervisor {
+    /// Creates a supervisor that queues requests on `requests`.
+    #[must_use]
+    pub const fn new(requests: RequestQueue) -> Self {
+        Self {
+            requests,
+            server: Mutex::new(None),
+        }
+    }
+
+    /// Rebinds the listener to `vault`, leaving a live listener for the same
+    /// vault untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when the new socket cannot be bound.
+    pub fn set_vault(&self, vault: &Path) -> std::io::Result<()> {
+        let mut current = match self.server.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if current
+            .as_ref()
+            .is_some_and(|server| server.vault() == vault)
+        {
+            return Ok(());
+        }
+        let next = InstanceServer::start_with_requests(vault, &self.requests)?;
+        *current = next;
+        drop(current);
+        Ok(())
     }
 }
 
@@ -283,6 +351,7 @@ mod tests {
     use crate::cli::uri;
     use painit_ui::StartupRequest;
     use painit_ui::startup::{self, RequestQueue};
+    use std::sync::Arc;
 
     #[test]
     fn open_and_search_become_startup_requests() {
@@ -382,12 +451,94 @@ mod tests {
         let directory = tempfile::tempdir().expect("a temp dir");
         let vault = directory.path().join("Notes");
         std::fs::create_dir_all(&vault).expect("a vault");
-        let Some(server) = super::InstanceServer::start(&vault).expect("the socket binds") else {
+        let queue = RequestQueue::default();
+        let Some(_server) =
+            super::InstanceServer::start_with_requests(&vault, &queue).expect("the socket binds")
+        else {
             return;
         };
         let forwarded = super::forward("painit://open?file=Daily", Some(&vault)).expect("sends");
         assert_eq!(forwarded, super::Forward::Handled);
-        let queued = startup::drain(&server.requests());
+        let queued = startup::drain(&queue);
+        assert_eq!(queued.len(), 1);
+        assert_eq!(
+            queued.first().and_then(|request| request.note.as_deref()),
+            Some("Daily.md")
+        );
+    }
+
+    #[test]
+    fn a_stale_socket_is_replaced_by_a_new_server() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let vault = directory.path().join("Notes");
+        std::fs::create_dir_all(&vault).expect("a vault");
+        let Some(socket) = prepare(&vault).expect("prepare the socket folder") else {
+            return;
+        };
+        let _ = std::fs::remove_file(&socket);
+        {
+            // A bound listener that is dropped without unlinking its path
+            // leaves the socket file behind with nobody accepting on it.
+            let listener = std::os::unix::net::UnixListener::bind(&socket)
+                .expect("bind the placeholder socket");
+            drop(listener);
+        }
+        assert!(socket.exists(), "the stale socket file remains");
+        let queue = RequestQueue::default();
+        let _server = super::InstanceServer::start_with_requests(&vault, &queue)
+            .expect("the stale socket is replaced")
+            .expect("a server binds");
+        let forwarded = super::forward("painit://open?file=Daily", Some(&vault)).expect("sends");
+        assert_eq!(forwarded, super::Forward::Handled);
+        let queued = startup::drain(&queue);
+        assert_eq!(queued.len(), 1);
+    }
+
+    #[test]
+    fn a_live_socket_is_not_replaced() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let vault = directory.path().join("Notes");
+        std::fs::create_dir_all(&vault).expect("a vault");
+        let queue = RequestQueue::default();
+        let Some(_first) =
+            super::InstanceServer::start_with_requests(&vault, &queue).expect("the socket binds")
+        else {
+            return;
+        };
+        let second = super::InstanceServer::start_with_requests(&vault, &queue)
+            .expect("binding is attempted");
+        assert!(second.is_none());
+        let forwarded = super::forward("painit://open?file=Daily", Some(&vault)).expect("sends");
+        assert_eq!(forwarded, super::Forward::Handled);
+        let queued = startup::drain(&queue);
+        assert_eq!(queued.len(), 1);
+    }
+
+    #[test]
+    fn switching_vaults_rebinds_the_listener() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let first = directory.path().join("First");
+        let second = directory.path().join("Second");
+        std::fs::create_dir_all(&first).expect("a vault");
+        std::fs::create_dir_all(&second).expect("a vault");
+        let queue = RequestQueue::default();
+        let supervisor = super::InstanceSupervisor::new(Arc::clone(&queue));
+        supervisor.set_vault(&first).expect("binds the first vault");
+        let first_socket = super::socket_for(&first).expect("a socket path");
+        assert!(first_socket.exists());
+
+        supervisor.set_vault(&first).expect("same vault is a no-op");
+        assert!(first_socket.exists());
+
+        supervisor
+            .set_vault(&second)
+            .expect("binds the second vault");
+        assert!(!first_socket.exists());
+        let second_socket = super::socket_for(&second).expect("a socket path");
+        assert!(second_socket.exists());
+        let forwarded = super::forward("painit://open?file=Daily", Some(&second)).expect("sends");
+        assert_eq!(forwarded, super::Forward::Handled);
+        let queued = startup::drain(&queue);
         assert_eq!(queued.len(), 1);
         assert_eq!(
             queued.first().and_then(|request| request.note.as_deref()),

@@ -30,7 +30,7 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 use crate::bases::base::{Base, DEFAULT_VIEW_NAME, DEFAULT_VIEW_TYPE, Filter, GroupBy, Sort, View};
-use chrono::NaiveDateTime;
+use jiff::civil::DateTime;
 
 use crate::bases::cell::Cell;
 use crate::bases::context::Context;
@@ -127,7 +127,7 @@ pub struct Env {
     pub files: Vec<Arc<FileData>>,
     /// The `.base` file itself, which is what `this` resolves to.
     pub base_file: Option<Arc<FileData>>,
-    pub now: NaiveDateTime,
+    pub now: DateTime,
 }
 
 /// One row's evaluation context: the file for `file` and a bare ident, the
@@ -169,7 +169,7 @@ impl Context for RowContext<'_> {
             .cloned()
     }
 
-    fn now(&self) -> NaiveDateTime {
+    fn now(&self) -> DateTime {
         self.env.now
     }
 }

@@ -21,22 +21,21 @@
 
 use crate::bases::funcs::time;
 use crate::bases::{DateValue, DurationValue, FileData, SimpleContext, Value, eval_str};
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+use jiff::civil::{Date, DateTime, Time};
 
 /// `now()` as the run's `e14` step read it, in local civil time:
 /// `2026-10-25T20:28:50.125Z` at UTC−5.
-fn probe_now() -> NaiveDateTime {
+fn probe_now() -> DateTime {
     at("2026-10-25T15:28:50.125")
 }
 
-fn at(s: &str) -> NaiveDateTime {
-    NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f")
-        .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S"))
-        .unwrap_or_else(|_| {
-            NaiveDate::parse_from_str(s, "%Y-%m-%d")
-                .expect("a fixture date")
-                .and_time(NaiveTime::MIN)
-        })
+fn at(s: &str) -> DateTime {
+    if let Ok(at) = s.parse::<DateTime>() {
+        return at;
+    }
+    s.parse::<Date>()
+        .expect("a fixture date")
+        .to_datetime(Time::MIN)
 }
 
 fn date(s: &str) -> DateValue {

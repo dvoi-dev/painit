@@ -41,6 +41,32 @@ Long lines wrap to the editor width, and wrapped list items line up with their
 text. When Live Preview is off, the editor is plain Markdown with line numbers
 and indent guides if those settings are on.
 
+## Right-click context menu
+
+Right-click in the editor for an Obsidian-style editing menu. It preserves an
+active selection when you right-click inside it and offers:
+
+- **Open link**, **Open link to the right** (internal links), and **Copy link**
+  when you right-click directly on a wikilink or Markdown link;
+- **Add link** (`[[...]]`) and **Add external link** (`[...](...)`);
+- **Format ›** (bold, italic, strikethrough, highlight, code, math, comment,
+  and clear formatting), **Paragraph ›** (lists, headings 1–6, body, and
+  quote), **Insert ›** (footnote, table, callout, horizontal rule, code
+  block, math block, tag, and embed), and **Table ›** when the caret is
+  inside a pipe table (add, move, duplicate, and delete rows or columns, and
+  column alignment);
+- **Cut**, **Copy** (disabled without a selection), **Paste**, **Paste as plain
+  text**, and **Select all**.
+
+Paste wraps a pasted `http://` or `https://` URL over a single-line selection
+as `[selection](url)`, matching Obsidian; **Paste as plain text** always
+inserts the clipboard text unchanged. Submenus flip to the left near the right
+edge of the window and stay inside the viewport vertically. `Escape` or a
+click outside closes the menu and returns focus to the editor.
+
+Right-click in Reading view for a compact menu with **Switch to Editing view**,
+**Find in note**, and **Copy note Markdown**.
+
 ## Smart lists and indentation
 
 Enter and Tab understand Markdown structure:
@@ -51,8 +77,8 @@ Enter and Tab understand Markdown structure:
 - `Tab` and `Shift+Tab` indent and outdent the selected lines.
 - `tabSize`, `useTab`, `smartIndentList`, `autoPairBrackets`, and
   `autoPairMarkdown` in `app.json` change the details.
-- Pasting HTML can be converted to Markdown when `autoConvertHtml` is on and
-  the clipboard offers both flavours.
+- HTML-to-Markdown conversion for pasted HTML (`autoConvertHtml`) is not
+  implemented yet; the editor pastes the clipboard's text.
 
 Undo and redo are grouped by edit, so a command or a multi-character insertion
 is one step (`Mod+Z`, `Mod+Shift+Z`, or `Mod+Y`).

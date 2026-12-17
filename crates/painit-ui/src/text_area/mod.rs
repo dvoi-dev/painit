@@ -120,6 +120,15 @@ pub enum SelectionMode {
     Extend,
 }
 
+/// How clipboard text is inserted into the editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteMode {
+    /// Smart Markdown paste (e.g., wraps a pasted URL over a text selection).
+    Smart,
+    /// Inserts clipboard text verbatim without Markdown link wrapping.
+    PlainText,
+}
+
 /// Event emitted by [`TextArea`] after user edits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextAreaEvent {
@@ -140,6 +149,13 @@ pub enum TextAreaEvent {
     LinkActivated {
         /// The link target as written in the note.
         target: String,
+    },
+    /// The user right-clicked inside a multi-line editor.
+    ContextMenuRequested {
+        /// Window coordinates where the context menu should open.
+        position: Point<Pixels>,
+        /// Link target directly under the click, if any.
+        link_target: Option<String>,
     },
 }
 
@@ -297,6 +313,43 @@ pub fn compute_vertical_reveal_offset(
         return Some(-target);
     }
     None
+}
+
+/// Whether a right-click should move the caret to `click_offset`.
+///
+/// A click inside an active selection keeps that selection so menu actions
+/// such as Cut, Copy, and Clear formatting can act on it.
+#[must_use]
+pub fn should_move_caret_on_context_click(selection: Range<usize>, click_offset: usize) -> bool {
+    selection.is_empty() || !(selection.start..=selection.end).contains(&click_offset)
+}
+
+/// The text a paste should insert.
+///
+/// In multi-line Smart mode a single-line `http://` or `https://` URL pasted
+/// over a non-empty single-line selection becomes a Markdown link around that
+/// selection, matching Obsidian. All other pastes insert the clipboard text
+/// unchanged.
+#[must_use]
+pub fn paste_replacement(
+    mode: InputMode,
+    paste_mode: PasteMode,
+    selected: &str,
+    clipboard: &str,
+) -> String {
+    if mode != InputMode::MultiLine || paste_mode != PasteMode::Smart {
+        return clipboard.to_owned();
+    }
+    let url = clipboard.trim();
+    let is_url = !url.is_empty()
+        && (url.starts_with("http://") || url.starts_with("https://"))
+        && !url.chars().any(char::is_whitespace);
+    let selection_is_line = !selected.is_empty() && !selected.contains(['\r', '\n']);
+    if is_url && selection_is_line {
+        format!("[{selected}]({url})")
+    } else {
+        clipboard.to_owned()
+    }
 }
 
 /// Whether the next paint pass must bring the caret into view.
@@ -480,6 +533,12 @@ impl TextArea {
     #[must_use]
     pub fn selection_range(&self) -> Range<usize> {
         self.buffer.selection_range()
+    }
+
+    /// Returns whether any text is currently selected.
+    #[must_use]
+    pub fn has_selection(&self) -> bool {
+        !self.selection_range().is_empty()
     }
 
     /// Returns whether the text area has focus.
@@ -1067,6 +1126,12 @@ impl TextArea {
         self.after_core_edit(changed.into(), cx);
     }
 
+    /// One of the six insert-block commands at the primary caret.
+    pub fn insert_block(&mut self, kind: painit_core::text::BlockInsert, cx: &mut Context<Self>) {
+        let changed = self.buffer.core.insert_block(kind);
+        self.after_core_edit(changed.into(), cx);
+    }
+
     /// Runs one of Obsidian's table commands at the caret.
     pub fn table_command(
         &mut self,
@@ -1572,6 +1637,44 @@ impl TextArea {
         cx.notify();
     }
 
+    /// Copies the current selection to the clipboard.
+    pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        let range = self.selection_range();
+        if let Some(selected) = self.buffer.content().get(range) {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected.to_owned()));
+        }
+    }
+
+    /// Copies the current selection to the clipboard and removes it.
+    pub fn cut_selection(&mut self, cx: &mut Context<Self>) {
+        let range = self.selection_range();
+        if let Some(selected) = self
+            .buffer
+            .content()
+            .get(range.clone())
+            .map(ToOwned::to_owned)
+        {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected));
+            self.replace_range(range, "", cx);
+        }
+    }
+
+    /// Inserts clipboard text according to `mode`.
+    pub fn paste_clipboard(&mut self, mode: PasteMode, cx: &mut Context<Self>) {
+        let Some(clipboard) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let range = self.selection_range();
+        let selected = self
+            .buffer
+            .content()
+            .get(range.clone())
+            .unwrap_or_default()
+            .to_owned();
+        let replacement = paste_replacement(self.buffer.mode, mode, &selected, &clipboard);
+        self.replace_range(range, &replacement, cx);
+    }
+
     fn select_all(&mut self, _: &SelectAll, _window: &mut Window, cx: &mut Context<Self>) {
         self.select_all_text(cx);
     }
@@ -1600,30 +1703,15 @@ impl TextArea {
     }
 
     fn paste(&mut self, _: &Paste, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let range = self.selection_range();
-            self.replace_range(range, &text, cx);
-        }
+        self.paste_clipboard(PasteMode::Smart, cx);
     }
 
     fn copy(&mut self, _: &Copy, _window: &mut Window, cx: &mut Context<Self>) {
-        let range = self.selection_range();
-        if let Some(selected) = self.buffer.content().get(range) {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected.to_owned()));
-        }
+        self.copy_selection(cx);
     }
 
     fn cut(&mut self, _: &Cut, _window: &mut Window, cx: &mut Context<Self>) {
-        let range = self.selection_range();
-        if let Some(selected) = self
-            .buffer
-            .content()
-            .get(range.clone())
-            .map(ToOwned::to_owned)
-        {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected));
-            self.replace_range(range, "", cx);
-        }
+        self.cut_selection(cx);
     }
 
     fn undo(&mut self, _: &Undo, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1689,6 +1777,34 @@ impl TextArea {
             self.buffer.set_anchor_offset(offset);
         }
         cx.notify();
+    }
+
+    fn on_secondary_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.buffer.mode == InputMode::SingleLine {
+            return;
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.stop_propagation();
+        let click_offset = self.offset_for_position(event.position);
+        if should_move_caret_on_context_click(self.selection_range(), click_offset) {
+            self.buffer.core.forget_planted();
+            self.buffer.set_cursor_offset(click_offset);
+            self.buffer.set_anchor_offset(click_offset);
+            self.buffer.marked_range = None;
+            cx.notify();
+        }
+        let link_target = self
+            .hit_line(event.position, EditorLine::link_at)
+            .map(ToOwned::to_owned);
+        cx.emit(TextAreaEvent::ContextMenuRequested {
+            position: event.position,
+            link_target,
+        });
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {

@@ -17,16 +17,15 @@ use std::sync::Arc;
 use crate::bases::base::Base;
 use crate::bases::table::{self, ColumnSource, Env};
 use crate::bases::{FileData, Value};
-use chrono::NaiveDateTime;
 use indexmap::IndexMap;
 
 // ---------------------------------------------------------------------------
 // Fixtures
 // ---------------------------------------------------------------------------
 
-fn now() -> NaiveDateTime {
+fn now() -> jiff::civil::DateTime {
     "2026-10-25T15:29:15"
-        .parse::<NaiveDateTime>()
+        .parse::<jiff::civil::DateTime>()
         .expect("a fixed clock")
 }
 

@@ -2,18 +2,138 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use painit_core::{PluginId, SplitAxis, ViewMode, Workspace};
 
-use super::helpers::{fuzzy_score, looks_like_date, natural_cmp};
+use super::editor_menu::{
+    EditorMenuContext, LinkActionContext, TableContext, clamp_submenu_position,
+    estimate_editor_menu_height, link_action_context,
+};
+use super::helpers::{
+    BookmarkTarget, fuzzy_score, looks_like_date, natural_cmp, resolve_bookmark_target,
+    safe_web_url, subpath_line,
+};
+use super::keybinding_actions::{SuggestionStep, editor_fallback_action, editor_vertical_action};
 
 use super::{
     CoreCommand, DialogMode, ExternalKind, FileTreeCacheKey, FileTreeRow, FileTreeStep,
     FocusTarget, IndexCacheKey, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, NoteId, NotePath, Overlay,
     PaletteAction, PaletteCacheKey, PaletteEntry, PaletteMode, SearchCacheKey, SidebarEdge,
-    VaultCacheKey, build_file_tree_rows, clamp_context_menu_position, clamp_sidebar_width,
-    collect_preview_notes, core_command_for, external_kind, focus_target_for_view,
-    has_markdown_extension, is_hidden_vault_path, overlay_focus_target, plugin_panel_epoch_matches,
-    prune_plugin_input_maps, rank_command_entries, resized_sidebar_width, resolve_file_selection,
-    resolve_inline_folder_target, step_list_selection,
+    SuggestAcceptKind, VaultCacheKey, build_file_tree_rows, clamp_context_menu_position,
+    clamp_sidebar_width, collect_preview_notes, core_command_for, external_kind,
+    focus_target_for_view, has_markdown_extension, is_hidden_vault_path, overlay_focus_target,
+    plugin_panel_epoch_matches, prune_plugin_input_maps, rank_command_entries,
+    resized_sidebar_width, resolve_file_selection, resolve_inline_folder_target,
+    step_list_selection,
 };
+
+#[test]
+fn inactive_suggestion_keys_dispatch_real_editor_actions() {
+    use crate::text_area::{InsertNewline, InsertTab, MoveDown, MoveUp};
+
+    assert!(editor_fallback_action(SuggestAcceptKind::Whole).partial_eq(&InsertNewline));
+    assert!(editor_fallback_action(SuggestAcceptKind::Typed).partial_eq(&InsertNewline));
+    assert!(editor_fallback_action(SuggestAcceptKind::Inside).partial_eq(&InsertTab));
+    assert!(editor_vertical_action(SuggestionStep::Up).partial_eq(&MoveUp));
+    assert!(editor_vertical_action(SuggestionStep::Down).partial_eq(&MoveDown));
+}
+
+#[test]
+fn app_editor_options_include_chrome_live_preview_and_folds() {
+    use super::vault_actions::EditorOptions;
+    use painit_core::settings::AppConfig;
+
+    let app = AppConfig {
+        use_tab: Some(true),
+        vim_mode: Some(true),
+        auto_pair_brackets: Some(false),
+        show_line_number: Some(true),
+        show_indent_guide: Some(false),
+        right_to_left: Some(true),
+        live_preview: Some(false),
+        fold_heading: Some(false),
+        fold_indent: Some(false),
+        ..AppConfig::default()
+    };
+    let options = EditorOptions::from_app(Some(&app));
+    assert_eq!(options.indent, "\t");
+    assert!(options.vim);
+    assert!(!options.pairing.brackets);
+    assert!(options.pairing.markdown);
+    assert!(options.chrome.line_numbers);
+    assert!(!options.chrome.indent_guides);
+    assert!(options.chrome.right_to_left);
+    assert!(!options.live_preview);
+    assert!(!options.folds.headings);
+    assert!(!options.folds.lists);
+
+    let defaults = EditorOptions::from_app(None);
+    assert_eq!(defaults.indent, "    ");
+    assert!(!defaults.live_preview);
+    assert!(defaults.pairing.brackets && defaults.pairing.markdown);
+    assert!(defaults.folds.headings && defaults.folds.lists);
+}
+
+#[test]
+fn bookmarks_resolve_every_kind_to_an_open_action() {
+    use painit_core::Bookmark;
+
+    assert_eq!(
+        resolve_bookmark_target(&Bookmark::file("Notes/Plan.md", Some("#Goals"), None, 1)),
+        BookmarkTarget::File {
+            path: "Notes/Plan.md".into(),
+            subpath: Some("#Goals".into()),
+        }
+    );
+    assert_eq!(
+        resolve_bookmark_target(&Bookmark::file("Notes/Plan.md#Goals", None, None, 1)),
+        BookmarkTarget::File {
+            path: "Notes/Plan.md".into(),
+            subpath: Some("#Goals".into()),
+        }
+    );
+    assert_eq!(
+        resolve_bookmark_target(&Bookmark::file("Board.canvas", None, None, 1)),
+        BookmarkTarget::File {
+            path: "Board.canvas".into(),
+            subpath: None,
+        }
+    );
+    assert_eq!(
+        resolve_bookmark_target(&Bookmark::website("https://example.com", None, 1)),
+        BookmarkTarget::Url {
+            url: "https://example.com".into(),
+        }
+    );
+    assert_eq!(
+        resolve_bookmark_target(&Bookmark::website("javascript:alert(1)", None, 1)),
+        BookmarkTarget::Invalid("Bookmark URL is invalid")
+    );
+    assert_eq!(
+        resolve_bookmark_target(&Bookmark::folder("sub/dir", None, 1)),
+        BookmarkTarget::Folder {
+            path: "sub/dir".into(),
+        }
+    );
+    assert_eq!(
+        resolve_bookmark_target(&Bookmark::graph("Graph", serde_json::json!({}), 1)),
+        BookmarkTarget::Graph
+    );
+    assert_eq!(
+        resolve_bookmark_target(&Bookmark::search("tag:p", None, 1)),
+        BookmarkTarget::Search {
+            query: "tag:p".into(),
+        }
+    );
+    assert!(safe_web_url("file:///etc/passwd").is_none());
+}
+
+#[test]
+fn subpaths_resolve_to_heading_and_block_lines() {
+    let content = "# Title\n\nBody\n\n## Goals\n\ntext ^blk\n";
+    assert_eq!(subpath_line(content, "#Goals"), Some(5));
+    assert_eq!(subpath_line(content, "#Title#Goals"), Some(5));
+    assert_eq!(subpath_line(content, "#^blk"), Some(7));
+    assert_eq!(subpath_line(content, "#Missing"), None);
+    assert_eq!(subpath_line(content, "#"), None);
+}
 
 #[test]
 fn fuzzy_matching_prefers_prefix_and_consecutive_runs() {
@@ -288,6 +408,20 @@ fn overlays_restore_focus_to_a_rendered_surface() {
     assert_eq!(
         overlay_focus_target(&Overlay::SidebarMenu {
             folder: Some("projects".to_owned()),
+            position: gpui::Point::default(),
+        }),
+        Some(FocusTarget::Workspace)
+    );
+    assert_eq!(
+        overlay_focus_target(&Overlay::EditorMenu {
+            position: gpui::Point::default(),
+            link_target: None,
+            submenu: None,
+        }),
+        Some(FocusTarget::Workspace)
+    );
+    assert_eq!(
+        overlay_focus_target(&Overlay::PreviewMenu {
             position: gpui::Point::default(),
         }),
         Some(FocusTarget::Workspace)
@@ -622,6 +756,53 @@ fn context_menu_position_preserves_normal_and_clamps_bottom_right() {
     let (tiny_x, tiny_y) = clamp_context_menu_position(bottom_right, tiny_viewport, 210.0, 200.0);
     assert!((tiny_x - 8.0).abs() < f32::EPSILON);
     assert!((tiny_y - 8.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn submenu_position_opens_right_flips_left_and_clamps_vertically() {
+    let viewport = gpui::size(gpui::px(1280.0), gpui::px(800.0));
+    let (right_x, right_y) =
+        clamp_submenu_position(100.0, 120.0, 224.0, 44.0, 216.0, 237.0, viewport);
+    assert!((right_x - 322.0).abs() < f32::EPSILON);
+    assert!((right_y - 164.0).abs() < f32::EPSILON);
+
+    let (left_x, _) = clamp_submenu_position(1000.0, 120.0, 224.0, 44.0, 216.0, 237.0, viewport);
+    assert!((left_x - 786.0).abs() < f32::EPSILON);
+
+    let (_, clamped_y) = clamp_submenu_position(100.0, 700.0, 224.0, 30.0, 216.0, 237.0, viewport);
+    assert!((clamped_y - 555.0).abs() < f32::EPSILON);
+
+    let (_, top_y) = clamp_submenu_position(100.0, 0.0, 224.0, 0.0, 216.0, 237.0, viewport);
+    assert!((top_y - 8.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn editor_menu_geometry_tracks_link_and_table_context() {
+    let plain = EditorMenuContext {
+        link: LinkActionContext::None,
+        table: TableContext::Outside,
+    };
+    assert!((estimate_editor_menu_height(plain) - 303.0).abs() < f32::EPSILON);
+
+    let full = EditorMenuContext {
+        link: LinkActionContext::Internal,
+        table: TableContext::Inside,
+    };
+    assert!((estimate_editor_menu_height(full) - 420.0).abs() < f32::EPSILON);
+
+    assert_eq!(link_action_context(None), LinkActionContext::None);
+    assert_eq!(
+        link_action_context(Some("Note#Heading")),
+        LinkActionContext::Internal
+    );
+    assert_eq!(
+        link_action_context(Some("https://example.com")),
+        LinkActionContext::External
+    );
+    assert_eq!(
+        link_action_context(Some("mailto:user@example.com")),
+        LinkActionContext::External
+    );
 }
 
 #[test]

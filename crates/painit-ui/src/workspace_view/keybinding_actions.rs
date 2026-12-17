@@ -577,46 +577,46 @@ impl WorkspaceView {
     pub(super) fn suggest_accept(
         &mut self,
         _: &SuggestAccept,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.accept_suggestion(SuggestAcceptKind::Whole, cx);
+        self.accept_suggestion(SuggestAcceptKind::Whole, window, cx);
     }
 
     pub(super) fn suggest_accept_inside(
         &mut self,
         _: &SuggestAcceptInside,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.accept_suggestion(SuggestAcceptKind::Inside, cx);
+        self.accept_suggestion(SuggestAcceptKind::Inside, window, cx);
     }
 
     pub(super) fn suggest_typed(
         &mut self,
         _: &SuggestTyped,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.accept_suggestion(SuggestAcceptKind::Typed, cx);
+        self.accept_suggestion(SuggestAcceptKind::Typed, window, cx);
     }
 
     pub(super) fn suggest_up(
         &mut self,
         _: &SuggestUp,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.move_suggestion(-1, cx);
+        self.move_suggestion(SuggestionStep::Up, window, cx);
     }
 
     pub(super) fn suggest_down(
         &mut self,
         _: &SuggestDown,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.move_suggestion(1, cx);
+        self.move_suggestion(SuggestionStep::Down, window, cx);
     }
 
     pub(super) fn bookmark_active_action(
@@ -730,20 +730,22 @@ impl WorkspaceView {
 
     /// Accepts the selected suggestion, or performs the key's normal editor
     /// action when no suggestion popup is open.
-    pub(super) fn accept_suggestion(&mut self, accept: SuggestAcceptKind, cx: &mut Context<Self>) {
+    pub(super) fn accept_suggestion(
+        &mut self,
+        accept: SuggestAcceptKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.block_for_overlay(cx) {
             return;
         }
         if self.suggest_popover.is_empty() {
-            let text = match accept {
-                SuggestAcceptKind::Inside => self.session.vault_settings().map_or_else(
-                    || "    ".to_owned(),
-                    crate::backend::VaultSettings::editor_indent,
-                ),
-                SuggestAcceptKind::Whole | SuggestAcceptKind::Typed => "\n".to_owned(),
-            };
-            self.editor
-                .update(cx, |editor, cx| editor.insert_text(&text, cx));
+            // The Editor-scoped suggestion bindings shadow the text area's
+            // InsertNewline and InsertTab bindings, so re-dispatch the action
+            // the editor would have received and keep its smart list,
+            // indentation, and submit behavior.
+            let action = editor_fallback_action(accept);
+            window.dispatch_action(action, cx);
             return;
         }
         self.accept_suggestion_at(self.suggest_popover.selected(), accept, cx);
@@ -804,36 +806,49 @@ impl WorkspaceView {
     }
 
     /// Moves the selected suggestion, or the caret when no popup is open.
-    pub(super) fn move_suggestion(&mut self, delta: i32, cx: &mut Context<Self>) {
+    pub(super) fn move_suggestion(
+        &mut self,
+        step: SuggestionStep,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.suggest_popover.is_empty() {
-            self.move_caret_vertically(delta, cx);
+            // The Editor-scoped bindings shadow the text area's MoveUp/MoveDown
+            // bindings, so dispatch the real actions: they skip folded lines
+            // and keep the preferred column.
+            window.dispatch_action(editor_vertical_action(step), cx);
             return;
         }
+        let delta = match step {
+            SuggestionStep::Up => -1,
+            SuggestionStep::Down => 1,
+        };
         self.suggest_popover.select(delta);
         cx.notify();
     }
+}
 
-    /// Moves the caret one line up or down.
-    pub(super) fn move_caret_vertically(&mut self, delta: i32, cx: &mut Context<Self>) {
-        let editor = self.editor.read(cx);
-        let position = editor.cursor_position();
-        let content = editor.content();
-        let line_count = u32::try_from(content.lines().count().max(1)).unwrap_or(u32::MAX);
-        let line = if delta < 0 {
-            position.line.saturating_sub(1).max(1)
-        } else {
-            position.line.saturating_add(1).min(line_count)
-        };
-        let target = content
-            .lines()
-            .nth(usize::try_from(line.saturating_sub(1)).unwrap_or(0))
-            .unwrap_or_default();
-        let column = u32::try_from(target.chars().count().saturating_add(1))
-            .unwrap_or(u32::MAX)
-            .min(position.column.max(1));
-        self.editor.update(cx, |editor, cx| {
-            editor.set_cursor_position(painit_core::CursorPosition { line, column }, cx);
-        });
-        cx.notify();
+/// Direction of a suggestion-popover keyboard step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SuggestionStep {
+    Up,
+    Down,
+}
+
+/// The text area action an accept key performs when no suggestion is open.
+pub(super) fn editor_fallback_action(accept: SuggestAcceptKind) -> Box<dyn gpui::Action> {
+    match accept {
+        SuggestAcceptKind::Inside => Box::new(crate::text_area::InsertTab),
+        SuggestAcceptKind::Whole | SuggestAcceptKind::Typed => {
+            Box::new(crate::text_area::InsertNewline)
+        }
+    }
+}
+
+/// The text area action an arrow key performs when no suggestion is open.
+pub(super) fn editor_vertical_action(step: SuggestionStep) -> Box<dyn gpui::Action> {
+    match step {
+        SuggestionStep::Up => Box::new(crate::text_area::MoveUp),
+        SuggestionStep::Down => Box::new(crate::text_area::MoveDown),
     }
 }

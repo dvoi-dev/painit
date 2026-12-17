@@ -2,7 +2,7 @@
 
 ## Branches
 
-- `main` is the only long-lived branch. Every change reaches it through a PR.
+- `main` is the only long-lived branch. Changes reach it through a PR or, under the [direct-push rules](#direct-pushes-to-main), by a direct push.
 - Branch names follow `<type>/<short-kebab-description>`, for example `fix/window-dpi-scaling`.
 - Keep branches short-lived and delete them after the merge.
 
@@ -28,6 +28,9 @@ Commits and PR titles follow [Conventional Commits](https://www.conventionalcomm
 | `chore` | Other maintenance |
 | `revert` | Reverting an earlier change |
 
+- Commit small and often, and push each working step. On a draft PR this costs no CI minutes.
+- Commits carry no agent or tool names: no `Co-Authored-By` trailers for AI agents, no agent names in the message, and no agent as author. Commit under the owner's git identity.
+
 Mark a breaking change with `!` before the colon and describe it in the PR. [pr-hygiene.yml](../../.github/workflows/pr-hygiene.yml) enforces the types on PR titles.
 
 ## Pull Requests
@@ -39,6 +42,16 @@ Mark a breaking change with `!` before the colon and describe it in the PR. [pr-
 - **Open every PR as a draft.** CI skips draft PRs to save billed minutes, so pushes to a draft cost nothing. Run the [required checks](engineering-standards.md#required-checks) locally while it is a draft. When the PR should be checked or merged, mark it ready for review. CI then runs, and again on every later push.
 - All CI checks must pass, on a PR that is ready for review.
 - PRs are squash-merged.
+
+## Direct Pushes to `main`
+
+An agent may commit and push straight to `main`, without a branch or PR, when all of these hold:
+
+- The [required checks](engineering-standards.md#required-checks) pass locally after the final edit.
+- The local `main` is up to date with `origin/main`, and only your own unpushed commits are rebased.
+- The change is not one of those that need the owner's permission under [Merging](#merging).
+
+CI runs on every push to `main`. If it turns red, the agent who pushed fixes it at once or reverts its own commit. Never force-push `main`. Use a PR instead when the change needs the owner, or when a review or a CI run before `main` is worth it.
 
 ## Merging
 
@@ -53,7 +66,7 @@ Every other PR needs the owner's permission to merge. That always includes a PR 
 - makes a [breaking change](#versioning),
 - changes `AGENTS.md` or anything in `docs/rules/`,
 - adds or changes an ADR,
-- is a release PR,
+- is a release of a `MAJOR` version,
 - weakens a lint, a CI check, or [deny.toml](../../deny.toml).
 
 ## Architecture Decisions
@@ -82,8 +95,8 @@ Versions are `MAJOR.MINOR.PATCH`.
 
 ## Releases
 
-The owner decides when to release. Then:
+An agent may release a `PATCH` or `MINOR` version on its own once CI on `main` is green. A `MAJOR` release needs the owner. Then:
 
 1. Open a `chore/release-vX.Y.Z` PR that moves `[Unreleased]` in the changelog to `## [X.Y.Z] - YYYY-MM-DD`.
 2. Run every check in [engineering-standards.md](engineering-standards.md#required-checks) plus `cargo audit`.
-3. After the owner merges the release PR, the agent pushes the annotated tag `vX.Y.Z`.
+3. Merge the release PR under the [merging rules](#merging), then push the annotated tag `vX.Y.Z`.
