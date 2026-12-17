@@ -10,7 +10,7 @@ How AI agents work in this repository.
 
 ## What You May Do Alone
 
-- Create branches, commit, push any branch except `main`, and open PRs.
+- Create branches, commit, push any branch except `main`, and open PRs as drafts (see [Pull Requests](workflow-and-git.md#pull-requests)).
 - Implement what the owner asked for. A request in chat is enough; no issue is required.
 - Raise the MINOR or PATCH version as described in [workflow-and-git.md](workflow-and-git.md#versioning).
 - Fix broken links, formatting, and lint findings in files you are already changing.

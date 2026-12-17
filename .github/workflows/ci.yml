@@ -5,6 +5,13 @@ on:
     branches:
       - main
   pull_request:
+    # `ready_for_review` is not a default type: it starts the run when a draft
+    # pull request is marked ready.
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
 
 # A new push to a pull request cancels that pull request's older run. Runs on
 # main are never cancelled, because they save the cache for pull requests.
@@ -18,6 +25,10 @@ permissions:
 jobs:
   repo-hygiene:
     name: Repository Hygiene
+    # Draft pull requests skip every job: the other jobs need this one, so they
+    # are skipped with it. Agents work in a draft and mark it ready for review
+    # when it should be checked (docs/rules/workflow-and-git.md).
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     outputs:
       has_cargo: ${{ steps.check-cargo.outputs.has_cargo }}
