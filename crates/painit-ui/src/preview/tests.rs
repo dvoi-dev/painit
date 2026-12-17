@@ -624,3 +624,15 @@ fn contiguous_non_space_inline_tokens_cluster_with_adjacent_punctuation() {
     ]);
     assert_eq!(wrapped, vec![vec!["(", "Alpha", "), "], vec!["next"]]);
 }
+
+#[test]
+fn styled_text_splits_into_word_tokens_so_cells_can_wrap_it() {
+    use super::render::{InlineToken, SpaceEdge, push_words};
+
+    let mut tokens: Vec<InlineToken<String>> = Vec::new();
+    push_words(&mut tokens, "VS-Basismodul & Scope", str::to_owned);
+    let words: Vec<&str> = tokens.iter().map(|token| token.item.as_str()).collect();
+    assert_eq!(words, vec!["VS-Basismodul ", "& ", "Scope"]);
+    assert_eq!(tokens[0].end, SpaceEdge::Space);
+    assert_eq!(tokens[2].end, SpaceEdge::None);
+}

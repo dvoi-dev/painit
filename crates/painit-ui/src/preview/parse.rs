@@ -470,7 +470,7 @@ fn parse_table_delimiter(line: &str) -> Option<Vec<TableAlignment>> {
     Some(out)
 }
 
-pub fn split_table_row(line: &str) -> Vec<String> {
+pub(crate) fn split_table_row(line: &str) -> Vec<String> {
     let line = line.trim();
     let line = line.strip_prefix('|').unwrap_or(line);
     let line = line.strip_suffix('|').unwrap_or(line);

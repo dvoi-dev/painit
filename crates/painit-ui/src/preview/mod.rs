@@ -49,14 +49,13 @@ use crate::theme::{
     heading_style_scaled,
 };
 
-mod parse;
+pub(crate) mod parse;
 pub mod render;
 
 #[cfg(test)]
 mod tests;
 
 pub use parse::parse_markdown;
-pub(crate) use parse::split_table_row;
 pub use render::{
     render_hover_preview, render_markdown, render_parsed_markdown, render_parsed_markdown_scaled,
     render_parsed_markdown_with,

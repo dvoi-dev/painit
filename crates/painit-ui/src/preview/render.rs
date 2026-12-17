@@ -520,6 +520,7 @@ fn table_cell(
     let mut cell = div()
         .flex_1()
         .min_w(px(60.0))
+        .overflow_hidden()
         .px(px(10.0))
         .py(px(6.0))
         .text_align(match alignment {
@@ -529,6 +530,7 @@ fn table_cell(
         })
         .child(
             div()
+                .w_full()
                 .flex()
                 .flex_wrap()
                 .children(render_inlines(inlines, None, ctx)),
@@ -1105,14 +1107,15 @@ fn render_inlines(
             InlineSpan::Italic(italic) => {
                 push_emphasis(&mut tokens, italic, color, Emphasis::Italic);
             }
-            InlineSpan::Strike(strike) => tokens.push(InlineToken::around(
-                div()
-                    .text_color(color)
-                    .line_through()
-                    .child(SharedString::from(strike.clone()))
-                    .into_any_element(),
-                strike,
-            )),
+            InlineSpan::Strike(strike) => {
+                push_words(&mut tokens, strike, |word| {
+                    div()
+                        .text_color(color)
+                        .line_through()
+                        .child(SharedString::from(word.to_owned()))
+                        .into_any_element()
+                });
+            }
             InlineSpan::Highlight {
                 text,
                 color: highlight,
@@ -1125,16 +1128,15 @@ fn render_inlines(
                     HighlightColor::Blue => theme.info.opacity(0.30),
                     HighlightColor::Purple => theme.accent.opacity(0.30),
                 });
-                tokens.push(InlineToken::around(
+                push_words(&mut tokens, text, |word| {
                     div()
                         .bg(bg)
                         .rounded(px(RADIUS_S))
                         .px(px(2.0))
                         .text_color(color)
-                        .child(SharedString::from(text.clone()))
-                        .into_any_element(),
-                    text,
-                ));
+                        .child(SharedString::from(word.to_owned()))
+                        .into_any_element()
+                });
             }
             InlineSpan::Tag(tag) => tokens.push(InlineToken::atomic(
                 div()
@@ -1158,35 +1160,37 @@ fn render_inlines(
                 } else {
                     (theme.outline, theme.primary)
                 };
-                tokens.push(InlineToken::around(
+                push_words(&mut tokens, label, |word| {
+                    let handler = Rc::clone(&handler);
+                    let click_target = click_target.clone();
                     div()
                         .id(ids.id("wikilink"))
                         .text_color(base_color)
                         .underline()
                         .cursor_pointer()
                         .hover(move |style| style.text_color(hover_color))
-                        .child(label.clone())
+                        .child(SharedString::from(word.to_owned()))
                         .on_click(move |_event, _window, cx| handler(click_target.clone(), cx))
-                        .into_any_element(),
-                    label,
-                ));
+                        .into_any_element()
+                });
             }
             InlineSpan::Link { text, url } => {
                 let handler = Rc::clone(on_link);
                 let click_target = url.clone();
                 let hover_color = theme.accent;
-                tokens.push(InlineToken::around(
+                push_words(&mut tokens, text, |word| {
+                    let handler = Rc::clone(&handler);
+                    let click_target = click_target.clone();
                     div()
                         .id(ids.id("link"))
                         .text_color(theme.primary)
                         .underline()
                         .cursor_pointer()
                         .hover(move |style| style.text_color(hover_color))
-                        .child(text.clone())
+                        .child(SharedString::from(word.to_owned()))
                         .on_click(move |_event, _window, cx| handler(click_target.clone(), cx))
-                        .into_any_element(),
-                    text,
-                ));
+                        .into_any_element()
+                });
             }
             InlineSpan::Embed(embed) => {
                 if embed.image {
@@ -1329,17 +1333,27 @@ pub(super) fn group_inline_clusters<T>(tokens: Vec<InlineToken<T>>) -> Vec<Vec<T
     clusters
 }
 
-fn push_plain(tokens: &mut Vec<InlineToken<AnyElement>>, text: &str, color: Hsla) {
+/// Pushes `text` as word-sized inline tokens, so a flex-wrap container can
+/// break a styled span between words instead of overflowing its column.
+pub(super) fn push_words<T>(
+    tokens: &mut Vec<InlineToken<T>>,
+    text: &str,
+    mut make: impl FnMut(&str) -> T,
+) {
     for word in text.split_inclusive(char::is_whitespace) {
-        if word.is_empty() {
-            continue;
+        if !word.is_empty() {
+            tokens.push(InlineToken::around(make(word), word));
         }
-        let element = div()
+    }
+}
+
+fn push_plain(tokens: &mut Vec<InlineToken<AnyElement>>, text: &str, color: Hsla) {
+    push_words(tokens, text, |word| {
+        div()
             .text_color(color)
             .child(SharedString::from(word.to_owned()))
-            .into_any_element();
-        tokens.push(InlineToken::around(element, word));
-    }
+            .into_any_element()
+    });
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1354,12 +1368,14 @@ fn push_emphasis(
     color: Hsla,
     emphasis: Emphasis,
 ) {
-    let mut element = div()
-        .text_color(color)
-        .child(SharedString::from(text.to_owned()));
-    element = match emphasis {
-        Emphasis::Bold => element.font_weight(FontWeight::BOLD),
-        Emphasis::Italic => element.italic().font_weight(FontWeight::NORMAL),
-    };
-    tokens.push(InlineToken::around(element.into_any_element(), text));
+    push_words(tokens, text, |word| {
+        let mut element = div()
+            .text_color(color)
+            .child(SharedString::from(word.to_owned()));
+        element = match emphasis {
+            Emphasis::Bold => element.font_weight(FontWeight::BOLD),
+            Emphasis::Italic => element.italic().font_weight(FontWeight::NORMAL),
+        };
+        element.into_any_element()
+    });
 }
