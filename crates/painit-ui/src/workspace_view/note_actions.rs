@@ -103,9 +103,10 @@ impl WorkspaceView {
                 .bases_views
                 .get(note)
                 .is_some_and(|view| view.read(cx).is_dirty());
+        let open_elsewhere = self.has_open_popout(note) || self.note_open_in_windows(note);
         if (external_dirty || self.session.is_dirty(note))
             && self.session.workspace().find_tabs_by_note(note).len() <= 1
-            && !self.has_open_popout(note)
+            && !open_elsewhere
         {
             self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::CloseTab {
                 tab,
@@ -116,7 +117,13 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        if let Err(error) = self.session.close_tab(tab) {
+        let closed = if open_elsewhere {
+            self.session
+                .close_tab_with(tab, crate::session::DraftRetention::Keep)
+        } else {
+            self.session.close_tab(tab)
+        };
+        if let Err(error) = closed {
             self.status = error.to_string();
         } else {
             self.pinned_tabs.remove(&tab);
@@ -180,7 +187,7 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        let popout_open = self.has_open_popout(&note);
+        let popout_open = self.has_open_popout(&note) || self.note_open_in_windows(&note);
         // Commit any open IME composition before the draft is written.
         self.editor.update(cx, TextArea::commit_preedit);
         self.format_editor_for_save(cx);

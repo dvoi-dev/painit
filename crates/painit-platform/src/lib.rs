@@ -13,10 +13,12 @@
 //! worker, never from a GPUI render callback and never inside an `async fn`.
 
 pub mod desktop_env;
+pub mod encryption;
 pub mod error;
 pub mod fs_vault;
 pub mod index_cache;
 pub mod paths;
+pub mod recent_vaults;
 pub mod recovery;
 pub mod trash;
 pub mod vault_config;
@@ -26,13 +28,21 @@ pub use desktop_env::{
     Clipboard, DesktopEnvironment, DesktopServices, FolderPicker, SessionType,
     UnavailableClipboard, UnavailableFolderPicker,
 };
+pub use encryption::{
+    ENCRYPTED_SUFFIX, KEY_DIRECTORY, decrypt_folder, decrypt_note, encrypt_folder, encrypt_note,
+    encrypted_path_for, is_encrypted_path, key_file_path, list_encrypted_notes, vault_recipient,
+};
 pub use error::PlatformError;
 pub use fs_vault::{
     FileDiagnostic, FileDiagnosticKind, FsVault, ScanReport, VaultLayout, copy_attachment,
-    create_folder, delete_folder, rename_folder, write_attachment,
+    create_folder, delete_folder, read_attachment_text, rename_folder, write_attachment,
 };
 pub use index_cache::IndexCacheStore;
 pub use paths::PlatformPaths;
+pub use recent_vaults::{
+    MAX_RECENT_VAULTS, RECENT_VAULTS_FILE, RecentVaults, load_recent_vaults, open_default_vault,
+    record_recent_vault,
+};
 pub use recovery::{
     RecoverySnapshot, clear_snapshots, delete_snapshot, list_snapshots, read_snapshot,
     save_snapshot,

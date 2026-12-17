@@ -62,6 +62,7 @@ mod overlays;
 mod palette_actions;
 mod plugin_actions;
 mod popout_actions;
+mod security;
 mod settings;
 mod shell;
 mod sidebar_bookmarks;
@@ -72,6 +73,7 @@ mod sidebar_note_panes;
 mod slash_actions;
 mod tab_actions;
 mod vault_actions;
+mod window_actions;
 
 #[cfg(test)]
 mod tests;
@@ -84,9 +86,14 @@ use helpers::{
     overlay_focus_target, plugin_panel_epoch_matches, property_icon, prune_plugin_input_maps,
     rank_command_entries, recovery_time, remap_folder_entry, remap_folder_note_id, remap_note_map,
     resolve_bookmark_target, resolve_file_selection, resolve_inline_folder_target,
-    restore_workspace_node, search_field_label, single_line_input_colors, stamp_from,
-    status_statistics_labels, step_list_selection, subpath_line, workspace_node_value,
+    restore_workspace_node, search_field_label, stamp_from, status_statistics_labels,
+    step_list_selection, subpath_line, workspace_node_value,
 };
+
+/// Builds single-line input colors seated on the recessed lowest surface.
+pub(crate) fn single_line_input_colors(theme: &Theme) -> TextAreaColors {
+    helpers::single_line_input_colors(theme)
+}
 
 pub(crate) use editor_commands::{EditorCommand, editor_command_for};
 
@@ -103,6 +110,7 @@ actions!(
         SplitRight,
         SplitDown,
         CloseTab,
+        CloseWorkspaceWindow,
         OpenSettings,
         FindInNote,
         ReplaceInNote,
@@ -159,6 +167,10 @@ actions!(
         GotoTab6,
         GotoTab7,
         GotoTab8,
+        VaultDiagnostics,
+        EncryptCurrentNote,
+        EncryptFolder,
+        ShowEncryptedFiles,
     ]
 );
 
@@ -704,6 +716,8 @@ enum Overlay {
     Recovery,
     Slides,
     Help,
+    Diagnostics,
+    EncryptedFiles,
     Composer(ComposerPrompt),
 }
 
@@ -751,6 +765,7 @@ enum DialogMode {
     NewFolderIn(String),
     Move(NoteId),
     Duplicate(NoteId),
+    EncryptFolder,
     SettingText(SettingText),
 }
 
@@ -859,7 +874,7 @@ fn resized_sidebar_width(edge: SidebarEdge, start_width: f32, delta_x: f32) -> f
     clamp_sidebar_width(raw)
 }
 
-fn clamp_context_menu_position(
+pub(crate) fn clamp_context_menu_position(
     position: gpui::Point<gpui::Pixels>,
     viewport: gpui::Size<gpui::Pixels>,
     menu_width: f32,
@@ -986,8 +1001,14 @@ enum CoreCommand {
     RandomNote,
     UniqueNote,
     FileRecovery,
+    VaultDiagnostics,
+    EncryptCurrentNote,
+    EncryptFolder,
+    ShowEncryptedFiles,
     SlidesStart,
     PopoutActive,
+    NewWindow,
+    MoveToNewWindow,
     NewFolder,
     MoveFile,
     DuplicateFile,
@@ -1052,10 +1073,16 @@ fn core_command_for(command: &str) -> Option<CoreCommand> {
         "random-note" => CoreCommand::RandomNote,
         "zk-prefixer" => CoreCommand::UniqueNote,
         "file-recovery:open" => CoreCommand::FileRecovery,
+        "painit:vault-diagnostics" => CoreCommand::VaultDiagnostics,
+        "painit:encrypt-note" => CoreCommand::EncryptCurrentNote,
+        "painit:encrypt-folder" => CoreCommand::EncryptFolder,
+        "painit:show-encrypted" => CoreCommand::ShowEncryptedFiles,
         "slides:start" => CoreCommand::SlidesStart,
         "workspace:open-in-new-window" | "editor:open-link-in-new-window" => {
             CoreCommand::PopoutActive
         }
+        "workspace:new-window" => CoreCommand::NewWindow,
+        "workspace:move-to-new-window" => CoreCommand::MoveToNewWindow,
         "file-explorer:new-folder" => CoreCommand::NewFolder,
         "file-explorer:move-file" => CoreCommand::MoveFile,
         "file-explorer:duplicate-file" => CoreCommand::DuplicateFile,
@@ -1352,6 +1379,11 @@ pub struct WorkspaceView {
     settings_tab: SettingsTab,
     pending_startup: Option<crate::startup::StartupRequest>,
     pending_note: Option<String>,
+    recent_vaults: Vec<PathBuf>,
+    diagnostics: Option<painit_core::VaultHealth>,
+    diagnostics_loading: bool,
+    encrypted_files: Vec<String>,
+    encrypted_loading: bool,
     recovery_note: Option<NoteId>,
     recovery_entries: Vec<crate::backend::RecoverySnapshot>,
     recovery_selection: usize,
@@ -1359,6 +1391,8 @@ pub struct WorkspaceView {
     composer_dont_ask_again: bool,
     popouts: Vec<PopoutWindow>,
     pending_popouts: BTreeMap<NoteId, u64>,
+    workspace_windows: Vec<SecondaryWindow>,
+    next_window_key: u64,
 }
 
 /// One open editable popout window tracked by the main workspace.
@@ -1366,6 +1400,13 @@ pub struct WorkspaceView {
 struct PopoutWindow {
     note: NoteId,
     handle: gpui::WindowHandle<crate::popout::PopoutView>,
+}
+
+/// One secondary workspace window with its own tabs and split panes.
+struct SecondaryWindow {
+    key: u64,
+    workspace: Workspace,
+    handle: Option<gpui::WindowHandle<crate::workspace_window::WorkspaceWindowView>>,
 }
 
 /// The `app.json` editor options applied to the shared note editor.
@@ -1438,6 +1479,7 @@ impl WorkspaceView {
     /// Creates the workspace root view.
     pub fn new(cx: &mut Context<Self>, backend: Arc<dyn UiBackend>) -> Self {
         let session = Session::new(Arc::clone(&backend));
+        let recent_vaults = backend.recent_vaults();
         let theme = Theme::from_definition(session.theme());
         let colors = TextAreaColors::from_theme(&theme);
         let input_colors = single_line_input_colors(&theme);
@@ -1666,6 +1708,11 @@ impl WorkspaceView {
             settings_tab: SettingsTab::General,
             pending_startup: None,
             pending_note: None,
+            recent_vaults,
+            diagnostics: None,
+            diagnostics_loading: false,
+            encrypted_files: Vec::new(),
+            encrypted_loading: false,
             recovery_note: None,
             recovery_entries: Vec::new(),
             recovery_selection: 0,
@@ -1673,6 +1720,8 @@ impl WorkspaceView {
             composer_dont_ask_again: false,
             popouts: Vec::new(),
             pending_popouts: BTreeMap::new(),
+            workspace_windows: Vec::new(),
+            next_window_key: 1,
         }
     }
 
@@ -1965,6 +2014,10 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::toggle_pin_action))
             .on_action(cx.listener(Self::toggle_stacked_action))
             .on_action(cx.listener(Self::open_help_action))
+            .on_action(cx.listener(Self::vault_diagnostics_action))
+            .on_action(cx.listener(Self::encrypt_current_note_action))
+            .on_action(cx.listener(Self::encrypt_folder_action))
+            .on_action(cx.listener(Self::show_encrypted_files_action))
             .on_action(cx.listener(Self::goto_tab1_action))
             .on_action(cx.listener(Self::goto_tab2_action))
             .on_action(cx.listener(Self::goto_tab3_action))

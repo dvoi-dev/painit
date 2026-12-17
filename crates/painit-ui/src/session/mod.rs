@@ -31,6 +31,7 @@ use crate::backend::{
 
 mod attachments;
 mod composer;
+mod diagnostics;
 mod external;
 mod folders;
 mod lifecycle;
@@ -48,6 +49,7 @@ mod test_support;
 mod tests;
 
 pub use composer::Extraction;
+pub use diagnostics::compute_vault_diagnostics;
 pub use replace::VaultReplaceReport;
 
 /// Errors raised by session operations.
@@ -151,6 +153,15 @@ pub enum ConflictKind {
     Modified,
     /// The note file was removed on disk.
     Deleted,
+}
+
+/// Whether closing a tab should drop the note's draft when no main-window tab uses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftRetention {
+    /// Drop the draft and conflict tracking when the last main-window tab closes.
+    DropIfUnused,
+    /// Keep the draft because another window still shows the note.
+    Keep,
 }
 
 /// Notes affected by a batch of external filesystem changes.
@@ -530,6 +541,17 @@ impl Session {
             }
         }
         self.mark_tabs_clean(note);
+    }
+
+    /// Removes a note's draft and conflict tracking.
+    ///
+    /// Callers use this after the last tab or popout showing `note` in any
+    /// window has closed, so no window can still reference the draft.
+    pub fn forget_draft(&mut self, note: &NoteId) {
+        if let Some(context) = self.vault.as_mut() {
+            let _draft = context.drafts.remove(note);
+            let _forgotten = context.conflicts.forget(note);
+        }
     }
 
     /// Drops every unsaved draft.

@@ -13,6 +13,7 @@ Architecture Decision Records document significant architectural, tooling, and s
 | [0005](0005-rich-content-rendering-dependencies.md) | Rich-Content Rendering Dependencies (Math, Mermaid, PDF) | Accepted | 2026-12-09 |
 | [0006](0006-lean-governance.md) | Lean Governance | Accepted | 2026-12-10 |
 | [0007](0007-persistent-index-cache.md) | Persistent Index Cache | Accepted | 2026-12-14 |
+| [0008](0008-client-side-note-encryption.md) | Client-Side Note Encryption | Accepted | 2026-12-17 |
 
 Number 0004 was never used.
 

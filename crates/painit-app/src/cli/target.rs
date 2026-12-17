@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
+use painit_core::PlatformPaths as _;
 use painit_core::settings::DEFAULT_CONFIG_DIR;
 
 /// A resolved path argument.
@@ -96,6 +97,15 @@ pub fn known_vaults() -> Vec<PathBuf> {
         for entry in std::env::split_paths(&value) {
             if !entry.as_os_str().is_empty() {
                 vaults.push(absolute(&entry));
+            }
+        }
+    }
+    if let Ok(paths) = painit_platform::PlatformPaths::detect()
+        && let Ok(config_dir) = paths.config_dir()
+    {
+        for entry in painit_platform::load_recent_vaults(&config_dir).recent() {
+            if !vaults.contains(entry) {
+                vaults.push(entry.clone());
             }
         }
     }

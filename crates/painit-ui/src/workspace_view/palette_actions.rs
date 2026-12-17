@@ -270,8 +270,14 @@ impl WorkspaceView {
             CoreCommand::RandomNote => self.open_random_note(cx),
             CoreCommand::UniqueNote => self.create_unique_note(cx),
             CoreCommand::FileRecovery => self.open_recovery(cx),
+            CoreCommand::VaultDiagnostics => self.open_diagnostics(cx),
+            CoreCommand::EncryptCurrentNote => self.encrypt_current_note(cx),
+            CoreCommand::EncryptFolder => self.open_encrypt_folder_dialog(cx),
+            CoreCommand::ShowEncryptedFiles => self.open_encrypted_files(cx),
             CoreCommand::SlidesStart => self.open_slides(cx),
             CoreCommand::PopoutActive => self.open_popout(cx),
+            CoreCommand::NewWindow => self.open_new_workspace_window(cx),
+            CoreCommand::MoveToNewWindow => self.move_active_tab_to_new_window(cx),
             CoreCommand::NewFolder => self.open_dialog(DialogMode::NewFolder, cx),
             CoreCommand::MoveFile => {
                 if let Some(note) = self.session.active_note().cloned() {

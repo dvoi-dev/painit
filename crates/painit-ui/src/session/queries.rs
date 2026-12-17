@@ -63,6 +63,25 @@ impl Session {
     /// label.
     #[must_use]
     pub fn quick_switch_items(&self, query: &str, limit: usize) -> Vec<SwitcherItem> {
+        let open: Vec<NoteId> = self
+            .workspace
+            .tabs()
+            .map(|tab| tab.note().clone())
+            .collect();
+        self.quick_switch_items_with_open(&open, query, limit)
+    }
+
+    /// Returns ordered quick-switcher rows, listing `open` notes first for an empty query.
+    ///
+    /// Secondary workspace windows pass the notes open in their own tabs so the
+    /// empty-query list follows that window's tabs.
+    #[must_use]
+    pub fn quick_switch_items_with_open(
+        &self,
+        open: &[NoteId],
+        query: &str,
+        limit: usize,
+    ) -> Vec<SwitcherItem> {
         let Some(context) = self.vault.as_ref() else {
             return Vec::new();
         };
@@ -82,11 +101,10 @@ impl Session {
             })
             .collect();
         let mut seen = BTreeSet::new();
-        let mut recent: Vec<String> = self
-            .workspace
-            .tabs()
-            .filter(|tab| seen.insert(tab.note().clone()))
-            .map(|tab| tab.note().as_str().to_owned())
+        let mut recent: Vec<String> = open
+            .iter()
+            .filter(|note| seen.insert((*note).clone()))
+            .map(|note| note.as_str().to_owned())
             .collect();
         if query.trim().is_empty() {
             for note in context.index.notes() {

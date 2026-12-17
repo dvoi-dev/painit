@@ -250,3 +250,8 @@ random-note
 editor:format-note
 editor:toggle-format-on-save
 global-search:open-replace
+# Added by painit: vault health checks and client-side encryption.
+painit:vault-diagnostics
+painit:encrypt-note
+painit:encrypt-folder
+painit:show-encrypted

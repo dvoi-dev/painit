@@ -233,3 +233,7 @@ webviewer:save-to-vault	Web viewer: Save to vault
 editor:format-note	Editor: Format current note
 editor:toggle-format-on-save	Editor: Toggle format on save
 global-search:open-replace	Search: Replace in vault
+painit:vault-diagnostics	Vault: Run diagnostics
+painit:encrypt-note	Vault: Encrypt current note
+painit:encrypt-folder	Vault: Encrypt folder...
+painit:show-encrypted	Vault: Show encrypted files

@@ -43,6 +43,9 @@ painit --search "tag:project"
 painit --help
 ```
 
+With no vault argument, `painit` reopens the last vault; on a first run it
+shows the welcome screen with the recent-vault list and a native folder picker.
+
 A second launch on a vault that is already open hands the note or URI to that
 window and raises it; `--new-window` opts out. `obsidian://` URIs are accepted
 with the same open/new/search grammar. `assets/linux/painit.desktop` is the

@@ -345,6 +345,34 @@ fn registered_command_ids_map_to_workspace_commands() {
         core_command_for("editor:toggle-format-on-save"),
         Some(CoreCommand::ToggleFormatOnSave)
     );
+    assert_eq!(
+        core_command_for("painit:vault-diagnostics"),
+        Some(CoreCommand::VaultDiagnostics)
+    );
+    assert_eq!(
+        core_command_for("painit:encrypt-note"),
+        Some(CoreCommand::EncryptCurrentNote)
+    );
+    assert_eq!(
+        core_command_for("painit:encrypt-folder"),
+        Some(CoreCommand::EncryptFolder)
+    );
+    assert_eq!(
+        core_command_for("painit:show-encrypted"),
+        Some(CoreCommand::ShowEncryptedFiles)
+    );
+    assert_eq!(
+        core_command_for("workspace:open-in-new-window"),
+        Some(CoreCommand::PopoutActive)
+    );
+    assert_eq!(
+        core_command_for("workspace:new-window"),
+        Some(CoreCommand::NewWindow)
+    );
+    assert_eq!(
+        core_command_for("workspace:move-to-new-window"),
+        Some(CoreCommand::MoveToNewWindow)
+    );
     assert!(core_command_for("unimplemented:command").is_none());
 }
 
@@ -451,6 +479,14 @@ fn overlays_restore_focus_to_a_rendered_surface() {
     assert_eq!(
         overlay_focus_target(&Overlay::Settings),
         Some(FocusTarget::Settings)
+    );
+    assert_eq!(
+        overlay_focus_target(&Overlay::Diagnostics),
+        Some(FocusTarget::Workspace)
+    );
+    assert_eq!(
+        overlay_focus_target(&Overlay::EncryptedFiles),
+        Some(FocusTarget::Workspace)
     );
     assert_eq!(
         overlay_focus_target(&Overlay::Graph),

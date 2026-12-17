@@ -36,7 +36,9 @@ use crate::error::PlatformError;
 
 /// Directory names that hold application-internal data and must never be
 /// scanned as notes.
-const INTERNAL_DIRECTORIES: [&str; 3] = [".git", ".painit", ".trash"];
+pub(crate) const LOCAL_TRASH_DIRECTORY: &str = ".trash";
+
+const INTERNAL_DIRECTORIES: [&str; 3] = [".git", ".painit", LOCAL_TRASH_DIRECTORY];
 
 /// Returns whether `name` denotes an application-internal directory.
 ///
@@ -1886,6 +1888,42 @@ pub fn write_attachment(root: &Path, relative: &str, bytes: &[u8]) -> Result<(),
     }
 }
 
+/// Reads a non-Markdown vault file as UTF-8 text when it fits within
+/// `max_bytes`.
+///
+/// Returns `Ok(None)` when the file is missing, is not a regular file, is a
+/// symlink, exceeds `max_bytes`, or is not valid UTF-8. Callers use this to
+/// inspect text attachments such as `.canvas` and `.base` files without
+/// pulling large or binary files into memory.
+///
+/// # Errors
+///
+/// Returns [`PlatformError::VaultPathEscape`] when `relative` is empty,
+/// absolute, traverses out of the vault, or names an internal directory,
+/// [`PlatformError::InvalidVaultRoot`] for a bad root, and
+/// [`PlatformError::Io`] when reading fails.
+pub fn read_attachment_text(
+    root: &Path,
+    relative: &str,
+    max_bytes: u64,
+) -> Result<Option<String>, PlatformError> {
+    let layout = VaultLayout::new(root)?;
+    let candidate = validate_attachment_relative(relative)?;
+    let target = layout.root().join(&candidate);
+    let metadata = match fs::symlink_metadata(&target) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(PlatformError::io("read vault attachment metadata", &error)),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > max_bytes {
+        return Ok(None);
+    }
+    layout.ensure_inside(&target)?;
+    let bytes =
+        fs::read(&target).map_err(|error| PlatformError::io("read vault attachment", &error))?;
+    Ok(String::from_utf8(bytes).ok())
+}
+
 /// Copies an existing local file into `root` at `relative`, refusing to
 /// overwrite an existing target.
 ///
@@ -2047,8 +2085,8 @@ mod tests {
     #[cfg(unix)]
     use super::FileDiagnosticKind;
     use super::{
-        FsVault, VaultLayout, copy_attachment, create_folder, delete_folder, rename_folder,
-        write_attachment,
+        FsVault, VaultLayout, copy_attachment, create_folder, delete_folder, read_attachment_text,
+        rename_folder, write_attachment,
     };
     use crate::error::PlatformError;
 
@@ -2513,5 +2551,46 @@ mod tests {
             fs::read(root.join("Assets/photo 1.png")).expect("copied attachment"),
             b"photo"
         );
+    }
+
+    #[test]
+    fn read_attachment_text_reads_only_small_utf8_regular_files() {
+        let directory = TempDir::new().expect("temporary vault");
+        let root = directory.path();
+        write_attachment(root, "Boards/plan.canvas", br#"{"nodes":[]}"#).expect("canvas write");
+        assert_eq!(
+            read_attachment_text(root, "Boards/plan.canvas", 1024).expect("read text"),
+            Some(r#"{"nodes":[]}"#.to_owned())
+        );
+        assert_eq!(
+            read_attachment_text(root, "Boards/plan.canvas", 4).expect("small limit"),
+            None
+        );
+        assert_eq!(
+            read_attachment_text(root, "Boards/missing.canvas", 1024).expect("missing file"),
+            None
+        );
+        write_attachment(root, "Assets/binary.png", &[0xff, 0xfe]).expect("binary write");
+        assert_eq!(
+            read_attachment_text(root, "Assets/binary.png", 1024).expect("binary read"),
+            None
+        );
+        assert!(matches!(
+            read_attachment_text(root, "../outside.canvas", 1024),
+            Err(PlatformError::VaultPathEscape { .. })
+        ));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let outside = TempDir::new().expect("outside directory");
+            let source = outside.path().join("linked.txt");
+            fs::write(&source, "outside").expect("outside file");
+            symlink(&source, root.join("linked.txt")).expect("symlink file");
+            assert_eq!(
+                read_attachment_text(root, "linked.txt", 1024).expect("symlink read"),
+                None
+            );
+        }
     }
 }

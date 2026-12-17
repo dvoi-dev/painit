@@ -55,6 +55,12 @@ pub enum PlatformError {
         /// Backend-provided error message.
         message: String,
     },
+    /// A note could not be encrypted or decrypted.
+    #[error("encryption failed: {message}")]
+    Encryption {
+        /// Human-readable explanation of the failure.
+        message: String,
+    },
     /// A desktop integration is not available in the current environment.
     #[error("desktop feature `{feature}` is not available in this environment")]
     UnsupportedDesktopFeature {

@@ -39,7 +39,14 @@ impl WorkspaceView {
             position,
         } = &overlay
         {
-            let menu_height = if tab.is_some() { 258.0 } else { 220.0 };
+            let extra_rows = u16::try_from(self.workspace_windows.len())
+                .unwrap_or(u16::MAX)
+                .saturating_add(2);
+            let menu_height = if tab.is_some() {
+                f32::from(extra_rows).mul_add(27.0, 262.0)
+            } else {
+                220.0
+            };
             let (menu_x, menu_y) = clamp_context_menu_position(
                 *position,
                 window.viewport_size(),
@@ -116,6 +123,8 @@ impl WorkspaceView {
             Overlay::ConfirmDeleteFolder(folder) => self.render_confirm_delete_folder(&folder, cx),
             Overlay::Recovery => self.render_recovery(cx),
             Overlay::Help => self.render_help(cx),
+            Overlay::Diagnostics => self.render_diagnostics(cx),
+            Overlay::EncryptedFiles => self.render_encrypted_files(cx),
             Overlay::Composer(prompt) => self.render_composer_prompt(&prompt, cx),
         };
         div()
@@ -235,13 +244,90 @@ impl WorkspaceView {
                         cx.listener(Self::open_vault_clicked),
                     ))
                     .child(self.styled_button(
+                        "welcome-browse",
+                        "Browse…",
+                        ButtonTone::Secondary,
+                        cx.listener(Self::browse_vault_clicked),
+                    ))
+                    .child(self.styled_button(
                         "welcome-settings",
                         "Plugins",
                         ButtonTone::Secondary,
                         cx.listener(Self::settings_clicked),
                     )),
             )
+            .child(self.render_recent_vaults(cx))
             .into_any_element()
+    }
+
+    pub(super) fn render_recent_vaults(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let recent: Vec<_> = self.recent_vaults.clone();
+        let mut pane = div().w_full().min_w(px(0.0)).flex().flex_col().gap(px(4.0));
+        if recent.is_empty() {
+            return pane.into_any_element();
+        }
+        pane = pane.child(
+            div()
+                .pt(px(4.0))
+                .text_size(px(11.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.outline)
+                .child("Recent vaults"),
+        );
+        let mut list = div()
+            .id("welcome-recent")
+            .w_full()
+            .min_w(px(0.0))
+            .max_h(px(210.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.0));
+        for (index, path) in recent.into_iter().enumerate() {
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            let target = path.clone();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("welcome-recent-{index}")))
+                    .w_full()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(RADIUS_S))
+                    .bg(theme.surface_high)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.begin_open_vault(target.clone(), cx);
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALL))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.foreground)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.muted)
+                            .child(path.display().to_string()),
+                    ),
+            );
+        }
+        pane.child(list).into_any_element()
     }
 
     pub(super) fn render_palette(&self, mode: PaletteMode, cx: &mut Context<Self>) -> AnyElement {
@@ -535,7 +621,40 @@ impl WorkspaceView {
                         this.toggle_tab_pin(tab, cx);
                     }),
                 ))
-                .child(self.context_menu_divider());
+                .child(self.context_menu_divider())
+                .child(self.context_menu_item(
+                    "file-menu-move-new-window",
+                    IconName::ExternalLink,
+                    "Move to new window",
+                    MenuItemTone::Normal,
+                    {
+                        let note = note.clone();
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.overlay = Overlay::None;
+                            this.move_main_tab_to_new_window(tab, &note, cx);
+                        })
+                    },
+                ));
+            let targets: Vec<u64> = self
+                .workspace_windows
+                .iter()
+                .map(|window| window.key)
+                .collect();
+            for key in targets {
+                let label = format!("Move to window {}", key + 1);
+                let note = note.clone();
+                card = card.child(self.context_menu_item(
+                    gpui::SharedString::from(format!("file-menu-move-window-{key}")),
+                    IconName::PanelRight,
+                    label,
+                    MenuItemTone::Normal,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.overlay = Overlay::None;
+                        this.move_main_tab_to_window(tab, &note, key, cx);
+                    }),
+                ));
+            }
+            card = card.child(self.context_menu_divider());
         }
         card.child(self.context_menu_item(
             "file-menu-new-note",
@@ -1027,6 +1146,10 @@ impl WorkspaceView {
             }
             DialogMode::Move(_) => ("Move note", "New vault-relative path for the note"),
             DialogMode::Duplicate(_) => ("Duplicate note", "Vault-relative path for the copy"),
+            DialogMode::EncryptFolder => (
+                "Encrypt folder",
+                "Folder path relative to the vault; leave empty for the whole vault",
+            ),
             DialogMode::SettingText(field) => (field.label(), "Leave empty to use the default"),
         };
         self.style_modal_card(div().id("dialog-card"), 480.0)
@@ -1066,6 +1189,7 @@ impl WorkspaceView {
                             DialogMode::NewFolder | DialogMode::NewFolderIn(_) => "Create folder",
                             DialogMode::Move(_) => "Move",
                             DialogMode::Duplicate(_) => "Duplicate",
+                            DialogMode::EncryptFolder => "Encrypt",
                             DialogMode::SettingText(_) => "Save",
                         },
                         ButtonTone::Primary,

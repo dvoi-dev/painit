@@ -57,6 +57,7 @@ pub mod text_area;
 pub mod theme;
 pub mod title_field;
 pub mod workspace_view;
+pub mod workspace_window;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -270,13 +271,14 @@ fn bind_keys(cx: &mut App) {
         Undo,
     };
     use workspace_view::{
-        CloseOverlay, CloseTab, CommandPalette, ConflictKeepLocal, ConflictReload,
-        ConflictSaveCopy, FileTreeDown, FileTreeOpen, FileTreeUp, FindInNote, NewNote, NextTab,
-        OpenSettings, OpenVault, PaletteDown, PaletteUp, PreviousTab, QuickSwitch,
-        RenameActiveNote, ReplaceInNote, SaveNote, SettingsDown, SettingsUp, SidebarListDown,
-        SidebarListOpen, SidebarListUp, SplitDown, SplitRight, SuggestAccept, SuggestAcceptInside,
-        SuggestDown, SuggestTyped, SuggestUp, ToggleFocusMode, ToggleLeftSidebar, TogglePlugins,
-        TogglePreview, ToggleRightSidebar, ToggleSelectedPlugin, ToggleTypewriterMode,
+        CloseOverlay, CloseTab, CloseWorkspaceWindow, CommandPalette, ConflictKeepLocal,
+        ConflictReload, ConflictSaveCopy, FileTreeDown, FileTreeOpen, FileTreeUp, FindInNote,
+        NewNote, NextTab, OpenSettings, OpenVault, PaletteDown, PaletteUp, PreviousTab,
+        QuickSwitch, RenameActiveNote, ReplaceInNote, SaveNote, SettingsDown, SettingsUp,
+        SidebarListDown, SidebarListOpen, SidebarListUp, SplitDown, SplitRight, SuggestAccept,
+        SuggestAcceptInside, SuggestDown, SuggestTyped, SuggestUp, ToggleFocusMode,
+        ToggleLeftSidebar, TogglePlugins, TogglePreview, ToggleRightSidebar, ToggleSelectedPlugin,
+        ToggleTypewriterMode,
     };
 
     // A heap-allocated Vec: on Windows `KeyBinding` is large enough that an
@@ -338,6 +340,32 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-s", SaveNote, Some("Popout")),
         KeyBinding::new("ctrl-w", CloseTab, Some("Popout")),
         KeyBinding::new("cmd-w", CloseTab, Some("Popout")),
+        // Secondary workspace window shortcuts.
+        KeyBinding::new("ctrl-s", SaveNote, Some("WorkspaceWindow")),
+        KeyBinding::new("cmd-s", SaveNote, Some("WorkspaceWindow")),
+        KeyBinding::new("ctrl-w", CloseTab, Some("WorkspaceWindow")),
+        KeyBinding::new("cmd-w", CloseTab, Some("WorkspaceWindow")),
+        KeyBinding::new(
+            "ctrl-shift-w",
+            CloseWorkspaceWindow,
+            Some("WorkspaceWindow"),
+        ),
+        KeyBinding::new("cmd-shift-w", CloseWorkspaceWindow, Some("WorkspaceWindow")),
+        KeyBinding::new("ctrl-o", QuickSwitch, Some("WorkspaceWindow")),
+        KeyBinding::new("cmd-o", QuickSwitch, Some("WorkspaceWindow")),
+        KeyBinding::new("ctrl-k", QuickSwitch, Some("WorkspaceWindow")),
+        KeyBinding::new("cmd-k", QuickSwitch, Some("WorkspaceWindow")),
+        KeyBinding::new("ctrl-t", QuickSwitch, Some("WorkspaceWindow")),
+        KeyBinding::new("cmd-t", QuickSwitch, Some("WorkspaceWindow")),
+        KeyBinding::new("ctrl-e", TogglePreview, Some("WorkspaceWindow")),
+        KeyBinding::new("cmd-e", TogglePreview, Some("WorkspaceWindow")),
+        KeyBinding::new("ctrl-tab", NextTab, Some("WorkspaceWindow")),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, Some("WorkspaceWindow")),
+        KeyBinding::new("ctrl-\\", SplitRight, Some("WorkspaceWindow")),
+        KeyBinding::new("ctrl-shift-\\", SplitDown, Some("WorkspaceWindow")),
+        KeyBinding::new("escape", CloseOverlay, Some("WorkspaceWindow")),
+        KeyBinding::new("up", PaletteUp, Some("WindowPicker")),
+        KeyBinding::new("down", PaletteDown, Some("WindowPicker")),
         KeyBinding::new("ctrl-,", OpenSettings, Some("Workspace")),
         KeyBinding::new("ctrl-shift-p", TogglePlugins, Some("Workspace")),
         KeyBinding::new("ctrl-alt-f", ToggleFocusMode, Some("Workspace")),
@@ -434,13 +462,13 @@ fn command_binding(command: &str, hotkey: &painit_core::Hotkey, cx: &App) -> Opt
 /// Maps a supported command id to its workspace action.
 fn command_action(command: &str) -> Option<Box<dyn gpui::Action>> {
     use workspace_view::{
-        BookmarkActive, CloseTab, CommandPalette, FindInNote, FocusFileTree, GotoTab1, GotoTab2,
-        GotoTab3, GotoTab4, GotoTab5, GotoTab6, GotoTab7, GotoTab8, InsertCurrentDate,
-        InsertCurrentTime, NewNote, NextTab, OpenGraph, OpenHelp, OpenSettings, OpenVault,
-        PreviousTab, QuickSwitch, RemoveBookmark, RenameActiveNote, ReplaceInNote, SaveNote,
-        ShowBacklinks, ShowBookmarks, ShowFootnotes, ShowOutline, ShowProperties, ShowTags,
-        SplitDown, SplitRight, ToggleLeftSidebar, TogglePin, TogglePreview, ToggleRightSidebar,
-        ToggleStackedTabs,
+        BookmarkActive, CloseTab, CommandPalette, EncryptCurrentNote, EncryptFolder, FindInNote,
+        FocusFileTree, GotoTab1, GotoTab2, GotoTab3, GotoTab4, GotoTab5, GotoTab6, GotoTab7,
+        GotoTab8, InsertCurrentDate, InsertCurrentTime, NewNote, NextTab, OpenGraph, OpenHelp,
+        OpenSettings, OpenVault, PreviousTab, QuickSwitch, RemoveBookmark, RenameActiveNote,
+        ReplaceInNote, SaveNote, ShowBacklinks, ShowBookmarks, ShowEncryptedFiles, ShowFootnotes,
+        ShowOutline, ShowProperties, ShowTags, SplitDown, SplitRight, ToggleLeftSidebar, TogglePin,
+        TogglePreview, ToggleRightSidebar, ToggleStackedTabs, VaultDiagnostics,
     };
 
     if let Some(editor) = workspace_view::editor_command_for(command) {
@@ -482,6 +510,10 @@ fn command_action(command: &str) -> Option<Box<dyn gpui::Action>> {
         "workspace:toggle-pin" => Box::new(TogglePin),
         "workspace:toggle-stacked-tabs" => Box::new(ToggleStackedTabs),
         "app:open-help" => Box::new(OpenHelp),
+        "painit:vault-diagnostics" => Box::new(VaultDiagnostics),
+        "painit:encrypt-note" => Box::new(EncryptCurrentNote),
+        "painit:encrypt-folder" => Box::new(EncryptFolder),
+        "painit:show-encrypted" => Box::new(ShowEncryptedFiles),
         "workspace:goto-tab-1" => Box::new(GotoTab1),
         "workspace:goto-tab-2" => Box::new(GotoTab2),
         "workspace:goto-tab-3" => Box::new(GotoTab3),
