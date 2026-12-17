@@ -267,12 +267,12 @@ fn bind_keys(cx: &mut App) {
     };
     use workspace_view::{
         CloseOverlay, CloseTab, CommandPalette, ConflictKeepLocal, ConflictReload,
-        ConflictSaveCopy, FileTreeDown, FileTreeOpen, FileTreeUp, FindInNote,
-        NewNote, NextTab, OpenSettings, OpenVault, PaletteDown, PaletteUp, PreviousTab,
-        QuickSwitch, RenameActiveNote, ReplaceInNote, SaveNote, SettingsDown, SettingsUp,
-        SidebarListDown, SidebarListOpen, SidebarListUp, SplitDown, SplitRight, SuggestAccept,
-        SuggestAcceptInside, SuggestDown, SuggestTyped, SuggestUp, ToggleLeftSidebar,
-        TogglePlugins, TogglePreview, ToggleRightSidebar, ToggleSelectedPlugin,
+        ConflictSaveCopy, FileTreeDown, FileTreeOpen, FileTreeUp, FindInNote, NewNote, NextTab,
+        OpenSettings, OpenVault, PaletteDown, PaletteUp, PreviousTab, QuickSwitch,
+        RenameActiveNote, ReplaceInNote, SaveNote, SettingsDown, SettingsUp, SidebarListDown,
+        SidebarListOpen, SidebarListUp, SplitDown, SplitRight, SuggestAccept, SuggestAcceptInside,
+        SuggestDown, SuggestTyped, SuggestUp, ToggleLeftSidebar, TogglePlugins, TogglePreview,
+        ToggleRightSidebar, ToggleSelectedPlugin,
     };
 
     // A heap-allocated Vec: on Windows `KeyBinding` is large enough that an

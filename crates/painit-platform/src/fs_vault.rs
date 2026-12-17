@@ -22,11 +22,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use painit_core::settings::TrashOption;
 use painit_core::{
     ContentDigest, FileFingerprint, NoteContent, NoteFileMetadata, NotePath, ScannedNote,
     VaultError, VaultScanner, VaultStorage,
 };
-use painit_core::settings::TrashOption;
 use rayon::prelude::*;
 use tracing::warn;
 
@@ -1756,13 +1756,9 @@ pub fn delete_folder(
         ));
     }
     match option {
-        TrashOption::None => {
-            fs::remove_dir_all(&target)
-                .map_err(|error| PlatformError::io("delete vault folder", &error))
-        }
-        TrashOption::Local => {
-            crate::trash::move_folder_to_local_trash(&layout, relative, &target)
-        }
+        TrashOption::None => fs::remove_dir_all(&target)
+            .map_err(|error| PlatformError::io("delete vault folder", &error)),
+        TrashOption::Local => crate::trash::move_folder_to_local_trash(&layout, relative, &target),
         TrashOption::System => crate::trash::move_to_system_trash(&target),
     }
 }

@@ -9,8 +9,8 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use painit_core::VaultStorage as _;
 use painit_core::NotePath;
+use painit_core::VaultStorage as _;
 use painit_core::settings::TrashOption;
 
 use crate::error::PlatformError;
@@ -36,18 +36,14 @@ pub(crate) enum TrashEntry {
 /// names an internal directory, or is a symlink, [`PlatformError::InvalidVaultRoot`]
 /// for a bad root, and [`PlatformError::Io`] when the note cannot be removed
 /// or moved to the chosen trash.
-pub fn delete_note(
-    root: &Path,
-    path: &NotePath,
-    option: TrashOption,
-) -> Result<(), PlatformError> {
+pub fn delete_note(root: &Path, path: &NotePath, option: TrashOption) -> Result<(), PlatformError> {
     match option {
-        TrashOption::None => FsVault::new(root)?.remove(path).map_err(|error| {
-            PlatformError::Io {
+        TrashOption::None => FsVault::new(root)?
+            .remove(path)
+            .map_err(|error| PlatformError::Io {
                 context: "delete note",
                 message: error.to_string(),
-            }
-        }),
+            }),
         TrashOption::Local => {
             let (layout, target) = note_target(root, path)?;
             move_to_local_trash(&layout, path.as_str(), &target, TrashEntry::File)
@@ -59,19 +55,15 @@ pub fn delete_note(
 /// Validates a note path inside the vault and checks that it names a real file.
 fn note_target(root: &Path, path: &NotePath) -> Result<(VaultLayout, PathBuf), PlatformError> {
     let layout = VaultLayout::new(root)?;
-    if path
-        .as_str()
-        .split('/')
-        .any(is_internal_directory_name)
-    {
+    if path.as_str().split('/').any(is_internal_directory_name) {
         return Err(PlatformError::VaultPathEscape {
             path: layout.root().join(path.as_str()),
         });
     }
     let target = layout.root().join(path.as_str());
     layout.ensure_inside(&target)?;
-    let metadata = fs::symlink_metadata(&target)
-        .map_err(|error| PlatformError::io("delete note", &error))?;
+    let metadata =
+        fs::symlink_metadata(&target).map_err(|error| PlatformError::io("delete note", &error))?;
     if metadata.file_type().is_symlink() {
         return Err(PlatformError::VaultPathEscape { path: target });
     }
@@ -157,15 +149,11 @@ fn ensure_directory(root: &Path, directory: &Path) -> Result<(), PlatformError> 
                 });
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir(&current).map_err(|error| {
-                    PlatformError::io("create vault trash directory", &error)
-                })?;
+                fs::create_dir(&current)
+                    .map_err(|error| PlatformError::io("create vault trash directory", &error))?;
             }
             Err(error) => {
-                return Err(PlatformError::io(
-                    "read vault trash directory",
-                    &error,
-                ));
+                return Err(PlatformError::io("read vault trash directory", &error));
             }
         }
     }
@@ -173,11 +161,7 @@ fn ensure_directory(root: &Path, directory: &Path) -> Result<(), PlatformError> 
 }
 
 /// Returns `dir/name`, or a numbered alternative when that path already exists.
-fn unique_destination(
-    dir: &Path,
-    name: &str,
-    entry: TrashEntry,
-) -> Result<PathBuf, PlatformError> {
+fn unique_destination(dir: &Path, name: &str, entry: TrashEntry) -> Result<PathBuf, PlatformError> {
     let first = dir.join(name);
     if missing(&first)? {
         return Ok(first);
@@ -256,8 +240,7 @@ mod tests {
 
         fs::create_dir_all(root.join("projects/sub")).expect("nested folder");
         fs::write(root.join("projects/sub/b.md"), "nested").expect("nested note");
-        delete_folder(root, "projects", TrashOption::Local)
-            .expect("move folder to local trash");
+        delete_folder(root, "projects", TrashOption::Local).expect("move folder to local trash");
         assert!(!root.join("projects").exists());
         assert_eq!(
             fs::read_to_string(root.join(".trash/projects/sub/b.md")).expect("trashed folder note"),
@@ -300,12 +283,7 @@ mod tests {
         )
         .expect("symlink");
 
-        assert!(delete_note(
-            directory.path(),
-            &note_path("link.md"),
-            TrashOption::Local
-        )
-        .is_err());
+        assert!(delete_note(directory.path(), &note_path("link.md"), TrashOption::Local).is_err());
         assert!(outside.path().join("keep.md").exists());
     }
 }
