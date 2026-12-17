@@ -89,6 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Agent rules automate more: agents may push straight to `main` once the required checks pass locally, release `PATCH` and `MINOR` versions on their own, and fix anything they notice without asking. Behavior changes need a test or a real run as proof, speedups need before and after measurements, and visible UI changes need screenshots. Commits carry no agent names or AI `Co-Authored-By` trailers.
 - `painit-rich` shapes Mermaid labels with HarfRust instead of the unmaintained `rustybuzz`; `deny.toml` no longer ignores RUSTSEC-2026-0206.
 - `painit-core` and `painit-ui` now use `jiff` instead of the unmaintained `chrono` for Bases date math, file timestamps, daily notes, unique notes, templates, and recovery times.
 - The user guide no longer claims `painit://daily` or HTML paste conversion (`autoConvertHtml`) work, matching the current runtime.
