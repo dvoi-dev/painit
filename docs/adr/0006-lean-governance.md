@@ -29,7 +29,7 @@ Option 3:
 - The [roadmap](../roadmap.md) is a plain list of upcoming work without phases, dates, or release targets.
 - The [user guide](../user/README.md) describes what the app does. ADRs record architecture decisions.
 - Issues are optional.
-- A PR covers one topic unless the owner declares it an `MPR`.
+- A PR covers one topic unless it is declared an `MPR`. The agent or the owner may declare it.
 - Agents raise MINOR and PATCH versions. Only the owner raises MAJOR.
 
 The rules themselves are in [workflow-and-git.md](../rules/workflow-and-git.md).
