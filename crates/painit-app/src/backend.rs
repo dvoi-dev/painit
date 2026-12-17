@@ -393,17 +393,15 @@ impl UiBackend for DesktopBackend {
         }
 
         let mut extra_diagnostics = Vec::new();
-        let persisted: Option<BTreeSet<PluginId>> = match vault_root {
-            None => None,
-            Some(root) => match painit_platform::load_community_plugins(root) {
+        let persisted: Option<BTreeSet<PluginId>> =
+            vault_root.and_then(|root| match painit_platform::load_community_plugins(root) {
                 Ok(Some(ids)) => Some(ids.into_iter().collect()),
                 Ok(None) => None,
                 Err(error) => {
                     extra_diagnostics.push(format!("community-plugins.json: {error}"));
                     None
                 }
-            },
-        };
+            });
 
         // Load declarative packs outside the runtime lock: this performs disk
         // I/O and JSON/TOML parsing.
@@ -489,28 +487,32 @@ impl UiBackend for DesktopBackend {
 
         // The persisted array is authoritative when it exists; without it,
         // declarative packs other than keymaps keep their opt-out default.
-        runtime.enabled = match persisted {
-            Some(enabled) => enabled
-                .into_iter()
-                .filter(|id| {
-                    descriptors
-                        .get(id)
-                        .is_some_and(|descriptor| match descriptor.tier() {
-                            HostTier::Declarative => runtime.declarative.contains_key(id),
-                            HostTier::Wasm => runtime.wasm.contains_key(id),
-                        })
-                })
-                .collect(),
-            None => descriptors
-                .values()
-                .filter(|descriptor| {
-                    descriptor.tier() == HostTier::Declarative
-                        && descriptor.declarative_kind() != Some(DeclarativeKind::Keymap)
-                        && runtime.declarative.contains_key(descriptor.id())
-                })
-                .map(|descriptor| descriptor.id().clone())
-                .collect(),
-        };
+        runtime.enabled = persisted.map_or_else(
+            || {
+                descriptors
+                    .values()
+                    .filter(|descriptor| {
+                        descriptor.tier() == HostTier::Declarative
+                            && descriptor.declarative_kind() != Some(DeclarativeKind::Keymap)
+                            && runtime.declarative.contains_key(descriptor.id())
+                    })
+                    .map(|descriptor| descriptor.id().clone())
+                    .collect()
+            },
+            |enabled| {
+                enabled
+                    .into_iter()
+                    .filter(|id| {
+                        descriptors
+                            .get(id)
+                            .is_some_and(|descriptor| match descriptor.tier() {
+                                HostTier::Declarative => runtime.declarative.contains_key(id),
+                                HostTier::Wasm => runtime.wasm.contains_key(id),
+                            })
+                    })
+                    .collect()
+            },
+        );
         runtime.descriptors = descriptors.clone();
 
         let mut plugins = Vec::new();

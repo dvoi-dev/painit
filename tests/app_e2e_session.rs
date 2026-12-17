@@ -233,8 +233,8 @@ impl UiBackend for FailingWriteBackend {
         TestBackend.plugin_roots(vault_root)
     }
 
-    fn discover_plugins(&self, _vault_root: Option<&Path>, roots: &[PathBuf]) -> PluginCatalog {
-        TestBackend.discover_plugins(_vault_root, roots)
+    fn discover_plugins(&self, vault_root: Option<&Path>, roots: &[PathBuf]) -> PluginCatalog {
+        TestBackend.discover_plugins(vault_root, roots)
     }
 
     fn set_plugin_enabled(
@@ -1180,8 +1180,8 @@ impl UiBackend for CountingCacheBackend {
         TestBackend.plugin_roots(vault_root)
     }
 
-    fn discover_plugins(&self, _vault_root: Option<&Path>, roots: &[PathBuf]) -> PluginCatalog {
-        TestBackend.discover_plugins(_vault_root, roots)
+    fn discover_plugins(&self, vault_root: Option<&Path>, roots: &[PathBuf]) -> PluginCatalog {
+        TestBackend.discover_plugins(vault_root, roots)
     }
 
     fn set_plugin_enabled(
