@@ -46,14 +46,14 @@ ratex-parser = "=0.1.16"
 ratex-layout = "=0.1.16"
 ratex-types = "=0.1.16"
 ratex-font = "=0.1.16"
-ratex-katex-fonts = "=0.1.15"
+ratex-katex-fonts = "=0.1.16"
 # Rasterizes the KaTeX glyphs for `painit-ui` to paint as images: GPUI's font
 # database drops a face with no `m` glyph (every KaTeX size face) and cannot
 # tell the KaTeX italics from the uprights (the files carry no italic flag).
 ab_glyph = "0.2"
 # limu is a Rust port of Pele, the Mermaid renderer Obsidian bundles. Pinned
 # exactly: it is 0.x and its API moves between releases.
-limu = "=0.2.1"
+limu = "=0.2.2"
 # Already in the tree through cosmic-text and usvg; Mermaid labels are shaped
 # with HarfRust (a HarfBuzz port in pure Rust) so their measured width matches
 # the browser canvas.
