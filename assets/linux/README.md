@@ -13,6 +13,13 @@ Two keys must stay in step with the application:
   `crates/painit-ui/src/lib.rs` (`WindowOptions::app_id`), so the task bar ties
   a running window back to this entry and its icon.
 
+`dev.dvoi.painit.metainfo.xml` is the AppStream metadata software centers read.
+Install it as `$XDG_DATA_HOME/metainfo/dev.dvoi.painit.metainfo.xml` (or
+`/usr/share/metainfo/` for a system package). Its `<id>` must equal the
+`StartupWMClass` and `app_id` above, and its `<launchable>` must equal the
+installed desktop file name, `painit.desktop`. `scripts/check-repo.sh` checks
+all three; run `appstreamcli validate` on it before a release.
+
 An installer that puts the binary somewhere other than `PATH` should rewrite
 the `Exec=` line with the absolute path, quoting it when the path contains a
 space. After installation, refresh the desktop database and icon cache:

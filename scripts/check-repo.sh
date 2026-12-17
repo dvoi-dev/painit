@@ -374,6 +374,58 @@ else
   fail "CRLF/CR line endings detected"
 fi
 
+# (h) Keep the AppStream metadata, desktop entry, and GPUI app_id in step
+if appstream_output=$(python3 - <<'PY' 2>&1
+import re
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+linux = Path("assets/linux")
+metainfo = linux / "dev.dvoi.painit.metainfo.xml"
+desktop = linux / "painit.desktop"
+ui_lib = Path("crates/painit-ui/src/lib.rs")
+errors = []
+
+try:
+    root = ET.parse(metainfo).getroot()
+except (OSError, ET.ParseError) as exc:
+    print(f"{metainfo}: {exc}")
+    sys.exit(1)
+
+def text(tag):
+    node = root.find(tag)
+    return node.text.strip() if node is not None and node.text else ""
+
+component_id = text("id")
+if root.tag != "component" or root.get("type") != "desktop-application":
+    errors.append(f"{metainfo}: root must be <component type=\"desktop-application\">")
+for tag in ("id", "name", "summary", "metadata_license", "project_license", "description", "launchable"):
+    if root.find(tag) is None:
+        errors.append(f"{metainfo}: missing <{tag}>")
+
+launchable = text("launchable")
+if launchable != desktop.name:
+    errors.append(f"{metainfo}: launchable {launchable!r} must equal {desktop.name!r}")
+
+wm_class = re.search(r"^StartupWMClass=(.+)$", desktop.read_text(encoding="utf-8"), re.M)
+if not wm_class or wm_class.group(1).strip() != component_id:
+    errors.append(f"{desktop}: StartupWMClass must equal the AppStream id {component_id!r}")
+
+if f'app_id: Some("{component_id}"' not in ui_lib.read_text(encoding="utf-8"):
+    errors.append(f"{ui_lib}: WindowOptions::app_id must equal the AppStream id {component_id!r}")
+
+for error in errors:
+    print(error)
+sys.exit(1 if errors else 0)
+PY
+); then
+  pass "AppStream metadata, desktop entry, and GPUI app_id agree"
+else
+  printf '%s\n' "$appstream_output" >&2
+  fail "AppStream metadata is invalid or out of step"
+fi
+
 printf '\nSummary: %d failure(s), %d warning(s)\n' "$failures" "$warnings"
 if [[ "$failures" -gt 0 ]]; then
   exit 1
