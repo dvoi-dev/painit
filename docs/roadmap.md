@@ -11,4 +11,3 @@ Features and work still to come, in no particular order. Remove an entry in the 
 - Connect Wasm plugins to the real vault (they only see an in-memory copy today)
 - Plugin SDK with an authoring guide
 - Windows and macOS packages
-- Replace `chrono` with `jiff`

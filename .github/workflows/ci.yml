@@ -137,12 +137,10 @@ jobs:
 
       # CI runs on Linux only (owner decision 2026-12-10).
       - name: Run tests
-        if: runner.os == 'Linux'
-        run: cargo test --profile ci --workspace --all-targets
+        run: cargo test --profile ci --workspace --all-targets --all-features
 
       - name: Run doc tests
-        if: runner.os == 'Linux'
-        run: cargo test --profile ci --workspace --doc
+        run: cargo test --profile ci --workspace --doc --all-features
 
       # Prebuilt binary on the runner instead of EmbarkStudios/cargo-deny-action:
       # that action builds a Docker image (about 25 s) and then lets rustup

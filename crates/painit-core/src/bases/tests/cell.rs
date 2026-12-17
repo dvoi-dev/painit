@@ -17,24 +17,17 @@ use std::sync::Arc;
 use crate::bases::cell::{self, CellKind};
 use crate::bases::{DateValue, DurationValue, FileData, LinkValue, Value, eval_str};
 use crate::bases::{SimpleContext, Type};
-use chrono::NaiveDate;
 use indexmap::IndexMap;
 
 /// The probe's own `now()`, so `now() - "1 week"` is not a clock race. The
 /// run's was 2026-10-25T15:29:15.
-fn now() -> chrono::NaiveDateTime {
-    NaiveDate::from_ymd_opt(2026, 10, 25)
-        .unwrap()
-        .and_hms_opt(15, 29, 15)
-        .unwrap()
+fn now() -> jiff::civil::DateTime {
+    jiff::civil::date(2026, 10, 25).at(15, 29, 15, 0)
 }
 
-fn date(y: i32, m: u32, d: u32) -> Value {
+fn date(y: i16, m: i8, d: i8) -> Value {
     Value::Date(DateValue {
-        at: NaiveDate::from_ymd_opt(y, m, d)
-            .unwrap()
-            .and_hms_opt(0, 0, 0)
-            .unwrap(),
+        at: jiff::civil::date(y, m, d).at(0, 0, 0, 0),
         has_time: false,
     })
 }
@@ -323,10 +316,7 @@ fn the_types_whose_cell_is_their_to_string() {
     // `when` → "2026-01-02"; `stamp` → "2026-01-02T03:04:05".
     assert_eq!(cell::text_of(&date(2026, 1, 2)), "2026-01-02");
     let stamp = Value::Date(DateValue {
-        at: NaiveDate::from_ymd_opt(2026, 1, 2)
-            .unwrap()
-            .and_hms_opt(3, 4, 5)
-            .unwrap(),
+        at: jiff::civil::date(2026, 1, 2).at(3, 4, 5, 0),
         has_time: true,
     });
     assert_eq!(cell::text_of(&stamp), "2026-01-02T03:04:05");

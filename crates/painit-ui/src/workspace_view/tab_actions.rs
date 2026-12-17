@@ -222,7 +222,7 @@ impl WorkspaceView {
             .vault_settings()
             .map(crate::backend::VaultSettings::daily_notes)
             .unwrap_or_default();
-        let at = chrono::Local::now() + chrono::Duration::days(day_offset);
+        let at = add_days(local_now(), day_offset);
         let stamp = stamp_from(&at);
         let name = painit_core::templates::format(options.format(), &stamp);
         let folder = options.folder().trim_matches('/');
@@ -261,7 +261,7 @@ impl WorkspaceView {
                 Err(_) => return String::new(),
             },
         };
-        let stamp = stamp_from(&chrono::Local::now());
+        let stamp = stamp_from(&local_now());
         painit_core::templates::expand(
             &content,
             &painit_core::templates::Context {
@@ -311,7 +311,7 @@ impl WorkspaceView {
         };
         let mut created = None;
         for offset in 0..=1440_i64 {
-            let at = chrono::Local::now() + chrono::Duration::minutes(offset);
+            let at = add_minutes(local_now(), offset);
             let name = painit_core::templates::format(options.format(), &stamp_from(&at));
             let candidate = if folder.is_empty() {
                 format!("{name}.md")

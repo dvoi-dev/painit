@@ -12,6 +12,5 @@
 # Repository scripts and verification tooling
 /scripts/ @dvoi-dev
 
-# Rust workspace crates and temporary compatibility shims
+# Rust workspace crates
 /crates/ @dvoi-dev
-/vendor/ @dvoi-dev

@@ -41,7 +41,7 @@ painit --help                         # list every flag
 ```
 
 `painit://` URIs are accepted too (and `obsidian://` is read for
-compatibility). Supported actions are `open`, `new`, `search`, and `daily`;
+compatibility). Supported actions are `open`, `new`, and `search`;
 for example:
 
 ```text

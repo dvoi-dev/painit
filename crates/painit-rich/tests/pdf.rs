@@ -321,8 +321,9 @@ fn renders_from_another_thread_while_sizes_are_read() {
     assert_eq!(bitmap.width, (sizes[2].width * 0.5).ceil() as u32);
 }
 
-/// `cargo test -p scoria-pdf -- --ignored --nocapture render_timings` prints what
-/// a page costs; the view's author sizes its render queue on these numbers.
+/// `cargo test -p painit-rich --all-features -- --ignored --nocapture render_timings`
+/// prints what a page costs; the view's author sizes its render queue on these
+/// numbers.
 #[test]
 #[ignore]
 fn render_timings() {

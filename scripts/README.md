@@ -5,6 +5,7 @@ This directory contains automation and repository hygiene scripts for `painit`.
 ## Available Scripts
 
 - [`check-repo.sh`](check-repo.sh): Verifies repository structure, required governance and documentation files, shell syntax (`bash -n`), TOML syntax (`tomllib`), YAML syntax (`PyYAML` when available), relative internal Markdown links, and LF line endings.
+- [`detect-docs-only.sh`](detect-docs-only.sh): Reads changed paths from stdin and prints `true` when every path is documentation (files under `docs/`, root `*.md` and `LICENSE*`, and issue or pull request templates), so CI can skip the Rust checks for documentation-only changes.
 
 Run from the repository root:
 

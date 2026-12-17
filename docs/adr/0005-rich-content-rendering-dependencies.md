@@ -15,7 +15,7 @@ The Scoria port brings Obsidian-compatible live preview to **painit**. Scoria re
 
 Each of these is a substantial domain of its own: a TeX parser and layout engine, a diagram layout engine covering 33 diagram types, and a PDF parser plus rasterizer. Writing them in-house is not a realistic MVP scope, and none of the three belongs in `painit-core`, which must stay free of rendering and graphics dependencies ([docs/architecture/overview.md](../architecture/overview.md) §1).
 
-The question is **which crates to adopt, where the boundary sits, and what must be verified before the workspace depends on them**. This ADR records the proposal; it does not add dependencies yet.
+The question is **which crates to adopt, where the boundary sits, and what must be verified before the workspace depends on them**. This ADR records the decision; `painit-rich` implements it with the pins below.
 
 ## Decision Drivers
 
@@ -40,21 +40,20 @@ The question is **which crates to adopt, where the boundary sits, and what must 
 
 | Concern | Crate | Version policy | Purpose |
 | --- | --- | --- | --- |
-| Math | `ratex-parser`, `ratex-layout`, `ratex-types`, `ratex-font` | `0.1.15`, all four pinned together | KaTeX-compatible parse and layout to a display list in em units |
-| Math fonts | `ratex-katex-fonts` | `0.1.15` | Embeds the KaTeX faces (SIL OFL); no system font lookup |
+| Math | `ratex-parser`, `ratex-layout`, `ratex-types`, `ratex-font` | `=0.1.16`, all four pinned together | KaTeX-compatible parse and layout to a display list in em units |
+| Math fonts | `ratex-katex-fonts` | `=0.1.15` | Embeds the KaTeX faces (SIL OFL); no system font lookup |
 | Glyph raster | `ab_glyph` | `0.2` | Rasterizes KaTeX glyphs at device size and subpixel offset |
 | Mermaid | `limu` | `=0.2.1` (exact) | Pele-compatible diagram scenes: shapes, paths, text runs |
-| Text measurement | `rustybuzz` | `0.20` | HarfBuzz-compatible shaping for diagram labels |
-| Stroke styles | `lyon` | `1` | Cap and join names already used by GPUI's `PathBuilder` |
-| PDF | `hayro` | `0.8` | Pure-Rust PDF parsing and rasterization with embedded standard fonts and CMaps |
+| Text measurement | `harfrust` | `0.12` | HarfBuzz-compatible shaping for diagram labels |
+| PDF | `hayro` | `0.10` | Pure-Rust PDF parsing and rasterization with embedded standard fonts and CMaps |
 
-Criteria that must be satisfied before this ADR moves to **Accepted**:
+Acceptance criteria, checked against the shipped `painit-rich`:
 
-- [ ] `cargo deny check` passes with only scoped license exceptions (see below).
-- [ ] Each engine renders a probe corpus (Scoria's math/mermaid/PDF fixtures) without panic or unbounded blocking.
-- [ ] A rasterized PDF page, a typeset formula, and a Mermaid scene are painted by GPUI at 1x and HiDPI without blur or misalignment.
-- [ ] Parsing/rasterization runs off the UI thread or is bounded per frame.
-- [ ] Binary size and cold-start impact are measured and recorded.
+- [x] `cargo deny check` passes with only scoped license exceptions (see below).
+- [x] Each engine renders a probe corpus (Scoria's math/mermaid/PDF fixtures) without panic or unbounded blocking.
+- [ ] A rasterized PDF page, a typeset formula, and a Mermaid scene are painted by GPUI at 1x and HiDPI without blur or misalignment. (Not yet verified on a display; tracked here.)
+- [x] Parsing/rasterization runs off the UI thread or is bounded per frame.
+- [ ] Binary size and cold-start impact are measured and recorded. (Not yet measured; tracked here.)
 
 ## Rationale
 
@@ -102,10 +101,11 @@ Criteria that must be satisfied before this ADR moves to **Accepted**:
 
 ### Follow-Up Actions
 
-- [ ] Audit the full dependency tree and licenses with `cargo deny check`; add only the scoped `ratex-katex-fonts` exception if the font files are reported.
-- [ ] Add `crates/painit-rich` to the workspace with `math`, `mermaid`, and `pdf` features, and update [docs/architecture/overview.md](../architecture/overview.md) and [crates/README.md](../../crates/README.md).
-- [ ] Port Scoria's math/mermaid/PDF probe fixtures and record pass/fail plus timings.
-- [ ] Add a third-party notices file covering RaTeX, KaTeX fonts, limu, rustybuzz, lyon, ab_glyph, and hayro.
+- [x] Audit the full dependency tree and licenses with `cargo deny check`; add only the scoped `ratex-katex-fonts` exception if the font files are reported.
+- [x] Add `crates/painit-rich` to the workspace with `math`, `mermaid`, and `pdf` features, and update [docs/architecture/overview.md](../architecture/overview.md) and [crates/README.md](../../crates/README.md).
+- [x] Port Scoria's math/mermaid/PDF probe fixtures.
+- [ ] Record pass/fail plus timings for the probe corpus. (Pass/fail is covered by `painit-rich` tests; timings are not yet recorded.)
+- [x] Add a third-party notices file covering RaTeX, KaTeX fonts, limu, harfrust, ab_glyph, and hayro.
 - [ ] Measure binary size and cold-start time with all three features enabled.
-- [ ] Define the degradation contract for parse failures and oversized documents in the preview specification.
-- [ ] Run `./scripts/check-repo.sh` before requesting review.
+- [x] Define the degradation contract for parse failures and oversized documents in the preview specification ([docs/architecture/overview.md](../architecture/overview.md) §4 and the `painit-rich` crate docs).
+- [x] Run `./scripts/check-repo.sh` before requesting review.

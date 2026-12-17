@@ -288,26 +288,47 @@ impl From<bool> for TabDirty {
     }
 }
 
+/// The current local civil date and time.
+pub(super) fn local_now() -> jiff::civil::DateTime {
+    jiff::Zoned::now().datetime()
+}
+
+/// Adds whole days to a civil date-time, saturating on overflow.
+pub(super) fn add_days(at: jiff::civil::DateTime, days: i64) -> jiff::civil::DateTime {
+    jiff::SignedDuration::try_from_hours(days.saturating_mul(24))
+        .and_then(|span| at.checked_add(span).ok())
+        .unwrap_or(at)
+}
+
+/// Adds whole minutes to a civil date-time, saturating on overflow.
+pub(super) fn add_minutes(at: jiff::civil::DateTime, minutes: i64) -> jiff::civil::DateTime {
+    jiff::SignedDuration::try_from_mins(minutes)
+        .and_then(|span| at.checked_add(span).ok())
+        .unwrap_or(at)
+}
+
 pub(super) fn recovery_time(created_ms: u64) -> String {
-    let millis = i64::try_from(created_ms).unwrap_or(i64::MAX);
-    chrono::DateTime::from_timestamp_millis(millis).map_or_else(
-        || format!("{created_ms} ms"),
+    let Ok(millis) = i64::try_from(created_ms) else {
+        return format!("{created_ms} ms");
+    };
+    jiff::Timestamp::from_millisecond(millis).map_or_else(
+        |_| format!("{created_ms} ms"),
         |at| {
-            at.with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M")
+            at.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M")
                 .to_string()
         },
     )
 }
 
-pub(super) fn stamp_from(at: &chrono::DateTime<chrono::Local>) -> painit_core::templates::Stamp {
+pub(super) fn stamp_from(at: &jiff::civil::DateTime) -> painit_core::templates::Stamp {
     painit_core::templates::Stamp {
         year: i64::from(at.year()),
-        month: at.month(),
-        day: at.day(),
-        hour: at.hour(),
-        minute: at.minute(),
-        second: at.second(),
+        month: u32::try_from(at.month()).unwrap_or_default(),
+        day: u32::try_from(at.day()).unwrap_or_default(),
+        hour: u32::try_from(at.hour()).unwrap_or_default(),
+        minute: u32::try_from(at.minute()).unwrap_or_default(),
+        second: u32::try_from(at.second()).unwrap_or_default(),
     }
 }
 
@@ -642,6 +663,118 @@ pub(super) fn external_kind(path: &std::path::Path) -> Option<ExternalKind> {
     } else {
         None
     }
+}
+
+/// A bookmark resolved into the action its row click performs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum BookmarkTarget {
+    File {
+        path: String,
+        subpath: Option<String>,
+    },
+    Search {
+        query: String,
+    },
+    Url {
+        url: String,
+    },
+    Folder {
+        path: String,
+    },
+    Graph,
+    Invalid(&'static str),
+    Unknown,
+}
+
+/// A URL that is safe to hand to the system browser: `http` or `https`.
+pub(super) fn safe_web_url(url: &str) -> Option<&str> {
+    let trimmed = url.trim();
+    (trimmed.starts_with("https://") || trimmed.starts_with("http://")).then_some(trimmed)
+}
+
+fn bookmark_subpath(subpath: &str) -> Option<String> {
+    let trimmed = subpath.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('#') {
+        Some(trimmed.to_owned())
+    } else {
+        Some(format!("#{trimmed}"))
+    }
+}
+
+/// Resolves a bookmark into its kind-specific action.
+pub(super) fn resolve_bookmark_target(bookmark: &painit_core::Bookmark) -> BookmarkTarget {
+    match bookmark.kind() {
+        "file" => {
+            let raw = bookmark
+                .path()
+                .map(str::trim)
+                .unwrap_or_default()
+                .trim_start_matches('/');
+            let (path, fragment) = match raw.split_once('#') {
+                Some((path, fragment)) => (
+                    path.trim(),
+                    bookmark
+                        .subpath()
+                        .and_then(bookmark_subpath)
+                        .or_else(|| bookmark_subpath(fragment)),
+                ),
+                None => (raw.trim(), bookmark.subpath().and_then(bookmark_subpath)),
+            };
+            if path.is_empty() {
+                return BookmarkTarget::Invalid("Bookmark path is invalid");
+            }
+            BookmarkTarget::File {
+                path: path.to_owned(),
+                subpath: fragment,
+            }
+        }
+        "search" => BookmarkTarget::Search {
+            query: bookmark.query().unwrap_or_default().to_owned(),
+        },
+        "url" => safe_web_url(bookmark.url().unwrap_or_default()).map_or(
+            BookmarkTarget::Invalid("Bookmark URL is invalid"),
+            |url| BookmarkTarget::Url {
+                url: url.to_owned(),
+            },
+        ),
+        "folder" => {
+            let path = bookmark
+                .path()
+                .map(str::trim)
+                .unwrap_or_default()
+                .trim_matches('/')
+                .to_owned();
+            if path.is_empty() {
+                BookmarkTarget::Invalid("Bookmark folder path is invalid")
+            } else {
+                BookmarkTarget::Folder { path }
+            }
+        }
+        "graph" => BookmarkTarget::Graph,
+        _ => BookmarkTarget::Unknown,
+    }
+}
+
+/// One-based line a `#Heading` or `#^block` subpath points to.
+pub(super) fn subpath_line(content: &str, subpath: &str) -> Option<u32> {
+    let trimmed = subpath.trim().trim_start_matches('#');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let document = painit_core::Document::parse(content, "");
+    if let Some(id) = trimmed.strip_prefix('^') {
+        let id = id.trim();
+        return document
+            .block_ids
+            .iter()
+            .find(|block| block.id == id)
+            .map(|block| block.line);
+    }
+    let heading = trimmed.rsplit('#').next().unwrap_or(trimmed).trim();
+    document.find_heading(heading).map(|heading| heading.line)
 }
 
 pub(super) fn remap_folder_entry(

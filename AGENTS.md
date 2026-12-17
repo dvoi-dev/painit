@@ -36,5 +36,4 @@ This file is the entry point for agents and contributors. Each rule lives in exa
 | [`docs/`](docs/README.md) | Rules, architecture, ADRs, user guide |
 | [`docs/roadmap.md`](docs/roadmap.md) | Plain list of features still to come |
 | [`scripts/`](scripts/README.md) | Repository checks |
-| [`vendor/`](vendor/xattr/README.md) | Compatibility shims for upstream breakages (currently unused) |
 | `.github/` | CI, issue forms, PR template, CODEOWNERS, Dependabot |

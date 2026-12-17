@@ -69,4 +69,4 @@ Regardless of the execution runtime chosen below, `painit-core` will define a st
 - [x] Review trade-offs of Options A–D alongside SPEC-0001 and [ADR-0002](0002-desktop-gui-framework-selection.md).
 - [x] Add `crates/painit-plugin-host` to [docs/architecture/overview.md](../architecture/overview.md) and [crates/README.md](../../crates/README.md).
 - [x] Verify transitive license compatibility of `wasmtime` against [deny.toml](../../deny.toml) via `cargo deny check` during Phase 2 bootstrap.
-- [ ] Define initial WIT interface files and capability permission schema during Phase 2/3.
+- [x] Define initial WIT interface files and capability permission schema during Phase 2/3.

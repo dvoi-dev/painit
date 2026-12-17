@@ -23,6 +23,9 @@ decisions, see the [documentation hub](../README.md) and [ADR-0005](../adr/0005-
 | [Canvas](canvas.md) | `.canvas` files, cards, connections, groups, and canvas gestures |
 | [Bases](bases.md) | `.base` files, views, filters, formulas, and editing properties |
 | [PDF](pdf.md) | The PDF viewer, page embeds, zooming, and the outline |
+| [Plugins](plugins.md) | Plugin discovery, declarative themes/keymaps/snippets, Wasm plugins, capabilities, and plugin settings |
+| [Slides](slides.md) | Presenting a note as slides, controls, and shortcuts |
+| [File recovery](file-recovery.md) | Local history snapshots: settings, opening, previewing, restoring, and deleting |
 | [Keyboard shortcuts](hotkeys.md) | Built-in keys, the command catalog, and `.painit/hotkeys.json` overrides |
 
 ## Conventions used here

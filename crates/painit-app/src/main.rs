@@ -1,9 +1,13 @@
 //! Desktop binary entrypoint and composition root for `painit`.
 
+#[cfg(unix)]
+use std::collections::VecDeque;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::Mutex;
 
 use anyhow::Context as _;
 use painit_core::PlatformPaths as _;
@@ -110,20 +114,36 @@ fn run() -> anyhow::Result<()> {
     let (config_dir, backend) = build_backend()?;
 
     #[cfg(unix)]
-    let server = if options.single_instance() {
-        request
-            .vault
-            .as_deref()
-            .map(cli::instance::InstanceServer::start)
-            .transpose()?
-            .flatten()
+    let (requests, vault_listener): (
+        Option<painit_ui::startup::RequestQueue>,
+        Option<painit_ui::startup::VaultListener>,
+    ) = if options.single_instance() {
+        let queue: painit_ui::startup::RequestQueue = Arc::new(Mutex::new(VecDeque::new()));
+        let supervisor = Arc::new(cli::instance::InstanceSupervisor::new(Arc::clone(&queue)));
+        if let Some(vault) = request.vault.as_deref() {
+            supervisor.set_vault(vault)?;
+        }
+        let listener: painit_ui::startup::VaultListener = {
+            let supervisor = Arc::clone(&supervisor);
+            Arc::new(move |vault: &std::path::Path| {
+                if let Err(error) = supervisor.set_vault(vault) {
+                    tracing::warn!(
+                        %error,
+                        vault = %vault.display(),
+                        "could not bind the single-instance listener"
+                    );
+                }
+            })
+        };
+        (Some(queue), Some(listener))
     } else {
-        None
+        (None, None)
     };
-    #[cfg(unix)]
-    let requests = server.as_ref().map(cli::instance::InstanceServer::requests);
     #[cfg(not(unix))]
-    let requests = None;
+    let (requests, vault_listener): (
+        Option<painit_ui::startup::RequestQueue>,
+        Option<painit_ui::startup::VaultListener>,
+    ) = (None, None);
 
     tracing::info!(
         app = metadata.name(),
@@ -138,11 +158,10 @@ fn run() -> anyhow::Result<()> {
     // it a second time through `AppOptions::initial_vault`.
     let app_options = painit_ui::AppOptions {
         initial_vault: None,
+        vault_listener,
     };
     painit_ui::launch_app_with_startup(metadata, backend, app_options, request, requests)
         .context("failed to launch the desktop interface")?;
-    #[cfg(unix)]
-    drop(server);
     Ok(())
 }
 

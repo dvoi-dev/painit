@@ -77,8 +77,8 @@ Enter and Tab understand Markdown structure:
 - `Tab` and `Shift+Tab` indent and outdent the selected lines.
 - `tabSize`, `useTab`, `smartIndentList`, `autoPairBrackets`, and
   `autoPairMarkdown` in `app.json` change the details.
-- Pasting HTML can be converted to Markdown when `autoConvertHtml` is on and
-  the clipboard offers both flavours.
+- HTML-to-Markdown conversion for pasted HTML (`autoConvertHtml`) is not
+  implemented yet; the editor pastes the clipboard's text.
 
 Undo and redo are grouped by edit, so a command or a multi-character insertion
 is one step (`Mod+Z`, `Mod+Shift+Z`, or `Mod+Y`).

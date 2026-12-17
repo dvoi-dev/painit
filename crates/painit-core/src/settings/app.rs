@@ -236,6 +236,19 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    /// The indentation string derived from `useTab` and `tabSize`.
+    ///
+    /// `useTab` selects a literal tab; otherwise `tabSize` spaces are used,
+    /// defaulting to four when the document omits both keys.
+    #[must_use]
+    pub fn editor_indent(&self) -> String {
+        if self.use_tab == Some(true) {
+            return "\t".to_owned();
+        }
+        let width = self.tab_size.map_or(4, |size| size.clamp(1, 8));
+        " ".repeat(usize::from(width))
+    }
+
     /// The Excluded files rules, none when the key is missing or `null`.
     #[must_use]
     pub fn ignore_filters(&self) -> &[String] {

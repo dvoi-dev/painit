@@ -232,17 +232,11 @@ impl WorkspaceView {
         bookmark: &painit_core::Bookmark,
         cx: &mut Context<Self>,
     ) {
-        match bookmark.kind() {
-            "file" => {
-                let Some(path) = bookmark.path().and_then(|path| NotePath::parse(path).ok()) else {
-                    self.status = "Bookmark path is invalid".to_owned();
-                    cx.notify();
-                    return;
-                };
-                self.open_note(NoteId::from_path(&path), cx);
+        match resolve_bookmark_target(bookmark) {
+            BookmarkTarget::File { path, subpath } => {
+                self.open_bookmark_file(&path, subpath.as_deref(), cx);
             }
-            "search" => {
-                let query = bookmark.query().unwrap_or_default().to_owned();
+            BookmarkTarget::Search { query } => {
                 self.search_input
                     .update(cx, |input, cx| input.load_content(query.clone(), cx));
                 self.search_query = query;
@@ -251,19 +245,70 @@ impl WorkspaceView {
                 self.pending_focus = Some(FocusTarget::Search);
                 cx.notify();
             }
-            "url" => {
-                self.status = format!("Bookmarked URL: {}", bookmark.url().unwrap_or_default());
+            BookmarkTarget::Url { url } => {
+                cx.open_url(&url);
+                self.status = format!("Opening {url}");
                 cx.notify();
             }
-            "folder" => {
-                self.status = format!("Bookmarked folder: {}", bookmark.path().unwrap_or_default());
+            BookmarkTarget::Folder { path } => {
+                self.expand_folder_and_ancestors(&path);
+                self.sidebar_tab = SidebarTab::Files;
+                self.left_visible = true;
+                self.pending_focus = Some(FocusTarget::FileTree);
+                self.status = format!("Opened folder {path}");
                 cx.notify();
             }
-            "graph" => {
-                self.status = "Graph view is not available yet".to_owned();
+            BookmarkTarget::Graph => self.open_graph(cx),
+            BookmarkTarget::Invalid(message) => {
+                self.status = message.to_owned();
                 cx.notify();
             }
-            _ => {}
+            BookmarkTarget::Unknown => {}
         }
+    }
+
+    /// Opens a `file` bookmark: a Markdown note (optionally at a `#subpath`)
+    /// or a non-Markdown vault file such as a canvas, base, or PDF.
+    fn open_bookmark_file(&mut self, path: &str, subpath: Option<&str>, cx: &mut Context<Self>) {
+        if external_kind(std::path::Path::new(path)).is_some() {
+            let full = subpath.map_or_else(|| path.to_owned(), |sub| format!("{path}{sub}"));
+            self.open_external(PathBuf::from(full), cx);
+            return;
+        }
+        let Ok(note_path) = NotePath::parse(path) else {
+            self.status = "Bookmark path is invalid".to_owned();
+            cx.notify();
+            return;
+        };
+        let note = NoteId::from_path(&note_path);
+        if !self
+            .session
+            .index()
+            .is_some_and(|index| index.contains(&note))
+        {
+            self.status = format!("No note found for {path}");
+            cx.notify();
+            return;
+        }
+        self.open_note(note.clone(), cx);
+        if let Some(subpath) = subpath
+            && self.loaded_note.as_ref() == Some(&note)
+        {
+            self.jump_to_subpath(subpath, cx);
+        }
+    }
+
+    /// Moves the caret to the heading or block a `#subpath` names.
+    fn jump_to_subpath(&mut self, subpath: &str, cx: &mut Context<Self>) {
+        let content = self.editor.read(cx).content().to_owned();
+        let Some(line) = subpath_line(&content, subpath) else {
+            self.status = format!("Subpath not found: {subpath}");
+            cx.notify();
+            return;
+        };
+        self.editor.update(cx, |editor, cx| {
+            editor.set_cursor_position(painit_core::CursorPosition { line, column: 1 }, cx);
+        });
+        cx.notify();
     }
 }
