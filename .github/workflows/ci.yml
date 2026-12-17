@@ -133,9 +133,15 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo test --profile ci --workspace --doc
 
-      # Container action: only runs on Linux runners.
-      - name: Run cargo-deny check
-        if: runner.os == 'Linux'
-        uses: EmbarkStudios/cargo-deny-action@v2
+      # Prebuilt binary on the runner instead of EmbarkStudios/cargo-deny-action:
+      # that action builds a Docker image (about 25 s) and then lets rustup
+      # download a whole Rust toolchain inside the container, because of
+      # rust-toolchain.toml (another 20 s). `--all-features` is the action's
+      # default, so the check itself is unchanged.
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
         with:
-          command: check
+          tool: cargo-deny
+
+      - name: Run cargo-deny check
+        run: cargo deny --all-features check
