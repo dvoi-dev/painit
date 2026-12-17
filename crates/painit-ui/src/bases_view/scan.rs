@@ -39,7 +39,7 @@ pub(super) fn build_table(
     let env = Env {
         files,
         base_file,
-        now: Local::now().naive_local(),
+        now: jiff::Zoned::now().datetime(),
     };
     Some(build(base, view_ix, &env))
 }
@@ -243,17 +243,22 @@ fn created(metadata: &std::fs::Metadata) -> Option<DateValue> {
         .created()
         .ok()
         .or_else(|| metadata.modified().ok())
-        .map(|time| DateValue {
-            at: DateTime::<Local>::from(time).naive_local(),
+        .and_then(|time| jiff::Zoned::try_from(time).ok())
+        .map(|zoned| DateValue {
+            at: zoned.datetime(),
             has_time: true,
         })
 }
 
 fn modified(metadata: &std::fs::Metadata) -> Option<DateValue> {
-    metadata.modified().ok().map(|time| DateValue {
-        at: DateTime::<Local>::from(time).naive_local(),
-        has_time: true,
-    })
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| jiff::Zoned::try_from(time).ok())
+        .map(|zoned| DateValue {
+            at: zoned.datetime(),
+            has_time: true,
+        })
 }
 
 pub(super) fn relative(path: &Path, root: &Path) -> String {

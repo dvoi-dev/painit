@@ -56,15 +56,29 @@ pub(crate) fn fonts() -> Option<&'static Fonts> {
     FONTS.get()
 }
 
-/// Measures with rustybuzz over the faces, memoised per run.
+/// One font face parsed by `HarfRust`, with its shaping cache.
+struct ShapeFace {
+    font: harfrust::FontRef<'static>,
+    data: harfrust::ShaperData,
+}
+
+impl ShapeFace {
+    fn from_bytes(bytes: &'static [u8]) -> Option<Self> {
+        let font = harfrust::FontRef::new(bytes).ok()?;
+        let data = harfrust::ShaperData::new(&font);
+        Some(Self { font, data })
+    }
+}
+
+/// Measures with `HarfRust` over the faces, memoised per run.
 pub(crate) struct Shaper {
-    faces: [Option<rustybuzz::Face<'static>>; 5],
+    faces: [Option<ShapeFace>; 5],
     memo: RefCell<HashMap<(String, u8, u64), f64>>,
 }
 
 impl Shaper {
     pub(crate) fn new(f: &Fonts) -> Shaper {
-        let face = |b: Option<&'static [u8]>| b.and_then(|b| rustybuzz::Face::from_slice(b, 0));
+        let face = |b: Option<&'static [u8]>| b.and_then(ShapeFace::from_bytes);
         Shaper {
             faces: [
                 face(Some(f.regular)),
@@ -77,7 +91,7 @@ impl Shaper {
         }
     }
 
-    fn face(&self, f: Face) -> Option<&rustybuzz::Face<'static>> {
+    fn face(&self, f: Face) -> Option<&ShapeFace> {
         let i = if f.contains(Face::MONO) {
             4
         } else {
@@ -102,15 +116,21 @@ impl Shaper {
         let Some(face) = self.face(f) else {
             return 0.0;
         };
-        let mut buf = rustybuzz::UnicodeBuffer::new();
+        let shaper = face.data.shaper(&face.font).build();
+        let mut buf = harfrust::UnicodeBuffer::new();
         buf.push_str(s);
-        let glyphs = rustybuzz::shape(face, &[], buf);
+        buf.guess_segment_properties();
+        let glyphs = shaper.shape(buf, harfrust::ShapeOptions::new());
         let units = glyphs
             .glyph_positions()
             .iter()
             .fold(0_i64, |sum, p| sum.saturating_add(i64::from(p.x_advance)));
         let units = units.clamp(0, i64::from(i32::MAX));
-        f64::from(i32::try_from(units).unwrap_or(i32::MAX)) / f64::from(face.units_per_em())
+        let units_per_em = shaper.units_per_em();
+        if units_per_em <= 0 {
+            return 0.0;
+        }
+        f64::from(i32::try_from(units).unwrap_or(i32::MAX)) / f64::from(units_per_em)
     }
 }
 

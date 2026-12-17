@@ -59,7 +59,9 @@
 //!
 //! Everything marked `unprobed` below is a reading the run did not settle.
 
-use chrono::{Datelike, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Timelike};
+use jiff::civil::{Date, DateTime, Time};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Span};
 
 use crate::bases::eval::{EvalResult, Evaluator};
 use crate::bases::expr::Expr;
@@ -74,7 +76,7 @@ const MS_DAY: f64 = 86_400_000.0;
 const MS_WEEK: f64 = 604_800_000.0;
 
 /// The Gregorian mean month, used only where the calendar walk cannot reach —
-/// a month count no `NaiveDateTime` can hold. Nothing a vault contains gets
+/// a month count no `DateTime` can hold. Nothing a vault contains gets
 /// there.
 const MS_MONTH_FALLBACK: f64 = 2_629_746_000.0;
 
@@ -92,7 +94,7 @@ pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) 
         "date" => {
             arity(name, args, 0, 0)?;
             Ok(Value::Date(DateValue {
-                at: date.at.date().and_time(NaiveTime::MIN),
+                at: date.at.date().to_datetime(Time::MIN),
                 has_time: false,
             }))
         }
@@ -160,13 +162,13 @@ fn date_property(date: &DateValue, name: &str) -> Option<f64> {
         "hour" => f64::from(at.hour()),
         "minute" => f64::from(at.minute()),
         "second" => f64::from(at.second()),
-        "millisecond" => f64::from(at.nanosecond() / 1_000_000),
+        "millisecond" => f64::from(at.subsec_nanosecond() / 1_000_000),
         // `unprobed`: the run lists `timestamp` in the completion set but
         // never read one. Epoch milliseconds is what the neighbouring
         // `millisecond` makes of it, and the civil time is read as UTC —
         // the crate knows no zone, so a real Obsidian would differ by the
         // viewer's offset.
-        "timestamp" => at.and_utc().timestamp_millis() as f64,
+        "timestamp" => timestamp_millis(at) as f64,
         _ => return None,
     })
 }
@@ -206,10 +208,10 @@ pub fn parse_date(s: &str) -> Option<DateValue> {
         return None;
     }
     let (head, mut rest) = text.split_at(10);
-    let date = NaiveDate::parse_from_str(head, "%Y-%m-%d").ok()?;
+    let date = head.parse::<Date>().ok()?;
     if rest.is_empty() {
         return Some(DateValue {
-            at: date.and_time(NaiveTime::MIN),
+            at: date.to_datetime(Time::MIN),
             has_time: false,
         });
     }
@@ -221,14 +223,12 @@ pub fn parse_date(s: &str) -> Option<DateValue> {
     }
     rest = &rest[1..];
     let (time, tail) = split_zone(rest);
-    let parsed = NaiveTime::parse_from_str(time, "%H:%M:%S%.f")
-        .or_else(|_| NaiveTime::parse_from_str(time, "%H:%M"))
-        .ok()?;
+    let parsed = time.parse::<Time>().ok()?;
     if !tail.is_empty() && !is_zone(tail) {
         return None;
     }
     Some(DateValue {
-        at: date.and_time(parsed),
+        at: date.to_datetime(parsed),
         has_time: true,
     })
 }
@@ -403,7 +403,7 @@ fn humanize_millis(ms: f64) -> String {
 ///
 /// `unprobed`: the future wording. "in X" is the other half of the same
 /// phrasing and is what is used here.
-pub fn relative(date: &DateValue, now: NaiveDateTime) -> String {
+pub fn relative(date: &DateValue, now: DateTime) -> String {
     let delta = millis_between(now, date.at);
     let text = humanize_millis(delta.abs());
     if delta > 0.0 {
@@ -541,11 +541,11 @@ impl TimePresence {
 
 /// A civil date-time from the host's clock. `now()` has a time and `today()`
 /// does not; `today()` is midnight.
-pub fn now_of(ctx_now: NaiveDateTime, presence: TimePresence) -> DateValue {
+pub fn now_of(ctx_now: DateTime, presence: TimePresence) -> DateValue {
     let at = if presence.has_time() {
         ctx_now
     } else {
-        ctx_now.date().and_time(NaiveTime::MIN)
+        ctx_now.date().to_datetime(Time::MIN)
     };
     DateValue {
         at,
@@ -555,38 +555,45 @@ pub fn now_of(ctx_now: NaiveDateTime, presence: TimePresence) -> DateValue {
 
 // --- the calendar -----------------------------------------------------------
 
-fn epoch() -> NaiveDateTime {
-    NaiveDate::from_ymd_opt(1970, 1, 1)
-        .unwrap_or(NaiveDate::MIN)
-        .and_time(NaiveTime::MIN)
+fn epoch() -> DateTime {
+    Date::new(1970, 1, 1)
+        .unwrap_or(Date::MIN)
+        .to_datetime(Time::MIN)
 }
 
-fn millis_between(from: NaiveDateTime, to: NaiveDateTime) -> f64 {
-    (to - from).num_milliseconds() as f64
+/// The civil instant read as UTC, as seconds since the Unix epoch.
+fn timestamp_seconds(at: DateTime) -> i64 {
+    at.to_zoned(TimeZone::UTC)
+        .map_or(0, |zoned| zoned.timestamp().as_second())
 }
 
-fn add_millis(at: NaiveDateTime, ms: f64) -> NaiveDateTime {
+/// The civil instant read as UTC, as milliseconds since the Unix epoch.
+fn timestamp_millis(at: DateTime) -> i64 {
+    at.to_zoned(TimeZone::UTC)
+        .map_or(0, |zoned| zoned.timestamp().as_millisecond())
+}
+
+fn millis_between(from: DateTime, to: DateTime) -> f64 {
+    to.duration_since(from).as_millis_f64().trunc()
+}
+
+fn add_millis(at: DateTime, ms: f64) -> DateTime {
     if !ms.is_finite() {
         return at;
     }
-    TimeDelta::try_milliseconds(crate::bases::num::to_i64(ms.round()))
-        .and_then(|delta| at.checked_add_signed(delta))
-        .unwrap_or(at)
+    let delta = SignedDuration::from_millis(crate::bases::num::to_i64(ms.round()));
+    at.checked_add(delta).unwrap_or(at)
 }
 
-fn add_months_i(at: NaiveDateTime, n: i64) -> Option<NaiveDateTime> {
-    let step = u32::try_from(n.unsigned_abs()).ok()?;
-    if n >= 0 {
-        at.checked_add_months(Months::new(step))
-    } else {
-        at.checked_sub_months(Months::new(step))
-    }
+fn add_months_i(at: DateTime, n: i64) -> Option<DateTime> {
+    let span = Span::new().try_months(n).ok()?;
+    at.checked_add(span).ok()
 }
 
 /// A whole number of calendar months, plus a fraction of the month the result
 /// lands in. Obsidian's own durations only ever carry whole months, so the
 /// fraction is `unprobed`; this is the continuous extension of the whole case.
-fn add_months_fractional(at: NaiveDateTime, months: f64) -> NaiveDateTime {
+fn add_months_fractional(at: DateTime, months: f64) -> DateTime {
     if months == 0.0 || !months.is_finite() {
         return at;
     }
@@ -603,11 +610,13 @@ fn add_months_fractional(at: NaiveDateTime, months: f64) -> NaiveDateTime {
 }
 
 /// The first instant of the month `at` falls in.
-fn month_start(at: NaiveDateTime) -> NaiveDateTime {
+fn month_start(at: DateTime) -> DateTime {
     at.date()
-        .with_day(1)
+        .with()
+        .day(1)
+        .build()
         .unwrap_or(at.date())
-        .and_time(NaiveTime::MIN)
+        .to_datetime(Time::MIN)
 }
 
 /// Milliseconds as fractional calendar months, laid out from the epoch. See
@@ -619,9 +628,8 @@ fn months_of_millis(ms: f64) -> f64 {
     }
     let whole = ms.floor();
     let frac = ms - whole;
-    let Some(at) = TimeDelta::try_milliseconds(crate::bases::num::to_i64(whole))
-        .and_then(|delta| epoch().checked_add_signed(delta))
-    else {
+    let delta = SignedDuration::from_millis(crate::bases::num::to_i64(whole));
+    let Some(at) = epoch().checked_add(delta).ok() else {
         return ms / MS_MONTH_FALLBACK;
     };
     let start = month_start(at);
@@ -629,7 +637,7 @@ fn months_of_millis(ms: f64) -> f64 {
         return ms / MS_MONTH_FALLBACK;
     };
     let span = millis_between(start, next);
-    let n = i64::from(at.year() - 1970) * 12 + i64::from(at.month()) - 1;
+    let n = (i64::from(at.year()) - 1970) * 12 + i64::from(at.month()) - 1;
     n as f64 + (millis_between(start, at) + frac) / span
 }
 
@@ -755,33 +763,35 @@ fn localized(token: &str) -> Option<&'static str> {
 
 fn token_value(date: &DateValue, token: &str) -> String {
     let at = date.at;
+    let iso_week = at.date().iso_week_date();
+    let month_index = crate::bases::num::usize_from_i64(i64::from(at.month()) - 1);
+    let weekday_index = usize::try_from(at.weekday().to_sunday_zero_offset()).unwrap_or(0);
     let hour12 = match at.hour() % 12 {
         0 => 12,
         h => h,
     };
-    let weekday = at.weekday().num_days_from_sunday();
     match token {
         "YYYY" => format!("{:04}", at.year()),
         "YY" => format!("{:02}", at.year().rem_euclid(100)),
         "Y" => at.year().to_string(),
-        "Q" => at.month().div_ceil(3).to_string(),
-        "MMMM" => MONTHS_LONG[at.month0() as usize].to_string(),
-        "MMM" => MONTHS_LONG[at.month0() as usize][..3].to_string(),
+        "Q" => (((i16::from(at.month()) - 1) / 3) + 1).to_string(),
+        "MMMM" => MONTHS_LONG[month_index].to_string(),
+        "MMM" => MONTHS_LONG[month_index][..3].to_string(),
         "MM" => format!("{:02}", at.month()),
         "M" => at.month().to_string(),
-        "DDDD" => format!("{:03}", at.ordinal()),
-        "DDD" => at.ordinal().to_string(),
+        "DDDD" => format!("{:03}", at.day_of_year()),
+        "DDD" => at.day_of_year().to_string(),
         "DD" => format!("{:02}", at.day()),
         "Do" => ordinal(at.day()),
         "D" => at.day().to_string(),
-        "dddd" => DAYS_LONG[weekday as usize].to_string(),
-        "ddd" => DAYS_LONG[weekday as usize][..3].to_string(),
-        "dd" => DAYS_LONG[weekday as usize][..2].to_string(),
-        "d" | "e" => weekday.to_string(),
-        "E" => at.weekday().number_from_monday().to_string(),
-        "WW" => format!("{:02}", at.iso_week().week()),
-        "W" => at.iso_week().week().to_string(),
-        "GGGG" => format!("{:04}", at.iso_week().year()),
+        "dddd" => DAYS_LONG[weekday_index].to_string(),
+        "ddd" => DAYS_LONG[weekday_index][..3].to_string(),
+        "dd" => DAYS_LONG[weekday_index][..2].to_string(),
+        "d" | "e" => at.weekday().to_sunday_zero_offset().to_string(),
+        "E" => at.weekday().to_monday_one_offset().to_string(),
+        "WW" => format!("{:02}", iso_week.week()),
+        "W" => iso_week.week().to_string(),
+        "GGGG" => format!("{:04}", iso_week.year()),
         "ww" => format!("{:02}", locale_week(at.date()).0),
         "w" => locale_week(at.date()).0.to_string(),
         "gggg" => format!("{:04}", locale_week(at.date()).1),
@@ -795,14 +805,14 @@ fn token_value(date: &DateValue, token: &str) -> String {
         "m" => at.minute().to_string(),
         "ss" => format!("{:02}", at.second()),
         "s" => at.second().to_string(),
-        "SSSS" => format!("{:03}0", at.nanosecond() / 1_000_000),
-        "SSS" => format!("{:03}", at.nanosecond() / 1_000_000),
-        "SS" => format!("{:02}", at.nanosecond() / 10_000_000),
-        "S" => (at.nanosecond() / 100_000_000).to_string(),
+        "SSSS" => format!("{:03}0", at.subsec_nanosecond() / 1_000_000),
+        "SSS" => format!("{:03}", at.subsec_nanosecond() / 1_000_000),
+        "SS" => format!("{:02}", at.subsec_nanosecond() / 10_000_000),
+        "S" => (at.subsec_nanosecond() / 100_000_000).to_string(),
         "A" => (if at.hour() < 12 { "AM" } else { "PM" }).to_string(),
         "a" => (if at.hour() < 12 { "am" } else { "pm" }).to_string(),
-        "X" => at.and_utc().timestamp().to_string(),
-        "x" => at.and_utc().timestamp_millis().to_string(),
+        "X" => timestamp_seconds(at).to_string(),
+        "x" => timestamp_millis(at).to_string(),
         "ZZ" => "+0000".to_string(),
         "Z" => "+00:00".to_string(),
         other => other.to_string(),
@@ -810,12 +820,12 @@ fn token_value(date: &DateValue, token: &str) -> String {
 }
 
 /// Moment's clock hour, 1 through 24.
-fn hour24(hour: u32) -> u32 {
+fn hour24(hour: i8) -> i8 {
     if hour == 0 { 24 } else { hour }
 }
 
 /// Moment's `Do` token for a day of the month: 1st, 2nd, 3rd, 4th…
-fn ordinal(day: u32) -> String {
+fn ordinal(day: i8) -> String {
     let suffix = match (day % 10, day % 100) {
         (1, 1 | 21 | 31) => "st",
         (2, 2 | 22) => "nd",
@@ -827,25 +837,26 @@ fn ordinal(day: u32) -> String {
 
 /// The English locale's week number and week-year: weeks start on Sunday and
 /// week 1 is the week containing January 1.
-fn locale_week(date: NaiveDate) -> (u32, i32) {
+fn locale_week(date: Date) -> (u32, i16) {
     let year = date.year();
     if let Some(start) = week_one_start(year + 1) {
         if date >= start {
-            let weeks = (date - start).num_days() / 7;
+            let weeks = date.duration_since(start).as_secs() / 86_400 / 7;
             return (crate::bases::num::u32_from_i64(weeks + 1), year + 1);
         }
     }
     match week_one_start(year) {
         Some(start) if date >= start => {
-            let weeks = (date - start).num_days() / 7;
+            let weeks = date.duration_since(start).as_secs() / 86_400 / 7;
             (crate::bases::num::u32_from_i64(weeks + 1), year)
         }
         _ => (1, year),
     }
 }
 
-fn week_one_start(year: i32) -> Option<NaiveDate> {
-    let jan1 = NaiveDate::from_ymd_opt(year, 1, 1)?;
-    let back = i64::from(jan1.weekday().num_days_from_sunday());
-    jan1.checked_sub_signed(TimeDelta::try_days(back)?)
+fn week_one_start(year: i16) -> Option<Date> {
+    let jan1 = Date::new(year, 1, 1).ok()?;
+    let back = i64::from(jan1.weekday().to_sunday_zero_offset());
+    let span = Span::new().try_days(-back).ok()?;
+    jan1.checked_add(span).ok()
 }

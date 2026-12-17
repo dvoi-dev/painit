@@ -6,18 +6,134 @@ use super::editor_menu::{
     EditorMenuContext, LinkActionContext, TableContext, clamp_submenu_position,
     estimate_editor_menu_height, link_action_context,
 };
-use super::helpers::{fuzzy_score, looks_like_date, natural_cmp};
+use super::helpers::{
+    BookmarkTarget, fuzzy_score, looks_like_date, natural_cmp, resolve_bookmark_target,
+    safe_web_url, subpath_line,
+};
+use super::keybinding_actions::{SuggestionStep, editor_fallback_action, editor_vertical_action};
 
 use super::{
     CoreCommand, DialogMode, ExternalKind, FileTreeCacheKey, FileTreeRow, FileTreeStep,
     FocusTarget, IndexCacheKey, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, NoteId, NotePath, Overlay,
     PaletteAction, PaletteCacheKey, PaletteEntry, PaletteMode, SearchCacheKey, SidebarEdge,
-    VaultCacheKey, build_file_tree_rows, clamp_context_menu_position, clamp_sidebar_width,
-    collect_preview_notes, core_command_for, external_kind, focus_target_for_view,
-    has_markdown_extension, is_hidden_vault_path, overlay_focus_target, plugin_panel_epoch_matches,
-    prune_plugin_input_maps, rank_command_entries, resized_sidebar_width, resolve_file_selection,
-    resolve_inline_folder_target, step_list_selection,
+    SuggestAcceptKind, VaultCacheKey, build_file_tree_rows, clamp_context_menu_position,
+    clamp_sidebar_width, collect_preview_notes, core_command_for, external_kind,
+    focus_target_for_view, has_markdown_extension, is_hidden_vault_path, overlay_focus_target,
+    plugin_panel_epoch_matches, prune_plugin_input_maps, rank_command_entries,
+    resized_sidebar_width, resolve_file_selection, resolve_inline_folder_target,
+    step_list_selection,
 };
+
+#[test]
+fn inactive_suggestion_keys_dispatch_real_editor_actions() {
+    use crate::text_area::{InsertNewline, InsertTab, MoveDown, MoveUp};
+
+    assert!(editor_fallback_action(SuggestAcceptKind::Whole).partial_eq(&InsertNewline));
+    assert!(editor_fallback_action(SuggestAcceptKind::Typed).partial_eq(&InsertNewline));
+    assert!(editor_fallback_action(SuggestAcceptKind::Inside).partial_eq(&InsertTab));
+    assert!(editor_vertical_action(SuggestionStep::Up).partial_eq(&MoveUp));
+    assert!(editor_vertical_action(SuggestionStep::Down).partial_eq(&MoveDown));
+}
+
+#[test]
+fn app_editor_options_include_chrome_live_preview_and_folds() {
+    use super::vault_actions::EditorOptions;
+    use painit_core::settings::AppConfig;
+
+    let app = AppConfig {
+        use_tab: Some(true),
+        vim_mode: Some(true),
+        auto_pair_brackets: Some(false),
+        show_line_number: Some(true),
+        show_indent_guide: Some(false),
+        right_to_left: Some(true),
+        live_preview: Some(false),
+        fold_heading: Some(false),
+        fold_indent: Some(false),
+        ..AppConfig::default()
+    };
+    let options = EditorOptions::from_app(Some(&app));
+    assert_eq!(options.indent, "\t");
+    assert!(options.vim);
+    assert!(!options.pairing.brackets);
+    assert!(options.pairing.markdown);
+    assert!(options.chrome.line_numbers);
+    assert!(!options.chrome.indent_guides);
+    assert!(options.chrome.right_to_left);
+    assert!(!options.live_preview);
+    assert!(!options.folds.headings);
+    assert!(!options.folds.lists);
+
+    let defaults = EditorOptions::from_app(None);
+    assert_eq!(defaults.indent, "    ");
+    assert!(!defaults.live_preview);
+    assert!(defaults.pairing.brackets && defaults.pairing.markdown);
+    assert!(defaults.folds.headings && defaults.folds.lists);
+}
+
+#[test]
+fn bookmarks_resolve_every_kind_to_an_open_action() {
+    use painit_core::Bookmark;
+
+    assert_eq!(
+        resolve_bookmark_target(&Bookmark::file("Notes/Plan.md", Some("#Goals"), None, 1)),
+        BookmarkTarget::File {
+            path: "Notes/Plan.md".into(),
+            subpath: Some("#Goals".into()),
+        }
+    );
+    assert_eq!(
+        resolve_bookmark_target(&Bookmark::file("Notes/Plan.md#Goals", None, None, 1)),
+        BookmarkTarget::File {
+            path: "Notes/Plan.md".into(),
+            subpath: Some("#Goals".into()),
+        }
+    );
+    assert_eq!(
+        resolve_bookmark_target(&Bookmark::file("Board.canvas", None, None, 1)),
+        BookmarkTarget::File {
+            path: "Board.canvas".into(),
+            subpath: None,
+        }
+    );
+    assert_eq!(
+        resolve_bookmark_target(&Bookmark::website("https://example.com", None, 1)),
+        BookmarkTarget::Url {
+            url: "https://example.com".into(),
+        }
+    );
+    assert_eq!(
+        resolve_bookmark_target(&Bookmark::website("javascript:alert(1)", None, 1)),
+        BookmarkTarget::Invalid("Bookmark URL is invalid")
+    );
+    assert_eq!(
+        resolve_bookmark_target(&Bookmark::folder("sub/dir", None, 1)),
+        BookmarkTarget::Folder {
+            path: "sub/dir".into(),
+        }
+    );
+    assert_eq!(
+        resolve_bookmark_target(&Bookmark::graph("Graph", serde_json::json!({}), 1)),
+        BookmarkTarget::Graph
+    );
+    assert_eq!(
+        resolve_bookmark_target(&Bookmark::search("tag:p", None, 1)),
+        BookmarkTarget::Search {
+            query: "tag:p".into(),
+        }
+    );
+    assert!(safe_web_url("file:///etc/passwd").is_none());
+}
+
+#[test]
+fn subpaths_resolve_to_heading_and_block_lines() {
+    let content = "# Title\n\nBody\n\n## Goals\n\ntext ^blk\n";
+    assert_eq!(subpath_line(content, "#Goals"), Some(5));
+    assert_eq!(subpath_line(content, "#Title#Goals"), Some(5));
+    assert_eq!(subpath_line(content, "#^blk"), Some(7));
+    assert_eq!(subpath_line(content, "#Missing"), None);
+    assert_eq!(subpath_line(content, "#"), None);
+}
 
 #[test]
 fn fuzzy_matching_prefers_prefix_and_consecutive_runs() {

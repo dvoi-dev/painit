@@ -1026,18 +1026,8 @@ impl WorkspaceView {
         app: &painit_core::settings::AppConfig,
         cx: &mut Context<Self>,
     ) {
-        let indent = if app.use_tab == Some(true) {
-            "\t".to_owned()
-        } else {
-            " ".repeat(usize::from(app.tab_size.unwrap_or(4).clamp(1, 8)))
-        };
-        let vim = app.vim_mode.unwrap_or(false);
-        let pairing = Self::editor_pairing(app);
-        self.editor.update(cx, |area, cx| {
-            area.set_indent(indent, cx);
-            area.set_vim_enabled(vim, cx);
-            area.set_auto_pair(pairing, cx);
-        });
+        let options = super::vault_actions::EditorOptions::from_app(Some(app));
+        self.editor.update(cx, |area, cx| options.apply(area, cx));
     }
 
     pub(super) fn set_core_plugin(&mut self, id: &str, state: OnOff, cx: &mut Context<Self>) {

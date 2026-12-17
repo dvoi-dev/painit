@@ -8,8 +8,8 @@
 
 use std::sync::Arc;
 
-use chrono::NaiveDateTime;
 use indexmap::IndexMap;
+use jiff::civil::DateTime;
 
 use crate::bases::value::{FileData, Value};
 
@@ -30,7 +30,7 @@ pub trait Context {
     fn lookup_file(&self, path: &str) -> Option<Arc<FileData>>;
 
     /// `now()`. Injectable so a test is not a clock race.
-    fn now(&self) -> NaiveDateTime;
+    fn now(&self) -> DateTime;
 
     /// `random()`.
     fn random(&self) -> f64 {
@@ -92,7 +92,7 @@ pub struct SimpleContext {
     pub base_file: Option<Arc<FileData>>,
     pub formulas: IndexMap<String, String>,
     pub files: Vec<Arc<FileData>>,
-    pub now: Option<NaiveDateTime>,
+    pub now: Option<DateTime>,
     pub random: f64,
 }
 
@@ -106,7 +106,7 @@ impl SimpleContext {
         self
     }
 
-    pub fn with_now(mut self, now: NaiveDateTime) -> SimpleContext {
+    pub fn with_now(mut self, now: DateTime) -> SimpleContext {
         self.now = Some(now);
         self
     }
@@ -159,9 +159,8 @@ impl Context for SimpleContext {
             })
     }
 
-    fn now(&self) -> NaiveDateTime {
-        self.now
-            .unwrap_or_else(|| chrono::Local::now().naive_local())
+    fn now(&self) -> DateTime {
+        self.now.unwrap_or_else(|| jiff::Zoned::now().datetime())
     }
 
     fn random(&self) -> f64 {

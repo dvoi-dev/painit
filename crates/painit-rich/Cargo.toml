@@ -11,13 +11,13 @@ repository.workspace = true
 [dependencies]
 ab_glyph = { workspace = true, optional = true }
 hayro = { workspace = true, optional = true }
+harfrust = { workspace = true, optional = true }
 limu = { workspace = true, optional = true }
 ratex-font = { workspace = true, optional = true }
 ratex-katex-fonts = { workspace = true, optional = true }
 ratex-layout = { workspace = true, optional = true }
 ratex-parser = { workspace = true, optional = true }
 ratex-types = { workspace = true, optional = true }
-rustybuzz = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [features]
@@ -32,9 +32,9 @@ math = [
     "dep:ratex-parser",
     "dep:ratex-types",
 ]
-# Mermaid fences: limu lays the diagram out and rustybuzz measures its
+# Mermaid fences: limu lays the diagram out and HarfRust measures its
 # labels in the bundled Inter faces. See ADR-0005.
-mermaid = ["dep:limu", "dep:rustybuzz"]
+mermaid = ["dep:limu", "dep:harfrust"]
 # `![[document.pdf]]` rasterized by hayro. Dependencies are added with the
 # module.
 pdf = ["dep:hayro"]

@@ -14,15 +14,11 @@
 use crate::bases::context::SimpleContext;
 use crate::bases::eval::eval_str;
 use crate::bases::value::{DateValue, FileData, LinkValue, Value};
-use chrono::NaiveDate;
 use indexmap::IndexMap;
 
 fn ctx() -> SimpleContext {
     let when = DateValue {
-        at: NaiveDate::from_ymd_opt(2026, 1, 2)
-            .unwrap()
-            .and_hms_opt(0, 0, 0)
-            .unwrap(),
+        at: jiff::civil::date(2026, 1, 2).at(0, 0, 0, 0),
         has_time: false,
     };
     let mut properties: IndexMap<String, Value> = IndexMap::new();
@@ -69,12 +65,7 @@ fn ctx() -> SimpleContext {
         .with_file(scoria.clone())
         .with_vault_file(scoria)
         .with_vault_file(pumice)
-        .with_now(
-            NaiveDate::from_ymd_opt(2026, 10, 25)
-                .unwrap()
-                .and_hms_opt(15, 28, 50)
-                .unwrap(),
-        );
+        .with_now(jiff::civil::date(2026, 10, 25).at(15, 28, 50, 0));
     ctx.random = 0.11417541285520261;
     ctx
 }

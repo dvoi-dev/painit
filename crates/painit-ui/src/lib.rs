@@ -177,11 +177,16 @@ pub fn launch_app_with_startup(
             };
 
             let initial_vault = options.initial_vault.clone();
+            let vault_listener = options.vault_listener.clone();
             cx.spawn(async move |cx| {
                 let result = cx
                     .open_window(window_options, move |window, cx| {
                         window.set_window_title(title);
-                        let view = cx.new(|cx| WorkspaceView::new(cx, Arc::clone(&backend)));
+                        let view = cx.new(|cx| {
+                            let mut view = WorkspaceView::new(cx, Arc::clone(&backend));
+                            view.set_vault_listener(vault_listener);
+                            view
+                        });
                         let close_view = view.clone();
                         window.on_window_should_close(cx, move |_window, cx| {
                             let should_intercept = {
@@ -465,11 +470,10 @@ fn command_action(command: &str) -> Option<Box<dyn gpui::Action>> {
 
 /// Delay before requesting quit after the last window closes.
 ///
-/// GPUI 0.2.2's X11 backend can still hold a `RefCell` borrow while dispatching
-/// the window-close event. Calling `App::quit` synchronously at that point
-/// panics with `RefCell already borrowed`, so a short yield lets the event
-/// dispatch finish before the quit signal is sent. Revisit once GPUI fixes the
-/// X11 close path.
+/// GPUI's X11 backend can still hold a `RefCell` borrow while dispatching the
+/// window-close event. Calling `App::quit` synchronously at that point panics
+/// with `RefCell already borrowed`, so a short yield lets the event dispatch
+/// finish before the quit signal is sent.
 const QUIT_AFTER_CLOSE_DELAY: Duration = Duration::from_millis(50);
 
 fn request_quit(cx: &App) {

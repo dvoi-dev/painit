@@ -19,7 +19,6 @@
 
 use crate::bases::value::{DateValue, LinkValue};
 use crate::bases::{FileData, SimpleContext, Value, eval_str};
-use chrono::NaiveDate;
 use indexmap::IndexMap;
 
 /// What the probe recorded for a case: a rendered value, or a refusal.
@@ -47,22 +46,16 @@ fn render(v: &Value) -> String {
     }
 }
 
-fn date(y: i32, m: u32, d: u32) -> Value {
+fn date(y: i16, m: i8, d: i8) -> Value {
     Value::Date(DateValue {
-        at: NaiveDate::from_ymd_opt(y, m, d)
-            .unwrap()
-            .and_hms_opt(0, 0, 0)
-            .unwrap(),
+        at: jiff::civil::date(y, m, d).at(0, 0, 0, 0),
         has_time: false,
     })
 }
 
-fn stamp(y: i32, mo: u32, d: u32, h: u32, mi: u32, s: u32) -> Value {
+fn stamp(y: i16, mo: i8, d: i8, h: i8, mi: i8, s: i8) -> Value {
     Value::Date(DateValue {
-        at: NaiveDate::from_ymd_opt(y, mo, d)
-            .unwrap()
-            .and_hms_opt(h, mi, s)
-            .unwrap(),
+        at: jiff::civil::date(y, mo, d).at(h, mi, s, 0),
         has_time: true,
     })
 }

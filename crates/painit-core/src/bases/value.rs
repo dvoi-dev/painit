@@ -17,8 +17,8 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::sync::Arc;
 
-use chrono::NaiveDateTime;
 use indexmap::IndexMap;
+use jiff::civil::DateTime;
 
 /// A type tag, as Obsidian names it in an error message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +96,7 @@ impl Type {
 /// is a Date and `now()` a DateTime, and the flag is what `date()` drops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DateValue {
-    pub at: NaiveDateTime,
+    pub at: DateTime,
     pub has_time: bool,
 }
 
@@ -312,9 +312,9 @@ impl fmt::Display for Value {
             Value::Object(map) => f.write_str(&json_of_object(map)),
             Value::Date(d) => {
                 if d.has_time {
-                    write!(f, "{}", d.at.format("%Y-%m-%dT%H:%M:%S"))
+                    write!(f, "{}", d.at.strftime("%Y-%m-%dT%H:%M:%S"))
                 } else {
-                    write!(f, "{}", d.at.format("%Y-%m-%d"))
+                    write!(f, "{}", d.at.strftime("%Y-%m-%d"))
                 }
             }
             // Humanized, and `funcs::time` owns the wording.

@@ -1,10 +1,6 @@
 [advisories]
 version = 2
 ignore = [
-    # rustybuzz is unmaintained; required by limu (Mermaid layout, ADR-0005). Track a harfrust migration.
-    { id = "RUSTSEC-2026-0206", reason = "rustybuzz needed by limu for Mermaid text shaping; no maintained drop-in yet" },
-    # chrono unmaintained advisory; used by Bases date functions and templates.
-    { id = "RUSTSEC-2026-0543", reason = "chrono used for Bases/template date math; migration to jiff tracked in docs/roadmap.md" },
 ]
 yanked = "warn"
 
@@ -19,7 +15,7 @@ allow = [
     "ISC",
     "Unicode-3.0",
     "Zlib",
-    # Transitive dependencies: CC0-1.0 (hexf-parse, tiny-keccak), NCSA
+    # Transitive dependencies: CC0-1.0 (tiny-keccak), NCSA
     # (libfuzzer-sys in rav1e's AVIF path), and BSL-1.0 (xxhash-rust via notify)
     # are permissive/public-domain/OSI-approved licenses.
     # MPL-2.0 is permitted only through the scoped exceptions below.
@@ -64,6 +60,5 @@ allow-git = [
     "https://github.com/zed-industries/gpui",
     "https://github.com/zed-industries/font-kit",
     "https://github.com/zed-industries/scap",
-    "https://github.com/zed-industries/xim-rs",
     "https://github.com/zed-industries/xim-rs.git",
 ]

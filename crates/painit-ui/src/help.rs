@@ -60,6 +60,29 @@ impl HelpAction {
     }
 }
 
+/// What the host should do with a Help row target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelpDispatch {
+    /// Open the URL in the system browser.
+    OpenUrl,
+    /// Show a status message because sandbox vaults do not exist yet.
+    SandboxUnavailable,
+    /// Ignore a target that is not a safe URL.
+    Unsupported,
+}
+
+/// Decides how the Help card handler treats `target`.
+#[must_use]
+pub fn classify_target(target: &str) -> HelpDispatch {
+    if target == SANDBOX_TARGET {
+        return HelpDispatch::SandboxUnavailable;
+    }
+    if target.starts_with("https://") || target.starts_with("http://") {
+        return HelpDispatch::OpenUrl;
+    }
+    HelpDispatch::Unsupported
+}
+
 /// One row of the Help card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HelpRow {
@@ -100,8 +123,8 @@ pub const ROWS: &[HelpRow] = &[
     },
     HelpRow {
         title: "Sandbox vault",
-        blurb: "Play around in a fresh temporary vault, so nothing you have is touched.",
-        button: "Open",
+        blurb: "Sandbox vaults are not available yet; this row will open a temporary vault later.",
+        button: "Unavailable",
         primary: false,
         action: HelpAction::Sandbox,
     },
@@ -240,7 +263,9 @@ pub fn render_help(theme: &Theme, on_action: &HelpHandler) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{HelpAction, ROWS, SANDBOX_TARGET};
+    use super::{
+        HelpAction, HelpDispatch, ISSUES_URL, MANUAL_URL, ROWS, SANDBOX_TARGET, classify_target,
+    };
 
     #[test]
     fn the_help_card_has_the_expected_rows_and_targets() {
@@ -259,5 +284,24 @@ mod tests {
             return;
         };
         assert_eq!(third.action.target(), super::ISSUES_URL);
+    }
+
+    #[test]
+    fn help_targets_open_safe_urls_and_report_the_sandbox() {
+        assert_eq!(classify_target(MANUAL_URL), HelpDispatch::OpenUrl);
+        assert_eq!(classify_target(ISSUES_URL), HelpDispatch::OpenUrl);
+        assert_eq!(classify_target("http://example.com"), HelpDispatch::OpenUrl);
+        assert_eq!(
+            classify_target(SANDBOX_TARGET),
+            HelpDispatch::SandboxUnavailable
+        );
+        assert_eq!(
+            classify_target("file:///etc/passwd"),
+            HelpDispatch::Unsupported
+        );
+        assert_eq!(
+            classify_target("javascript:alert(1)"),
+            HelpDispatch::Unsupported
+        );
     }
 }
