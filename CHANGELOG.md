@@ -87,6 +87,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Agent rules allow more without asking: agents may merge their own PRs once CI passes (except breaking changes, rule changes, ADRs, releases, and weakened checks), declare an `MPR` themselves, fix bugs outside their task in a separate PR, update dependencies that `deny.toml` already allows, pick the most likely reading of an unclear request, and push the release tag after the release PR is merged.
 - The project is licensed under the Apache License 2.0 only. A `LICENSE` file is now included.
 - Project rules are shorter and each one has a single home ([ADR-0006](docs/adr/0006-lean-governance.md)): one topic per PR unless the owner declares an `MPR`, optional issues, agents raise MINOR and PATCH versions while only the owner raises MAJOR, and the roadmap is a plain feature list. Specifications, phases, and the plans under `.plans/` are gone.
 - The Help card, issue forms, and package metadata link to the renamed `dvoi-dev/painit` repository.
