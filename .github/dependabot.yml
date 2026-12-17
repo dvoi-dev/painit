@@ -1,19 +1,37 @@
 version: 2
 updates:
-  # Keep GitHub Actions workflows up to date
+  # Keep GitHub Actions workflows up to date. One grouped pull request per run
+  # instead of one per action: every pull request costs a full CI run.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 2
     commit-message:
       prefix: "ci"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
 
-  # Keep Rust crate dependencies up to date.
+  # Keep Rust crate dependencies up to date. Monthly and grouped, because each
+  # pull request costs a full CI run. Security updates are not affected by the
+  # schedule. Major updates stay separate pull requests, so a breaking bump
+  # does not hold back the safe ones.
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 10
+      interval: "monthly"
+    open-pull-requests-limit: 3
     commit-message:
       prefix: "build"
+    groups:
+      # The RaTeX crates share one version and must move together. A group is
+      # first match wins, so this one comes before the catch-all below.
+      ratex:
+        patterns:
+          - "ratex-*"
+      cargo-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"

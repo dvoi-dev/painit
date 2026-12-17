@@ -5,7 +5,6 @@ on:
     types:
       - opened
       - edited
-      - synchronize
       - reopened
 
 permissions:
@@ -14,6 +13,10 @@ permissions:
 jobs:
   semantic-pr:
     name: Validate Conventional PR Title
+    # Skipped jobs cost nothing. Only the title is checked, so an edit of the
+    # description alone does not need a run, and a new push never changes the
+    # title (so `synchronize` is not a trigger).
+    if: github.event.action != 'edited' || github.event.changes.title != null
     runs-on: ubuntu-latest
     steps:
       - name: Validate PR title
