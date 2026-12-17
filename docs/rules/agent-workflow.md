@@ -10,15 +10,14 @@ How AI agents work in this repository.
 
 ## What You May Do Alone
 
-- Create branches, commit, push any branch except `main`, and open PRs as drafts (see [Pull Requests](workflow-and-git.md#pull-requests)).
+- Commit and push, either straight to `main` under the [direct-push rules](workflow-and-git.md#direct-pushes-to-main) or on a branch with a draft PR (see [Pull Requests](workflow-and-git.md#pull-requests)).
 - Implement what the owner asked for. A request in chat is enough; no issue is required.
 - Raise the MINOR or PATCH version as described in [workflow-and-git.md](workflow-and-git.md#versioning).
-- Fix broken links, formatting, and lint findings in files you are already changing.
-- Fix a bug you find outside your task, in its own PR.
+- Fix whatever you notice is broken or out of date, inside or outside your task: bugs, failing or missing tests, docs, broken links, and lint findings. Fix it right away instead of reporting it, in its own commit or PR. The hard limits in [AGENTS.md](../../AGENTS.md) still apply.
 - Merge your own PR under the [self-merge rules](workflow-and-git.md#merging).
 - Declare a PR an [`MPR`](workflow-and-git.md#pull-requests) when its topics belong together.
 - Add or update dependencies under the [dependency rules](#dependencies).
-- Push the release tag after a release PR is merged.
+- Release `PATCH` and `MINOR` versions, including the tag, as described in [Releases](workflow-and-git.md#releases).
 - When a request can be read more than one way, pick the most likely reading, state it in the PR description, and go on.
 
 ## When to Ask First
@@ -30,7 +29,13 @@ How AI agents work in this repository.
 - When requirements contradict each other.
 - Before weakening a lint, a CI check, or [deny.toml](../../deny.toml).
 
-If you find a bug outside your task, fix it in a separate PR, or report it with file and line if the fix is not clear. Never fix it silently inside an unrelated PR.
+Only when the right fix for something outside your task is not clear, report it with file and line instead. Never hide such a fix inside an unrelated commit.
+
+## Proving a Change
+
+- A behavior change counts as done only when a test or a real run of the app exercises that behavior. A passing build proves nothing on its own.
+- Claim a speedup only with measurements before and after the change, and put the command and the numbers in the PR or commit.
+- For a visible UI change, take screenshots of the running app before and after, look at them yourself, and attach them to the PR. If no display is available, say so in the PR and name what you checked instead.
 
 ## Dependencies
 

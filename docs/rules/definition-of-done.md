@@ -11,6 +11,8 @@
 ## Features
 
 - [ ] Tests cover the normal path, edge cases, and errors.
+- [ ] The behavior is proven by a test or a real run, not by a build alone ([proving a change](agent-workflow.md#proving-a-change)).
+- [ ] A visible UI change has screenshots before and after, or the PR says why not.
 - [ ] Crate boundaries are intact ([architecture overview](../architecture/overview.md)).
 
 ## Bug Fixes
