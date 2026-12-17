@@ -1,41 +1,62 @@
 # Graph view
 
 The graph shows the vault as notes (nodes) and resolved links (edges). Open it
-with `Mod+G` or the **Open graph view** command. `Esc` closes it.
+with `Mod+G`, **Open graph view**, or the graph icon in the left activity rail.
+It opens as a regular workspace tab beside your notes, so it can share a split
+pane, be pinned or closed like a note, and be saved and restored with a
+workspace. `Esc` closes the tab.
+
+## Graph controls
+
+- The toolbar at the top left shows whether you are looking at the global or
+  local graph and how many nodes and links are visible.
+- The right toolbar holds zoom out/in, **Fit**, the **Global**/**Local** switch
+  (when a note is centred), and the gear button that opens the graph settings
+  popover.
+- The settings popover closes with its close button, `Esc`, or a click on the
+  graph canvas. Changes are still written back to `.painit/graph.json`.
 
 ## Global and local graphs
 
 - The **global graph** contains every note the filters allow.
-- The **local graph** centres on the active note and shows only its
-  neighbourhood; the depth is set in the Local graph section of the settings
-  panel.
-- Clicking a node opens that note. Hovering a node highlights its immediate
-  neighbourhood and dims the rest.
+- The **local graph** centres on the note you were viewing when you opened the
+  graph and shows only its neighbourhood; the depth is set in the Local graph
+  section of the settings popover.
+- Clicking a note node opens that note in a tab. Hovering a node highlights its
+  immediate neighbourhood, draws attention halos, and dims the rest.
 - Drag a node to pin it where you put it; the force simulation keeps the rest
   moving around it.
-- Drag empty space to pan, and use the wheel to zoom around the cursor.
+- Drag empty space to pan, and use the wheel or the toolbar to zoom around the
+  cursor. **Fit** or `0` frames the whole graph again.
 - The filters and sliders are written back to `.painit/graph.json`, so your
   settings survive a restart. Unknown keys in that file are preserved.
 
 ## Filters
 
-The settings panel's Filters section toggles what becomes a node or an edge:
+The settings popover's Filters section toggles what becomes a node or an edge:
 
-- **Tags** – show tag nodes in addition to notes.
-- **Attachments** – include files that are not notes.
-- **Unresolved links** – include links whose target does not exist yet.
-- **Orphans** – notes with no links at all (on by default).
-- **Arrows** – draw an arrowhead on directed links.
+- **Tags** - show tag nodes in addition to notes.
+- **Attachments** - include files that are not notes.
+- **Unresolved links** - include links whose target does not exist yet.
+- **Orphans** - notes with no links at all (on by default).
+- **Arrows** - draw an arrowhead on directed links.
 
-The search box at the top of the panel narrows the graph to matching notes.
+The search box at the top of the popover narrows the graph to matching notes.
+When no node matches, the canvas shows an empty-state message instead of a
+blank view.
 
 ## Display
 
-- **Text fade** – how quickly labels disappear as you zoom out.
-- **Node size** – the radius of a note node.
-- **Link thickness** – the width of an edge.
+- **Text fade** - how quickly labels disappear as you zoom out.
+- **Node size** - the radius of a note node.
+- **Link thickness** - the width of an edge.
 - The **Local graph** section sets its depth and which directions count:
   **Incoming links**, **Outgoing links**, and **Neighbor links**.
+
+Notes use desaturated neutral nodes derived from the theme, the local centre
+and hovered node use the accent colour, attachments use the warning colour,
+tags use the success colour, and unresolved links are hollow rings. Edges are
+drawn softly behind the nodes and brighten along the hovered neighbourhood.
 
 ## Forces
 

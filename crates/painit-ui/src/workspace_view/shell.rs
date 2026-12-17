@@ -181,12 +181,13 @@ impl WorkspaceView {
             None
         } else {
             pane.active_tab()
+                .filter(|tab| !is_graph_view_note(tab.note()))
                 .map(|tab| self.render_pane_view_header(tab, pane_focus, cx))
         };
         let content = if self.stacked_tabs {
             self.render_stacked_pane(pane, cx)
         } else if focused {
-            self.render_editor_area(cx)
+            self.render_editor_area(pane.id(), cx)
         } else {
             self.render_static_pane(pane, cx)
         };
@@ -444,9 +445,9 @@ impl WorkspaceView {
         for tab in pane.tabs() {
             let is_active = active == Some(tab.id());
             let body = if focused && is_active {
-                self.render_editor_area(cx)
+                self.render_editor_area(pane.id(), cx)
             } else {
-                self.render_static_tab(tab, cx)
+                self.render_static_tab(pane.id(), tab, cx)
             };
             row = row.child(
                 div()
@@ -504,6 +505,7 @@ impl WorkspaceView {
             let active = pane.active_tab_id() == Some(tab.id());
             let tab_id = tab.id();
             let note = tab.note().clone();
+            let is_graph_tab = is_graph_view_note(&note);
             let menu_note = note.clone();
             let close_note = note.clone();
             let pinned = self.pinned_tabs.contains(&tab_id);
@@ -577,6 +579,13 @@ impl WorkspaceView {
                         .bg(theme.accent),
                 );
             }
+            if is_graph_tab {
+                pill = pill.child(icon(
+                    IconName::Graph,
+                    13.0,
+                    if active { theme.primary } else { theme.muted },
+                ));
+            }
             let title = div()
                 .min_w(px(0.0))
                 .overflow_hidden()
@@ -637,8 +646,13 @@ impl WorkspaceView {
         bar.into_any_element()
     }
 
-    pub(super) fn render_editor_area(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_editor_area(&self, pane_id: PaneId, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        if let Some(tab) = self.session.workspace().focused_tab()
+            && is_graph_view_note(tab.note())
+        {
+            return self.render_graph_tab(pane_id, tab.id());
+        }
         let Some(note) = self.session.active_note().cloned() else {
             return div()
                 .flex()
@@ -817,11 +831,19 @@ impl WorkspaceView {
                 .child("Empty pane")
                 .into_any_element();
         };
-        self.render_static_tab(tab, cx)
+        self.render_static_tab(pane.id(), tab, cx)
     }
 
-    pub(super) fn render_static_tab(&self, tab: &Tab, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_static_tab(
+        &self,
+        pane_id: PaneId,
+        tab: &Tab,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = self.theme;
+        if is_graph_view_note(tab.note()) {
+            return self.render_graph_tab(pane_id, tab.id());
+        }
         if let Some(external) = self.render_external(tab.note()) {
             return external;
         }
@@ -928,15 +950,19 @@ impl WorkspaceView {
             .vault()
             .map_or_else(|| "No vault".to_owned(), |vault| vault.name().to_owned());
         let note_count = self.session.index().map_or(0, painit_core::VaultIndex::len);
-        let view = self
-            .session
-            .workspace()
-            .focused_tab()
-            .map_or("—", |tab| match tab.view() {
-                ViewMode::Source if self.editor.read(cx).live_preview_enabled() => "Live Preview",
-                ViewMode::Source => "Source",
-                ViewMode::Preview => "Reading",
-            });
+        let view = self.session.workspace().focused_tab().map_or("—", |tab| {
+            if is_graph_view_note(tab.note()) {
+                "Graph"
+            } else {
+                match tab.view() {
+                    ViewMode::Source if self.editor.read(cx).live_preview_enabled() => {
+                        "Live Preview"
+                    }
+                    ViewMode::Source => "Source",
+                    ViewMode::Preview => "Reading",
+                }
+            }
+        });
         let statistics = if self.session.core_plugin_enabled("word-count") {
             self.status_stats
                 .as_ref()

@@ -1,8 +1,8 @@
 use super::{
     ClosedTabKind, ConflictKind, ConflictNotice, ConflictResolution, Context, EditorSyncMode,
     FocusTarget, NoteId, NotePath, Overlay, PaneId, SaveMode, SaveOutcome, Tab, TabId, TextArea,
-    UnsavedAction, ViewMode, WorkspaceView, remap_folder_entry, remap_folder_note_id,
-    remap_note_map,
+    UnsavedAction, ViewMode, WorkspaceView, is_graph_view_note, remap_folder_entry,
+    remap_folder_note_id, remap_note_map,
 };
 
 /// Local date as `YYYY-MM-DD`, used by the `updated` formatter rule.
@@ -25,6 +25,9 @@ impl WorkspaceView {
                 self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
+                if let Some(selection) = self.file_selection.clone() {
+                    self.update_graph_current(&selection, cx);
+                }
             }
             Err(error) => self.status = error.to_string(),
         }
@@ -36,7 +39,11 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
-        if self.loaded_tab == Some(tab) && self.loaded_note.as_ref() == Some(&note) {
+        let is_graph = is_graph_view_note(&note);
+        if self.loaded_tab == Some(tab)
+            && (self.loaded_note.as_ref() == Some(&note)
+                || (is_graph && self.loaded_note.is_none()))
+        {
             self.overlay = Overlay::None;
             self.pending_focus = Some(self.note_focus_target());
             cx.notify();
@@ -48,8 +55,11 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        self.session.ensure_draft(&note);
-        self.file_selection = Some(note);
+        if !is_graph {
+            self.session.ensure_draft(&note);
+            self.file_selection = Some(note.clone());
+            self.update_graph_current(&note, cx);
+        }
         self.overlay = Overlay::None;
         self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
         self.pending_focus = Some(self.note_focus_target());
@@ -378,6 +388,11 @@ impl WorkspaceView {
 
     pub(super) fn toggle_preview(&mut self, cx: &mut Context<Self>) {
         if self.block_for_overlay(cx) {
+            return;
+        }
+        if self.active_is_graph() {
+            self.status = "Graph view has no reading or editing mode".to_owned();
+            cx.notify();
             return;
         }
         let Some(tab) = self.session.workspace().focused_tab().map(Tab::id) else {

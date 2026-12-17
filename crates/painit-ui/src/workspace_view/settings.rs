@@ -3,37 +3,60 @@ use super::*;
 impl WorkspaceView {
     pub(super) fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        let active_tab = self.settings_tab;
         let mut nav = div()
             .flex()
             .flex_col()
+            .h_full()
             .flex_shrink_0()
-            .w(px(184.0))
-            .gap(px(2.0))
-            .pr(px(10.0))
+            .w(px(220.0))
+            .bg(theme.panel)
             .border_r_1()
-            .border_color(theme.divider);
+            .border_color(theme.divider)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(18.0))
+                    .pt(px(18.0))
+                    .pb(px(14.0))
+                    .text_size(px(18.0))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.foreground)
+                    .child("Settings"),
+            );
+        let mut nav_list = div()
+            .id("settings-nav")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .px(px(10.0))
+            .pb(px(12.0))
+            .gap(px(2.0));
         for tab in SettingsTab::ALL {
-            let active = self.settings_tab == tab;
+            let active = active_tab == tab;
             let mut item = div()
                 .id(SharedString::from(format!("settings-tab-{}", tab.label())))
                 .relative()
+                .w_full()
+                .h(px(32.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
                 .px(px(10.0))
-                .py(px(6.0))
                 .rounded(px(RADIUS_S))
                 .text_size(px(FONT_UI_SMALL))
-                .text_color(if active {
-                    theme.foreground
-                } else {
-                    theme.muted
-                })
-                .bg(if active {
-                    theme.secondary_container
-                } else {
-                    theme.surface_high
-                })
                 .cursor_pointer()
+                .when(active, |item| {
+                    item.bg(theme.secondary_container)
+                        .text_color(theme.primary)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                })
                 .when(!active, |item| {
-                    item.hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    item.text_color(theme.muted)
+                        .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
                 })
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     this.settings_tab = tab;
@@ -45,15 +68,16 @@ impl WorkspaceView {
                     div()
                         .absolute()
                         .left_0()
-                        .top(px(5.0))
-                        .bottom(px(5.0))
+                        .top(px(7.0))
+                        .bottom(px(7.0))
                         .w(px(2.0))
                         .rounded(px(1.0))
                         .bg(theme.accent),
                 );
             }
-            nav = nav.child(item);
+            nav_list = nav_list.child(item);
         }
+        nav = nav.child(nav_list);
         let body = match self.settings_tab {
             SettingsTab::General => self.render_general_settings(cx),
             SettingsTab::Appearance => self.render_appearance_settings(cx),
@@ -66,44 +90,95 @@ impl WorkspaceView {
             SettingsTab::UniqueNotes => self.render_text_settings(&SettingText::UNIQUE, cx),
             SettingsTab::FileRecovery => self.render_recovery_settings(cx),
         };
-        self.style_modal_card(div().id("settings-card"), 860.0)
-            .track_focus(&self.settings_focus)
-            .key_context("Settings")
-            .overflow_hidden()
-            .gap(px(12.0))
-            .h(px(620.0))
-            .p(px(16.0))
+        let main = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .bg(theme.surface_high)
             .child(
                 div()
-                    .w_full()
-                    .min_w(px(0.0))
                     .flex()
                     .flex_row()
-                    .justify_between()
                     .items_center()
+                    .justify_between()
                     .gap(px(12.0))
-                    .pb(px(8.0))
+                    .flex_shrink_0()
+                    .px(px(28.0))
+                    .pt(px(22.0))
+                    .pb(px(16.0))
                     .border_b_1()
                     .border_color(theme.divider)
                     .child(
                         div()
-                            .flex_1()
+                            .flex()
+                            .flex_col()
                             .min_w(px(0.0))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(theme.foreground)
-                            .child(format!("Settings · {}", self.settings_tab.label())),
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.outline)
+                                    .child("Settings"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(20.0))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(theme.foreground)
+                                    .child(self.settings_tab.label()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SMALLER))
+                                    .text_color(theme.muted)
+                                    .child(self.settings_tab.description()),
+                            ),
                     )
-                    .child(div().flex_shrink_0().child(self.styled_button(
-                        "settings-close",
-                        "Close",
-                        ButtonTone::Secondary,
-                        cx.listener(Self::close_settings_clicked),
-                    ))),
+                    .child(
+                        div()
+                            .id("settings-close")
+                            .size(px(28.0))
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(RADIUS_S))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.hover))
+                            .on_click(cx.listener(Self::close_settings_clicked))
+                            .child(icon(IconName::X, 16.0, theme.muted)),
+                    ),
             )
+            .child(
+                div()
+                    .id("settings-body")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .overflow_x_hidden()
+                    .overflow_y_scroll()
+                    .px(px(28.0))
+                    .py(px(14.0))
+                    .gap(px(6.0))
+                    .child(body),
+            );
+        self.style_modal_card(div().id("settings-card"), 860.0)
+            .track_focus(&self.settings_focus)
+            .key_context("Settings")
+            .on_key_down(
+                cx.listener(|this, event: &gpui::KeyDownEvent, _window, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.close_settings_clicked_for_backdrop(cx);
+                    }
+                }),
+            )
+            .overflow_hidden()
+            .h(px(640.0))
             .child(
                 div()
                     .flex()
@@ -113,20 +188,7 @@ impl WorkspaceView {
                     .min_h(px(0.0))
                     .overflow_hidden()
                     .child(nav)
-                    .child(
-                        div()
-                            .id("settings-body")
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .min_h(px(0.0))
-                            .overflow_x_hidden()
-                            .overflow_y_scroll()
-                            .px(px(16.0))
-                            .gap(px(6.0))
-                            .child(body),
-                    ),
+                    .child(main),
             )
             .into_any_element()
     }

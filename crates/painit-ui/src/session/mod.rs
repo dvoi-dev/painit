@@ -469,9 +469,14 @@ impl Session {
     }
 
     /// Returns the identifier of the focused tab's note.
+    ///
+    /// A focused graph view tab is not a note and yields `None`.
     #[must_use]
     pub fn active_note(&self) -> Option<&NoteId> {
-        self.workspace.focused_tab().map(Tab::note)
+        self.workspace
+            .focused_tab()
+            .map(Tab::note)
+            .filter(|note| !painit_core::graph::is_graph_view_note(note))
     }
 
     /// Returns the note content draft for a note.

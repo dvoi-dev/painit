@@ -9,6 +9,7 @@ use gpui::{AnyElement, Context, IntoElement, div, prelude::*, px, relative};
 use painit_core::graph::{GraphConfig, LocalOptions};
 
 use super::GraphView;
+use crate::icons::{IconName, icon};
 use crate::theme::{RADIUS_M, RADIUS_S, Theme};
 
 /// A checkbox-like filter row.
@@ -147,35 +148,61 @@ pub(super) fn render_panel(
     theme: &Theme,
     cx: &mut Context<GraphView>,
 ) -> AnyElement {
-    let mut panel = div()
-        .id("graph-settings")
-        .absolute()
-        .top(px(super::HEADER_HEIGHT))
-        .right(px(super::PANEL_MARGIN))
-        .bottom_2()
-        .w(px(super::PANEL_WIDTH))
+    let header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .h(px(42.0))
+        .flex_shrink_0()
+        .px(px(14.0))
+        .border_b_1()
+        .border_color(theme.divider)
+        .child(
+            div()
+                .text_size(px(13.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child("Graph settings"),
+        )
+        .child(
+            div()
+                .id("graph-settings-close")
+                .size(px(24.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(RADIUS_S))
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.hover))
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.set_panel(super::PanelState::Closed, cx);
+                }))
+                .child(icon(IconName::X, 14.0, theme.muted)),
+        );
+    let mut body = div()
+        .id("graph-settings-body")
         .flex()
         .flex_col()
-        .gap_2()
-        .p_3()
+        .gap(px(8.0))
+        .flex_1()
+        .min_h(px(0.0))
         .overflow_y_scroll()
-        .rounded(px(RADIUS_M))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.surface_high)
-        .shadow_md()
-        .text_color(theme.foreground)
+        .px(px(14.0))
+        .py(px(12.0))
+        .text_color(theme.foreground);
+    body = body
         .child(
             div()
                 .text_size(px(11.0))
-                .text_color(theme.outline)
+                .text_color(theme.muted)
                 .child("Search"),
         )
         .child(
             div()
                 .w_full()
                 .px(px(8.0))
-                .py(px(6.0))
+                .py(px(5.0))
                 .rounded(px(RADIUS_S))
                 .bg(theme.surface_lowest)
                 .border_1()
@@ -189,9 +216,9 @@ pub(super) fn render_panel(
         Flag::Unresolved,
         Flag::Orphans,
     ] {
-        panel = panel.child(view.flag_row(flag, theme, cx));
+        body = body.child(view.flag_row(flag, theme, cx));
     }
-    panel = panel
+    body = body
         .child(section_label("Display", theme))
         .child(view.slider_row(Slider::TextFade, theme, cx))
         .child(view.slider_row(Slider::NodeSize, theme, cx))
@@ -204,9 +231,9 @@ pub(super) fn render_panel(
         Slider::Link,
         Slider::LinkDistance,
     ] {
-        panel = panel.child(view.slider_row(slider, theme, cx));
+        body = body.child(view.slider_row(slider, theme, cx));
     }
-    panel = panel
+    body = body
         .child(section_label("Local graph", theme))
         .child(view.slider_row(Slider::Depth, theme, cx));
     for flag in [
@@ -214,36 +241,64 @@ pub(super) fn render_panel(
         Flag::LocalForelinks,
         Flag::LocalInterlinks,
     ] {
-        panel = panel.child(view.flag_row(flag, theme, cx));
+        body = body.child(view.flag_row(flag, theme, cx));
     }
-    panel
-        .child(
-            div()
-                .id("graph-restore-defaults")
-                .mt_1()
-                .px_2()
-                .py_1()
-                .rounded(px(RADIUS_S))
-                .cursor_pointer()
-                .text_size(px(11.0))
-                .bg(theme.panel_alt)
-                .text_color(theme.muted)
-                .border_1()
-                .border_color(theme.border)
-                .hover(|style| style.bg(theme.surface_highest).text_color(theme.foreground))
-                .on_click(cx.listener(|this, _event, _window, cx| this.reset_settings(cx)))
-                .child("Restore default settings"),
-        )
+    body = body.child(
+        div()
+            .id("graph-restore-defaults")
+            .mt(px(4.0))
+            .w_full()
+            .h(px(30.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(RADIUS_S))
+            .cursor_pointer()
+            .text_size(px(11.0))
+            .bg(theme.panel_alt)
+            .text_color(theme.muted)
+            .border_1()
+            .border_color(theme.border)
+            .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+            .on_click(cx.listener(|this, _event, _window, cx| this.reset_settings(cx)))
+            .child("Restore default settings"),
+    );
+    div()
+        .id("graph-settings")
+        .absolute()
+        .top(px(super::HEADER_HEIGHT))
+        .right(px(super::PANEL_MARGIN))
+        .bottom(px(super::PANEL_MARGIN))
+        .w(px(super::PANEL_WIDTH))
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .rounded(px(RADIUS_M))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface_high)
+        .shadow_md()
+        .text_color(theme.foreground)
+        .child(header)
+        .child(body)
         .into_any_element()
 }
 
 fn section_label(label: &'static str, theme: &Theme) -> impl IntoElement {
     div()
-        .mt_1()
-        .text_size(px(10.0))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(theme.faint)
-        .child(label)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .pt(px(4.0))
+        .child(
+            div()
+                .text_size(px(10.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.outline)
+                .child(label),
+        )
+        .child(div().flex_1().h(px(1.0)).bg(theme.divider))
 }
 
 impl GraphView {
@@ -255,22 +310,45 @@ impl GraphView {
             .flex_row()
             .items_center()
             .justify_between()
-            .px_1()
-            .py_px()
-            .rounded_sm()
+            .h(px(26.0))
+            .px(px(2.0))
+            .rounded(px(RADIUS_S))
             .cursor_pointer()
-            .text_size(px(11.0))
+            .text_size(px(12.0))
             .text_color(if on { theme.foreground } else { theme.muted })
             .hover(|style| style.bg(theme.hover))
             .on_click(cx.listener(move |this, _event, _window, cx| {
                 this.toggle_flag(flag, cx);
             }))
             .child(flag.label())
-            .child(
-                div()
-                    .text_color(if on { theme.primary } else { theme.outline })
-                    .child(if on { "On" } else { "Off" }),
-            )
+            .child({
+                let track = div()
+                    .w(px(30.0))
+                    .h(px(16.0))
+                    .flex()
+                    .flex_shrink_0()
+                    .flex_row()
+                    .items_center()
+                    .rounded_full()
+                    .bg(if on {
+                        theme.accent
+                    } else {
+                        theme.surface_lowest
+                    })
+                    .border_1()
+                    .border_color(if on { theme.accent } else { theme.border })
+                    .px(px(2.0))
+                    .child(div().size(px(10.0)).rounded_full().bg(if on {
+                        theme.on_primary
+                    } else {
+                        theme.muted
+                    }));
+                if on {
+                    track.justify_end()
+                } else {
+                    track.justify_start()
+                }
+            })
             .into_any_element()
     }
 
@@ -284,14 +362,15 @@ impl GraphView {
         div()
             .flex()
             .flex_col()
-            .gap_px()
+            .gap(px(4.0))
+            .py(px(2.0))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .text_size(px(11.0))
+                    .text_size(px(12.0))
                     .text_color(theme.muted)
                     .child(slider.label())
                     .child(div().text_color(theme.foreground).child(shown)),
@@ -301,7 +380,7 @@ impl GraphView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap_1()
+                    .gap(px(6.0))
                     .child(nudge_button(
                         "−",
                         format!("graph-nudge-{}-minus", slider.label()).into(),
@@ -313,7 +392,7 @@ impl GraphView {
                     .child(
                         div()
                             .flex_1()
-                            .h(px(4.0))
+                            .h(px(5.0))
                             .overflow_hidden()
                             .rounded_full()
                             .bg(theme.surface_lowest)
@@ -380,6 +459,7 @@ impl GraphView {
 
     fn reset_settings(&mut self, cx: &mut Context<Self>) {
         self.config = GraphConfig::default();
+        self.config.close = Some(!self.panel.is_open());
         self.local_options = LocalOptions::default();
         self.search_input.update(cx, |input, cx| {
             input.load_content("", cx);
@@ -397,8 +477,8 @@ fn nudge_button(
 ) -> impl IntoElement {
     div()
         .id(id)
-        .w(px(20.0))
-        .h(px(18.0))
+        .w(px(22.0))
+        .h(px(20.0))
         .flex()
         .items_center()
         .justify_center()
@@ -406,10 +486,10 @@ fn nudge_button(
         .cursor_pointer()
         .text_size(px(11.0))
         .text_color(theme.foreground)
-        .bg(theme.panel_alt)
+        .bg(theme.surface_lowest)
         .border_1()
         .border_color(theme.border)
-        .hover(|style| style.bg(theme.surface_highest))
+        .hover(|style| style.bg(theme.hover))
         .on_click(handler)
         .child(label)
 }

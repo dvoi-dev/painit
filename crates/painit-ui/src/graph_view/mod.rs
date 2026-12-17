@@ -17,16 +17,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Context, Corners, DispatchPhase, Entity, EventEmitter, FocusHandle, Focusable,
-    HitboxBehavior, Hsla, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PathBuilder, Pixels, Point, ScrollEvent, SharedString, Task, TextAlign, Window,
-    canvas, div, fill, point, prelude::*, px, rgb, size,
+    AnyElement, App, Bounds, ClickEvent, Context, Corners, DispatchPhase, Entity, EventEmitter,
+    FocusHandle, Focusable, HitboxBehavior, Hsla, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, ScrollEvent,
+    SharedString, Task, TextAlign, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
 };
 use painit_core::graph::{
     Forces, GraphColor, GraphConfig, GraphSource, Layout, LocalOptions, Node, NodeKind,
     build_source,
 };
 
+use crate::icons::{IconName, icon};
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
 use crate::theme::{RADIUS_M, RADIUS_S, Theme};
 
@@ -37,10 +38,10 @@ const MIN_SCALE: f32 = 0.05;
 const MAX_SCALE: f32 = 8.0;
 /// Height reserved for the header so pointer events there do not pan the
 /// canvas underneath.
-const HEADER_HEIGHT: f32 = 48.0;
+const HEADER_HEIGHT: f32 = 52.0;
 /// Panel width plus its right margin, kept in step with `panel.rs`.
-const PANEL_WIDTH: f32 = 236.0;
-const PANEL_MARGIN: f32 = 8.0;
+const PANEL_WIDTH: f32 = 264.0;
+const PANEL_MARGIN: f32 = 12.0;
 
 /// Something the graph view asks the workspace to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,11 +64,27 @@ impl PanelState {
         matches!(self, Self::Open)
     }
 
-    const fn toggled(self) -> Self {
-        match self {
-            Self::Open => Self::Closed,
-            Self::Closed => Self::Open,
+    /// Reads the persisted panel state. A fresh graph starts with the popover
+    /// closed so the canvas is unobstructed.
+    fn from_config(config: &GraphConfig) -> Self {
+        if config.close.unwrap_or(true) {
+            Self::Closed
+        } else {
+            Self::Open
         }
+    }
+}
+
+/// Visual state of a graph toolbar button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolbarState {
+    Active,
+    Inactive,
+}
+
+impl ToolbarState {
+    const fn is_active(self) -> bool {
+        matches!(self, Self::Active)
     }
 }
 
@@ -198,6 +215,7 @@ impl GraphView {
             },
         )];
         let graph = build_source(&source, &config, None, LocalOptions::default());
+        let panel = PanelState::from_config(&config);
         let mut view = Self {
             focus_handle: cx.focus_handle(),
             theme,
@@ -209,7 +227,7 @@ impl GraphView {
             local: None,
             search_input,
             _subscriptions: subscriptions,
-            panel: PanelState::Open,
+            panel,
             save_task: None,
             nodes: Arc::new(graph.nodes),
             edges: Arc::new(graph.edges),
@@ -227,6 +245,58 @@ impl GraphView {
         view.reindex();
         view.rebuild_layout(cx);
         view
+    }
+
+    /// Applies a new theme to the canvas and search field.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        if self.theme == theme {
+            return;
+        }
+        self.theme = theme;
+        let colors = TextAreaColors::from_theme(&theme);
+        self.search_input
+            .update(cx, |input, cx| input.set_colors(colors, cx));
+        cx.notify();
+    }
+
+    /// Replaces the vault snapshot the graph is built from and rebuilds it.
+    pub fn set_source(&mut self, source: GraphSource, cx: &mut Context<Self>) {
+        if self.source == source {
+            return;
+        }
+        self.source = source;
+        self.rebuild(cx);
+    }
+
+    /// Moves the local graph centre to the note the user last opened.
+    pub fn set_current(&mut self, current: Option<String>, cx: &mut Context<Self>) {
+        if self.current == current {
+            return;
+        }
+        let local = self.local.is_some();
+        self.current = current;
+        if local {
+            self.local = self.current.clone();
+            self.camera = Camera::Auto;
+            self.rebuild(cx);
+        }
+        cx.notify();
+    }
+
+    fn set_panel(&mut self, state: PanelState, cx: &mut Context<Self>) {
+        self.panel = state;
+        self.config.close = Some(!state.is_open());
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    fn toggle_panel(&mut self, cx: &mut Context<Self>) {
+        let next = if self.panel.is_open() {
+            PanelState::Closed
+        } else {
+            PanelState::Open
+        };
+        self.set_panel(next, cx);
     }
 
     fn reindex(&mut self) {
@@ -363,14 +433,14 @@ impl GraphView {
 
     fn node_radius(&self, node: &Node) -> f32 {
         let multiplier = self.config.node_size_multiplier.unwrap_or(1.0);
-        count_as_f32(node.degree).sqrt().mul_add(1.2, 2.5) * multiplier
+        count_as_f32(node.degree).sqrt().mul_add(1.55, 3.5) * multiplier
     }
 
     fn label_threshold(&self) -> f32 {
         let count = count_as_f32(self.nodes.len().max(1));
         let fade = self.config.text_fade_multiplier.unwrap_or(0.0);
-        let base = (count / 300.0).ln().max(0.0).mul_add(0.5, 0.4);
-        fade.mul_add(0.5, base)
+        let base = (count / 120.0).ln().max(0.0).mul_add(0.3, 0.25);
+        fade.mul_add(0.35, base)
     }
 
     fn hit_test(&self, position: Point<Pixels>) -> Option<usize> {
@@ -398,7 +468,8 @@ impl GraphView {
             return true;
         }
         let right = f32::from(self.bounds.origin.x + self.bounds.size.width);
-        self.panel.is_open() && f32::from(position.x) > right - PANEL_WIDTH - PANEL_MARGIN
+        let panel_reach = PANEL_MARGIN.mul_add(2.0, PANEL_WIDTH);
+        self.panel.is_open() && f32::from(position.x) > right - panel_reach
     }
 
     fn zoom_at(&mut self, factor: f32, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -419,6 +490,12 @@ impl GraphView {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.button != MouseButton::Left || self.over_chrome(event.position) {
+            return;
+        }
+        // A click on the canvas dismisses the floating settings popover
+        // instead of starting a drag.
+        if self.panel.is_open() {
+            self.set_panel(PanelState::Closed, cx);
             return;
         }
         window.focus(&self.focus_handle, cx);
@@ -507,7 +584,13 @@ impl GraphView {
 
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
-            "escape" => cx.emit(GraphEvent::Close),
+            "escape" => {
+                if self.panel.is_open() {
+                    self.set_panel(PanelState::Closed, cx);
+                } else {
+                    cx.emit(GraphEvent::Close);
+                }
+            }
             "=" | "+" => self.zoom_at(1.25, self.bounds.center(), cx),
             "-" => self.zoom_at(0.8, self.bounds.center(), cx),
             "0" => self.reset_view(cx),
@@ -540,18 +623,91 @@ impl GraphView {
         }));
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toolbar_icon_button(
+        &self,
+        id: &'static str,
+        glyph: IconName,
+        state: ToolbarState,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let active = state.is_active();
+        let color = if active { theme.primary } else { theme.muted };
+        div()
+            .id(id)
+            .size(px(28.0))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded(px(RADIUS_S))
+            .cursor_pointer()
+            .when(active, |button| button.bg(theme.secondary_container))
+            .when(!active, |button| {
+                button.hover(|style| style.bg(theme.hover))
+            })
+            .on_click(handler)
+            .child(icon(glyph, 15.0, color))
+            .into_any_element()
+    }
+
+    fn toolbar_text_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        state: ToolbarState,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let active = state.is_active();
+        div()
+            .id(id)
+            .h(px(28.0))
+            .px(px(8.0))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .rounded(px(RADIUS_S))
+            .cursor_pointer()
+            .text_size(px(11.0))
+            .font_weight(if active {
+                gpui::FontWeight::SEMIBOLD
+            } else {
+                gpui::FontWeight::NORMAL
+            })
+            .text_color(if active { theme.primary } else { theme.muted })
+            .when(active, |button| button.bg(theme.secondary_container))
+            .when(!active, |button| {
+                button.hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+            })
+            .on_click(handler)
+            .child(label)
+            .into_any_element()
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let local = self.local.is_some();
+        let title = if local { "Local graph" } else { "Graph view" };
         let status: SharedString =
             format!("{} nodes · {} links", self.nodes.len(), self.edges.len()).into();
-        div()
-            .absolute()
-            .top_2()
-            .left_2()
-            .right_2()
+        let zoom = SharedString::from(format!("{:.0}%", self.scale * 100.0));
+
+        let zoom_out = cx.listener(|this, _event, _window, cx| {
+            let center = this.bounds.center();
+            this.zoom_at(0.8, center, cx);
+        });
+        let zoom_in = cx.listener(|this, _event, _window, cx| {
+            let center = this.bounds.center();
+            this.zoom_at(1.25, center, cx);
+        });
+        let zoom_fit = cx.listener(|this, _event, _window, cx| this.reset_view(cx));
+        let local_toggle = cx.listener(|this, _event, _window, cx| this.toggle_local(cx));
+        let panel_toggle = cx.listener(|this, _event, _window, cx| this.toggle_panel(cx));
+
+        let left = div()
+            .h(px(36.0))
             .px(px(10.0))
-            .py(px(5.0))
             .rounded(px(RADIUS_M))
             .bg(theme.surface_high)
             .border_1()
@@ -560,100 +716,129 @@ impl GraphView {
             .flex()
             .flex_row()
             .items_center()
-            .gap_2()
+            .gap(px(8.0))
+            .child(icon(IconName::Graph, 15.0, theme.primary))
             .child(
                 div()
                     .text_size(px(13.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.foreground)
-                    .child("Graph"),
+                    .child(title),
             )
+            .child(div().h(px(16.0)).w(px(1.0)).bg(theme.divider))
             .child(
                 div()
                     .text_size(px(11.0))
                     .text_color(theme.muted)
                     .child(status),
-            )
-            .child(div().flex_1())
-            .when(self.current.is_some(), |header| {
-                header.child(
-                    div()
-                        .id("graph-local-toggle")
-                        .px_2()
-                        .py(px(2.0))
-                        .rounded(px(RADIUS_S))
-                        .text_size(px(11.0))
-                        .cursor_pointer()
-                        .bg(if local {
-                            theme.secondary_container
-                        } else {
-                            theme.panel_alt
-                        })
-                        .text_color(if local {
-                            theme.on_primary_container
-                        } else {
-                            theme.muted
-                        })
-                        .border_1()
-                        .border_color(theme.border)
-                        .when(!local, |el| {
-                            el.hover(|style| {
-                                style.bg(theme.surface_highest).text_color(theme.foreground)
-                            })
-                        })
-                        .on_click(cx.listener(|this, _event, _window, cx| this.toggle_local(cx)))
-                        .child(if local { "Local" } else { "Global" }),
-                )
-            })
+            );
+
+        let mut right = div()
+            .h(px(36.0))
+            .p(px(4.0))
+            .rounded(px(RADIUS_M))
+            .bg(theme.surface_high)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_md()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .child(self.toolbar_icon_button(
+                "graph-zoom-out",
+                IconName::Minus,
+                ToolbarState::Inactive,
+                zoom_out,
+            ))
             .child(
                 div()
-                    .id("graph-panel-toggle")
-                    .px_2()
-                    .py(px(2.0))
-                    .rounded(px(RADIUS_S))
-                    .text_size(px(11.0))
-                    .cursor_pointer()
-                    .bg(if self.panel.is_open() {
-                        theme.secondary_container
-                    } else {
-                        theme.panel_alt
-                    })
-                    .text_color(if self.panel.is_open() {
-                        theme.on_primary_container
-                    } else {
-                        theme.muted
-                    })
-                    .border_1()
-                    .border_color(theme.border)
-                    .when(!self.panel.is_open(), |el| {
-                        el.hover(|style| {
-                            style.bg(theme.surface_highest).text_color(theme.foreground)
-                        })
-                    })
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.panel = this.panel.toggled();
-                        cx.notify();
-                    }))
-                    .child("Filters"),
+                    .min_w(px(38.0))
+                    .text_size(px(10.0))
+                    .text_color(theme.outline)
+                    .flex()
+                    .justify_center()
+                    .child(zoom),
             )
+            .child(self.toolbar_icon_button(
+                "graph-zoom-in",
+                IconName::Plus,
+                ToolbarState::Inactive,
+                zoom_in,
+            ))
+            .child(self.toolbar_text_button(
+                "graph-zoom-fit",
+                "Fit",
+                ToolbarState::Inactive,
+                zoom_fit,
+            ));
+        if self.current.is_some() {
+            right = right
+                .child(div().mx(px(2.0)).h(px(18.0)).w(px(1.0)).bg(theme.divider))
+                .child(self.toolbar_text_button(
+                    "graph-local-toggle",
+                    if local { "Local" } else { "Global" },
+                    if local {
+                        ToolbarState::Active
+                    } else {
+                        ToolbarState::Inactive
+                    },
+                    local_toggle,
+                ));
+        }
+        right = right
+            .child(div().mx(px(2.0)).h(px(18.0)).w(px(1.0)).bg(theme.divider))
+            .child(self.toolbar_icon_button(
+                "graph-panel-toggle",
+                IconName::Settings,
+                if self.panel.is_open() {
+                    ToolbarState::Active
+                } else {
+                    ToolbarState::Inactive
+                },
+                panel_toggle,
+            ));
+
+        div()
+            .absolute()
+            .top(px(8.0))
+            .left(px(8.0))
+            .right(px(8.0))
+            .h(px(36.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(left)
+            .child(right)
+    }
+
+    fn render_empty_state(&self) -> AnyElement {
+        let theme = self.theme;
+        let message = if self.local.is_some() {
+            "No linked notes to show in the local graph"
+        } else {
+            "No notes match the current graph filters"
+        };
+        div()
+            .absolute()
+            .top(px(HEADER_HEIGHT + 8.0))
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(10.0))
+            .child(icon(IconName::Graph, 28.0, theme.outline))
             .child(
                 div()
-                    .id("graph-close")
-                    .px_2()
-                    .py(px(2.0))
-                    .rounded(px(RADIUS_S))
-                    .text_size(px(11.0))
-                    .cursor_pointer()
-                    .bg(theme.panel_alt)
+                    .text_size(px(12.0))
                     .text_color(theme.muted)
-                    .border_1()
-                    .border_color(theme.border)
-                    .hover(|style| style.bg(theme.surface_highest).text_color(theme.foreground))
-                    .on_click(cx.listener(|_this, _event, _window, cx| {
-                        cx.emit(GraphEvent::Close);
-                    }))
-                    .child("Close"),
+                    .child(message),
             )
+            .into_any_element()
     }
 }
 
@@ -758,7 +943,7 @@ impl gpui::Render for GraphView {
                             let mut bright_heads = PathBuilder::fill();
                             let mut any_plain = false;
                             let mut any_bright = false;
-                            let node_scale = scale.clamp(0.35, 1.6);
+                            let node_scale = scale.clamp(0.5, 2.0);
                             for &(from, to) in edges.iter() {
                                 let (Some(from_position), Some(to_position)) =
                                     (positions.get(from), positions.get(to))
@@ -798,12 +983,12 @@ impl gpui::Render for GraphView {
                             }
                             if any_plain && let Ok(path) = plain.build() {
                                 let mut color = theme.faint;
-                                color.a *= if hovered.is_some() { 0.4 } else { 1.0 };
+                                color.a *= if hovered.is_some() { 0.22 } else { 0.5 };
                                 window.paint_path(path, color);
                                 if arrows {
                                     if let Ok(heads) = plain_heads.build() {
-                                        let mut color = theme.foreground;
-                                        color.a *= 0.5;
+                                        let mut color = theme.faint;
+                                        color.a *= 0.6;
                                         window.paint_path(heads, color);
                                     }
                                 }
@@ -817,7 +1002,49 @@ impl gpui::Render for GraphView {
                                 }
                             }
                             let style = window.text_style();
-                            let mut labels = 0_usize;
+                            // Soft halos behind the hovered node and its
+                            // neighborhood make clusters readable at a glance.
+                            if let Some(hover) = hovered {
+                                for &index in &highlight {
+                                    let (Some(position), Some(radius)) =
+                                        (positions.get(index), radii.get(index))
+                                    else {
+                                        continue;
+                                    };
+                                    let halo = px(*radius * node_scale * 1.9);
+                                    if !bounds.contains(position) {
+                                        continue;
+                                    }
+                                    let mut color = theme.accent;
+                                    color.a *= if index == hover { 0.22 } else { 0.12 };
+                                    let mut quad = fill(
+                                        Bounds::new(
+                                            point(position.x - halo, position.y - halo),
+                                            size(halo * 2.0, halo * 2.0),
+                                        ),
+                                        color,
+                                    );
+                                    quad.corner_radii = Corners::all(halo);
+                                    window.paint_quad(quad);
+                                }
+                            } else if let Some(index) = current
+                                && let (Some(position), Some(radius)) =
+                                    (positions.get(index), radii.get(index))
+                                && bounds.contains(position)
+                            {
+                                let halo = px(*radius * node_scale * 1.8);
+                                let mut color = theme.accent;
+                                color.a *= 0.14;
+                                let mut quad = fill(
+                                    Bounds::new(
+                                        point(position.x - halo, position.y - halo),
+                                        size(halo * 2.0, halo * 2.0),
+                                    ),
+                                    color,
+                                );
+                                quad.corner_radii = Corners::all(halo);
+                                window.paint_quad(quad);
+                            }
                             for (index, node) in nodes.iter().enumerate() {
                                 let (Some(position), Some(radius)) =
                                     (positions.get(index), radii.get(index))
@@ -837,8 +1064,8 @@ impl gpui::Render for GraphView {
                                     theme.accent_hover
                                 } else {
                                     match node.kind {
-                                        NodeKind::Note => node.color.map_or(
-                                            theme.link,
+                                        NodeKind::Note => node.color.map_or_else(
+                                            || note_node_color(&theme),
                                             |GraphColor { a, rgb: packed }| {
                                                 let mut color: Hsla = rgb(packed).into();
                                                 color.a = a.clamp(0.0, 1.0);
@@ -846,11 +1073,7 @@ impl gpui::Render for GraphView {
                                             },
                                         ),
                                         NodeKind::Attachment => theme.warning,
-                                        NodeKind::Unresolved => {
-                                            let mut color = theme.danger;
-                                            color.a *= 0.5;
-                                            color
-                                        }
+                                        NodeKind::Unresolved => theme.faint,
                                         NodeKind::Tag => theme.success,
                                     }
                                 };
@@ -861,53 +1084,78 @@ impl gpui::Render for GraphView {
                                 };
                                 let color = if dim {
                                     let mut faded = color;
-                                    faded.a *= 0.3;
+                                    faded.a *= 0.22;
                                     faded
                                 } else {
                                     color
                                 };
                                 let diameter = radius * 2.0;
+                                let fill_color = if node.kind == NodeKind::Unresolved {
+                                    theme.background
+                                } else {
+                                    color
+                                };
                                 let mut quad = fill(
                                     Bounds::new(
                                         point(position.x - radius, position.y - radius),
                                         size(diameter, diameter),
                                     ),
-                                    color,
+                                    fill_color,
                                 );
                                 quad.corner_radii = Corners::all(radius);
                                 if node.kind == NodeKind::Unresolved {
-                                    quad.background = gpui::transparent_black().into();
-                                    quad.border_widths = gpui::Edges::all(px(1.0));
+                                    quad.border_widths = gpui::Edges::all(px(1.5));
                                     quad.border_color = color;
+                                } else if Some(index) == hovered {
+                                    quad.border_widths = gpui::Edges::all(px(1.5));
+                                    quad.border_color = theme.on_primary;
                                 }
                                 window.paint_quad(quad);
+                            }
+                            let mut labels = 0_usize;
+                            for (index, node) in nodes.iter().enumerate() {
+                                let (Some(position), Some(radius)) =
+                                    (positions.get(index), radii.get(index))
+                                else {
+                                    continue;
+                                };
+                                let radius = px(*radius * node_scale);
+                                let dim = hovered.is_some() && !highlight.contains(&index);
                                 let show_label = Some(index) == hovered
                                     || Some(index) == current
                                     || (scale >= label_from && labels < 400 && !dim);
-                                if show_label {
-                                    labels = labels.saturating_add(1);
-                                    let mut run = style.to_run(node.label.len());
-                                    run.color = if dim { theme.faint } else { theme.foreground };
-                                    let line = window.text_system().shape_line(
-                                        node.label.clone().into(),
-                                        px(11.0),
-                                        &[run],
-                                        None,
-                                    );
-                                    let origin = point(
-                                        position.x - line.width / 2.0,
-                                        position.y + radius + px(3.0),
-                                    );
-                                    if let Err(error) = line.paint(
-                                        origin,
-                                        line_height,
-                                        TextAlign::Left,
-                                        None,
-                                        window,
-                                        cx,
-                                    ) {
-                                        tracing::warn!(%error, "failed to paint graph label");
-                                    }
+                                if !show_label {
+                                    continue;
+                                }
+                                labels = labels.saturating_add(1);
+                                let mut run = style.to_run(node.label.len());
+                                run.color = if dim {
+                                    let mut color = theme.faint;
+                                    color.a *= 0.5;
+                                    color
+                                } else {
+                                    theme.foreground
+                                };
+                                let font_size = if Some(index) == hovered { 12.0 } else { 11.0 };
+                                let line = window.text_system().shape_line(
+                                    node.label.clone().into(),
+                                    px(font_size),
+                                    &[run],
+                                    None,
+                                );
+                                let origin = point(
+                                    position.x - line.width / 2.0,
+                                    position.y + radius + px(4.0),
+                                );
+                                if let Err(error) = line.paint(
+                                    origin,
+                                    line_height,
+                                    TextAlign::Left,
+                                    None,
+                                    window,
+                                    cx,
+                                ) {
+                                    tracing::warn!(%error, "failed to paint graph label");
                                 }
                             }
                         });
@@ -953,20 +1201,33 @@ impl gpui::Render for GraphView {
                 )
                 .size_full(),
             )
-            .child(self.render_header(cx))
+            .child(self.render_toolbar(cx))
+            .when(self.nodes.is_empty(), |root| {
+                root.child(self.render_empty_state())
+            })
             .when(self.panel.is_open(), |root| {
                 root.child(panel::render_panel(self, &theme, cx))
             })
             .child(
                 div()
                     .absolute()
-                    .bottom_2()
-                    .left_2()
+                    .bottom(px(10.0))
+                    .left(px(12.0))
                     .text_size(px(10.0))
-                    .text_color(theme.faint)
-                    .child("Drag a node to pin it · scroll to zoom · Esc closes"),
+                    .text_color(theme.faint.opacity(0.7))
+                    .child("Drag to pan · Scroll to zoom · Drag a node to pin · Esc closes"),
             )
     }
+}
+
+/// Default fill for note nodes: the theme's muted tone with most of its
+/// saturation removed, so clusters read as neutral grey against the warm
+/// background.
+fn note_node_color(theme: &Theme) -> Hsla {
+    let mut color = theme.muted;
+    color.s *= 0.45;
+    color.l *= 0.88;
+    color
 }
 
 /// The three corners of an arrowhead on the edge from `from` to `to`, its
@@ -1021,8 +1282,9 @@ fn count_as_f32(value: usize) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::arrowhead;
+    use super::{PanelState, arrowhead};
     use gpui::{point, px};
+    use painit_core::graph::GraphConfig;
 
     #[test]
     fn an_arrowhead_sits_on_the_target_rim_and_faces_the_edge() {
@@ -1040,5 +1302,23 @@ mod tests {
         let from = point(px(0.0), px(0.0));
         let to = point(px(12.0), px(0.0));
         assert!(arrowhead(from, to, 10.0, 6.0).is_none());
+    }
+
+    #[test]
+    fn graph_settings_popover_starts_closed_until_configured_open() {
+        assert_eq!(
+            PanelState::from_config(&GraphConfig::default()),
+            PanelState::Closed
+        );
+        let open = GraphConfig {
+            close: Some(false),
+            ..GraphConfig::default()
+        };
+        assert_eq!(PanelState::from_config(&open), PanelState::Open);
+        let closed = GraphConfig {
+            close: Some(true),
+            ..GraphConfig::default()
+        };
+        assert_eq!(PanelState::from_config(&closed), PanelState::Closed);
     }
 }

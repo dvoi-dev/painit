@@ -3,21 +3,7 @@ use super::*;
 impl WorkspaceView {
     pub(super) fn render_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let overlay = self.overlay.clone();
-        if matches!(overlay, Overlay::Graph) {
-            return self.graph_view.clone().map_or_else(
-                || div().into_any_element(),
-                |view| {
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .occlude()
-                        .child(view)
-                        .into_any_element()
-                },
-            );
-        }
+        let dismiss_on_backdrop = matches!(overlay, Overlay::Settings);
         if matches!(overlay, Overlay::Slides) {
             return self.slides_view.clone().map_or_else(
                 || div().into_any_element(),
@@ -113,8 +99,7 @@ impl WorkspaceView {
             Overlay::ConfirmUnsaved(action) => self.render_confirm_unsaved(&action, cx),
             Overlay::Dialog(mode) => self.render_dialog(&mode, cx),
             Overlay::CreateLink(target) => self.render_create_link(&target, cx),
-            Overlay::Graph
-            | Overlay::Slides
+            Overlay::Slides
             | Overlay::FileMenu { .. }
             | Overlay::SidebarMenu { .. }
             | Overlay::EditorMenu { .. }
@@ -127,7 +112,7 @@ impl WorkspaceView {
             Overlay::EncryptedFiles => self.render_encrypted_files(cx),
             Overlay::Composer(prompt) => self.render_composer_prompt(&prompt, cx),
         };
-        div()
+        let mut layer = div()
             .absolute()
             .top_0()
             .left_0()
@@ -137,9 +122,30 @@ impl WorkspaceView {
             .justify_center()
             .items_start()
             .pt(px(70.0))
-            .bg(rgba(0x180B_08B8))
-            .child(content)
-            .into_any_element()
+            .bg(rgba(0x180B_08B8));
+        if dismiss_on_backdrop {
+            layer = layer
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _event: &gpui::MouseDownEvent, _window, cx| {
+                        cx.stop_propagation();
+                        this.close_settings_clicked_for_backdrop(cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|_this, _event: &gpui::MouseDownEvent, _window, cx| {
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(content),
+                );
+        } else {
+            layer = layer.child(content);
+        }
+        layer.into_any_element()
     }
 
     pub(super) fn render_context_menu_layer(
@@ -588,6 +594,9 @@ impl WorkspaceView {
         tab: Option<TabId>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if is_graph_view_note(note) {
+            return self.render_graph_file_menu(note, tab, cx);
+        }
         let path = self
             .session
             .note_path(note)
@@ -722,6 +731,45 @@ impl WorkspaceView {
             }),
         ))
         .into_any_element()
+    }
+
+    fn render_graph_file_menu(
+        &self,
+        note: &NoteId,
+        tab: Option<TabId>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut card = self.context_menu_card("file-menu-card", "Graph view");
+        if let Some(tab) = tab {
+            let label = if self.pinned_tabs.contains(&tab) {
+                "Unpin tab"
+            } else {
+                "Pin tab"
+            };
+            let close_note = note.clone();
+            card = card
+                .child(self.context_menu_item(
+                    "file-menu-pin",
+                    IconName::Pin,
+                    label,
+                    MenuItemTone::Normal,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.overlay = Overlay::None;
+                        this.toggle_tab_pin(tab, cx);
+                    }),
+                ))
+                .child(self.context_menu_item(
+                    "file-menu-close",
+                    IconName::X,
+                    "Close tab",
+                    MenuItemTone::Normal,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.overlay = Overlay::None;
+                        this.close_tab(tab, &close_note, cx);
+                    }),
+                ));
+        }
+        card.into_any_element()
     }
 
     pub(super) fn render_sidebar_menu(

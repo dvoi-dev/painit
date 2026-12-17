@@ -1433,5 +1433,5 @@ fn collect_layout_tabs<'a>(node: &'a WindowLayoutState, out: &mut Vec<&'a Window
 }
 
 fn window_note_is_markdown(note: &NoteId) -> bool {
-    external_kind(std::path::Path::new(note.as_str())).is_none()
+    !is_graph_view_note(note) && external_kind(std::path::Path::new(note.as_str())).is_none()
 }

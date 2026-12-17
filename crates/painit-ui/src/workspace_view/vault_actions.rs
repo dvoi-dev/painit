@@ -198,6 +198,7 @@ impl WorkspaceView {
                 self.inline_rename = None;
                 self.loaded_note = None;
                 self.loaded_tab = None;
+                self.reset_graph_views();
                 self.plugin_catalog_epoch = self.plugin_catalog_epoch.wrapping_add(1);
                 self.plugin_event_epochs.clear();
                 self.theme = Theme::from_definition(self.session.theme());
@@ -817,6 +818,11 @@ impl WorkspaceView {
         }
         for view in self.pdf_views.values() {
             view.update(cx, |view, cx| view.set_theme(theme, cx));
+        }
+        for entry in self.graph_views.values() {
+            entry
+                .entity
+                .update(cx, |view, cx| view.set_theme(theme, cx));
         }
         self.apply_editor_config_to_popouts(cx);
     }

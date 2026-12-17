@@ -578,9 +578,14 @@ impl WorkspaceView {
             }
         }
         let notes: Vec<NoteId> = workspace.tabs().map(|tab| tab.note().clone()).collect();
+        self.graph_views.clear();
+        self.graph_source_key = None;
+        self.graph_current = None;
         self.session.replace_workspace(workspace);
         for note in notes {
-            self.session.ensure_draft(&note);
+            if !is_graph_view_note(&note) {
+                self.session.ensure_draft(&note);
+            }
         }
         self.loaded_note = None;
         self.loaded_tab = None;

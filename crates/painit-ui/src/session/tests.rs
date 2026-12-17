@@ -959,3 +959,36 @@ fn quick_switch_orders_requested_open_notes_first_for_an_empty_query() {
     let rows = session.quick_switch_items_with_open(&[gamma], "", 5);
     assert_eq!(rows.first().map(|row| row.path.as_str()), Some("gamma.md"));
 }
+
+#[test]
+fn graph_tab_is_not_an_active_note_and_closes_cleanly() {
+    use super::test_support::session_with;
+    use painit_core::Tab;
+    use painit_core::graph::{GRAPH_VIEW_NOTE_ID, GRAPH_VIEW_TITLE};
+
+    let (_, mut session) = session_with(&[("alpha.md", "# Alpha\n")], VaultSettings::default());
+    let alpha = NoteId::new("alpha.md").unwrap();
+    session.open_note(alpha.clone()).unwrap();
+    assert_eq!(session.active_note(), Some(&alpha));
+
+    let graph = NoteId::new(GRAPH_VIEW_NOTE_ID).unwrap();
+    let graph_tab = session
+        .workspace_mut()
+        .open_note(graph.clone(), GRAPH_VIEW_TITLE)
+        .unwrap();
+    assert_eq!(
+        session.workspace().focused_tab().map(Tab::note),
+        Some(&graph)
+    );
+    assert_eq!(session.active_note(), None);
+
+    let reopened = session.open_note(alpha.clone()).unwrap();
+    assert_eq!(
+        reopened,
+        session.workspace().find_tab_by_note(&alpha).unwrap()
+    );
+    assert_eq!(session.active_note(), Some(&alpha));
+
+    session.close_tab(graph_tab).unwrap();
+    assert_eq!(session.workspace().find_tabs_by_note(&graph), Vec::new());
+}

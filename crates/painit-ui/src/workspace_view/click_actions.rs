@@ -262,6 +262,12 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    pub(super) fn close_settings_clicked_for_backdrop(&mut self, cx: &mut Context<Self>) {
+        self.overlay = Overlay::None;
+        self.pending_focus = Some(self.note_focus_target());
+        cx.notify();
+    }
+
     pub(super) fn cancel_dialog_clicked(
         &mut self,
         _: &ClickEvent,

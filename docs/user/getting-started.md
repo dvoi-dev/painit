@@ -132,7 +132,9 @@ are supplied by declarative theme plugins.
 
 ## Settings
 
-Press `Mod+,` (or run **Open settings** in the palette). The tabs are:
+Press `Mod+,` (or run **Open settings** in the palette). Settings opens as a
+modal popup with a sidebar of tabs, a close button, and dismissal by pressing
+`Escape` or clicking the backdrop. The tabs are:
 
 - **General** – vault-level options and plugin toggles.
 - **Appearance** – body font size, applied to the editor and Reading view.

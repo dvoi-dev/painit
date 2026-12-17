@@ -323,74 +323,6 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    pub(super) fn open_graph(&mut self, cx: &mut Context<Self>) {
-        if self.block_for_overlay(cx) {
-            return;
-        }
-        self.graph_view = None;
-        self.graph_subscription = None;
-        if self.session.index().is_none() {
-            self.status = "Open a vault first".to_owned();
-            cx.notify();
-            return;
-        }
-        self.session.ensure_all_bodies_loaded();
-        let Some(index) = self.session.index() else {
-            self.status = "Open a vault first".to_owned();
-            cx.notify();
-            return;
-        };
-        let source = painit_core::graph::GraphSource::capture(index);
-        let root = self.session.vault_root().map(std::path::Path::to_path_buf);
-        let current = self
-            .session
-            .active_note()
-            .and_then(|note| index.note(note))
-            .map(|note| note.path().as_str().to_owned());
-        let theme = self.theme;
-        let view = cx.new(|cx| {
-            crate::graph_view::GraphView::new(cx, source, root.as_deref(), current, theme)
-        });
-        let subscription = cx.subscribe(
-            &view,
-            |this: &mut Self,
-             _entity,
-             event: &crate::graph_view::GraphEvent,
-             cx: &mut Context<Self>| match event {
-                crate::graph_view::GraphEvent::OpenNote(path) => {
-                    this.overlay = Overlay::None;
-                    match NotePath::parse(path) {
-                        Ok(path) => this.open_note(NoteId::from_path(&path), cx),
-                        Err(error) => {
-                            this.status = error.to_string();
-                            cx.notify();
-                        }
-                    }
-                }
-                crate::graph_view::GraphEvent::Close => {
-                    this.overlay = Overlay::None;
-                    this.pending_focus = Some(this.note_focus_target());
-                    this.status = this.session.status().to_owned();
-                    cx.notify();
-                }
-            },
-        );
-        self.graph_view = Some(view);
-        self.graph_subscription = Some(subscription);
-        self.overlay = Overlay::Graph;
-        self.pending_focus = Some(FocusTarget::Graph);
-        cx.notify();
-    }
-
-    pub(super) fn open_graph_action(
-        &mut self,
-        _: &OpenGraph,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_graph(cx);
-    }
-
     pub(super) fn open_external(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if self.block_for_overlay(cx) {
             return;
@@ -675,7 +607,6 @@ impl WorkspaceView {
             // Handled before this match so the stored link target, not the
             // dialog text, is the value used to create the note.
             | Overlay::CreateLink(_)
-            | Overlay::Graph
             | Overlay::Settings
             | Overlay::Conflict
             | Overlay::ConfirmUnsaved(_)

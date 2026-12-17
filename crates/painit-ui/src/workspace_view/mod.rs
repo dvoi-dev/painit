@@ -14,6 +14,7 @@ use gpui::{
     Task, Window, actions, div, prelude::*, px, rgba, uniform_list,
 };
 use painit_core::composer::Placement;
+use painit_core::graph::{GRAPH_VIEW_NOTE_ID, GRAPH_VIEW_TITLE, is_graph_view_note};
 use painit_core::suggest::{
     self, Accept as SuggestAcceptKind, LinkFormat, Options as SuggestOptions, Suggestion,
     Vault as SuggestVault,
@@ -55,6 +56,7 @@ mod composer_actions;
 mod dialog_actions;
 mod editor_commands;
 mod editor_menu;
+mod graph_actions;
 mod helpers;
 mod keybinding_actions;
 mod note_actions;
@@ -374,6 +376,21 @@ impl SettingsTab {
             Self::FileRecovery => "File recovery",
         }
     }
+
+    const fn description(self) -> &'static str {
+        match self {
+            Self::General => "Vault information and diagnostics",
+            Self::Appearance => "Reading and editor appearance",
+            Self::Editor => "Editing, Live Preview, and Vim",
+            Self::Files => "Files, links, and attachments",
+            Self::Hotkeys => "Effective bindings for every command",
+            Self::CorePlugins => "Built-in features you can turn on or off",
+            Self::CommunityPlugins => "Plugins discovered in this vault and user plugin folder",
+            Self::DailyNotes => "Where daily notes live and how they are named",
+            Self::UniqueNotes => "Unique note prefixes and folders",
+            Self::FileRecovery => "Local snapshot interval and history",
+        }
+    }
 }
 
 /// Boolean `app.json` settings rendered by the Editor and Files tabs.
@@ -687,7 +704,6 @@ enum Overlay {
     None,
     Welcome,
     Palette(PaletteMode),
-    Graph,
     Settings,
     Conflict,
     Dialog(DialogMode),
@@ -1365,8 +1381,10 @@ pub struct WorkspaceView {
     created_folders: BTreeSet<String>,
     bookmark_collapsed: BTreeSet<String>,
     pane_document: Option<PaneDocument>,
-    graph_view: Option<Entity<crate::graph_view::GraphView>>,
-    graph_subscription: Option<Subscription>,
+    graph_views: HashMap<(PaneId, TabId), GraphTabView>,
+    graph_source_key: Option<IndexCacheKey>,
+    /// Vault-relative path of the note the local graph last centred on.
+    graph_current: Option<String>,
     slides_view: Option<Entity<crate::slides_view::SlidesView>>,
     slides_subscription: Option<Subscription>,
     canvas_views: HashMap<NoteId, Entity<crate::canvas_view::CanvasView>>,
@@ -1400,6 +1418,12 @@ pub struct WorkspaceView {
 struct PopoutWindow {
     note: NoteId,
     handle: gpui::WindowHandle<crate::popout::PopoutView>,
+}
+
+/// One graph tab's GPUI entity and its workspace subscription.
+struct GraphTabView {
+    entity: Entity<crate::graph_view::GraphView>,
+    _subscription: Subscription,
 }
 
 /// One secondary workspace window with its own tabs and split panes.
@@ -1694,8 +1718,9 @@ impl WorkspaceView {
             created_folders: BTreeSet::new(),
             bookmark_collapsed: BTreeSet::new(),
             pane_document: None,
-            graph_view: None,
-            graph_subscription: None,
+            graph_views: HashMap::new(),
+            graph_source_key: None,
+            graph_current: None,
             slides_view: None,
             slides_subscription: None,
             canvas_views: HashMap::new(),
@@ -1953,6 +1978,7 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_graph_views(cx);
         self.flush_focus(window, cx);
         if self.session.vault().is_some() {
             self.refresh_sidebar_cache();

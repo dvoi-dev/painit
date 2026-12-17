@@ -840,7 +840,6 @@ pub(super) fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         Overlay::None => None,
         Overlay::Welcome => Some(FocusTarget::Welcome),
         Overlay::Palette(_) => Some(FocusTarget::Palette),
-        Overlay::Graph => Some(FocusTarget::Graph),
         Overlay::Settings => Some(FocusTarget::Settings),
         Overlay::Conflict => Some(FocusTarget::Conflict),
         Overlay::ConfirmUnsaved(_) => Some(FocusTarget::ConfirmUnsaved),

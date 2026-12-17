@@ -21,7 +21,7 @@ use super::{
     focus_target_for_view, has_markdown_extension, is_hidden_vault_path, overlay_focus_target,
     plugin_panel_epoch_matches, prune_plugin_input_maps, rank_command_entries,
     resized_sidebar_width, resolve_file_selection, resolve_inline_folder_target,
-    status_statistics_labels, step_list_selection,
+    restore_workspace_node, status_statistics_labels, step_list_selection, workspace_node_value,
 };
 
 #[test]
@@ -489,10 +489,6 @@ fn overlays_restore_focus_to_a_rendered_surface() {
         Some(FocusTarget::Workspace)
     );
     assert_eq!(
-        overlay_focus_target(&Overlay::Graph),
-        Some(FocusTarget::Graph)
-    );
-    assert_eq!(
         overlay_focus_target(&Overlay::SidebarMenu {
             folder: None,
             position: gpui::Point::default(),
@@ -939,4 +935,26 @@ fn list_selection_wraps_and_starts_at_the_edges() {
         Some(2)
     );
     assert_eq!(step_list_selection(Some(7), 3, FileTreeStep::Next), Some(0));
+}
+
+#[test]
+fn a_saved_workspace_keeps_the_graph_tab() {
+    use painit_core::graph::{GRAPH_VIEW_NOTE_ID, GRAPH_VIEW_TITLE};
+
+    let mut source = Workspace::new();
+    let pane = source.focused_pane_id();
+    let graph = NoteId::new(GRAPH_VIEW_NOTE_ID).unwrap();
+    source
+        .open_note_in_pane(pane, graph.clone(), GRAPH_VIEW_TITLE)
+        .unwrap();
+    let saved = workspace_node_value(source.root());
+
+    let mut restored = Workspace::new();
+    let root = restored.focused_pane_id();
+    restore_workspace_node(&mut restored, root, &saved).unwrap();
+    let tabs: Vec<_> = restored.tabs().collect();
+    assert_eq!(tabs.len(), 1);
+    let tab = tabs.first().expect("restored graph tab");
+    assert_eq!(tab.note(), &graph);
+    assert_eq!(tab.title(), GRAPH_VIEW_TITLE);
 }

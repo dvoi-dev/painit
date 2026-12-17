@@ -57,7 +57,7 @@ impl WorkspaceView {
             FocusTarget::FileTree => self.file_tree_focus.clone(),
             FocusTarget::TagList => self.tag_list_focus.clone(),
             FocusTarget::BacklinkList => self.backlink_list_focus.clone(),
-            FocusTarget::Graph => self.graph_view.as_ref().map_or_else(
+            FocusTarget::Graph => self.focused_graph_entity().map_or_else(
                 || self.workspace_focus.clone(),
                 |view| view.read(cx).focus_handle(cx),
             ),
@@ -165,6 +165,9 @@ impl WorkspaceView {
     /// Focus target for the active note: the source editor, or the workspace
     /// root when the focused tab renders a non-editable preview.
     pub(super) fn note_focus_target(&self) -> FocusTarget {
+        if self.active_is_graph() {
+            return FocusTarget::Graph;
+        }
         if self
             .session
             .active_note()

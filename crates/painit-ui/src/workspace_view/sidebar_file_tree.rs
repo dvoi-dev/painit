@@ -494,7 +494,7 @@ impl WorkspaceView {
             .child(self.rail_button(
                 "rail-graph",
                 IconName::Graph,
-                if matches!(self.overlay, Overlay::Graph) {
+                if self.active_is_graph() {
                     TabState::Active
                 } else {
                     TabState::Inactive
