@@ -38,9 +38,7 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 ## Suggested Order & Dependencies
 
-0. **Prerequisites (GitHub issues #151–#155):** Fix existing bugs first, especially `trashOption` (#154) and persisting community-plugin toggles (#155).
-1. **Everyday Workflows & Navigation:** Finish UI wiring for existing core features (attachments, Note Composer, formatting commands) → vault-wide find & replace, outline editing, Markdown linter, and full multi-window workspace support.
-2. **Linux Release & Stability:** 5,000-note benchmark, Wayland/X11 manual check, and local crash reports → CI performance and memory budgets → AppStream metadata and Arch `PKGBUILD` / AppImage → automated release builds with checksums.
-3. **Git & Agent Access:** Built-in Git manager with per-note history and diffs → attach the local CLI/MCP server to the running app's single-instance IPC.
-4. **Plugin Ecosystem (strict order):** Real vault access for Wasm plugins → runtime keymaps/transforms, CSS snippets, and theme browser → settings plugin manager → Plugin SDK, authoring guide, and example plugin once the API is stable.
-5. **Later:** Work through the deferred items in the **Later** section above.
+1. **Linux Release & Stability:** 5,000-note benchmark, Wayland/X11 manual check, and local crash reports → CI performance and memory budgets → AppStream metadata and Arch `PKGBUILD` / AppImage → automated release builds with checksums.
+2. **Git & Agent Access:** Built-in Git manager with per-note history and diffs → attach the local CLI/MCP server to the running app's single-instance IPC.
+3. **Plugin Ecosystem (strict order):** Real vault access for Wasm plugins → runtime keymaps/transforms, CSS snippets, and theme browser → settings plugin manager → Plugin SDK, authoring guide, and example plugin once the API is stable.
+4. **Later:** Work through the deferred items in the **Later** section above.
