@@ -267,7 +267,7 @@ fn bind_keys(cx: &mut App) {
     };
     use workspace_view::{
         CloseOverlay, CloseTab, CommandPalette, ConflictKeepLocal, ConflictReload,
-        ConflictSaveCopy, FileTreeDown, FileTreeOpen, FileTreeUp, FindInNote, FocusFileTree,
+        ConflictSaveCopy, FileTreeDown, FileTreeOpen, FileTreeUp, FindInNote,
         NewNote, NextTab, OpenSettings, OpenVault, PaletteDown, PaletteUp, PreviousTab,
         QuickSwitch, RenameActiveNote, ReplaceInNote, SaveNote, SettingsDown, SettingsUp,
         SidebarListDown, SidebarListOpen, SidebarListUp, SplitDown, SplitRight, SuggestAccept,
@@ -327,7 +327,6 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-n", NewNote, Some("Workspace")),
         KeyBinding::new("ctrl-\\", SplitRight, Some("Workspace")),
         KeyBinding::new("ctrl-shift-\\", SplitDown, Some("Workspace")),
-        KeyBinding::new("ctrl-g", FocusFileTree, Some("Workspace")),
         KeyBinding::new("ctrl-w", CloseTab, Some("Workspace")),
         KeyBinding::new("cmd-w", CloseTab, Some("Workspace")),
         KeyBinding::new("ctrl-,", OpenSettings, Some("Workspace")),
@@ -512,6 +511,8 @@ mod tests {
         assert!(command_action("switcher:open").is_some());
         assert!(command_action("workspace:split-vertical").is_some());
         assert!(command_action("bookmarks:open").is_some());
+        assert!(command_action("graph:open").is_some());
+        assert!(command_action("file-explorer:focus").is_some());
         assert!(command_action("editor:toggle-bold").is_none());
         assert!(command_action("unknown:command").is_none());
     }
