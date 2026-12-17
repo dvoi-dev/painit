@@ -56,6 +56,12 @@ pub mod render;
 mod tests;
 
 pub use parse::parse_markdown;
+
+/// Splits one pipe-table row into its cell texts, keeping escaped pipes.
+#[must_use]
+pub(crate) fn split_table_row(line: &str) -> Vec<String> {
+    parse::split_table_row(line)
+}
 pub use render::{
     render_hover_preview, render_markdown, render_parsed_markdown, render_parsed_markdown_scaled,
     render_parsed_markdown_with,

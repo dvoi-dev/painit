@@ -520,7 +520,7 @@ fn table_height(source: &str, width: f32, font_size: f32) -> Pixels {
     let lines: Vec<&str> = source.split('\n').collect();
     let columns = lines
         .get(1)
-        .map_or(1, |line| preview::parse::split_table_row(line).len())
+        .map_or(1, |line| preview::split_table_row(line).len())
         .max(1);
     let borders = BORDER.mul_add(columns.saturating_sub(1) as f32, BORDER * 2.0);
     let column_width = ((width - borders) / columns as f32).max(MIN_CELL_WIDTH);
@@ -533,7 +533,7 @@ fn table_height(source: &str, width: f32, font_size: f32) -> Pixels {
             // The delimiter row is not drawn.
             continue;
         }
-        let wrapped = preview::parse::split_table_row(line)
+        let wrapped = preview::split_table_row(line)
             .iter()
             .take(columns)
             .map(|cell| wrapped_lines(cell, cell_width, font_size, CHAR_WIDTH))

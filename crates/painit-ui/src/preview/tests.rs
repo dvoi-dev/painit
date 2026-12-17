@@ -633,6 +633,9 @@ fn styled_text_splits_into_word_tokens_so_cells_can_wrap_it() {
     push_words(&mut tokens, "VS-Basismodul & Scope", str::to_owned);
     let words: Vec<&str> = tokens.iter().map(|token| token.item.as_str()).collect();
     assert_eq!(words, vec!["VS-Basismodul ", "& ", "Scope"]);
-    assert_eq!(tokens[0].end, SpaceEdge::Space);
-    assert_eq!(tokens[2].end, SpaceEdge::None);
+    assert_eq!(
+        tokens.first().map(|token| token.end),
+        Some(SpaceEdge::Space)
+    );
+    assert_eq!(tokens.get(2).map(|token| token.end), Some(SpaceEdge::None));
 }
