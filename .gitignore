@@ -35,3 +35,5 @@ Desktop.ini
 .env*
 !.env.example
 
+# Local manual-test vault
+.extras/painit-test-vault/
