@@ -492,13 +492,13 @@ impl GraphView {
         if event.button != MouseButton::Left || self.over_chrome(event.position) {
             return;
         }
+        window.focus(&self.focus_handle, cx);
         // A click on the canvas dismisses the floating settings popover
         // instead of starting a drag.
         if self.panel.is_open() {
             self.set_panel(PanelState::Closed, cx);
             return;
         }
-        window.focus(&self.focus_handle, cx);
         let node = self.hit_test(event.position);
         if let Some(index) = node {
             if let Some(body) = lock_layout(&self.layout).bodies.get_mut(index) {

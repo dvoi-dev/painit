@@ -958,3 +958,41 @@ fn a_saved_workspace_keeps_the_graph_tab() {
     assert_eq!(tab.note(), &graph);
     assert_eq!(tab.title(), GRAPH_VIEW_TITLE);
 }
+
+#[test]
+fn graph_current_follows_note_and_folder_renames_and_clears_on_delete() {
+    use super::graph_actions::{
+        cleared_graph_folder_path, cleared_graph_path, remapped_graph_folder_path,
+        renamed_graph_path,
+    };
+
+    assert_eq!(
+        renamed_graph_path("Notes/alpha.md", "Notes/alpha.md", "Archive/alpha.md"),
+        "Archive/alpha.md"
+    );
+    assert_eq!(
+        renamed_graph_path("Notes/beta.md", "Notes/alpha.md", "Archive/alpha.md"),
+        "Notes/beta.md"
+    );
+    assert_eq!(cleared_graph_path("Notes/alpha.md", "Notes/alpha.md"), None);
+    assert_eq!(
+        cleared_graph_path("Notes/beta.md", "Notes/alpha.md"),
+        Some("Notes/beta.md".to_owned())
+    );
+    assert_eq!(
+        cleared_graph_folder_path("Notes/sub/alpha.md", "Notes/"),
+        None
+    );
+    assert_eq!(
+        cleared_graph_folder_path("Other/alpha.md", "Notes/"),
+        Some("Other/alpha.md".to_owned())
+    );
+    assert_eq!(
+        remapped_graph_folder_path("Notes/sub/alpha.md", "Notes/", "Archive/"),
+        "Archive/sub/alpha.md"
+    );
+    assert_eq!(
+        remapped_graph_folder_path("Other/alpha.md", "Notes/", "Archive/"),
+        "Other/alpha.md"
+    );
+}

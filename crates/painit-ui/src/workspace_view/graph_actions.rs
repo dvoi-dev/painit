@@ -68,15 +68,71 @@ impl WorkspaceView {
         else {
             return;
         };
-        if self.graph_current.as_deref() == Some(path.as_str()) {
+        self.set_graph_current_path(Some(path), cx);
+    }
+
+    /// Replaces the local-graph centre and pushes it to every graph tab.
+    fn set_graph_current_path(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        if self.graph_current == path {
             return;
         }
-        self.graph_current = Some(path.clone());
+        self.graph_current = path.clone();
         for entry in self.graph_views.values() {
             entry
                 .entity
-                .update(cx, |view, cx| view.set_current(Some(path.clone()), cx));
+                .update(cx, |view, cx| view.set_current(path.clone(), cx));
         }
+    }
+
+    /// Follows a note rename or move, so the local graph never centres on the
+    /// old path.
+    pub(super) fn rename_graph_current_note(
+        &mut self,
+        from: &NoteId,
+        to: &NoteId,
+        cx: &mut Context<Self>,
+    ) {
+        let to_path = self
+            .session
+            .note_path(to)
+            .map_or_else(|| to.as_str().to_owned(), |path| path.as_str().to_owned());
+        let next = self
+            .graph_current
+            .as_deref()
+            .map(|path| renamed_graph_path(path, from.as_str(), &to_path));
+        self.set_graph_current_path(next, cx);
+    }
+
+    /// Clears the local-graph centre when its note was deleted.
+    pub(super) fn remove_graph_current(&mut self, note: &NoteId, cx: &mut Context<Self>) {
+        let next = self
+            .graph_current
+            .as_deref()
+            .and_then(|path| cleared_graph_path(path, note.as_str()));
+        self.set_graph_current_path(next, cx);
+    }
+
+    /// Clears the local-graph centre when its note's folder was deleted.
+    pub(super) fn remove_graph_current_folder(&mut self, prefix: &str, cx: &mut Context<Self>) {
+        let next = self
+            .graph_current
+            .as_deref()
+            .and_then(|path| cleared_graph_folder_path(path, prefix));
+        self.set_graph_current_path(next, cx);
+    }
+
+    /// Remaps the local-graph centre when its note's folder was renamed.
+    pub(super) fn remap_graph_current_folder(
+        &mut self,
+        from_prefix: &str,
+        to_prefix: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let next = self
+            .graph_current
+            .as_deref()
+            .map(|path| remapped_graph_folder_path(path, from_prefix, to_prefix));
+        self.set_graph_current_path(next, cx);
     }
 
     /// Creates a graph entity for every graph tab and keeps its vault
@@ -109,12 +165,27 @@ impl WorkspaceView {
             return;
         };
         let source = GraphSource::capture(index);
-        if source_changed {
+        let stale_current = self.graph_current.as_deref().is_some_and(|current| {
+            !source.notes.iter().any(|note| note.path == current)
+                && !source.attachments.iter().any(|path| path == current)
+        });
+        if stale_current {
+            self.graph_current = None;
+        }
+        if source_changed || stale_current {
             for entry in self.graph_views.values() {
-                entry
-                    .entity
-                    .update(cx, |view, cx| view.set_source(source.clone(), cx));
+                let source = source.clone();
+                entry.entity.update(cx, |view, cx| {
+                    if stale_current {
+                        view.set_current(None, cx);
+                    }
+                    if source_changed {
+                        view.set_source(source, cx);
+                    }
+                });
             }
+        }
+        if source_changed {
             self.graph_source_key = Some(source_key);
         }
         if missing.is_empty() {
@@ -223,5 +294,40 @@ impl WorkspaceView {
         self.graph_views.clear();
         self.graph_source_key = None;
         self.graph_current = None;
+    }
+}
+
+/// Result of following a note rename for the local-graph centre.
+pub(super) fn renamed_graph_path(path: &str, from: &str, to: &str) -> String {
+    if path == from {
+        to.to_owned()
+    } else {
+        path.to_owned()
+    }
+}
+
+/// Result of deleting a note for the local-graph centre.
+pub(super) fn cleared_graph_path(path: &str, deleted: &str) -> Option<String> {
+    if path == deleted {
+        None
+    } else {
+        Some(path.to_owned())
+    }
+}
+
+/// Result of deleting a folder for the local-graph centre.
+pub(super) fn cleared_graph_folder_path(path: &str, prefix: &str) -> Option<String> {
+    if path.starts_with(prefix) {
+        None
+    } else {
+        Some(path.to_owned())
+    }
+}
+
+/// Result of renaming a folder for the local-graph centre.
+pub(super) fn remapped_graph_folder_path(path: &str, from_prefix: &str, to_prefix: &str) -> String {
+    match path.strip_prefix(from_prefix) {
+        Some(rest) => format!("{to_prefix}{rest}"),
+        None => path.to_owned(),
     }
 }
