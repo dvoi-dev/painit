@@ -18,6 +18,7 @@ pub mod fs_vault;
 pub mod index_cache;
 pub mod paths;
 pub mod recovery;
+pub mod trash;
 pub mod vault_config;
 pub mod watcher;
 
@@ -36,8 +37,9 @@ pub use recovery::{
     RecoverySnapshot, clear_snapshots, delete_snapshot, list_snapshots, read_snapshot,
     save_snapshot,
 };
+pub use trash::delete_note;
 pub use vault_config::{
-    VaultConfig, load_vault_config, write_app_config, write_appearance_config,
+    VaultConfig, load_app_config, load_vault_config, write_app_config, write_appearance_config,
     write_bookmarks_config, write_core_plugins_config, write_daily_notes_config,
     write_file_recovery_config, write_hotkeys_config, write_vault_config, write_workspaces_config,
     write_zk_prefixer_config,

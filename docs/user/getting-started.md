@@ -114,6 +114,11 @@ Common `app.json` keys include `vimMode`, `livePreview`,
 `trashOption`, `alwaysUpdateLinks`, `newFileLocation`, `newLinkFormat`, and
 `attachmentFolderPath`.
 
+`trashOption` decides what deleting a note or folder does: `system` moves it to
+the operating system's trash, `local` moves it to the hidden `.trash` folder in
+the vault, and `none` removes it permanently. Vault-trash contents are not
+indexed, searched, or shown in the file tree.
+
 `appearance.json` accepts `theme` (`obsidian` for dark, `moonstone` for
 light, or `system`), `accentColor`, `baseFontSize`, and the
 `interfaceFontFamily`, `textFontFamily`, and `monospaceFontFamily` lists.

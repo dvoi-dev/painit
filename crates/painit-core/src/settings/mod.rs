@@ -37,7 +37,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use thiserror::Error;
 
-pub use app::{AppConfig, PdfExportSettings};
+pub use app::{AppConfig, PdfExportSettings, TrashOption};
 pub use appearance::AppearanceConfig;
 pub use bookmarks::{Bookmark, Bookmarks};
 pub use canvas::{BackgroundStyle, Canvas, Edge, EndStyle, Node, NodeType, Side, format_json};

@@ -15,6 +15,7 @@ use painit_core::{
     CapabilityGrant, CommandId, ContentDigest, FileFingerprint, IndexCacheSnapshot, NoteContent,
     NoteFileMetadata, NotePath, PluginId, UiEvent, UiPanel, VaultChangeBatch, VaultError,
 };
+use painit_core::settings::TrashOption;
 use painit_platform::{
     FsVault, IndexCacheStore, PlatformError, VaultLayout, VaultWatcher, WatcherOptions,
 };
@@ -259,7 +260,8 @@ impl UiBackend for DesktopBackend {
     }
 
     fn delete_folder(&self, root: &Path, path: &str) -> Result<(), BackendError> {
-        painit_platform::delete_folder(root, path).map_err(platform_error)
+        let option = delete_trash_option(root);
+        painit_platform::delete_folder(root, path, option).map_err(platform_error)
     }
 
     fn rename_folder(&self, root: &Path, from: &str, to: &str) -> Result<(), BackendError> {
@@ -352,7 +354,8 @@ impl UiBackend for DesktopBackend {
     }
 
     fn remove_note(&self, root: &Path, path: &NotePath) -> Result<(), BackendError> {
-        self.vault(root)?.remove(path).map_err(BackendError::from)
+        let option = delete_trash_option(root);
+        painit_platform::delete_note(root, path, option).map_err(platform_error)
     }
 
     fn note_metadata(
@@ -696,6 +699,23 @@ fn platform_error(error: PlatformError) -> BackendError {
     }
 }
 
+/// Reads `app.json`'s `trashOption` for a deletion, falling back to the OS
+/// trash when the file is missing or unreadable so a broken config never turns
+/// a delete into a permanent one.
+fn delete_trash_option(root: &Path) -> TrashOption {
+    match painit_platform::load_app_config(root) {
+        Ok(app) => app.trash(),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                vault = %root.display(),
+                "vault app settings unreadable; deleting with the system trash"
+            );
+            TrashOption::default()
+        }
+    }
+}
+
 /// Produces human-readable plugin details for the settings view.
 fn declarative_details(extension: &DeclarativeExtension) -> Vec<String> {
     match extension {
@@ -739,9 +759,34 @@ mod tests {
     #[cfg(unix)]
     use std::fs;
 
+    use painit_core::settings::TrashOption;
     use tempfile::TempDir;
 
-    use super::DesktopBackend;
+    use super::{DesktopBackend, delete_trash_option};
+
+    #[test]
+    fn delete_trash_option_reads_app_json_and_defaults_to_system() {
+        let directory = TempDir::new().expect("temporary vault");
+        fs::create_dir_all(directory.path().join(".painit")).expect(".painit");
+        let path = directory.path().join(".painit/app.json");
+
+        assert_eq!(
+            delete_trash_option(directory.path()),
+            TrashOption::System
+        );
+
+        fs::write(&path, r#"{"trashOption":"local"}"#).expect("write local trash option");
+        assert_eq!(delete_trash_option(directory.path()), TrashOption::Local);
+
+        fs::write(&path, r#"{"trashOption":"none"}"#).expect("write none trash option");
+        assert_eq!(delete_trash_option(directory.path()), TrashOption::None);
+
+        fs::write(&path, "not json").expect("write broken app json");
+        assert_eq!(
+            delete_trash_option(directory.path()),
+            TrashOption::System
+        );
+    }
 
     #[test]
     fn create_vault_initializes_new_root_and_metadata_directories() {

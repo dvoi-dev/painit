@@ -99,6 +99,19 @@ pub fn load_vault_config(root: &Path) -> Result<VaultConfig, PlatformError> {
     })
 }
 
+/// Reads `app.json` for `root`, or defaults when the file is missing.
+///
+/// # Errors
+///
+/// Returns an error when `root` is not a valid vault, the metadata directory
+/// escapes it, or `app.json` exists but is unreadable or invalid JSON.
+pub fn load_app_config(root: &Path) -> Result<AppConfig, PlatformError> {
+    let directory = existing_config_dir(root)?;
+    let path = directory.join(APP_CONFIG_FILE);
+    let text = read_optional_text(&path)?;
+    parse_config_or_default(text.as_deref()).map_err(|error| config_error(&error))
+}
+
 /// Writes `app.json`, merging into the document already on disk.
 ///
 /// # Errors

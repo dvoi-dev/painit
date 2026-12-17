@@ -263,6 +263,37 @@ impl AppConfig {
     pub fn set_ignore_filters(&mut self, filters: Vec<String>) {
         self.user_ignore_filters = Some((!filters.is_empty()).then_some(filters));
     }
+
+    /// What deleting a note or folder does, defaulting to the OS trash as
+    /// Obsidian does when `trashOption` is missing or unknown.
+    #[must_use]
+    pub fn trash(&self) -> TrashOption {
+        TrashOption::parse(self.trash_option.as_deref())
+    }
+}
+
+/// What deleting a note or folder does, from `app.json`'s `trashOption`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TrashOption {
+    /// Move the deleted file or folder to the operating system's trash.
+    #[default]
+    System,
+    /// Move the deleted file or folder to `<vault>/.trash`.
+    Local,
+    /// Remove the deleted file or folder permanently.
+    None,
+}
+
+impl TrashOption {
+    /// Parses Obsidian's `trashOption` values, falling back to the OS trash.
+    #[must_use]
+    pub fn parse(value: Option<&str>) -> Self {
+        match value {
+            Some("local") => Self::Local,
+            Some("none") => Self::None,
+            _ => Self::System,
+        }
+    }
 }
 
 /// A key that is present, `null` included: `Some(None)` for `null`, so a double
@@ -317,8 +348,21 @@ pub struct PdfExportSettings {
     reason = "tests index fixed fixtures and show an empty filter list explicitly"
 )]
 mod tests {
-    use super::{AppConfig, PdfExportSettings};
+    use super::{AppConfig, PdfExportSettings, TrashOption};
     use crate::settings::parse_config;
+
+    #[test]
+    fn trash_option_defaults_to_system_and_reads_values() {
+        let config = AppConfig::default();
+        assert_eq!(config.trash(), TrashOption::System);
+
+        let local: AppConfig = parse_config(r#"{"trashOption":"local"}"#).unwrap();
+        assert_eq!(local.trash(), TrashOption::Local);
+        let none: AppConfig = parse_config(r#"{"trashOption":"none"}"#).unwrap();
+        assert_eq!(none.trash(), TrashOption::None);
+        let unknown: AppConfig = parse_config(r#"{"trashOption":"recycle"}"#).unwrap();
+        assert_eq!(unknown.trash(), TrashOption::System);
+    }
 
     #[test]
     fn app_json_reads_obsidians_camel_case_keys() {

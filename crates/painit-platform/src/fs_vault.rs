@@ -26,6 +26,7 @@ use painit_core::{
     ContentDigest, FileFingerprint, NoteContent, NoteFileMetadata, NotePath, ScannedNote,
     VaultError, VaultScanner, VaultStorage,
 };
+use painit_core::settings::TrashOption;
 use rayon::prelude::*;
 use tracing::warn;
 
@@ -33,7 +34,7 @@ use crate::error::PlatformError;
 
 /// Directory names that hold application-internal data and must never be
 /// scanned as notes.
-const INTERNAL_DIRECTORIES: [&str; 2] = [".git", ".painit"];
+const INTERNAL_DIRECTORIES: [&str; 3] = [".git", ".painit", ".trash"];
 
 /// Returns whether `name` denotes an application-internal directory.
 ///
@@ -1723,7 +1724,7 @@ fn validate_folder_relative(relative: &str) -> Result<&Path, PlatformError> {
 }
 
 /// Deletes a folder and all of its contents inside a vault, rejecting
-/// traversal, internal directories, and symlinks.
+/// traversal, internal directories, and symlinks, and following `trashOption`.
 ///
 /// # Errors
 ///
@@ -1731,7 +1732,11 @@ fn validate_folder_relative(relative: &str) -> Result<&Path, PlatformError> {
 /// names an internal directory, or is a symlink, [`PlatformError::InvalidVaultRoot`]
 /// for a bad root, or [`PlatformError::Io`] when the directory is missing or
 /// cannot be removed.
-pub fn delete_folder(root: &Path, relative: &str) -> Result<(), PlatformError> {
+pub fn delete_folder(
+    root: &Path,
+    relative: &str,
+    option: TrashOption,
+) -> Result<(), PlatformError> {
     let layout = VaultLayout::new(root)?;
     let candidate = validate_folder_relative(relative)?;
     let target = layout.root().join(candidate);
@@ -1750,7 +1755,16 @@ pub fn delete_folder(root: &Path, relative: &str) -> Result<(), PlatformError> {
             &io::Error::new(io::ErrorKind::NotFound, "folder not found"),
         ));
     }
-    fs::remove_dir_all(&target).map_err(|error| PlatformError::io("delete vault folder", &error))
+    match option {
+        TrashOption::None => {
+            fs::remove_dir_all(&target)
+                .map_err(|error| PlatformError::io("delete vault folder", &error))
+        }
+        TrashOption::Local => {
+            crate::trash::move_folder_to_local_trash(&layout, relative, &target)
+        }
+        TrashOption::System => crate::trash::move_to_system_trash(&target),
+    }
 }
 
 /// Renames or moves a folder inside a vault, rejecting traversal, internal
@@ -1810,6 +1824,7 @@ pub fn rename_folder(root: &Path, from: &str, to: &str) -> Result<(), PlatformEr
 mod tests {
     use std::fs;
 
+    use painit_core::settings::TrashOption;
     use painit_core::{NoteContent, NotePath, VaultStorage};
     use tempfile::TempDir;
 
@@ -1887,8 +1902,10 @@ mod tests {
         fs::create_dir_all(directory.path().join(".git")).expect(".git");
         fs::create_dir_all(directory.path().join(".GIT")).expect(".GIT");
         fs::create_dir_all(directory.path().join(".painit/plugins")).expect(".painit");
+        fs::create_dir_all(directory.path().join(".trash")).expect(".trash");
         fs::create_dir_all(directory.path().join("notes")).expect("notes");
         fs::write(directory.path().join(".git/hidden.md"), "hidden").expect("hidden note");
+        fs::write(directory.path().join(".trash/trashed.md"), "trashed").expect("trash note");
         fs::write(directory.path().join(".GIT/upper.md"), "upper").expect("upper note");
         fs::write(directory.path().join(".painit/plugins/plugin.md"), "plugin")
             .expect("plugin note");
@@ -1982,25 +1999,25 @@ mod tests {
 
         create_folder(root, "empty").expect("create empty folder");
         assert!(root.join("empty").is_dir());
-        delete_folder(root, "empty").expect("delete empty folder");
+        delete_folder(root, "empty", TrashOption::None).expect("delete empty folder");
         assert!(!root.join("empty").exists());
 
         create_folder(root, "projects/sub").expect("create nested folder");
         fs::write(root.join("projects/note.md"), "top").expect("write top note");
         fs::write(root.join("projects/sub/deep.md"), "deep").expect("write deep note");
-        delete_folder(root, "projects").expect("delete nested folder");
+        delete_folder(root, "projects", TrashOption::None).expect("delete nested folder");
         assert!(!root.join("projects").exists());
 
         assert!(matches!(
-            delete_folder(root, "../outside"),
+            delete_folder(root, "../outside", TrashOption::None),
             Err(crate::PlatformError::VaultPathEscape { .. })
         ));
         assert!(matches!(
-            delete_folder(root, ""),
+            delete_folder(root, "", TrashOption::None),
             Err(crate::PlatformError::VaultPathEscape { .. })
         ));
         assert!(matches!(
-            delete_folder(root, ".painit"),
+            delete_folder(root, ".painit", TrashOption::None),
             Err(crate::PlatformError::VaultPathEscape { .. })
         ));
         assert!(matches!(
@@ -2008,7 +2025,7 @@ mod tests {
             Err(crate::PlatformError::VaultPathEscape { .. })
         ));
         assert!(matches!(
-            delete_folder(root, "notes/.GIT"),
+            delete_folder(root, "notes/.GIT", TrashOption::None),
             Err(crate::PlatformError::VaultPathEscape { .. })
         ));
         assert!(root.join(".painit/plugins").is_dir());
@@ -2025,7 +2042,7 @@ mod tests {
         symlink(outside.path(), directory.path().join("escape")).expect("symlink");
 
         assert!(matches!(
-            delete_folder(directory.path(), "escape"),
+            delete_folder(directory.path(), "escape", TrashOption::None),
             Err(crate::PlatformError::VaultPathEscape { .. })
         ));
         assert!(outside.path().join("keep.txt").exists());
