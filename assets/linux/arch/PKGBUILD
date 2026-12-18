@@ -1,0 +1,71 @@
+# Arch Linux package that builds painit from the newest commit on main.
+# There are no release tags yet, so this is a VCS (-git) package; pkgver()
+# derives the version from Cargo.toml plus the commit count and hash.
+# The Packaging workflow (.github/workflows/packaging.yml) builds and installs it
+# whenever this file or the files it installs change.
+
+pkgname=painit-git
+pkgver=0.8.0.r0.g0000000
+pkgrel=1
+pkgdesc='Knowledge base for folders of Markdown notes, compatible with Obsidian vaults'
+arch=('x86_64' 'aarch64')
+url='https://github.com/dvoi-dev/painit'
+license=('Apache-2.0')
+depends=(
+  'fontconfig'
+  'freetype2'
+  'gcc-libs'
+  'glibc'
+  'hicolor-icon-theme'
+  'libx11'
+  'libxcb'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'vulkan-icd-loader'
+  'wayland'
+)
+makedepends=('cargo' 'git' 'nasm')
+provides=('painit')
+conflicts=('painit')
+# The release profile in Cargo.toml sets its own LTO; makepkg's C-flag LTO only
+# breaks the C parts that some crates compile.
+options=('!lto')
+source=("painit::git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd painit
+  local version
+  version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+  printf '%s.r%s.g%s' "$version" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd painit
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+  cd painit
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --package painit-app --bin painit
+}
+
+package() {
+  cd painit
+  install -Dm755 target/release/painit -t "$pkgdir/usr/bin"
+  install -Dm644 assets/linux/painit.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 assets/linux/dev.dvoi.painit.metainfo.xml -t "$pkgdir/usr/share/metainfo"
+
+  local size
+  for size in 16 32 48 64 128 256 512 1024; do
+    install -Dm644 "assets/icons/painit-$size.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/painit.png"
+  done
+
+  install -Dm644 LICENSE THIRD_PARTY_NOTICES.md \
+    assets/fonts/LICENSE-Inter.txt assets/fonts/OFL-KaTeX.txt assets/fonts/FONT_NOTICE-KaTeX.txt \
+    -t "$pkgdir/usr/share/licenses/$pkgname"
+}

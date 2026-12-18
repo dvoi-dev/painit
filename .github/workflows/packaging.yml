@@ -1,0 +1,86 @@
+name: Packaging
+
+# Builds and installs the Arch package in a clean Arch container. A release
+# build takes a while, so it runs only when the package or the files it
+# installs change, or by hand.
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+    paths:
+      - assets/linux/**
+      - assets/icons/painit-*.png
+      - .github/workflows/packaging.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  arch:
+    name: Arch Package
+    # Drafts skip this job like they skip CI (docs/rules/workflow-and-git.md).
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 60
+    # The steps use Bash arrays and `source`.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Without git in the container, checkout downloads a tarball instead of a
+      # repository, and makepkg needs a repository to clone.
+      - name: Install Git
+        run: pacman -Syu --noconfirm --needed git
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install package dependencies
+        run: |
+          source assets/linux/arch/PKGBUILD
+          # `cargo` is a virtual package that `rust` provides.
+          packages=(rust appstream desktop-file-utils namcap "${depends[@]}")
+          for dep in "${makedepends[@]}"; do
+            [[ $dep == cargo ]] || packages+=("$dep")
+          done
+          pacman -S --noconfirm --needed "${packages[@]}"
+
+      # The repository is private, so the build clones the checked-out commit
+      # instead of the URL in the PKGBUILD. makepkg refuses to run as root.
+      - name: Build package
+        run: |
+          # The workspace belongs to the runner user, not to root.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          useradd --create-home builder
+          build=/home/builder/arch
+          mkdir -p "$build"
+          sed "s|^source=.*|source=(\"painit::git+file://$GITHUB_WORKSPACE#commit=$(git rev-parse HEAD)\")|" \
+            assets/linux/arch/PKGBUILD > "$build/PKGBUILD"
+          grep '^source=' "$build/PKGBUILD"
+          chown -R builder: "$build"
+          sudo -H -u builder git config --global --add safe.directory '*'
+          cd "$build"
+          sudo -H -u builder makepkg --nodeps
+
+      - name: Install and check package
+        run: |
+          # makepkg also writes painit-git-debug-*; the digit skips it.
+          package=$(ls /home/builder/arch/painit-git-[0-9]*.pkg.tar.zst)
+          pacman -U --noconfirm "$package"
+          pacman -Ql painit-git
+          test -x /usr/bin/painit
+          if ldd /usr/bin/painit | grep 'not found'; then exit 1; fi
+          desktop-file-validate /usr/share/applications/painit.desktop
+          appstreamcli validate --no-net /usr/share/metainfo/dev.dvoi.painit.metainfo.xml
+          namcap /home/builder/arch/PKGBUILD "$package"
