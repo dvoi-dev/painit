@@ -154,3 +154,31 @@ jobs:
 
       - name: Run cargo-deny check
         run: cargo deny --all-features check
+
+  # Wall-clock and peak-memory budgets for a generated 5,000-note vault
+  # (crates/painit-core/tests/vault_5000.rs). Timings only mean something in
+  # an optimized build, so this job compiles painit-core with the release
+  # profile in its own cache. painit-core has no GUI dependencies, so no
+  # system packages are needed. Budgets are generous on purpose: they catch
+  # order-of-magnitude regressions, not runner noise.
+  perf-budgets:
+    name: Performance Budgets
+    needs: repo-hygiene
+    if: needs.repo-hygiene.outputs.has_cargo == 'true' && (needs.repo-hygiene.outputs.docs_only != 'true' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: perf-budgets
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check 5,000-note vault time and memory budgets
+        run: cargo test -p painit-core --release --locked --test vault_5000 -- --ignored --nocapture

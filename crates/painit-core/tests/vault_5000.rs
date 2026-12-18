@@ -10,6 +10,10 @@
 //! ```sh
 //! cargo test -p painit-core --release --test vault_5000 -- --ignored --nocapture
 //! ```
+//!
+//! On Linux it also checks the process's peak resident set size (`VmHWM`)
+//! against [`PEAK_RSS_BUDGET_BYTES`]. CI runs it in the `Performance Budgets`
+//! job.
 
 #![allow(
     clippy::expect_used,
@@ -211,6 +215,25 @@ const BUDGETS: [(&str, Duration); 8] = [
     ("single-note edit", Duration::from_millis(100)),
 ];
 
+/// Generous peak resident set size for the whole test process (test harness,
+/// generated sources, parsed documents, two indexes, the cache snapshot, and
+/// the full-text index). Linux only; read from `/proc/self/status`.
+const PEAK_RSS_BUDGET_BYTES: u64 = 768 * 1024 * 1024;
+
+/// Peak resident set size of this process in bytes, if the platform reports it.
+fn peak_rss_bytes() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
+    let kib: u64 = line
+        .trim_start_matches("VmHWM:")
+        .trim()
+        .trim_end_matches("kB")
+        .trim()
+        .parse()
+        .ok()?;
+    kib.checked_mul(1024)
+}
+
 fn timed<T>(
     timings: &mut Vec<(&'static str, Duration)>,
     label: &'static str,
@@ -282,6 +305,20 @@ fn vault_5000_notes_meet_time_budgets() {
         if elapsed > &budget {
             over_budget.push(*label);
         }
+    }
+    match peak_rss_bytes() {
+        Some(peak) => {
+            println!(
+                "  {:<20} {:>7} MiB  (budget {} MiB)",
+                "peak RSS",
+                peak / (1024 * 1024),
+                PEAK_RSS_BUDGET_BYTES / (1024 * 1024)
+            );
+            if peak > PEAK_RSS_BUDGET_BYTES {
+                over_budget.push("peak RSS");
+            }
+        }
+        None => println!("  peak RSS             not reported on this platform"),
     }
     if optimized {
         assert!(over_budget.is_empty(), "over budget: {over_budget:?}");
