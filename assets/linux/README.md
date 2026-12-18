@@ -39,6 +39,18 @@ step with the GUI libraries CI installs for the build.
 
 ## Other installers
 
+Every GitHub release carries `painit-X.Y.Z-linux-x86_64.tar.gz` and its
+`.sha256` checksum, built by the
+[Release workflow](../../.github/workflows/release.yml) when a `vX.Y.Z` tag is
+pushed. The archive uses the same layout as the Arch package below a prefix
+(`bin/`, `share/applications/`, `share/metainfo/`, `share/icons/hicolor/`,
+`share/licenses/painit/`), so it unpacks into `~/.local` or `/usr/local`:
+
+```sh
+sha256sum -c painit-X.Y.Z-linux-x86_64.tar.gz.sha256
+tar -xzf painit-X.Y.Z-linux-x86_64.tar.gz --strip-components=1 -C ~/.local
+```
+
 An installer that puts the binary somewhere other than `PATH` should rewrite
 the `Exec=` line with the absolute path, quoting it when the path contains a
 space. After installation, refresh the desktop database and icon cache:
