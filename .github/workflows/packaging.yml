@@ -75,7 +75,8 @@ jobs:
 
       - name: Install and check package
         run: |
-          package=$(ls /home/builder/arch/painit-git-*.pkg.tar.zst)
+          # makepkg also writes painit-git-debug-*; the digit skips it.
+          package=$(ls /home/builder/arch/painit-git-[0-9]*.pkg.tar.zst)
           pacman -U --noconfirm "$package"
           pacman -Ql painit-git
           test -x /usr/bin/painit
