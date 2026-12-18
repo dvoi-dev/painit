@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-18
+
 ### Added
 
 - AppImage: every GitHub release also carries `painit-X.Y.Z-linux-x86_64.AppImage` and its SHA-256 checksum, built by the Release workflow from the same tree as the archive with pinned `appimagetool` and the static type 2 runtime (no FUSE 2 needed).
