@@ -166,6 +166,7 @@ jobs:
     needs: repo-hygiene
     if: needs.repo-hygiene.outputs.has_cargo == 'true' && (needs.repo-hygiene.outputs.docs_only != 'true' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -180,5 +181,9 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Build the release test binary
+        run: cargo test -p painit-core --release --locked --test vault_5000 --no-run
+
       - name: Check 5,000-note vault time and memory budgets
+        timeout-minutes: 5
         run: cargo test -p painit-core --release --locked --test vault_5000 -- --ignored --nocapture
