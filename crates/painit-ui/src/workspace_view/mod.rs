@@ -58,6 +58,8 @@ mod editor_commands;
 mod editor_menu;
 mod graph_actions;
 mod helpers;
+mod hotkeys;
+pub(crate) use hotkeys::core_command_action_for;
 mod keybinding_actions;
 mod note_actions;
 mod overlays;
@@ -383,7 +385,7 @@ impl SettingsTab {
             Self::Appearance => "Reading and editor appearance",
             Self::Editor => "Editing, Live Preview, and Vim",
             Self::Files => "Files, links, and attachments",
-            Self::Hotkeys => "Effective bindings for every command",
+            Self::Hotkeys => "Record, reset, or remove command shortcuts",
             Self::CorePlugins => "Built-in features you can turn on or off",
             Self::CommunityPlugins => "Plugins discovered in this vault and user plugin folder",
             Self::DailyNotes => "Where daily notes live and how they are named",
@@ -1013,6 +1015,7 @@ enum CoreCommand {
     ShowFootnotes,
     ToggleFocusMode,
     ToggleTypewriterMode,
+    TogglePlugins,
     InsertCurrentDate,
     InsertCurrentTime,
     OpenGraph,
@@ -1102,6 +1105,9 @@ fn core_command_for(command: &str) -> Option<CoreCommand> {
         "painit:encrypt-note" => CoreCommand::EncryptCurrentNote,
         "painit:encrypt-folder" => CoreCommand::EncryptFolder,
         "painit:show-encrypted" => CoreCommand::ShowEncryptedFiles,
+        "painit:toggle-focus-mode" => CoreCommand::ToggleFocusMode,
+        "painit:toggle-typewriter-mode" => CoreCommand::ToggleTypewriterMode,
+        "painit:toggle-plugins" => CoreCommand::TogglePlugins,
         "slides:start" => CoreCommand::SlidesStart,
         "workspace:open-in-new-window" | "editor:open-link-in-new-window" => {
             CoreCommand::PopoutActive
@@ -1404,6 +1410,9 @@ pub struct WorkspaceView {
     pinned_tabs: BTreeSet<TabId>,
     stacked_tabs: bool,
     settings_tab: SettingsTab,
+    hotkey_recording: Option<hotkeys::HotkeyRecording>,
+    hotkey_interceptor: Option<Subscription>,
+    hotkey_escape_consumed: bool,
     pending_startup: Option<crate::startup::StartupRequest>,
     pending_note: Option<String>,
     recent_vaults: Vec<PathBuf>,
@@ -1740,6 +1749,9 @@ impl WorkspaceView {
             pinned_tabs: BTreeSet::new(),
             stacked_tabs: false,
             settings_tab: SettingsTab::General,
+            hotkey_recording: None,
+            hotkey_interceptor: None,
+            hotkey_escape_consumed: false,
             pending_startup: None,
             pending_note: None,
             recent_vaults,
@@ -2066,6 +2078,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::extract_selection_action))
             .on_action(cx.listener(Self::extract_heading_action))
             .on_action(cx.listener(Self::editor_command_action))
+            .on_action(cx.listener(Self::core_command_action))
             .on_action(cx.listener(Self::toggle_plugins))
             .on_action(cx.listener(Self::conflict_reload_action))
             .on_action(cx.listener(Self::conflict_keep_local_action))

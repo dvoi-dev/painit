@@ -1,18 +1,21 @@
 # Keyboard shortcuts
 
-painit distinguishes two layers:
+painit has two key layers:
 
-1. The **built-in keys** the desktop shell binds directly. These are listed
-   first and always work in the context shown.
+1. **Text editing and navigation keys** the desktop shell binds directly, such
+   as copy, paste, caret movement, and moving through file-tree rows and
+   overlays. These stay fixed.
 2. The **Obsidian-compatible command catalog** in `painit-core::commands`,
-   whose default bindings are applied when painit implements the matching
-   action. The Settings → Hotkeys tab lists every named command and its
-   effective binding.
+   whose default bindings cover the workspace shortcuts as well as editing and
+   view commands. Every named command and its effective binding appears in
+   Settings → Hotkeys, where it can be rebound, extended, unbound, or reset.
 
 `Mod` means `Ctrl` on Linux and Windows and `Cmd` on macOS. `Ctrl` in a
 binding below is the physical Ctrl key on every platform.
 
 ## Editing
+
+These text-editing keys are fixed.
 
 | Key | Action |
 | --- | --- |
@@ -45,11 +48,14 @@ With Vim mode on, normal-mode keys are handled by the Vim state machine; see
 
 ## Workspace
 
+These are the default bindings of catalog commands, so you can change them in
+Settings → Hotkeys or in `.painit/hotkeys.json`.
+
 | Key | Action |
 | --- | --- |
 | `Mod+P` | Command palette |
 | `Mod+K` | Quick switcher |
-| `Mod+O` | Quick switcher, when the catalog binding is active |
+| `Mod+O` | Quick switcher |
 | `Mod+N` | New note |
 | `Mod+S` | Save current file |
 | `Mod+E` | Toggle Reading view |
@@ -112,14 +118,25 @@ when the desktop shell registers the action:
 | --- | --- |
 | `Mod+P` | `command-palette:open` |
 | `Mod+O` | `switcher:open` |
+| `Mod+K` | `switcher:open` |
 | `Mod+G` | `graph:open` |
+| `Mod+Shift+F` | `global-search:open` |
 | `Mod+N` | `file-explorer:new-file` |
 | `Mod+S` | `editor:save-file` |
 | `Mod+F` | `editor:open-search` |
 | `Mod+H` | `editor:open-search-replace` |
 | `Mod+E` | `markdown:toggle-preview` |
 | `Mod+W` | `workspace:close` |
+| `Mod+Shift+W` | `workspace:close-window` (workspace windows) |
 | `Mod+,` | `app:open-settings` |
+| `Mod+B` | `app:toggle-left-sidebar` |
+| `Ctrl+Alt+B` | `app:toggle-right-sidebar` |
+| `Ctrl+\` | `workspace:split-vertical` |
+| `Ctrl+Shift+\` | `workspace:split-horizontal` |
+| `Mod+Shift+O` | `app:open-vault` |
+| `Mod+Shift+P` | `painit:toggle-plugins` |
+| `Ctrl+Alt+F` | `painit:toggle-focus-mode` |
+| `Ctrl+Alt+T` | `painit:toggle-typewriter-mode` |
 | `F2` | `workspace:edit-file-title` |
 | `Ctrl+Tab`, `Ctrl+PageDown` | `workspace:next-tab` |
 | `Ctrl+Shift+Tab`, `Ctrl+PageUp` | `workspace:previous-tab` |
@@ -131,7 +148,29 @@ while the note editor is focused. The catalog still contains commands painit
 has not wired to the desktop shell yet, such as mobile, sync, and export
 actions. The palette lists only commands whose action exists.
 
-## Overriding a binding
+## Customizing in Settings
+
+Open **Settings → Hotkeys**. Each named command shows its effective bindings
+and the controls to change them:
+
+- **Edit** waits for a keystroke combination and replaces the command's
+  bindings with it.
+- **Add** waits for a combination and adds it next to the existing bindings.
+- **Reset** appears on commands that have an override and removes it, restoring
+  the defaults.
+
+While recording, press `Esc` to cancel, or `Backspace`/`Delete` to unbind the
+command. Keys are captured before any command binding runs, so pressing an
+existing shortcut while editing does not also trigger its command. A key GPUI
+cannot name is rejected with a status message and recording continues. A
+binding needs `Ctrl`, `Alt`, or `Meta` unless it is a function key such as
+`F2`; bare letters and `Shift`-only combinations are rejected so recording
+cannot shadow ordinary typing in the editor.
+
+The new binding is saved immediately to `.painit/hotkeys.json` and applied to
+open windows without restarting.
+
+## Overriding a binding in the file
 
 Edit `.painit/hotkeys.json`. The file maps a command id to a list of bindings:
 
@@ -151,6 +190,8 @@ Edit `.painit/hotkeys.json`. The file maps a command id to a list of bindings:
   restores the default binding the next time painit loads.
 
 The Settings → Hotkeys tab reads the same registry, so it shows both catalog
-defaults and your overrides. If a key is claimed by a built-in shell binding
-and a command binding, the command binding loaded after the built-ins wins in
-the workspace context.
+defaults and your overrides. Workspace shortcuts are defaults of their commands
+rather than separate shell bindings, so an override replaces the old default:
+rebinding `editor:save-file` to `Mod+J` stops `Mod+S` from saving. If a fixed
+text-editing key uses the same combination, the command binding loaded after
+the fixed keys wins in the context shown.

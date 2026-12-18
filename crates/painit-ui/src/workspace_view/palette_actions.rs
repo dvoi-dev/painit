@@ -92,18 +92,6 @@ impl WorkspaceView {
                         })
                     })
                     .collect();
-                entries.push(PaletteEntry {
-                    title: "View: Toggle focus mode".to_owned(),
-                    detail: "Ctrl+Alt+F".to_owned(),
-                    action: PaletteAction::Core(CoreCommand::ToggleFocusMode),
-                    ranges: Vec::new(),
-                });
-                entries.push(PaletteEntry {
-                    title: "View: Toggle typewriter mode".to_owned(),
-                    detail: "Ctrl+Alt+T".to_owned(),
-                    action: PaletteAction::Core(CoreCommand::ToggleTypewriterMode),
-                    ranges: Vec::new(),
-                });
                 for plugin in self
                     .session
                     .plugins()
@@ -216,6 +204,7 @@ impl WorkspaceView {
             CoreCommand::ShowFootnotes => self.show_note_pane(NotePane::Footnotes, cx),
             CoreCommand::ToggleFocusMode => self.toggle_focus_mode(cx),
             CoreCommand::ToggleTypewriterMode => self.toggle_typewriter_mode(cx),
+            CoreCommand::TogglePlugins => self.open_settings(cx),
             CoreCommand::InsertCurrentDate => self.insert_current_date(cx),
             CoreCommand::InsertCurrentTime => self.insert_current_time(cx),
             CoreCommand::ToggleLeftSidebar => {

@@ -274,14 +274,10 @@ fn bind_keys(cx: &mut App) {
         SelectParagraphUp, SelectRight, SelectUp, SelectWordLeft, SelectWordRight, Undo,
     };
     use workspace_view::{
-        CloseOverlay, CloseTab, CloseWorkspaceWindow, CommandPalette, ConflictKeepLocal,
-        ConflictReload, ConflictSaveCopy, FileTreeDown, FileTreeOpen, FileTreeUp, FindInNote,
-        NewNote, NextTab, OpenSettings, OpenVault, PaletteDown, PaletteUp, PreviousTab,
-        QuickSwitch, RenameActiveNote, ReplaceInNote, SaveNote, SettingsDown, SettingsUp,
-        SidebarListDown, SidebarListOpen, SidebarListUp, SplitDown, SplitRight, SuggestAccept,
-        SuggestAcceptInside, SuggestDown, SuggestTyped, SuggestUp, ToggleFocusMode,
-        ToggleLeftSidebar, TogglePlugins, TogglePreview, ToggleRightSidebar, ToggleSelectedPlugin,
-        ToggleTypewriterMode,
+        CloseOverlay, ConflictKeepLocal, ConflictReload, ConflictSaveCopy, FileTreeDown,
+        FileTreeOpen, FileTreeUp, PaletteDown, PaletteUp, QuickSwitch, SettingsDown, SettingsUp,
+        SidebarListDown, SidebarListOpen, SidebarListUp, SuggestAccept, SuggestAcceptInside,
+        SuggestDown, SuggestTyped, SuggestUp, ToggleSelectedPlugin,
     };
 
     // A heap-allocated Vec: on Windows `KeyBinding` is large enough that an
@@ -369,68 +365,14 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", SuggestUp, Some("Editor")),
         KeyBinding::new("down", SuggestDown, Some("Editor")),
         KeyBinding::new("tab", InsertTab, None),
-        // Workspace shortcuts.
-        KeyBinding::new("ctrl-p", CommandPalette, Some("Workspace")),
-        KeyBinding::new("cmd-p", CommandPalette, Some("Workspace")),
-        KeyBinding::new("ctrl-k", QuickSwitch, Some("Workspace")),
-        KeyBinding::new("cmd-k", QuickSwitch, Some("Workspace")),
-        KeyBinding::new("ctrl-s", SaveNote, Some("Workspace")),
-        KeyBinding::new("cmd-s", SaveNote, Some("Workspace")),
-        KeyBinding::new("ctrl-e", TogglePreview, Some("Workspace")),
-        KeyBinding::new("cmd-e", TogglePreview, Some("Workspace")),
-        KeyBinding::new("ctrl-b", ToggleLeftSidebar, Some("Workspace")),
-        KeyBinding::new("ctrl-alt-b", ToggleRightSidebar, Some("Workspace")),
-        KeyBinding::new("ctrl-n", NewNote, Some("Workspace")),
-        KeyBinding::new("cmd-n", NewNote, Some("Workspace")),
-        KeyBinding::new("ctrl-\\", SplitRight, Some("Workspace")),
-        KeyBinding::new("ctrl-shift-\\", SplitDown, Some("Workspace")),
-        KeyBinding::new("ctrl-w", CloseTab, Some("Workspace")),
-        KeyBinding::new("cmd-w", CloseTab, Some("Workspace")),
-        // Popout window shortcuts.
-        KeyBinding::new("ctrl-s", SaveNote, Some("Popout")),
-        KeyBinding::new("cmd-s", SaveNote, Some("Popout")),
-        KeyBinding::new("ctrl-w", CloseTab, Some("Popout")),
-        KeyBinding::new("cmd-w", CloseTab, Some("Popout")),
+        // Workspace and command shortcuts come from the vault CommandRegistry.
         // Secondary workspace window shortcuts.
-        KeyBinding::new("ctrl-s", SaveNote, Some("WorkspaceWindow")),
-        KeyBinding::new("cmd-s", SaveNote, Some("WorkspaceWindow")),
-        KeyBinding::new("ctrl-w", CloseTab, Some("WorkspaceWindow")),
-        KeyBinding::new("cmd-w", CloseTab, Some("WorkspaceWindow")),
-        KeyBinding::new(
-            "ctrl-shift-w",
-            CloseWorkspaceWindow,
-            Some("WorkspaceWindow"),
-        ),
-        KeyBinding::new("cmd-shift-w", CloseWorkspaceWindow, Some("WorkspaceWindow")),
-        KeyBinding::new("ctrl-o", QuickSwitch, Some("WorkspaceWindow")),
-        KeyBinding::new("cmd-o", QuickSwitch, Some("WorkspaceWindow")),
-        KeyBinding::new("ctrl-k", QuickSwitch, Some("WorkspaceWindow")),
-        KeyBinding::new("cmd-k", QuickSwitch, Some("WorkspaceWindow")),
         KeyBinding::new("ctrl-t", QuickSwitch, Some("WorkspaceWindow")),
         KeyBinding::new("cmd-t", QuickSwitch, Some("WorkspaceWindow")),
-        KeyBinding::new("ctrl-e", TogglePreview, Some("WorkspaceWindow")),
-        KeyBinding::new("cmd-e", TogglePreview, Some("WorkspaceWindow")),
-        KeyBinding::new("ctrl-tab", NextTab, Some("WorkspaceWindow")),
-        KeyBinding::new("ctrl-shift-tab", PreviousTab, Some("WorkspaceWindow")),
-        KeyBinding::new("ctrl-\\", SplitRight, Some("WorkspaceWindow")),
-        KeyBinding::new("ctrl-shift-\\", SplitDown, Some("WorkspaceWindow")),
         KeyBinding::new("escape", CloseOverlay, Some("WorkspaceWindow")),
         KeyBinding::new("up", PaletteUp, Some("WindowPicker")),
         KeyBinding::new("down", PaletteDown, Some("WindowPicker")),
-        KeyBinding::new("ctrl-,", OpenSettings, Some("Workspace")),
-        KeyBinding::new("ctrl-shift-p", TogglePlugins, Some("Workspace")),
-        KeyBinding::new("ctrl-alt-f", ToggleFocusMode, Some("Workspace")),
-        KeyBinding::new("cmd-alt-f", ToggleFocusMode, Some("Workspace")),
-        KeyBinding::new("ctrl-alt-t", ToggleTypewriterMode, Some("Workspace")),
-        KeyBinding::new("cmd-alt-t", ToggleTypewriterMode, Some("Workspace")),
-        KeyBinding::new("ctrl-f", FindInNote, Some("Workspace")),
-        KeyBinding::new("cmd-f", FindInNote, Some("Workspace")),
-        KeyBinding::new("ctrl-h", ReplaceInNote, Some("Workspace")),
         KeyBinding::new("escape", CloseOverlay, Some("Workspace")),
-        KeyBinding::new("ctrl-shift-o", OpenVault, Some("Workspace")),
-        KeyBinding::new("ctrl-tab", NextTab, Some("Workspace")),
-        KeyBinding::new("ctrl-shift-tab", PreviousTab, Some("Workspace")),
-        KeyBinding::new("f2", RenameActiveNote, Some("Workspace")),
         KeyBinding::new("ctrl-1", ConflictReload, Some("Workspace")),
         KeyBinding::new("cmd-1", ConflictReload, Some("Workspace")),
         KeyBinding::new("ctrl-2", ConflictKeepLocal, Some("Workspace")),
@@ -499,27 +441,42 @@ pub(crate) fn bind_vault_hotkeys(cx: &mut App, commands: Option<&CommandRegistry
 fn command_binding(command: &str, hotkey: &painit_core::Hotkey, cx: &App) -> Option<KeyBinding> {
     let action = command_action(command)?;
     let stroke = commands::keystroke(hotkey)?;
-    let context_name = if workspace_view::editor_command_for(command).is_some() {
-        "Editor || PopoutEditor"
-    } else {
-        "Workspace"
-    };
+    let context_name = command_context(command);
     let context = gpui::KeyBindingContextPredicate::parse(context_name)
         .ok()
         .map(Into::into);
     KeyBinding::load(&stroke, action, context, false, None, cx).ok()
 }
 
+/// Returns the GPUI context predicate a command's bindings apply to.
+fn command_context(command: &str) -> &'static str {
+    if workspace_view::editor_command_for(command).is_some() {
+        return "Editor || PopoutEditor";
+    }
+    match command {
+        "editor:save-file" | "workspace:close" => "Workspace || Popout || WorkspaceWindow",
+        "markdown:toggle-preview"
+        | "switcher:open"
+        | "workspace:next-tab"
+        | "workspace:previous-tab"
+        | "workspace:split-vertical"
+        | "workspace:split-horizontal" => "Workspace || WorkspaceWindow",
+        "workspace:close-window" => "WorkspaceWindow",
+        _ => "Workspace",
+    }
+}
+
 /// Maps a supported command id to its workspace action.
 fn command_action(command: &str) -> Option<Box<dyn gpui::Action>> {
     use workspace_view::{
-        BookmarkActive, CloseTab, CommandPalette, EncryptCurrentNote, EncryptFolder, FindInNote,
-        FocusFileTree, GotoTab1, GotoTab2, GotoTab3, GotoTab4, GotoTab5, GotoTab6, GotoTab7,
-        GotoTab8, InsertCurrentDate, InsertCurrentTime, NewNote, NextTab, OpenGraph, OpenHelp,
-        OpenSettings, OpenVault, PreviousTab, QuickSwitch, RemoveBookmark, RenameActiveNote,
-        ReplaceInNote, SaveNote, ShowBacklinks, ShowBookmarks, ShowEncryptedFiles, ShowFootnotes,
-        ShowOutline, ShowProperties, ShowTags, SplitDown, SplitRight, ToggleLeftSidebar, TogglePin,
-        TogglePreview, ToggleRightSidebar, ToggleStackedTabs, VaultDiagnostics,
+        BookmarkActive, CloseTab, CloseWorkspaceWindow, CommandPalette, EncryptCurrentNote,
+        EncryptFolder, FindInNote, FocusFileTree, GotoTab1, GotoTab2, GotoTab3, GotoTab4, GotoTab5,
+        GotoTab6, GotoTab7, GotoTab8, InsertCurrentDate, InsertCurrentTime, NewNote, NextTab,
+        OpenGraph, OpenHelp, OpenSettings, OpenVault, PreviousTab, QuickSwitch, RemoveBookmark,
+        RenameActiveNote, ReplaceInNote, SaveNote, ShowBacklinks, ShowBookmarks,
+        ShowEncryptedFiles, ShowFootnotes, ShowOutline, ShowProperties, ShowTags, SplitDown,
+        SplitRight, ToggleFocusMode, ToggleLeftSidebar, TogglePin, TogglePlugins, TogglePreview,
+        ToggleRightSidebar, ToggleStackedTabs, ToggleTypewriterMode, VaultDiagnostics,
     };
 
     if let Some(editor) = workspace_view::editor_command_for(command) {
@@ -576,7 +533,11 @@ fn command_action(command: &str) -> Option<Box<dyn gpui::Action>> {
         "note-composer:merge-file" => Box::new(workspace_view::MergeFile),
         "note-composer:split-file" => Box::new(workspace_view::ExtractSelection),
         "note-composer:extract-heading" => Box::new(workspace_view::ExtractHeading),
-        _ => return None,
+        "workspace:close-window" => Box::new(CloseWorkspaceWindow),
+        "painit:toggle-focus-mode" => Box::new(ToggleFocusMode),
+        "painit:toggle-typewriter-mode" => Box::new(ToggleTypewriterMode),
+        "painit:toggle-plugins" => Box::new(TogglePlugins),
+        _ => return workspace_view::core_command_action_for(command),
     };
     Some(action)
 }
@@ -633,6 +594,11 @@ mod tests {
         assert!(command_action("note-composer:merge-file").is_some());
         assert!(command_action("note-composer:split-file").is_some());
         assert!(command_action("note-composer:extract-heading").is_some());
+        assert!(command_action("workspace:close-window").is_some());
+        assert!(command_action("painit:toggle-focus-mode").is_some());
+        assert!(command_action("painit:toggle-typewriter-mode").is_some());
+        assert!(command_action("painit:toggle-plugins").is_some());
+        assert!(command_action("daily-notes").is_some());
         assert!(command_action("unknown:command").is_none());
     }
 }

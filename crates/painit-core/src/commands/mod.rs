@@ -35,6 +35,7 @@ pub fn default_hotkeys() -> BTreeMap<&'static str, Vec<Hotkey>> {
     };
     bind("command-palette:open", &["Mod"], "P");
     bind("switcher:open", &["Mod"], "O");
+    bind("switcher:open", &["Mod"], "K");
     bind("global-search:open", &["Mod", "Shift"], "F");
     bind("graph:open", &["Mod"], "G");
     bind("file-explorer:new-file", &["Mod"], "N");
@@ -79,8 +80,16 @@ pub fn default_hotkeys() -> BTreeMap<&'static str, Vec<Hotkey>> {
     bind("workspace:edit-file-title", &[], "F2");
     bind("app:go-back", &["Mod", "Alt"], "ArrowLeft");
     bind("app:go-forward", &["Mod", "Alt"], "ArrowRight");
+    bind("app:open-vault", &["Mod", "Shift"], "O");
+    bind("app:toggle-left-sidebar", &["Mod"], "B");
+    bind("app:toggle-right-sidebar", &["Ctrl", "Alt"], "B");
     bind("app:open-settings", &["Mod"], ",");
     bind("app:open-help", &[], "F1");
+    bind("workspace:split-vertical", &["Ctrl"], "\\");
+    bind("workspace:split-horizontal", &["Ctrl", "Shift"], "\\");
+    bind("painit:toggle-focus-mode", &["Ctrl", "Alt"], "F");
+    bind("painit:toggle-typewriter-mode", &["Ctrl", "Alt"], "T");
+    bind("painit:toggle-plugins", &["Mod", "Shift"], "P");
     map
 }
 
@@ -547,6 +556,52 @@ mod tests {
                 .hotkeys
                 .len(),
             2
+        );
+    }
+
+    #[test]
+    fn workspace_shell_shortcuts_are_default_bindings() {
+        let defaults = default_hotkeys();
+        let bindings = |id: &str| defaults.get(id).cloned().unwrap_or_default();
+        assert_eq!(
+            bindings("app:toggle-left-sidebar"),
+            vec![key(&["Mod"], "B")]
+        );
+        assert_eq!(
+            bindings("app:toggle-right-sidebar"),
+            vec![key(&["Ctrl", "Alt"], "B")]
+        );
+        assert_eq!(
+            bindings("workspace:split-vertical"),
+            vec![key(&["Ctrl"], "\\")]
+        );
+        assert_eq!(
+            bindings("workspace:split-horizontal"),
+            vec![key(&["Ctrl", "Shift"], "\\")]
+        );
+        assert_eq!(
+            bindings("workspace:close-window"),
+            vec![key(&["Mod", "Shift"], "W")]
+        );
+        assert_eq!(
+            bindings("app:open-vault"),
+            vec![key(&["Mod", "Shift"], "O")]
+        );
+        assert_eq!(
+            bindings("painit:toggle-focus-mode"),
+            vec![key(&["Ctrl", "Alt"], "F")]
+        );
+        assert_eq!(
+            bindings("painit:toggle-typewriter-mode"),
+            vec![key(&["Ctrl", "Alt"], "T")]
+        );
+        assert_eq!(
+            bindings("painit:toggle-plugins"),
+            vec![key(&["Mod", "Shift"], "P")]
+        );
+        assert_eq!(
+            bindings("switcher:open"),
+            vec![key(&["Mod"], "O"), key(&["Mod"], "K")]
         );
     }
 

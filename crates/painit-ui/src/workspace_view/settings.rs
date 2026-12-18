@@ -1,3 +1,4 @@
+use super::hotkeys::HotkeyRecordMode;
 use super::*;
 
 impl WorkspaceView {
@@ -59,6 +60,7 @@ impl WorkspaceView {
                         .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
                 })
                 .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.cancel_hotkey_recording(cx);
                     this.settings_tab = tab;
                     cx.notify();
                 }))
@@ -173,6 +175,13 @@ impl WorkspaceView {
             .on_key_down(
                 cx.listener(|this, event: &gpui::KeyDownEvent, _window, cx| {
                     if event.keystroke.key == "escape" {
+                        if this.hotkey_escape_consumed {
+                            this.hotkey_escape_consumed = false;
+                            return;
+                        }
+                        if this.hotkey_recording.is_some() {
+                            return;
+                        }
                         this.close_settings_clicked_for_backdrop(cx);
                     }
                 }),
@@ -454,7 +463,7 @@ impl WorkspaceView {
     pub(super) fn render_hotkey_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let mut list = div().w_full().min_w(px(0.0)).flex().flex_col();
-        let commands: Vec<(String, Vec<String>)> = self
+        let commands: Vec<(String, String, Vec<String>, bool)> = self
             .session
             .commands()
             .named()
@@ -465,38 +474,113 @@ impl WorkspaceView {
                     .iter()
                     .map(painit_core::commands::hotkey_label)
                     .collect();
-                (command.name.clone(), keys)
+                (
+                    command.id.clone(),
+                    command.name.clone(),
+                    keys,
+                    command.custom,
+                )
             })
             .collect();
-        for (index, (name, keys)) in commands.into_iter().enumerate() {
-            let right = if keys.is_empty() {
+        for (index, (id, name, keys, custom)) in commands.into_iter().enumerate() {
+            let recording = self
+                .hotkey_recording
+                .as_ref()
+                .filter(|recording| recording.command_id.as_str() == id.as_str());
+            let right = if let Some(recording) = recording {
+                let prompt = match recording.mode {
+                    HotkeyRecordMode::Replace => "Press the new shortcut…",
+                    HotkeyRecordMode::Append => "Press a shortcut to add…",
+                };
                 div()
                     .flex_shrink_0()
-                    .text_size(px(FONT_UI_SMALLER))
-                    .text_color(theme.faint)
-                    .child("Unbound")
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.primary)
+                            .child(prompt),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.muted)
+                            .child("Backspace unbinds, Esc cancels"),
+                    )
+                    .into_any_element()
             } else {
-                let mut badges = div()
+                let badges: AnyElement = if keys.is_empty() {
+                    div()
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.faint)
+                        .child("Unbound")
+                        .into_any_element()
+                } else {
+                    let mut badges = div().flex().flex_row().flex_wrap().gap(px(4.0));
+                    for key in keys {
+                        badges = badges.child(
+                            div()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(RADIUS_S))
+                                .bg(theme.surface_highest)
+                                .border_1()
+                                .border_color(theme.border)
+                                .text_size(px(11.0))
+                                .text_color(theme.foreground)
+                                .child(key),
+                        );
+                    }
+                    badges.into_any_element()
+                };
+                let edit_id = id.clone();
+                let add_id = id.clone();
+                let reset_id = id.clone();
+                let mut controls = div()
                     .flex_shrink_0()
                     .flex()
                     .flex_row()
-                    .flex_wrap()
-                    .gap(px(4.0));
-                for key in keys {
-                    badges = badges.child(
-                        div()
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(RADIUS_S))
-                            .bg(theme.surface_highest)
-                            .border_1()
-                            .border_color(theme.border)
-                            .text_size(px(11.0))
-                            .text_color(theme.foreground)
-                            .child(key),
-                    );
+                    .items_center()
+                    .justify_end()
+                    .gap(px(6.0))
+                    .child(badges)
+                    .child(self.action_button(
+                        SharedString::from(format!("hotkey-edit-{id}")),
+                        "Edit",
+                        cx.listener(move |this, _event, window, cx| {
+                            this.start_hotkey_recording(
+                                edit_id.clone(),
+                                HotkeyRecordMode::Replace,
+                                window,
+                                cx,
+                            );
+                        }),
+                    ))
+                    .child(self.action_button(
+                        SharedString::from(format!("hotkey-add-{id}")),
+                        "Add",
+                        cx.listener(move |this, _event, window, cx| {
+                            this.start_hotkey_recording(
+                                add_id.clone(),
+                                HotkeyRecordMode::Append,
+                                window,
+                                cx,
+                            );
+                        }),
+                    ));
+                if custom {
+                    controls = controls.child(self.action_button(
+                        SharedString::from(format!("hotkey-reset-{id}")),
+                        "Reset",
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.reset_hotkey(&reset_id, cx);
+                        }),
+                    ));
                 }
-                badges
+                controls.into_any_element()
             };
             list = list.child(
                 div()
@@ -526,7 +610,6 @@ impl WorkspaceView {
                     .child(right),
             );
         }
-        let _ = cx;
         list.into_any_element()
     }
 
