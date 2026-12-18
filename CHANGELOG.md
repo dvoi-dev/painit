@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- AppImage: every GitHub release also carries `painit-X.Y.Z-linux-x86_64.AppImage` and its SHA-256 checksum, built by the Release workflow from the same tree as the archive with pinned `appimagetool` and the static type 2 runtime (no FUSE 2 needed).
 - Automated GitHub releases: pushing a `vX.Y.Z` tag runs the Release workflow, which checks the tag against the workspace version and changelog, builds the Linux binary, and publishes a GitHub release with `painit-X.Y.Z-linux-x86_64.tar.gz` (binary, desktop entry, AppStream metadata, icons, licenses), its SHA-256 checksum, and the changelog section as notes.
 - Arch Linux package: `assets/linux/arch/PKGBUILD` builds `painit-git` from the newest commit and installs the binary, desktop entry, AppStream metadata, icons, and licenses; a Packaging workflow builds and installs it in a clean Arch container whenever the package files change.
 - Local crash reports: when painit panics it writes a plain-text report (version, OS, thread, panic message and location, backtrace) to `crash-reports/` in the OS data directory (`~/.local/share/painit/crash-reports/` on Linux) and prints its path; nothing is uploaded, files are private (`0o600`), and only the newest 20 reports are kept.

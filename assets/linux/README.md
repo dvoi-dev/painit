@@ -59,3 +59,18 @@ space. After installation, refresh the desktop database and icon cache:
 update-desktop-database ~/.local/share/applications
 gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor
 ```
+
+## AppImage
+
+Each release also carries `painit-X.Y.Z-linux-x86_64.AppImage` and its
+`.sha256` checksum. The Release workflow wraps the archive's tree as the
+AppDir `usr/` prefix, links `AppRun` to `usr/bin/painit`, and packs it with
+pinned `appimagetool` and the static type 2 runtime, so FUSE 2 is not needed.
+Like the archive, it uses the system's glibc, fontconfig, freetype,
+xkbcommon, Wayland/X11, and Vulkan libraries, which every Linux desktop has:
+
+```sh
+sha256sum -c painit-X.Y.Z-linux-x86_64.AppImage.sha256
+chmod +x painit-X.Y.Z-linux-x86_64.AppImage
+./painit-X.Y.Z-linux-x86_64.AppImage
+```
