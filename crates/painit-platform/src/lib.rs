@@ -6,12 +6,14 @@
 //! - [`FsVault`] implements crash-safe note persistence and recursive scanning.
 //! - [`VaultWatcher`] turns external filesystem changes into debounced,
 //!   domain-typed [`painit_core::VaultChange`] events.
+//! - [`write_crash_report`] stores local, private crash reports after a panic.
 //! - [`DesktopEnvironment`] reports Linux Wayland/X11 session details and
 //!   exposes non-GUI folder-picker and clipboard ports.
 //!
 //! All filesystem APIs are synchronous by design. Call them from a blocking
 //! worker, never from a GPUI render callback and never inside an `async fn`.
 
+pub mod crash_report;
 pub mod desktop_env;
 pub mod encryption;
 pub mod error;
@@ -24,6 +26,9 @@ pub mod trash;
 pub mod vault_config;
 pub mod watcher;
 
+pub use crash_report::{
+    CRASH_REPORT_DIR, CrashReport, MAX_CRASH_REPORTS, list_crash_reports, write_crash_report,
+};
 pub use desktop_env::{
     Clipboard, DesktopEnvironment, DesktopServices, FolderPicker, SessionType,
     UnavailableClipboard, UnavailableFolderPicker,
