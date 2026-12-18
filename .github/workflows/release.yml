@@ -3,9 +3,9 @@ name: Release
 # Publishes a GitHub release when an annotated tag `vX.Y.Z` is pushed
 # (docs/rules/workflow-and-git.md#releases). The job checks that the tag
 # matches the workspace version and the changelog, builds the Linux binary,
-# packs it with the desktop entry, AppStream metadata, icons, and licenses, and
-# attaches the archive and its SHA-256 checksum to the release. The release
-# notes are the tag's changelog section.
+# packs it with the desktop entry, AppStream metadata, icons, and licenses into
+# an archive and an AppImage, and attaches both with their SHA-256 checksums
+# to the release. The release notes are the tag's changelog section.
 #
 # A pull request that changes this file runs a dry run: it builds and packs
 # the version in Cargo.toml with the `[Unreleased]` notes and uploads the result
@@ -130,6 +130,49 @@ jobs:
           cat "$name.tar.gz.sha256"
           echo "name=$name" >> "$GITHUB_OUTPUT"
 
+      # The AppImage wraps the same tree as its AppDir `usr/` prefix. Like the
+      # archive it links only against the system libraries checked by `ldd`
+      # above (glibc, fontconfig, freetype, xkbcommon, Wayland/X11, Vulkan),
+      # which every Linux desktop provides. appimagetool and the static type 2
+      # runtime are pinned by release and checksum, so no FUSE 2 is needed.
+      - name: Build AppImage
+        id: appimage
+        env:
+          NAME: ${{ steps.pack.outputs.name }}
+          APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+          RUNTIME_URL: https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+        run: |
+          tools="$RUNNER_TEMP/appimage-tools"
+          mkdir -p "$tools"
+          curl -fsSLo "$tools/appimagetool" "$APPIMAGETOOL_URL"
+          curl -fsSLo "$tools/runtime" "$RUNTIME_URL"
+          printf '%s  %s\n' \
+            "$APPIMAGETOOL_SHA256" "$tools/appimagetool" \
+            "$RUNTIME_SHA256" "$tools/runtime" | sha256sum -c
+          chmod +x "$tools/appimagetool"
+          appdir="$RUNNER_TEMP/painit.AppDir"
+          mkdir -p "$appdir/usr"
+          cp -a "dist/$NAME/." "$appdir/usr/"
+          ln -s usr/bin/painit "$appdir/AppRun"
+          ln -s usr/share/applications/painit.desktop "$appdir/painit.desktop"
+          ln -s usr/share/icons/hicolor/256x256/apps/painit.png "$appdir/painit.png"
+          ln -s painit.png "$appdir/.DirIcon"
+          appimage="$NAME.AppImage"
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 "$tools/appimagetool" \
+            --runtime-file "$tools/runtime" "$appdir" "dist/$appimage"
+          # Smoke test: the image extracts and carries the packed binary.
+          check="$RUNNER_TEMP/appimage-check"
+          mkdir -p "$check"
+          (cd "$check" && "$GITHUB_WORKSPACE/dist/$appimage" --appimage-extract > /dev/null)
+          cmp "$check/squashfs-root/usr/bin/painit" "dist/$NAME/bin/painit"
+          test -f "$check/squashfs-root/painit.desktop"
+          cd dist
+          sha256sum "$appimage" > "$appimage.sha256"
+          cat "$appimage.sha256"
+          echo "file=$appimage" >> "$GITHUB_OUTPUT"
+
       - name: Upload dry-run artifact
         if: env.DRY_RUN == 'true'
         uses: actions/upload-artifact@v4
@@ -137,6 +180,7 @@ jobs:
           name: ${{ steps.pack.outputs.name }}
           path: |
             dist/*.tar.gz
+            dist/*.AppImage
             dist/*.sha256
             release-notes.md
           retention-days: 7
@@ -146,9 +190,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NAME: ${{ steps.pack.outputs.name }}
+          APPIMAGE: ${{ steps.appimage.outputs.file }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          assets=("dist/$NAME.tar.gz" "dist/$NAME.tar.gz.sha256")
+          assets=(
+            "dist/$NAME.tar.gz" "dist/$NAME.tar.gz.sha256"
+            "dist/$APPIMAGE" "dist/$APPIMAGE.sha256"
+          )
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" "${assets[@]}" --clobber
             gh release edit "$TAG" --notes-file release-notes.md
