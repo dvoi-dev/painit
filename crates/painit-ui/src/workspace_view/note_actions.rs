@@ -1,7 +1,7 @@
 use super::{
     ClosedTabKind, ConflictKind, ConflictNotice, ConflictResolution, Context, EditorSyncMode,
-    FocusTarget, NoteId, NotePath, Overlay, PaneId, SaveMode, SaveOutcome, Tab, TabId, TextArea,
-    UnsavedAction, ViewMode, WorkspaceView, is_graph_view_note, remap_folder_entry,
+    FocusTarget, NoteId, NotePath, OpenTarget, Overlay, PaneId, SaveMode, SaveOutcome, Tab, TabId,
+    TextArea, UnsavedAction, ViewMode, WorkspaceView, is_graph_view_note, remap_folder_entry,
     remap_folder_note_id, remap_note_map,
 };
 
@@ -12,12 +12,25 @@ fn current_date() -> String {
 
 impl WorkspaceView {
     pub(super) fn open_note(&mut self, note: NoteId, cx: &mut Context<Self>) {
+        self.open_note_with_target(note, OpenTarget::ActiveTab, cx);
+    }
+
+    pub(super) fn open_note_in_new_tab(&mut self, note: NoteId, cx: &mut Context<Self>) {
+        self.open_note_with_target(note, OpenTarget::NewTab, cx);
+    }
+
+    fn open_note_with_target(&mut self, note: NoteId, target: OpenTarget, cx: &mut Context<Self>) {
         if self.block_for_overlay(cx) {
             return;
         }
+        let target = self.effective_open_target(target);
         self.commit_active_preedit(cx);
         let selection = note.clone();
-        match self.session.open_note(note) {
+        let opened = match target {
+            OpenTarget::ActiveTab => self.session.open_note_in_active_tab(note),
+            OpenTarget::NewTab => self.session.open_note(note),
+        };
+        match opened {
             Ok(tab) => {
                 self.apply_default_view(tab);
                 self.file_selection = Some(selection);
@@ -33,6 +46,21 @@ impl WorkspaceView {
         }
         self.sync_popouts_from_session(cx);
         cx.notify();
+    }
+
+    /// Pinned active tabs stay fixed, so a normal open falls back to a new tab.
+    pub(super) fn effective_open_target(&self, target: OpenTarget) -> OpenTarget {
+        let active_pinned = self
+            .session
+            .workspace()
+            .focused_tab()
+            .is_some_and(|tab| self.pinned_tabs.contains(&tab.id()));
+        let pin = if active_pinned {
+            super::helpers::ActiveTabPin::Pinned
+        } else {
+            super::helpers::ActiveTabPin::Unpinned
+        };
+        super::helpers::resolve_open_target(target, pin)
     }
 
     pub(super) fn activate_tab(&mut self, tab: TabId, note: NoteId, cx: &mut Context<Self>) {

@@ -698,6 +698,15 @@ enum PaletteMode {
     Notes,
 }
 
+/// Where opening a note or vault file puts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenTarget {
+    /// Replace the focused pane's active tab, the default for normal clicks.
+    ActiveTab,
+    /// Add a separate tab in the focused pane.
+    NewTab,
+}
+
 /// Modal overlay currently displayed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Overlay {

@@ -226,7 +226,9 @@ impl WorkspaceView {
                     crate::graph_view::GraphEvent::OpenNote(path) => {
                         let _ = this.session.workspace_mut().focus_pane(pane_id);
                         match NotePath::parse(path) {
-                            Ok(path) => this.open_note(NoteId::from_path(&path), cx),
+                            Ok(path) => {
+                                this.open_note_in_new_tab(NoteId::from_path(&path), cx);
+                            }
                             Err(error) => {
                                 this.status = error.to_string();
                                 cx.notify();

@@ -324,9 +324,23 @@ impl WorkspaceView {
     }
 
     pub(super) fn open_external(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.open_external_with_target(path, OpenTarget::ActiveTab, cx);
+    }
+
+    pub(super) fn open_external_in_new_tab(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.open_external_with_target(path, OpenTarget::NewTab, cx);
+    }
+
+    fn open_external_with_target(
+        &mut self,
+        path: PathBuf,
+        target: OpenTarget,
+        cx: &mut Context<Self>,
+    ) {
         if self.block_for_overlay(cx) {
             return;
         }
+        let target = self.effective_open_target(target);
         let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf) else {
             self.status = "Open a vault first".to_owned();
             cx.notify();
@@ -355,7 +369,14 @@ impl WorkspaceView {
             || note.as_str().to_owned(),
             |stem| stem.to_string_lossy().into_owned(),
         );
-        let tab = match self.session.workspace_mut().open_note(note.clone(), title) {
+        let opened = match target {
+            OpenTarget::ActiveTab => self
+                .session
+                .workspace_mut()
+                .navigate_note(note.clone(), title),
+            OpenTarget::NewTab => self.session.workspace_mut().open_note(note.clone(), title),
+        };
+        let tab = match opened {
             Ok(tab) => tab,
             Err(error) => {
                 self.status = error.to_string();

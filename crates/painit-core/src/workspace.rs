@@ -152,6 +152,15 @@ impl Tab {
         self.title = title.into();
     }
 
+    /// Navigates the tab to a different note, discarding state that belonged
+    /// to the previous note.
+    pub fn navigate_to(&mut self, note: NoteId, title: impl Into<String>) {
+        self.note = note;
+        self.title = title.into();
+        self.dirty = DirtyState::Clean;
+        self.cursor = None;
+    }
+
     /// Updates the presentation mode.
     pub const fn set_view(&mut self, view: ViewMode) {
         self.view = view;
@@ -490,6 +499,38 @@ impl Workspace {
         title: impl Into<String>,
     ) -> Result<TabId, WorkspaceError> {
         self.open_note_in_pane(self.focused, note, title)
+    }
+
+    /// Navigates the focused pane to a note, replacing its active tab.
+    ///
+    /// When the pane already shows `note`, that tab is activated instead.
+    /// When the pane has no active tab, a first tab is opened.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::PaneNotFound`] when the focused pane vanished.
+    pub fn navigate_note(
+        &mut self,
+        note: NoteId,
+        title: impl Into<String>,
+    ) -> Result<TabId, WorkspaceError> {
+        let pane_id = self.focused;
+        let Some(active) = self.pane(pane_id).map(Pane::active_tab_id) else {
+            return Err(WorkspaceError::PaneNotFound(pane_id));
+        };
+        if let Some(existing) = self.find_tab_in_pane(pane_id, &note) {
+            self.activate_tab(existing)?;
+            return Ok(existing);
+        }
+        let Some(active) = active else {
+            return self.open_note_in_pane(pane_id, note, title);
+        };
+        self.checkpoint();
+        let Some(tab) = self.tab_mut(active) else {
+            return Err(WorkspaceError::TabNotFound(active));
+        };
+        tab.navigate_to(note, title);
+        Ok(active)
     }
 
     /// Opens a note in a specific pane.
@@ -1135,6 +1176,82 @@ mod tests {
         let removed = workspace.close_tab(beta).expect("close beta");
         assert_eq!(removed.title(), "Beta");
         assert_eq!(workspace.tab_count(), 1);
+    }
+
+    #[test]
+    fn navigating_replaces_the_active_tab_and_resets_its_transient_state() {
+        let mut workspace = Workspace::new();
+        let alpha = workspace
+            .open_note(note("alpha.md"), "Alpha")
+            .expect("open alpha");
+        let tab = workspace.tab_mut(alpha).expect("alpha tab");
+        tab.mark_modified();
+        tab.set_view(ViewMode::Preview);
+        tab.set_cursor(Some(CursorPosition { line: 4, column: 2 }));
+
+        let beta = workspace
+            .navigate_note(note("beta.md"), "Beta")
+            .expect("navigate to beta");
+
+        assert_eq!(beta, alpha);
+        assert_eq!(workspace.tab_count(), 1);
+        let tab = workspace.tab(beta).expect("beta tab");
+        assert_eq!(tab.note(), &note("beta.md"));
+        assert_eq!(tab.title(), "Beta");
+        assert!(!tab.is_dirty());
+        assert_eq!(tab.cursor(), None);
+        assert_eq!(tab.view(), ViewMode::Preview);
+        assert!(workspace.undo(), "navigation should be undoable");
+        assert_eq!(
+            workspace.focused_tab().map(Tab::note),
+            Some(&note("alpha.md"))
+        );
+    }
+
+    #[test]
+    fn navigating_to_an_open_note_activates_its_existing_tab() {
+        let mut workspace = Workspace::new();
+        let alpha = workspace
+            .open_note(note("alpha.md"), "Alpha")
+            .expect("open alpha");
+        let beta = workspace
+            .open_note(note("beta.md"), "Beta")
+            .expect("open beta");
+
+        let navigated = workspace
+            .navigate_note(note("alpha.md"), "Alpha")
+            .expect("navigate to alpha");
+
+        assert_eq!(navigated, alpha);
+        assert_eq!(workspace.tab_count(), 2);
+        assert_eq!(workspace.focused_tab().map(Tab::id), Some(alpha));
+        assert_eq!(workspace.tab(beta).map(Tab::note), Some(&note("beta.md")));
+    }
+
+    #[test]
+    fn navigating_an_empty_pane_opens_the_first_tab() {
+        let mut workspace = Workspace::new();
+        let tab = workspace
+            .navigate_note(note("alpha.md"), "Alpha")
+            .expect("navigate to alpha");
+
+        assert_eq!(workspace.tab_count(), 1);
+        assert_eq!(workspace.focused_tab().map(Tab::id), Some(tab));
+    }
+
+    #[test]
+    fn opening_another_note_with_open_note_adds_a_tab() {
+        let mut workspace = Workspace::new();
+        let alpha = workspace
+            .open_note(note("alpha.md"), "Alpha")
+            .expect("open alpha");
+        let beta = workspace
+            .open_note(note("beta.md"), "Beta")
+            .expect("open beta");
+
+        assert_eq!(workspace.tab_count(), 2);
+        assert_eq!(workspace.focused_tab().map(Tab::id), Some(beta));
+        assert_eq!(workspace.tab(alpha).map(Tab::note), Some(&note("alpha.md")));
     }
 
     #[test]

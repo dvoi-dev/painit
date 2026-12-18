@@ -31,7 +31,7 @@ impl WorkspaceView {
             let menu_height = if tab.is_some() {
                 f32::from(extra_rows).mul_add(27.0, 262.0)
             } else {
-                220.0
+                247.0
             };
             let (menu_x, menu_y) = clamp_context_menu_position(
                 *position,
@@ -608,6 +608,7 @@ impl WorkspaceView {
             .filter(|dir| !dir.is_empty())
             .map(ToOwned::to_owned);
         let target = note.clone();
+        let new_tab_target = note.clone();
         let rename = note.clone();
         let move_note = note.clone();
         let duplicate = note.clone();
@@ -665,31 +666,44 @@ impl WorkspaceView {
             }
             card = card.child(self.context_menu_divider());
         }
+        card = card
+            .child(self.context_menu_item(
+                "file-menu-new-note",
+                IconName::FilePlus,
+                "New note",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    let mode = match &parent {
+                        Some(dir) => DialogMode::NewNoteIn(dir.clone()),
+                        None => DialogMode::NewNote,
+                    };
+                    this.open_dialog(mode, cx);
+                }),
+            ))
+            .child(self.context_menu_item(
+                "file-menu-open",
+                IconName::FileText,
+                "Open",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.open_note(target.clone(), cx);
+                }),
+            ));
+        if tab.is_none() {
+            card = card.child(self.context_menu_item(
+                "file-menu-open-new-tab",
+                IconName::Plus,
+                "Open in new tab",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.open_note_in_new_tab(new_tab_target.clone(), cx);
+                }),
+            ));
+        }
         card.child(self.context_menu_item(
-            "file-menu-new-note",
-            IconName::FilePlus,
-            "New note",
-            MenuItemTone::Normal,
-            cx.listener(move |this, _event, _window, cx| {
-                this.overlay = Overlay::None;
-                let mode = match &parent {
-                    Some(dir) => DialogMode::NewNoteIn(dir.clone()),
-                    None => DialogMode::NewNote,
-                };
-                this.open_dialog(mode, cx);
-            }),
-        ))
-        .child(self.context_menu_item(
-            "file-menu-open",
-            IconName::FileText,
-            "Open",
-            MenuItemTone::Normal,
-            cx.listener(move |this, _event, _window, cx| {
-                this.overlay = Overlay::None;
-                this.open_note(target.clone(), cx);
-            }),
-        ))
-        .child(self.context_menu_item(
             "file-menu-rename",
             IconName::Pencil,
             "Rename",

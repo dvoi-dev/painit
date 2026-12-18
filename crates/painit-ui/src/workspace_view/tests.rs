@@ -7,22 +7,39 @@ use super::editor_menu::{
     estimate_editor_menu_height, link_action_context,
 };
 use super::helpers::{
-    BookmarkTarget, fuzzy_score, looks_like_date, natural_cmp, resolve_bookmark_target,
-    safe_web_url, subpath_line,
+    ActiveTabPin, BookmarkTarget, fuzzy_score, looks_like_date, natural_cmp,
+    resolve_bookmark_target, resolve_open_target, safe_web_url, subpath_line,
 };
 use super::keybinding_actions::{SuggestionStep, editor_fallback_action, editor_vertical_action};
 
 use super::{
     CoreCommand, DialogMode, ExternalKind, FileTreeCacheKey, FileTreeRow, FileTreeStep,
-    FocusTarget, IndexCacheKey, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, NoteId, NotePath, Overlay,
-    PaletteAction, PaletteCacheKey, PaletteEntry, PaletteMode, SearchCacheKey, SidebarEdge,
-    SuggestAcceptKind, VaultCacheKey, build_file_tree_rows, clamp_context_menu_position,
-    clamp_sidebar_width, collect_preview_notes, core_command_for, external_kind,
-    focus_target_for_view, has_markdown_extension, is_hidden_vault_path, overlay_focus_target,
-    plugin_panel_epoch_matches, prune_plugin_input_maps, rank_command_entries,
-    resized_sidebar_width, resolve_file_selection, resolve_inline_folder_target,
-    restore_workspace_node, status_statistics_labels, step_list_selection, workspace_node_value,
+    FocusTarget, IndexCacheKey, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, NoteId, NotePath, OpenTarget,
+    Overlay, PaletteAction, PaletteCacheKey, PaletteEntry, PaletteMode, SearchCacheKey,
+    SidebarEdge, SuggestAcceptKind, VaultCacheKey, build_file_tree_rows,
+    clamp_context_menu_position, clamp_sidebar_width, collect_preview_notes, core_command_for,
+    external_kind, focus_target_for_view, has_markdown_extension, is_hidden_vault_path,
+    overlay_focus_target, plugin_panel_epoch_matches, prune_plugin_input_maps,
+    rank_command_entries, resized_sidebar_width, resolve_file_selection,
+    resolve_inline_folder_target, restore_workspace_node, status_statistics_labels,
+    step_list_selection, workspace_node_value,
 };
+
+#[test]
+fn pinned_active_tabs_open_files_in_a_new_tab() {
+    assert_eq!(
+        resolve_open_target(OpenTarget::ActiveTab, ActiveTabPin::Pinned),
+        OpenTarget::NewTab
+    );
+    assert_eq!(
+        resolve_open_target(OpenTarget::ActiveTab, ActiveTabPin::Unpinned),
+        OpenTarget::ActiveTab
+    );
+    assert_eq!(
+        resolve_open_target(OpenTarget::NewTab, ActiveTabPin::Unpinned),
+        OpenTarget::NewTab
+    );
+}
 
 #[test]
 fn inactive_suggestion_keys_dispatch_real_editor_actions() {

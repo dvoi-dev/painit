@@ -72,6 +72,11 @@ Drag the inner edge of a sidebar to resize it. Right-click a note or folder in
 the **Files** pane to create, rename, or delete it; the new name is typed
 directly in the tree. Deleting a folder removes everything in it permanently.
 
+Click a note to open it in the active tab. To keep the current note open, use
+**Open in new tab** in the file's right-click menu or middle-click the file.
+Search results, bookmarks, the quick switcher, and links inside notes also
+open in the active tab.
+
 Useful first moves:
 
 | Action | How |

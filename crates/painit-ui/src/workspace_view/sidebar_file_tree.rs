@@ -199,6 +199,7 @@ impl WorkspaceView {
         let target = note.clone();
         let menu_target = note.clone();
         let drag_target = note.clone();
+        let middle_target = note.clone();
         let selected = self.file_selection.as_ref() == Some(note);
         let menu_active = matches!(
             &self.overlay,
@@ -253,6 +254,17 @@ impl WorkspaceView {
                     window.focus(&this.file_tree_focus, cx);
                     this.open_note(target.clone(), cx);
                 }))
+                .on_aux_click(
+                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                        if !event.is_middle_click() {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        this.file_selection = Some(middle_target.clone());
+                        window.focus(&this.file_tree_focus, cx);
+                        this.open_note_in_new_tab(middle_target.clone(), cx);
+                    }),
+                )
                 .on_drag(
                     FileDrag {
                         note: drag_target,
@@ -320,7 +332,9 @@ impl WorkspaceView {
         let theme = self.theme;
         let depth_f32 = f32::from(u16::try_from(depth).unwrap_or(u16::MAX));
         let target = note.clone();
+        let middle_target = note.clone();
         let file = PathBuf::from(path);
+        let middle_file = file.clone();
         let selected = self.file_selection.as_ref() == Some(note);
         let text_color = if selected {
             theme.foreground
@@ -358,6 +372,17 @@ impl WorkspaceView {
                 window.focus(&this.file_tree_focus, cx);
                 this.open_external(file.clone(), cx);
             }))
+            .on_aux_click(
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    if !event.is_middle_click() {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    this.file_selection = Some(middle_target.clone());
+                    window.focus(&this.file_tree_focus, cx);
+                    this.open_external_in_new_tab(middle_file.clone(), cx);
+                }),
+            )
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(|_this, _event, _window, cx| {

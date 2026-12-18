@@ -636,13 +636,11 @@ impl WorkspaceView {
         note: NoteId,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let Some(window) = self
+        let index = self
             .workspace_windows
             .iter()
-            .find(|window| window.key == key)
-        else {
-            return Err("The window is no longer open".to_owned());
-        };
+            .position(|window| window.key == key)
+            .ok_or_else(|| "The window is no longer open".to_owned())?;
         if self.session.index().is_none() {
             return Err("Open a vault first".to_owned());
         }
@@ -661,18 +659,12 @@ impl WorkspaceView {
             .note_title(&note)
             .map_or_else(|| note.as_str().to_owned(), ToOwned::to_owned);
         self.session.ensure_draft(&note);
-        let pane_id = window.workspace.focused_pane_id();
-        let index = self
-            .workspace_windows
-            .iter()
-            .position(|window| window.key == key)
-            .ok_or_else(|| "The window is no longer open".to_owned())?;
         let Some(window) = self.workspace_windows.get_mut(index) else {
             return Err("The window is no longer open".to_owned());
         };
         let tab = window
             .workspace
-            .open_note_in_pane(pane_id, note, title)
+            .navigate_note(note, title)
             .map_err(|error| error.to_string())?;
         let default_view = if self
             .session

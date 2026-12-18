@@ -12,11 +12,37 @@ impl Session {
     /// Returns [`SessionError::NoteNotFound`] when the note is not indexed, or
     /// [`SessionError::Backend`] when reading an unloaded note fails.
     pub fn open_note(&mut self, note: NoteId) -> Result<TabId, SessionError> {
-        let content = self.ensure_note_loaded_with_error(&note)?;
+        let title = self.prepare_note_open(&note)?;
+        let tab = self.workspace.open_note(note.clone(), title)?;
+        self.sync_tab_dirty(tab, &note);
+        self.status = "Note opened".to_owned();
+        Ok(tab)
+    }
+
+    /// Navigates the focused pane to a note by replacing its active tab.
+    ///
+    /// Existing tabs in the pane are kept; when the pane already shows the
+    /// note, its tab is activated instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoteNotFound`] when the note is not indexed, or
+    /// [`SessionError::Backend`] when reading an unloaded note fails.
+    pub fn open_note_in_active_tab(&mut self, note: NoteId) -> Result<TabId, SessionError> {
+        let title = self.prepare_note_open(&note)?;
+        let tab = self.workspace.navigate_note(note.clone(), title)?;
+        self.sync_tab_dirty(tab, &note);
+        self.status = "Note opened".to_owned();
+        Ok(tab)
+    }
+
+    /// Loads a note and ensures its draft exists, returning its display title.
+    fn prepare_note_open(&mut self, note: &NoteId) -> Result<String, SessionError> {
+        let content = self.ensure_note_loaded_with_error(note)?;
         let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
         let title = context
             .index
-            .note(&note)
+            .note(note)
             .ok_or_else(|| SessionError::NoteNotFound(note.clone()))?
             .title()
             .to_owned();
@@ -29,11 +55,20 @@ impl Session {
             }
         };
         if newly_opened {
-            context.conflicts.record_loaded(&note, digest);
+            context.conflicts.record_loaded(note, digest);
         }
-        let tab = self.workspace.open_note(note, title)?;
-        self.status = "Note opened".to_owned();
-        Ok(tab)
+        Ok(title)
+    }
+
+    fn sync_tab_dirty(&mut self, tab: TabId, note: &NoteId) {
+        let dirty = self.is_dirty(note);
+        if let Some(tab) = self.workspace.tab_mut(tab) {
+            if dirty {
+                tab.mark_modified();
+            } else {
+                tab.mark_clean();
+            }
+        }
     }
 
     /// Loads a draft for a note without opening a tab.

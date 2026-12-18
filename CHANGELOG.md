@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - 5,000-note vault scale test for `painit-core`: indexing, search, backlinks, and the index cache are checked on every test run, and `cargo test -p painit-core --release --test vault_5000 -- --ignored --nocapture` reports timings against release budgets.
+- **Open in new tab** in the Files pane right-click menu, and middle-clicking a note or vault file, opens it in a separate tab beside the active one.
+
+### Changed
+
+- Opening a note or vault file from the Files pane, search results, bookmarks, the quick switcher, or an internal link now replaces the focused pane's active tab instead of adding another tab. Unsaved drafts from the replaced note stay in memory until that note is reopened or saved.
 
 ## [0.8.0] - 2026-12-18
 

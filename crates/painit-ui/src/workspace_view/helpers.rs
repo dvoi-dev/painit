@@ -263,6 +263,21 @@ pub(super) fn focus_target_for_view(view: Option<ViewMode>) -> FocusTarget {
     }
 }
 
+/// Whether the active tab is pinned and must stay fixed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ActiveTabPin {
+    Unpinned,
+    Pinned,
+}
+
+/// Pinned active tabs stay fixed, so a normal open falls back to a new tab.
+pub(super) const fn resolve_open_target(target: OpenTarget, pin: ActiveTabPin) -> OpenTarget {
+    match pin {
+        ActiveTabPin::Pinned => OpenTarget::NewTab,
+        ActiveTabPin::Unpinned => target,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ExternalKind {
     Canvas,

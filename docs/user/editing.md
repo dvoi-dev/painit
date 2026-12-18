@@ -251,5 +251,7 @@ controls whether the block is shown in Reading view.
   reload, keep the local version, or save a copy (`Mod+1`, `Mod+2`, `Mod+3`
   when the conflict is focused).
 - Closing a tab with unsaved changes prompts before discarding them.
+- Opening another note in the active tab keeps the previous note's unsaved
+  draft in memory until you return to it, save it, or close the vault.
 - With File recovery enabled, period snapshots are written under
   `.painit/recovery/` and can be restored from the File recovery settings.

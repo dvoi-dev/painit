@@ -924,6 +924,39 @@ fn closing_a_tab_can_keep_the_shared_draft_for_another_window() {
 }
 
 #[test]
+fn opening_in_the_active_tab_replaces_the_note_and_keeps_its_draft() {
+    use super::test_support::session_with;
+
+    let (_, mut session) = session_with(
+        &[("alpha.md", "# Alpha\n"), ("beta.md", "# Beta\n")],
+        VaultSettings::default(),
+    );
+    let alpha = NoteId::new("alpha.md").unwrap();
+    let beta = NoteId::new("beta.md").unwrap();
+    let tab = session.open_note(alpha.clone()).unwrap();
+    assert!(session.set_note_content(&alpha, "# Alpha\n\nEdited\n".to_owned()));
+
+    let beta_tab = session.open_note_in_active_tab(beta.clone()).unwrap();
+    assert_eq!(beta_tab, tab);
+    assert_eq!(session.workspace().tab_count(), 1);
+    assert_eq!(session.active_note(), Some(&beta));
+    assert!(!session.workspace().tab(tab).unwrap().is_dirty());
+    assert!(
+        session.is_dirty(&alpha),
+        "the replaced note keeps its unsaved draft"
+    );
+
+    let reopened = session.open_note_in_active_tab(alpha.clone()).unwrap();
+    assert_eq!(reopened, tab);
+    assert_eq!(session.active_note(), Some(&alpha));
+    assert_eq!(session.note_content(&alpha), Some("# Alpha\n\nEdited\n"));
+    assert!(
+        session.workspace().tab(tab).unwrap().is_dirty(),
+        "reopening the replaced note restores its dirty tab marker"
+    );
+}
+
+#[test]
 fn forgetting_a_draft_removes_the_draft_and_conflict_tracking() {
     use super::test_support::session_with;
 
