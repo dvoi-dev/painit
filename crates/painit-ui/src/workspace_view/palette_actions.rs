@@ -204,7 +204,7 @@ impl WorkspaceView {
             CoreCommand::ShowFootnotes => self.show_note_pane(NotePane::Footnotes, cx),
             CoreCommand::ToggleFocusMode => self.toggle_focus_mode(cx),
             CoreCommand::ToggleTypewriterMode => self.toggle_typewriter_mode(cx),
-            CoreCommand::TogglePlugins => self.open_settings(cx),
+            CoreCommand::TogglePlugins | CoreCommand::Settings => self.open_settings(cx),
             CoreCommand::InsertCurrentDate => self.insert_current_date(cx),
             CoreCommand::InsertCurrentTime => self.insert_current_time(cx),
             CoreCommand::ToggleLeftSidebar => {
@@ -222,7 +222,6 @@ impl WorkspaceView {
             CoreCommand::CloseTab => self.close_focused_tab(cx),
             CoreCommand::NextTab => self.cycle_tab(TabDirection::Next, cx),
             CoreCommand::PreviousTab => self.cycle_tab(TabDirection::Previous, cx),
-            CoreCommand::Settings => self.open_settings(cx),
             CoreCommand::RenameActiveNote => self.open_rename_dialog(cx),
             CoreCommand::FocusFileTree => self.prepare_file_tree_focus(cx),
             CoreCommand::BookmarkActive => self.bookmark_active_note(cx),

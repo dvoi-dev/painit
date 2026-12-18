@@ -328,6 +328,10 @@ impl WorkspaceView {
 }
 
 /// Builds the generic action for an implemented catalog command.
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "re-exported to the crate root; wider pub would be unreachable"
+)]
 pub(crate) fn core_command_action_for(command: &str) -> Option<Box<dyn gpui::Action>> {
     let command = super::core_command_for(command)?;
     Some(Box::new(CoreCommandAction { command }))
@@ -399,7 +403,10 @@ mod tests {
             Some(vec![key(&["Mod"], "S"), alt_j.clone()])
         );
         assert_eq!(
-            hotkey_after_edit(&[alt_j.clone()], &HotkeyEdit::Append(alt_j.clone())),
+            hotkey_after_edit(
+                std::slice::from_ref(&alt_j),
+                &HotkeyEdit::Append(alt_j.clone())
+            ),
             Some(vec![alt_j])
         );
         assert_eq!(
