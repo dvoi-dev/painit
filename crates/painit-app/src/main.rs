@@ -24,6 +24,7 @@ use cli::{args, target, uri};
 
 fn main() -> ExitCode {
     init_tracing();
+    install_crash_reporter();
 
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -253,4 +254,51 @@ fn init_tracing() {
     if let Err(error) = tracing_subscriber::fmt().with_env_filter(filter).try_init() {
         tracing::debug!(%error, "tracing subscriber was already initialized");
     }
+}
+
+/// Chains a panic hook that writes a local crash report before the default
+/// hook prints the panic. Reports go to `<data_dir>/crash-reports/`.
+fn install_crash_reporter() {
+    let Ok(data_dir) = painit_platform::PlatformPaths::detect()
+        .map_err(|error| error.to_string())
+        .and_then(|paths| paths.data_dir().map_err(|error| error.to_string()))
+    else {
+        tracing::debug!("no data directory; crash reports are disabled");
+        return;
+    };
+    let dir = data_dir.join(painit_platform::CRASH_REPORT_DIR);
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let report = painit_platform::CrashReport {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            unix_seconds: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs()),
+            pid: std::process::id(),
+            thread: std::thread::current().name().map(str::to_owned),
+            message: panic_message(info.payload()),
+            location: info.location().map(ToString::to_string),
+            backtrace: std::backtrace::Backtrace::force_capture().to_string(),
+        };
+        match painit_platform::write_crash_report(&dir, &report) {
+            Ok(path) => {
+                let _ = writeln!(std::io::stderr(), "painit crash report: {}", path.display());
+            }
+            Err(error) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "painit could not write a crash report: {error}"
+                );
+            }
+        }
+        previous(info);
+    }));
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|message| (*message).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "<non-string panic payload>".to_owned())
 }

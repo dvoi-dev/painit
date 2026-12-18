@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.100"
 authors = ["painit contributors"]
@@ -11,11 +11,11 @@ license = "Apache-2.0"
 repository = "https://github.com/dvoi-dev/painit"
 
 [workspace.dependencies]
-painit-core = { version = "0.7.0", path = "crates/painit-core" }
-painit-platform = { version = "0.7.0", path = "crates/painit-platform" }
-painit-plugin-host = { version = "0.7.0", path = "crates/painit-plugin-host" }
-painit-rich = { version = "0.7.0", path = "crates/painit-rich" }
-painit-ui = { version = "0.7.0", path = "crates/painit-ui" }
+painit-core = { version = "0.8.0", path = "crates/painit-core" }
+painit-platform = { version = "0.8.0", path = "crates/painit-platform" }
+painit-plugin-host = { version = "0.8.0", path = "crates/painit-plugin-host" }
+painit-rich = { version = "0.8.0", path = "crates/painit-rich" }
+painit-ui = { version = "0.8.0", path = "crates/painit-ui" }
 
 anyhow = "1.0"
 # Client-side note encryption (`painit-platform`): age v1 format with X25519
