@@ -16,6 +16,7 @@ depends=(
   'freetype2'
   'gcc-libs'
   'glibc'
+  'hicolor-icon-theme'
   'libx11'
   'libxcb'
   'libxkbcommon'
