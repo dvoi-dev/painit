@@ -20,6 +20,25 @@ Install it as `$XDG_DATA_HOME/metainfo/dev.dvoi.painit.metainfo.xml` (or
 installed desktop file name, `painit.desktop`. `scripts/check-repo.sh` checks
 all three; run `appstreamcli validate` on it before a release.
 
+## Arch Linux package
+
+`arch/PKGBUILD` builds `painit-git` from the newest commit on `main` and
+installs the binary, this desktop entry, the AppStream metadata, the
+`assets/icons/painit-*.png` icons under `hicolor`, and the license files. Build
+and install it from a copy of the folder:
+
+```sh
+cd assets/linux/arch
+makepkg -si
+```
+
+The [Packaging workflow](../../.github/workflows/packaging.yml) builds and
+installs the package in a clean Arch container and validates the installed
+desktop entry and metadata whenever these files change. Keep its `depends` in
+step with the GUI libraries CI installs for the build.
+
+## Other installers
+
 An installer that puts the binary somewhere other than `PATH` should rewrite
 the `Exec=` line with the absolute path, quoting it when the path contains a
 space. After installation, refresh the desktop database and icon cache:
