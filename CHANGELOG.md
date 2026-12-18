@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- 5,000-note vault scale test for `painit-core`: indexing, search, backlinks, and the index cache are checked on every test run, and `cargo test -p painit-core --release --test vault_5000 -- --ignored --nocapture` reports timings against release budgets.
+
 ## [0.8.0] - 2026-12-18
 
 ### Added
