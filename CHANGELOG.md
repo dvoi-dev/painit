@@ -167,6 +167,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Plugin host: wasmtime 51.0.1 → 51.0.2 for RUSTSEC-2026-0691, RUSTSEC-2026-0692, and RUSTSEC-2026-0693, where a guest plugin could abort the host or corrupt its memory or GC heap.
 - Graph view now remaps or clears its local-graph centre when the centred note or its folder is renamed, moved, or deleted, so no stale ghost node remains, and clicking the canvas to dismiss the graph settings popover restores keyboard focus to the graph.
 - Community plugin enabled/disabled state is now persisted to the vault's `.painit/community-plugins.json` and restored when the vault reopens, reloading enabled Wasm plugins, instead of resetting on restart.
 - Deleting a note or folder now follows `app.json`'s `trashOption`: the default `system` moves it to the operating system's trash, `local` moves it to the vault's hidden `.trash` folder (which the scanner, watcher, and file tree ignore), and `none` removes it permanently. Previously every delete removed the file directly.
