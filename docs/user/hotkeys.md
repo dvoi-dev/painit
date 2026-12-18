@@ -24,20 +24,20 @@ These text-editing keys are fixed.
 | `Mod+A` | Select all |
 | `Mod+C`, `Mod+X`, `Mod+V` | Copy, cut, paste |
 | `Backspace`, `Delete` | Delete backwards or forwards |
-| `Mod+Backspace`, `Mod+Delete` | Delete the word backwards or forwards |
+| `Ctrl+Backspace`, `Ctrl+Delete` | Delete the word backwards or forwards (`Option+Backspace`/`Option+Delete` on macOS; `Cmd+Backspace` deletes to the line start) |
 | `Arrow` keys, `Shift+Arrow` | Move or extend the selection; moving without `Shift` collapses a selection to the edge it points at |
-| `Mod+Left`, `Mod+Right` | Move by whole word, or collapse to the selection's edge; add `Shift` to select word by word |
-| `Mod+Up`, `Mod+Down` | Jump to the start or end of the paragraph, then to the previous or next paragraph across blank lines; add `Shift` to select |
-| `Home`, `End`, `Shift+Home`, `Shift+End` | Line start or end, or select to it |
-| `Mod+Home`, `Mod+End` | Start or end of the note; add `Shift` to select to it |
+| `Ctrl+Left`, `Ctrl+Right` | Move by whole word, or collapse to the selection's edge; add `Shift` to select word by word (`Option+Left`/`Option+Right` on macOS) |
+| `Ctrl+Up`, `Ctrl+Down` | Jump to the start or end of the paragraph, then to the previous or next paragraph across blank lines; add `Shift` to select |
+| `Home`, `End`, `Shift+Home`, `Shift+End` | Line start or end, or select to it; on macOS `Cmd+Left`/`Cmd+Right` and `Shift+Cmd+Left`/`Shift+Cmd+Right` also |
+| `Ctrl+Home`, `Ctrl+End` | Start or end of the note; add `Shift` to select to it; on macOS `Cmd+Up`/`Cmd+Down` and `Shift+Cmd+Up`/`Shift+Cmd+Down` also |
 | `PageUp`, `PageDown`, `Shift+PageUp`, `Shift+PageDown` | Move or select one screen up or down |
 | `Enter` | New line, continuing a list or quote |
 | `Tab`, `Shift+Tab` | Indent or outdent |
 | `Esc` | Close an overlay, or leave Vim insert mode |
 
-On macOS, physical `Ctrl` also accepts the word, paragraph, document, and
-deletion bindings above, in addition to `Cmd`, and `Option` with the arrow
-keys or `Backspace`/`Delete` moves and deletes by word.
+Physical `Ctrl` works on every platform. On macOS, `Option` is the word
+modifier for the arrow keys and `Delete`/`Backspace`, while `Cmd` jumps to line
+and document boundaries.
 
 The suggestion popover takes `Enter` to accept, `Tab` to accept and stay in
 the suggestion, `Shift+Enter` to keep what was typed, and `Up`/`Down` to move.

@@ -263,8 +263,8 @@ pub fn launch_app_with_startup(
     take_error(&startup_error).map_or_else(|| Ok(()), Err)
 }
 
-/// Registers the global editor and workspace key bindings.
-fn bind_keys(cx: &mut App) {
+/// Builds the built-in editor and workspace key bindings.
+fn builtin_key_bindings() -> Vec<KeyBinding> {
     use text_area::{
         Backspace, Copy, Cut, Delete, DeleteWordLeft, DeleteWordRight, End, Home, InsertNewline,
         InsertTab, MoveDocumentEnd, MoveDocumentStart, MoveDown, MoveLeft, MovePageDown,
@@ -282,7 +282,11 @@ fn bind_keys(cx: &mut App) {
 
     // A heap-allocated Vec: on Windows `KeyBinding` is large enough that an
     // inline array of this size trips clippy::large_stack_arrays.
-    cx.bind_keys(vec![
+    #[allow(
+        unused_mut,
+        reason = "macOS adds Command bindings to this built-in list"
+    )]
+    let mut bindings = vec![
         // Text editing, available in every text area.
         KeyBinding::new("backspace", Backspace, None),
         KeyBinding::new("delete", Delete, None),
@@ -308,45 +312,31 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-backspace", Backspace, None),
         // Word navigation and deletion.
         KeyBinding::new("ctrl-left", MoveWordLeft, None),
-        KeyBinding::new("cmd-left", MoveWordLeft, None),
         KeyBinding::new("alt-left", MoveWordLeft, None),
         KeyBinding::new("ctrl-right", MoveWordRight, None),
-        KeyBinding::new("cmd-right", MoveWordRight, None),
         KeyBinding::new("alt-right", MoveWordRight, None),
         KeyBinding::new("ctrl-shift-left", SelectWordLeft, None),
-        KeyBinding::new("cmd-shift-left", SelectWordLeft, None),
         KeyBinding::new("alt-shift-left", SelectWordLeft, None),
         KeyBinding::new("ctrl-shift-right", SelectWordRight, None),
-        KeyBinding::new("cmd-shift-right", SelectWordRight, None),
         KeyBinding::new("alt-shift-right", SelectWordRight, None),
         KeyBinding::new("ctrl-backspace", DeleteWordLeft, None),
-        KeyBinding::new("cmd-backspace", DeleteWordLeft, None),
         KeyBinding::new("alt-backspace", DeleteWordLeft, None),
         KeyBinding::new("ctrl-delete", DeleteWordRight, None),
-        KeyBinding::new("cmd-delete", DeleteWordRight, None),
         KeyBinding::new("alt-delete", DeleteWordRight, None),
         // Paragraph navigation.
         KeyBinding::new("ctrl-up", MoveParagraphUp, None),
-        KeyBinding::new("cmd-up", MoveParagraphUp, None),
         KeyBinding::new("ctrl-down", MoveParagraphDown, None),
-        KeyBinding::new("cmd-down", MoveParagraphDown, None),
         KeyBinding::new("ctrl-shift-up", SelectParagraphUp, None),
-        KeyBinding::new("cmd-shift-up", SelectParagraphUp, None),
         KeyBinding::new("ctrl-shift-down", SelectParagraphDown, None),
-        KeyBinding::new("cmd-shift-down", SelectParagraphDown, None),
         // Line and document boundaries.
         KeyBinding::new("home", Home, None),
         KeyBinding::new("end", End, None),
         KeyBinding::new("shift-home", SelectHome, None),
         KeyBinding::new("shift-end", SelectEnd, None),
         KeyBinding::new("ctrl-home", MoveDocumentStart, None),
-        KeyBinding::new("cmd-home", MoveDocumentStart, None),
         KeyBinding::new("ctrl-end", MoveDocumentEnd, None),
-        KeyBinding::new("cmd-end", MoveDocumentEnd, None),
         KeyBinding::new("ctrl-shift-home", SelectDocumentStart, None),
-        KeyBinding::new("cmd-shift-home", SelectDocumentStart, None),
         KeyBinding::new("ctrl-shift-end", SelectDocumentEnd, None),
-        KeyBinding::new("cmd-shift-end", SelectDocumentEnd, None),
         // Page navigation.
         KeyBinding::new("pageup", MovePageUp, None),
         KeyBinding::new("pagedown", MovePageDown, None),
@@ -404,7 +394,28 @@ fn bind_keys(cx: &mut App) {
         // Palette navigation.
         KeyBinding::new("up", PaletteUp, Some("PaletteInput")),
         KeyBinding::new("down", PaletteDown, Some("PaletteInput")),
-    ]);
+    ];
+    #[cfg(target_os = "macos")]
+    {
+        use text_area::DeleteToLineStart;
+        bindings.extend([
+            KeyBinding::new("cmd-left", Home, None),
+            KeyBinding::new("cmd-right", End, None),
+            KeyBinding::new("cmd-shift-left", SelectHome, None),
+            KeyBinding::new("cmd-shift-right", SelectEnd, None),
+            KeyBinding::new("cmd-up", MoveDocumentStart, None),
+            KeyBinding::new("cmd-down", MoveDocumentEnd, None),
+            KeyBinding::new("cmd-shift-up", SelectDocumentStart, None),
+            KeyBinding::new("cmd-shift-down", SelectDocumentEnd, None),
+            KeyBinding::new("cmd-backspace", DeleteToLineStart, None),
+        ]);
+    }
+    bindings
+}
+
+/// Registers the global editor and workspace key bindings.
+fn bind_keys(cx: &mut App) {
+    cx.bind_keys(builtin_key_bindings());
 }
 
 /// Replaces the keymap with the built-in bindings plus every supported command
@@ -579,7 +590,7 @@ fn take_error(slot: &Mutex<Option<UiError>>) -> Option<UiError> {
 
 #[cfg(test)]
 mod tests {
-    use super::command_action;
+    use super::{builtin_key_bindings, command_action};
 
     #[test]
     fn supported_command_ids_map_to_actions() {
@@ -600,5 +611,81 @@ mod tests {
         assert!(command_action("painit:toggle-plugins").is_some());
         assert!(command_action("daily-notes").is_some());
         assert!(command_action("unknown:command").is_none());
+    }
+
+    #[test]
+    fn standard_editing_keys_resolve_in_text_area_and_editor_contexts() {
+        use crate::text_area::{
+            DeleteWordLeft, DeleteWordRight, MoveDocumentEnd, MoveDocumentStart, MovePageDown,
+            MovePageUp, MoveParagraphDown, MoveParagraphUp, MoveWordLeft, MoveWordRight,
+            SelectHome, SelectWordLeft,
+        };
+        use gpui::{Action, KeyContext, Keymap, Keystroke};
+
+        fn resolved(
+            keymap: &Keymap,
+            keys: &'static str,
+            context: &str,
+            expected: &dyn Action,
+        ) -> bool {
+            let stroke = Keystroke::parse(keys).expect("keystroke parses");
+            let context = KeyContext::parse(context).expect("context parses");
+            let (matches, _) = keymap.bindings_for_input(&[stroke], &[context]);
+            matches
+                .first()
+                .is_some_and(|binding| binding.action().partial_eq(expected))
+        }
+
+        let keymap = Keymap::new(builtin_key_bindings());
+        for context in ["TextArea", "Editor", "PopoutEditor"] {
+            assert!(resolved(&keymap, "ctrl-left", context, &MoveWordLeft));
+            assert!(resolved(&keymap, "ctrl-right", context, &MoveWordRight));
+            assert!(resolved(
+                &keymap,
+                "ctrl-shift-left",
+                context,
+                &SelectWordLeft
+            ));
+            assert!(resolved(&keymap, "ctrl-up", context, &MoveParagraphUp));
+            assert!(resolved(&keymap, "ctrl-down", context, &MoveParagraphDown));
+            assert!(resolved(&keymap, "ctrl-home", context, &MoveDocumentStart));
+            assert!(resolved(&keymap, "ctrl-end", context, &MoveDocumentEnd));
+            assert!(resolved(
+                &keymap,
+                "ctrl-backspace",
+                context,
+                &DeleteWordLeft
+            ));
+            assert!(resolved(&keymap, "ctrl-delete", context, &DeleteWordRight));
+            assert!(resolved(&keymap, "shift-home", context, &SelectHome));
+            assert!(resolved(&keymap, "pageup", context, &MovePageUp));
+            assert!(resolved(&keymap, "pagedown", context, &MovePageDown));
+        }
+        assert!(resolved(&keymap, "alt-left", "Editor", &MoveWordLeft));
+
+        #[cfg(target_os = "macos")]
+        {
+            use crate::text_area::{DeleteToLineStart, End, Home, SelectDocumentStart, SelectEnd};
+            assert!(resolved(&keymap, "cmd-left", "TextArea", &Home));
+            assert!(resolved(&keymap, "cmd-right", "TextArea", &End));
+            assert!(resolved(&keymap, "cmd-shift-left", "TextArea", &SelectHome));
+            assert!(resolved(&keymap, "cmd-shift-right", "TextArea", &SelectEnd));
+            assert!(resolved(&keymap, "cmd-up", "TextArea", &MoveDocumentStart));
+            assert!(resolved(&keymap, "cmd-down", "TextArea", &MoveDocumentEnd));
+            assert!(resolved(
+                &keymap,
+                "cmd-shift-up",
+                "TextArea",
+                &SelectDocumentStart
+            ));
+            assert!(resolved(
+                &keymap,
+                "cmd-backspace",
+                "TextArea",
+                &DeleteToLineStart
+            ));
+        }
+        #[cfg(not(target_os = "macos"))]
+        assert!(!resolved(&keymap, "cmd-left", "TextArea", &MoveWordLeft));
     }
 }

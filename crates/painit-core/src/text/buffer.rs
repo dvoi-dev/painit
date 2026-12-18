@@ -712,6 +712,43 @@ impl TextBuffer {
         at
     }
 
+    /// The start of the word before `from`, stopping at the start of its
+    /// line. Word deletion uses this so it never eats a line break and the
+    /// word on the previous line in one step.
+    fn word_left_in_line(&self, from: usize) -> usize {
+        let line_start = self.line_range(self.cursor_at(from).line).start;
+        let mut at = from;
+        while at > line_start && self.class_before(at) == Some(0) {
+            at = self.prev_grapheme_boundary(at);
+        }
+        if at == line_start {
+            return line_start;
+        }
+        let class = self.class_before(at);
+        while at > line_start && self.class_before(at) == class {
+            at = self.prev_grapheme_boundary(at);
+        }
+        at
+    }
+
+    /// The end of the word at or after `from`, stopping at the end of its
+    /// line, for forward word deletion.
+    fn word_right_in_line(&self, from: usize) -> usize {
+        let line_end = self.line_range(self.cursor_at(from).line).end;
+        let mut at = from;
+        while at < line_end && self.class_at(at) == Some(0) {
+            at = self.next_grapheme_boundary(at);
+        }
+        if at == line_end {
+            return line_end;
+        }
+        let class = self.class_at(at);
+        while at < line_end && self.class_at(at) == class {
+            at = self.next_grapheme_boundary(at);
+        }
+        at
+    }
+
     /// The word the caret is in or just after; whitespace selects itself.
     #[must_use]
     pub fn word_at(&self, at: usize) -> Range<usize> {
@@ -1548,12 +1585,32 @@ impl TextBuffer {
 
     /// Deletes the word before every cursor.
     pub fn delete_word_left(&mut self) -> bool {
-        self.delete_all(|buffer, at| buffer.word_left(at)..at, EditKind::Other)
+        self.delete_all(
+            |buffer, at| {
+                let start = buffer.word_left_in_line(at);
+                if start == at && at > 0 && buffer.text.as_bytes().get(at - 1) == Some(&b'\n') {
+                    at.saturating_sub(1)..at
+                } else {
+                    start..at
+                }
+            },
+            EditKind::Other,
+        )
     }
 
     /// Deletes the word after every cursor.
     pub fn delete_word_right(&mut self) -> bool {
-        self.delete_all(|buffer, at| at..buffer.word_right(at), EditKind::Other)
+        self.delete_all(
+            |buffer, at| {
+                let end = buffer.word_right_in_line(at);
+                if end == at && buffer.text.as_bytes().get(at) == Some(&b'\n') {
+                    at..at.saturating_add(1)
+                } else {
+                    at..end
+                }
+            },
+            EditKind::Other,
+        )
     }
 
     /// Enter: with [`SmartLists::Enabled`], a newline that continues list
@@ -2537,6 +2594,35 @@ mod tests {
         assert!(buffer.delete_word_left());
         assert_eq!(buffer.text(), " two");
         assert_eq!((buffer.anchor, buffer.head), (0, 0));
+    }
+
+    #[test]
+    fn word_deletion_stops_at_line_breaks() {
+        // Ctrl+Backspace at a line start removes the line break alone, not
+        // the previous line's word with it.
+        let mut buffer = TextBuffer::from_file("alpha beta\ngamma\n");
+        let line_start = buffer.line_range(1).start;
+        buffer.set_cursor(line_start, None);
+        assert!(buffer.delete_word_left());
+        assert_eq!(buffer.text(), "alpha betagamma\n");
+        assert_eq!(buffer.head, line_start - 1);
+
+        // Ctrl+Delete at a line end removes the line break alone too.
+        let mut buffer = TextBuffer::from_file("alpha beta\ngamma\n");
+        let line_end = buffer.line_range(0).end;
+        buffer.set_cursor(line_end, None);
+        assert!(buffer.delete_word_right());
+        assert_eq!(buffer.text(), "alpha betagamma\n");
+        assert_eq!(buffer.head, line_end);
+
+        // Indentation before a word is deleted within the line; the line
+        // break stays.
+        let mut buffer = TextBuffer::from_file("one\n    two\n");
+        let line_start = buffer.line_range(1).start;
+        buffer.set_cursor(line_start + 4, None);
+        assert!(buffer.delete_word_left());
+        assert_eq!(buffer.text(), "one\ntwo\n");
+        assert_eq!(buffer.head, line_start);
     }
 
     #[test]

@@ -92,6 +92,7 @@ actions!(
         SelectEnd,
         DeleteWordLeft,
         DeleteWordRight,
+        DeleteToLineStart,
         Paste,
         Cut,
         Copy,
@@ -1618,20 +1619,17 @@ impl TextArea {
         cx.notify();
     }
 
-    /// Number of laid-out rows visible in the scroll viewport, at least one.
-    fn visible_page_rows(&self) -> usize {
+    /// Height of the scroll viewport, falling back to the painted bounds or
+    /// one text line before the first layout.
+    fn page_viewport_height(&self) -> Pixels {
         let viewport = self.scroll_handle.bounds().size.height;
-        let viewport = if viewport > px(0.0) {
-            viewport
-        } else {
-            self.last_bounds
-                .map_or(self.line_height, |bounds| bounds.size.height)
-        };
-        let top = (-self.scroll_handle.offset().y).max(px(0.0));
-        let bottom = top + viewport;
-        let first = self.rows.rows.partition_point(|row| row.top < top);
-        let end = self.rows.rows.partition_point(|row| row.top < bottom);
-        end.saturating_sub(first).max(1)
+        if viewport > px(0.0) {
+            return viewport;
+        }
+        self.last_bounds
+            .map(|bounds| bounds.size.height)
+            .filter(|height| *height > px(0.0))
+            .unwrap_or(self.line_height)
     }
 
     fn move_page(
@@ -1662,27 +1660,49 @@ impl TextArea {
             self.buffer.cursor()
         };
         let (line, column) = self.buffer.line_column(base);
-        let count = self.visible_lines.len();
-        if count == 0 {
+        let caret_y = self
+            .row_of_line(line)
+            .and_then(|row_index| {
+                let row = self.rows.rows.get(row_index)?;
+                let within = self
+                    .buffer
+                    .shaped_cache
+                    .get(line)
+                    .filter(|_| row.widget.is_none())
+                    .map_or(px(0.0), |shaped| shaped.point_of_source(column).y);
+                Some(row.top + within)
+            })
+            .unwrap_or(px(0.0));
+        let step = page_step(self.page_viewport_height(), self.line_height);
+        let target_y = page_target_y(caret_y, step, direction, self.rows.height);
+        let Some(row_index) = page_row_index(&self.rows, target_y) else {
             return;
-        }
-        let index = self
-            .visible_lines
-            .binary_search(&line)
-            .unwrap_or_else(|index| index.min(count.saturating_sub(1)));
-        let page = self.visible_page_rows();
-        let target_index = match direction {
-            VerticalDirection::Up => index.saturating_sub(page),
-            VerticalDirection::Down => index.saturating_add(page).min(count - 1),
         };
-        let target_line = self
-            .visible_lines
-            .get(target_index)
-            .copied()
-            .unwrap_or(line);
+        let Some(row) = self.rows.rows.get(row_index) else {
+            return;
+        };
+        let target_line = match row.widget.and_then(|widget| self.widgets.get(widget)) {
+            Some(widget) => match direction {
+                VerticalDirection::Up => widget.end,
+                VerticalDirection::Down => widget.start,
+            },
+            None => row.line,
+        };
         let start = self.buffer.line_start_for(target_line);
         let (_, end) = self.buffer.line_bounds(start);
-        let target = start.saturating_add(column).min(end);
+        let target_col = match (
+            self.buffer.shaped_cache.get(line),
+            self.buffer.shaped_cache.get(target_line),
+            row.widget.is_none(),
+        ) {
+            (Some(base_shaped), Some(target_shaped), true) => {
+                let x = base_shaped.point_of_source(column).x;
+                let y = (target_y - row.top).max(px(0.0));
+                target_shaped.source_at(point(x, y))
+            }
+            _ => column.min(end.saturating_sub(start)),
+        };
+        let target = start.saturating_add(target_col).min(end);
         self.buffer
             .set_cursor_offset(self.buffer.floor_boundary(target));
         if selection == SelectionMode::Move {
@@ -1870,6 +1890,18 @@ impl TextArea {
         cx: &mut Context<Self>,
     ) {
         if self.buffer.delete_word(HorizontalDirection::Right) == EditOutcome::Changed {
+            self.emit_changed(cx);
+        }
+        cx.notify();
+    }
+
+    fn delete_to_line_start(
+        &mut self,
+        _: &DeleteToLineStart,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.buffer.delete_to_line_start() == EditOutcome::Changed {
             self.emit_changed(cx);
         }
         cx.notify();
@@ -2326,6 +2358,44 @@ impl TextArea {
         let column = line.source_at(line_point(line, row, position, self.chrome, bounds));
         self.buffer
             .floor_boundary(line_start.saturating_add(column))
+    }
+}
+
+/// One page of movement in pixels: a viewport with one line of overlap, and
+/// at least one line when the viewport is unknown or very short.
+#[must_use]
+fn page_step(viewport: Pixels, line_height: Pixels) -> Pixels {
+    (viewport - line_height).max(line_height)
+}
+
+/// The caret's target y in content pixels for one page move.
+#[must_use]
+fn page_target_y(
+    caret_y: Pixels,
+    step: Pixels,
+    direction: VerticalDirection,
+    content_height: Pixels,
+) -> Pixels {
+    let height = content_height.max(px(0.0));
+    match direction {
+        VerticalDirection::Up => (caret_y - step).max(px(0.0)),
+        VerticalDirection::Down => (caret_y + step).min(height),
+    }
+}
+
+/// The laid-out row at `y`, clamping above the first row and past the last
+/// one. `None` before the first layout.
+fn page_row_index(rows: &editor_widgets::Rows, y: Pixels) -> Option<usize> {
+    if rows.rows.is_empty() {
+        return None;
+    }
+    if let Some(index) = rows.row_at(y) {
+        return Some(index);
+    }
+    if y < rows.rows.first()?.top {
+        Some(0)
+    } else {
+        rows.rows.len().checked_sub(1)
     }
 }
 

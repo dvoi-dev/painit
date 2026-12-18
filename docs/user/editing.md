@@ -57,20 +57,23 @@ Turning off the **Word count** core plugin hides these entries.
 The editor supports the usual desktop text commands, with `Shift` holding a
 selection while you move:
 
-- `Mod+Left` and `Mod+Right` move by whole word; `Mod+Shift+Left` and
-  `Mod+Shift+Right` select word by word.
-- `Mod+Up` and `Mod+Down` jump to the start or end of the current paragraph,
+- `Ctrl+Left` and `Ctrl+Right` move by whole word; `Ctrl+Shift+Left` and
+  `Ctrl+Shift+Right` select word by word.
+- `Ctrl+Up` and `Ctrl+Down` jump to the start or end of the current paragraph,
   then to the neighbouring paragraph across blank lines; add `Shift` to
   select paragraphs.
 - `Home` and `End` move to the visual line start or end; `Shift+Home` and
-  `Shift+End` select to it. `Mod+Home` and `Mod+End` jump to the start or end
-  of the note, and `Shift+Mod+Home`/`Shift+Mod+End` select to it.
-- `Mod+Backspace` and `Mod+Delete` delete the word before or after the caret.
+  `Shift+End` select to it. `Ctrl+Home` and `Ctrl+End` jump to the start or
+  end of the note, and `Ctrl+Shift+Home`/`Ctrl+Shift+End` select to it.
+- `Ctrl+Backspace` and `Ctrl+Delete` delete the word before or after the
+  caret. At a line start or end they remove only the line break.
 - `PageUp` and `PageDown` move one screen; `Shift` extends the selection.
 
 Moving without `Shift` collapses a selection to the edge the key points at.
-On macOS, `Option` with the arrow keys or `Backspace`/`Delete` also moves and
-deletes by word. The full table is in [Keyboard shortcuts](hotkeys.md).
+On macOS, `Option` is the word modifier for the arrow keys and
+`Backspace`/`Delete`, `Cmd+Left`/`Cmd+Right` and `Cmd+Up`/`Cmd+Down` jump to
+line and document boundaries, and `Cmd+Backspace` deletes to the line start.
+The full table is in [Keyboard shortcuts](hotkeys.md).
 
 ## Slash commands
 

@@ -554,6 +554,25 @@ impl<L> TextBuffer<L> {
         EditOutcome::Changed
     }
 
+    pub(super) fn delete_to_line_start(&mut self) -> EditOutcome {
+        let preedit = self.finalize_preedit();
+        let range = self.selection_range();
+        let range = if range.is_empty() {
+            self.line_bounds(self.cursor()).0..self.cursor()
+        } else {
+            range
+        };
+        if range.is_empty() {
+            return preedit;
+        }
+        let result = self.replace_range(range, "", EditKind::Backspace);
+        if result == EditOutcome::Changed {
+            result
+        } else {
+            preedit
+        }
+    }
+
     pub(super) fn undo(&mut self) -> EditOutcome {
         let _preedit = self.finalize_preedit();
         if !self.core.undo() {

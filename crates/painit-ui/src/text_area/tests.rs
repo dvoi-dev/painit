@@ -2,9 +2,10 @@ use super::buffer::{LineSlotCache, TextBuffer};
 use super::{
     EditKind, EditOutcome, HorizontalDirection, InputMode, PasteMode, SelectionMode,
     TextAreaHistory, VerticalDirection, compute_typewriter_offset, compute_vertical_reveal_offset,
-    normalize_for_mode, paste_replacement, should_move_caret_on_context_click,
-    utf8_to_utf16_offset, utf16_to_utf8_offset,
+    normalize_for_mode, page_row_index, page_step, page_target_y, paste_replacement,
+    should_move_caret_on_context_click, utf8_to_utf16_offset, utf16_to_utf8_offset,
 };
+use crate::editor_widgets::{Row, Rows};
 use gpui::px;
 use painit_core::text::{MAX_UNDO_BYTES, MAX_UNDO_STEPS, Pairing};
 
@@ -379,6 +380,53 @@ fn paragraph_moves_follow_blank_line_blocks_and_extend_with_shift() {
 }
 
 #[test]
+fn page_motion_uses_viewport_pixels_and_wrapped_row_heights() {
+    assert_eq!(page_step(px(100.0), px(20.0)), px(80.0));
+    assert_eq!(page_step(px(10.0), px(20.0)), px(20.0));
+    assert_eq!(
+        page_target_y(px(30.0), px(80.0), VerticalDirection::Down, px(300.0)),
+        px(110.0)
+    );
+    assert_eq!(
+        page_target_y(px(30.0), px(80.0), VerticalDirection::Up, px(300.0)),
+        px(0.0)
+    );
+    assert_eq!(
+        page_target_y(px(250.0), px(80.0), VerticalDirection::Down, px(300.0)),
+        px(300.0)
+    );
+
+    // Line 0 is a wrapped paragraph four visual rows tall (80 px), so a
+    // page step of 80 px from its top reaches line 1 instead of skipping
+    // four source lines.
+    let row = |line: usize, top: f32, height: f32| Row {
+        line,
+        widget: None,
+        top: px(top),
+        height: px(height),
+    };
+    let rows = Rows {
+        rows: vec![
+            row(0, 0.0, 80.0),
+            row(1, 80.0, 20.0),
+            row(2, 100.0, 20.0),
+            row(3, 120.0, 300.0),
+        ],
+        height: px(420.0),
+    };
+    assert_eq!(page_row_index(&rows, px(-5.0)), Some(0));
+    assert_eq!(page_row_index(&rows, px(0.0)), Some(0));
+    assert_eq!(page_row_index(&rows, px(79.0)), Some(0));
+    assert_eq!(page_row_index(&rows, px(80.0)), Some(1));
+    assert_eq!(page_row_index(&rows, px(100.0)), Some(2));
+    assert_eq!(page_row_index(&rows, px(420.0)), Some(3));
+    let target = page_target_y(px(40.0), px(80.0), VerticalDirection::Down, rows.height);
+    assert_eq!(target, px(120.0));
+    assert_eq!(page_row_index(&rows, target), Some(3));
+    assert_eq!(page_row_index(&Rows::default(), px(0.0)), None);
+}
+
+#[test]
 fn document_moves_go_to_edges_and_extend_selection() {
     let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
     buffer.load_content("abcdef");
@@ -426,6 +474,42 @@ fn word_deletion_edits_content_and_reports_changes() {
         EditOutcome::Changed
     );
     assert_eq!(buffer.content(), "");
+
+    // Word deletion stops at a line break and removes only the break.
+    let mut backward = TextBuffer::<()>::new(InputMode::MultiLine);
+    backward.load_content("alpha beta\ngamma");
+    let line_start = backward.line_bounds(0).1.saturating_add(1);
+    backward.collapse_to(line_start);
+    assert_eq!(
+        backward.delete_word(HorizontalDirection::Left),
+        EditOutcome::Changed
+    );
+    assert_eq!(backward.content(), "alpha betagamma");
+    let mut forward = TextBuffer::<()>::new(InputMode::MultiLine);
+    forward.load_content("alpha beta\ngamma");
+    let line_end = forward.line_bounds(0).1;
+    forward.collapse_to(line_end);
+    assert_eq!(
+        forward.delete_word(HorizontalDirection::Right),
+        EditOutcome::Changed
+    );
+    assert_eq!(forward.content(), "alpha betagamma");
+}
+
+#[test]
+fn delete_to_line_start_removes_the_prefix_or_selection() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.load_content("one\ntwo three\nfour");
+    buffer.collapse_to(8);
+    assert_eq!(buffer.delete_to_line_start(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "one\nthree\nfour");
+    assert_eq!(buffer.cursor(), 4);
+
+    buffer.set_anchor_offset(0);
+    assert_eq!(buffer.selection_range(), 0..4);
+    assert_eq!(buffer.delete_to_line_start(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "three\nfour");
+    assert_eq!(buffer.cursor(), 0);
 }
 
 #[test]
