@@ -742,6 +742,96 @@ impl TextBuffer {
         start..end
     }
 
+    /// Whether `line` contains only whitespace.
+    fn line_is_blank(&self, line: usize) -> bool {
+        self.line_text(line).trim().is_empty()
+    }
+
+    /// The run of non-blank lines holding `line`; a blank line is its own
+    /// range. Used by the paragraph motions.
+    fn paragraph_line_range(&self, line: usize) -> Range<usize> {
+        let count = self.line_starts.len();
+        let line = line.min(count.saturating_sub(1));
+        if self.line_is_blank(line) {
+            return line..line.saturating_add(1);
+        }
+        let mut start = line;
+        while start > 0 && !self.line_is_blank(start - 1) {
+            start -= 1;
+        }
+        let mut end = line.saturating_add(1);
+        while end < count && !self.line_is_blank(end) {
+            end += 1;
+        }
+        start..end
+    }
+
+    /// The start offset of the closest non-blank paragraph above `line`.
+    fn previous_paragraph_start(&self, line: usize) -> Option<usize> {
+        let mut line = line.checked_sub(1)?;
+        while self.line_is_blank(line) {
+            line = line.checked_sub(1)?;
+        }
+        while line > 0 && !self.line_is_blank(line - 1) {
+            line -= 1;
+        }
+        Some(self.line_range(line).start)
+    }
+
+    /// The start offset of the closest non-blank paragraph at or below `line`.
+    fn next_paragraph_start(&self, line: usize) -> Option<usize> {
+        let count = self.line_starts.len();
+        let mut line = line;
+        while line < count && self.line_is_blank(line) {
+            line += 1;
+        }
+        (line < count).then(|| self.line_range(line).start)
+    }
+
+    /// Ctrl+Up: the start of the paragraph holding `from`, or of the previous
+    /// paragraph when already at a paragraph start.
+    ///
+    /// Blank separator lines are skipped, so a jump from a blank line lands
+    /// at the start of the paragraph above it. At the top of the text it
+    /// returns 0.
+    #[must_use]
+    pub fn paragraph_up(&self, from: usize) -> usize {
+        let from = self.clamp_offset(from);
+        let line = self.cursor_at(from).line;
+        if self.line_is_blank(line) {
+            return self.previous_paragraph_start(line).unwrap_or(0);
+        }
+        let paragraph = self.paragraph_line_range(line);
+        let start = self.line_range(paragraph.start).start;
+        if from > start {
+            return start;
+        }
+        self.previous_paragraph_start(paragraph.start).unwrap_or(0)
+    }
+
+    /// Ctrl+Down: the last byte of the paragraph holding `from` (before its
+    /// line break), or the start of the next paragraph when already there.
+    ///
+    /// Blank separator lines are skipped. On the last paragraph it returns
+    /// the end of the text.
+    #[must_use]
+    pub fn paragraph_down(&self, from: usize) -> usize {
+        let from = self.clamp_offset(from);
+        let line = self.cursor_at(from).line;
+        if self.line_is_blank(line) {
+            return self
+                .next_paragraph_start(line.saturating_add(1))
+                .unwrap_or(self.text.len());
+        }
+        let paragraph = self.paragraph_line_range(line);
+        let end = self.line_range(paragraph.end.saturating_sub(1)).end;
+        if from < end {
+            return end;
+        }
+        self.next_paragraph_start(paragraph.end)
+            .unwrap_or(self.text.len())
+    }
+
     // ----- selections ----------------------------------------------------------
 
     /// The primary cursor's line and column.
@@ -2392,6 +2482,61 @@ mod tests {
         assert_eq!(buffer.word_left(end), 4);
         assert_eq!(buffer.word_right(4), end);
         assert_eq!(buffer.word_at(5), 4..end);
+    }
+
+    #[test]
+    fn paragraph_motion_moves_to_block_edges_and_skips_blank_lines() {
+        let text = "first para\nsecond line\n\nthird para\nmore\n\nlast";
+        let buffer = TextBuffer::from_file(text);
+        let line_start = |line: usize| buffer.line_range(line).start;
+        let line_end = |line: usize| buffer.line_range(line).end;
+
+        // Inside a paragraph the first jump reaches its start; the next
+        // reaches the start of the paragraph above, skipping blank lines.
+        assert_eq!(buffer.paragraph_up(3), line_start(0));
+        assert_eq!(buffer.paragraph_up(line_start(0)), line_start(0));
+        assert_eq!(buffer.paragraph_up(line_start(2) + 1), line_start(0));
+        assert_eq!(buffer.paragraph_up(line_end(4)), line_start(3));
+        assert_eq!(buffer.paragraph_up(line_start(3)), line_start(0));
+
+        // Downwards reaches the last byte before the line break, then the
+        // start of the next paragraph.
+        assert_eq!(buffer.paragraph_down(2), line_end(1));
+        assert_eq!(buffer.paragraph_down(line_end(1)), line_start(3));
+        assert_eq!(buffer.paragraph_down(line_start(2)), line_start(3));
+        assert_eq!(buffer.paragraph_down(line_start(6)), text.len());
+
+        // The empty line after a trailing newline belongs to the end of the
+        // text, and jumping up from it lands on the last paragraph.
+        let trailing = TextBuffer::from_file("last\n");
+        assert_eq!(trailing.paragraph_down(trailing.len()), trailing.len());
+        assert_eq!(trailing.paragraph_up(trailing.len()), 0);
+        let empty = TextBuffer::from_file("");
+        assert_eq!(empty.paragraph_up(0), 0);
+        assert_eq!(empty.paragraph_down(0), 0);
+    }
+
+    #[test]
+    fn word_deletions_remove_whole_words_and_selections() {
+        let mut buffer = TextBuffer::from_file("alpha beta gamma");
+        buffer.set_cursor(11, None);
+        assert!(buffer.delete_word_left());
+        assert_eq!(buffer.text(), "alpha gamma");
+        assert_eq!(buffer.head, 6);
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "alpha beta gamma");
+
+        let mut buffer = TextBuffer::from_file("alpha beta gamma");
+        buffer.set_cursor(6, None);
+        assert!(buffer.delete_word_right());
+        assert_eq!(buffer.text(), "alpha  gamma");
+        assert_eq!(buffer.head, 6);
+
+        let mut buffer = TextBuffer::from_file("one two");
+        buffer.set_cursor(3, Some(0));
+        assert!(buffer.delete_word_left());
+        assert_eq!(buffer.text(), " two");
+        assert_eq!((buffer.anchor, buffer.head), (0, 0));
     }
 
     #[test]

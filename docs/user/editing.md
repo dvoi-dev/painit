@@ -52,6 +52,26 @@ body with YAML frontmatter excluded; the character count includes whitespace
 and Markdown syntax, and words are runs of Unicode letters and digits.
 Turning off the **Word count** core plugin hides these entries.
 
+## Keyboard navigation and selection
+
+The editor supports the usual desktop text commands, with `Shift` holding a
+selection while you move:
+
+- `Mod+Left` and `Mod+Right` move by whole word; `Mod+Shift+Left` and
+  `Mod+Shift+Right` select word by word.
+- `Mod+Up` and `Mod+Down` jump to the start or end of the current paragraph,
+  then to the neighbouring paragraph across blank lines; add `Shift` to
+  select paragraphs.
+- `Home` and `End` move to the visual line start or end; `Shift+Home` and
+  `Shift+End` select to it. `Mod+Home` and `Mod+End` jump to the start or end
+  of the note, and `Shift+Mod+Home`/`Shift+Mod+End` select to it.
+- `Mod+Backspace` and `Mod+Delete` delete the word before or after the caret.
+- `PageUp` and `PageDown` move one screen; `Shift` extends the selection.
+
+Moving without `Shift` collapses a selection to the edge the key points at.
+On macOS, `Option` with the arrow keys or `Backspace`/`Delete` also moves and
+deletes by word. The full table is in [Keyboard shortcuts](hotkeys.md).
+
 ## Slash commands
 
 Type `/` at the start of a line or after whitespace to open the slash-command

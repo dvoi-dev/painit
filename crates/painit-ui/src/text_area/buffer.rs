@@ -184,6 +184,105 @@ impl<L> TextBuffer<L> {
         self.core.next_grapheme_boundary(offset)
     }
 
+    /// Moves one grapheme, or collapses a non-empty selection to the edge
+    /// `direction` points at. Returns whether the caret changed lines.
+    pub(super) fn move_char(
+        &mut self,
+        direction: HorizontalDirection,
+        selection: SelectionMode,
+    ) -> bool {
+        let before_line = self.line_column(self.cursor()).0;
+        let range = self.selection_range();
+        let target = if selection == SelectionMode::Move && !range.is_empty() {
+            match direction {
+                HorizontalDirection::Left => range.start,
+                HorizontalDirection::Right => range.end,
+            }
+        } else {
+            match direction {
+                HorizontalDirection::Left => self.previous_boundary(self.cursor()),
+                HorizontalDirection::Right => self.next_boundary(self.cursor()),
+            }
+        };
+        self.set_cursor_offset(target);
+        if selection == SelectionMode::Move {
+            self.set_anchor_offset(self.cursor());
+        }
+        self.line_column(self.cursor()).0 != before_line
+    }
+
+    /// Moves by whole words, or collapses a non-empty selection to its edge.
+    pub(super) fn move_word(
+        &mut self,
+        direction: HorizontalDirection,
+        selection: SelectionMode,
+    ) -> bool {
+        let before_line = self.line_column(self.cursor()).0;
+        let range = self.selection_range();
+        let target = if selection == SelectionMode::Move && !range.is_empty() {
+            match direction {
+                HorizontalDirection::Left => range.start,
+                HorizontalDirection::Right => range.end,
+            }
+        } else {
+            match direction {
+                HorizontalDirection::Left => self.core.word_left(self.cursor()),
+                HorizontalDirection::Right => self.core.word_right(self.cursor()),
+            }
+        };
+        self.set_cursor_offset(target);
+        if selection == SelectionMode::Move {
+            self.set_anchor_offset(self.cursor());
+        }
+        self.line_column(self.cursor()).0 != before_line
+    }
+
+    /// Moves to the edge of the current paragraph, or to the neighbouring
+    /// paragraph when already there.
+    pub(super) fn move_paragraph(
+        &mut self,
+        direction: VerticalDirection,
+        selection: SelectionMode,
+    ) -> bool {
+        let before_line = self.line_column(self.cursor()).0;
+        let range = self.selection_range();
+        let base = if selection == SelectionMode::Move && !range.is_empty() {
+            match direction {
+                VerticalDirection::Up => range.start,
+                VerticalDirection::Down => range.end,
+            }
+        } else {
+            self.cursor()
+        };
+        let target = match direction {
+            VerticalDirection::Up => self.core.paragraph_up(base),
+            VerticalDirection::Down => self.core.paragraph_down(base),
+        };
+        self.set_cursor_offset(target);
+        if selection == SelectionMode::Move {
+            self.set_anchor_offset(self.cursor());
+        }
+        self.line_column(self.cursor()).0 != before_line
+    }
+
+    /// Moves to the start or end of the document, collapsing a selection.
+    pub(super) fn move_document(
+        &mut self,
+        edge: HorizontalDirection,
+        selection: SelectionMode,
+    ) -> bool {
+        let before_line = self.line_column(self.cursor()).0;
+        let target = match edge {
+            HorizontalDirection::Left => 0,
+            HorizontalDirection::Right => self.content().len(),
+        };
+        self.set_cursor_offset(target);
+        if selection == SelectionMode::Move {
+            self.set_anchor_offset(self.cursor());
+        }
+        self.line_column(self.cursor()).0 != before_line
+    }
+
     pub(super) fn selection_range(&self) -> Range<usize> {
         self.core.selection()
     }
@@ -438,6 +537,21 @@ impl<L> TextBuffer<L> {
         } else {
             preedit
         }
+    }
+
+    pub(super) fn delete_word(&mut self, direction: HorizontalDirection) -> EditOutcome {
+        let preedit = self.finalize_preedit();
+        let changed = match direction {
+            HorizontalDirection::Left => self.core.delete_word_left(),
+            HorizontalDirection::Right => self.core.delete_word_right(),
+        };
+        if !changed {
+            return preedit;
+        }
+        self.shaped_cache.reset(self.line_count());
+        self.marked_range = None;
+        self.reveal = RevealRequest::EnsureCaretVisible;
+        EditOutcome::Changed
     }
 
     pub(super) fn undo(&mut self) -> EditOutcome {

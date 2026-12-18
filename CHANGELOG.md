@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - 5,000-note vault scale test for `painit-core`: indexing, search, backlinks, and the index cache are checked on every test run, and `cargo test -p painit-core --release --test vault_5000 -- --ignored --nocapture` reports timings against release budgets.
 - **Open in new tab** in the Files pane right-click menu, and middle-clicking a note or vault file, opens it in a separate tab beside the active one.
+- Standard desktop editing keys across every text area: `Ctrl+Left`/`Ctrl+Right` move by word, `Ctrl+Up`/`Ctrl+Down` jump between paragraphs across blank lines, `Home`/`End` and `Ctrl+Home`/`Ctrl+End` reach line and note boundaries, `Ctrl+Backspace`/`Ctrl+Delete` delete words, `PageUp`/`PageDown` move by a screen, and holding `Shift` extends any of them as a selection; `Cmd` and `Option` aliases cover macOS, `Shift+Delete`/`Ctrl+Insert`/`Shift+Insert` provide the classic cut/copy/paste keys, and unshifted movement collapses a selection to the edge it points at.
 
 ### Changed
 

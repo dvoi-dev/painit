@@ -1,8 +1,9 @@
 use super::buffer::{LineSlotCache, TextBuffer};
 use super::{
-    EditKind, EditOutcome, InputMode, PasteMode, TextAreaHistory, compute_typewriter_offset,
-    compute_vertical_reveal_offset, normalize_for_mode, paste_replacement,
-    should_move_caret_on_context_click, utf8_to_utf16_offset, utf16_to_utf8_offset,
+    EditKind, EditOutcome, HorizontalDirection, InputMode, PasteMode, SelectionMode,
+    TextAreaHistory, VerticalDirection, compute_typewriter_offset, compute_vertical_reveal_offset,
+    normalize_for_mode, paste_replacement, should_move_caret_on_context_click,
+    utf8_to_utf16_offset, utf16_to_utf8_offset,
 };
 use gpui::px;
 use painit_core::text::{MAX_UNDO_BYTES, MAX_UNDO_STEPS, Pairing};
@@ -301,6 +302,130 @@ fn moving_the_caret_keeps_the_selection_anchor() {
     assert_eq!(buffer.selection_range(), 6..10);
     buffer.collapse_to(2);
     assert_eq!(buffer.selection_range(), 2..2);
+}
+
+#[test]
+fn word_moves_extend_and_collapse_selections_to_word_boundaries() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.load_content("alpha beta gamma");
+    buffer.collapse_to(8);
+    buffer.move_word(HorizontalDirection::Left, SelectionMode::Move);
+    assert_eq!(buffer.cursor(), 6);
+    assert_eq!(buffer.selection_range(), 6..6);
+
+    buffer.move_word(HorizontalDirection::Right, SelectionMode::Extend);
+    assert_eq!(buffer.selection_range(), 6..10);
+    assert_eq!((buffer.anchor(), buffer.cursor()), (6, 10));
+
+    // Unshifted word movement collapses a selection to the edge it points
+    // at without stepping again.
+    buffer.move_word(HorizontalDirection::Left, SelectionMode::Move);
+    assert_eq!((buffer.anchor(), buffer.cursor()), (6, 6));
+    buffer.set_cursor_offset(10);
+    assert_eq!(buffer.selection_range(), 6..10);
+    buffer.move_word(HorizontalDirection::Right, SelectionMode::Move);
+    assert_eq!((buffer.anchor(), buffer.cursor()), (10, 10));
+
+    // Character arrows follow the same directional-collapse rule.
+    buffer.set_anchor_offset(6);
+    assert_eq!(buffer.selection_range(), 6..10);
+    buffer.move_char(HorizontalDirection::Left, SelectionMode::Move);
+    assert_eq!((buffer.anchor(), buffer.cursor()), (6, 6));
+    buffer.set_cursor_offset(10);
+    assert_eq!(buffer.selection_range(), 6..10);
+    buffer.move_char(HorizontalDirection::Right, SelectionMode::Move);
+    assert_eq!((buffer.anchor(), buffer.cursor()), (10, 10));
+}
+
+#[test]
+fn paragraph_moves_follow_blank_line_blocks_and_extend_with_shift() {
+    let text = "one\ntwo\n\nthree\nfour\n";
+    let starts = line_starts(text);
+    let start0 = *starts.first().unwrap();
+    let start2 = *starts.get(2).unwrap();
+    let start3 = *starts.get(3).unwrap();
+    let start4 = *starts.get(4).unwrap();
+    let start5 = *starts.get(5).unwrap();
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.load_content(text);
+
+    // Inside the second paragraph, Up reaches its first line, then the first
+    // paragraph, skipping the blank separator.
+    buffer.collapse_to(start4 + 2);
+    assert!(buffer.move_paragraph(VerticalDirection::Up, SelectionMode::Move));
+    assert_eq!(buffer.cursor(), start3);
+    assert!(buffer.move_paragraph(VerticalDirection::Up, SelectionMode::Move));
+    assert_eq!(buffer.cursor(), start0);
+
+    // Shift extends to the end of the paragraph, then to the next paragraph.
+    buffer.collapse_to(start0);
+    assert!(buffer.move_paragraph(VerticalDirection::Down, SelectionMode::Extend));
+    assert_eq!(buffer.selection_range(), start0..start2 - 1);
+    assert!(buffer.move_paragraph(VerticalDirection::Down, SelectionMode::Move));
+    assert_eq!(buffer.selection_range(), start3..start3);
+    assert!(buffer.move_paragraph(VerticalDirection::Down, SelectionMode::Move));
+    assert_eq!(buffer.cursor(), start5 - 1);
+    assert!(buffer.move_paragraph(VerticalDirection::Down, SelectionMode::Move));
+    assert_eq!(buffer.cursor(), text.len());
+
+    // Single-line fields treat Up/Down as document boundaries.
+    let mut single = TextBuffer::<()>::new(InputMode::SingleLine);
+    single.load_content("hello world");
+    single.collapse_to(4);
+    single.move_paragraph(VerticalDirection::Up, SelectionMode::Move);
+    assert_eq!(single.cursor(), 0);
+    single.move_paragraph(VerticalDirection::Down, SelectionMode::Move);
+    assert_eq!(single.cursor(), single.content().len());
+}
+
+#[test]
+fn document_moves_go_to_edges_and_extend_selection() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.load_content("abcdef");
+    buffer.collapse_to(3);
+    buffer.set_cursor_offset(5);
+    assert_eq!(buffer.selection_range(), 3..5);
+    buffer.move_document(HorizontalDirection::Left, SelectionMode::Move);
+    assert_eq!((buffer.anchor(), buffer.cursor()), (0, 0));
+
+    buffer.collapse_to(2);
+    buffer.move_document(HorizontalDirection::Right, SelectionMode::Extend);
+    assert_eq!(buffer.selection_range(), 2..6);
+    buffer.move_document(HorizontalDirection::Left, SelectionMode::Move);
+    assert_eq!((buffer.anchor(), buffer.cursor()), (0, 0));
+    buffer.set_cursor_offset(4);
+    buffer.move_document(HorizontalDirection::Right, SelectionMode::Move);
+    assert_eq!((buffer.anchor(), buffer.cursor()), (6, 6));
+}
+
+#[test]
+fn word_deletion_edits_content_and_reports_changes() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.load_content("alpha beta gamma");
+    buffer.collapse_to(11);
+    assert_eq!(
+        buffer.delete_word(HorizontalDirection::Left),
+        EditOutcome::Changed
+    );
+    assert_eq!(buffer.content(), "alpha gamma");
+    assert_eq!(buffer.cursor(), 6);
+    assert_eq!(
+        buffer.delete_word(HorizontalDirection::Left),
+        EditOutcome::Changed
+    );
+    assert_eq!(buffer.content(), "gamma");
+    assert_eq!(buffer.cursor(), 0);
+    assert_eq!(
+        buffer.delete_word(HorizontalDirection::Left),
+        EditOutcome::Unchanged
+    );
+
+    buffer.collapse_to(0);
+    assert_eq!(
+        buffer.delete_word(HorizontalDirection::Right),
+        EditOutcome::Changed
+    );
+    assert_eq!(buffer.content(), "");
 }
 
 #[test]

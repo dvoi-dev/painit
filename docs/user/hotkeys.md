@@ -21,11 +21,20 @@ binding below is the physical Ctrl key on every platform.
 | `Mod+A` | Select all |
 | `Mod+C`, `Mod+X`, `Mod+V` | Copy, cut, paste |
 | `Backspace`, `Delete` | Delete backwards or forwards |
-| `Arrow` keys, `Shift+Arrow` | Move or extend the selection |
-| `Home`, `End` | Line start or end |
+| `Mod+Backspace`, `Mod+Delete` | Delete the word backwards or forwards |
+| `Arrow` keys, `Shift+Arrow` | Move or extend the selection; moving without `Shift` collapses a selection to the edge it points at |
+| `Mod+Left`, `Mod+Right` | Move by whole word, or collapse to the selection's edge; add `Shift` to select word by word |
+| `Mod+Up`, `Mod+Down` | Jump to the start or end of the paragraph, then to the previous or next paragraph across blank lines; add `Shift` to select |
+| `Home`, `End`, `Shift+Home`, `Shift+End` | Line start or end, or select to it |
+| `Mod+Home`, `Mod+End` | Start or end of the note; add `Shift` to select to it |
+| `PageUp`, `PageDown`, `Shift+PageUp`, `Shift+PageDown` | Move or select one screen up or down |
 | `Enter` | New line, continuing a list or quote |
 | `Tab`, `Shift+Tab` | Indent or outdent |
 | `Esc` | Close an overlay, or leave Vim insert mode |
+
+On macOS, physical `Ctrl` also accepts the word, paragraph, document, and
+deletion bindings above, in addition to `Cmd`, and `Option` with the arrow
+keys or `Backspace`/`Delete` moves and deletes by word.
 
 The suggestion popover takes `Enter` to accept, `Tab` to accept and stay in
 the suggestion, `Shift+Enter` to keep what was typed, and `Up`/`Down` to move.

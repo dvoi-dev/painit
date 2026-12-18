@@ -65,13 +65,33 @@ actions!(
         MoveRight,
         MoveUp,
         MoveDown,
+        MoveWordLeft,
+        MoveWordRight,
+        MoveParagraphUp,
+        MoveParagraphDown,
+        MoveDocumentStart,
+        MoveDocumentEnd,
+        MovePageUp,
+        MovePageDown,
         SelectLeft,
         SelectRight,
         SelectUp,
         SelectDown,
+        SelectWordLeft,
+        SelectWordRight,
+        SelectParagraphUp,
+        SelectParagraphDown,
+        SelectDocumentStart,
+        SelectDocumentEnd,
+        SelectPageUp,
+        SelectPageDown,
         SelectAll,
         Home,
         End,
+        SelectHome,
+        SelectEnd,
+        DeleteWordLeft,
+        DeleteWordRight,
         Paste,
         Cut,
         Copy,
@@ -1552,18 +1572,121 @@ impl TextArea {
         selection: SelectionMode,
         cx: &mut Context<Self>,
     ) {
-        let before_line = self.buffer.line_column(self.buffer.cursor()).0;
-        let target = if direction == HorizontalDirection::Left {
-            self.buffer.previous_boundary(self.buffer.cursor())
-        } else {
-            self.buffer.next_boundary(self.buffer.cursor())
-        };
-        self.buffer.set_cursor_offset(target);
-        if selection == SelectionMode::Move {
-            self.buffer.set_anchor_offset(target);
-        }
-        if self.buffer.line_column(self.buffer.cursor()).0 != before_line {
+        if self.buffer.move_char(direction, selection) {
             self.buffer.core.forget_planted();
+        }
+        self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+        cx.notify();
+    }
+
+    fn move_word(
+        &mut self,
+        direction: HorizontalDirection,
+        selection: SelectionMode,
+        cx: &mut Context<Self>,
+    ) {
+        if self.buffer.move_word(direction, selection) {
+            self.buffer.core.forget_planted();
+        }
+        self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+        cx.notify();
+    }
+
+    fn move_paragraph(
+        &mut self,
+        direction: VerticalDirection,
+        selection: SelectionMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.buffer.move_paragraph(direction, selection);
+        self.buffer.core.forget_planted();
+        self.goal = None;
+        self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+        cx.notify();
+    }
+
+    fn move_document(
+        &mut self,
+        edge: HorizontalDirection,
+        selection: SelectionMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.buffer.move_document(edge, selection);
+        self.buffer.core.forget_planted();
+        self.goal = None;
+        self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+        cx.notify();
+    }
+
+    /// Number of laid-out rows visible in the scroll viewport, at least one.
+    fn visible_page_rows(&self) -> usize {
+        let viewport = self.scroll_handle.bounds().size.height;
+        let viewport = if viewport > px(0.0) {
+            viewport
+        } else {
+            self.last_bounds
+                .map_or(self.line_height, |bounds| bounds.size.height)
+        };
+        let top = (-self.scroll_handle.offset().y).max(px(0.0));
+        let bottom = top + viewport;
+        let first = self.rows.rows.partition_point(|row| row.top < top);
+        let end = self.rows.rows.partition_point(|row| row.top < bottom);
+        end.saturating_sub(first).max(1)
+    }
+
+    fn move_page(
+        &mut self,
+        direction: VerticalDirection,
+        selection: SelectionMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.buffer.core.forget_planted();
+        self.goal = None;
+        if self.buffer.mode == InputMode::SingleLine {
+            let edge = match direction {
+                VerticalDirection::Up => HorizontalDirection::Left,
+                VerticalDirection::Down => HorizontalDirection::Right,
+            };
+            self.buffer.move_document(edge, selection);
+            self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+            cx.notify();
+            return;
+        }
+        let range = self.buffer.selection_range();
+        let base = if selection == SelectionMode::Move && !range.is_empty() {
+            match direction {
+                VerticalDirection::Up => range.start,
+                VerticalDirection::Down => range.end,
+            }
+        } else {
+            self.buffer.cursor()
+        };
+        let (line, column) = self.buffer.line_column(base);
+        let count = self.visible_lines.len();
+        if count == 0 {
+            return;
+        }
+        let index = self
+            .visible_lines
+            .binary_search(&line)
+            .unwrap_or_else(|index| index.min(count.saturating_sub(1)));
+        let page = self.visible_page_rows();
+        let target_index = match direction {
+            VerticalDirection::Up => index.saturating_sub(page),
+            VerticalDirection::Down => index.saturating_add(page).min(count - 1),
+        };
+        let target_line = self
+            .visible_lines
+            .get(target_index)
+            .copied()
+            .unwrap_or(line);
+        let start = self.buffer.line_start_for(target_line);
+        let (_, end) = self.buffer.line_bounds(start);
+        let target = start.saturating_add(column).min(end);
+        self.buffer
+            .set_cursor_offset(self.buffer.floor_boundary(target));
+        if selection == SelectionMode::Move {
+            self.buffer.set_anchor_offset(self.buffer.cursor());
         }
         self.buffer.reveal = RevealRequest::EnsureCaretVisible;
         cx.notify();
@@ -1576,6 +1699,15 @@ impl TextArea {
         cx: &mut Context<Self>,
     ) {
         self.buffer.core.forget_planted();
+        let range = self.buffer.selection_range();
+        if selection == SelectionMode::Move && !range.is_empty() {
+            let edge = match direction {
+                VerticalDirection::Up => range.start,
+                VerticalDirection::Down => range.end,
+            };
+            self.buffer.set_cursor_offset(edge);
+            self.buffer.set_anchor_offset(edge);
+        }
         match self.buffer.mode {
             InputMode::SingleLine => {
                 let target = if direction == VerticalDirection::Up {
@@ -1719,6 +1851,30 @@ impl TextArea {
         }
     }
 
+    fn delete_word_left(
+        &mut self,
+        _: &DeleteWordLeft,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.buffer.delete_word(HorizontalDirection::Left) == EditOutcome::Changed {
+            self.emit_changed(cx);
+        }
+        cx.notify();
+    }
+
+    fn delete_word_right(
+        &mut self,
+        _: &DeleteWordRight,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.buffer.delete_word(HorizontalDirection::Right) == EditOutcome::Changed {
+            self.emit_changed(cx);
+        }
+        cx.notify();
+    }
+
     fn move_left(&mut self, _: &MoveLeft, _window: &mut Window, cx: &mut Context<Self>) {
         self.move_horizontal(HorizontalDirection::Left, SelectionMode::Move, cx);
     }
@@ -1735,6 +1891,58 @@ impl TextArea {
         self.move_vertical(VerticalDirection::Down, SelectionMode::Move, cx);
     }
 
+    fn move_word_left(&mut self, _: &MoveWordLeft, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_word(HorizontalDirection::Left, SelectionMode::Move, cx);
+    }
+
+    fn move_word_right(&mut self, _: &MoveWordRight, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_word(HorizontalDirection::Right, SelectionMode::Move, cx);
+    }
+
+    fn move_paragraph_up(
+        &mut self,
+        _: &MoveParagraphUp,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_paragraph(VerticalDirection::Up, SelectionMode::Move, cx);
+    }
+
+    fn move_paragraph_down(
+        &mut self,
+        _: &MoveParagraphDown,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_paragraph(VerticalDirection::Down, SelectionMode::Move, cx);
+    }
+
+    fn move_document_start(
+        &mut self,
+        _: &MoveDocumentStart,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_document(HorizontalDirection::Left, SelectionMode::Move, cx);
+    }
+
+    fn move_document_end(
+        &mut self,
+        _: &MoveDocumentEnd,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_document(HorizontalDirection::Right, SelectionMode::Move, cx);
+    }
+
+    fn move_page_up(&mut self, _: &MovePageUp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_page(VerticalDirection::Up, SelectionMode::Move, cx);
+    }
+
+    fn move_page_down(&mut self, _: &MovePageDown, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_page(VerticalDirection::Down, SelectionMode::Move, cx);
+    }
+
     fn select_left(&mut self, _: &SelectLeft, _window: &mut Window, cx: &mut Context<Self>) {
         self.move_horizontal(HorizontalDirection::Left, SelectionMode::Extend, cx);
     }
@@ -1749,6 +1957,73 @@ impl TextArea {
 
     fn select_down(&mut self, _: &SelectDown, _window: &mut Window, cx: &mut Context<Self>) {
         self.move_vertical(VerticalDirection::Down, SelectionMode::Extend, cx);
+    }
+
+    fn select_word_left(
+        &mut self,
+        _: &SelectWordLeft,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_word(HorizontalDirection::Left, SelectionMode::Extend, cx);
+    }
+
+    fn select_word_right(
+        &mut self,
+        _: &SelectWordRight,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_word(HorizontalDirection::Right, SelectionMode::Extend, cx);
+    }
+
+    fn select_paragraph_up(
+        &mut self,
+        _: &SelectParagraphUp,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_paragraph(VerticalDirection::Up, SelectionMode::Extend, cx);
+    }
+
+    fn select_paragraph_down(
+        &mut self,
+        _: &SelectParagraphDown,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_paragraph(VerticalDirection::Down, SelectionMode::Extend, cx);
+    }
+
+    fn select_document_start(
+        &mut self,
+        _: &SelectDocumentStart,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_document(HorizontalDirection::Left, SelectionMode::Extend, cx);
+    }
+
+    fn select_document_end(
+        &mut self,
+        _: &SelectDocumentEnd,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_document(HorizontalDirection::Right, SelectionMode::Extend, cx);
+    }
+
+    fn select_page_up(&mut self, _: &SelectPageUp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_page(VerticalDirection::Up, SelectionMode::Extend, cx);
+    }
+
+    fn select_page_down(
+        &mut self,
+        _: &SelectPageDown,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_page(VerticalDirection::Down, SelectionMode::Extend, cx);
     }
 
     /// Selects all text in the input so typing replaces the current value.
@@ -1832,6 +2107,14 @@ impl TextArea {
 
     fn end(&mut self, _: &End, _window: &mut Window, cx: &mut Context<Self>) {
         self.move_end(SelectionMode::Move, cx);
+    }
+
+    fn select_home(&mut self, _: &SelectHome, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_home(SelectionMode::Extend, cx);
+    }
+
+    fn select_end(&mut self, _: &SelectEnd, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_end(SelectionMode::Extend, cx);
     }
 
     fn insert_newline(&mut self, _: &InsertNewline, _window: &mut Window, cx: &mut Context<Self>) {
