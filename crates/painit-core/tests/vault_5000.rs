@@ -12,7 +12,7 @@
 //! ```
 //!
 //! On Linux it also checks the process's peak resident set size (`VmHWM`)
-//! against [`PEAK_RSS_BUDGET_BYTES`]. CI runs it in the `Performance Budgets`
+//! against [`PEAK_RSS_BUDGET_BYTES`]. CI runs it in the `Rust Checks`
 //! job.
 
 #![allow(
