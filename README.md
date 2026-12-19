@@ -30,6 +30,16 @@ instead:
 RUST_FONTCONFIG_DLOPEN=1 cargo build
 ```
 
+To build a release binary and install it with the desktop entry, AppStream
+metadata, icons, and licenses into `~/.local`, run:
+
+```bash
+./scripts/install.sh
+```
+
+`--prefix DIR` chooses another prefix and `--uninstall` removes the installed
+files.
+
 ## Command Line and URIs
 
 `painit` takes a vault folder, a file inside one, or a `painit://` URI:

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `scripts/install.sh` builds a release binary and installs it with the desktop entry, AppStream metadata, hicolor icons, and license files into a prefix (`~/.local` by default, `--prefix` for another); it rewrites the desktop entry's `Exec` to the absolute path when the prefix's `bin` is not on `PATH`, accepts a prebuilt binary with `--binary` or `--skip-build`, and removes the installed files with `--uninstall`.
 - 5,000-note vault scale test for `painit-core`: indexing, search, backlinks, and the index cache are checked on every test run, and `cargo test -p painit-core --release --test vault_5000 -- --ignored --nocapture` reports timings against release budgets.
 - The CI **Rust Checks** job now builds `painit-core` in release mode and fails when the 5,000-note vault exceeds its time budgets or a peak resident memory of 768 MiB (read from `VmHWM` on Linux).
 - Settings → Hotkeys now edits bindings in place: **Edit** records a replacement shortcut, **Add** appends another binding, **Reset** removes an override to restore the defaults, and `Backspace`/`Delete` unbinds while recording with `Esc` cancelling; changes write `.painit/hotkeys.json` and rebind open windows immediately.

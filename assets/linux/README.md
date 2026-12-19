@@ -53,7 +53,16 @@ tar -xzf painit-X.Y.Z-linux-x86_64.tar.gz --strip-components=1 -C ~/.local
 
 An installer that puts the binary somewhere other than `PATH` should rewrite
 the `Exec=` line with the absolute path, quoting it when the path contains a
-space. After installation, refresh the desktop database and icon cache:
+space. `scripts/install.sh` does this: it builds a release binary from a checkout
+and installs it, the desktop entry, the metadata, the icons, and the licenses
+into `~/.local` (`--prefix` for another prefix, `--binary` for a prebuilt
+binary, `--uninstall` to remove them):
+
+```sh
+./scripts/install.sh
+```
+
+After installation, refresh the desktop database and icon cache:
 
 ```sh
 update-desktop-database ~/.local/share/applications
