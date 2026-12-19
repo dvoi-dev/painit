@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - 5,000-note vault scale test for `painit-core`: indexing, search, backlinks, and the index cache are checked on every test run, and `cargo test -p painit-core --release --test vault_5000 -- --ignored --nocapture` reports timings against release budgets.
+- The CI **Rust Checks** job now builds `painit-core` in release mode and fails when the 5,000-note vault exceeds its time budgets or a peak resident memory of 768 MiB (read from `VmHWM` on Linux).
 - Settings → Hotkeys now edits bindings in place: **Edit** records a replacement shortcut, **Add** appends another binding, **Reset** removes an override to restore the defaults, and `Backspace`/`Delete` unbinds while recording with `Esc` cancelling; changes write `.painit/hotkeys.json` and rebind open windows immediately.
 - Workspace shortcuts are command defaults instead of separate shell bindings, so overriding or unbinding a command replaces its old key. The sidebars, splits, tab cycling, vault switch, settings, plugin manager, focus mode, and typewriter mode now appear in the command registry with the same default keys, and every palette command with a default binding can be rebound.
 - **Open in new tab** in the Files pane right-click menu, and middle-clicking a note or vault file, opens it in a separate tab beside the active one.
