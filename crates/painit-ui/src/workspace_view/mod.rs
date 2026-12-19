@@ -420,9 +420,12 @@ enum AppToggle {
     UseMarkdownLinks,
     ShowUnsupportedFiles,
     FormatOnSave,
+    CliAccess,
 }
 
 impl AppToggle {
+    const GENERAL: [Self; 1] = [Self::CliAccess];
+
     const EDITOR: [Self; 15] = [
         Self::AutoPairBrackets,
         Self::AutoPairMarkdown,
@@ -469,6 +472,7 @@ impl AppToggle {
             Self::UseMarkdownLinks => "Use Markdown links",
             Self::ShowUnsupportedFiles => "Show unsupported files",
             Self::FormatOnSave => "Format on save",
+            Self::CliAccess => "Local CLI and MCP access",
         }
     }
 
@@ -493,6 +497,7 @@ impl AppToggle {
             Self::UseMarkdownLinks => app.use_markdown_links.unwrap_or(false),
             Self::ShowUnsupportedFiles => app.show_unsupported_files.unwrap_or(false),
             Self::FormatOnSave => app.format_on_save.unwrap_or(false),
+            Self::CliAccess => app.cli_access_enabled(),
         }
     }
 
@@ -518,6 +523,7 @@ impl AppToggle {
             Self::UseMarkdownLinks => app.use_markdown_links = Some(enabled),
             Self::ShowUnsupportedFiles => app.show_unsupported_files = Some(enabled),
             Self::FormatOnSave => app.format_on_save = Some(enabled),
+            Self::CliAccess => app.cli_enabled = Some(enabled),
         }
     }
 }

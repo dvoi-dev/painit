@@ -150,6 +150,16 @@ pub struct AppConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub format_on_save: Option<bool>,
+    // Local CLI and MCP
+    /// Whether the running window answers local CLI and MCP queries.
+    ///
+    /// Absent means enabled, matching the default when the feature was added.
+    #[serde(
+        default,
+        rename = "cliEnabled",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cli_enabled: Option<bool>,
     // Files and links
     /// Whether deleting a file asks for confirmation.
     #[serde(
@@ -243,6 +253,15 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    /// Whether local CLI and MCP access is enabled, defaulting to on.
+    #[must_use]
+    pub const fn cli_access_enabled(&self) -> bool {
+        match self.cli_enabled {
+            Some(false) => false,
+            Some(true) | None => true,
+        }
+    }
+
     /// The indentation string derived from `useTab` and `tabSize`.
     ///
     /// `useTab` selects a literal tab; otherwise `tabSize` spaces are used,
@@ -396,6 +415,19 @@ mod tests {
             serde_json::to_value(&config).unwrap(),
             serde_json::json!({"formatOnSave": true})
         );
+    }
+
+    #[test]
+    fn cli_access_defaults_on_and_reads_cli_enabled() {
+        assert!(AppConfig::default().cli_access_enabled());
+        let off: AppConfig = parse_config(r#"{"cliEnabled":false}"#).unwrap();
+        assert!(!off.cli_access_enabled());
+        assert_eq!(
+            serde_json::to_value(&off).unwrap(),
+            serde_json::json!({"cliEnabled": false})
+        );
+        let on: AppConfig = parse_config(r#"{"cliEnabled":true}"#).unwrap();
+        assert!(on.cli_access_enabled());
     }
 
     #[test]

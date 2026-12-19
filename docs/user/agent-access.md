@@ -8,6 +8,15 @@ commands below talk to the running window over the same private per-vault
 socket used for single-instance handover, and fail with a clear message when
 no window is open.
 
+## Turning access off
+
+Agent access is enabled by default per vault. Turn it off in **Settings →
+General → Local CLI and MCP access** (the `cliEnabled` key in
+`.painit/app.json`). While it is off, every CLI query and MCP tool call for
+that vault returns a "disabled in Settings" error; the single-instance
+handover that opens notes and URIs keeps working, and turning access back on
+takes effect for the next query without restarting painit.
+
 ## Command line
 
 ```text

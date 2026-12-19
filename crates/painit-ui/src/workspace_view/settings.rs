@@ -202,7 +202,7 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    pub(super) fn render_general_settings(&self, _cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_general_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let vault = self
             .session
@@ -221,6 +221,20 @@ impl WorkspaceView {
                 "Open tabs",
                 &self.session.workspace().tab_count().to_string(),
             ));
+        for toggle in AppToggle::GENERAL {
+            rows = rows.child(self.settings_toggle_row(toggle, cx));
+        }
+        rows = rows.child(
+            div()
+                .min_w(px(0.0))
+                .px(px(4.0))
+                .pb(px(6.0))
+                .text_size(px(FONT_UI_SMALLER))
+                .text_color(theme.muted)
+                .child(
+                    "Allow local `painit search`, backlinks, frontmatter, Bases, and MCP queries while the window is open.",
+                ),
+        );
         let mut diagnostics = div().w_full().min_w(px(0.0)).flex().flex_col().gap(px(2.0));
         for diagnostic in self
             .session

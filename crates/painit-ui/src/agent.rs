@@ -156,6 +156,12 @@ pub fn answer(session: &mut Session, request: &AgentRequest) -> AgentResponse {
 }
 
 fn answer_inner(session: &mut Session, request: &AgentRequest) -> Result<JsonValue, String> {
+    if session
+        .vault_settings()
+        .is_some_and(|settings| !settings.app.cli_access_enabled())
+    {
+        return Err("local CLI and MCP access is disabled in Settings".to_owned());
+    }
     match request.method.as_str() {
         "search" => search(session, &request.params),
         "backlinks" => backlinks(session, &request.params),
@@ -705,6 +711,26 @@ mod tests {
         let response = answer(&mut session, &request("nope", json!({})));
         assert!(!response.ok);
         assert!(response.error.unwrap_or_default().contains("nope"));
+    }
+
+    #[test]
+    fn disabled_cli_access_refuses_every_query() {
+        let settings = VaultSettings {
+            app: painit_core::settings::AppConfig {
+                cli_enabled: Some(false),
+                ..painit_core::settings::AppConfig::default()
+            },
+            ..VaultSettings::default()
+        };
+        let (_backend, mut session) = session_with(&[("A.md", "body\n")], settings);
+        let response = answer(&mut session, &request("search", json!({"query": "body"})));
+        assert!(!response.ok);
+        assert!(
+            response
+                .error
+                .unwrap_or_default()
+                .contains("disabled in Settings")
+        );
     }
 
     #[test]
