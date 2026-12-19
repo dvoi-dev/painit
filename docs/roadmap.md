@@ -16,7 +16,12 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 ## Quality, Performance & Linux Release
 
+- Obsidian-style autosave: save the active note automatically about two seconds after typing starts and every two seconds while typing continues, keep `Mod+S` immediate, and flush pending edits on close, vault switch, and focus loss
 - Manual check of IME, HiDPI, and clean shutdown on Wayland and X11
+
+## Design
+
+- Design update (Not allowed to work on)
 
 ## Later
 
