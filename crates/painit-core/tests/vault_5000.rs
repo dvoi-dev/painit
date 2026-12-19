@@ -203,10 +203,11 @@ fn vault_5000_notes_index_consistently() {
 }
 
 /// Generous release-build budgets for a 5,000-note vault. They catch
-/// order-of-magnitude regressions, not small slowdowns.
+/// order-of-magnitude regressions, not small slowdowns. Incremental indexing
+/// measured 1.8-2.4 s on GitHub runners, so its budget leaves 2.5x headroom.
 const BUDGETS: [(&str, Duration); 8] = [
     ("parse", Duration::from_secs(3)),
-    ("index incremental", Duration::from_secs(3)),
+    ("index incremental", Duration::from_secs(6)),
     ("cache encode+decode", Duration::from_secs(1)),
     ("index from cache", Duration::from_secs(2)),
     ("metadata search", Duration::from_millis(500)),
