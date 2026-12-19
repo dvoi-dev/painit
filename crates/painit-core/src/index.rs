@@ -1360,20 +1360,7 @@ impl VaultIndex {
             pending_by_source: &mut self.pending_by_source,
             resolved_by_key: &mut self.resolved_by_key,
         };
-        let resolved = resolve_links_for_entry(&lookup, &mut targets_bundle, entry);
-        let mut targets: Vec<&NoteId> = resolved
-            .iter()
-            .flatten()
-            .filter_map(ResolvedTarget::note_id)
-            .collect();
-        targets.sort_unstable();
-        targets.dedup();
-        for target in targets {
-            if let Some(backlinks) = self.backlinks.get_mut(target) {
-                backlinks.sort_unstable();
-            }
-        }
-        entry.resolved = resolved;
+        entry.resolved = resolve_links_for_entry(&lookup, &mut targets_bundle, entry);
     }
 
     /// Resolves a raw target using Obsidian path rules, then title/alias keys.
@@ -1529,15 +1516,17 @@ fn resolve_links_for_entry(
         let keys = lookup_keys(&link.target, entry.path.as_str());
         match &target {
             Some(ResolvedTarget::Note(target_id)) => {
-                targets
-                    .backlinks
-                    .entry(target_id.clone())
-                    .or_default()
-                    .push(BacklinkEdge {
-                        source: entry.id.clone(),
-                        line: link.line,
-                        link_index: u32::try_from(idx).unwrap_or(u32::MAX),
-                    });
+                let edge = BacklinkEdge {
+                    source: entry.id.clone(),
+                    line: link.line,
+                    link_index: u32::try_from(idx).unwrap_or(u32::MAX),
+                };
+                // Keep each target's edges sorted on insert. Re-sorting the
+                // whole list per source made incremental indexing quadratic
+                // for hub notes with thousands of backlinks.
+                let edges = targets.backlinks.entry(target_id.clone()).or_default();
+                let at = edges.partition_point(|existing| *existing <= edge);
+                edges.insert(at, edge);
                 for key in &keys {
                     targets
                         .resolved_by_key

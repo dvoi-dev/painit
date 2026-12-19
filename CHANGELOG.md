@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Opening a note or vault file from the Files pane, search results, bookmarks, the quick switcher, or an internal link now replaces the focused pane's active tab instead of adding another tab. Unsaved drafts from the replaced note stay in memory until that note is reopened or saved.
+- Incremental indexing no longer re-sorts a note's whole backlink list for every new source, so building the index one note at a time scales close to linearly: a 5,000-note vault with a shared hub note indexes in about 0.17 s instead of 1.6 s in release builds, and 10,000 notes in 0.8 s instead of 7.9 s.
 
 ## [0.8.0] - 2026-12-18
 
