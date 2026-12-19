@@ -193,6 +193,8 @@ pub struct AppOptions {
     pub initial_vault: Option<PathBuf>,
     /// Notified after a vault finishes opening or switching.
     pub vault_listener: Option<crate::startup::VaultListener>,
+    /// Structured queries from the local CLI or MCP server.
+    pub agent_queue: Option<crate::agent::AgentQueue>,
 }
 
 impl std::fmt::Debug for AppOptions {
@@ -201,6 +203,7 @@ impl std::fmt::Debug for AppOptions {
             .debug_struct("AppOptions")
             .field("initial_vault", &self.initial_vault)
             .field("vault_listener", &self.vault_listener.is_some())
+            .field("agent_queue", &self.agent_queue.is_some())
             .finish()
     }
 }

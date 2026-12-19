@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use painit_ui::agent::{self, AgentQueue, AgentRequest, AgentResponse};
 use painit_ui::startup::RequestQueue;
 
 use super::uri;
@@ -133,6 +134,81 @@ pub fn most_recent_socket() -> Option<PathBuf> {
     sockets.into_iter().next().map(|(_, path)| path)
 }
 
+/// The live socket for a vault path or folder name, or the most recently
+/// touched live socket when neither is named.
+#[must_use]
+pub fn live_socket(vault: Option<&Path>, folder_name: Option<&str>) -> Option<PathBuf> {
+    if let Some(vault) = vault {
+        let socket = socket_for(vault)?;
+        return is_live(&socket).then_some(socket);
+    }
+    if let Some(name) = folder_name {
+        let socket = socket_for_name(name)?;
+        return is_live(&socket).then_some(socket);
+    }
+    let directory = socket_dir()?;
+    let mut sockets: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(directory)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("sock"))
+        .filter_map(|path| {
+            let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+            Some((modified, path))
+        })
+        .collect();
+    sockets.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    sockets
+        .into_iter()
+        .map(|(_, path)| path)
+        .find(|path| is_live(path))
+}
+
+fn is_live(socket: &Path) -> bool {
+    std::os::unix::net::UnixStream::connect(socket).is_ok()
+}
+
+/// Sends one structured query to the running painit and returns its answer.
+///
+/// # Errors
+///
+/// Returns a diagnostic when no painit is running for the selected vault, or
+/// when the connection or the response is malformed.
+pub fn send_agent_request(
+    vault: Option<&Path>,
+    folder_name: Option<&str>,
+    request: &AgentRequest,
+) -> Result<AgentResponse, String> {
+    let Some(socket) = live_socket(vault, folder_name) else {
+        let target = vault
+            .map(|path| format!(" showing {}", path.display()))
+            .or_else(|| folder_name.map(|name| format!(" showing {name}")))
+            .unwrap_or_default();
+        return Err(format!(
+            "no running painit{target} is listening; start the app first"
+        ));
+    };
+    let mut stream = std::os::unix::net::UnixStream::connect(&socket)
+        .map_err(|error| format!("could not reach the running painit: {error}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let line = serde_json::to_string(request)
+        .map_err(|error| format!("could not encode the query: {error}"))?;
+    stream
+        .write_all(format!("{line}\n").as_bytes())
+        .map_err(|error| format!("could not send the query: {error}"))?;
+    let mut answer = String::new();
+    BufReader::new(stream)
+        .read_line(&mut answer)
+        .map_err(|error| format!("the running painit did not answer: {error}"))?;
+    let answer = answer.trim();
+    if answer.is_empty() {
+        return Err("the running painit closed the connection without an answer".to_owned());
+    }
+    serde_json::from_str::<AgentResponse>(answer)
+        .map_err(|error| format!("the running painit sent an invalid answer: {error}"))
+}
+
 /// Hands `uri` to the painit already showing `vault`, or says none is running.
 ///
 /// # Errors
@@ -193,6 +269,7 @@ impl InstanceServer {
     pub fn start_with_requests(
         vault: &Path,
         requests: &RequestQueue,
+        agents: &AgentQueue,
     ) -> std::io::Result<Option<Self>> {
         let Some(socket) = prepare(vault)? else {
             return Ok(None);
@@ -208,6 +285,7 @@ impl InstanceServer {
         let _ = std::fs::write(&name_file, folder);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_requests = Arc::clone(requests);
+        let worker_agents = Arc::clone(agents);
         let worker_stop = Arc::clone(&stop);
         let vault = vault.to_path_buf();
         let worker_vault = vault.clone();
@@ -220,7 +298,15 @@ impl InstanceServer {
                 while !worker_stop.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _address)) => {
-                            accept_one(stream, &worker_vault, &fallback_name, &worker_requests);
+                            let vault = worker_vault.clone();
+                            let name = fallback_name.clone();
+                            let requests = Arc::clone(&worker_requests);
+                            let agents = Arc::clone(&worker_agents);
+                            let _ = std::thread::Builder::new()
+                                .name("painit-instance-client".to_owned())
+                                .spawn(move || {
+                                    accept_one(stream, &vault, &name, &requests, &agents);
+                                });
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(50));
@@ -272,15 +358,17 @@ fn bind_listener(socket: &Path) -> std::io::Result<Option<std::os::unix::net::Un
 #[derive(Debug)]
 pub struct InstanceSupervisor {
     requests: RequestQueue,
+    agents: AgentQueue,
     server: Mutex<Option<InstanceServer>>,
 }
 
 impl InstanceSupervisor {
     /// Creates a supervisor that queues requests on `requests`.
     #[must_use]
-    pub const fn new(requests: RequestQueue) -> Self {
+    pub const fn new(requests: RequestQueue, agents: AgentQueue) -> Self {
         Self {
             requests,
+            agents,
             server: Mutex::new(None),
         }
     }
@@ -302,7 +390,7 @@ impl InstanceSupervisor {
         {
             return Ok(());
         }
-        let next = InstanceServer::start_with_requests(vault, &self.requests)?;
+        let next = InstanceServer::start_with_requests(vault, &self.requests, &self.agents)?;
         *current = next;
         drop(current);
         Ok(())
@@ -322,24 +410,36 @@ fn accept_one(
     vault: &Path,
     fallback_name: &str,
     requests: &RequestQueue,
+    agents: &AgentQueue,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut line = String::new();
-    if BufReader::new(&stream).read_line(&mut line).is_err() {
-        return;
+    match BufReader::new(&stream).read_line(&mut line) {
+        Ok(0) | Err(_) => return,
+        Ok(_) => {}
     }
-    let answer = match super::uri::apply(vault, fallback_name, line.trim()) {
-        Ok(Some(request)) => {
-            let mut queue = match requests.lock() {
-                Ok(queue) => queue,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            queue.push_back(request);
-            drop(queue);
-            "ok".to_owned()
+    let trimmed = line.trim();
+    let answer = if trimmed.starts_with('{') {
+        let response = match serde_json::from_str::<AgentRequest>(trimmed) {
+            Ok(request) => agent::submit(agents, request).unwrap_or_else(AgentResponse::err),
+            Err(error) => AgentResponse::err(format!("invalid query: {error}")),
+        };
+        serde_json::to_string(&response)
+            .unwrap_or_else(|error| format!("{{\"ok\":false,\"error\":\"{error}\"}}"))
+    } else {
+        match super::uri::apply(vault, fallback_name, trimmed) {
+            Ok(Some(request)) => {
+                let mut queue = match requests.lock() {
+                    Ok(queue) => queue,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                queue.push_back(request);
+                drop(queue);
+                "ok".to_owned()
+            }
+            Ok(None) => "ok".to_owned(),
+            Err(error) => format!("error: {error}"),
         }
-        Ok(None) => "ok".to_owned(),
-        Err(error) => format!("error: {error}"),
     };
     let mut writer = stream;
     let _ = writer.write_all(format!("{answer}\n").as_bytes());
@@ -347,11 +447,22 @@ fn accept_one(
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::indexing_slicing,
+        reason = "tests assert on fixed JSON response positions"
+    )]
+
     use super::{prepare, socket_for_name};
     use crate::cli::uri;
     use painit_ui::StartupRequest;
+    use painit_ui::agent;
     use painit_ui::startup::{self, RequestQueue};
     use std::sync::Arc;
+    use std::time::Duration;
+
+    fn agents() -> agent::AgentQueue {
+        agent::queue()
+    }
 
     #[test]
     fn open_and_search_become_startup_requests() {
@@ -452,8 +563,9 @@ mod tests {
         let vault = directory.path().join("Notes");
         std::fs::create_dir_all(&vault).expect("a vault");
         let queue = RequestQueue::default();
-        let Some(_server) =
-            super::InstanceServer::start_with_requests(&vault, &queue).expect("the socket binds")
+        let agents = agents();
+        let Some(_server) = super::InstanceServer::start_with_requests(&vault, &queue, &agents)
+            .expect("the socket binds")
         else {
             return;
         };
@@ -485,7 +597,7 @@ mod tests {
         }
         assert!(socket.exists(), "the stale socket file remains");
         let queue = RequestQueue::default();
-        let _server = super::InstanceServer::start_with_requests(&vault, &queue)
+        let _server = super::InstanceServer::start_with_requests(&vault, &queue, &agents())
             .expect("the stale socket is replaced")
             .expect("a server binds");
         let forwarded = super::forward("painit://open?file=Daily", Some(&vault)).expect("sends");
@@ -500,12 +612,13 @@ mod tests {
         let vault = directory.path().join("Notes");
         std::fs::create_dir_all(&vault).expect("a vault");
         let queue = RequestQueue::default();
-        let Some(_first) =
-            super::InstanceServer::start_with_requests(&vault, &queue).expect("the socket binds")
+        let agents = agents();
+        let Some(_first) = super::InstanceServer::start_with_requests(&vault, &queue, &agents)
+            .expect("the socket binds")
         else {
             return;
         };
-        let second = super::InstanceServer::start_with_requests(&vault, &queue)
+        let second = super::InstanceServer::start_with_requests(&vault, &queue, &agents)
             .expect("binding is attempted");
         assert!(second.is_none());
         let forwarded = super::forward("painit://open?file=Daily", Some(&vault)).expect("sends");
@@ -522,7 +635,7 @@ mod tests {
         std::fs::create_dir_all(&first).expect("a vault");
         std::fs::create_dir_all(&second).expect("a vault");
         let queue = RequestQueue::default();
-        let supervisor = super::InstanceSupervisor::new(Arc::clone(&queue));
+        let supervisor = super::InstanceSupervisor::new(Arc::clone(&queue), agents());
         supervisor.set_vault(&first).expect("binds the first vault");
         let first_socket = super::socket_for(&first).expect("a socket path");
         assert!(first_socket.exists());
@@ -543,6 +656,41 @@ mod tests {
         assert_eq!(
             queued.first().and_then(|request| request.note.as_deref()),
             Some("Daily.md")
+        );
+    }
+
+    #[test]
+    fn agent_queries_are_answered_over_the_socket() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let vault = directory.path().join("Notes");
+        std::fs::create_dir_all(&vault).expect("a vault");
+        let queue = RequestQueue::default();
+        let agents = agents();
+        let Some(_server) = super::InstanceServer::start_with_requests(&vault, &queue, &agents)
+            .expect("the socket binds")
+        else {
+            return;
+        };
+        let worker_agents = Arc::clone(&agents);
+        let worker = std::thread::spawn(move || {
+            for _ in 0..200 {
+                let answered = agent::drain_with(&worker_agents, |request| {
+                    agent::AgentResponse::ok(serde_json::json!({"method": request.method}))
+                });
+                if answered > 0 {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let request =
+            agent::AgentRequest::new("search".to_owned(), serde_json::json!({"query": "needle"}));
+        let response = super::send_agent_request(Some(&vault), None, &request).expect("answered");
+        worker.join().expect("worker");
+        assert!(response.ok, "{:?}", response.error);
+        assert_eq!(
+            response.result.expect("a result")["method"],
+            serde_json::json!("search")
         );
     }
 

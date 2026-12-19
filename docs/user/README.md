@@ -22,6 +22,7 @@ decisions, see the [documentation hub](../README.md) and [ADR-0005](../adr/0005-
 | [Workspace windows](windows.md) | Multiple tabbed workspaces, split panes, and moving tabs between windows |
 | [Markdown and rich content](markdown.md) | Links, embeds, callouts, tags, footnotes, math, and Mermaid diagrams |
 | [Search and commands](search-and-commands.md) | Full-text search syntax, the quick switcher, and the command palette |
+| [CLI and MCP access](agent-access.md) | Structured `search`, `backlinks`, `frontmatter`, and Bases queries from the local CLI or an MCP server while the app is running |
 | [Graph view](graph.md) | The global and local graph, filters, display settings, and forces |
 | [Canvas](canvas.md) | `.canvas` files, cards, connections, groups, and canvas gestures |
 | [Bases](bases.md) | `.base` files, views, filters, formulas, and editing properties |

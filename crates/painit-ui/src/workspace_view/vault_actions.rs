@@ -1,6 +1,11 @@
 use super::*;
 
 impl WorkspaceView {
+    /// Answers structured CLI and MCP queries against the live session.
+    pub(crate) fn drain_agent_requests(&mut self, queue: &crate::agent::AgentQueue) -> usize {
+        crate::agent::drain(queue, &mut self.session)
+    }
+
     /// The note editor's auto-pair toggles from `app.json`, defaulting to on.
     pub(super) fn editor_pairing(
         app: &painit_core::settings::AppConfig,

@@ -264,6 +264,8 @@ pub fn usage() -> String {
          \u{20} PAINIT_VAULT              Vault to open when no path argument is given\n\
          \u{20} PAINIT_SINGLE_INSTANCE=0  Like --new-window, for a whole session\n",
     );
+    out.push('\n');
+    out.push_str(&super::agent::usage());
     out
 }
 

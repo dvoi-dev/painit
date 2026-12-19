@@ -30,6 +30,7 @@
 //! `painit-app`, keeping the GPUI layer focused on presentation and direct
 //! domain state.
 
+pub mod agent;
 pub mod backend;
 pub mod bases_view;
 pub mod canvas_view;
@@ -180,6 +181,7 @@ pub fn launch_app_with_startup(
 
             let initial_vault = options.initial_vault.clone();
             let vault_listener = options.vault_listener.clone();
+            let agent_queue = options.agent_queue.clone();
             cx.spawn(async move |cx| {
                 let result = cx
                     .open_window(window_options, move |window, cx| {
@@ -222,12 +224,10 @@ pub fn launch_app_with_startup(
                             cx.spawn(async move |cx| {
                                 loop {
                                     cx.background_executor()
-                                        .timer(Duration::from_millis(200))
+                                        .timer(Duration::from_millis(50))
                                         .await;
                                     let queued = crate::startup::drain(&requests);
-                                    if queued.is_empty() {
-                                        continue;
-                                    }
+                                    let had_requests = !queued.is_empty();
                                     let mut alive = true;
                                     for request in queued {
                                         alive &= handle
@@ -236,10 +236,19 @@ pub fn launch_app_with_startup(
                                             })
                                             .is_ok();
                                     }
+                                    if alive && let Some(queue) = agent_queue.as_ref() {
+                                        alive = handle
+                                            .update(cx, |view, _window, _cx| {
+                                                let _ = view.drain_agent_requests(queue);
+                                            })
+                                            .is_ok();
+                                    }
                                     if !alive {
                                         break;
                                     }
-                                    cx.update(|cx| cx.activate(false));
+                                    if had_requests {
+                                        cx.update(|cx| cx.activate(false));
+                                    }
                                 }
                             })
                             .detach();

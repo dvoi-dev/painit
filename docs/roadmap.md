@@ -5,7 +5,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 ## Git, Integrations & Automation
 
 - Built-in Git manager as a default core plugin, including per-note version history and diffs
-- Local CLI and MCP server for AI agents (structured access to search, backlinks, frontmatter, and Bases; active only while the app is running)
 
 ## Plugins & Themes
 
@@ -33,6 +32,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 ## Suggested Order & Dependencies
 
 1. **Linux Release & Stability:** Wayland/X11 manual check.
-2. **Git & Agent Access:** Built-in Git manager with per-note history and diffs → attach the local CLI/MCP server to the running app's single-instance IPC.
+2. **Git Access:** Built-in Git manager with per-note history and diffs.
 3. **Plugin Ecosystem (strict order):** Real vault access for Wasm plugins → runtime keymaps/transforms, CSS snippets, and theme browser → settings plugin manager → Plugin SDK, authoring guide, and example plugin once the API is stable.
 4. **Later:** Work through the deferred items in the **Later** section above.

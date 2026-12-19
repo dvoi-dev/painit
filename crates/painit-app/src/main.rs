@@ -40,7 +40,11 @@ fn main() -> ExitCode {
     reason = "startup resolution reads top to bottom: flags, target, handover, launch"
 )]
 fn run() -> anyhow::Result<()> {
-    let options = args::parse(std::env::args_os().skip(1)).map_err(anyhow::Error::msg)?;
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if let Some(result) = cli::agent::run_subcommand(&raw_args) {
+        return result;
+    }
+    let options = args::parse(raw_args).map_err(anyhow::Error::msg)?;
     if options.help {
         write_stdout(&args::usage())?;
         return Ok(());
@@ -124,12 +128,17 @@ fn run() -> anyhow::Result<()> {
     let (config_dir, backend) = build_backend()?;
 
     #[cfg(unix)]
-    let (requests, vault_listener): (
+    let (requests, vault_listener, agent_queue): (
         Option<painit_ui::startup::RequestQueue>,
         Option<painit_ui::startup::VaultListener>,
+        Option<painit_ui::agent::AgentQueue>,
     ) = if options.single_instance() {
         let queue: painit_ui::startup::RequestQueue = Arc::new(Mutex::new(VecDeque::new()));
-        let supervisor = Arc::new(cli::instance::InstanceSupervisor::new(Arc::clone(&queue)));
+        let agents = painit_ui::agent::queue();
+        let supervisor = Arc::new(cli::instance::InstanceSupervisor::new(
+            Arc::clone(&queue),
+            Arc::clone(&agents),
+        ));
         if let Some(vault) = request.vault.as_deref() {
             supervisor.set_vault(vault)?;
         }
@@ -145,15 +154,16 @@ fn run() -> anyhow::Result<()> {
                 }
             })
         };
-        (Some(queue), Some(listener))
+        (Some(queue), Some(listener), Some(agents))
     } else {
-        (None, None)
+        (None, None, None)
     };
     #[cfg(not(unix))]
-    let (requests, vault_listener): (
+    let (requests, vault_listener, agent_queue): (
         Option<painit_ui::startup::RequestQueue>,
         Option<painit_ui::startup::VaultListener>,
-    ) = (None, None);
+        Option<painit_ui::agent::AgentQueue>,
+    ) = (None, None, None);
 
     tracing::info!(
         app = metadata.name(),
@@ -169,6 +179,7 @@ fn run() -> anyhow::Result<()> {
     let app_options = painit_ui::AppOptions {
         initial_vault: None,
         vault_listener,
+        agent_queue,
     };
     painit_ui::launch_app_with_startup(metadata, backend, app_options, request, requests)
         .context("failed to launch the desktop interface")?;
@@ -251,7 +262,11 @@ fn plugin_root(
 
 fn init_tracing() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    if let Err(error) = tracing_subscriber::fmt().with_env_filter(filter).try_init() {
+    if let Err(error) = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .try_init()
+    {
         tracing::debug!(%error, "tracing subscriber was already initialized");
     }
 }

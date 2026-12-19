@@ -40,7 +40,7 @@ use painit_core::note::{Note, NoteContent, NoteId, NotePath};
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
 use crate::theme::{FONT_UI_SMALL, RADIUS_M, RADIUS_S, ROW_HEIGHT, Theme};
 
-mod scan;
+pub(crate) mod scan;
 mod table;
 mod yaml;
 

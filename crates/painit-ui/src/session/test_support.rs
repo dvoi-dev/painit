@@ -1,5 +1,10 @@
 //! Shared in-memory backend and snapshot helpers for session unit tests.
 
+#![allow(
+    clippy::redundant_pub_crate,
+    reason = "the agent query tests share this test-only helper across sibling modules"
+)]
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -18,7 +23,7 @@ use crate::backend::{
 use crate::session::{Session, VaultSnapshot};
 
 #[derive(Debug, Default)]
-pub(super) struct MemoryBackend {
+pub(crate) struct MemoryBackend {
     pub(super) notes: Mutex<BTreeMap<String, String>>,
     pub(super) attachments: Mutex<BTreeMap<String, Vec<u8>>>,
 }
@@ -222,7 +227,7 @@ impl UiBackend for MemoryBackend {
 }
 
 /// Builds a session over `notes` with `settings`, indexing every note body.
-pub(super) fn session_with(
+pub(crate) fn session_with(
     notes: &[(&str, &str)],
     settings: VaultSettings,
 ) -> (Arc<MemoryBackend>, Session) {

@@ -5,8 +5,10 @@
     reason = "the CLI modules are private to the painit binary"
 )]
 
+pub(crate) mod agent;
 pub(crate) mod args;
 #[cfg(unix)]
 pub(crate) mod instance;
+pub(crate) mod mcp;
 pub(crate) mod target;
 pub(crate) mod uri;

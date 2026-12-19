@@ -1,6 +1,11 @@
+#![allow(
+    clippy::redundant_pub_crate,
+    reason = "the scan helpers are shared with the agent query module while the Bases view keeps them crate-private"
+)]
+
 use super::*;
 
-pub(super) fn resolve_path(path: &Path, vault_root: &Path) -> PathBuf {
+pub(crate) fn resolve_path(path: &Path, vault_root: &Path) -> PathBuf {
     if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -8,7 +13,7 @@ pub(super) fn resolve_path(path: &Path, vault_root: &Path) -> PathBuf {
     }
 }
 
-pub(super) fn load_base(path: &Path) -> (Base, Option<String>) {
+pub(crate) fn load_base(path: &Path) -> (Base, Option<String>) {
     match std::fs::read_to_string(path) {
         Ok(text) => match Base::from_yaml(&text) {
             Ok(base) => (base, None),
@@ -22,7 +27,7 @@ pub(super) fn load_base(path: &Path) -> (Base, Option<String>) {
     }
 }
 
-pub(super) fn build_table(
+pub(crate) fn build_table(
     base: &Base,
     view_ix: usize,
     base_path: &Path,
@@ -116,6 +121,43 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         if path.is_dir() {
             walk(&path, depth + 1, out);
         } else if path.extension().is_some_and(|extension| extension == "md") {
+            out.push(path);
+        }
+    }
+}
+
+/// Lists every `.base` file under `root`, as sorted vault-relative paths.
+pub(crate) fn list_bases(root: &Path) -> Vec<String> {
+    let mut paths = Vec::new();
+    walk_bases(root, 0, &mut paths);
+    paths.sort();
+    paths
+        .into_iter()
+        .take(MAX_FILES)
+        .map(|path| relative(&path, root))
+        .collect()
+}
+
+fn walk_bases(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || name == "node_modules" || name == "target" {
+            continue;
+        }
+        if path.is_dir() {
+            walk_bases(&path, depth + 1, out);
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("base"))
+        {
             out.push(path);
         }
     }
