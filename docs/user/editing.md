@@ -18,6 +18,17 @@ current tab in new window**; see [Popout windows](popouts.md).
 **Settings → Editor** records a **Default view** preference
 (`defaultViewMode`: `source` or `preview`) in `.painit/app.json`.
 
+## Saving and autosave
+
+Edits are saved automatically, Obsidian-style: two seconds after you stop
+typing, the active note is written, and every new keystroke restarts the
+two-second timer. `Mod+S` still saves immediately.
+
+Pending edits are also flushed when you close a tab or window, switch vaults,
+or when a window loses focus. Closing usually needs no save prompt; it appears
+only when a conflict or a write error leaves edits unsaved, so you can still
+choose to discard them.
+
 ## Live Preview
 
 Live Preview is on by default (`livePreview` in `app.json`) and is toggled in
@@ -269,11 +280,14 @@ controls whether the block is shown in Reading view.
 
 ## Saving and conflicts
 
-- `Mod+S` saves the active note.
+- `Mod+S` saves the active note immediately; otherwise edits autosave two
+  seconds after you stop typing, and flush on close, vault switch, and focus
+  loss.
 - A note changed on disk while open raises a conflict notice. Choose to
   reload, keep the local version, or save a copy (`Mod+1`, `Mod+2`, `Mod+3`
   when the conflict is focused).
-- Closing a tab with unsaved changes prompts before discarding them.
+- Closing a tab with pending edits saves them first; it prompts before
+  discarding only when saving cannot complete.
 - Opening another note in the active tab keeps the previous note's unsaved
   draft in memory until you return to it, save it, or close the vault.
 - With File recovery enabled, period snapshots are written under

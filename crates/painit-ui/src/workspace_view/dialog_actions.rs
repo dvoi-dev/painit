@@ -401,6 +401,9 @@ impl WorkspaceView {
                                 let change = TabDirty::from(*dirty);
                                 this.set_note_tabs_dirty(&event_note, change);
                                 this.track_external_dirty(&event_note, change);
+                                if change.is_dirty() {
+                                    this.schedule_autosave(cx);
+                                }
                                 cx.notify();
                             }
                             crate::canvas_view::CanvasEvent::RequestSave => {
@@ -432,6 +435,9 @@ impl WorkspaceView {
                                 let change = TabDirty::from(*dirty);
                                 this.set_note_tabs_dirty(&event_note, change);
                                 this.track_external_dirty(&event_note, change);
+                                if change.is_dirty() {
+                                    this.schedule_autosave(cx);
+                                }
                                 cx.notify();
                             }
                             crate::bases_view::BasesEvent::RequestSave => {

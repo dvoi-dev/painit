@@ -337,6 +337,9 @@ impl WorkspaceView {
                 self.status = next_status.to_owned();
             }
         }
+        if modified {
+            self.schedule_autosave(cx);
+        }
         self.sync_popouts_only(cx);
         self.sync_workspace_windows_except(cx, Some(key));
         cx.notify();
@@ -367,6 +370,9 @@ impl WorkspaceView {
                 self.mark_window_tabs_dirty(note, DirtyFlag::Clean);
                 self.status = self.session.status().to_owned();
                 self.schedule_index_cache_flush(cx);
+                if !self.has_unsaved_changes() {
+                    self.cancel_autosave();
+                }
                 PopoutSaveOutcome::Saved
             }
             Ok(SaveOutcome::Conflict {
@@ -811,7 +817,12 @@ impl WorkspaceView {
         let last_copy = window.workspace.find_tabs_by_note(&actual_note).len() <= 1;
         let dirty = self.session.is_dirty(&actual_note);
         if dirty && last_copy && !self.note_open_outside_window(key, &actual_note) {
-            return Ok(WindowTabCloseOutcome::NeedsConfirmation);
+            match self.window_save_note(key, &actual_note, cx) {
+                PopoutSaveOutcome::Saved => {}
+                PopoutSaveOutcome::Conflict(_) | PopoutSaveOutcome::Error(_) => {
+                    return Ok(WindowTabCloseOutcome::NeedsConfirmation);
+                }
+            }
         }
         let index = self
             .workspace_windows

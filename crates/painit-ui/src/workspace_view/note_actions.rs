@@ -146,14 +146,26 @@ impl WorkspaceView {
             && self.session.workspace().find_tabs_by_note(note).len() <= 1
             && !open_elsewhere
         {
-            self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::CloseTab {
-                tab,
-                note: note.clone(),
-            });
-            self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
-            self.status = "Save changes before closing?".to_owned();
-            cx.notify();
-            return;
+            let saved =
+                if self.canvas_views.contains_key(note) || self.bases_views.contains_key(note) {
+                    self.save_external(note, cx)
+                } else if closed_kind == ClosedTabKind::Active {
+                    self.save_active_unlocked(cx)
+                } else {
+                    self.save_note_draft(note, cx)
+                };
+            if !saved {
+                if self.conflict.is_none() {
+                    self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::CloseTab {
+                        tab,
+                        note: note.clone(),
+                    });
+                    self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
+                    self.status = "Save changes before closing?".to_owned();
+                }
+                cx.notify();
+                return;
+            }
         }
         let closed = if open_elsewhere {
             self.session
@@ -215,25 +227,45 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        if self.canvas_views.contains_key(&note) || self.bases_views.contains_key(&note) {
-            let _saved = self.save_external(&note, cx);
-            cx.notify();
-            return;
+        let saved = self.save_active_note(&note, cx);
+        if saved && !self.has_unsaved_changes() {
+            self.cancel_autosave();
         }
-        if self.pdf_views.contains_key(&note) {
+        cx.notify();
+    }
+
+    /// Saves the active note without the overlay guard used by user actions.
+    ///
+    /// Autosave, close, vault switch, and focus-loss flushes must not drop
+    /// edits typed before an overlay opened.
+    pub(super) fn save_active_unlocked(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(note) = self.session.active_note().cloned() else {
+            return true;
+        };
+        let saved = self.save_active_note(&note, cx);
+        cx.notify();
+        saved
+    }
+
+    fn save_active_note(&mut self, note: &NoteId, cx: &mut Context<Self>) -> bool {
+        if self.canvas_views.contains_key(note) || self.bases_views.contains_key(note) {
+            return self.save_external(note, cx);
+        }
+        if self.pdf_views.contains_key(note) {
             self.status = "PDF is read-only".to_owned();
-            cx.notify();
-            return;
+            return true;
         }
-        let popout_open = self.has_open_popout(&note) || self.note_open_in_windows(&note);
+        let popout_open = self.has_open_popout(note) || self.note_open_in_windows(note);
         // Commit any open IME composition before the draft is written.
         self.editor.update(cx, TextArea::commit_preedit);
         self.format_editor_for_save(cx);
-        let _snapshotted = self.session.save_recovery_snapshot(&note);
-        match self.session.save_note(&note, SaveMode::CheckConflict) {
+        self.sync_active_editor_draft(cx);
+        let _snapshotted = self.session.save_recovery_snapshot(note);
+        let saved = match self.session.save_note(note, SaveMode::CheckConflict) {
             Ok(SaveOutcome::Saved(_digest)) => {
                 self.status = self.session.status().to_owned();
                 self.schedule_index_cache_flush(cx);
+                true
             }
             Ok(SaveOutcome::Conflict {
                 path,
@@ -243,7 +275,7 @@ impl WorkspaceView {
             }) => {
                 self.queue_conflict(
                     ConflictNotice {
-                        note,
+                        note: note.clone(),
                         path,
                         kind,
                         expected,
@@ -255,13 +287,70 @@ impl WorkspaceView {
                     ConflictKind::Modified => "The note changed on disk".to_owned(),
                     ConflictKind::Deleted => "The note was deleted on disk".to_owned(),
                 };
+                false
             }
-            Err(error) => self.status = error.to_string(),
-        }
+            Err(error) => {
+                self.status = error.to_string();
+                false
+            }
+        };
         if popout_open {
             self.sync_popouts_from_session(cx);
         }
-        cx.notify();
+        saved
+    }
+
+    /// Saves a note draft shown outside the active main editor.
+    pub(super) fn save_note_draft(&mut self, note: &NoteId, cx: &mut Context<Self>) -> bool {
+        self.format_note_for_save(note);
+        let _snapshotted = self.session.save_recovery_snapshot(note);
+        let saved = match self.session.save_note(note, SaveMode::CheckConflict) {
+            Ok(SaveOutcome::Saved(_)) => {
+                self.status = self.session.status().to_owned();
+                self.schedule_index_cache_flush(cx);
+                true
+            }
+            Ok(SaveOutcome::Conflict {
+                path,
+                kind,
+                expected,
+                observed,
+            }) => {
+                self.queue_conflict(
+                    ConflictNotice {
+                        note: note.clone(),
+                        path,
+                        kind,
+                        expected,
+                        observed,
+                    },
+                    cx,
+                );
+                self.status = match kind {
+                    ConflictKind::Modified => "The note changed on disk".to_owned(),
+                    ConflictKind::Deleted => "The note was deleted on disk".to_owned(),
+                };
+                false
+            }
+            Err(error) => {
+                self.status = error.to_string();
+                false
+            }
+        };
+        self.sync_popouts_from_session(cx);
+        saved
+    }
+
+    /// Mirrors the active editor contents into the shared session draft.
+    pub(super) fn sync_active_editor_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.loaded_note.clone() else {
+            return;
+        };
+        if self.session.active_note() != Some(&note) {
+            return;
+        }
+        let content = self.editor.read(cx).content().to_owned();
+        let _modified = self.session.set_note_content(&note, content);
     }
 
     /// Formats the active note in place with the Markdown linter rules.
@@ -323,6 +412,7 @@ impl WorkspaceView {
                 editor.set_content(result.text, cx);
                 editor.set_selection(cursor, cursor, cx);
             });
+            self.sync_active_editor_draft(cx);
         }
     }
 

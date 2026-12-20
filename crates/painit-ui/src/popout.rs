@@ -286,6 +286,11 @@ pub struct PopoutView {
     editor_generation: u64,
     window_title: String,
     _subscription: Subscription,
+    #[allow(
+        dead_code,
+        reason = "holds the window activation observer subscription for the view lifetime"
+    )]
+    activation_subscription: Option<Subscription>,
 }
 
 impl std::fmt::Debug for PopoutView {
@@ -349,6 +354,7 @@ impl PopoutView {
             editor_generation: 1,
             window_title: String::new(),
             _subscription: subscription,
+            activation_subscription: None,
         }
     }
 
@@ -590,8 +596,40 @@ impl PopoutView {
         let _ = workspace.update(cx, |ws, _cx| ws.popout_closed(&note));
     }
 
+    fn watch_window_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let subscription = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.flush_on_focus_loss(cx);
+            }
+        });
+        self.activation_subscription = Some(subscription);
+    }
+
+    fn flush_on_focus_loss(&mut self, cx: &mut Context<Self>) {
+        self.editor.update(cx, TextArea::commit_preedit);
+        let workspace = self.workspace.clone();
+        let note = self.model.note().clone();
+        let content = self.editor.read(cx).content().to_owned();
+        let _ = workspace.update(cx, |ws, cx| {
+            let _modified = ws.popout_content_changed(&note, content, cx);
+            let _clean = ws.flush_pending_edits(cx);
+        });
+        self.sync_model_from_workspace(cx);
+        cx.notify();
+    }
+
+    fn request_close(&mut self, cx: &mut Context<Self>) -> PopoutCloseRequest {
+        if self.model.prompt_open() {
+            return PopoutCloseRequest::StayOpen;
+        }
+        if self.model.dirty().is_modified() && self.save(cx) {
+            return PopoutCloseRequest::Close;
+        }
+        self.model.begin_close()
+    }
+
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        match self.model.begin_close() {
+        match self.request_close(cx) {
             PopoutCloseRequest::Close => {
                 self.notify_workspace_closed(cx);
                 true
@@ -606,7 +644,7 @@ impl PopoutView {
     }
 
     fn close_from_user(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.model.begin_close() {
+        match self.request_close(cx) {
             PopoutCloseRequest::Close => {
                 self.notify_workspace_closed(cx);
                 window.remove_window();
@@ -850,7 +888,10 @@ pub(crate) fn open_note_window(
                     .update(cx, |view, cx| view.should_close(window, cx))
                     .unwrap_or(true)
             });
-            view.update(cx, |view, cx| view.focus_editor(window, cx));
+            view.update(cx, |view, cx| {
+                view.watch_window_focus(window, cx);
+                view.focus_editor(window, cx);
+            });
             view
         },
     );

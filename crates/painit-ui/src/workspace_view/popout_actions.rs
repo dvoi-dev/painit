@@ -183,6 +183,9 @@ impl WorkspaceView {
                 self.status = next_status.to_owned();
             }
         }
+        if modified {
+            self.schedule_autosave(cx);
+        }
         self.sync_workspace_windows_from_session(cx);
         cx.notify();
         modified
@@ -211,6 +214,9 @@ impl WorkspaceView {
             Ok(SaveOutcome::Saved(_)) => {
                 self.status = self.session.status().to_owned();
                 self.schedule_index_cache_flush(cx);
+                if !self.has_unsaved_changes() {
+                    self.cancel_autosave();
+                }
                 self.sync_workspace_windows_from_session(cx);
                 cx.notify();
                 PopoutSaveOutcome::Saved
