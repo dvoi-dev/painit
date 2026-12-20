@@ -3,7 +3,8 @@
 ## Every PR
 
 - [ ] It covers one topic, or it is an `MPR` whose description lists every topic.
-- [ ] Title, branch, changelog, and version follow [workflow-and-git.md](workflow-and-git.md).
+- [ ] Title, branch, and changelog follow [workflow-and-git.md](workflow-and-git.md).
+- [ ] Commit types are accurate Conventional Commits for automatic versioning, and no version fields in `Cargo.toml` or `Cargo.lock` were edited by hand.
 - [ ] Affected documentation is updated, including the [user guide](../user/README.md) for visible changes.
 - [ ] Finished features are removed from the [roadmap](../roadmap.md).
 - [ ] The [required checks](engineering-standards.md#required-checks) pass, and the PR lists the real results.

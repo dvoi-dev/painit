@@ -33,6 +33,8 @@ Commits and PR titles follow [Conventional Commits](https://www.conventionalcomm
 
 Mark a breaking change with `!` before the colon and describe it in the PR. [pr-hygiene.yml](../../.github/workflows/pr-hygiene.yml) enforces the types on PR titles.
 
+Commit types are not cosmetic: [scripts/release-next.py](../../scripts/release-next.py) derives `MINOR` from `feat` and `PATCH` from any other app-affecting commit. Use the type that matches the change, because a mislabeled commit produces the wrong release version.
+
 ## Pull Requests
 
 - **One topic per PR.** There is no line limit.
@@ -75,7 +77,7 @@ Decisions about crate boundaries, frameworks, storage formats, or public contrac
 
 ## Changelog
 
-[CHANGELOG.md](../../CHANGELOG.md) follows Keep a Changelog. Add a short entry under `[Unreleased]` in the same PR for anything a user or contributor notices. Purely internal changes need no entry.
+[CHANGELOG.md](../../CHANGELOG.md) follows Keep a Changelog. Manual entries under `[Unreleased]` are optional for anything a user or contributor notices. The automated release folds them into the next `## [X.Y.Z]` section alongside Conventional Commit highlights grouped by features, fixes, and performance, then resets `[Unreleased]`. Purely internal changes need no manual entry.
 
 ## Versioning
 
@@ -83,20 +85,25 @@ Versions are `MAJOR.MINOR.PATCH`.
 
 | Part | Raised when | Decided by |
 | --- | --- | --- |
-| `MAJOR` | The owner says so | Owner only |
-| `MINOR` | The PR adds a feature; `PATCH` resets to `0` | Agent |
-| `PATCH` | The PR fixes or improves existing behavior | Agent |
+| `MAJOR` | The owner says so, including any breaking change | Owner only |
+| `MINOR` | A `feat` commit lands since the latest tag; `PATCH` resets to `0` | Automated release |
+| `PATCH` | Any other app-affecting commit lands since the latest tag | Automated release |
 
-- The agent raises the version in every PR that changes the shipped app. PRs that only touch docs, CI, tests, or internal maintenance leave it alone.
-- Each PR raises the version once. An `MPR` uses the highest part any of its topics needs.
-- Ask the owner before making a breaking change, meaning anything that stops working after the update: old settings, commands, shortcuts, or plugins. The owner decides whether it goes in and which version part it raises.
-- All crates share one version. Change `[workspace.package].version` and the `painit-*` entries under `[workspace.dependencies]` in [Cargo.toml](../../Cargo.toml) together, and commit the updated `Cargo.lock`.
+- Normal development commits and PRs must **never** edit `Cargo.toml` versions or workspace package versions in `Cargo.lock`. Only the release commit changes them.
+- Accurate [Conventional Commit](#commits-and-pr-titles) types are mandatory because the periodic release run derives `MINOR` and `PATCH` from the commits since the latest `vX.Y.Z` tag.
+- Ask the owner before making a breaking change, meaning anything that stops working after the update: old settings, commands, shortcuts, or plugins. The owner decides whether it goes in and which version part it raises. A commit with `!` or a `BREAKING CHANGE:` footer refuses automated releases.
+- All crates share one version. The release tooling updates `[workspace.package].version` and the `painit-*` entries under `[workspace.dependencies]` in [Cargo.toml](../../Cargo.toml) together with `Cargo.lock`.
 - The plugin contract has its own `api_version` in `plugin.toml` and the [WIT file](../../crates/painit-plugin-host/wit/painit-plugin.wit). A breaking change to it needs an ADR and a new `api_version`. A `PATCH` version must never break a compatible plugin.
 
 ## Releases
 
-An agent may release a `PATCH` or `MINOR` version on its own once CI on `main` is green. A `MAJOR` release needs the owner. Then:
+Releases are stateless and driven by Conventional Commits. There are no release PRs and no manual per-PR version bumps. The owner's periodic local release run uses [scripts/release-next.py](../../scripts/release-next.py):
 
-1. Open a `chore/release-vX.Y.Z` PR that moves `[Unreleased]` in the changelog to `## [X.Y.Z] - YYYY-MM-DD`.
-2. Run every check in [engineering-standards.md](engineering-standards.md#required-checks) plus `cargo audit`.
-3. Merge the release PR under the [merging rules](#merging), then push the annotated tag `vX.Y.Z`.
+1. The script fetches `origin/main` and `refs/tags/v*` into an isolated bare mirror at `~/.painit/releases/source.git` (`PAINIT_RELEASE_HOME` overrides the directory) and creates a disposable `git worktree`. It never modifies or pushes from the developer's active checkout.
+2. It exits cleanly with a short status message (exit `0`) when there are no new commits since the latest `vX.Y.Z` tag, when every new commit is documentation, CI, or test-only, or when `ci.yml` on `origin/main` is still running or red. The CI check uses `gh` and falls back to the GitHub API.
+3. It derives the next version from Conventional Commits since the latest tag: any `!` or `BREAKING CHANGE:` refuses the release (exit non-zero), any `feat` bumps `MINOR`, and any other app-affecting commit bumps `PATCH`.
+4. It updates `Cargo.toml`, `Cargo.lock` (asserting only workspace package versions changed), and `CHANGELOG.md` in the disposable worktree.
+5. It commits `chore(release): vX.Y.Z` under the owner's git identity, pushes the commit to `origin/main`, and creates and pushes the annotated tag `vX.Y.Z` with the message `painit X.Y.Z`.
+6. The [Release workflow](../../.github/workflows/release.yml) checks the tag against the workspace version and changelog, builds the Linux archive and AppImage, and publishes the GitHub release.
+
+`scripts/release-next.py` supports `--status` (reports whether a release is due) and `--dry-run` (prints the planned version, commit list, and changelog diff without pushing). For an explicit version, run `scripts/quick-release.sh --version vX.Y.Z` (add `--dry-run` to preview). `PATCH` and `MINOR` overrides run normally; a `MAJOR` version or breaking change requires `--allow-major` and the owner's approval. See [ADR-0009](../adr/0009-automated-versioning-and-releases.md).

@@ -6,9 +6,9 @@
 
 <!-- Optional: issues or ADRs. -->
 
-## Version
+## Versioning
 
-<!-- Old -> new version, or "unchanged" with the reason. -->
+<!-- Normal PRs never edit Cargo.toml versions. Use accurate Conventional Commit types; release automation derives the next version. -->
 
 ## Checks
 

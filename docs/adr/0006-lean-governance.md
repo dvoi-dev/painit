@@ -4,6 +4,7 @@
 - **Date:** 2026-12-10
 - **Deciders:** `@dvoi-dev`
 - **Amends:** [ADR-0001](0001-repository-structure-and-governance.md), decision 3 (Spec-first workflow)
+- **Amended by:** [ADR-0009](0009-automated-versioning-and-releases.md)
 
 ## Context
 
@@ -13,7 +14,7 @@ ADR-0001 required an approved specification for every feature and planned the wo
 
 - Rules must match how the project is really run.
 - Documents must not go stale without anyone noticing.
-- The owner decides about releases, MAJOR versions, and the size of a PR.
+- The owner decides about MAJOR versions and breaking changes; `PATCH` and `MINOR` releases follow the automated flow in [ADR-0009](0009-automated-versioning-and-releases.md). The owner also decides the size of a PR.
 
 ## Considered Options
 
@@ -30,7 +31,7 @@ Option 3:
 - The [user guide](../user/README.md) describes what the app does. ADRs record architecture decisions.
 - Issues are optional.
 - A PR covers one topic unless it is declared an `MPR`. The agent or the owner may declare it.
-- Agents raise MINOR and PATCH versions. Only the owner raises MAJOR.
+- Normal changes never edit versions. Automated release runs publish MINOR and PATCH versions; only the owner raises MAJOR ([ADR-0009](0009-automated-versioning-and-releases.md)).
 
 The rules themselves are in [workflow-and-git.md](../rules/workflow-and-git.md).
 

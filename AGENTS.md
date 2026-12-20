@@ -20,7 +20,7 @@ This file is the entry point for agents and contributors. Each rule lives in exa
 - **Never** force-push shared history or bypass CI. Pushing straight to `main` is allowed under the [direct-push rules](docs/rules/workflow-and-git.md#direct-pushes-to-main).
 - **Never** put agent or tool names into commits: no AI `Co-Authored-By` trailers and no agent as author ([commits](docs/rules/workflow-and-git.md#commits-and-pr-titles)).
 - **Never** merge a PR without explicit permission from the owner, except an agent's own PR under the [self-merge rules](docs/rules/workflow-and-git.md#merging).
-- **Never** raise the MAJOR version. Only the owner decides that.
+- **Never** raise the MAJOR version or make a breaking change on your own. Only the owner decides that; routine PATCH and MINOR releases follow [ADR-0009](docs/adr/0009-automated-versioning-and-releases.md).
 - **Never** put a second topic into a PR unless it is declared an [`MPR`](docs/rules/workflow-and-git.md#pull-requests).
 - **Never** change these rules without asking the owner first.
 - **Never** replace GPUI ([ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md)), the plugin runtime ([ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md)), or the rich-content engines ([ADR-0005](docs/adr/0005-rich-content-rendering-dependencies.md)) without a new accepted ADR.

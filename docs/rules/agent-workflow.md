@@ -12,19 +12,19 @@ How AI agents work in this repository.
 
 - Commit and push, either straight to `main` under the [direct-push rules](workflow-and-git.md#direct-pushes-to-main) or on a branch with a draft PR (see [Pull Requests](workflow-and-git.md#pull-requests)).
 - Implement what the owner asked for. A request in chat is enough; no issue is required.
-- Raise the MINOR or PATCH version as described in [workflow-and-git.md](workflow-and-git.md#versioning).
+- Never edit `Cargo.toml` versions in normal work. Use accurate [Conventional Commit](workflow-and-git.md#commits-and-pr-titles) types; the periodic release run derives `PATCH` and `MINOR` from them.
 - Fix whatever you notice is broken or out of date, inside or outside your task: bugs, failing or missing tests, docs, broken links, and lint findings. Fix it right away instead of reporting it, in its own commit or PR. The hard limits in [AGENTS.md](../../AGENTS.md) still apply.
 - Merge your own PR under the [self-merge rules](workflow-and-git.md#merging).
 - Declare a PR an [`MPR`](workflow-and-git.md#pull-requests) when its topics belong together.
 - Add or update dependencies under the [dependency rules](#dependencies).
-- Release `PATCH` and `MINOR` versions, including the tag, as described in [Releases](workflow-and-git.md#releases).
+- Periodic release runs may publish `PATCH` and `MINOR` releases, including the push and tag, through `scripts/release-next.py` once `ci.yml` on `main` is green ([Releases](workflow-and-git.md#releases)).
 - When a request can be read more than one way, pick the most likely reading, state it in the PR description, and go on.
 
 ## When to Ask First
 
 - Before merging a PR that the [self-merge rules](workflow-and-git.md#merging) exclude.
 - Before changing any rule in `AGENTS.md` or `docs/rules/`. Propose the change and wait for approval.
-- Before making a [breaking change](workflow-and-git.md#versioning). The owner also decides its version.
+- Before making a [breaking change](workflow-and-git.md#versioning) or a `MAJOR` release. The owner also decides its version; automated releases refuse breaking commits.
 - When an architecture decision has no accepted ADR.
 - When requirements contradict each other.
 - Before weakening a lint, a CI check, or [deny.toml](../../deny.toml).
