@@ -285,7 +285,7 @@ fn install_crash_reporter() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let report = painit_platform::CrashReport {
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+            version: env!("PAINIT_VERSION").to_owned(),
             unix_seconds: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_secs()),

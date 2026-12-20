@@ -526,7 +526,7 @@ pub(crate) fn usage() -> String {
 }
 
 fn args_version() -> String {
-    format!("painit {}", env!("CARGO_PKG_VERSION"))
+    format!("painit {}", env!("PAINIT_VERSION"))
 }
 
 fn bases_usage() -> String {

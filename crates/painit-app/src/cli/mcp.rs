@@ -87,7 +87,7 @@ fn usage() -> String {
          Tools: search, backlinks, frontmatter, bases_list, bases_query. Each tool also takes an\n\
          optional `vault` argument to override --vault. Without --vault the most recently used\n\
          open vault answers. Calls fail with an error when painit is not running.\n",
-        env!("CARGO_PKG_VERSION")
+        env!("PAINIT_VERSION")
     )
 }
 
@@ -179,7 +179,7 @@ fn initialize_result(params: Option<&JsonValue>) -> JsonValue {
         },
         "serverInfo": {
             "name": "painit",
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": env!("PAINIT_SEMVER"),
         },
         "instructions": "Query the running painit desktop app's live vault index: search notes, list backlinks, read frontmatter, and run Bases views.",
     })
@@ -452,6 +452,10 @@ mod tests {
         let response = call(&request.to_string(), AgentResponse::ok(json!({}))).expect("response");
         assert_eq!(response["result"]["protocolVersion"], "2024-11-05");
         assert_eq!(response["result"]["serverInfo"]["name"], "painit");
+        assert_eq!(
+            response["result"]["serverInfo"]["version"],
+            env!("PAINIT_SEMVER")
+        );
         assert!(response["result"]["capabilities"]["tools"].is_object());
     }
 

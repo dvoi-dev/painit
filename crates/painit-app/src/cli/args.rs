@@ -215,7 +215,7 @@ pub fn is_uri(text: &str) -> bool {
 /// `painit <version>`.
 #[must_use]
 pub fn version() -> String {
-    format!("painit {}", env!("CARGO_PKG_VERSION"))
+    format!("painit {}", env!("PAINIT_VERSION"))
 }
 
 /// The help text, written from [`FLAGS`].
@@ -308,6 +308,13 @@ mod tests {
         assert!(parse(["--surce"]).is_err());
         assert!(parse(["--note"]).is_err());
         assert!(parse(["a", "b", "c"]).is_err());
+    }
+
+    #[test]
+    fn version_reports_the_embedded_build_identity() {
+        let version = super::version();
+        assert!(version.starts_with(&format!("painit v{}", env!("PAINIT_SEMVER"))));
+        assert!(version.contains(env!("PAINIT_GIT_HASH")));
     }
 
     #[test]
