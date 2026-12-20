@@ -31,6 +31,8 @@ pub enum IconName {
     Terminal,
     /// Knowledge graph (`graph.svg`).
     Graph,
+    /// Git branch (`git-branch.svg`).
+    GitBranch,
     /// Tags hash (`hash.svg`).
     Hash,
     /// Bookmark ribbon (`bookmark.svg`).
@@ -180,6 +182,7 @@ impl IconName {
         Self::QuickSwitch,
         Self::Terminal,
         Self::Graph,
+        Self::GitBranch,
         Self::Hash,
         Self::Bookmark,
         Self::Settings,
@@ -264,6 +267,7 @@ impl IconName {
             Self::QuickSwitch => "icons/quick-switch.svg",
             Self::Terminal => "icons/terminal.svg",
             Self::Graph => "icons/graph.svg",
+            Self::GitBranch => "icons/git-branch.svg",
             Self::Hash => "icons/hash.svg",
             Self::Bookmark => "icons/bookmark.svg",
             Self::Settings => "icons/settings.svg",
@@ -347,6 +351,7 @@ impl IconName {
             Self::QuickSwitch => include_bytes!("../../../assets/icons/ui/quick-switch.svg"),
             Self::Terminal => include_bytes!("../../../assets/icons/ui/terminal.svg"),
             Self::Graph => include_bytes!("../../../assets/icons/ui/graph.svg"),
+            Self::GitBranch => include_bytes!("../../../assets/icons/ui/git-branch.svg"),
             Self::Hash => include_bytes!("../../../assets/icons/ui/hash.svg"),
             Self::Bookmark => include_bytes!("../../../assets/icons/ui/bookmark.svg"),
             Self::Settings => include_bytes!("../../../assets/icons/ui/settings.svg"),
@@ -463,7 +468,7 @@ mod tests {
 
     #[test]
     fn all_icons_load_with_valid_svg_header_and_viewbox() {
-        assert_eq!(IconName::ALL.len(), 78);
+        assert_eq!(IconName::ALL.len(), 79);
         let mut seen = HashSet::new();
         for &name in IconName::ALL {
             assert!(

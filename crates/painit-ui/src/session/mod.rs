@@ -34,6 +34,7 @@ mod composer;
 mod diagnostics;
 mod external;
 mod folders;
+mod git;
 mod lifecycle;
 mod notes;
 mod plugins;

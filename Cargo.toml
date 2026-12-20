@@ -76,6 +76,7 @@ hayro = "0.10"
 postcard = { version = "1.2", default-features = false, features = ["alloc"] }
 rayon = "1.12"
 rustc-hash = "2.1"
+similar = "3.3"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 wasmtime = { version = "51.0.2", default-features = false, features = [
     "component-model",

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Built-in Git manager core plugin, enabled by default: the Git modal initializes a repository, lists working-tree changes, commits all vault changes with one message, and shows the active note's version history with unified diffs and restore; commands are `git:open`, `git:show-file-history`, `git:commit`, and `git:init` ([user guide](docs/user/git.md)).
+
 ## [0.10.0] - 2026-12-20
 
 ### Added

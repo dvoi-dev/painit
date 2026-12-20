@@ -54,6 +54,7 @@ impl WorkspaceView {
             FocusTarget::Replace => self.replace_input.read(cx).focus_handle(cx),
             FocusTarget::Settings => self.settings_focus.clone(),
             FocusTarget::Conflict => self.conflict_focus.clone(),
+            FocusTarget::GitCommit => self.git_message_input.read(cx).focus_handle(cx),
             FocusTarget::FileTree => self.file_tree_focus.clone(),
             FocusTarget::TagList => self.tag_list_focus.clone(),
             FocusTarget::BacklinkList => self.backlink_list_focus.clone(),

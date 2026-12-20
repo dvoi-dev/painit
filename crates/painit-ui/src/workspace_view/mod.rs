@@ -14,6 +14,9 @@ use gpui::{
     Task, Window, actions, div, prelude::*, px, rgba, uniform_list,
 };
 use painit_core::composer::Placement;
+use painit_core::git::{
+    DiffLineKind, FileDiff, GitChangeKind, GitCommit, GitStatus, GitStatusEntry,
+};
 use painit_core::graph::{GRAPH_VIEW_NOTE_ID, GRAPH_VIEW_TITLE, is_graph_view_note};
 use painit_core::suggest::{
     self, Accept as SuggestAcceptKind, LinkFormat, Options as SuggestOptions, Suggestion,
@@ -56,6 +59,7 @@ mod composer_actions;
 mod dialog_actions;
 mod editor_commands;
 mod editor_menu;
+mod git_actions;
 mod graph_actions;
 mod helpers;
 mod hotkeys;
@@ -85,7 +89,7 @@ mod tests;
 use helpers::{
     BookmarkTarget, ExternalKind, TabDirty, add_days, add_minutes, build_file_tree_rows,
     collect_ancestor_folders, collect_preview_notes, collect_text_inputs, ellipsis_label,
-    external_kind, focus_target_for_view, has_markdown_extension, heading_at_line,
+    external_kind, focus_target_for_view, git_time, has_markdown_extension, heading_at_line,
     highlighted_text, is_hidden_vault_path, link_written, local_now, now_millis,
     overlay_focus_target, plugin_panel_epoch_matches, property_icon, prune_plugin_input_maps,
     rank_command_entries, recovery_time, remap_folder_entry, remap_folder_note_id, remap_note_map,
@@ -239,6 +243,15 @@ impl NotePane {
             Self::Plugins => "Plugins",
         }
     }
+}
+
+/// Repository state shown in the Git manager modal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GitRepoView {
+    /// The vault is not inside a Git repository yet.
+    NotRepository,
+    /// The vault shares an initialized repository.
+    Repository(GitStatus),
 }
 
 /// A collapsible group inside a right sidebar pane.
@@ -750,6 +763,7 @@ enum Overlay {
     ConfirmDelete(NoteId),
     ConfirmDeleteFolder(String),
     Recovery,
+    Git,
     Slides,
     Help,
     Diagnostics,
@@ -847,6 +861,7 @@ enum FocusTarget {
     Settings,
     Conflict,
     ConfirmUnsaved,
+    GitCommit,
     FileTree,
     TagList,
     BacklinkList,
@@ -1038,6 +1053,10 @@ enum CoreCommand {
     RandomNote,
     UniqueNote,
     FileRecovery,
+    OpenGit,
+    GitFileHistory,
+    GitInit,
+    GitCommit,
     VaultDiagnostics,
     EncryptCurrentNote,
     EncryptFolder,
@@ -1110,6 +1129,10 @@ fn core_command_for(command: &str) -> Option<CoreCommand> {
         "random-note" => CoreCommand::RandomNote,
         "zk-prefixer" => CoreCommand::UniqueNote,
         "file-recovery:open" => CoreCommand::FileRecovery,
+        "git:open" => CoreCommand::OpenGit,
+        "git:show-file-history" => CoreCommand::GitFileHistory,
+        "git:init" => CoreCommand::GitInit,
+        "git:commit" => CoreCommand::GitCommit,
         "painit:vault-diagnostics" => CoreCommand::VaultDiagnostics,
         "painit:encrypt-note" => CoreCommand::EncryptCurrentNote,
         "painit:encrypt-folder" => CoreCommand::EncryptFolder,
@@ -1327,6 +1350,7 @@ pub struct WorkspaceView {
     vault_replace_input: Entity<TextArea>,
     palette_input: Entity<TextArea>,
     dialog_input: Entity<TextArea>,
+    git_message_input: Entity<TextArea>,
     inline_rename_input: Entity<TextArea>,
     find_input: Entity<TextArea>,
     replace_input: Entity<TextArea>,
@@ -1433,6 +1457,11 @@ pub struct WorkspaceView {
     recovery_entries: Vec<crate::backend::RecoverySnapshot>,
     recovery_selection: usize,
     recovery_preview: String,
+    git_repo: Option<GitRepoView>,
+    git_note: Option<NoteId>,
+    git_history: Vec<GitCommit>,
+    git_history_selection: Option<usize>,
+    git_diff: Option<FileDiff>,
     composer_dont_ask_again: bool,
     popouts: Vec<PopoutWindow>,
     pending_popouts: BTreeMap<NoteId, u64>,
@@ -1571,6 +1600,11 @@ impl WorkspaceView {
             area.set_key_context("DialogInput");
             area
         });
+        let git_message_input = cx.new(|cx| {
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "Commit message", input_colors);
+            area.set_key_context("DialogInput");
+            area
+        });
         let inline_rename_input = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::SingleLine, "", input_colors);
             area.set_key_context("InlineRename");
@@ -1640,6 +1674,14 @@ impl WorkspaceView {
             },
         ));
         subscriptions.push(cx.subscribe(
+            &git_message_input,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
+                if let TextAreaEvent::Submitted { .. } = event {
+                    this.submit_git_commit(cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
             &inline_rename_input,
             |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
                 if let TextAreaEvent::Submitted { content } = event {
@@ -1675,6 +1717,7 @@ impl WorkspaceView {
             vault_replace_input,
             palette_input,
             dialog_input,
+            git_message_input,
             inline_rename_input,
             find_input,
             replace_input,
@@ -1772,6 +1815,11 @@ impl WorkspaceView {
             recovery_entries: Vec::new(),
             recovery_selection: 0,
             recovery_preview: String::new(),
+            git_repo: None,
+            git_note: None,
+            git_history: Vec::new(),
+            git_history_selection: None,
+            git_diff: None,
             composer_dont_ask_again: false,
             popouts: Vec::new(),
             pending_popouts: BTreeMap::new(),

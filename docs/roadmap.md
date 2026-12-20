@@ -2,10 +2,6 @@
 
 Features and work still to come, grouped by area. Remove an entry in the PR that finishes it.
 
-## Git, Integrations & Automation
-
-- Built-in Git manager as a default core plugin, including per-note version history and diffs
-
 ## Plugins & Themes
 
 - Connect Wasm plugins to the real vault (they only see an in-memory copy today)
@@ -37,6 +33,5 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 ## Suggested Order & Dependencies
 
 1. **Linux Release & Stability:** Wayland/X11 manual check.
-2. **Git Access:** Built-in Git manager with per-note history and diffs.
-3. **Plugin Ecosystem (strict order):** Real vault access for Wasm plugins → runtime keymaps/transforms, CSS snippets, and theme browser → settings plugin manager → Plugin SDK, authoring guide, and example plugin once the API is stable.
-4. **Later:** Work through the deferred items in the **Later** section above.
+2. **Plugin Ecosystem (strict order):** Real vault access for Wasm plugins → runtime keymaps/transforms, CSS snippets, and theme browser → settings plugin manager → Plugin SDK, authoring guide, and example plugin once the API is stable.
+3. **Later:** Work through the deferred items in the **Later** section above.

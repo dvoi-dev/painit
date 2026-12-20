@@ -606,6 +606,24 @@ mod tests {
     }
 
     #[test]
+    fn git_commands_belong_to_the_default_core_plugin() {
+        assert_eq!(plugin_of("git:open"), Some("git"));
+        assert_eq!(plugin_of("git:show-file-history"), Some("git"));
+        let registry = CommandRegistry::with_known_ids();
+        assert_eq!(
+            registry
+                .get("git:open")
+                .expect("the Git manager command")
+                .name,
+            "Git: Open Git manager"
+        );
+        let mut disabled = CommandRegistry::with_known_ids();
+        disabled.retain_enabled(|plugin| plugin != "git");
+        assert!(disabled.get("git:open").is_none());
+        assert!(disabled.get("git:show-file-history").is_none());
+    }
+
+    #[test]
     fn overrides_replace_unbind_and_round_trip() {
         let mut registry = CommandRegistry::with_known_ids();
         let text = r#"{"editor:toggle-bold":[{"modifiers":["Mod","Shift"],"key":"B"}],"app:go-back":[],"my-plugin:thing":[{"modifiers":["Alt"],"key":"X"}]}"#;

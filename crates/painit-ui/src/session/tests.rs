@@ -1025,3 +1025,26 @@ fn graph_tab_is_not_an_active_note_and_closes_cleanly() {
     session.close_tab(graph_tab).unwrap();
     assert_eq!(session.workspace().find_tabs_by_note(&graph), Vec::new());
 }
+
+#[test]
+fn git_session_methods_validate_inputs_and_use_the_backend() {
+    use super::test_support::session_with;
+
+    let (backend, mut session) =
+        session_with(&[("alpha.md", "# Alpha\n")], VaultSettings::default());
+    let alpha = NoteId::new("alpha.md").unwrap();
+    assert_eq!(session.git_status().unwrap(), None);
+    assert_eq!(session.git_history(&alpha).unwrap().len(), 0);
+    assert!(matches!(
+        session.git_commit("   "),
+        Err(SessionError::InvalidRequest(_))
+    ));
+    assert!(matches!(session.git_init(), Err(SessionError::Backend(_))));
+
+    let mut empty = Session::new(backend);
+    assert!(matches!(empty.git_status(), Err(SessionError::NoVault)));
+    assert!(matches!(
+        empty.git_commit("Message"),
+        Err(SessionError::NoVault)
+    ));
+}

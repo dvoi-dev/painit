@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use painit_core::PlatformPaths as _;
+use painit_core::git::{FileDiff, GitCommit, GitStatus};
 use painit_core::settings::TrashOption;
 use painit_core::{
     CapabilityGrant, CommandId, ContentDigest, FileFingerprint, IndexCacheSnapshot, NoteContent,
@@ -814,6 +815,40 @@ impl UiBackend for DesktopBackend {
             }),
         }
     }
+
+    fn git_status(&self, root: &Path) -> Result<Option<GitStatus>, BackendError> {
+        painit_platform::git_status(root).map_err(platform_error)
+    }
+
+    fn git_init(&self, root: &Path) -> Result<(), BackendError> {
+        painit_platform::git_init(root).map_err(platform_error)
+    }
+
+    fn git_commit(&self, root: &Path, message: &str) -> Result<GitCommit, BackendError> {
+        painit_platform::git_commit_all(root, message).map_err(platform_error)
+    }
+
+    fn git_file_history(&self, root: &Path, path: &str) -> Result<Vec<GitCommit>, BackendError> {
+        painit_platform::git_file_history(root, path).map_err(platform_error)
+    }
+
+    fn git_file_diff(
+        &self,
+        root: &Path,
+        path: &str,
+        revision: Option<&str>,
+    ) -> Result<FileDiff, BackendError> {
+        painit_platform::git_file_diff(root, path, revision).map_err(platform_error)
+    }
+
+    fn git_file_at_revision(
+        &self,
+        root: &Path,
+        path: &str,
+        revision: &str,
+    ) -> Result<Option<String>, BackendError> {
+        painit_platform::git_file_at_revision(root, path, revision).map_err(platform_error)
+    }
 }
 
 /// Watcher adapter implementing the UI change-feed port.
@@ -863,6 +898,7 @@ fn platform_error(error: PlatformError) -> BackendError {
         },
         PlatformError::WatcherUnavailable { message } => BackendError::Watcher { message },
         PlatformError::Encryption { message } => BackendError::Encryption { message },
+        PlatformError::Git { message } => BackendError::Git { message },
         PlatformError::UnsupportedDesktopFeature { feature } => {
             BackendError::Unsupported { feature }
         }

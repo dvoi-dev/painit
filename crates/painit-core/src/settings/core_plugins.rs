@@ -123,6 +123,12 @@ pub const CORE_PLUGINS: &[CorePlugin] = &[
         default_on: false,
     },
     CorePlugin {
+        id: "git",
+        name: "Git",
+        description: "Track vault changes in Git and browse per-note version history and diffs.",
+        default_on: true,
+    },
+    CorePlugin {
         id: "graph",
         name: "Graph view",
         description: "Visualize the relationships between your notes.",
@@ -291,6 +297,8 @@ mod tests {
             Some(&map),
             &plugin("canvas")
         ));
+        assert!(plugin("git").default_on);
+        assert!(CorePlugins::is_enabled_or_default(None, &plugin("git")));
     }
 
     #[test]
