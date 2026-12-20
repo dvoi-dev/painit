@@ -102,6 +102,8 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Build release binary
+        env:
+          PAINIT_RELEASE_BUILD: "1"
         run: cargo build --locked --release --package painit-app --bin painit
 
       # Same layout as the Arch package (assets/linux/arch/PKGBUILD), so the

@@ -1,6 +1,7 @@
 # Arch Linux package that builds painit from the newest commit on main.
-# There are no release tags yet, so this is a VCS (-git) package; pkgver()
-# derives the version from Cargo.toml plus the commit count and hash.
+# Release tags vX.Y.Z are published by the Release workflow; this is a VCS
+# (-git) package, so pkgver() derives the version from Cargo.toml plus the
+# commit count and hash.
 # The Packaging workflow (.github/workflows/packaging.yml) builds and installs it
 # whenever this file or the files it installs change.
 

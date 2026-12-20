@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/release-next.py."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+SCRIPT_PATH = Path(__file__).with_name("release-next.py")
+SPEC = importlib.util.spec_from_file_location("release_next", SCRIPT_PATH)
+if SPEC is None or SPEC.loader is None:
+    raise RuntimeError("could not load scripts/release-next.py")
+release_next = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = release_next
+SPEC.loader.exec_module(release_next)
+
+Version = release_next.Version
+Commit = release_next.Commit
+
+
+def commit(subject: str, body: str = "", sha: str = "abcdef1234567890") -> Commit:
+    return Commit(sha=sha, subject=subject, body=body)
+
+
+class VersionCalculationTests(unittest.TestCase):
+    def test_feat_bumps_minor(self) -> None:
+        latest = Version(0, 10, 4)
+        decision = release_next.decide_release(
+            latest,
+            [commit("feat(editor): add outline folding"), commit("fix: keep caret")],
+            ["crates/painit-ui/src/editor.rs"],
+        )
+        self.assertIsInstance(decision, release_next.ReleaseDecision)
+        self.assertEqual(decision.version, Version(0, 11, 0))
+        self.assertEqual(decision.bump, "minor")
+
+    def test_fix_bumps_patch(self) -> None:
+        latest = Version(0, 10, 4)
+        decision = release_next.decide_release(
+            latest,
+            [commit("fix(core): avoid indexing hidden files"), commit("perf: speed up scan")],
+            ["crates/painit-core/src/lib.rs"],
+        )
+        self.assertIsInstance(decision, release_next.ReleaseDecision)
+        self.assertEqual(decision.version, Version(0, 10, 5))
+        self.assertEqual(decision.bump, "patch")
+
+    def test_breaking_change_bang_is_refused(self) -> None:
+        with self.assertRaises(release_next.BreakingChangeError):
+            release_next.decide_release(
+                Version(0, 10, 0),
+                [commit("feat(settings)!: rename every key")],
+                ["crates/painit-core/src/settings.rs"],
+            )
+
+    def test_breaking_change_footer_is_refused(self) -> None:
+        with self.assertRaises(release_next.BreakingChangeError):
+            release_next.derive_next_version(
+                Version(0, 10, 0),
+                [commit("feat: rewrite storage", "BREAKING CHANGE: old vault layout is gone")],
+            )
+
+    def test_docs_ci_test_only_is_skipped(self) -> None:
+        decision = release_next.decide_release(
+            Version(0, 10, 0),
+            [commit("docs: update guide"), commit("ci: extend workflow")],
+            [
+                "docs/user/README.md",
+                "README.md",
+                "LICENSE",
+                ".github/workflows/ci.yml",
+                "tests/fixtures/vault/a.md",
+                "crates/painit-ui/src/workspace_view/tests.rs",
+            ],
+        )
+        self.assertIsInstance(decision, release_next.NoRelease)
+        self.assertIn("documentation", decision.reason)
+
+    def test_no_commits_is_up_to_date(self) -> None:
+        decision = release_next.decide_release(Version(0, 10, 0), [], [])
+        self.assertIsInstance(decision, release_next.NoRelease)
+        self.assertIn("no new commits", decision.reason)
+
+    def test_app_change_in_docs_only_commit_is_not_skipped(self) -> None:
+        decision = release_next.decide_release(
+            Version(0, 10, 0),
+            [commit("docs: mention new flag")],
+            ["docs/user/README.md", "crates/painit-app/src/main.rs"],
+        )
+        self.assertIsInstance(decision, release_next.ReleaseDecision)
+        self.assertEqual(decision.bump, "patch")
+
+
+class CargoTomlTests(unittest.TestCase):
+    def test_rewrite_updates_workspace_and_all_painit_dependencies(self) -> None:
+        text = """[workspace]
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.10.0"
+edition = "2024"
+
+[workspace.dependencies]
+painit-core = { version = "0.10.0", path = "crates/painit-core" }
+painit-platform = { version = "0.10.0", path = "crates/painit-platform" }
+painit-plugin-host = { version = "0.10.0", path = "crates/painit-plugin-host" }
+painit-rich = { version = "0.10.0", path = "crates/painit-rich" }
+painit-ui = { version = "0.10.0", path = "crates/painit-ui" }
+serde = "1.0"
+"""
+        updated = release_next.rewrite_cargo_toml(text, Version(0, 10, 0), Version(0, 11, 0))
+        self.assertIn('[workspace.package]\nversion = "0.11.0"', updated)
+        for name in release_next.DEPENDENCY_NAMES:
+            self.assertIn(f'{name} = {{ version = "0.11.0"', updated)
+        self.assertNotIn("0.10.0", updated)
+        self.assertIn('serde = "1.0"', updated)
+
+    def test_rewrite_rejects_a_stale_version(self) -> None:
+        text = """[workspace.package]
+version = "0.9.0"
+
+[workspace.dependencies]
+painit-core = { version = "0.9.0", path = "crates/painit-core" }
+painit-platform = { version = "0.9.0", path = "crates/painit-platform" }
+painit-plugin-host = { version = "0.9.0", path = "crates/painit-plugin-host" }
+painit-rich = { version = "0.9.0", path = "crates/painit-rich" }
+painit-ui = { version = "0.9.0", path = "crates/painit-ui" }
+"""
+        with self.assertRaises(release_next.ReleaseError):
+            release_next.rewrite_cargo_toml(text, Version(0, 10, 0), Version(0, 11, 0))
+
+
+class CargoLockTests(unittest.TestCase):
+    def lock_text(self) -> str:
+        packages = "\n".join(
+            f'[[package]]\nname = "{name}"\nversion = "0.10.0"\ndependencies = []\n'
+            for name in release_next.PACKAGE_NAMES
+        )
+        return (
+            'version = 4\n\n'
+            + packages
+            + '[[package]]\nname = "serde"\nversion = "1.0.200"\n'
+        )
+
+    def test_rewrite_changes_only_workspace_packages(self) -> None:
+        updated = release_next.rewrite_cargo_lock(
+            self.lock_text(), Version(0, 10, 0), Version(0, 11, 0)
+        )
+        self.assertNotIn('version = "0.10.0"', updated)
+        for name in release_next.PACKAGE_NAMES:
+            self.assertIn(f'name = "{name}"\nversion = "0.11.0"', updated)
+        self.assertIn('name = "serde"\nversion = "1.0.200"', updated)
+
+    def test_rewrite_reports_missing_package(self) -> None:
+        text = self.lock_text().replace('name = "painit-rich"\n', 'name = "other"\n')
+        with self.assertRaises(release_next.ReleaseError):
+            release_next.rewrite_cargo_lock(text, Version(0, 10, 0), Version(0, 11, 0))
+
+
+class ChangelogTests(unittest.TestCase):
+    def test_generates_release_section_and_resets_unreleased(self) -> None:
+        changelog = """# Changelog
+
+## [Unreleased]
+
+### Added
+
+- Manual note about a setting.
+
+## [0.10.0] - 2026-12-20
+
+### Added
+
+- Previous release.
+"""
+        commits = [
+            commit("feat(cli): add a query flag", sha="111111111111"),
+            commit("fix(core): stop duplicating links", sha="222222222222"),
+            commit("perf(index): avoid extra scans", sha="333333333333"),
+            commit("chore(release): v0.11.0", sha="444444444444"),
+        ]
+        updated = release_next.update_changelog(
+            changelog, Version(0, 11, 0), "2026-12-21", commits
+        )
+        self.assertIn("## [Unreleased]\n\n## [0.11.0] - 2026-12-21", updated)
+        self.assertIn("- Manual note about a setting.", updated)
+        self.assertIn("### Added\n\n- Manual note about a setting.\n- cli: add a query flag (1111111)", updated)
+        self.assertIn("### Fixed\n\n- core: stop duplicating links (2222222)", updated)
+        self.assertIn("### Performance\n\n- index: avoid extra scans (3333333)", updated)
+        self.assertNotIn("4444444", updated)
+        self.assertIn("## [0.10.0] - 2026-12-20", updated)
+        unreleased = updated.split("## [Unreleased]", 1)[1].split("## [0.11.0]", 1)[0]
+        self.assertEqual(unreleased.strip(), "")
+
+    def test_empty_release_notes_are_refused(self) -> None:
+        changelog = "# Changelog\n\n## [Unreleased]\n\n## [0.10.0] - 2026-12-20\n"
+        with self.assertRaises(release_next.ReleaseError):
+            release_next.update_changelog(changelog, Version(0, 11, 0), "2026-12-21", [])
+
+
+class HelpersTests(unittest.TestCase):
+    def test_parse_log_reads_subject_and_body(self) -> None:
+        output = (
+            "aaaaaaa1111111111111111111111111111111111\x00feat(core): add thing\x00"
+            "body line\x1e\n"
+            "bbbbbbb2222222222222222222222222222222222\x00fix: repair thing\x00\x1e\n"
+        )
+        commits = release_next.parse_log(output)
+        self.assertEqual(len(commits), 2)
+        self.assertEqual(commits[0].subject, "feat(core): add thing")
+        self.assertEqual(commits[0].body, "body line")
+        self.assertEqual(commits[1].kind, "fix")
+
+    def test_repo_slug_parses_common_remotes(self) -> None:
+        self.assertEqual(
+            release_next.repo_slug_from_url("https://github.com/dvoi-dev/painit.git"),
+            "dvoi-dev/painit",
+        )
+        self.assertEqual(
+            release_next.repo_slug_from_url("git@github.com:dvoi-dev/painit.git"),
+            "dvoi-dev/painit",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

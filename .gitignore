@@ -13,6 +13,10 @@ coverage/
 .ohmyrust/
 .ohmyrust-cache/
 
+# Python bytecode from repository scripts
+__pycache__/
+*.pyc
+
 # Note: Cargo.lock is intentionally tracked (painit is a desktop binary application).
 
 # Operating system files
