@@ -13,6 +13,7 @@ pub mod conflict;
 pub mod diagnostics;
 pub mod error;
 pub mod frontmatter;
+pub mod git;
 pub mod graph;
 pub mod highlight;
 pub mod index;
@@ -44,6 +45,10 @@ pub use error::{
     WorkspaceError,
 };
 pub use frontmatter::{Frontmatter, MetadataValue, SplitDocument, parse_yaml, split_document};
+pub use git::{
+    DiffHunk, DiffLine, DiffLineKind, FileDiff, GitChangeKind, GitCommit, GitStatus,
+    GitStatusEntry, diff_text, parse_unified_diff, short_commit_id,
+};
 pub use index::{
     Backlink, CaseSensitivity, IndexedNote, MatchField, NoteSummary, SearchHit, SearchQuery,
     VaultIndex,

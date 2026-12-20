@@ -153,6 +153,21 @@ fn subpaths_resolve_to_heading_and_block_lines() {
 }
 
 #[test]
+fn git_commands_open_the_git_manager_modal() {
+    assert_eq!(core_command_for("git:open"), Some(CoreCommand::OpenGit));
+    assert_eq!(
+        core_command_for("git:show-file-history"),
+        Some(CoreCommand::GitFileHistory)
+    );
+    assert_eq!(core_command_for("git:init"), Some(CoreCommand::GitInit));
+    assert_eq!(core_command_for("git:commit"), Some(CoreCommand::GitCommit));
+    assert_eq!(
+        overlay_focus_target(&Overlay::Git),
+        Some(FocusTarget::Workspace)
+    );
+}
+
+#[test]
 fn fuzzy_matching_prefers_prefix_and_consecutive_runs() {
     assert!(fuzzy_score("sv", "Save Note").is_some());
     let prefix = fuzzy_score("save", "Save Note").unwrap_or(0.0);

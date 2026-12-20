@@ -336,6 +336,18 @@ pub(super) fn recovery_time(created_ms: u64) -> String {
     )
 }
 
+/// Formats a Unix timestamp in seconds for Git history rows.
+pub(super) fn git_time(timestamp: i64) -> String {
+    jiff::Timestamp::from_second(timestamp).map_or_else(
+        |_| timestamp.to_string(),
+        |at| {
+            at.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string()
+        },
+    )
+}
+
 pub(super) fn stamp_from(at: &jiff::civil::DateTime) -> painit_core::templates::Stamp {
     painit_core::templates::Stamp {
         year: i64::from(at.year()),
@@ -869,6 +881,7 @@ pub(super) fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         | Overlay::ConfirmDelete(_)
         | Overlay::ConfirmDeleteFolder(_)
         | Overlay::Recovery
+        | Overlay::Git
         | Overlay::Help
         | Overlay::Diagnostics
         | Overlay::EncryptedFiles

@@ -208,6 +208,10 @@ workspaces:save	Workspaces: Save layout
 workspaces:save-and-load	Workspaces: Save and load another layout
 workspaces:open-modal	Workspaces: Manage workspace layouts
 file-recovery:open	File recovery: Open local history
+git:open	Git: Open Git manager
+git:show-file-history	Git: Show file history
+git:commit	Git: Commit all changes
+git:init	Git: Initialize repository
 publish:view-changes	Publish: Publish changes...
 publish:publish-file	Publish: Publish current file
 publish:open-in-live-site	Publish: Open in live site

@@ -107,6 +107,7 @@ impl WorkspaceView {
             Overlay::ConfirmDelete(note) => self.render_confirm_delete(&note, cx),
             Overlay::ConfirmDeleteFolder(folder) => self.render_confirm_delete_folder(&folder, cx),
             Overlay::Recovery => self.render_recovery(cx),
+            Overlay::Git => self.render_git(cx),
             Overlay::Help => self.render_help(cx),
             Overlay::Diagnostics => self.render_diagnostics(cx),
             Overlay::EncryptedFiles => self.render_encrypted_files(cx),

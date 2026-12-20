@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use painit_core::git::{FileDiff, GitCommit, GitStatus};
 use painit_core::settings::{
     AppConfig, AppearanceConfig, Bookmarks, CorePlugins, DailyNotesConfig, FileRecoveryConfig,
     Hotkeys, TemplatesConfig, Workspaces, ZkPrefixerConfig,
@@ -384,6 +385,12 @@ pub enum BackendError {
     #[error("{message}")]
     InvalidRequest {
         /// Human-readable explanation of the rejected request.
+        message: String,
+    },
+    /// A Git repository operation failed.
+    #[error("{message}")]
+    Git {
+        /// Human-readable explanation of the failure.
         message: String,
     },
 }
@@ -853,6 +860,75 @@ pub trait UiBackend: Send + Sync + 'static {
     ///
     /// Returns [`BackendError`] when the plugin is not a theme or cannot be loaded.
     fn theme_for(&self, id: &PluginId) -> Result<ThemeDefinition, BackendError>;
+
+    /// Returns the Git repository status for a vault, or `None` when the vault
+    /// is not inside a Git repository.
+    ///
+    /// The default keeps test backends working without Git support.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::Git`] when Git cannot be run.
+    fn git_status(&self, _root: &Path) -> Result<Option<GitStatus>, BackendError> {
+        Ok(None)
+    }
+
+    /// Initializes a Git repository in the vault root.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::Git`] when the repository cannot be created.
+    fn git_init(&self, _root: &Path) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported { feature: "Git" })
+    }
+
+    /// Stages every vault change and commits it with `message`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::Git`] when the commit fails.
+    fn git_commit(&self, _root: &Path, _message: &str) -> Result<GitCommit, BackendError> {
+        Err(BackendError::Unsupported { feature: "Git" })
+    }
+
+    /// Lists the commits that changed `path`, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::Git`] when the history cannot be read.
+    fn git_file_history(&self, _root: &Path, _path: &str) -> Result<Vec<GitCommit>, BackendError> {
+        Ok(Vec::new())
+    }
+
+    /// Produces the diff for `path` against the working tree or a commit.
+    ///
+    /// `revision` is `None` for the working tree against `HEAD`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::Git`] when the diff cannot be produced.
+    fn git_file_diff(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _revision: Option<&str>,
+    ) -> Result<FileDiff, BackendError> {
+        Err(BackendError::Unsupported { feature: "Git" })
+    }
+
+    /// Reads `path` as it was at `revision`, when it existed there.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::Git`] when the revision cannot be read.
+    fn git_file_at_revision(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _revision: &str,
+    ) -> Result<Option<String>, BackendError> {
+        Ok(None)
+    }
 }
 
 #[cfg(test)]

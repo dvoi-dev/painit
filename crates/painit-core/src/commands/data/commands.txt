@@ -144,6 +144,10 @@ file-explorer:open
 file-explorer:reveal-active-file
 file-recovery:open
 footnotes:open
+git:commit
+git:init
+git:open
+git:show-file-history
 global-search:open
 graph:animate
 graph:open

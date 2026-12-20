@@ -528,6 +528,20 @@ impl WorkspaceView {
                     this.open_graph(cx);
                 }),
             ))
+            .children(self.session.core_plugin_enabled("git").then(|| {
+                self.rail_button(
+                    "rail-git",
+                    IconName::GitBranch,
+                    if matches!(self.overlay, Overlay::Git) {
+                        TabState::Active
+                    } else {
+                        TabState::Inactive
+                    },
+                    cx.listener(|this, _event, _window, cx| {
+                        this.open_git(cx);
+                    }),
+                )
+            }))
             .child(self.rail_button(
                 "rail-tags",
                 IconName::Hash,

@@ -18,6 +18,7 @@ pub mod desktop_env;
 pub mod encryption;
 pub mod error;
 pub mod fs_vault;
+pub mod git;
 pub mod index_cache;
 pub mod paths;
 pub mod recent_vaults;
@@ -41,6 +42,11 @@ pub use error::PlatformError;
 pub use fs_vault::{
     FileDiagnostic, FileDiagnosticKind, FsVault, ScanReport, VaultLayout, copy_attachment,
     create_folder, delete_folder, read_attachment_text, rename_folder, write_attachment,
+};
+pub use git::{
+    commit_all as git_commit_all, file_at_revision as git_file_at_revision,
+    file_diff as git_file_diff, file_history as git_file_history, init as git_init,
+    status as git_status,
 };
 pub use index_cache::IndexCacheStore;
 pub use paths::PlatformPaths;
