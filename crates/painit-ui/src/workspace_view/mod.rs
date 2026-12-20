@@ -54,6 +54,7 @@ use crate::theme::{
 };
 
 mod attachments;
+mod autosave;
 mod click_actions;
 mod composer_actions;
 mod dialog_actions;
@@ -1356,7 +1357,7 @@ pub struct WorkspaceView {
     replace_input: Entity<TextArea>,
     plugin_inputs: BTreeMap<String, Entity<TextArea>>,
     plugin_subscriptions: BTreeMap<String, Subscription>,
-    _subscriptions: Vec<Subscription>,
+    subscriptions: Vec<Subscription>,
     overlay: Overlay,
     inline_rename: Option<InlineRename>,
     pending_focus: Option<FocusTarget>,
@@ -1417,6 +1418,7 @@ pub struct WorkspaceView {
     palette_cache: PaletteCache,
     sidebar_cache: SidebarCache,
     search_debounce_task: Option<Task<()>>,
+    autosave_task: Option<Task<()>>,
     cache_flush_task: Option<Task<()>>,
     last_flushed_cache_key: Option<IndexCacheKey>,
     resync_state: ResyncState,
@@ -1723,7 +1725,7 @@ impl WorkspaceView {
             replace_input,
             plugin_inputs: BTreeMap::new(),
             plugin_subscriptions: BTreeMap::new(),
-            _subscriptions: subscriptions,
+            subscriptions,
             overlay: Overlay::Welcome,
             inline_rename: None,
             pending_focus: Some(FocusTarget::Welcome),
@@ -1776,6 +1778,7 @@ impl WorkspaceView {
             palette_cache: PaletteCache::default(),
             sidebar_cache: SidebarCache::default(),
             search_debounce_task: None,
+            autosave_task: None,
             cache_flush_task: None,
             last_flushed_cache_key: None,
             resync_state: ResyncState::Idle,

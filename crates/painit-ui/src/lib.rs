@@ -192,21 +192,9 @@ pub fn launch_app_with_startup(
                             view
                         });
                         let close_view = view.clone();
+                        view.update(cx, |view, cx| view.watch_window_focus(window, cx));
                         window.on_window_should_close(cx, move |_window, cx| {
-                            let should_intercept = {
-                                let view = close_view.read(cx);
-                                view.has_unsaved_changes() || view.has_active_conflict()
-                            };
-                            if should_intercept {
-                                close_view.update(cx, WorkspaceView::request_close_window);
-                                false
-                            } else {
-                                close_view.update(cx, |view, cx| {
-                                    view.close_popout_windows(cx);
-                                    view.flush_index_cache_now();
-                                });
-                                true
-                            }
+                            close_view.update(cx, WorkspaceView::request_close_window)
                         });
                         if let Some(path) = initial_vault {
                             view.update(cx, |view, cx| view.open_initial_vault(path, cx));

@@ -112,10 +112,13 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        if self.has_unsaved_changes() {
-            self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::OpenVault(path));
-            self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
-            self.status = "Save changes before switching vaults?".to_owned();
+        if !self.flush_pending_edits(cx) {
+            if self.conflict.is_none() {
+                self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::OpenVault(path));
+                self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
+                self.status = "Save changes before switching vaults?".to_owned();
+            }
+            self.sync_popouts_from_session(cx);
             cx.notify();
             return;
         }
@@ -136,6 +139,7 @@ impl WorkspaceView {
         self.status = format!("Opening {}…", path.display());
         self.overlay = Overlay::None;
         self.inline_rename = None;
+        self.cancel_autosave();
         self.cache_flush_task = None;
         let prev_key = IndexCacheKey::from_vault_key(self.session.cache_key());
         let pending_flush = if self.last_flushed_cache_key == Some(prev_key) {
@@ -197,6 +201,7 @@ impl WorkspaceView {
                 self.created_folders.clear();
                 self.suggest_popover.clear();
                 self.search_debounce_task = None;
+                self.cancel_autosave();
                 self.cache_flush_task = None;
                 self.last_flushed_cache_key =
                     Some(IndexCacheKey::from_vault_key(self.session.cache_key()));
@@ -682,6 +687,9 @@ impl WorkspaceView {
             let modified = self.session.set_note_content(&loaded, content.clone());
             if self.has_open_popout(&loaded) || self.note_open_in_windows(&loaded) {
                 self.sync_popouts_from_session(cx);
+            }
+            if modified {
+                self.schedule_autosave(cx);
             }
             let revision = self.session.note_revision(&loaded);
             let stats_changed = self.status_stats.as_ref().is_none_or(|cached| {

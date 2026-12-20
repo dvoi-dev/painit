@@ -345,6 +345,11 @@ pub struct WorkspaceWindowView {
     focus_editor_pending: bool,
     _subscription: Subscription,
     _picker_subscription: Subscription,
+    #[allow(
+        dead_code,
+        reason = "holds the window activation observer subscription for the view lifetime"
+    )]
+    activation_subscription: Option<Subscription>,
 }
 
 impl std::fmt::Debug for WorkspaceWindowView {
@@ -442,6 +447,7 @@ impl WorkspaceWindowView {
             focus_editor_pending: false,
             _subscription: subscription,
             _picker_subscription: picker_subscription,
+            activation_subscription: None,
         }
     }
 
@@ -1042,6 +1048,12 @@ impl WorkspaceWindowView {
         if self.prompt.is_some() {
             return;
         }
+        if self.flush_window_edits(cx) {
+            self.notify_window_closed(cx);
+            window.remove_window();
+            return;
+        }
+        self.refresh_from_workspace(cx);
         let notes = self.state.closing_unsaved.clone();
         if notes.is_empty() {
             self.notify_window_closed(cx);
@@ -1076,6 +1088,11 @@ impl WorkspaceWindowView {
         if self.prompt.is_some() {
             return false;
         }
+        if self.flush_window_edits(cx) {
+            self.notify_window_closed(cx);
+            return true;
+        }
+        self.refresh_from_workspace(cx);
         let notes = self.state.closing_unsaved.clone();
         if notes.is_empty() {
             self.notify_window_closed(cx);
@@ -1094,6 +1111,52 @@ impl WorkspaceWindowView {
         let _ = self
             .workspace
             .update(cx, |ws, cx| ws.window_closed(key, cx));
+    }
+
+    fn sync_active_editor_to_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.loaded_note.clone() else {
+            return;
+        };
+        self.editor.update(cx, TextArea::commit_preedit);
+        let content = self.editor.read(cx).content().to_owned();
+        let key = self.key;
+        let _ = self.workspace.update(cx, |ws, cx| {
+            ws.window_content_changed(key, &note, content, cx)
+        });
+    }
+
+    fn watch_window_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let subscription = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.flush_on_focus_loss(cx);
+            }
+        });
+        self.activation_subscription = Some(subscription);
+    }
+
+    fn flush_on_focus_loss(&mut self, cx: &mut Context<Self>) {
+        self.sync_active_editor_to_workspace(cx);
+        let _ = self.workspace.update(cx, |ws, cx| {
+            let _clean = ws.flush_pending_edits(cx);
+        });
+        self.refresh_from_workspace(cx);
+        cx.notify();
+    }
+
+    fn flush_window_edits(&mut self, cx: &mut Context<Self>) -> bool {
+        self.sync_active_editor_to_workspace(cx);
+        let mut notes = Vec::new();
+        for tab in self.state.tabs() {
+            if !notes.contains(&tab.note) {
+                notes.push(tab.note.clone());
+            }
+        }
+        let key = self.key;
+        matches!(
+            self.workspace
+                .update(cx, |ws, cx| ws.window_save_notes(key, &notes, cx)),
+            Ok(Ok(()))
+        )
     }
 
     fn cancel_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2311,7 +2374,10 @@ pub(crate) fn open_workspace_window(
                     .update(cx, |view, cx| view.should_close(window, cx))
                     .unwrap_or(true)
             });
-            view.update(cx, |view, cx| view.focus_initial(window, cx));
+            view.update(cx, |view, cx| {
+                view.watch_window_focus(window, cx);
+                view.focus_initial(window, cx);
+            });
             view
         },
     );

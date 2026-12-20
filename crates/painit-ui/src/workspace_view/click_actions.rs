@@ -345,14 +345,14 @@ impl WorkspaceView {
                 }
             }
             UnsavedAction::CloseWindow => {
-                if self.save_all_dirty_notes(cx) {
+                if self.flush_pending_edits(cx) {
                     self.close_popout_windows(cx);
                     self.flush_index_cache_now();
                     window.remove_window();
                 }
             }
             UnsavedAction::OpenVault(path) => {
-                if self.save_all_dirty_notes(cx) {
+                if self.flush_pending_edits(cx) {
                     self.start_open_vault(path, cx);
                 }
             }
@@ -384,33 +384,8 @@ impl WorkspaceView {
             }
         }
         for note in self.session.dirty_notes() {
-            let _snapshotted = self.session.save_recovery_snapshot(&note);
-            match self.session.save_note(&note, SaveMode::CheckConflict) {
-                Ok(SaveOutcome::Saved(_)) => {}
-                Ok(SaveOutcome::Conflict {
-                    path,
-                    kind,
-                    expected,
-                    observed,
-                }) => {
-                    self.queue_conflict(
-                        ConflictNotice {
-                            note,
-                            path,
-                            kind,
-                            expected,
-                            observed,
-                        },
-                        cx,
-                    );
-                    self.sync_popouts_from_session(cx);
-                    return false;
-                }
-                Err(error) => {
-                    self.status = error.to_string();
-                    self.sync_popouts_from_session(cx);
-                    return false;
-                }
+            if !self.save_note_draft(&note, cx) {
+                return false;
             }
         }
         let clean = !self.has_unsaved_changes();
@@ -500,18 +475,31 @@ impl WorkspaceView {
         self.conflict.is_some()
     }
 
-    /// Shows the confirmation dialog before the window is closed.
-    pub fn request_close_window(&mut self, cx: &mut Context<Self>) {
-        if self.block_for_conflict(cx) {
-            return;
+    /// Flushes pending edits and answers whether the window may close now.
+    ///
+    /// When a conflict or write error leaves edits unsaved, the confirmation
+    /// dialog stays available as a fallback.
+    pub fn request_close_window(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.conflict.is_some() {
+            let _ = self.block_for_conflict(cx);
+            return false;
         }
-        if !self.has_unsaved_changes() {
-            return;
+        if self.flush_pending_edits(cx) {
+            self.close_popout_windows(cx);
+            self.flush_index_cache_now();
+            return true;
+        }
+        if self.conflict.is_some() {
+            self.sync_popouts_from_session(cx);
+            cx.notify();
+            return false;
         }
         self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::CloseWindow);
         self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
         self.status = "Save changes before closing?".to_owned();
+        self.sync_popouts_from_session(cx);
         cx.notify();
+        false
     }
 
     pub(super) fn confirm_dialog_clicked(

@@ -27,6 +27,8 @@ Each workspace window edits the same shared draft as the main window and any
 popout:
 
 - edits appear in every other tab or window showing the note;
+- pending edits autosave two seconds after typing stops, and also flush when
+  the window loses focus or closes and when the vault switches;
 - `Ctrl+S` saves the active note through the normal conflict check, and a
   conflict raised from a workspace window opens the conflict prompt in the main
   window;
@@ -49,7 +51,9 @@ popout:
 
 ## Closing
 
-Closing a dirty tab or window asks **Save**, **Discard**, or **Cancel** when
-that note would otherwise lose its only open copy. **Discard** reverts the
-shared draft in every window. Closing the main window or switching vaults
-closes every workspace window after the main window's unsaved-changes prompt.
+Closing a tab or window flushes its pending edits, so it closes without asking
+when the save succeeds. If a conflict or write error leaves a note unsaved and
+that note would otherwise lose its only open copy, closing asks **Save**,
+**Discard**, or **Cancel**. **Discard** reverts the shared draft in every
+window. Closing the main window or switching vaults flushes pending edits and
+closes every workspace window.
