@@ -3,10 +3,16 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import importlib.util
+import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT_PATH = Path(__file__).with_name("release-next.py")
 SPEC = importlib.util.spec_from_file_location("release_next", SCRIPT_PATH)
@@ -222,6 +228,118 @@ class HelpersTests(unittest.TestCase):
             release_next.repo_slug_from_url("git@github.com:dvoi-dev/painit.git"),
             "dvoi-dev/painit",
         )
+
+
+class PublishIdentityTests(unittest.TestCase):
+    """Publishing uses the owner identity even without any ambient Git identity."""
+
+    def git(self, *args: str, cwd: Path | None = None) -> str:
+        assert self.tmp is not None
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": str(self.tmp),
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+        }
+        result = subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return result.stdout.strip()
+
+    def test_publish_creates_annotated_tag_without_ambient_identity(self) -> None:
+        tmp: Path | None = None
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            self.tmp = tmp
+            origin = tmp / "origin.git"
+            work = tmp / "work"
+            self.git("init", "--bare", "--initial-branch=main", str(origin))
+            self.git("init", "--initial-branch=main", str(work))
+            self.git("remote", "add", "origin", str(origin), cwd=work)
+
+            dependencies = "\n".join(
+                f'{name} = {{ version = "0.10.0", path = "crates/{name}" }}'
+                for name in release_next.DEPENDENCY_NAMES
+            )
+            (work / "Cargo.toml").write_text(
+                '[workspace.package]\nversion = "0.10.0"\n\n'
+                f"[workspace.dependencies]\n{dependencies}\n",
+                encoding="utf-8",
+            )
+            packages = "\n".join(
+                f'[[package]]\nname = "{name}"\nversion = "0.10.0"\n'
+                for name in release_next.PACKAGE_NAMES
+            )
+            (work / "Cargo.lock").write_text(f"version = 4\n\n{packages}", encoding="utf-8")
+            (work / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## [Unreleased]\n\n## [0.10.0] - 2026-12-20\n",
+                encoding="utf-8",
+            )
+            setup = [
+                "-c",
+                "user.name=Setup",
+                "-c",
+                "user.email=setup@example.com",
+            ]
+            self.git("add", "-A", cwd=work)
+            self.git(*setup, "commit", "-m", "chore: initial", cwd=work)
+            self.git(*setup, "tag", "-a", "v0.10.0", "-m", "painit 0.10.0", cwd=work)
+            self.git("push", "origin", "main", "v0.10.0", cwd=work)
+
+            (work / "feature.txt").write_text("feature\n", encoding="utf-8")
+            self.git("add", "feature.txt", cwd=work)
+            self.git(*setup, "commit", "-m", "feat(core): add a feature", cwd=work)
+            self.git("push", "origin", "main", cwd=work)
+
+            output = io.StringIO()
+            env = {
+                "PAINIT_RELEASE_HOME": str(tmp / "release-home"),
+                "GIT_CONFIG_GLOBAL": "/dev/null",
+                "GIT_CONFIG_NOSYSTEM": "1",
+            }
+            with (
+                mock.patch.dict(os.environ, env),
+                mock.patch.object(
+                    release_next,
+                    "owner_identity",
+                    return_value=("Owner Name", "owner@example.com"),
+                ),
+                mock.patch.object(
+                    release_next, "ci_state", return_value=("green", "test")
+                ),
+                contextlib.redirect_stdout(output),
+            ):
+                code = release_next.main(["--repo-url", str(origin)])
+
+            self.assertEqual(code, 0, output.getvalue())
+            self.assertEqual(
+                self.git("--git-dir", str(origin), "cat-file", "-t", "v0.11.0"),
+                "tag",
+            )
+            self.assertEqual(
+                self.git("--git-dir", str(origin), "log", "-1", "--format=%s", "main"),
+                "chore(release): v0.11.0",
+            )
+            self.assertIn(
+                "owner@example.com",
+                self.git(
+                    "--git-dir",
+                    str(origin),
+                    "for-each-ref",
+                    "--format=%(taggeremail)",
+                    "refs/tags/v0.11.0",
+                ),
+            )
+            self.assertIn(
+                'version = "0.11.0"',
+                self.git("--git-dir", str(origin), "show", "main:Cargo.toml"),
+            )
 
 
 if __name__ == "__main__":

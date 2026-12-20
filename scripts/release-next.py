@@ -974,7 +974,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"chore(release): {target.tag()}",
                 ],
             )
-            git(worktree, ["tag", "-a", target.tag(), "-m", f"painit {target}"])
+            git(
+                worktree,
+                [
+                    "-c",
+                    f"user.name={name}",
+                    "-c",
+                    f"user.email={email}",
+                    "tag",
+                    "-a",
+                    target.tag(),
+                    "-m",
+                    f"painit {target}",
+                ],
+            )
             git(worktree, ["push", "origin", "HEAD:refs/heads/main"])
             git(worktree, ["push", "origin", f"refs/tags/{target.tag()}"])
             print(f"Released {target.tag()} ({bump})")
