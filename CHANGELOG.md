@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-20
+
 ### Added
 
 - Local CLI and MCP server for AI agents (`painit search`, `backlinks`, `frontmatter`, `bases list|query`, and `painit mcp`), serving structured, read-only answers from the running window's live vault index over the single-instance socket; the CLI prints text or `--json`, the stdio MCP server exposes the same five query tools, and **Settings → General → Local CLI and MCP access** turns the feature off per vault (`cliEnabled` in `.painit/app.json`) ([user guide](docs/user/agent-access.md)).
