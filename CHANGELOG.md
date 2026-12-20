@@ -7,13 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-21
+
 ### Added
 
 - Built-in Git manager core plugin, enabled by default: the Git modal initializes a repository, lists working-tree changes, commits all vault changes with one message, and shows the active note's version history with unified diffs and restore; commands are `git:open`, `git:show-file-history`, `git:commit`, and `git:init` ([user guide](docs/user/git.md)).
+- ui: add Obsidian-style autosave (#171) (7e2bab7)
+- git: add built-in Git manager core plugin (#170) (3ad54bb)
 
 ### Changed
 
 - Obsidian-style autosave: edits save automatically two seconds after typing stops, `Mod+S` stays immediate, and pending edits flush on tab and window close, vault switch, and focus loss.
+
+### Fixed
+
+- scripts: pass owner identity to release tag command (1027aed)
 
 ## [0.10.0] - 2026-12-20
 
