@@ -2,20 +2,6 @@
 
 Features and work still to come, grouped by area. Remove an entry in the PR that finishes it.
 
-## Editor & Live Preview
-
-- Table grid editing in Live Preview (cells, Tab/Shift+Tab, arrows, Enter, auto-growing columns)
-- Typeset inline math in Live Preview
-- Wire HTML-to-Markdown paste conversion (`autoConvertHtml`; `to_markdown` exists but is unused)
-- Paste file-manager copied files and rich HTML via `wl-paste` and `xclip`
-- Plain click on a rendered link in Live Preview follows it
-- Find and replace: regex toggle, match-case toggle, match counter
-- Find and replace: capture group replacement (`$1` to `$9`)
-- Find all that turns every match into a cursor
-- Multiple cursors via Alt+click
-- Render HTML in notes: `<sup>`, `<sub>`, `<small>`, `<details>`, `<pre>`, block elements, `<img>`, tables with `colspan`/`rowspan`/`<caption>`, and the inline `style` subset
-- Obsidian Markdown details: setext headings, any-character task boxes, bare URL and email autolinking, emphasis and backtick edge cases
-
 ## Reading View & Markdown
 
 - Live `.base` embeds

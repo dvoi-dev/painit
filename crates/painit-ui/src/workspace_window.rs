@@ -385,17 +385,21 @@ impl WorkspaceWindowView {
         let options = config.options.clone();
         let editor_options = options.clone();
         let embed_source = config.embed_source.clone();
+        let clipboard = config.clipboard;
         let initial_content = state
             .focused_pane()
             .and_then(|pane| pane.active_content.clone())
             .unwrap_or_default();
-        let editor = cx.new(|cx| {
+        let editor = cx.new(move |cx| {
             let mut area = TextArea::new(cx, InputMode::MultiLine, "", colors);
             area.set_key_context("WindowEditor");
             area.set_theme(theme, cx);
             editor_options.apply(&mut area, cx);
             area.set_font_metrics(px(base), px(base * LINE_HEIGHT_NORMAL), cx);
             area.set_embed_source(embed_source, cx);
+            if let Some(reader) = clipboard {
+                area.set_clipboard_reader(reader);
+            }
             area.load_content_with_generation(initial_content, 1, cx);
             area
         });
@@ -463,6 +467,7 @@ impl WorkspaceWindowView {
         let input_colors = single_line_input_colors(&theme);
         let options = config.options;
         let embed_source = config.embed_source.clone();
+        let clipboard = config.clipboard;
         self.theme = theme;
         self.base_font_size = base;
         self.options = options.clone();
@@ -473,6 +478,9 @@ impl WorkspaceWindowView {
             options.apply(area, cx);
             area.set_font_metrics(px(base), px(base * LINE_HEIGHT_NORMAL), cx);
             area.set_embed_source(embed_source, cx);
+            if let Some(reader) = clipboard {
+                area.set_clipboard_reader(reader);
+            }
         });
         self.picker_input.update(cx, |area, cx| {
             area.set_colors(input_colors, cx);

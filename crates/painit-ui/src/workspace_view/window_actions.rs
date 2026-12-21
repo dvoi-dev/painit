@@ -742,13 +742,27 @@ impl WorkspaceView {
         let target = lines
             .get_mut(index)
             .ok_or_else(|| format!("No line {line} in the note"))?;
-        if let Some(position) = target.find("[ ]") {
-            target.replace_range(position..position + 3, "[x]");
-        } else if let Some(position) = target.find("[x]").or_else(|| target.find("[X]")) {
-            target.replace_range(position..position + 3, "[ ]");
-        } else {
+        let box_at = target.char_indices().find_map(|(index, ch)| {
+            if ch != '[' {
+                return None;
+            }
+            let mut chars = target.get(index + 1..)?.chars();
+            let mark = chars.next()?;
+            if chars.next()? != ']' {
+                return None;
+            }
+            let after = index + 1 + mark.len_utf8() + 1;
+            let followed_by_space = target
+                .get(after..)
+                .and_then(|rest| rest.chars().next())
+                .is_none_or(|ch| matches!(ch, ' ' | '\n'));
+            followed_by_space.then_some((index, mark))
+        });
+        let Some((position, mark)) = box_at else {
             return Ok(());
-        }
+        };
+        let next = if mark == ' ' { "x" } else { " " };
+        target.replace_range(position + 1..position + 1 + mark.len_utf8(), next);
         let updated = lines.concat();
         let modified = self.session.set_note_content(&note, updated);
         self.mark_window_tabs_dirty(&note, DirtyFlag::from(modified));

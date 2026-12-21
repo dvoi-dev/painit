@@ -785,6 +785,44 @@ impl WorkspaceView {
         self.find_next(cx);
     }
 
+    pub(super) fn find_previous_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.find_previous(cx);
+    }
+
+    pub(super) fn find_all_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.find_all(cx);
+    }
+
+    pub(super) fn toggle_find_regex_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.find_regex = !self.find_regex;
+        cx.notify();
+    }
+
+    pub(super) fn toggle_find_case_clicked(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.find_case_sensitive = !self.find_case_sensitive;
+        cx.notify();
+    }
+
     pub(super) fn replace_one_clicked(
         &mut self,
         _: &ClickEvent,

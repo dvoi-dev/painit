@@ -518,29 +518,51 @@ fn table_height(source: &str, width: f32, font_size: f32) -> Pixels {
     const CHAR_WIDTH: f32 = 0.6;
 
     let lines: Vec<&str> = source.split('\n').collect();
+    let rows: Vec<Vec<String>> = lines
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != 1)
+        .map(|(_, line)| preview::split_table_row(line))
+        .collect();
     let columns = lines
         .get(1)
         .map_or(1, |line| preview::split_table_row(line).len())
         .max(1);
+    let mut chars = vec![0_usize; columns];
+    for row in &rows {
+        for (column, cell) in row.iter().enumerate().take(columns) {
+            if let Some(width) = chars.get_mut(column) {
+                *width = (*width).max(cell.chars().count());
+            }
+        }
+    }
+    let basis: Vec<f32> = chars
+        .iter()
+        .map(|&width| preview::render::table_basis_width(width, font_size))
+        .collect();
     let borders = BORDER.mul_add(columns.saturating_sub(1) as f32, BORDER * 2.0);
-    let column_width = ((width - borders) / columns as f32).max(MIN_CELL_WIDTH);
-    let cell_width = CELL_PAD_X.mul_add(-2.0, column_width).max(1.0);
+    let widths = preview::render::table_flex_widths(&basis, (width - borders).max(0.0));
     let line_height = font_size * LINE_HEIGHT_NORMAL;
 
     let mut height = BORDER.mul_add(2.0, MARGIN_Y * 2.0);
-    for (index, line) in lines.iter().enumerate() {
-        if index == 1 {
-            // The delimiter row is not drawn.
-            continue;
-        }
-        let wrapped = preview::split_table_row(line)
+    for (index, row) in rows.iter().enumerate() {
+        let wrapped = row
             .iter()
             .take(columns)
-            .map(|cell| wrapped_lines(cell, cell_width, font_size, CHAR_WIDTH))
+            .enumerate()
+            .map(|(column, cell)| {
+                let column_width = widths
+                    .get(column)
+                    .copied()
+                    .unwrap_or(MIN_CELL_WIDTH)
+                    .max(MIN_CELL_WIDTH);
+                let cell_width = CELL_PAD_X.mul_add(-2.0, column_width).max(1.0);
+                wrapped_lines(cell, cell_width, font_size, CHAR_WIDTH)
+            })
             .max()
             .unwrap_or(0);
         height += (wrapped as f32).mul_add(line_height, CELL_PAD_Y * 2.0);
-        if index > 1 {
+        if index > 0 {
             // Body rows draw `border_t_1`.
             height += BORDER;
         }

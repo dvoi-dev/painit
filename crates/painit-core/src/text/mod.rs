@@ -13,6 +13,7 @@
 //! every path from a keystroke to the bytes of a note is testable headlessly.
 
 pub mod buffer;
+pub mod find;
 pub mod format;
 pub mod lists;
 pub mod pair;
@@ -25,6 +26,10 @@ pub use buffer::{
     Cursor, Cursors, EditKind, FileText, MAX_UNDO_BYTES, MAX_UNDO_STEPS, Sel, TextBuffer,
     TextHistory, char_class, next_grapheme_boundary, prev_grapheme_boundary,
 };
+pub use find::{
+    FindError, FindOptions, MAX_FIND_MATCHES, expand_replacement, find_matches, replace_edits,
+    replace_matches, replace_one_match,
+};
 pub use format::{BlockInsert, LineDirection, LinePrefix, LinkSyntax, Toggle};
 pub use lists::{
     Continuation, IndentStyle, Marker, Prefix, SmartLists, continuation, indent_point, indent_unit,
@@ -32,6 +37,8 @@ pub use lists::{
 };
 pub use pair::{Act, CloserOrigin, Pairing, TypedOutcome};
 pub use plan::{IndentDirection, IndentSettings, indent_plan, newline_plan, shifted};
-pub use table::{Alignment, Axis, Table, TableAt, TableCommand, TableEdit};
+pub use table::{
+    Alignment, Axis, CellStep, Table, TableAt, TableCommand, TableEdit, cell_bounds, cell_step,
+};
 pub use vim::{Host, Key, Mode, NoClipboard, Outcome, View, Vim};
 pub use writing::{READING_WORDS_PER_MINUTE, TextStatistics, paragraph_lines, statistics};

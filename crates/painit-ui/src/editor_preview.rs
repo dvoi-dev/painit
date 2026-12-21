@@ -81,6 +81,8 @@ pub struct PreviewStyle {
     pub strike: bool,
     /// Inline code or inline math.
     pub code: bool,
+    /// Inline math rendered over a placeholder, with the TeX source hidden.
+    pub math: bool,
     /// `==highlight==`, with its optional leading colour emoji.
     pub highlight: Option<HighlightColor>,
     /// `[text](url)`, `[[target|alias]]`, or `<url>`.
@@ -118,6 +120,10 @@ impl PreviewStyle {
 
     fn code(self) -> Self {
         Self { code: true, ..self }
+    }
+
+    fn math(self) -> Self {
+        Self { math: true, ..self }
     }
 
     fn link(self) -> Self {
@@ -160,6 +166,17 @@ pub struct PreviewSpan {
     pub style: PreviewStyle,
 }
 
+/// One inline formula of a [`PreviewLine`], in display bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewMath {
+    /// Display byte where the TeX source starts.
+    pub start: usize,
+    /// Display byte after the TeX source.
+    pub end: usize,
+    /// TeX source without its `$` delimiters.
+    pub tex: String,
+}
+
 /// The text the editor draws for one source line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewLine {
@@ -183,6 +200,8 @@ pub struct PreviewLine {
     pub task: Option<TaskMark>,
     /// Links in display order, for following one from the editor.
     pub links: Vec<PreviewLink>,
+    /// Inline formulas hidden behind their typeset glyphs.
+    pub math: Vec<PreviewMath>,
 }
 
 /// The checkbox of a rendered task item.
@@ -230,7 +249,111 @@ impl PreviewLine {
             rule: false,
             task: None,
             links: Vec::new(),
+            math: Vec::new(),
         }
+    }
+
+    /// Replaces one display range with `replacement`, keeping the source map,
+    /// spans, and links consistent. Inline math uses this to put a measured
+    /// placeholder under the typeset formula.
+    pub(crate) fn replace_display(
+        &mut self,
+        range: Range<usize>,
+        replacement: &str,
+        style: PreviewStyle,
+    ) {
+        let start = range.start.min(self.text.len());
+        let end = range.end.min(self.text.len()).max(start);
+        let old_len = end.saturating_sub(start);
+        let new_len = replacement.len();
+        let delta = isize::try_from(new_len)
+            .unwrap_or(isize::MAX)
+            .saturating_sub(isize::try_from(old_len).unwrap_or(isize::MAX));
+        let source_start = self.source_cols.get(start).copied().unwrap_or(0);
+        let source_end = self.source_cols.get(end).copied().unwrap_or(source_start);
+        let mut text = String::with_capacity(
+            self.text
+                .len()
+                .saturating_sub(old_len)
+                .saturating_add(new_len),
+        );
+        text.push_str(self.text.get(..start).unwrap_or_default());
+        text.push_str(replacement);
+        text.push_str(self.text.get(end..).unwrap_or_default());
+        self.text = text;
+        let mut cols = Vec::with_capacity(self.text.len().saturating_add(1));
+        cols.extend_from_slice(self.source_cols.get(..start).unwrap_or_default());
+        cols.extend(std::iter::repeat_n(source_start, new_len));
+        cols.push(source_end);
+        if let Some(rest) = self.source_cols.get(end.saturating_add(1)..) {
+            cols.extend_from_slice(rest);
+        }
+        self.source_cols = cols;
+        let mut spans: Vec<PreviewSpan> = Vec::with_capacity(self.spans.len().saturating_add(1));
+        let push = |spans: &mut Vec<PreviewSpan>, len: usize, style: PreviewStyle| {
+            if len == 0 {
+                return;
+            }
+            if let Some(last) = spans.last_mut()
+                && last.style == style
+            {
+                last.len = last.len.saturating_add(len);
+            } else {
+                spans.push(PreviewSpan { len, style });
+            }
+        };
+        let mut inserted = new_len == 0;
+        let mut cursor: usize = 0;
+        for span in &self.spans {
+            let span_start = cursor;
+            let span_end = cursor.saturating_add(span.len);
+            cursor = span_end;
+            if span_end <= start {
+                push(&mut spans, span.len, span.style);
+                continue;
+            }
+            if span_start >= end {
+                if !inserted {
+                    push(&mut spans, new_len, style);
+                    inserted = true;
+                }
+                push(&mut spans, span.len, span.style);
+                continue;
+            }
+            if span_start < start {
+                push(&mut spans, start.saturating_sub(span_start), span.style);
+            }
+            if !inserted {
+                push(&mut spans, new_len, style);
+                inserted = true;
+            }
+            if span_end > end {
+                push(&mut spans, span_end.saturating_sub(end), span.style);
+            }
+        }
+        if !inserted {
+            push(&mut spans, new_len, style);
+        }
+        self.spans = spans;
+        for link in &mut self.links {
+            if link.end <= start {
+                continue;
+            }
+            if link.start >= end {
+                link.start = link.start.saturating_add_signed(delta);
+                link.end = link.end.saturating_add_signed(delta);
+            } else if link.start < start && link.end > end {
+                link.end = start
+                    .saturating_add(new_len)
+                    .saturating_add(link.end.saturating_sub(end));
+            } else if link.start < start {
+                link.end = start;
+            } else {
+                link.start = start.saturating_add(new_len);
+                link.end = link.start;
+            }
+        }
+        self.links.retain(|link| link.start < link.end);
     }
 
     /// Maps a source byte column to the display byte at or after it.
@@ -341,6 +464,8 @@ pub enum LineKind {
     Code,
     /// The closing line of a fenced block.
     CodeClose,
+    /// The `===` or `---` underline of a setext heading.
+    SetextUnderline,
 }
 
 impl LineKind {
@@ -369,6 +494,8 @@ pub struct LineContext {
     pub block: Option<(usize, usize)>,
     /// Highlighted tokens, for a code line.
     pub syntax: Rc<[SyntaxSpan]>,
+    /// Setext heading level (`1` for `===`, `2` for `---`), `0` otherwise.
+    pub setext: u8,
 }
 
 /// Classifies every line of `content`.
@@ -400,6 +527,17 @@ pub fn line_contexts(content: &str) -> Vec<LineContext> {
             }
             after_paragraph = false;
             index = end.saturating_add(1);
+            continue;
+        }
+        if after_paragraph
+            && index > 0
+            && contexts[index.saturating_sub(1)].kind == LineKind::Text
+            && let Some(level) = setext_underline(trimmed)
+        {
+            contexts[index].kind = LineKind::SetextUnderline;
+            contexts[index.saturating_sub(1)].setext = level;
+            after_paragraph = false;
+            index = index.saturating_add(1);
             continue;
         }
         // `---` right below a paragraph underlines a heading instead.
@@ -500,6 +638,16 @@ fn fence_end(lines: &[&str], start: usize, marker: char, run: usize) -> usize {
         .map_or(lines.len() - 1, |offset| start + 1 + offset)
 }
 
+fn setext_underline(line: &str) -> Option<u8> {
+    let first = line.chars().next()?;
+    let level = match first {
+        '=' => 1,
+        '-' => 2,
+        _ => return None,
+    };
+    (!line.is_empty() && line.chars().all(|ch| ch == first)).then_some(level)
+}
+
 fn is_rule(line: &str) -> bool {
     let Some(marker) = line
         .chars()
@@ -539,7 +687,18 @@ pub fn preview_line(source: &str, context: &LineContext, request: PreviewRequest
         ..Build::default()
     };
     match context.kind {
-        LineKind::Text => render_line(&mut build, source),
+        LineKind::Text => {
+            if context.setext > 0 {
+                render_heading(&mut build, source, context.setext, 0);
+            } else {
+                render_line(&mut build, source);
+            }
+        }
+        LineKind::SetextUnderline => {
+            if build.reveal.is_some() {
+                build.push_source(source, 0, PreviewStyle::default().dim());
+            }
+        }
         LineKind::Rule => {
             if build.reveal.is_some() {
                 build.push_source(source, 0, PreviewStyle::default().dim());
@@ -576,6 +735,7 @@ struct Build {
     rule: bool,
     task: Option<TaskMark>,
     links: Vec<PreviewLink>,
+    math: Vec<PreviewMath>,
 }
 
 impl Build {
@@ -643,6 +803,16 @@ impl Build {
         });
     }
 
+    fn push_math(&mut self, tex: &str, source_start: usize, style: PreviewStyle) {
+        let start = self.text.len();
+        self.push_str(tex, source_start, style);
+        self.math.push(PreviewMath {
+            start,
+            end: self.text.len(),
+            tex: tex.to_owned(),
+        });
+    }
+
     fn finish(mut self, source_len: usize) -> PreviewLine {
         self.source_cols.push(source_len);
         let mut spans = Vec::new();
@@ -672,6 +842,7 @@ impl Build {
             rule: self.rule,
             task: self.task,
             links: self.links,
+            math: self.math,
         }
     }
 }
@@ -859,18 +1030,17 @@ fn list_marker(text: &str) -> Option<(usize, Option<char>)> {
     None
 }
 
-/// Task checkbox and the byte length of `[ ]` or `[x]`.
+/// Task checkbox and the byte length of `[ ]`, `[x]`, or a custom box.
 fn task_marker(text: &str) -> Option<(bool, usize)> {
-    let bytes = text.as_bytes();
-    if bytes.len() < 3 || bytes[0] != b'[' || bytes[2] != b']' {
+    let mut chars = text.chars();
+    if chars.next()? != '[' {
         return None;
     }
-    let checked = match bytes[1] {
-        b' ' => false,
-        b'x' | b'X' => true,
-        _ => return None,
-    };
-    Some((checked, 3))
+    let mark = chars.next()?;
+    if chars.next()? != ']' {
+        return None;
+    }
+    Some((matches!(mark, 'x' | 'X'), mark.len_utf8() + 2))
 }
 
 fn scan_segment(build: &mut Build, segment: &str, base: usize, style: PreviewStyle) {
@@ -924,7 +1094,11 @@ fn scan_verbatim(
         && !rest[..=close].ends_with(char::is_whitespace)
         && !rest[close + 2..].starts_with(|next: char| next.is_ascii_digit())
     {
-        wrap_verbatim(build, rest, source, (1, 1 + close), style.code());
+        if build.touches(source, source + close + 2) {
+            wrap_verbatim(build, rest, source, (1, 1 + close), style.code());
+        } else {
+            build.push_math(&rest[1..=close], source + 1, style.math());
+        }
         return Some(close + 2);
     }
     if rest.starts_with('\\')
@@ -1010,7 +1184,9 @@ fn scan_link(build: &mut Build, rest: &str, source: usize, style: PreviewStyle) 
             if revealed {
                 build.push_str("<", source, dim);
             }
-            build.push_link(inner, source + 1, inner, style);
+            let mailto = (!inner.starts_with("mailto:") && inner.contains('@'))
+                .then(|| format!("mailto:{inner}"));
+            build.push_link(inner, source + 1, mailto.as_deref().unwrap_or(inner), style);
             if revealed {
                 build.push_str(">", source + close, dim);
             }
@@ -1145,12 +1321,51 @@ fn scan_word(
         build.push_link(url, base + position, url, style);
         return Some(url.len());
     }
+    if let Some(len) = bare_email_len(rest) {
+        let email = &rest[..len];
+        let target = format!("mailto:{email}");
+        build.push_link(email, base + position, &target, style);
+        return Some(len);
+    }
     if rest.starts_with('#') {
         let len = tag_len(rest)?;
         build.push_str(&rest[..len], base + position, style.tag());
         return Some(len);
     }
     None
+}
+
+fn bare_email_len(text: &str) -> Option<usize> {
+    let mut len: usize = 0;
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '%' | '+' | '-') {
+            len = len.saturating_add(ch.len_utf8());
+        } else {
+            break;
+        }
+    }
+    if len == 0 || !text.get(len..).is_some_and(|rest| rest.starts_with('@')) {
+        return None;
+    }
+    let domain_start = len + 1;
+    let mut end = domain_start;
+    for ch in text.get(domain_start..).unwrap_or_default().chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-') {
+            end = end.saturating_add(ch.len_utf8());
+        } else {
+            break;
+        }
+    }
+    let domain = text.get(domain_start..end)?;
+    if domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !domain.ends_with('-')
+    {
+        Some(end)
+    } else {
+        None
+    }
 }
 
 fn comment_len(text: &str) -> Option<usize> {
@@ -1316,7 +1531,9 @@ mod tests {
 
     #[test]
     fn contexts_classify_properties_fences_and_rules() {
-        use LineKind::{Code, CodeClose, CodeOpen, Properties, PropertiesFence, Rule, Text};
+        use LineKind::{
+            Code, CodeClose, CodeOpen, Properties, PropertiesFence, Rule, SetextUnderline, Text,
+        };
         assert_eq!(
             kinds("---\ntags: [a]\n---\n\n---\ntext\n---"),
             vec![
@@ -1326,7 +1543,7 @@ mod tests {
                 Text,
                 Rule,
                 Text,
-                Text
+                SetextUnderline
             ]
         );
         assert_eq!(
@@ -1382,7 +1599,8 @@ mod tests {
         assert_eq!(url.text, "go https://example.com/a_b_c.");
         assert_eq!(url.links[0].target, "https://example.com/a_b_c");
         assert!(!display("$5 and $10").style_at(0).code);
-        assert!(display("$x$").style_at(0).code);
+        assert!(display("$x$").style_at(0).math);
+        assert_eq!(display("$x$").math.len(), 1);
         assert!(!display("issue #12").style_at(6).tag);
     }
 
@@ -1521,6 +1739,46 @@ mod tests {
         assert_eq!(line.text, "Heading \u{2026}");
         assert_eq!(line.source_cols.len(), before.saturating_add(4));
         assert_eq!(line.display_index(9), 7);
+    }
+
+    #[test]
+    fn setext_headings_render_without_the_underline() {
+        let contexts = line_contexts("Title\n===\n\nSub\n---");
+        assert_eq!(contexts[0].setext, 1);
+        assert_eq!(contexts[1].kind, LineKind::SetextUnderline);
+        let title = preview_line("Title", &contexts[0], PreviewRequest::Live);
+        assert_eq!(title.text, "Title");
+        assert_eq!(title.heading, 1);
+        let underline = preview_line("===", &contexts[1], PreviewRequest::Live);
+        assert_eq!(underline.text, "");
+        assert_eq!(contexts[3].setext, 2);
+        assert_eq!(
+            preview_line("Sub", &contexts[3], PreviewRequest::Live).heading,
+            2
+        );
+    }
+
+    #[test]
+    fn custom_task_boxes_and_email_links_render() {
+        let contexts = line_contexts("- [?] ask mail a@b.com");
+        let line = preview_line("- [?] ask mail a@b.com", &contexts[0], PreviewRequest::Live);
+        assert!(line.task.is_some());
+        assert_eq!(line.links[0].target, "mailto:a@b.com");
+    }
+
+    #[test]
+    fn math_is_marked_without_its_delimiters() {
+        let line = display("a $x + 1$ b");
+        assert_eq!(line.text, "a x + 1 b");
+        assert_eq!(line.math.len(), 1);
+        let math = &line.math[0];
+        assert_eq!(math.tex, "x + 1");
+        assert_eq!(&line.text[math.start..math.end], "x + 1");
+        assert!(line.style_at(math.start).math);
+
+        let active = at("a $x + 1$ b", 4);
+        assert_eq!(active.math, Vec::<PreviewMath>::new());
+        assert_eq!(active.text, "a $x + 1$ b");
     }
 
     #[test]

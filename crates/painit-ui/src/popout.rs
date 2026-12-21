@@ -7,6 +7,7 @@
 //! main window. Closing a dirty popout asks before discarding.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent,
@@ -61,6 +62,8 @@ pub(crate) struct PopoutEditorConfig {
     pub(crate) options: EditorOptions,
     /// Vault-backed resolver for Live Preview embeds.
     pub(crate) embed_source: Option<Rc<dyn EmbedResolver>>,
+    /// Reads the clipboard formats GPUI does not expose.
+    pub(crate) clipboard: Option<Arc<dyn Fn() -> crate::backend::NativeClipboard + Send + Sync>>,
 }
 
 impl std::fmt::Debug for PopoutEditorConfig {
@@ -70,6 +73,7 @@ impl std::fmt::Debug for PopoutEditorConfig {
             .field("base_font_size", &self.base_font_size)
             .field("options", &self.options)
             .field("has_embed_source", &self.embed_source.is_some())
+            .field("has_clipboard", &self.clipboard.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -330,14 +334,18 @@ impl PopoutView {
         let base = config.base_font_size;
         let options = config.options.clone();
         let embed_source = config.embed_source.clone();
+        let clipboard = config.clipboard.clone();
         let initial_content = content.clone();
-        let editor = cx.new(|cx| {
+        let editor = cx.new(move |cx| {
             let mut area = TextArea::new(cx, InputMode::MultiLine, "", colors);
             area.set_key_context("PopoutEditor");
             area.set_theme(theme, cx);
             options.apply(&mut area, cx);
             area.set_font_metrics(px(base), px(base * LINE_HEIGHT_NORMAL), cx);
             area.set_embed_source(embed_source, cx);
+            if let Some(reader) = clipboard {
+                area.set_clipboard_reader(reader);
+            }
             area.load_content_with_generation(initial_content, 1, cx);
             area
         });
@@ -380,6 +388,7 @@ impl PopoutView {
         let colors = TextAreaColors::from_theme(&theme);
         let options = config.options;
         let embed_source = config.embed_source;
+        let clipboard = config.clipboard;
         self.theme = theme;
         self.editor.update(cx, |area, cx| {
             area.set_colors(colors, cx);
@@ -387,6 +396,9 @@ impl PopoutView {
             options.apply(area, cx);
             area.set_font_metrics(px(base), px(base * LINE_HEIGHT_NORMAL), cx);
             area.set_embed_source(embed_source, cx);
+            if let Some(reader) = clipboard {
+                area.set_clipboard_reader(reader);
+            }
         });
         cx.notify();
     }

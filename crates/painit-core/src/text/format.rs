@@ -228,14 +228,17 @@ fn remove_checkbox(p: &lists::Prefix) -> Option<(Range<usize>, String)> {
     p.task.clone().map(|task| (task, String::new()))
 }
 
-/// The edit that writes `[x]` or `[ ]` over a line's checkbox.
-fn set_checkbox(p: &lists::Prefix, state: BoxState) -> Option<(Range<usize>, String)> {
+/// The edit that writes `[x]` or `[ ]` over a line's checkbox, keeping the
+/// trailing space that follows the brackets.
+fn set_checkbox(lt: &str, p: &lists::Prefix, state: BoxState) -> Option<(Range<usize>, String)> {
     let task = p.task.clone()?;
+    let close = lt.get(task.start..)?.find(']')?;
+    let range = task.start..task.start.saturating_add(close).saturating_add(1);
     let with = match state {
         BoxState::Checked => "[x]",
         BoxState::Open => "[ ]",
     };
-    Some((task.start..task.start + 3, with.to_string()))
+    Some((range, with.to_string()))
 }
 
 /// What `editor:toggle-checklist-status` (Mod+L) writes on `lines`
@@ -261,8 +264,8 @@ pub fn checklist_plan(
         let p = lists::parse_prefix(lt);
         let edit = match list_state(lt, &p) {
             ListState::Plain | ListState::Bullet => Some(add_checkbox(lt, &p)),
-            ListState::Open => set_checkbox(&p, BoxState::Checked),
-            ListState::Checked => set_checkbox(&p, BoxState::Open),
+            ListState::Open => set_checkbox(lt, &p, BoxState::Checked),
+            ListState::Checked => set_checkbox(lt, &p, BoxState::Open),
         };
         return edit.map_or_else(Vec::new, |edit| vec![at(l, edit)]);
     }
@@ -283,6 +286,7 @@ pub fn checklist_plan(
         .filter_map(|((l, lt, p), state)| {
             let edit = if all {
                 set_checkbox(
+                    lt,
                     p,
                     if all_checked {
                         BoxState::Open
@@ -335,7 +339,7 @@ pub fn cycle_checklist_plan(
                 (true, ListState::Bullet) => return None,
                 (true, _) | (false, ListState::Checked) => remove_checkbox(p),
                 (false, ListState::Bullet) => Some(add_checkbox(lt, p)),
-                (false, ListState::Open) => set_checkbox(p, BoxState::Checked),
+                (false, ListState::Open) => set_checkbox(lt, p, BoxState::Checked),
             };
             edit.map(|edit| at(*l, edit))
         })
@@ -1040,6 +1044,7 @@ mod tests {
         assert_eq!(one("- [x] done"), "- [ ] done");
         assert_eq!(one("- [?] q"), "- [ ] q");
         assert_eq!(one("- [-] dash"), "- [ ] dash");
+        assert_eq!(one("- [é] accent"), "- [ ] accent");
         assert_eq!(one("* star"), "* [ ] star");
     }
 

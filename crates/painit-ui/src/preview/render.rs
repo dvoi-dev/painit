@@ -285,6 +285,32 @@ fn render_blocks(blocks: &[MarkdownBlock], ctx: &RenderCtx<'_>) -> AnyElement {
                 .children(items.iter().map(|item| render_list_item(item, ctx)))
                 .into_any_element(),
             MarkdownBlock::Paragraph { inlines } => render_paragraph(inlines, None, ctx),
+            MarkdownBlock::Details {
+                open,
+                summary,
+                blocks,
+            } => {
+                let key = details_fold_key(summary, blocks);
+                let folded = ctx
+                    .folds
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .contains(&key);
+                let collapsed = folded ^ !*open;
+                let marker = if collapsed { "▸" } else { "▾" };
+                let body = (!collapsed).then_some(blocks.as_slice());
+                render_html_details(marker, summary, body, key, ctx)
+            }
+            MarkdownBlock::Preformatted { text } => render_preformatted(text, ctx),
+            MarkdownBlock::HtmlTable { caption, rows } => {
+                render_html_table(caption.as_deref(), rows, ctx)
+            }
+            MarkdownBlock::HtmlBlock { blocks } => div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(render_blocks(blocks, &ctx.nested()))
+                .into_any_element(),
         };
         elements.push(element);
     }
@@ -450,6 +476,32 @@ fn render_table(
     ctx: &RenderCtx<'_>,
 ) -> AnyElement {
     let theme = ctx.theme;
+    let columns = header
+        .len()
+        .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+    let mut widths = vec![0_usize; columns];
+    for (index, cell) in header.iter().enumerate() {
+        if let Some(width) = widths.get_mut(index) {
+            *width = (*width).max(super::inlines_text(cell).chars().count());
+        }
+    }
+    for row in rows {
+        for (index, cell) in row.iter().enumerate() {
+            if let Some(width) = widths.get_mut(index) {
+                *width = (*width).max(super::inlines_text(cell).chars().count());
+            }
+        }
+    }
+    let bases: Vec<gpui::Pixels> = widths
+        .iter()
+        .map(|&chars| px(table_basis_width(chars, ctx.body_size)))
+        .collect();
+    let basis_at = |index: usize| {
+        bases
+            .get(index)
+            .copied()
+            .unwrap_or(px(TABLE_MIN_CELL_WIDTH))
+    };
     let mut table = div()
         .w_full()
         .flex()
@@ -477,6 +529,7 @@ fn render_table(
                     cell,
                     alignments.get(ix).copied().unwrap_or(TableAlignment::None),
                     edge,
+                    basis_at(ix),
                     ctx,
                 )
             })),
@@ -503,6 +556,7 @@ fn render_table(
                 cell,
                 alignments.get(ix).copied().unwrap_or(TableAlignment::None),
                 edge,
+                basis_at(ix),
                 ctx,
             )
         })));
@@ -510,16 +564,58 @@ fn render_table(
     table.into_any_element()
 }
 
+/// Narrowest a rendered table cell may be.
+const TABLE_MIN_CELL_WIDTH: f32 = 60.0;
+
+/// The content width a table column asks for, so long cells grow their
+/// column instead of wrapping at an even split.
+pub(crate) fn table_basis_width(chars: usize, font_size: f32) -> f32 {
+    const CHAR_WIDTH: f32 = 0.6;
+    const CELL_PAD_X: f32 = 20.0;
+    const MAX_CELL_WIDTH: f32 = 420.0;
+    let chars = f32::from(u16::try_from(chars).unwrap_or(u16::MAX));
+    (chars * font_size)
+        .mul_add(CHAR_WIDTH, CELL_PAD_X)
+        .clamp(TABLE_MIN_CELL_WIDTH, MAX_CELL_WIDTH)
+}
+
+/// The width each column gets from its content basis in `available` pixels:
+/// spare room grows every column equally, while a narrow table shrinks the
+/// longer columns first down to the minimum cell width.
+pub(crate) fn table_flex_widths(basis: &[f32], available: f32) -> Vec<f32> {
+    let total: f32 = basis.iter().sum();
+    let count = f32::from(u16::try_from(basis.len()).unwrap_or(u16::MAX)).max(1.0);
+    let available = available.max(0.0);
+    if total <= available {
+        let extra = (available - total) / count;
+        return basis
+            .iter()
+            .map(|width| (*width + extra).max(TABLE_MIN_CELL_WIDTH))
+            .collect();
+    }
+    if total <= 0.0 {
+        return vec![TABLE_MIN_CELL_WIDTH; basis.len()];
+    }
+    let scale = available / total;
+    basis
+        .iter()
+        .map(|width| (width * scale).max(TABLE_MIN_CELL_WIDTH))
+        .collect()
+}
+
 fn table_cell(
     inlines: &[InlineSpan],
     alignment: TableAlignment,
     edge: ColumnEdge,
+    basis: gpui::Pixels,
     ctx: &RenderCtx<'_>,
 ) -> AnyElement {
     let theme = ctx.theme;
     let mut cell = div()
-        .flex_1()
-        .min_w(px(60.0))
+        .flex_grow(1.0)
+        .flex_shrink(1.0)
+        .flex_basis(basis)
+        .min_w(px(TABLE_MIN_CELL_WIDTH))
         .overflow_hidden()
         .px(px(10.0))
         .py(px(6.0))
@@ -539,6 +635,271 @@ fn table_cell(
         cell = cell.border_r_1().border_color(theme.border);
     }
     cell.into_any_element()
+}
+
+fn render_html_details(
+    marker: &str,
+    summary: &[InlineSpan],
+    body: Option<&[MarkdownBlock]>,
+    key: usize,
+    ctx: &RenderCtx<'_>,
+) -> AnyElement {
+    let theme = ctx.theme;
+    let fold_arc = Arc::clone(ctx.folds);
+    let mut details = div()
+        .w_full()
+        .my(px(4.0))
+        .rounded(px(RADIUS_M))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.panel)
+        .child(
+            div()
+                .id(ctx.ids.id("details"))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(12.0))
+                .py(px(6.0))
+                .cursor_pointer()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .hover(|style| style.bg(theme.hover))
+                .on_click(move |_event, window, _cx| {
+                    let mut set = fold_arc
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if !set.remove(&key) {
+                        set.insert(key);
+                    }
+                    drop(set);
+                    window.refresh();
+                })
+                .child(SharedString::from(marker))
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .children(render_inlines(summary, None, ctx)),
+                ),
+        );
+    if let Some(blocks) = body {
+        details = details.child(
+            div()
+                .px(px(12.0))
+                .pb(px(8.0))
+                .child(render_blocks(blocks, &ctx.nested())),
+        );
+    }
+    details.into_any_element()
+}
+
+/// A fold key for an HTML details block that cannot collide with a callout
+/// index, stable while the block's summary and body stay the same.
+fn details_fold_key(summary: &[InlineSpan], blocks: &[MarkdownBlock]) -> usize {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    format!("{summary:?}").hash(&mut hasher);
+    format!("{blocks:?}").hash(&mut hasher);
+    let high_bit = 1_usize << usize::BITS.saturating_sub(1);
+    usize::try_from(hasher.finish()).unwrap_or(0) | high_bit
+}
+
+fn render_preformatted(text: &str, ctx: &RenderCtx<'_>) -> AnyElement {
+    let theme = ctx.theme;
+    let scale = ctx.body_size / FONT_TEXT;
+    let mut block = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .my(px(4.0))
+        .bg(theme.surface_lowest)
+        .border_1()
+        .border_color(theme.border)
+        .rounded(px(RADIUS_M))
+        .px(px(14.0))
+        .py(px(12.0))
+        .gap(px(2.0))
+        .font_family(crate::fonts::mono())
+        .text_size(px(FONT_UI_SMALL * scale))
+        .text_color(theme.code);
+    for line in text.split('\n') {
+        block = block.child(
+            div()
+                .child(SharedString::from(line.to_owned()))
+                .into_any_element(),
+        );
+    }
+    block.into_any_element()
+}
+
+fn render_html_table(
+    caption: Option<&[InlineSpan]>,
+    rows: &[crate::preview::HtmlTableRow],
+    ctx: &RenderCtx<'_>,
+) -> AnyElement {
+    let theme = ctx.theme;
+    let mut columns = 0_usize;
+    for row in rows {
+        columns = columns.max(row.cells.iter().map(|cell| cell.colspan).sum::<usize>());
+    }
+    columns = columns.max(1);
+    let occupied: Vec<Vec<bool>> = rows
+        .iter()
+        .map(|row| vec![false; columns.max(row.cells.iter().map(|cell| cell.colspan).sum())])
+        .collect();
+    let mut placed: Vec<(usize, usize, usize, usize, &crate::preview::HtmlTableCell)> = Vec::new();
+    let mut taken = occupied;
+    for (row_index, row) in rows.iter().enumerate() {
+        let mut col = 0_usize;
+        for cell in &row.cells {
+            while col < columns
+                && taken
+                    .get(row_index)
+                    .and_then(|r| r.get(col))
+                    .copied()
+                    .unwrap_or(false)
+            {
+                col += 1;
+            }
+            if col >= columns {
+                break;
+            }
+            let colspan = cell.colspan.min(columns.saturating_sub(col)).max(1);
+            let rowspan = cell.rowspan.max(1);
+            for r in row_index..row_index.saturating_add(rowspan) {
+                if let Some(row_taken) = taken.get_mut(r) {
+                    if row_taken.len() < columns {
+                        row_taken.resize(columns, false);
+                    }
+                    for c in col..col.saturating_add(colspan).min(columns) {
+                        if let Some(slot) = row_taken.get_mut(c) {
+                            *slot = true;
+                        }
+                    }
+                }
+            }
+            placed.push((row_index, col, colspan, rowspan, cell));
+            col = col.saturating_add(colspan);
+        }
+    }
+    let cols = u16::try_from(columns).unwrap_or(u16::MAX);
+    let mut grid = div().w_full().grid().grid_cols(cols);
+    for (row, col, colspan, rowspan, cell) in placed {
+        let col_start = i16::try_from(col.saturating_add(1)).unwrap_or(i16::MAX);
+        let col_end =
+            i16::try_from(col.saturating_add(colspan).saturating_add(1)).unwrap_or(i16::MAX);
+        let row_start = i16::try_from(row.saturating_add(1)).unwrap_or(i16::MAX);
+        let row_end =
+            i16::try_from(row.saturating_add(rowspan).saturating_add(1)).unwrap_or(i16::MAX);
+        let mut element = div()
+            .col_start(col_start)
+            .col_end(col_end)
+            .row_start(row_start)
+            .row_end(row_end)
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .px(px(10.0))
+            .py(px(6.0))
+            .border_r_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .text_align(match cell.alignment {
+                TableAlignment::None | TableAlignment::Left => TextAlign::Left,
+                TableAlignment::Center => TextAlign::Center,
+                TableAlignment::Right => TextAlign::Right,
+            })
+            .when(cell.header, |cell| {
+                cell.bg(theme.panel_alt).font_weight(FontWeight::SEMIBOLD)
+            })
+            .child(div().w_full().flex().flex_wrap().children(render_inlines(
+                &cell.inlines,
+                None,
+                ctx,
+            )));
+        if cell.rowspan > 1 {
+            element = element.bg(theme.panel.opacity(0.35));
+        }
+        grid = grid.child(element);
+    }
+    let table = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .my(px(6.0))
+        .rounded(px(RADIUS_M))
+        .overflow_hidden()
+        .border_1()
+        .border_color(theme.border)
+        .child(grid);
+    let mut wrapper = div().w_full().flex().flex_col().child(table);
+    if let Some(caption) = caption {
+        wrapper = wrapper.child(
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .pb(px(4.0))
+                .text_size(px(ctx.body_size * 0.9))
+                .text_color(theme.muted)
+                .children(render_inlines(caption, None, ctx)),
+        );
+    }
+    wrapper.into_any_element()
+}
+
+fn css_color(value: &str) -> Option<Hsla> {
+    let value = value.trim().to_ascii_lowercase();
+    let named = match value.as_str() {
+        "black" => Some(0x0000_0000),
+        "white" => Some(0x00ff_ffff),
+        "red" => Some(0x00ff_0000),
+        "green" => Some(0x0000_8000),
+        "blue" => Some(0x0000_00ff),
+        "yellow" => Some(0x00ff_ff00),
+        "orange" => Some(0x00ff_a500),
+        "purple" => Some(0x0080_0080),
+        "gray" | "grey" => Some(0x0080_8080),
+        "silver" => Some(0x00c0_c0c0),
+        "maroon" => Some(0x0080_0000),
+        "navy" => Some(0x0000_0080),
+        "teal" => Some(0x0000_8080),
+        "olive" => Some(0x0080_8000),
+        "lime" => Some(0x0000_ff00),
+        "aqua" | "cyan" => Some(0x0000_ffff),
+        "fuchsia" | "magenta" => Some(0x00ff_00ff),
+        _ => None,
+    };
+    if let Some(rgb) = named {
+        return Some(gpui::rgb(rgb).into());
+    }
+    if let Some(hex) = value.strip_prefix('#') {
+        let expanded = match hex.len() {
+            3 => hex.chars().flat_map(|ch| [ch, ch]).collect::<String>(),
+            6 => hex.to_owned(),
+            _ => return None,
+        };
+        let rgb = u32::from_str_radix(&expanded, 16).ok()?;
+        return Some(gpui::rgb(rgb).into());
+    }
+    if let Some(inner) = value
+        .strip_prefix("rgb(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+        if parts.len() >= 3 {
+            let red = parts.first()?.parse::<u8>().ok()?;
+            let green = parts.get(1)?.parse::<u8>().ok()?;
+            let blue = parts.get(2)?.parse::<u8>().ok()?;
+            let rgb = (u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue);
+            return Some(gpui::rgb(rgb).into());
+        }
+    }
+    None
 }
 
 fn render_footnotes(notes: &[Footnote], ctx: &RenderCtx<'_>) -> AnyElement {
@@ -795,6 +1156,17 @@ fn plain_text(inlines: &[InlineSpan]) -> String {
                 out.push_str(label);
             }
             InlineSpan::BlockRef(id) => out.push_str(id),
+            InlineSpan::Image { alt, src, .. } => {
+                if alt.is_empty() {
+                    out.push_str(src);
+                } else {
+                    out.push_str(alt);
+                }
+            }
+            InlineSpan::Html { children, .. } => {
+                out.push_str(&plain_text(children));
+            }
+            InlineSpan::LineBreak => out.push(' '),
             _ => {}
         }
     }
@@ -1010,6 +1382,15 @@ fn render_list_item(item: &ListItem, ctx: &RenderCtx<'_>) -> AnyElement {
                     .bg(theme.panel_alt)
                     .border_color(theme.primary)
                     .hover(|style| style.bg(theme.hover).border_color(theme.accent))
+                    .into_any_element(),
+                TaskState::Custom(mark) => checkbox
+                    .bg(theme.panel_alt)
+                    .border_color(theme.primary)
+                    .text_color(theme.primary)
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .hover(|style| style.bg(theme.hover).border_color(theme.accent))
+                    .child(SharedString::from(mark.to_string()))
                     .into_any_element(),
             }
         }
@@ -1230,6 +1611,90 @@ fn render_inlines(
                         .into_any_element(),
                 ));
             }
+            InlineSpan::Html { style, children } => {
+                let child_size = if style.sup || style.sub || style.small {
+                    body_size * 0.75
+                } else {
+                    body_size
+                };
+                let child_ctx = RenderCtx {
+                    body_size: child_size,
+                    ..*ctx
+                };
+                let child_color = style.color.as_deref().and_then(css_color).unwrap_or(color);
+                let rendered = render_inlines(children, Some(child_color), &child_ctx);
+                let mut element = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .flex_wrap()
+                    .children(rendered);
+                if style.bold {
+                    element = element.font_weight(FontWeight::BOLD);
+                }
+                if style.italic {
+                    element = element.italic();
+                }
+                if style.underline {
+                    element = element.underline();
+                }
+                if style.strike {
+                    element = element.line_through();
+                }
+                if let Some(background) = style.background.as_deref().and_then(css_color) {
+                    element = element.bg(background).rounded(px(RADIUS_S)).px(px(2.0));
+                }
+                if style.sup || style.sub {
+                    let offset = if style.sup {
+                        -(body_size * 0.35)
+                    } else {
+                        body_size * 0.25
+                    };
+                    element = element.relative().top(px(offset));
+                }
+                tokens.push(InlineToken::atomic(element.into_any_element()));
+            }
+            InlineSpan::Image { src, alt, title } => {
+                let _ = title;
+                let target = src.split('#').next().unwrap_or(src);
+                let resolved: Option<gpui::ImageSource> = if media::is_remote(target) {
+                    Some(gpui::ImageSource::from(target.to_owned()))
+                } else if let Some(resolver) = resolver {
+                    resolver
+                        .resolve(target)
+                        .and_then(|path| resolver.absolute(&path))
+                        .map(gpui::ImageSource::from)
+                } else {
+                    Some(gpui::ImageSource::from(PathBuf::from(target)))
+                };
+                if let Some(source) = resolved {
+                    tokens.push(InlineToken::atomic(
+                        div()
+                            .my(px(2.0))
+                            .rounded(px(RADIUS_S))
+                            .overflow_hidden()
+                            .child(img(source).max_h(px(body_size * 8.0)))
+                            .into_any_element(),
+                    ));
+                } else {
+                    tokens.push(InlineToken::atomic(
+                        div()
+                            .px(px(4.0))
+                            .rounded(px(RADIUS_S))
+                            .bg(theme.panel_alt)
+                            .text_color(theme.muted)
+                            .child(SharedString::from(if alt.is_empty() {
+                                src.clone()
+                            } else {
+                                alt.clone()
+                            }))
+                            .into_any_element(),
+                    ));
+                }
+            }
+            InlineSpan::LineBreak => tokens.push(InlineToken::atomic(
+                div().w_full().h(px(0.0)).into_any_element(),
+            )),
             InlineSpan::FootnoteRef { number, .. } => tokens.push(InlineToken::atomic(
                 div()
                     .id(ids.id("footnote"))

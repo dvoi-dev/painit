@@ -38,18 +38,24 @@ the Markdown in place:
 
 - headings are drawn at their own size, with bold, italic, strikethrough,
   `==highlights==`, and inline code;
-- links, wikilinks, and tags show their text only. `Mod`+click opens one, in
-  the browser for `http(s)` links;
-- task items show a checkbox. Click it to check or uncheck the task;
+- links, wikilinks, and tags show their text only. Click a rendered link to
+  open it; `Mod`+click works in source mode too, and opens `http(s)` links in
+  the browser. Hold `Shift` or `Alt` to select the link text instead;
+- task items show a checkbox. Click it to check or uncheck the task, including
+  custom marks such as `[?]`;
 - quotes, rules, list bullets, and nested lists get bars, lines, and guides;
 - fenced code has a background and syntax colours;
 - tables, callouts, images, embeds, Mermaid, and `$$` display math are drawn
-  as blocks;
-- inline math is drawn in code style. Formulas are typeset in Reading view.
+  as blocks, and each table column grows to fit its widest cell;
+- inline math is typeset in place with its `$` delimiters hidden; the source
+  shows while the caret or selection touches the formula.
 
 Syntax reappears only where you work: the `**` around a bold word shows while
 the caret or selection touches that word, and the rest of the line stays
 formatted. Put the caret into a table or another block to edit its source.
+Inside a pipe table, `Tab` and `Shift+Tab` move between cells, the arrow keys
+move between cells at the edges, and `Enter` adds a row below the caret;
+typing `|` in a cell escapes it as `\|`.
 
 Long lines wrap to the editor width, and wrapped list items line up with their
 text. When Live Preview is off, the editor is plain Markdown with line numbers
@@ -79,6 +85,9 @@ selection while you move:
 - `Ctrl+Backspace` and `Ctrl+Delete` delete the word before or after the
   caret. At a line start or end they remove only the line break.
 - `PageUp` and `PageDown` move one screen; `Shift` extends the selection.
+- `Alt`+click adds an extra caret. Typing, deleting, pasting, and copying
+  apply to every caret, and `Left`/`Right` along with the word-movement keys
+  move all of them. A plain click or `Escape` returns to one caret.
 
 Moving without `Shift` collapses a selection to the edge the key points at.
 On macOS, `Option` is the word modifier for the arrow keys and
@@ -145,6 +154,21 @@ click outside closes the menu and returns focus to the editor.
 Right-click in Reading view for a compact menu with **Switch to Editing view**,
 **Find in note**, and **Copy note Markdown**.
 
+## Pasting text, HTML, and files
+
+- **Paste** inserts the clipboard's text. When the clipboard also carries
+  `text/html` and `autoConvertHtml` is on (the default in `app.json`), rich
+  HTML from a browser or another app is converted to Obsidian-style Markdown:
+  paragraphs, headings, lists, task items, emphasis, highlights, inline code
+  and code fences, links, images, quotes, and pipe tables. **Paste as plain
+  text** always inserts the clipboard text unchanged.
+- Files copied in a file manager are read from the desktop clipboard with
+  `wl-paste` on Wayland or `xclip` on X11. Copied images and other attachments
+  are saved into the vault and embedded like dropped files; Markdown files are
+  refused as attachments.
+- When the clipboard contains both HTML and plain text, the conversion result
+  is used; with `autoConvertHtml` off, the plain text is inserted.
+
 ## Images and attachments
 
 Paste an image from the clipboard, or drop image and other files onto the
@@ -205,8 +229,6 @@ Enter and Tab understand Markdown structure:
 - `Tab` and `Shift+Tab` indent and outdent the selected lines.
 - `tabSize`, `useTab`, `smartIndentList`, `autoPairBrackets`, and
   `autoPairMarkdown` in `app.json` change the details.
-- HTML-to-Markdown conversion for pasted HTML (`autoConvertHtml`) is not
-  implemented yet; the editor pastes the clipboard's text.
 
 Undo and redo are grouped by edit, so a command or a multi-character insertion
 is one step (`Mod+Z`, `Mod+Shift+Z`, or `Mod+Y`).

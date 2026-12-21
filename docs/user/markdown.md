@@ -21,6 +21,9 @@ Link settings in `.painit/app.json` decide how new links are written:
 `useMarkdownLinks`, `newLinkFormat` (`shortest`, `relative`, or `absolute`),
 and `alwaysUpdateLinks` (update links when a file is renamed).
 
+Bare `http://` and `https://` URLs and email addresses become links in
+rendered text without writing Markdown syntax around them.
+
 ## Embeds
 
 `!` in front of a link embeds the target:
@@ -75,7 +78,10 @@ Without a title, the type name supplies one.
 ## Lists, tasks, and tables
 
 - Bullet and numbered lists nest; `- [ ]` and `- [x]` are task items and
-  render with unchecked and checked boxes.
+  render with unchecked and checked boxes. Any other single character inside
+  the brackets, such as `- [?]`, is also a task box and keeps its own mark.
+- Setext headings underline the line above: `===` makes a level 1 heading and
+  `---` a level 2 heading.
 - Pipe tables use the usual header and delimiter rows, and the column
   alignment comes from `:--`, `:-:`, and `--:`.
 - `---`, `***`, and `___` draw a horizontal rule.
@@ -106,8 +112,27 @@ faces and metrics. Display blocks are centred on their own line; inline
 formulas sit on the text baseline. `\frac`, `\sqrt`, matrices, `aligned`,
 `\left…\right`, accents, `\text`, and `mhchem` (`\ce{H2O}`) are supported.
 A formula that does not parse is shown as its source in the error colour, not
-as a crash. In Reading view, formulas are typeset; in Live Preview the source
-is currently drawn in its code style.
+as a crash. Formulas are typeset in Reading view and in Live Preview; in Live
+Preview the `$` delimiters are hidden and the formula sits in place, and the
+source shows while the caret or selection touches it.
+
+## HTML
+
+Reading view and embeds render common HTML written directly in a note.
+Inline tags include `<b>`/`<strong>`, `<i>`/`<em>`, `<u>`/`<ins>`,
+`<s>`/`<del>`/`<strike>`, `<mark>`, `<sup>`, `<sub>`, `<small>`, `<br>`,
+`<img>`, and `<span style="...">`. The `style` attribute supports `color`,
+`background` and `background-color`, `font-weight`, `font-style`,
+`text-decoration`, small `font-size` values, and `vertical-align` (`super` or
+`sub`).
+
+Block HTML includes `<details>` with `<summary>`, `<pre>`, `<h1>` to `<h6>`,
+`<hr>`, and `<table>` with `<caption>`, `<thead>`/`<tbody>`, header cells,
+`colspan`, `rowspan`, and cell alignment. A `<details>` panel starts open when
+it has the `open` attribute and closed otherwise; click its summary to toggle
+it. Wrapper elements (`<div>`, `<p>`, `<section>`, `<article>`, `<main>`,
+`<header>`, `<footer>`, `<aside>`, `<figure>`, `<figcaption>`, `<center>`,
+`<nav>`, `<fieldset>`, and `<form>`) keep their contents parsed as Markdown.
 
 ## Mermaid
 

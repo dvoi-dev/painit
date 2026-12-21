@@ -19,6 +19,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     App, BorderStyle, Bounds, Context, Corners, CursorStyle, Element, ElementId,
@@ -102,6 +103,18 @@ actions!(
         Redo,
     ]
 );
+
+/// What the find bar shows beside its query: the match count and which match
+/// the selection is on.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FindSummary {
+    /// How many matches the query has.
+    pub total: usize,
+    /// The current match, one-based, when the selection is on one.
+    pub current: Option<usize>,
+    /// The regular expression error, when the query does not compile.
+    pub error: Option<String>,
+}
 
 /// Maximum number of matches returned by [`find_all`].
 const MAX_FIND_MATCHES: usize = 10_000;
@@ -497,6 +510,10 @@ pub struct TextArea {
     rows: editor_widgets::Rows,
     theme: Theme,
     embed_source: Option<Rc<dyn EmbedResolver>>,
+    /// Reads the clipboard formats GPUI does not expose (HTML, copied files).
+    clipboard_reader: Option<Arc<dyn Fn() -> crate::backend::NativeClipboard + Send + Sync>>,
+    /// Whether pasted HTML is converted to Markdown (`autoConvertHtml`).
+    auto_convert_html: bool,
 }
 
 impl std::fmt::Debug for TextArea {
@@ -560,6 +577,8 @@ impl TextArea {
             rows: editor_widgets::Rows::default(),
             theme: Theme::default(),
             embed_source: None,
+            clipboard_reader: None,
+            auto_convert_html: true,
         }
     }
 
@@ -737,6 +756,24 @@ impl TextArea {
         if self.live_preview != enabled {
             self.live_preview = enabled;
             self.buffer.shaped_cache.invalidate_all();
+            cx.notify();
+        }
+    }
+
+    /// Supplies the reader for clipboard formats GPUI does not expose: rich
+    /// HTML and files copied in a file manager.
+    pub fn set_clipboard_reader(
+        &mut self,
+        reader: Arc<dyn Fn() -> crate::backend::NativeClipboard + Send + Sync>,
+    ) {
+        self.clipboard_reader = Some(reader);
+    }
+
+    /// Whether pasted rich HTML is converted to Markdown (`autoConvertHtml`).
+    pub fn set_auto_convert_html(&mut self, setting: impl Into<Toggle>, cx: &mut Context<Self>) {
+        let enabled = setting.into().is_on();
+        if self.auto_convert_html != enabled {
+            self.auto_convert_html = enabled;
             cx.notify();
         }
     }
@@ -1159,10 +1196,18 @@ impl TextArea {
         &self.scroll_handle
     }
 
-    /// Inserts text at the caret, replacing the selection.
+    /// Inserts text at the caret, replacing the selection. With several
+    /// cursors, the same text goes into every selection as one undo step.
     pub fn insert_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        let range = self.selection_range();
-        self.replace_range(range, text, cx);
+        if self.buffer.core.extra.is_empty() {
+            let range = self.selection_range();
+            self.replace_range(range, text, cx);
+            return;
+        }
+        if self.buffer.insert_at_cursors(text, EditKind::Typing) == EditOutcome::Changed {
+            self.emit_changed(cx);
+        }
+        cx.notify();
     }
 
     /// The indent style and width the current `indent` string implies.
@@ -1281,9 +1326,10 @@ impl TextArea {
         &mut self,
         command: painit_core::text::TableCommand,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let changed = self.buffer.core.table_command(command);
         self.after_core_edit(changed.into(), cx);
+        changed
     }
 
     /// Whether a table command would change anything at the caret.
@@ -1298,6 +1344,96 @@ impl TextArea {
         self.buffer.core.in_table()
     }
 
+    fn select_table_cell(&mut self, row: usize, col: usize, cx: &mut Context<Self>) -> bool {
+        let Some(at) =
+            painit_core::text::table::table_at(self.buffer.content(), self.buffer.cursor())
+        else {
+            return false;
+        };
+        let Some(range) = painit_core::text::table::cell_bounds(&at, row, col) else {
+            return false;
+        };
+        self.buffer.core.set_cursor(range.end, Some(range.start));
+        self.buffer.core.forget_planted();
+        self.buffer.marked_range = None;
+        self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+        cx.notify();
+        true
+    }
+
+    /// Moves the selection to the adjacent cell in Live Preview's table grid.
+    ///
+    /// Tab at the last cell grows the table by one row and lands in the new
+    /// row's first cell; the arrows stop at the table's edges so ordinary
+    /// cursor movement can leave it.
+    pub fn table_move_cell(
+        &mut self,
+        direction: painit_core::text::CellStep,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(at) =
+            painit_core::text::table::table_at(self.buffer.content(), self.buffer.cursor())
+        else {
+            return false;
+        };
+        let (row, col) = match painit_core::text::cell_step(&at, direction) {
+            Some(cell) => cell,
+            None if direction == painit_core::text::CellStep::Next => {
+                let new_row = at.row.saturating_add(1);
+                if !self.table_command(painit_core::text::TableCommand::RowAfter, cx) {
+                    return false;
+                }
+                (new_row, 0)
+            }
+            None => return false,
+        };
+        self.select_table_cell(row, col, cx)
+    }
+
+    /// Enter in a table grid: insert a row below and select its cell.
+    pub fn table_enter(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self
+            .buffer
+            .core
+            .table_command(painit_core::text::TableCommand::RowAfter)
+        {
+            return false;
+        }
+        self.after_core_edit(EditOutcome::Changed, cx);
+        let Some(at) =
+            painit_core::text::table::table_at(self.buffer.content(), self.buffer.cursor())
+        else {
+            return false;
+        };
+        self.select_table_cell(at.row.saturating_add(1), at.col, cx)
+    }
+
+    fn table_move_cell_at_edge(
+        &mut self,
+        direction: painit_core::text::CellStep,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let range = self.selection_range();
+        if !range.is_empty() {
+            return false;
+        }
+        let Some(at) =
+            painit_core::text::table::table_at(self.buffer.content(), self.buffer.cursor())
+        else {
+            return false;
+        };
+        let Some(bounds) = painit_core::text::table::cell_bounds(&at, at.row, at.col) else {
+            return false;
+        };
+        let cursor = self.buffer.cursor();
+        let at_edge = match direction {
+            painit_core::text::CellStep::Left => cursor <= bounds.start,
+            painit_core::text::CellStep::Right => cursor >= bounds.end,
+            _ => false,
+        };
+        at_edge && self.table_move_cell(direction, cx)
+    }
+
     /// Inserts a newline, continuing lists and quotes in multi-line mode.
     pub fn insert_smart_newline(&mut self, cx: &mut Context<Self>) {
         if self.buffer.mode == InputMode::SingleLine {
@@ -1307,15 +1443,10 @@ impl TextArea {
             return;
         }
         let (_, tab_size) = self.tab_settings();
-        let changed =
-            if self.buffer.selection_range().is_empty() && self.buffer.core.extra.is_empty() {
-                self.buffer
-                    .core
-                    .newline(tab_size, painit_core::text::SmartLists::Enabled)
-            } else {
-                let range = self.buffer.selection_range();
-                self.buffer.replace_range(range, "\n", EditKind::Other) == EditOutcome::Changed
-            };
+        let changed = self
+            .buffer
+            .core
+            .newline(tab_size, painit_core::text::SmartLists::Enabled);
         self.after_core_edit(changed.into(), cx);
     }
 
@@ -1455,6 +1586,45 @@ impl TextArea {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.keystroke.key == "escape" && !self.buffer.core.extra.is_empty() {
+            self.clear_extra_cursors(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.buffer.mode == InputMode::MultiLine
+            && self.live_preview
+            && self.buffer.core.extra.is_empty()
+            && !event.keystroke.modifiers.control
+            && !event.keystroke.modifiers.platform
+            && !event.keystroke.modifiers.alt
+            && self.buffer.core.in_table()
+        {
+            let shift = event.keystroke.modifiers.shift;
+            let handled = match event.keystroke.key.as_str() {
+                "tab" => self.table_move_cell(
+                    if shift {
+                        painit_core::text::CellStep::Previous
+                    } else {
+                        painit_core::text::CellStep::Next
+                    },
+                    cx,
+                ),
+                "enter" if !shift => self.table_enter(cx),
+                "up" if !shift => self.table_move_cell(painit_core::text::CellStep::Up, cx),
+                "down" if !shift => self.table_move_cell(painit_core::text::CellStep::Down, cx),
+                "left" if !shift => {
+                    self.table_move_cell_at_edge(painit_core::text::CellStep::Left, cx)
+                }
+                "right" if !shift => {
+                    self.table_move_cell_at_edge(painit_core::text::CellStep::Right, cx)
+                }
+                _ => false,
+            };
+            if handled {
+                cx.stop_propagation();
+                return;
+            }
+        }
         if self.buffer.mode == InputMode::MultiLine
             && event.keystroke.key == "tab"
             && event.keystroke.modifiers.shift
@@ -1468,38 +1638,168 @@ impl TextArea {
 
     /// Selects the next occurrence of `needle` at or after the caret.
     pub fn select_next_match(&mut self, needle: &str, cx: &mut Context<Self>) -> Option<usize> {
-        let matches = find_all(self.buffer.content(), needle);
+        self.select_next_match_with(needle, painit_core::text::FindOptions::literal(), cx)
+            .ok()
+            .flatten()
+    }
+
+    /// Selects the next match of `query` under `options`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a regular expression query does not compile.
+    pub fn select_next_match_with(
+        &mut self,
+        query: &str,
+        options: painit_core::text::FindOptions,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<usize>, painit_core::text::FindError> {
+        let matches = painit_core::text::find_matches(self.buffer.content(), query, options)?;
         if matches.is_empty() {
-            return None;
+            return Ok(None);
         }
         let next = matches
             .iter()
             .position(|range| range.start >= self.selection_range().end)
             .unwrap_or(0);
-        let range = matches.get(next)?.clone();
+        let Some(range) = matches.get(next).cloned() else {
+            return Ok(None);
+        };
         self.set_selection(range.start, range.end, cx);
-        Some(next)
+        Ok(Some(next))
     }
 
     /// Selects the previous occurrence of `needle` before the caret.
     pub fn select_previous_match(&mut self, needle: &str, cx: &mut Context<Self>) -> Option<usize> {
-        let matches = find_all(self.buffer.content(), needle);
+        self.select_previous_match_with(needle, painit_core::text::FindOptions::literal(), cx)
+            .ok()
+            .flatten()
+    }
+
+    /// Selects the previous match of `query` before the caret.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a regular expression query does not compile.
+    pub fn select_previous_match_with(
+        &mut self,
+        query: &str,
+        options: painit_core::text::FindOptions,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<usize>, painit_core::text::FindError> {
+        let matches = painit_core::text::find_matches(self.buffer.content(), query, options)?;
         if matches.is_empty() {
-            return None;
+            return Ok(None);
         }
         let index = matches
             .iter()
             .rposition(|range| range.end <= self.selection_range().start)
             .unwrap_or_else(|| matches.len().saturating_sub(1));
-        let range = matches.get(index)?.clone();
+        let Some(range) = matches.get(index).cloned() else {
+            return Ok(None);
+        };
         self.set_selection(range.start, range.end, cx);
-        Some(index)
+        Ok(Some(index))
+    }
+
+    /// Turns every match of `query` into a cursor in one step.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a regular expression query does not compile.
+    pub fn select_all_matches(
+        &mut self,
+        query: &str,
+        options: painit_core::text::FindOptions,
+        cx: &mut Context<Self>,
+    ) -> Result<usize, painit_core::text::FindError> {
+        let matches = painit_core::text::find_matches(self.buffer.content(), query, options)?;
+        if matches.is_empty() {
+            return Ok(0);
+        }
+        let count = matches.len();
+        let cursors = painit_core::text::Cursors {
+            sels: matches
+                .into_iter()
+                .map(|range| painit_core::text::Sel {
+                    anchor: range.start,
+                    head: range.end,
+                    goal: None,
+                })
+                .collect(),
+            primary: 0,
+        };
+        self.buffer.core.set_cursors(&cursors);
+        self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+        cx.notify();
+        Ok(count)
+    }
+
+    /// The match count and the current match (one-based) for the find bar.
+    #[must_use]
+    pub fn find_summary(
+        &self,
+        query: &str,
+        options: painit_core::text::FindOptions,
+    ) -> FindSummary {
+        match painit_core::text::find_matches(self.buffer.content(), query, options) {
+            Ok(matches) => {
+                let selection = self.selection_range();
+                let current = matches
+                    .iter()
+                    .position(|range| range.start == selection.start && range.end == selection.end)
+                    .or_else(|| {
+                        matches
+                            .iter()
+                            .position(|range| range.contains(&selection.start))
+                    })
+                    .map(|index| index.saturating_add(1));
+                FindSummary {
+                    total: matches.len(),
+                    current,
+                    error: None,
+                }
+            }
+            Err(error) => FindSummary {
+                total: 0,
+                current: None,
+                error: Some(error.to_string()),
+            },
+        }
     }
 
     /// Replaces the current selection.
     pub fn replace_selection(&mut self, replacement: &str, cx: &mut Context<Self>) {
         let range = self.selection_range();
         self.replace_range(range, replacement, cx);
+    }
+
+    /// Replaces the current selection (or the next match when nothing is
+    /// selected), expanding `$1` to `$9` capture groups for a regex query.
+    pub fn replace_current_match(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        options: painit_core::text::FindOptions,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.selection_range().is_empty() {
+            let _ = self.select_next_match_with(query, options, cx);
+        }
+        let range = self.selection_range();
+        if range.is_empty() {
+            return false;
+        }
+        let selected = self
+            .buffer
+            .content()
+            .get(range.clone())
+            .unwrap_or_default()
+            .to_owned();
+        let expanded = painit_core::text::replace_one_match(&selected, query, replacement, options)
+            .unwrap_or_else(|| replacement.to_owned());
+        self.replace_range(range, &expanded, cx);
+        true
     }
 
     /// Replaces every occurrence of `needle` and returns the replacement count.
@@ -1509,12 +1809,33 @@ impl TextArea {
         replacement: &str,
         cx: &mut Context<Self>,
     ) -> usize {
-        let count = self.buffer.replace_all(needle, replacement);
+        self.replace_all_with(
+            needle,
+            replacement,
+            painit_core::text::FindOptions::literal(),
+            cx,
+        )
+        .unwrap_or(0)
+    }
+
+    /// Replaces every match of `query` under `options` as one undo step.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a regular expression query does not compile.
+    pub fn replace_all_with(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        options: painit_core::text::FindOptions,
+        cx: &mut Context<Self>,
+    ) -> Result<usize, painit_core::text::FindError> {
+        let count = self.buffer.replace_all_with(query, replacement, options)?;
         if count > 0 {
             self.emit_changed(cx);
             cx.notify();
         }
-        count
+        Ok(count)
     }
 
     /// Replaces an explicit byte range programmatically.
@@ -1862,13 +2183,10 @@ impl TextArea {
     }
 
     fn delete(&mut self, _: &Delete, _window: &mut Window, cx: &mut Context<Self>) {
-        let range = self.selection_range();
-        if range.is_empty() {
-            let end = self.buffer.next_boundary(range.end);
-            self.replace_range_with_kind(range.end..end, "", EditKind::Delete, cx);
-        } else {
-            self.replace_range(range, "", cx);
+        if self.buffer.delete_forward() == EditOutcome::Changed {
+            self.emit_changed(cx);
         }
+        cx.notify();
     }
 
     fn delete_word_left(
@@ -2069,6 +2387,20 @@ impl TextArea {
 
     /// Copies the current selection to the clipboard.
     pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        let cursors = self.buffer.core.cursors();
+        if cursors.sels.len() > 1 {
+            let mut joined = String::new();
+            for (index, sel) in cursors.sels.iter().enumerate() {
+                if index > 0 {
+                    joined.push('\n');
+                }
+                if let Some(selected) = self.buffer.content().get(sel.range()) {
+                    joined.push_str(selected);
+                }
+            }
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(joined));
+            return;
+        }
         let range = self.selection_range();
         if let Some(selected) = self.buffer.content().get(range) {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected.to_owned()));
@@ -2077,6 +2409,16 @@ impl TextArea {
 
     /// Copies the current selection to the clipboard and removes it.
     pub fn cut_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.buffer.core.extra.is_empty() {
+            self.copy_selection(cx);
+            if self.buffer.core.delete_all(|_, _| 0..0, EditKind::Other) {
+                self.buffer.shaped_cache.reset(self.buffer.line_count());
+                self.buffer.marked_range = None;
+                self.emit_changed(cx);
+            }
+            cx.notify();
+            return;
+        }
         let range = self.selection_range();
         if let Some(selected) = self
             .buffer
@@ -2091,23 +2433,41 @@ impl TextArea {
 
     /// Inserts clipboard text according to `mode`.
     pub fn paste_clipboard(&mut self, mode: PasteMode, cx: &mut Context<Self>) {
-        let Some(item) = cx.read_from_clipboard() else {
-            return;
-        };
         let mut paths = Vec::new();
         let mut image = None;
-        for entry in item.entries() {
-            match entry {
-                gpui::ClipboardEntry::ExternalPaths(files) => {
-                    paths.extend(files.paths().iter().cloned());
+        let toolkit_text = if let Some(item) = cx.read_from_clipboard() {
+            for entry in item.entries() {
+                match entry {
+                    gpui::ClipboardEntry::ExternalPaths(files) => {
+                        paths.extend(files.paths().iter().cloned());
+                    }
+                    gpui::ClipboardEntry::Image(file) if image.is_none() => {
+                        image = Some((file.format.extension().to_owned(), file.bytes.clone()));
+                    }
+                    gpui::ClipboardEntry::String(_) | gpui::ClipboardEntry::Image(_) => {}
                 }
-                gpui::ClipboardEntry::Image(file) if image.is_none() => {
-                    image = Some((file.format.extension().to_owned(), file.bytes.clone()));
-                }
-                gpui::ClipboardEntry::String(_) | gpui::ClipboardEntry::Image(_) => {}
             }
+            item.text()
+        } else {
+            None
+        };
+        let multi_line = self.buffer.mode == InputMode::MultiLine;
+        let wants_native = multi_line
+            && (paths.is_empty()
+                || toolkit_text.is_none()
+                || (mode == PasteMode::Smart && self.auto_convert_html));
+        let native = if wants_native {
+            self.clipboard_reader
+                .as_ref()
+                .map(|reader| reader())
+                .unwrap_or_default()
+        } else {
+            crate::backend::NativeClipboard::default()
+        };
+        if paths.is_empty() {
+            paths = native.files;
         }
-        if !paths.is_empty() {
+        if !paths.is_empty() && mode == PasteMode::Smart {
             cx.emit(TextAreaEvent::PasteFiles { paths });
             return;
         }
@@ -2115,9 +2475,25 @@ impl TextArea {
             cx.emit(TextAreaEvent::PasteImage { extension, bytes });
             return;
         }
-        let Some(clipboard) = item.text() else {
+        let converted = if mode == PasteMode::Smart
+            && self.auto_convert_html
+            && let Some(html) = native.html.as_deref()
+        {
+            let markdown = painit_core::paste::to_markdown(html);
+            (!markdown.is_empty()).then_some(markdown)
+        } else {
+            None
+        };
+        let Some(clipboard) = converted.or(toolkit_text).or(native.text) else {
             return;
         };
+        if !self.buffer.core.extra.is_empty() {
+            if self.buffer.insert_at_cursors(&clipboard, EditKind::Other) == EditOutcome::Changed {
+                self.emit_changed(cx);
+            }
+            cx.notify();
+            return;
+        }
         let range = self.selection_range();
         let selected = self
             .buffer
@@ -2217,9 +2593,12 @@ impl TextArea {
                 return;
             }
         }
-        if let Some(target) = event
-            .modifiers
-            .secondary(cx)
+        let follow_link = event.modifiers.secondary(cx)
+            || (self.live_preview
+                && self.buffer.mode == InputMode::MultiLine
+                && !event.modifiers.shift
+                && !event.modifiers.alt);
+        if let Some(target) = follow_link
             .then(|| self.hit_line(event.position, EditorLine::link_at))
             .flatten()
         {
@@ -2227,11 +2606,22 @@ impl TextArea {
             cx.emit(TextAreaEvent::LinkActivated { target });
             return;
         }
+        if event.modifiers.alt && self.buffer.mode == InputMode::MultiLine {
+            let offset = self.offset_for_position(event.position);
+            let mut cursors = self.buffer.core.cursors();
+            cursors.sels.push(painit_core::text::Sel::at(offset));
+            self.buffer.core.set_cursors(&cursors);
+            self.buffer.core.forget_planted();
+            self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+            cx.notify();
+            return;
+        }
         if let Some(state) = self.task_state_at(event.position) {
             self.toggle_task(state, cx);
             return;
         }
         self.is_selecting = true;
+        self.buffer.core.collapse_cursors();
         self.buffer.core.forget_planted();
         let offset = self.offset_for_position(event.position);
         self.buffer.set_cursor_offset(offset);
@@ -2313,15 +2703,20 @@ impl TextArea {
         Some(self.buffer.line_start_for(row.line) + task.state)
     }
 
-    /// Flips `[ ]` and `[x]` without moving the caret.
+    /// Flips `[ ]`, `[x]`, or any custom task box without moving the caret.
     fn toggle_task(&mut self, state: usize, cx: &mut Context<Self>) {
-        let next = match self.buffer.content().get(state..state + 1) {
-            Some(" ") => "x",
-            Some("x" | "X") => " ",
-            _ => return,
+        let Some(mark) = self
+            .buffer
+            .content()
+            .get(state..)
+            .and_then(|rest| rest.chars().next())
+        else {
+            return;
         };
+        let end = state.saturating_add(mark.len_utf8());
+        let next = if mark == ' ' { "x" } else { " " };
         let (anchor, cursor) = (self.buffer.anchor(), self.buffer.cursor());
-        self.replace_range(state..state + 1, next, cx);
+        self.replace_range(state..end, next, cx);
         self.buffer.set_cursor_offset(cursor);
         self.buffer.set_anchor_offset(anchor);
         self.buffer.reveal = RevealRequest::None;

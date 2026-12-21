@@ -72,8 +72,9 @@ use thiserror::Error;
 
 use crate::backend::UiBackend;
 pub use crate::backend::{
-    BackendError, ChangeFeed, PluginCatalog, PluginCommand, PluginSummary, PluginTier,
-    PluginToggle, ThemeDefinition, UiBackend as UiBackendTrait, VaultFingerprintScan, VaultScan,
+    BackendError, ChangeFeed, NativeClipboard, PluginCatalog, PluginCommand, PluginSummary,
+    PluginTier, PluginToggle, ThemeDefinition, UiBackend as UiBackendTrait, VaultFingerprintScan,
+    VaultScan,
 };
 pub use crate::session::{
     ConflictKind, ConflictNotice, ConflictResolution, ExternalUpdate, SaveMode, SaveOutcome,

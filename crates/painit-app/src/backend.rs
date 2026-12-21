@@ -189,6 +189,14 @@ impl DesktopBackend {
 }
 
 impl UiBackend for DesktopBackend {
+    fn read_native_clipboard(&self) -> painit_ui::NativeClipboard {
+        painit_ui::NativeClipboard {
+            html: painit_platform::read_clipboard_html(),
+            files: painit_platform::read_clipboard_files(),
+            text: painit_platform::read_clipboard_text(),
+        }
+    }
+
     fn recent_vaults(&self) -> Vec<PathBuf> {
         self.config_dir
             .as_ref()

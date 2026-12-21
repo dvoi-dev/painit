@@ -536,6 +536,7 @@ impl WorkspaceView {
                             note: menu_note.clone(),
                             tab: Some(tab_id),
                             position: event.position,
+                            submenu: None,
                         };
                         this.pending_focus = Some(FocusTarget::Workspace);
                         cx.notify();
@@ -900,6 +901,31 @@ impl WorkspaceView {
 
     pub(super) fn render_find_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        let query = self.find_input.read(cx).content().to_owned();
+        let summary = if query.is_empty() {
+            String::new()
+        } else {
+            let summary = self
+                .editor
+                .read(cx)
+                .find_summary(&query, self.find_options());
+            if summary.error.is_some() {
+                "Invalid regex".to_owned()
+            } else if summary.total == 0 {
+                "No matches".to_owned()
+            } else if let Some(current) = summary.current {
+                format!("{current} of {}", summary.total)
+            } else {
+                format!("{} matches", summary.total)
+            }
+        };
+        let toggle_tone = |on: bool| {
+            if on {
+                ButtonTone::Active
+            } else {
+                ButtonTone::Secondary
+            }
+        };
         div()
             .flex()
             .flex_row()
@@ -921,10 +947,34 @@ impl WorkspaceView {
                     .child(self.recessed_input_well(self.replace_input.clone())),
             )
             .child(self.styled_button(
+                "find-case",
+                "Aa",
+                toggle_tone(self.find_case_sensitive),
+                cx.listener(Self::toggle_find_case_clicked),
+            ))
+            .child(self.styled_button(
+                "find-regex",
+                ".*",
+                toggle_tone(self.find_regex),
+                cx.listener(Self::toggle_find_regex_clicked),
+            ))
+            .child(self.styled_button(
+                "find-previous",
+                "Previous",
+                ButtonTone::Secondary,
+                cx.listener(Self::find_previous_clicked),
+            ))
+            .child(self.styled_button(
                 "find-next",
                 "Next",
                 ButtonTone::Secondary,
                 cx.listener(Self::find_next_clicked),
+            ))
+            .child(self.styled_button(
+                "find-all",
+                "Find all",
+                ButtonTone::Secondary,
+                cx.listener(Self::find_all_clicked),
             ))
             .child(self.styled_button(
                 "replace-one",
@@ -938,6 +988,18 @@ impl WorkspaceView {
                 ButtonTone::Secondary,
                 cx.listener(Self::replace_all_clicked),
             ))
+            .when(!summary.is_empty(), |row| {
+                row.child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(if summary == "Invalid regex" {
+                            theme.danger
+                        } else {
+                            theme.muted
+                        })
+                        .child(summary),
+                )
+            })
             .child(div().flex_1())
             .child(self.action_button("find-close", "Close", cx.listener(Self::close_find_clicked)))
             .into_any_element()

@@ -639,3 +639,148 @@ fn styled_text_splits_into_word_tokens_so_cells_can_wrap_it() {
     );
     assert_eq!(tokens.get(2).map(|token| token.end), Some(SpaceEdge::None));
 }
+
+#[test]
+fn html_inline_tags_styles_and_images_parse() {
+    let spans = parse_inlines(
+        r#"a <sup>2</sup> <sub>x</sub> <small>tiny</small> <span style="color:red;font-weight:bold">red</span> <img src="pic.png" alt="pic">"#,
+    );
+    assert!(matches!(spans.first(), Some(InlineSpan::Text(text)) if text == "a "));
+    assert!(spans.iter().any(|span| matches!(
+        span,
+        InlineSpan::Html { style, children }
+            if style.sup && children == &[InlineSpan::Text("2".to_owned())]
+    )));
+    assert!(spans.iter().any(|span| matches!(
+        span,
+        InlineSpan::Html { style, children }
+            if style.sub && children == &[InlineSpan::Text("x".to_owned())]
+    )));
+    assert!(spans.iter().any(|span| matches!(
+        span,
+        InlineSpan::Html { style, children }
+            if style.small && children == &[InlineSpan::Text("tiny".to_owned())]
+    )));
+    assert!(spans.iter().any(|span| matches!(
+        span,
+        InlineSpan::Html { style, children }
+            if style.bold
+                && style.color.as_deref() == Some("red")
+                && children == &[InlineSpan::Text("red".to_owned())]
+    )));
+    assert!(spans.iter().any(|span| matches!(
+        span,
+        InlineSpan::Image { src, alt, .. } if src == "pic.png" && alt == "pic"
+    )));
+}
+
+#[test]
+fn html_blocks_details_pre_div_and_table_parse() {
+    let source = "<details open><summary>More</summary>\n\nBody **bold**\n</details>\n\n<pre>a  b\nc</pre>\n\n<div>hello</div>\n";
+    let parsed = parse_markdown(source);
+    assert!(matches!(
+        parsed.blocks().first(),
+        Some(MarkdownBlock::Details { open: true, summary, blocks })
+            if summary == &[InlineSpan::Text("More".to_owned())]
+                && !blocks.is_empty()
+    ));
+    assert!(parsed.blocks().iter().any(|block| matches!(
+        block,
+        MarkdownBlock::Preformatted { text } if text == "a  b\nc"
+    )));
+    assert!(parsed.blocks().iter().any(|block| matches!(
+        block,
+        MarkdownBlock::HtmlBlock { blocks }
+            if blocks.iter().any(|block| matches!(
+                block,
+                MarkdownBlock::Paragraph { inlines }
+                    if inlines == &[InlineSpan::Text("hello".to_owned())]
+            ))
+    )));
+
+    let table = "<table>\n<caption>Title</caption>\n<tr><th colspan=\"2\">Head</th></tr>\n<tr><td rowspan=\"2\">1</td><td align=\"right\">2</td></tr>\n</table>\n";
+    let parsed = parse_markdown(table);
+    let Some(MarkdownBlock::HtmlTable { caption, rows }) = parsed.blocks().first() else {
+        return;
+    };
+    assert_eq!(caption, &Some(vec![InlineSpan::Text("Title".to_owned())]));
+    assert_eq!(rows.len(), 2);
+    let first = rows.first().expect("the first HTML table row");
+    let head = first.cells.first().expect("the header cell");
+    assert_eq!(head.colspan, 2);
+    assert!(head.header);
+    let second = rows.get(1).expect("the second HTML table row");
+    let first_cell = second.cells.first().expect("the rowspan cell");
+    assert_eq!(first_cell.rowspan, 2);
+    let second_cell = second.cells.get(1).expect("the aligned cell");
+    assert_eq!(second_cell.alignment, TableAlignment::Right);
+}
+
+#[test]
+fn setext_headings_custom_task_boxes_and_autolinks_parse() {
+    let parsed = parse_markdown("Title\n=====\n\nSub\n---\n");
+    assert!(matches!(
+        parsed.blocks().first(),
+        Some(MarkdownBlock::Heading { level: 1, inlines })
+            if inlines == &[InlineSpan::Text("Title".to_owned())]
+    ));
+    assert!(parsed.blocks().iter().any(|block| matches!(
+        block,
+        MarkdownBlock::Heading { level: 2, inlines }
+            if inlines == &[InlineSpan::Text("Sub".to_owned())]
+    )));
+
+    let parsed = parse_markdown("- [?] question\n");
+    assert!(matches!(
+        parsed.blocks().first(),
+        Some(MarkdownBlock::List { items })
+            if matches!(items.first().and_then(|item| item.task), Some(TaskState::Custom('?')))
+    ));
+
+    assert_eq!(
+        parse_inlines("see https://example.com/a_b?q=1."),
+        vec![
+            InlineSpan::Text("see ".to_owned()),
+            InlineSpan::Link {
+                text: "https://example.com/a_b?q=1".to_owned(),
+                url: "https://example.com/a_b?q=1".to_owned(),
+            },
+            InlineSpan::Text(".".to_owned()),
+        ]
+    );
+    assert_eq!(
+        parse_inlines("mail a.b+c@example.com now"),
+        vec![
+            InlineSpan::Text("mail ".to_owned()),
+            InlineSpan::Link {
+                text: "a.b+c@example.com".to_owned(),
+                url: "mailto:a.b+c@example.com".to_owned(),
+            },
+            InlineSpan::Text(" now".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn emphasis_and_backtick_edges_parse() {
+    assert_eq!(
+        parse_inlines("``a ` b``"),
+        vec![InlineSpan::Code("a ` b".to_owned())]
+    );
+    assert_eq!(
+        parse_inlines("`  x  `"),
+        vec![InlineSpan::Code(" x ".to_owned())]
+    );
+    assert_eq!(
+        parse_inlines("a_b_c"),
+        vec![InlineSpan::Text("a_b_c".to_owned())]
+    );
+    assert_eq!(
+        parse_inlines("*a *"),
+        vec![InlineSpan::Text("*a *".to_owned())]
+    );
+    assert_eq!(
+        parse_inlines("\\*not italic\\*"),
+        vec![InlineSpan::Text("*not italic*".to_owned())]
+    );
+}

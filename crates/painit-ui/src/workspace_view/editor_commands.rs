@@ -75,7 +75,9 @@ impl EditorCommand {
             Self::DeleteParagraph => editor.delete_paragraph(cx),
             Self::AddCursorAbove => editor.add_cursor_above(cx),
             Self::AddCursorBelow => editor.add_cursor_below(cx),
-            Self::Table(command) => editor.table_command(command, cx),
+            Self::Table(command) => {
+                editor.table_command(command, cx);
+            }
         }
     }
 }

@@ -189,18 +189,23 @@ pub fn parse_prefix(line: &str) -> Prefix {
     if at < bytes.len() && bytes[at] == b' ' {
         at += 1;
     }
-    // `[ ] ` or `[x] ` with any single character inside.
-    if at + 3 <= bytes.len()
-        && bytes[at] == b'['
-        && bytes[at + 2] == b']'
-        && (at + 3 == bytes.len() || bytes[at + 3] == b' ')
+    // `[ ] ` or `[x] ` with any single character inside, including a
+    // multibyte one.
+    if let Some(rest) = line.get(at..)
+        && let Some(after_open) = rest.strip_prefix('[')
+        && let Some(mark) = after_open.chars().next()
+        && after_open
+            .get(mark.len_utf8()..)
+            .is_some_and(|tail| tail.starts_with(']'))
     {
-        let mut end = at + 3;
-        if end < bytes.len() && bytes[end] == b' ' {
-            end += 1;
+        let mut end = at + 1 + mark.len_utf8() + 1;
+        if end == bytes.len() || bytes[end] == b' ' {
+            if end < bytes.len() {
+                end += 1;
+            }
+            prefix.task = Some(at..end);
+            at = end;
         }
-        prefix.task = Some(at..end);
-        at = end;
     }
     prefix.marker = Some(marker);
     prefix.content = at;

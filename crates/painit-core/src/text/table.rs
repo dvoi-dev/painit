@@ -705,6 +705,69 @@ pub fn insert_table() -> TableEdit {
     }
 }
 
+/// One step between cells of a table in Live Preview's grid editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellStep {
+    /// Right, wrapping to the first cell of the next row (Tab).
+    Next,
+    /// Left, wrapping to the last cell of the previous row (Shift+Tab).
+    Previous,
+    /// The cell one row up in the same column.
+    Up,
+    /// The cell one row down in the same column.
+    Down,
+    /// The cell to the left in the same row.
+    Left,
+    /// The cell to the right in the same row.
+    Right,
+}
+
+/// The bytes of the cell at `row`, `col`, when the row was written with it.
+#[must_use]
+pub fn cell_bounds(at: &TableAt, row: usize, col: usize) -> Option<Range<usize>> {
+    at.cells.get(row)?.get(col).cloned()
+}
+
+/// The cell a grid step lands on, or `None` at the table's edge.
+///
+/// `Next` and `Previous` follow Tab's wrap between rows; the arrows stay in
+/// the table, so moving past the header or the last row returns `None` and
+/// lets ordinary cursor movement leave the table.
+#[must_use]
+pub fn cell_step(at: &TableAt, direction: CellStep) -> Option<(usize, usize)> {
+    let rows = at.table.rows.len();
+    let cols = at.table.columns();
+    if rows == 0 || cols == 0 {
+        return None;
+    }
+    let row = at.row.min(rows.saturating_sub(1));
+    let col = at.col.min(cols.saturating_sub(1));
+    match direction {
+        CellStep::Next => {
+            if col.saturating_add(1) < cols {
+                Some((row, col.saturating_add(1)))
+            } else if row.saturating_add(1) < rows {
+                Some((row.saturating_add(1), 0))
+            } else {
+                None
+            }
+        }
+        CellStep::Previous => {
+            if col > 0 {
+                Some((row, col.saturating_sub(1)))
+            } else if row > 0 {
+                Some((row.saturating_sub(1), cols.saturating_sub(1)))
+            } else {
+                None
+            }
+        }
+        CellStep::Up => row.checked_sub(1).map(|row| (row, col)),
+        CellStep::Down => (row.saturating_add(1) < rows).then_some((row.saturating_add(1), col)),
+        CellStep::Left => col.checked_sub(1).map(|col| (row, col)),
+        CellStep::Right => (col.saturating_add(1) < cols).then_some((row, col.saturating_add(1))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1057,5 +1120,24 @@ mod tests {
         let at = table_at(wide, wide.find('x').unwrap()).unwrap();
         let edit = apply(&at, TableCommand::RowAfter).unwrap();
         assert!(edit.text.is_char_boundary(edit.cursor));
+    }
+    #[test]
+    fn grid_steps_walk_cells_and_wrap_like_tab() {
+        let at = table_at(PADDED, PADDED.find('A').unwrap()).unwrap();
+        assert_eq!(cell_step(&at, CellStep::Right), Some((0, 1)));
+        assert_eq!(cell_step(&at, CellStep::Left), None);
+        assert_eq!(cell_step(&at, CellStep::Down), Some((1, 0)));
+        assert_eq!(cell_step(&at, CellStep::Up), None);
+        let last = table_at(PADDED, PADDED.find('4').unwrap()).unwrap();
+        assert_eq!(cell_step(&last, CellStep::Next), None);
+        let second = table_at(PADDED, PADDED.find('2').unwrap()).unwrap();
+        assert_eq!(cell_step(&second, CellStep::Next), Some((2, 0)));
+        assert_eq!(cell_step(&second, CellStep::Previous), Some((1, 0)));
+        let first_body = table_at(PADDED, PADDED.find('1').unwrap()).unwrap();
+        assert_eq!(cell_step(&first_body, CellStep::Previous), Some((0, 1)));
+        assert_eq!(
+            cell_bounds(&at, 0, 0).map(|range| PADDED[range].to_owned()),
+            Some("A".to_owned())
+        );
     }
 }

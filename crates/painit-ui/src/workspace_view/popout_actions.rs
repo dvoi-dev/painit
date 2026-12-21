@@ -43,6 +43,10 @@ impl WorkspaceView {
             base_font_size: base,
             options,
             embed_source: self.live_embed_resolver(),
+            clipboard: Some({
+                let backend = std::sync::Arc::clone(self.session.backend());
+                std::sync::Arc::new(move || backend.read_native_clipboard())
+            }),
         }
     }
 

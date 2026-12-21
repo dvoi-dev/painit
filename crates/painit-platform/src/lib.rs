@@ -13,6 +13,7 @@
 //! All filesystem APIs are synchronous by design. Call them from a blocking
 //! worker, never from a GPUI render callback and never inside an `async fn`.
 
+pub mod clipboard;
 pub mod crash_report;
 pub mod desktop_env;
 pub mod encryption;
@@ -27,6 +28,9 @@ pub mod trash;
 pub mod vault_config;
 pub mod watcher;
 
+pub use clipboard::{
+    ClipboardFormat, parse_uri_list, read_clipboard_files, read_clipboard_html, read_clipboard_text,
+};
 pub use crash_report::{
     CRASH_REPORT_DIR, CrashReport, MAX_CRASH_REPORTS, list_crash_reports, write_crash_report,
 };

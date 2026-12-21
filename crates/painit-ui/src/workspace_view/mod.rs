@@ -1425,6 +1425,10 @@ pub struct WorkspaceView {
     typewriter: bool,
     status_stats: Option<StatusStatistics>,
     find_visible: bool,
+    /// Whether the find bar reads its query as a regular expression.
+    find_regex: bool,
+    /// Whether the find bar requires an exact case match.
+    find_case_sensitive: bool,
     loading: bool,
     status: String,
     conflict: Option<ConflictNotice>,
@@ -1561,6 +1565,7 @@ pub(crate) struct EditorOptions {
     pub(super) chrome: crate::editor_preview::EditorChrome,
     pub(super) live_preview: bool,
     pub(super) folds: crate::editor_fold::FoldOptions,
+    pub(super) auto_convert_html: bool,
 }
 
 impl Default for EditorOptions {
@@ -1572,6 +1577,7 @@ impl Default for EditorOptions {
             chrome: crate::editor_preview::EditorChrome::default(),
             live_preview: false,
             folds: crate::editor_fold::FoldOptions::default(),
+            auto_convert_html: true,
         }
     }
 }
@@ -1590,6 +1596,7 @@ impl EditorOptions {
             chrome: crate::editor_preview::EditorChrome::from_app(app),
             live_preview: crate::editor_preview::EditorChrome::live_preview(app),
             folds: crate::editor_fold::FoldOptions::from_app(app),
+            auto_convert_html: app.auto_convert_html.unwrap_or(true),
         }
     }
 
@@ -1601,6 +1608,7 @@ impl EditorOptions {
         area.set_chrome(self.chrome, cx);
         area.set_live_preview(self.live_preview, cx);
         area.set_fold_options(self.folds, cx);
+        area.set_auto_convert_html(self.auto_convert_html, cx);
     }
 }
 
@@ -1623,10 +1631,13 @@ impl WorkspaceView {
         let theme = Theme::from_definition(session.theme());
         let colors = TextAreaColors::from_theme(&theme);
         let input_colors = single_line_input_colors(&theme);
-        let editor = cx.new(|cx| {
+        let clipboard_backend = Arc::clone(&backend);
+        let editor = cx.new(move |cx| {
             let mut area =
                 TextArea::new(cx, InputMode::MultiLine, "Start writing Markdown…", colors);
             area.set_key_context("Editor");
+            let native_backend = Arc::clone(&clipboard_backend);
+            area.set_clipboard_reader(Arc::new(move || native_backend.read_native_clipboard()));
             area
         });
         let welcome_input = cx.new(|cx| {
@@ -1811,6 +1822,8 @@ impl WorkspaceView {
             typewriter: false,
             status_stats: None,
             find_visible: false,
+            find_regex: false,
+            find_case_sensitive: true,
             loading: false,
             status: "Ready".to_owned(),
             conflict: None,

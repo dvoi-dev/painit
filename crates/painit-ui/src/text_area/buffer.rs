@@ -192,6 +192,45 @@ impl<L> TextBuffer<L> {
         selection: SelectionMode,
     ) -> bool {
         let before_line = self.line_column(self.cursor()).0;
+        if !self.core.extra.is_empty() {
+            let cursors = self.core.cursors();
+            let sels = cursors
+                .sels
+                .iter()
+                .map(|sel| {
+                    let range = sel.range();
+                    let (anchor, head) = if selection == SelectionMode::Move && !range.is_empty() {
+                        let edge = match direction {
+                            HorizontalDirection::Left => range.start,
+                            HorizontalDirection::Right => range.end,
+                        };
+                        (edge, edge)
+                    } else {
+                        let target = match direction {
+                            HorizontalDirection::Left => self.core.prev_grapheme_boundary(sel.head),
+                            HorizontalDirection::Right => {
+                                self.core.next_grapheme_boundary(sel.head)
+                            }
+                        };
+                        if selection == SelectionMode::Move {
+                            (target, target)
+                        } else {
+                            (sel.anchor, target)
+                        }
+                    };
+                    painit_core::text::Sel {
+                        anchor,
+                        head,
+                        goal: None,
+                    }
+                })
+                .collect();
+            self.core.set_cursors(&painit_core::text::Cursors {
+                sels,
+                primary: cursors.primary,
+            });
+            return self.line_column(self.cursor()).0 != before_line;
+        }
         let range = self.selection_range();
         let target = if selection == SelectionMode::Move && !range.is_empty() {
             match direction {
@@ -218,6 +257,43 @@ impl<L> TextBuffer<L> {
         selection: SelectionMode,
     ) -> bool {
         let before_line = self.line_column(self.cursor()).0;
+        if !self.core.extra.is_empty() {
+            let cursors = self.core.cursors();
+            let sels = cursors
+                .sels
+                .iter()
+                .map(|sel| {
+                    let range = sel.range();
+                    let (anchor, head) = if selection == SelectionMode::Move && !range.is_empty() {
+                        let edge = match direction {
+                            HorizontalDirection::Left => range.start,
+                            HorizontalDirection::Right => range.end,
+                        };
+                        (edge, edge)
+                    } else {
+                        let target = match direction {
+                            HorizontalDirection::Left => self.core.word_left(sel.head),
+                            HorizontalDirection::Right => self.core.word_right(sel.head),
+                        };
+                        if selection == SelectionMode::Move {
+                            (target, target)
+                        } else {
+                            (sel.anchor, target)
+                        }
+                    };
+                    painit_core::text::Sel {
+                        anchor,
+                        head,
+                        goal: None,
+                    }
+                })
+                .collect();
+            self.core.set_cursors(&painit_core::text::Cursors {
+                sels,
+                primary: cursors.primary,
+            });
+            return self.line_column(self.cursor()).0 != before_line;
+        }
         let range = self.selection_range();
         let target = if selection == SelectionMode::Move && !range.is_empty() {
             match direction {
@@ -415,34 +491,32 @@ impl<L> TextBuffer<L> {
         self.reveal = RevealRequest::EnsureCaretVisible;
     }
 
-    pub(super) fn replace_all(&mut self, needle: &str, replacement: &str) -> usize {
-        if needle.is_empty() {
-            return 0;
-        }
+    pub(super) fn replace_all_with(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        options: painit_core::text::FindOptions,
+    ) -> Result<usize, painit_core::text::FindError> {
         let _preedit = self.finalize_preedit();
-        let matches = find_all(self.content(), needle);
-        if matches.is_empty() {
-            return 0;
+        let edits = painit_core::text::replace_edits(self.content(), query, replacement, options)?;
+        if edits.is_empty() {
+            return Ok(0);
         }
-        let normalized = normalize_for_mode(self.mode, replacement).into_owned();
-        let edits: Vec<(Range<usize>, String)> = matches
-            .iter()
-            .map(|range| (range.clone(), normalized.clone()))
-            .collect();
         let count = edits.len();
-        let removed: usize = matches.iter().map(Range::len).sum();
+        let removed: usize = edits.iter().map(|(range, _)| range.len()).sum();
+        let inserted: usize = edits.iter().map(|(_, text)| text.len()).sum();
         let new_len = self
             .content()
             .len()
             .saturating_sub(removed)
-            .saturating_add(count.saturating_mul(normalized.len()));
+            .saturating_add(inserted);
         let after = painit_core::text::Cursors::at(new_len);
         // The core applies the whole batch as one undo step.
         self.core.apply_edits(edits, &after, EditKind::Other);
         self.shaped_cache.reset(self.line_count());
         self.marked_range = None;
         self.reveal = RevealRequest::EnsureCaretVisible;
-        count
+        Ok(count)
     }
 
     pub(super) fn replace_and_mark_text_in_range(
@@ -487,6 +561,22 @@ impl<L> TextBuffer<L> {
         if range_utf16.is_none()
             && self.preedit.is_none()
             && self.mode == InputMode::MultiLine
+            && new_text.contains('|')
+            && self.core.in_table()
+        {
+            let escaped = painit_core::text::table::cell_text(new_text);
+            if self.core.extra.is_empty() {
+                let range = self.selection_range();
+                return self.replace_range(range, &escaped, EditKind::Typing);
+            }
+            return self.insert_at_cursors(&escaped, EditKind::Typing);
+        }
+        if range_utf16.is_none() && self.preedit.is_none() && !self.core.extra.is_empty() {
+            return self.insert_at_cursors(new_text, EditKind::Typing);
+        }
+        if range_utf16.is_none()
+            && self.preedit.is_none()
+            && self.mode == InputMode::MultiLine
             && self.pairing != Pairing::disabled()
         {
             let mut chars = new_text.chars();
@@ -520,8 +610,36 @@ impl<L> TextBuffer<L> {
         }
     }
 
+    pub(super) fn insert_at_cursors(&mut self, text: &str, kind: EditKind) -> EditOutcome {
+        let _preedit = self.finalize_preedit();
+        let normalized = normalize_for_mode(self.mode, text);
+        if !self.core.insert_all(normalized.as_ref(), kind) {
+            return EditOutcome::Unchanged;
+        }
+        self.finish_core_edit();
+        EditOutcome::Changed
+    }
+
+    fn finish_core_edit(&mut self) {
+        self.shaped_cache.reset(self.line_count());
+        self.marked_range = None;
+        self.reveal = RevealRequest::EnsureCaretVisible;
+    }
+
     pub(super) fn backspace(&mut self) -> EditOutcome {
         let preedit = self.finalize_preedit();
+        if !self.core.extra.is_empty() {
+            let pairing = self.pairing;
+            let changed = self.core.delete_all(
+                |core, at| painit_core::text::pair::backspace_range(core.text(), at, pairing),
+                EditKind::Backspace,
+            );
+            if changed {
+                self.finish_core_edit();
+                return EditOutcome::Changed;
+            }
+            return preedit;
+        }
         let range = self.selection_range();
         let (range, kind) = if range.is_empty() {
             (
@@ -534,6 +652,20 @@ impl<L> TextBuffer<L> {
         let result = self.replace_range(range, "", kind);
         if result == EditOutcome::Changed {
             result
+        } else {
+            preedit
+        }
+    }
+
+    pub(super) fn delete_forward(&mut self) -> EditOutcome {
+        let preedit = self.finalize_preedit();
+        let changed = self.core.delete_all(
+            |core, at| at..core.next_grapheme_boundary(at),
+            EditKind::Delete,
+        );
+        if changed {
+            self.finish_core_edit();
+            EditOutcome::Changed
         } else {
             preedit
         }
@@ -556,6 +688,20 @@ impl<L> TextBuffer<L> {
 
     pub(super) fn delete_to_line_start(&mut self) -> EditOutcome {
         let preedit = self.finalize_preedit();
+        if !self.core.extra.is_empty() {
+            let changed = self.core.delete_all(
+                |core, at| {
+                    let line = core.cursor_at(at).line;
+                    core.line_range(line).start..at
+                },
+                EditKind::Backspace,
+            );
+            if changed {
+                self.finish_core_edit();
+                return EditOutcome::Changed;
+            }
+            return preedit;
+        }
         let range = self.selection_range();
         let range = if range.is_empty() {
             self.line_bounds(self.cursor()).0..self.cursor()

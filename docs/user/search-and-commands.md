@@ -124,12 +124,20 @@ Obsidian-compatible catalog is larger than the current palette; see
 
 ## In-note find and replace
 
-- `Mod+F` opens the find bar for the active note; `Enter` moves to the next
-  match and `Escape` closes it.
-- `Mod+H` opens find and replace. Replacing changes the Markdown source and is
-  a single undo step.
-- Search is case-insensitive; the selection and scroll position follow the
-  current match.
+- `Mod+F` opens the find bar for the active note; `Mod+H` opens it with the
+  replace field, and `Escape` closes it.
+- `Enter` moves to the next match. The bar's **Previous** and **Next** buttons
+  step through matches, and **Find all** selects every match as a cursor so
+  typing edits all of them in one undo step.
+- **Aa** switches between the default case-sensitive search and
+  case-insensitive matching. `.*` treats the query as a regular expression;
+  an invalid pattern shows `Invalid regex` in the counter instead of matching
+  nothing.
+- The counter shows `n of m` for the current match, `No matches`, or
+  `Invalid regex`. Replacing changes the Markdown source and is a single undo
+  step. Regex replacements expand `$1` to `$9` capture groups (and `$0` for the
+  whole match), with `$$` for a literal dollar sign.
+- The selection and scroll position follow the current match.
 
 ## Sidebar panes
 

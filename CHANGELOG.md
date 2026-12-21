@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The Files pane now has six file-explorer sort orders, an auto-reveal toggle, separate expand-all and collapse-all actions, a copy-path submenu (Obsidian URL, vault path, system path), open-in-default-app and show-in-system-explorer actions, search in folder, new canvas and base creation from folder menus, an `Untitled` folder creation flow with inline rename, and Obsidian-compatible file-name validation ([user guide](docs/user/files.md)).
+- The editor now typesets inline math in Live Preview, supports table cell navigation (`Tab`/`Shift+Tab`, arrows, `Enter`, escaped pipes, and content-sized columns), follows rendered links on a plain Live Preview click, and adds extra carets with `Alt`+click. Find and replace gained match-case and regular-expression toggles, a match counter, **Find all** as cursors, and `$1` to `$9` capture replacement. Pasted HTML converts to Markdown when `autoConvertHtml` is on, files copied in a file manager paste through `wl-paste`/`xclip`, and notes render common HTML along with setext headings, any-character task boxes, bare URL and email autolinks, and Obsidian's emphasis and backtick edge cases ([editing](docs/user/editing.md), [Markdown](docs/user/markdown.md)).
 
 ## [0.12.0] - 2026-12-21
 

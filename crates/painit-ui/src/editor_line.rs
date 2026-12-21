@@ -99,7 +99,11 @@ impl LineMetrics {
         if key.context.kind != LineKind::Text {
             return body;
         }
-        let level = usize::from(editor_preview::heading_level(source));
+        let level = usize::from(if key.context.setext > 0 {
+            key.context.setext
+        } else {
+            editor_preview::heading_level(source)
+        });
         let Some((scale, _, line_height)) = level.checked_sub(1).and_then(|ix| HEADINGS.get(ix))
         else {
             return body;
@@ -182,6 +186,15 @@ struct VisualRow {
     x: Pixels,
 }
 
+/// One typeset inline formula drawn over its placeholder run.
+#[derive(Debug, Clone)]
+struct InlineFormula {
+    /// Display bytes of the placeholder within the line.
+    range: Range<usize>,
+    formula: std::sync::Arc<painit_rich::math::Formula>,
+    color: Hsla,
+}
+
 /// One shaped editor line plus the map back to its source.
 #[derive(Debug, Clone)]
 pub(crate) struct EditorLine {
@@ -193,6 +206,7 @@ pub(crate) struct EditorLine {
     pub rtl: bool,
     natural_width: Pixels,
     wrapped_at: Option<Pixels>,
+    inline_math: Vec<InlineFormula>,
 }
 
 impl EditorLine {
@@ -215,18 +229,16 @@ impl EditorLine {
             );
         }
         let metrics = LineMetrics::of(source, &key, context.base);
+        let dimming = if key.dimmed {
+            Dimming::Dimmed
+        } else {
+            Dimming::Normal
+        };
+        let inline_math = prepare_inline_math(&mut preview, &metrics, context, dimming, window);
         let full = window.text_system().shape_line(
             SharedString::from(preview.text.clone()),
             metrics.font_size,
-            &text_runs(
-                &preview,
-                context,
-                if key.dimmed {
-                    Dimming::Dimmed
-                } else {
-                    Dimming::Normal
-                },
-            ),
+            &text_runs(&preview, context, dimming),
             None,
         );
         let natural_width = full.width();
@@ -255,6 +267,7 @@ impl EditorLine {
             rtl,
             natural_width,
             wrapped_at: context.width,
+            inline_math,
         }
     }
 
@@ -449,8 +462,91 @@ impl EditorLine {
             {
                 tracing::warn!(%error, "failed to paint an editor line");
             }
+            for math in &self.inline_math {
+                if math.range.start < row.start
+                    || math.range.start > row.start.saturating_add(row.line.len())
+                {
+                    continue;
+                }
+                let start = math.range.start.saturating_sub(row.start);
+                let end = math.range.end.saturating_sub(row.start).min(row.line.len());
+                if start > row.line.len() || end < start {
+                    continue;
+                }
+                let left = row.line.x_for_index(start);
+                let right = row.line.x_for_index(end);
+                let width = crate::rich::math::width_px(&math.formula, self.metrics.font_size);
+                let slack = ((right - left) - width).max(px(0.0));
+                let ascent = row.line.ascent;
+                let descent = row.line.descent;
+                let baseline = origin
+                    + point(
+                        left + slack / 2.0,
+                        (height - ascent - descent) / 2.0 + ascent,
+                    );
+                crate::rich::math::paint(
+                    &math.formula,
+                    baseline,
+                    self.metrics.font_size,
+                    math.color,
+                    window,
+                );
+            }
         }
     }
+}
+
+/// Typesets the inline math of a line and replaces its TeX source with
+/// measured no-break-space placeholders the shaped text lays out.
+fn prepare_inline_math(
+    preview: &mut PreviewLine,
+    metrics: &LineMetrics,
+    context: &ShapeContext<'_>,
+    dimming: Dimming,
+    window: &Window,
+) -> Vec<InlineFormula> {
+    if preview.math.is_empty() {
+        return Vec::new();
+    }
+    let space_widths = crate::rich::math::SpaceWidths::measure(
+        window.text_system(),
+        context.text_font,
+        metrics.font_size,
+    );
+    let items = preview.math.clone();
+    let mut formulas: Vec<InlineFormula> = Vec::new();
+    for math in items.iter().rev() {
+        let Ok(formula) = crate::rich::math::typeset_inline(&math.tex) else {
+            continue;
+        };
+        let start = math.start.min(preview.text.len());
+        let end = math.end.min(preview.text.len());
+        if start >= end
+            || !preview.text.is_char_boundary(start)
+            || !preview.text.is_char_boundary(end)
+        {
+            continue;
+        }
+        let width = crate::rich::math::width_px(&formula, metrics.font_size);
+        let (placeholder, _slot) = space_widths.nearest(width);
+        let style = preview.style_at(start);
+        preview.replace_display(start..end, &placeholder, style);
+        let delta = isize::try_from(placeholder.len())
+            .unwrap_or(isize::MAX)
+            .saturating_sub(isize::try_from(end.saturating_sub(start)).unwrap_or(isize::MAX));
+        for entry in &mut formulas {
+            entry.range.start = entry.range.start.saturating_add_signed(delta);
+            entry.range.end = entry.range.end.saturating_add_signed(delta);
+        }
+        let color = dim_color(style_color(style, context), dimming);
+        formulas.push(InlineFormula {
+            range: start..start.saturating_add(placeholder.len()),
+            formula,
+            color,
+        });
+    }
+    formulas.sort_by_key(|formula| formula.range.start);
+    formulas
 }
 
 /// The byte boundary of `line` nearest to `x`.

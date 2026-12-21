@@ -219,6 +219,33 @@ fn blocks_text(blocks: &[MarkdownBlock]) -> String {
                 .map(|item| inlines_text(&item.inlines))
                 .collect::<Vec<_>>()
                 .join(" "),
+            MarkdownBlock::Details {
+                summary, blocks, ..
+            } => {
+                let body = blocks_text(blocks);
+                let head = inlines_text(summary);
+                if head.is_empty() {
+                    body
+                } else if body.is_empty() {
+                    head
+                } else {
+                    format!("{head} {body}")
+                }
+            }
+            MarkdownBlock::Preformatted { text } => text.clone(),
+            MarkdownBlock::HtmlTable { caption, rows } => {
+                let mut parts = Vec::new();
+                if let Some(caption) = caption {
+                    parts.push(inlines_text(caption));
+                }
+                for row in rows {
+                    for cell in &row.cells {
+                        parts.push(inlines_text(&cell.inlines));
+                    }
+                }
+                parts.join(" ")
+            }
+            MarkdownBlock::HtmlBlock { blocks } => blocks_text(blocks),
         };
         if !text.trim().is_empty() {
             parts.push(text);
@@ -251,6 +278,15 @@ fn inlines_text(inlines: &[InlineSpan]) -> String {
             }
             InlineSpan::Embed(embed) => embed.label.clone().unwrap_or_else(|| embed.target.clone()),
             InlineSpan::FootnoteRef { number, .. } => format!("[{number}]"),
+            InlineSpan::Html { children, .. } => inlines_text(children),
+            InlineSpan::Image { alt, src, .. } => {
+                if alt.is_empty() {
+                    src.clone()
+                } else {
+                    alt.clone()
+                }
+            }
+            InlineSpan::LineBreak => " ".to_owned(),
         })
         .collect::<String>()
 }
@@ -332,6 +368,54 @@ pub enum MarkdownBlock {
         /// Inline spans inside the paragraph.
         inlines: Vec<InlineSpan>,
     },
+    /// An HTML `<details>` block, open or folded.
+    Details {
+        /// Whether the element carries `open`.
+        open: bool,
+        /// The `<summary>` heading, or empty when none was written.
+        summary: Vec<InlineSpan>,
+        /// Blocks inside the panel.
+        blocks: Vec<MarkdownBlock>,
+    },
+    /// An HTML `<pre>` block whose whitespace is kept.
+    Preformatted {
+        /// Raw text inside `<pre>`.
+        text: String,
+    },
+    /// An HTML table with spanning cells and an optional caption.
+    HtmlTable {
+        /// `<caption>` content, when present.
+        caption: Option<Vec<InlineSpan>>,
+        /// Header and body rows in source order.
+        rows: Vec<HtmlTableRow>,
+    },
+    /// An HTML block wrapper (`div`, `section`, `p`, ...) around nested blocks.
+    HtmlBlock {
+        /// Blocks parsed from the wrapper's inner HTML.
+        blocks: Vec<MarkdownBlock>,
+    },
+}
+
+/// One row of an HTML table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HtmlTableRow {
+    /// Cells in source order.
+    pub cells: Vec<HtmlTableCell>,
+}
+
+/// One cell of an HTML table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HtmlTableCell {
+    /// Number of columns the cell covers (`colspan`, at least 1).
+    pub colspan: usize,
+    /// Number of rows the cell covers (`rowspan`, at least 1).
+    pub rowspan: usize,
+    /// Whether the cell was a `<th>`.
+    pub header: bool,
+    /// Horizontal alignment from `align` or `style`.
+    pub alignment: TableAlignment,
+    /// Parsed inline content.
+    pub inlines: Vec<InlineSpan>,
 }
 
 /// One item inside a [`MarkdownBlock::List`].
@@ -356,6 +440,8 @@ pub enum TaskState {
     Unchecked,
     /// `[x]` or `[X]` checked task item.
     Checked,
+    /// Any other character inside the brackets (`[?]`, `[-]`, `[>]`, ...).
+    Custom(char),
 }
 
 /// A parsed list marker.
@@ -462,4 +548,78 @@ pub enum InlineSpan {
     },
     /// `((block-id))` or a trailing `^block-id`.
     BlockRef(String),
+    /// An HTML element with formatting from its tag and inline `style`.
+    Html {
+        /// The formatting the element carries.
+        style: HtmlStyle,
+        /// Parsed content nested inside the element.
+        children: Vec<InlineSpan>,
+    },
+    /// An HTML `<img>` element.
+    Image {
+        /// Image source, as written in `src`.
+        src: String,
+        /// Alt text.
+        alt: String,
+        /// Optional title.
+        title: Option<String>,
+    },
+    /// An HTML `<br>` line break.
+    LineBreak,
+}
+
+/// Formatting applied by an HTML tag or its inline `style` attribute.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HtmlStyle {
+    /// `<sup>` or `vertical-align: super`.
+    pub sup: bool,
+    /// `<sub>` or `vertical-align: sub`.
+    pub sub: bool,
+    /// `<small>` or a smaller `font-size`.
+    pub small: bool,
+    /// Bold weight (`<b>`, `<strong>`, `font-weight`).
+    pub bold: bool,
+    /// Italic slant (`<i>`, `<em>`, `font-style`).
+    pub italic: bool,
+    /// Underline (`<u>`, `<ins>`, `text-decoration`).
+    pub underline: bool,
+    /// Strikethrough (`<s>`, `<del>`, `text-decoration`).
+    pub strike: bool,
+    /// CSS text colour, kept as written for the renderer to parse.
+    pub color: Option<String>,
+    /// CSS background colour, kept as written.
+    pub background: Option<String>,
+}
+
+impl HtmlStyle {
+    /// Whether the style changes nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        !self.sup
+            && !self.sub
+            && !self.small
+            && !self.bold
+            && !self.italic
+            && !self.underline
+            && !self.strike
+            && self.color.is_none()
+            && self.background.is_none()
+    }
+
+    /// Combines an outer style with the inner tag's style.
+    pub fn merge(&mut self, inner: &Self) {
+        self.sup |= inner.sup;
+        self.sub |= inner.sub;
+        self.small |= inner.small;
+        self.bold |= inner.bold;
+        self.italic |= inner.italic;
+        self.underline |= inner.underline;
+        self.strike |= inner.strike;
+        if inner.color.is_some() {
+            self.color.clone_from(&inner.color);
+        }
+        if inner.background.is_some() {
+            self.background.clone_from(&inner.background);
+        }
+    }
 }

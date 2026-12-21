@@ -577,7 +577,12 @@ fn delta_undo_redo_handles_replace_all_set_content_and_ime() {
     buffer.load_content("hi there");
 
     // replace_all undo/redo.
-    assert_eq!(buffer.replace_all("h", "HH"), 2);
+    assert_eq!(
+        buffer
+            .replace_all_with("h", "HH", painit_core::text::FindOptions::literal())
+            .expect("literal search"),
+        2
+    );
     assert_eq!(buffer.content(), "HHi tHHere");
     assert_eq!(buffer.undo(), EditOutcome::Changed);
     assert_eq!(buffer.content(), "hi there");
@@ -745,4 +750,60 @@ fn paired_backspace_removes_an_empty_pair_in_the_ui_buffer() {
     assert_eq!(buffer.backspace(), EditOutcome::Changed);
     assert_eq!(buffer.content(), "\n");
     assert_eq!(buffer.cursor(), 0);
+}
+
+#[test]
+fn multi_cursor_typing_and_deleting_reach_every_cursor() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.load_content("a\nb\nc");
+    buffer.core.set_cursors(&painit_core::text::Cursors {
+        sels: vec![
+            painit_core::text::Sel::at(0),
+            painit_core::text::Sel::at(2),
+            painit_core::text::Sel::at(4),
+        ],
+        primary: 0,
+    });
+    assert_eq!(
+        buffer.insert_at_cursors("x", EditKind::Typing),
+        EditOutcome::Changed
+    );
+    assert_eq!(buffer.content(), "xa\nxb\nxc");
+    assert_eq!(buffer.core.cursor_count(), 3);
+    assert_eq!(buffer.undo(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "a\nb\nc");
+    assert_eq!(buffer.core.cursor_count(), 3);
+}
+
+#[test]
+fn find_replace_handles_regex_capture_groups_and_case() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.load_content("John Smith, Jane Doe");
+    let options = painit_core::text::FindOptions {
+        regex: true,
+        case_sensitive: true,
+    };
+    assert_eq!(
+        buffer
+            .replace_all_with(r"(\w+) (\w+)", "$2, $1", options)
+            .expect("the pattern compiles"),
+        2
+    );
+    assert_eq!(buffer.content(), "Smith, John, Doe, Jane");
+    assert_eq!(buffer.undo(), EditOutcome::Changed);
+    assert_eq!(buffer.content(), "John Smith, Jane Doe");
+}
+
+#[test]
+fn typing_a_pipe_inside_a_table_escapes_it() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.load_content("| A | B |\n| --- | --- |\n| x | y |");
+    buffer.set_cursor_offset(3);
+    buffer.set_anchor_offset(3);
+    assert_eq!(
+        buffer.replace_text_in_range(None, "|"),
+        EditOutcome::Changed
+    );
+    assert!(buffer.content().contains("\\|"));
+    assert_eq!(painit_core::text::table::tables(buffer.content()).len(), 1);
 }

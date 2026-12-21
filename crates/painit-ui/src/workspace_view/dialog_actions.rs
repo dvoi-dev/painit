@@ -655,30 +655,92 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    pub(super) fn find_options(&self) -> painit_core::text::FindOptions {
+        painit_core::text::FindOptions {
+            regex: self.find_regex,
+            case_sensitive: self.find_case_sensitive,
+        }
+    }
+
     pub(super) fn find_next(&mut self, cx: &mut Context<Self>) {
         let query = self.find_input.read(cx).content().to_owned();
         if query.is_empty() {
             return;
         }
-        self.editor
-            .update(cx, |editor, cx| editor.select_next_match(&query, cx));
+        let options = self.find_options();
+        match self.editor.update(cx, |editor, cx| {
+            editor.select_next_match_with(&query, options, cx)
+        }) {
+            Ok(Some(index)) => {
+                let summary = self.editor.read(cx).find_summary(&query, options);
+                self.status = format!("Match {} of {}", index.saturating_add(1), summary.total);
+            }
+            Ok(None) => self.status = "No matches".to_owned(),
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn find_previous(&mut self, cx: &mut Context<Self>) {
+        let query = self.find_input.read(cx).content().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        let options = self.find_options();
+        match self.editor.update(cx, |editor, cx| {
+            editor.select_previous_match_with(&query, options, cx)
+        }) {
+            Ok(Some(index)) => {
+                let summary = self.editor.read(cx).find_summary(&query, options);
+                self.status = format!("Match {} of {}", index.saturating_add(1), summary.total);
+            }
+            Ok(None) => self.status = "No matches".to_owned(),
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    /// Turns every match of the current find query into a cursor.
+    pub(super) fn find_all(&mut self, cx: &mut Context<Self>) {
+        let query = self.find_input.read(cx).content().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        let options = self.find_options();
+        match self.editor.update(cx, |editor, cx| {
+            editor.select_all_matches(&query, options, cx)
+        }) {
+            Ok(count) => self.status = format!("{count} matches selected"),
+            Err(error) => self.status = error.to_string(),
+        }
         cx.notify();
     }
 
     pub(super) fn replace_current(&mut self, cx: &mut Context<Self>) {
+        let query = self.find_input.read(cx).content().to_owned();
         let replacement = self.replace_input.read(cx).content().to_owned();
-        self.editor
-            .update(cx, |editor, cx| editor.replace_selection(&replacement, cx));
+        let options = self.find_options();
+        let replaced = self.editor.update(cx, |editor, cx| {
+            editor.replace_current_match(&query, &replacement, options, cx)
+        });
+        self.status = if replaced {
+            "Replaced match".to_owned()
+        } else {
+            "No matches".to_owned()
+        };
         cx.notify();
     }
 
     pub(super) fn replace_all(&mut self, cx: &mut Context<Self>) {
         let query = self.find_input.read(cx).content().to_owned();
         let replacement = self.replace_input.read(cx).content().to_owned();
-        let count = self.editor.update(cx, |editor, cx| {
-            editor.replace_all(&query, &replacement, cx)
-        });
-        self.status = format!("Replaced {count} occurrences");
+        let options = self.find_options();
+        match self.editor.update(cx, |editor, cx| {
+            editor.replace_all_with(&query, &replacement, options, cx)
+        }) {
+            Ok(count) => self.status = format!("Replaced {count} occurrences"),
+            Err(error) => self.status = error.to_string(),
+        }
         cx.notify();
     }
 }

@@ -431,12 +431,33 @@ pub trait ChangeFeed: Send + Sync {
     fn reseed_known_notes(&self, notes: &[NotePath]);
 }
 
+/// Clipboard formats a GUI toolkit does not expose, read from the desktop
+/// when a paste needs them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NativeClipboard {
+    /// Rich HTML (`text/html`), converted to Markdown when pasting.
+    pub html: Option<String>,
+    /// Local files copied by a file manager (`text/uri-list`).
+    pub files: Vec<PathBuf>,
+    /// Plain-text fallback when the toolkit returned nothing.
+    pub text: Option<String>,
+}
+
 /// Filesystem, watcher, and plugin services used by the desktop UI.
 ///
 /// Implementations must be safe to call from any thread. The UI invokes the
 /// filesystem methods from event handlers and from GPUI background tasks, never
 /// from render callbacks.
 pub trait UiBackend: Send + Sync + 'static {
+    /// Reads clipboard formats GPUI does not hand over: rich HTML, copied
+    /// files, and a plain-text fallback.
+    ///
+    /// The default is empty so headless test backends need no desktop
+    /// clipboard.
+    fn read_native_clipboard(&self) -> NativeClipboard {
+        NativeClipboard::default()
+    }
+
     /// Returns the remembered recent vaults, newest first.
     ///
     /// The default returns an empty list so headless test backends need no

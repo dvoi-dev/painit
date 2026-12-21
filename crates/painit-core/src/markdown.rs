@@ -631,6 +631,7 @@ impl BodyScanner {
 
     fn scan_body(&mut self, body: &str, body_first_line: u32, bom_bytes: usize) {
         let mut last_line = body_first_line;
+        let mut previous: Option<(u32, &str)> = None;
         for (index, raw_line) in body.split('\n').enumerate() {
             let line_number = u32::try_from(index)
                 .map_or(u32::MAX, |offset| body_first_line.saturating_add(offset));
@@ -638,7 +639,14 @@ impl BodyScanner {
             if !line.is_empty() {
                 last_line = line_number;
             }
+            if self.fence.is_none()
+                && self.block_comment.is_none()
+                && let Some(heading) = setext_heading(previous, line)
+            {
+                self.headings.push(heading);
+            }
             self.scan_line(line, line_number, bom_bytes);
+            previous = Some((line_number, line));
         }
         if let Some(state) = self.block_comment.take() {
             let text = state.lines.join("\n");
@@ -1076,6 +1084,34 @@ impl Fence {
 struct ScannedLink {
     link: WikiLink,
     warnings: Vec<ParseWarning>,
+}
+
+/// Returns the heading a setext underline turns the previous paragraph line
+/// into (`===` is H1, `---` is H2).
+fn setext_heading(previous: Option<(u32, &str)>, underline: &str) -> Option<Heading> {
+    let (line_number, previous) = previous?;
+    let text = previous.trim();
+    if text.is_empty()
+        || heading_at(previous, line_number).is_some()
+        || text.starts_with(['>', '#', '`', '~', '|', '<'])
+    {
+        return None;
+    }
+    let underline = underline.trim();
+    let first = underline.chars().next()?;
+    if underline.is_empty() || !underline.chars().all(|ch| ch == first) {
+        return None;
+    }
+    let level = match first {
+        '=' => HeadingLevel::H1,
+        '-' => HeadingLevel::H2,
+        _ => return None,
+    };
+    Some(Heading {
+        level,
+        text: text.to_owned(),
+        line: line_number,
+    })
 }
 
 /// Returns a heading when `line` is an ATX heading outside indented code.
@@ -1910,5 +1946,18 @@ mod tests {
         assert_eq!(canonical_callout_type("custom"), CalloutType::Note);
         assert_eq!(callout_default_title("bad-type-two"), "Bad type two");
         assert_eq!(callout_default_title("bad_type"), "Bad_type");
+    }
+    #[test]
+    fn setext_underlines_become_headings() {
+        let document = Document::parse("Title\n=====\n\nSub\n---\n", "note");
+        let headings: Vec<_> = document
+            .headings
+            .iter()
+            .map(|heading| (heading.level, heading.text.as_str(), heading.line))
+            .collect();
+        assert_eq!(
+            headings,
+            [(HeadingLevel::H1, "Title", 1), (HeadingLevel::H2, "Sub", 4)]
+        );
     }
 }

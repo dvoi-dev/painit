@@ -1157,9 +1157,27 @@ pub fn collect_pdf_targets(parsed: &ParsedMarkdown) -> Vec<String> {
                         walk(&note.blocks, out);
                     }
                 }
+                MarkdownBlock::Details {
+                    summary, blocks, ..
+                } => {
+                    inlines(summary, out);
+                    walk(blocks, out);
+                }
+                MarkdownBlock::HtmlBlock { blocks } => walk(blocks, out),
+                MarkdownBlock::HtmlTable { caption, rows } => {
+                    if let Some(caption) = caption {
+                        inlines(caption, out);
+                    }
+                    for row in rows {
+                        for cell in &row.cells {
+                            inlines(&cell.inlines, out);
+                        }
+                    }
+                }
                 MarkdownBlock::Blank
                 | MarkdownBlock::HorizontalRule
                 | MarkdownBlock::Math { .. }
+                | MarkdownBlock::Preformatted { .. }
                 | MarkdownBlock::CodeBlock { .. } => {}
             }
         }
