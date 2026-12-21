@@ -31,14 +31,6 @@ impl WorkspaceView {
                     format!("{dir}/Untitled.md")
                 }
             }
-            DialogMode::NewFolder => "New folder".to_owned(),
-            DialogMode::NewFolderIn(dir) => {
-                if dir.is_empty() {
-                    "New folder".to_owned()
-                } else {
-                    format!("{dir}/New folder")
-                }
-            }
             DialogMode::Move(note) => self
                 .session
                 .note_path(note)
@@ -179,11 +171,14 @@ impl WorkspaceView {
                     cx.notify();
                     return;
                 }
-                let Ok(new_path) = current_path.with_file_stem(stem) else {
-                    self.status = "Invalid note name".to_owned();
-                    self.pending_focus = Some(self.note_focus_target());
-                    cx.notify();
-                    return;
+                let new_path = match current_path.with_file_stem(stem) {
+                    Ok(new_path) => new_path,
+                    Err(error) => {
+                        self.status = error.to_string();
+                        self.pending_focus = Some(self.note_focus_target());
+                        cx.notify();
+                        return;
+                    }
                 };
                 self.rename_note(&note, new_path, cx);
             }
@@ -193,6 +188,12 @@ impl WorkspaceView {
                     cx.notify();
                     return;
                 };
+                if let Err(error) = painit_core::validate_folder_path(&next_path) {
+                    self.status = error.to_string();
+                    self.pending_focus = Some(self.note_focus_target());
+                    cx.notify();
+                    return;
+                }
                 self.rename_folder(&path, &next_path, cx);
             }
         }
@@ -582,18 +583,6 @@ impl WorkspaceView {
                         cx.notify();
                     }
                 }
-            }
-            Overlay::Dialog(DialogMode::NewFolder | DialogMode::NewFolderIn(_)) => {
-                self.overlay = Overlay::None;
-                match self.session.create_folder(&value) {
-                    Ok(()) => {
-                        self.record_created_folder(&value);
-                        self.status = format!("Created folder {value}");
-                        self.pending_focus = Some(self.note_focus_target());
-                    }
-                    Err(error) => self.status = error.to_string(),
-                }
-                cx.notify();
             }
             Overlay::Dialog(DialogMode::Move(note)) => match NotePath::parse(&value) {
                 Ok(path) => self.rename_note(&note, path, cx),

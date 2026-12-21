@@ -351,6 +351,14 @@ impl UiBackend for DesktopBackend {
         painit_platform::rename_folder(root, from, to).map_err(platform_error)
     }
 
+    fn open_in_default_app(&self, root: &Path, path: &str) -> Result<(), BackendError> {
+        painit_platform::open_in_default_app(root, path).map_err(platform_error)
+    }
+
+    fn show_in_system_explorer(&self, root: &Path, path: &str) -> Result<(), BackendError> {
+        painit_platform::show_in_file_manager(root, path).map_err(platform_error)
+    }
+
     fn create_vault(&self, root: &Path) -> Result<(), BackendError> {
         Self::initialize_vault(root)
     }

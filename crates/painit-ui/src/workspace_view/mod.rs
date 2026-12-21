@@ -89,16 +89,20 @@ mod window_actions;
 mod tests;
 
 use helpers::{
-    BookmarkTarget, ExternalKind, TabDirty, add_days, add_minutes, build_file_tree_rows,
-    collect_ancestor_folders, collect_preview_notes, collect_text_inputs, ellipsis_label,
-    external_kind, focus_target_for_view, git_time, has_markdown_extension, heading_at_line,
-    highlighted_text, is_hidden_vault_path, link_written, local_now, now_millis,
+    BookmarkTarget, ExternalKind, FileSortOrder, TabDirty, add_days, add_minutes,
+    build_file_tree_rows_sorted, collect_ancestor_folders, collect_preview_notes,
+    collect_text_inputs, ellipsis_label, external_kind, focus_target_for_view, git_time,
+    has_markdown_extension, heading_at_line, highlighted_text, is_hidden_vault_path,
+    join_folder_child, link_written, local_now, now_millis, obsidian_open_url,
     overlay_focus_target, plugin_panel_epoch_matches, property_icon, prune_plugin_input_maps,
     rank_command_entries, recovery_time, remap_folder_entry, remap_folder_note_id, remap_note_map,
     resolve_bookmark_target, resolve_file_selection, resolve_inline_folder_target,
     restore_workspace_node, search_field_label, stamp_from, status_statistics_labels,
-    step_list_selection, subpath_line, workspace_node_value,
+    step_list_selection, subpath_line, system_path, workspace_node_value,
 };
+
+#[cfg(test)]
+use helpers::build_file_tree_rows;
 use search_actions::{SearchLinkStyle, SearchListPrefix, SearchSortOrder, sort_search_results};
 
 /// Builds single-line input colors seated on the recessed lowest surface.
@@ -750,10 +754,12 @@ enum Overlay {
         /// The tab the menu was opened from, or `None` for a file-tree row.
         tab: Option<TabId>,
         position: gpui::Point<gpui::Pixels>,
+        submenu: Option<MenuSubmenu>,
     },
     SidebarMenu {
         folder: Option<String>,
         position: gpui::Point<gpui::Pixels>,
+        submenu: Option<MenuSubmenu>,
     },
     EditorMenu {
         position: gpui::Point<gpui::Pixels>,
@@ -773,6 +779,15 @@ enum Overlay {
     EncryptedFiles,
     Composer(ComposerPrompt),
     CopySearchResults,
+}
+
+/// Cascading submenu opened from a file or folder context menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuSubmenu {
+    /// Copy as Obsidian URL, vault path, or system path.
+    CopyPath,
+    /// The six file-explorer sort orders.
+    SortOrder,
 }
 
 /// Interactive state of a Note Composer prompt.
@@ -815,8 +830,6 @@ enum UnsavedAction {
 enum DialogMode {
     NewNote,
     NewNoteIn(String),
-    NewFolder,
-    NewFolderIn(String),
     Move(NoteId),
     Duplicate(NoteId),
     EncryptFolder,
@@ -1071,8 +1084,16 @@ enum CoreCommand {
     NewWindow,
     MoveToNewWindow,
     NewFolder,
+    NewCanvas,
+    NewBase,
     MoveFile,
     DuplicateFile,
+    RevealActiveFile,
+    CopyVaultPath,
+    CopySystemPath,
+    CopyObsidianUrl,
+    OpenInDefaultApp,
+    ShowInSystemExplorer,
     Help,
     GotoTab(usize),
     MergeFile,
@@ -1153,6 +1174,14 @@ fn core_command_for(command: &str) -> Option<CoreCommand> {
         "workspace:new-window" => CoreCommand::NewWindow,
         "workspace:move-to-new-window" => CoreCommand::MoveToNewWindow,
         "file-explorer:new-folder" => CoreCommand::NewFolder,
+        "file-explorer:reveal-active-file" => CoreCommand::RevealActiveFile,
+        "canvas:new-file" => CoreCommand::NewCanvas,
+        "bases:new-file" => CoreCommand::NewBase,
+        "workspace:copy-path" => CoreCommand::CopyVaultPath,
+        "workspace:copy-full-path" => CoreCommand::CopySystemPath,
+        "workspace:copy-url" => CoreCommand::CopyObsidianUrl,
+        "open-with-default-app:open" => CoreCommand::OpenInDefaultApp,
+        "open-with-default-app:show" => CoreCommand::ShowInSystemExplorer,
         "file-explorer:move-file" => CoreCommand::MoveFile,
         "file-explorer:duplicate-file" => CoreCommand::DuplicateFile,
         "note-composer:merge-file" => CoreCommand::MergeFile,
@@ -1221,6 +1250,7 @@ impl IndexCacheKey {
 struct FileTreeCacheKey {
     index: IndexCacheKey,
     collapsed_version: u64,
+    sort: FileSortOrder,
 }
 
 #[derive(Debug, Default)]
@@ -1258,6 +1288,7 @@ struct SearchCacheKey {
     index: IndexCacheKey,
     query: String,
     tag_filter: Option<String>,
+    folder_filter: Option<String>,
     sort: SearchSortOrder,
 }
 
@@ -1377,6 +1408,8 @@ pub struct WorkspaceView {
     sidebar_tab: SidebarTab,
     search_query: String,
     tag_filter: Option<String>,
+    /// Vault-relative folder the Search pane is currently scoped to.
+    search_folder: Option<String>,
     search_sort: SearchSortOrder,
     search_explain: bool,
     search_collapse_all: bool,
@@ -1443,6 +1476,16 @@ pub struct WorkspaceView {
     sidebar_resize: Option<SidebarResize>,
     expanded_folders: HashSet<String>,
     folder_state_version: u64,
+    /// Selected file-explorer sort order.
+    file_sort: FileSortOrder,
+    /// Whether opening or activating a file reveals it in the explorer.
+    auto_reveal_active_file: bool,
+    /// Active note the explorer last scrolled to, so auto-reveal runs once.
+    revealed_active_note: Option<NoteId>,
+    /// Note waiting for the next rebuilt file tree to scroll it into view.
+    pending_file_tree_scroll: Option<NoteId>,
+    /// Scroll handle of the virtualized file tree.
+    file_tree_scroll: gpui::UniformListScrollHandle,
     created_folders: BTreeSet<String>,
     bookmark_collapsed: BTreeSet<String>,
     pane_document: Option<PaneDocument>,
@@ -1752,6 +1795,7 @@ impl WorkspaceView {
             sidebar_tab: SidebarTab::Files,
             search_query: String::new(),
             tag_filter: None,
+            search_folder: None,
             search_sort: SearchSortOrder::default(),
             search_explain: false,
             search_collapse_all: false,
@@ -1811,6 +1855,11 @@ impl WorkspaceView {
             sidebar_resize: None,
             expanded_folders: HashSet::new(),
             folder_state_version: 0,
+            file_sort: FileSortOrder::default(),
+            auto_reveal_active_file: true,
+            revealed_active_note: None,
+            pending_file_tree_scroll: None,
+            file_tree_scroll: gpui::UniformListScrollHandle::new(),
             created_folders: BTreeSet::new(),
             bookmark_collapsed: BTreeSet::new(),
             pane_document: None,

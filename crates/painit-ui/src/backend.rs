@@ -646,6 +646,30 @@ pub trait UiBackend: Send + Sync + 'static {
         Ok(())
     }
 
+    /// Opens a vault file or folder in the operating system's default app.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the target is invalid, missing, or no
+    /// desktop opener is available.
+    fn open_in_default_app(&self, _root: &Path, _path: &str) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported {
+            feature: "open in default app",
+        })
+    }
+
+    /// Reveals a vault file or folder in the operating system's file manager.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the target is invalid, missing, or no
+    /// file manager is available.
+    fn show_in_system_explorer(&self, _root: &Path, _path: &str) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported {
+            feature: "show in system explorer",
+        })
+    }
+
     /// Creates a vault directory and its `.painit` metadata directory.
     ///
     /// # Errors

@@ -16,6 +16,7 @@ decisions, see the [documentation hub](../README.md) and [ADR-0005](../adr/0005-
 | Page | What it covers |
 | --- | --- |
 | [Getting started](getting-started.md) | Opening or creating a vault, the workspace layout, and `.painit` settings |
+| [The Files pane](files.md) | File explorer sorting, creation, copy paths, search in folder, and open/reveal actions |
 | [Vaults, diagnostics, and encryption](vaults.md) | Switching vaults, recent-vault list, vault health check, and age encryption for notes and folders |
 | [Editing notes](editing.md) | Source mode, Reading view, Live Preview, smart lists, tables, and Vim mode |
 | [Popout windows](popouts.md) | Editing a note in a separate window, saving, and closing with unsaved changes |

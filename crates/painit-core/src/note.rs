@@ -234,29 +234,11 @@ impl NotePath {
     ///
     /// # Errors
     ///
-    /// Returns [`VaultError::InvalidNotePath`] when `stem` is empty, contains a
-    /// path separator, control characters, `:`, or a Windows reserved
-    /// character, ends with a dot or space, or when the resulting path is not
-    /// valid.
+    /// Returns [`VaultError::InvalidFileName`] when `stem` is not a valid
+    /// Obsidian file name, or [`VaultError::InvalidNotePath`] when the resulting
+    /// path is not valid.
     pub fn with_file_stem(&self, stem: &str) -> Result<Self, VaultError> {
-        if stem.trim().is_empty()
-            || stem.contains('/')
-            || stem.contains('\\')
-            || stem.contains(':')
-            || stem == "."
-            || stem == ".."
-            || stem.ends_with('.')
-            || stem.ends_with(' ')
-            || stem
-                .chars()
-                .any(|character| matches!(character, '<' | '>' | '"' | '|' | '?' | '*'))
-            || stem.chars().any(char::is_control)
-        {
-            return Err(VaultError::InvalidNotePath {
-                path: stem.to_owned(),
-                reason: "file stem must not be empty or contain invalid characters",
-            });
-        }
+        validate_file_name(stem)?;
         let candidate = self.0.rsplit_once('/').map_or_else(
             || format!("{stem}.md"),
             |(parent, _)| format!("{parent}/{stem}.md"),
@@ -288,6 +270,99 @@ impl<'de> Deserialize<'de> for NotePath {
         let value = String::deserialize(deserializer)?;
         Self::from_owned_string(value).map_err(D::Error::custom)
     }
+}
+
+/// Validates one file or folder name using Obsidian's forbidden characters.
+///
+/// Obsidian rejects `* " \\ / < > : | ?` in any name, along with control
+/// characters, trailing dots or spaces, and Windows reserved device names.
+fn validate_name_component(component: &str) -> Result<(), &'static str> {
+    if component.trim().is_empty() {
+        return Err("name must not be empty");
+    }
+    if component == "." || component == ".." {
+        return Err("name must not be `.` or `..`");
+    }
+    if component.chars().any(char::is_control) {
+        return Err("name must not contain control characters");
+    }
+    if component.contains(':') {
+        return Err("name must not contain `:`");
+    }
+    if component
+        .chars()
+        .any(|character| matches!(character, '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return Err("name contains reserved filename characters");
+    }
+    if component.contains('/') || component.contains('\\') {
+        return Err("name must not contain path separators");
+    }
+    if component.ends_with('.') || component.ends_with(' ') {
+        return Err("name must not end with a dot or space");
+    }
+    if is_windows_reserved_device_name(component) {
+        return Err("name must not use a reserved device name");
+    }
+    Ok(())
+}
+
+/// Returns whether `name` is a single file or folder name Obsidian accepts.
+///
+/// The forbidden characters are `* " \\ / < > : | ?`; control characters,
+/// trailing dots or spaces, and Windows reserved device names are rejected too.
+#[must_use]
+pub fn is_valid_file_name(name: &str) -> bool {
+    validate_name_component(name).is_ok()
+}
+
+/// Validates a single file or folder name against Obsidian's naming rules.
+///
+/// # Errors
+///
+/// Returns [`VaultError::InvalidFileName`] when the name is empty, contains
+/// path separators or any of Obsidian's forbidden characters, ends with a dot
+/// or space, or uses a Windows reserved device name.
+pub fn validate_file_name(name: &str) -> Result<(), VaultError> {
+    validate_name_component(name).map_err(|reason| VaultError::InvalidFileName {
+        name: name.to_owned(),
+        reason,
+    })
+}
+
+/// Validates a vault-relative folder path.
+///
+/// Each `/`-separated component must pass [`validate_file_name`].
+///
+/// # Errors
+///
+/// Returns [`VaultError::InvalidFileName`] when the path is empty, absolute,
+/// contains `.` or `..` or empty components, or a component is not a valid
+/// name.
+pub fn validate_folder_path(path: &str) -> Result<(), VaultError> {
+    let fail = |reason: &'static str| VaultError::InvalidFileName {
+        name: path.to_owned(),
+        reason,
+    };
+    if path.trim().is_empty() {
+        return Err(fail("folder path must not be empty"));
+    }
+    if path.starts_with('/') {
+        return Err(fail("folder path must be vault-relative"));
+    }
+    if path.ends_with('/') {
+        return Err(fail("folder path must not end with `/`"));
+    }
+    for component in path.split('/') {
+        if component.is_empty() {
+            return Err(fail("folder path must not contain empty components"));
+        }
+        validate_name_component(component).map_err(|reason| VaultError::InvalidFileName {
+            name: path.to_owned(),
+            reason,
+        })?;
+    }
+    Ok(())
 }
 
 /// Validates the normalized form of a candidate note path.
@@ -684,7 +759,10 @@ const fn hex_nibble(byte: u8) -> Option<u8> {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{ContentDigest, Note, NoteContent, NoteId, NotePath};
+    use super::{
+        ContentDigest, Note, NoteContent, NoteId, NotePath, is_valid_file_name, validate_file_name,
+        validate_folder_path,
+    };
     use crate::error::VaultError;
 
     #[test]
@@ -840,5 +918,38 @@ mod tests {
         assert_eq!(backslash, path);
 
         assert!(serde_json::from_str::<NotePath>("\"../escape.md\"").is_err());
+    }
+
+    #[test]
+    fn obsidian_forbidden_file_name_characters_are_rejected() {
+        for character in ['*', '"', '\\', '/', '<', '>', ':', '|', '?'] {
+            let name = format!("bad{character}name");
+            assert!(
+                validate_file_name(&name).is_err(),
+                "{name:?} must be rejected"
+            );
+            assert!(!is_valid_file_name(&name));
+        }
+        assert!(validate_file_name("Good name").is_ok());
+        assert!(is_valid_file_name("Good name"));
+        assert!(validate_file_name("").is_err());
+        assert!(validate_file_name("CON").is_err());
+        assert!(validate_file_name("trailing.").is_err());
+        assert!(validate_file_name("trailing ").is_err());
+        assert!(validate_file_name("line\nbreak").is_err());
+    }
+
+    #[test]
+    fn folder_paths_validate_every_component() {
+        assert!(validate_folder_path("Projects").is_ok());
+        assert!(validate_folder_path("Projects/Sub folder").is_ok());
+        assert!(validate_folder_path("").is_err());
+        assert!(validate_folder_path("/absolute").is_err());
+        assert!(validate_folder_path("Projects/").is_err());
+        assert!(validate_folder_path("Projects/..").is_err());
+        assert!(validate_folder_path("Projects/Bad?Name").is_err());
+        assert!(validate_folder_path("Projects/Bad\\Name").is_err());
+        assert!(validate_folder_path("Projects/Bad:Name").is_err());
+        assert!(validate_folder_path("Projects/Trailing ").is_err());
     }
 }

@@ -1,5 +1,122 @@
 use super::*;
 
+/// Approximate rendered height of one context-menu action row including gap.
+const CONTEXT_MENU_ROW_HEIGHT: f32 = 28.0;
+/// Approximate rendered height of one context-menu divider including gap.
+const CONTEXT_MENU_DIVIDER_HEIGHT: f32 = 7.0;
+/// Approximate rendered height of the context-menu header row.
+const CONTEXT_MENU_HEADER_HEIGHT: f32 = 26.0;
+/// Context-menu card padding above and below its children.
+const CONTEXT_MENU_PADDING: f32 = 8.0;
+/// Width of a context-menu flyout submenu.
+const CONTEXT_SUBMENU_WIDTH: f32 = 210.0;
+
+/// Estimated pixel height of a context menu with `rows` action rows and
+/// `dividers` divider rows.
+fn context_menu_height(rows: u16, dividers: u16) -> f32 {
+    let base = f32::from(dividers).mul_add(
+        CONTEXT_MENU_DIVIDER_HEIGHT,
+        CONTEXT_MENU_PADDING + CONTEXT_MENU_HEADER_HEIGHT,
+    );
+    f32::from(rows).mul_add(CONTEXT_MENU_ROW_HEIGHT, base)
+}
+
+/// Y offset of a submenu trigger inside its main context-menu card.
+fn context_menu_trigger_offset(rows_before: u16, dividers_before: u16) -> f32 {
+    let base = f32::from(dividers_before).mul_add(
+        CONTEXT_MENU_DIVIDER_HEIGHT,
+        CONTEXT_MENU_PADDING + CONTEXT_MENU_HEADER_HEIGHT,
+    );
+    f32::from(rows_before).mul_add(CONTEXT_MENU_ROW_HEIGHT, base)
+}
+
+/// Whether a context-menu section (tab actions or folder search) is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuSection {
+    Present,
+    Absent,
+}
+
+impl MenuSection {
+    const fn is_present(self) -> bool {
+        matches!(self, Self::Present)
+    }
+}
+
+/// Returns `(rows, dividers)` for the file context menu.
+fn file_menu_row_counts(tab: MenuSection, window_count: usize, parent: MenuSection) -> (u16, u16) {
+    let windows = u16::try_from(window_count).unwrap_or(u16::MAX);
+    let has_tab = tab.is_present();
+    let tab_rows = if has_tab {
+        windows.saturating_add(2)
+    } else {
+        0
+    };
+    let mut rows = tab_rows.saturating_add(5);
+    if !has_tab {
+        rows = rows.saturating_add(1);
+    }
+    rows = rows.saturating_add(3);
+    if parent.is_present() {
+        rows = rows.saturating_add(1);
+    }
+    rows = rows.saturating_add(1);
+    let dividers = if has_tab { 4 } else { 2 };
+    (rows, dividers)
+}
+
+/// Returns `(rows_before, dividers_before)` for the file menu's Copy path row.
+fn file_menu_copy_path_offset(tab: MenuSection, window_count: usize) -> (u16, u16) {
+    let windows = u16::try_from(window_count).unwrap_or(u16::MAX);
+    if tab.is_present() {
+        (windows.saturating_add(7), 3)
+    } else {
+        (6, 1)
+    }
+}
+
+/// Returns `(rows, dividers)` for the external-file context menu.
+fn external_file_menu_row_counts(
+    tab: MenuSection,
+    window_count: usize,
+    parent: MenuSection,
+) -> (u16, u16) {
+    let windows = u16::try_from(window_count).unwrap_or(u16::MAX);
+    let has_tab = tab.is_present();
+    let tab_rows = if has_tab {
+        windows.saturating_add(2)
+    } else {
+        0
+    };
+    let mut rows = tab_rows.saturating_add(4);
+    if !has_tab {
+        rows = rows.saturating_add(1);
+    }
+    if parent.is_present() {
+        rows = rows.saturating_add(1);
+    }
+    let dividers = if has_tab { 3 } else { 1 };
+    (rows, dividers)
+}
+
+/// Returns `(rows_before, dividers_before)` for an external file menu's Copy path row.
+fn external_file_menu_copy_path_offset(tab: MenuSection, window_count: usize) -> (u16, u16) {
+    let windows = u16::try_from(window_count).unwrap_or(u16::MAX);
+    if tab.is_present() {
+        (windows.saturating_add(3), 3)
+    } else {
+        (2, 1)
+    }
+}
+
+/// Estimated flyout height for one menu submenu.
+fn menu_submenu_height(submenu: MenuSubmenu) -> f32 {
+    match submenu {
+        MenuSubmenu::CopyPath => context_menu_height(3, 0),
+        MenuSubmenu::SortOrder => context_menu_height(6, 0),
+    }
+}
+
 impl WorkspaceView {
     pub(super) fn render_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let overlay = self.overlay.clone();
@@ -23,43 +140,143 @@ impl WorkspaceView {
             note,
             tab,
             position,
+            submenu,
         } = &overlay
         {
-            let extra_rows = u16::try_from(self.workspace_windows.len())
-                .unwrap_or(u16::MAX)
-                .saturating_add(2);
-            let menu_height = if tab.is_some() {
-                f32::from(extra_rows).mul_add(27.0, 262.0)
+            let viewport = window.viewport_size();
+            let external = self.session.note_path(note).is_none()
+                && external_kind(std::path::Path::new(note.as_str())).is_some();
+            let has_parent = if external {
+                std::path::Path::new(note.as_str())
+                    .parent()
+                    .is_some_and(|parent| !parent.as_os_str().is_empty())
             } else {
-                247.0
+                self.session
+                    .note_path(note)
+                    .and_then(|path| path.parent())
+                    .is_some_and(|parent| !parent.is_empty())
             };
-            let (menu_x, menu_y) = clamp_context_menu_position(
-                *position,
-                window.viewport_size(),
-                CONTEXT_MENU_WIDTH,
-                menu_height,
-            );
-            return Self::render_context_menu_layer(
-                menu_x,
-                menu_y,
-                self.render_file_menu(note, *tab, cx),
-                cx,
-            );
+            let tab_section = if tab.is_some() {
+                MenuSection::Present
+            } else {
+                MenuSection::Absent
+            };
+            let parent_section = if has_parent {
+                MenuSection::Present
+            } else {
+                MenuSection::Absent
+            };
+            let (rows, dividers) = if external {
+                external_file_menu_row_counts(
+                    tab_section,
+                    self.workspace_windows.len(),
+                    parent_section,
+                )
+            } else {
+                file_menu_row_counts(tab_section, self.workspace_windows.len(), parent_section)
+            };
+            let menu_height = context_menu_height(rows, dividers);
+            let (menu_x, menu_y) =
+                clamp_context_menu_position(*position, viewport, CONTEXT_MENU_WIDTH, menu_height);
+            let card = self.render_file_menu(note, *tab, cx);
+            let mut layer = div().relative().child(card);
+            if let Some(open) = *submenu {
+                let path = self
+                    .session
+                    .note_path(note)
+                    .map_or_else(|| note.as_str().to_owned(), |path| path.as_str().to_owned());
+                let (rows_before, dividers_before) = match open {
+                    MenuSubmenu::CopyPath if external => external_file_menu_copy_path_offset(
+                        tab_section,
+                        self.workspace_windows.len(),
+                    ),
+                    MenuSubmenu::CopyPath => {
+                        file_menu_copy_path_offset(tab_section, self.workspace_windows.len())
+                    }
+                    MenuSubmenu::SortOrder => (0, 0),
+                };
+                let flyout = match open {
+                    MenuSubmenu::CopyPath => self.render_copy_path_submenu(&path, cx),
+                    MenuSubmenu::SortOrder => self.render_sort_submenu(cx),
+                };
+                let offset = context_menu_trigger_offset(rows_before, dividers_before);
+                let (sub_x, sub_y) = editor_menu::clamp_submenu_position(
+                    menu_x,
+                    menu_y,
+                    CONTEXT_MENU_WIDTH,
+                    offset,
+                    CONTEXT_SUBMENU_WIDTH,
+                    menu_submenu_height(open),
+                    viewport,
+                );
+                layer = layer.child(
+                    div()
+                        .absolute()
+                        .left(px(sub_x - menu_x))
+                        .top(px(sub_y - menu_y))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|_this, _event, _window, cx| cx.stop_propagation()),
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(|_this, _event, _window, cx| cx.stop_propagation()),
+                        )
+                        .child(flyout),
+                );
+            }
+            return Self::render_context_menu_layer(menu_x, menu_y, layer.into_any_element(), cx);
         }
-        if let Overlay::SidebarMenu { folder, position } = &overlay {
-            let menu_height = if folder.is_some() { 160.0 } else { 130.0 };
-            let (menu_x, menu_y) = clamp_context_menu_position(
-                *position,
-                window.viewport_size(),
-                CONTEXT_MENU_WIDTH,
-                menu_height,
-            );
-            return Self::render_context_menu_layer(
-                menu_x,
-                menu_y,
-                self.render_sidebar_menu(folder.as_deref(), cx),
-                cx,
-            );
+        if let Overlay::SidebarMenu {
+            folder,
+            position,
+            submenu,
+        } = &overlay
+        {
+            let viewport = window.viewport_size();
+            let (rows, dividers) = if folder.is_some() { (9, 2) } else { (8, 2) };
+            let menu_height = context_menu_height(rows, dividers);
+            let (menu_x, menu_y) =
+                clamp_context_menu_position(*position, viewport, CONTEXT_MENU_WIDTH, menu_height);
+            let card = self.render_sidebar_menu(folder.as_deref(), cx);
+            let mut layer = div().relative().child(card);
+            if let Some(open) = *submenu {
+                let (rows_before, dividers_before) = match open {
+                    MenuSubmenu::CopyPath => (6, 1),
+                    MenuSubmenu::SortOrder => (6, 2),
+                };
+                let flyout_path = folder.clone().unwrap_or_default();
+                let flyout = match open {
+                    MenuSubmenu::CopyPath => self.render_copy_path_submenu(&flyout_path, cx),
+                    MenuSubmenu::SortOrder => self.render_sort_submenu(cx),
+                };
+                let offset = context_menu_trigger_offset(rows_before, dividers_before);
+                let (sub_x, sub_y) = editor_menu::clamp_submenu_position(
+                    menu_x,
+                    menu_y,
+                    CONTEXT_MENU_WIDTH,
+                    offset,
+                    CONTEXT_SUBMENU_WIDTH,
+                    menu_submenu_height(open),
+                    viewport,
+                );
+                layer = layer.child(
+                    div()
+                        .absolute()
+                        .left(px(sub_x - menu_x))
+                        .top(px(sub_y - menu_y))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|_this, _event, _window, cx| cx.stop_propagation()),
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(|_this, _event, _window, cx| cx.stop_propagation()),
+                        )
+                        .child(flyout),
+                );
+            }
+            return Self::render_context_menu_layer(menu_x, menu_y, layer.into_any_element(), cx);
         }
         if let Overlay::EditorMenu {
             position,
@@ -590,6 +807,188 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// One context-menu row with a leading check mark when selected.
+    fn context_menu_choice_item(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        state: OnOff,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let selected = state.is_on();
+        div()
+            .id(id)
+            .px(px(8.0))
+            .py(px(5.0))
+            .rounded(px(RADIUS_S))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .text_size(px(FONT_UI_SMALL))
+            .text_color(theme.foreground)
+            .cursor_pointer()
+            .hover(move |style| style.bg(theme.hover))
+            .on_click(handler)
+            .child(
+                div()
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(selected.then(|| icon(IconName::Check, 14.0, theme.primary))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(label.into()),
+            )
+            .into_any_element()
+    }
+
+    /// A context-menu row that opens or closes a cascading submenu.
+    fn context_menu_submenu_trigger(
+        &self,
+        id: impl Into<ElementId>,
+        glyph: IconName,
+        label: impl Into<SharedString>,
+        target: MenuSubmenu,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let active = matches!(
+            &self.overlay,
+            Overlay::FileMenu {
+                submenu: Some(open),
+                ..
+            } | Overlay::SidebarMenu {
+                submenu: Some(open),
+                ..
+            } if *open == target
+        );
+        div()
+            .id(id)
+            .px(px(8.0))
+            .py(px(5.0))
+            .rounded(px(RADIUS_S))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .text_size(px(FONT_UI_SMALL))
+            .text_color(theme.foreground)
+            .when(active, |row| row.bg(theme.hover))
+            .cursor_pointer()
+            .hover(move |style| style.bg(theme.hover))
+            .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                if *hovered {
+                    this.set_menu_submenu(Some(target), cx);
+                }
+            }))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                let current = match &this.overlay {
+                    Overlay::FileMenu { submenu, .. } | Overlay::SidebarMenu { submenu, .. } => {
+                        *submenu
+                    }
+                    _ => None,
+                };
+                this.set_menu_submenu(
+                    if current == Some(target) {
+                        None
+                    } else {
+                        Some(target)
+                    },
+                    cx,
+                );
+            }))
+            .child(icon(glyph, 14.0, theme.muted))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(label.into()),
+            )
+            .child(icon(IconName::ChevronRight, 13.0, theme.faint))
+            .into_any_element()
+    }
+
+    fn set_menu_submenu(&mut self, submenu: Option<MenuSubmenu>, cx: &mut Context<Self>) {
+        if let Overlay::FileMenu {
+            submenu: current, ..
+        }
+        | Overlay::SidebarMenu {
+            submenu: current, ..
+        } = &mut self.overlay
+            && *current != submenu
+        {
+            *current = submenu;
+            cx.notify();
+        }
+    }
+
+    fn render_copy_path_submenu(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
+        let url_path = path.to_owned();
+        let vault_path = path.to_owned();
+        let system = path.to_owned();
+        self.context_menu_card("copy-path-submenu-card", "Copy path")
+            .child(self.context_menu_item(
+                "copy-path-obsidian-url",
+                IconName::Link,
+                "Obsidian URL",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.copy_obsidian_url(&url_path, cx);
+                }),
+            ))
+            .child(self.context_menu_item(
+                "copy-path-vault",
+                IconName::Folder,
+                "Vault path",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.copy_vault_path(&vault_path, cx);
+                }),
+            ))
+            .child(self.context_menu_item(
+                "copy-path-system",
+                IconName::FileText,
+                "System path",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.copy_system_path(&system, cx);
+                }),
+            ))
+            .into_any_element()
+    }
+
+    fn render_sort_submenu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut card = self.context_menu_card("sort-submenu-card", "Sort order");
+        for (index, order) in FileSortOrder::ALL.into_iter().enumerate() {
+            card = card.child(self.context_menu_choice_item(
+                SharedString::from(format!("sort-order-{index}")),
+                order.label(),
+                OnOff::from(self.file_sort == order),
+                cx.listener(move |this, _event, _window, cx| {
+                    this.set_file_sort(order, cx);
+                    this.overlay = Overlay::None;
+                    this.pending_focus = Some(this.note_focus_target());
+                    cx.notify();
+                }),
+            ));
+        }
+        card.into_any_element()
+    }
+
     pub(super) fn render_file_menu(
         &self,
         note: &NoteId,
@@ -598,6 +997,11 @@ impl WorkspaceView {
     ) -> AnyElement {
         if is_graph_view_note(note) {
             return self.render_graph_file_menu(note, tab, cx);
+        }
+        if self.session.note_path(note).is_none()
+            && external_kind(std::path::Path::new(note.as_str())).is_some()
+        {
+            return self.render_external_file_menu(note, tab, cx);
         }
         let path = self
             .session
@@ -609,6 +1013,9 @@ impl WorkspaceView {
             .and_then(|note_path| note_path.parent())
             .filter(|dir| !dir.is_empty())
             .map(ToOwned::to_owned);
+        let search_parent = parent.clone();
+        let open_default_path = path.clone();
+        let show_explorer_path = path.clone();
         let target = note.clone();
         let new_tab_target = note.clone();
         let rename = note.clone();
@@ -705,48 +1112,224 @@ impl WorkspaceView {
                 }),
             ));
         }
-        card.child(self.context_menu_item(
-            "file-menu-rename",
-            IconName::Pencil,
-            "Rename",
-            MenuItemTone::Normal,
-            cx.listener(move |this, _event, _window, cx| {
-                this.start_inline_rename_note(rename.clone(), InlineRenameLocation::FileTree, cx);
-            }),
-        ))
-        .child(self.context_menu_item(
-            "file-menu-move",
-            IconName::Folder,
-            "Move to...",
+        card = card
+            .child(self.context_menu_item(
+                "file-menu-rename",
+                IconName::Pencil,
+                "Rename",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.start_inline_rename_note(
+                        rename.clone(),
+                        InlineRenameLocation::FileTree,
+                        cx,
+                    );
+                }),
+            ))
+            .child(self.context_menu_item(
+                "file-menu-move",
+                IconName::Folder,
+                "Move to...",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.open_dialog(DialogMode::Move(move_note.clone()), cx);
+                }),
+            ))
+            .child(self.context_menu_item(
+                "file-menu-duplicate",
+                IconName::Plus,
+                "Duplicate",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.open_dialog(DialogMode::Duplicate(duplicate.clone()), cx);
+                }),
+            ))
+            .child(self.context_menu_divider())
+            .child(self.context_menu_submenu_trigger(
+                "file-menu-copy-path",
+                IconName::Copy,
+                "Copy path",
+                MenuSubmenu::CopyPath,
+                cx,
+            ))
+            .child(self.context_menu_item(
+                "file-menu-open-default",
+                IconName::ExternalLink,
+                "Open in default app",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.open_path_in_default_app(&open_default_path, cx);
+                }),
+            ))
+            .child(self.context_menu_item(
+                "file-menu-show-explorer",
+                IconName::FolderOpen,
+                "Show in system explorer",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.show_path_in_system_explorer(&show_explorer_path, cx);
+                }),
+            ));
+        if let Some(dir) = search_parent {
+            card = card.child(self.context_menu_item(
+                "file-menu-search-folder",
+                IconName::Search,
+                "Search in folder",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.search_in_folder(&dir, cx);
+                }),
+            ));
+        }
+        card.child(self.context_menu_divider())
+            .child(self.context_menu_item(
+                "file-menu-delete",
+                IconName::X,
+                "Delete",
+                MenuItemTone::Danger,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::ConfirmDelete(delete.clone());
+                    this.pending_focus = Some(FocusTarget::Workspace);
+                    cx.notify();
+                }),
+            ))
+            .into_any_element()
+    }
+
+    fn render_external_file_menu(
+        &self,
+        note: &NoteId,
+        tab: Option<TabId>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let path = note.as_str().to_owned();
+        let parent = std::path::Path::new(&path)
+            .parent()
+            .map(|dir| dir.to_string_lossy().replace('\\', "/"))
+            .filter(|dir| !dir.is_empty());
+        let open_path = path.clone();
+        let open_new_tab_path = path.clone();
+        let open_default_path = path.clone();
+        let show_explorer_path = path.clone();
+        let search_parent = parent.clone();
+        let mut card = self.context_menu_card("file-menu-card", path);
+        if let Some(tab) = tab {
+            let label = if self.pinned_tabs.contains(&tab) {
+                "Unpin tab"
+            } else {
+                "Pin tab"
+            };
+            card = card
+                .child(self.context_menu_item(
+                    "file-menu-pin",
+                    IconName::Pin,
+                    label,
+                    MenuItemTone::Normal,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.overlay = Overlay::None;
+                        this.toggle_tab_pin(tab, cx);
+                    }),
+                ))
+                .child(self.context_menu_divider())
+                .child(self.context_menu_item(
+                    "file-menu-move-new-window",
+                    IconName::ExternalLink,
+                    "Move to new window",
+                    MenuItemTone::Normal,
+                    {
+                        let note = note.clone();
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.overlay = Overlay::None;
+                            this.move_main_tab_to_new_window(tab, &note, cx);
+                        })
+                    },
+                ));
+            let targets: Vec<u64> = self
+                .workspace_windows
+                .iter()
+                .map(|window| window.key)
+                .collect();
+            for key in targets {
+                let label = format!("Move to window {}", key + 1);
+                let note = note.clone();
+                card = card.child(self.context_menu_item(
+                    SharedString::from(format!("file-menu-move-window-{key}")),
+                    IconName::PanelRight,
+                    label,
+                    MenuItemTone::Normal,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.overlay = Overlay::None;
+                        this.move_main_tab_to_window(tab, &note, key, cx);
+                    }),
+                ));
+            }
+            card = card.child(self.context_menu_divider());
+        }
+        card = card.child(self.context_menu_item(
+            "file-menu-open",
+            IconName::FileText,
+            "Open",
             MenuItemTone::Normal,
             cx.listener(move |this, _event, _window, cx| {
                 this.overlay = Overlay::None;
-                this.open_dialog(DialogMode::Move(move_note.clone()), cx);
+                this.open_external(PathBuf::from(open_path.clone()), cx);
             }),
-        ))
-        .child(self.context_menu_item(
-            "file-menu-duplicate",
-            IconName::Plus,
-            "Duplicate",
-            MenuItemTone::Normal,
-            cx.listener(move |this, _event, _window, cx| {
-                this.overlay = Overlay::None;
-                this.open_dialog(DialogMode::Duplicate(duplicate.clone()), cx);
-            }),
-        ))
-        .child(self.context_menu_divider())
-        .child(self.context_menu_item(
-            "file-menu-delete",
-            IconName::X,
-            "Delete",
-            MenuItemTone::Danger,
-            cx.listener(move |this, _event, _window, cx| {
-                this.overlay = Overlay::ConfirmDelete(delete.clone());
-                this.pending_focus = Some(FocusTarget::Workspace);
-                cx.notify();
-            }),
-        ))
-        .into_any_element()
+        ));
+        if tab.is_none() {
+            card = card.child(self.context_menu_item(
+                "file-menu-open-new-tab",
+                IconName::Plus,
+                "Open in new tab",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.open_external_in_new_tab(PathBuf::from(open_new_tab_path.clone()), cx);
+                }),
+            ));
+        }
+        card = card
+            .child(self.context_menu_divider())
+            .child(self.context_menu_submenu_trigger(
+                "file-menu-copy-path",
+                IconName::Copy,
+                "Copy path",
+                MenuSubmenu::CopyPath,
+                cx,
+            ))
+            .child(self.context_menu_item(
+                "file-menu-open-default",
+                IconName::ExternalLink,
+                "Open in default app",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.open_path_in_default_app(&open_default_path, cx);
+                }),
+            ))
+            .child(self.context_menu_item(
+                "file-menu-show-explorer",
+                IconName::FolderOpen,
+                "Show in system explorer",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.show_path_in_system_explorer(&show_explorer_path, cx);
+                }),
+            ));
+        if let Some(dir) = search_parent {
+            card = card.child(self.context_menu_item(
+                "file-menu-search-folder",
+                IconName::Search,
+                "Search in folder",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.search_in_folder(&dir, cx);
+                }),
+            ));
+        }
+        card.into_any_element()
     }
 
     fn render_graph_file_menu(
@@ -798,7 +1381,11 @@ impl WorkspaceView {
         if let Some(dir) = folder {
             let note_dir = dir.to_owned();
             let folder_dir = dir.to_owned();
+            let canvas_dir = dir.to_owned();
+            let base_dir = dir.to_owned();
             let rename_dir = dir.to_owned();
+            let search_dir = dir.to_owned();
+            let show_dir = dir.to_owned();
             let delete_dir = dir.to_owned();
             card = card
                 .child(self.context_menu_item(
@@ -818,9 +1405,38 @@ impl WorkspaceView {
                     MenuItemTone::Normal,
                     cx.listener(move |this, _event, _window, cx| {
                         this.overlay = Overlay::None;
-                        this.open_dialog(DialogMode::NewFolderIn(folder_dir.clone()), cx);
+                        this.create_folder_and_rename(Some(folder_dir.clone()), cx);
                     }),
                 ))
+                .child(self.context_menu_item(
+                    "sidebar-menu-new-canvas",
+                    IconName::LayoutGrid,
+                    "New canvas",
+                    MenuItemTone::Normal,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.overlay = Overlay::None;
+                        this.create_external_in_folder(
+                            ExternalKind::Canvas,
+                            Some(canvas_dir.clone()),
+                            cx,
+                        );
+                    }),
+                ))
+                .child(self.context_menu_item(
+                    "sidebar-menu-new-base",
+                    IconName::Table,
+                    "New base",
+                    MenuItemTone::Normal,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.overlay = Overlay::None;
+                        this.create_external_in_folder(
+                            ExternalKind::Bases,
+                            Some(base_dir.clone()),
+                            cx,
+                        );
+                    }),
+                ))
+                .child(self.context_menu_divider())
                 .child(self.context_menu_item(
                     "sidebar-menu-rename-folder",
                     IconName::Pencil,
@@ -828,6 +1444,32 @@ impl WorkspaceView {
                     MenuItemTone::Normal,
                     cx.listener(move |this, _event, _window, cx| {
                         this.start_inline_rename_folder(rename_dir.clone(), cx);
+                    }),
+                ))
+                .child(self.context_menu_item(
+                    "sidebar-menu-search-folder",
+                    IconName::Search,
+                    "Search in folder",
+                    MenuItemTone::Normal,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.overlay = Overlay::None;
+                        this.search_in_folder(&search_dir, cx);
+                    }),
+                ))
+                .child(self.context_menu_submenu_trigger(
+                    "sidebar-menu-copy-path",
+                    IconName::Copy,
+                    "Copy path",
+                    MenuSubmenu::CopyPath,
+                    cx,
+                ))
+                .child(self.context_menu_item(
+                    "sidebar-menu-show-explorer",
+                    IconName::FolderOpen,
+                    "Show in system explorer",
+                    MenuItemTone::Normal,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.show_path_in_system_explorer(&show_dir, cx);
                     }),
                 ))
                 .child(self.context_menu_divider())
@@ -843,10 +1485,10 @@ impl WorkspaceView {
                     }),
                 ));
         } else {
-            let (toggle_label, toggle_icon) = if self.any_folder_expanded() {
-                ("Collapse all folders", IconName::ChevronsDownUp)
+            let auto_label = if self.auto_reveal_active_file {
+                "Auto reveal current file: on"
             } else {
-                ("Expand all folders", IconName::ChevronsUpDown)
+                "Auto reveal current file: off"
             };
             card = card
                 .child(self.context_menu_item(
@@ -866,18 +1508,68 @@ impl WorkspaceView {
                     MenuItemTone::Normal,
                     cx.listener(|this, _event, _window, cx| {
                         this.overlay = Overlay::None;
-                        this.open_dialog(DialogMode::NewFolder, cx);
+                        this.create_folder_and_rename(None, cx);
                     }),
                 ))
                 .child(self.context_menu_item(
-                    "sidebar-menu-toggle-all",
-                    toggle_icon,
-                    toggle_label,
+                    "sidebar-menu-new-canvas",
+                    IconName::LayoutGrid,
+                    "New canvas",
                     MenuItemTone::Normal,
                     cx.listener(|this, _event, _window, cx| {
                         this.overlay = Overlay::None;
-                        this.pending_focus = Some(this.note_focus_target());
-                        this.toggle_all_folders(cx);
+                        this.create_external_in_folder(ExternalKind::Canvas, None, cx);
+                    }),
+                ))
+                .child(self.context_menu_item(
+                    "sidebar-menu-new-base",
+                    IconName::Table,
+                    "New base",
+                    MenuItemTone::Normal,
+                    cx.listener(|this, _event, _window, cx| {
+                        this.overlay = Overlay::None;
+                        this.create_external_in_folder(ExternalKind::Bases, None, cx);
+                    }),
+                ))
+                .child(self.context_menu_divider())
+                .child(self.context_menu_item(
+                    "sidebar-menu-expand-all",
+                    IconName::ChevronsUpDown,
+                    "Expand all folders",
+                    MenuItemTone::Normal,
+                    cx.listener(|this, _event, _window, cx| {
+                        this.overlay = Overlay::None;
+                        this.pending_focus = Some(FocusTarget::FileTree);
+                        this.expand_all_folders(cx);
+                    }),
+                ))
+                .child(self.context_menu_item(
+                    "sidebar-menu-collapse-all",
+                    IconName::ChevronsDownUp,
+                    "Collapse all folders",
+                    MenuItemTone::Normal,
+                    cx.listener(|this, _event, _window, cx| {
+                        this.overlay = Overlay::None;
+                        this.pending_focus = Some(FocusTarget::FileTree);
+                        this.collapse_all_folders(cx);
+                    }),
+                ))
+                .child(self.context_menu_divider())
+                .child(self.context_menu_submenu_trigger(
+                    "sidebar-menu-sort-order",
+                    IconName::List,
+                    "Sort order",
+                    MenuSubmenu::SortOrder,
+                    cx,
+                ))
+                .child(self.context_menu_item(
+                    "sidebar-menu-auto-reveal",
+                    IconName::Crosshair,
+                    auto_label,
+                    MenuItemTone::Normal,
+                    cx.listener(|this, _event, _window, cx| {
+                        this.overlay = Overlay::None;
+                        this.toggle_auto_reveal(cx);
                     }),
                 ));
         }
@@ -1205,9 +1897,6 @@ impl WorkspaceView {
                 "New note",
                 "Path relative to the vault (for example notes/idea.md)",
             ),
-            DialogMode::NewFolder | DialogMode::NewFolderIn(_) => {
-                ("New folder", "Folder path relative to the vault")
-            }
             DialogMode::Move(_) => ("Move note", "New vault-relative path for the note"),
             DialogMode::Duplicate(_) => ("Duplicate note", "Vault-relative path for the copy"),
             DialogMode::EncryptFolder => (
@@ -1250,7 +1939,6 @@ impl WorkspaceView {
                         "dialog-confirm",
                         match mode {
                             DialogMode::NewNote | DialogMode::NewNoteIn(_) => "Create",
-                            DialogMode::NewFolder | DialogMode::NewFolderIn(_) => "Create folder",
                             DialogMode::Move(_) => "Move",
                             DialogMode::Duplicate(_) => "Duplicate",
                             DialogMode::EncryptFolder => "Encrypt",

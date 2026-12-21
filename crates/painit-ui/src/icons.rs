@@ -89,6 +89,8 @@ pub enum IconName {
     AlertCircle,
     /// Success / todo callout (`check-circle.svg`).
     CheckCircle,
+    /// Auto-reveal current file (`crosshair.svg`).
+    Crosshair,
     /// Quote callout (`quote.svg`).
     Quote,
     /// Link target (`link.svg`).
@@ -211,6 +213,7 @@ impl IconName {
         Self::AlertTriangle,
         Self::AlertCircle,
         Self::CheckCircle,
+        Self::Crosshair,
         Self::Quote,
         Self::Link,
         Self::ExternalLink,
@@ -296,6 +299,7 @@ impl IconName {
             Self::AlertTriangle => "icons/alert-triangle.svg",
             Self::AlertCircle => "icons/alert-circle.svg",
             Self::CheckCircle => "icons/check-circle.svg",
+            Self::Crosshair => "icons/crosshair.svg",
             Self::Quote => "icons/quote.svg",
             Self::Link => "icons/link.svg",
             Self::ExternalLink => "icons/external-link.svg",
@@ -380,6 +384,7 @@ impl IconName {
             Self::AlertTriangle => include_bytes!("../../../assets/icons/ui/alert-triangle.svg"),
             Self::AlertCircle => include_bytes!("../../../assets/icons/ui/alert-circle.svg"),
             Self::CheckCircle => include_bytes!("../../../assets/icons/ui/check-circle.svg"),
+            Self::Crosshair => include_bytes!("../../../assets/icons/ui/crosshair.svg"),
             Self::Quote => include_bytes!("../../../assets/icons/ui/quote.svg"),
             Self::Link => include_bytes!("../../../assets/icons/ui/link.svg"),
             Self::ExternalLink => include_bytes!("../../../assets/icons/ui/external-link.svg"),
@@ -468,7 +473,7 @@ mod tests {
 
     #[test]
     fn all_icons_load_with_valid_svg_header_and_viewbox() {
-        assert_eq!(IconName::ALL.len(), 79);
+        assert_eq!(IconName::ALL.len(), 80);
         let mut seen = HashSet::new();
         for &name in IconName::ALL {
             assert!(

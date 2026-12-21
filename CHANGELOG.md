@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The Files pane now has six file-explorer sort orders, an auto-reveal toggle, separate expand-all and collapse-all actions, a copy-path submenu (Obsidian URL, vault path, system path), open-in-default-app and show-in-system-explorer actions, search in folder, new canvas and base creation from folder menus, an `Untitled` folder creation flow with inline rename, and Obsidian-compatible file-name validation ([user guide](docs/user/files.md)).
+
 ## [0.12.0] - 2026-12-21
 
 ### Added

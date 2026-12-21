@@ -2108,6 +2108,136 @@ pub fn rename_folder(root: &Path, from: &str, to: &str) -> Result<(), PlatformEr
     fs::rename(&source, &target).map_err(|error| PlatformError::io("rename vault folder", &error))
 }
 
+/// Opens a vault file or folder in the operating system's default app.
+///
+/// The path is validated against the vault root before the desktop opener is
+/// spawned.
+///
+/// # Errors
+///
+/// Returns [`PlatformError::VaultPathEscape`] for an invalid or escaping path,
+/// [`PlatformError::Io`] when the target is missing or the opener cannot start,
+/// or [`PlatformError::InvalidVaultRoot`] for a bad root.
+pub fn open_in_default_app(root: &Path, relative: &str) -> Result<(), PlatformError> {
+    let target = resolve_vault_entry(root, relative, AllowRoot::No)?;
+    let mut command = default_open_command(&target);
+    spawn_detached(&mut command, "open file in default app")
+}
+
+/// Reveals a vault file or folder in the operating system's file manager.
+///
+/// # Errors
+///
+/// Returns [`PlatformError::VaultPathEscape`] for an invalid or escaping path,
+/// [`PlatformError::Io`] when the target is missing or the file manager cannot
+/// start, or [`PlatformError::InvalidVaultRoot`] for a bad root.
+pub fn show_in_file_manager(root: &Path, relative: &str) -> Result<(), PlatformError> {
+    let target = resolve_vault_entry(root, relative, AllowRoot::Yes)?;
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let target = xdg_reveal_target(&target);
+    let mut command = reveal_command(&target);
+    spawn_detached(&mut command, "show file in system explorer")
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn xdg_reveal_target(target: &Path) -> PathBuf {
+    if target.is_dir() {
+        target.to_path_buf()
+    } else {
+        target
+            .parent()
+            .map_or_else(|| target.to_path_buf(), Path::to_path_buf)
+    }
+}
+
+fn resolve_vault_entry(
+    root: &Path,
+    relative: &str,
+    allow_root: AllowRoot,
+) -> Result<PathBuf, PlatformError> {
+    let layout = VaultLayout::new(root)?;
+    let normalized = relative.replace('\\', "/");
+    let trimmed = normalized.trim_matches('/');
+    if trimmed.is_empty() {
+        return match allow_root {
+            AllowRoot::Yes => Ok(layout.root().to_path_buf()),
+            AllowRoot::No => Err(PlatformError::VaultPathEscape {
+                path: PathBuf::from(relative),
+            }),
+        };
+    }
+    let candidate = validate_attachment_relative(trimmed)?;
+    let target = layout.root().join(candidate);
+    layout.ensure_inside(&target)?;
+    let metadata = fs::symlink_metadata(&target)
+        .map_err(|error| PlatformError::io("read vault entry metadata", &error))?;
+    if metadata.file_type().is_symlink() {
+        return Err(PlatformError::VaultPathEscape { path: target });
+    }
+    Ok(target)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AllowRoot {
+    Yes,
+    No,
+}
+
+fn default_open_command(target: &Path) -> std::process::Command {
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = std::process::Command::new("open");
+        let _ = command.arg(target);
+        command
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut command = std::process::Command::new("cmd");
+        let _ = command.args(["/C", "start", ""]).arg(target);
+        command
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let mut command = std::process::Command::new("xdg-open");
+        let _ = command.arg(target);
+        command
+    }
+}
+
+fn reveal_command(target: &Path) -> std::process::Command {
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = std::process::Command::new("open");
+        let _ = command.arg("-R").arg(target);
+        command
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut command = std::process::Command::new("explorer");
+        let _ = command.arg(format!("/select,{}", target.display()));
+        command
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let mut command = std::process::Command::new("xdg-open");
+        let _ = command.arg(target);
+        command
+    }
+}
+
+fn spawn_detached(
+    command: &mut std::process::Command,
+    context: &'static str,
+) -> Result<(), PlatformError> {
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| PlatformError::io(context, &error))
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -2118,14 +2248,55 @@ mod tests {
 
     #[cfg(unix)]
     use super::FileDiagnosticKind;
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    use super::xdg_reveal_target;
     use super::{
-        FsVault, VaultLayout, copy_attachment, create_folder, delete_folder, read_attachment_text,
-        rename_folder, write_attachment,
+        FsVault, VaultLayout, copy_attachment, create_folder, default_open_command, delete_folder,
+        open_in_default_app, read_attachment_text, rename_folder, reveal_command,
+        show_in_file_manager, write_attachment,
     };
     use crate::error::PlatformError;
 
     fn note(path: &str) -> NotePath {
         NotePath::parse(path).expect("test note path should parse")
+    }
+
+    #[test]
+    fn desktop_open_and_reveal_reject_escaping_or_missing_paths() {
+        let directory = TempDir::new().expect("temporary vault");
+        let root = directory.path();
+        assert!(matches!(
+            open_in_default_app(root, "../outside.md"),
+            Err(PlatformError::VaultPathEscape { .. })
+        ));
+        assert!(matches!(
+            show_in_file_manager(root, "../../outside"),
+            Err(PlatformError::VaultPathEscape { .. })
+        ));
+        assert!(matches!(
+            open_in_default_app(root, "missing.md"),
+            Err(PlatformError::Io { .. })
+        ));
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[test]
+    fn linux_desktop_commands_open_and_reveal_with_xdg_open() {
+        use std::path::Path;
+
+        let directory = TempDir::new().expect("temporary vault");
+        let file = directory.path().join("plan.md");
+        fs::write(&file, "# Plan\n").expect("write file");
+        assert_eq!(xdg_reveal_target(&file), directory.path());
+        assert_eq!(xdg_reveal_target(directory.path()), directory.path());
+
+        let target = Path::new("/vault/notes/plan.md");
+        let open = default_open_command(target);
+        assert_eq!(open.get_program(), "xdg-open");
+        assert_eq!(open.get_args().collect::<Vec<_>>(), vec![target]);
+        let reveal = reveal_command(target);
+        assert_eq!(reveal.get_program(), "xdg-open");
+        assert_eq!(reveal.get_args().collect::<Vec<_>>(), vec![target]);
     }
 
     #[test]

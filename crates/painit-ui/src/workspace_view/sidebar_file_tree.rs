@@ -80,7 +80,7 @@ impl WorkspaceView {
                 folder: Some(active),
                 ..
             } | Overlay::ConfirmDeleteFolder(active)
-                | Overlay::Dialog(DialogMode::NewNoteIn(active) | DialogMode::NewFolderIn(active))
+                | Overlay::Dialog(DialogMode::NewNoteIn(active))
                 if active == path
         );
         let renaming = matches!(
@@ -131,6 +131,7 @@ impl WorkspaceView {
                     this.overlay = Overlay::SidebarMenu {
                         folder: Some(menu_target.clone()),
                         position: event.position,
+                        submenu: None,
                     };
                     this.pending_focus = Some(FocusTarget::Workspace);
                     cx.notify();
@@ -287,6 +288,7 @@ impl WorkspaceView {
                         note: menu_target.clone(),
                         tab: None,
                         position: event.position,
+                        submenu: None,
                     };
                     this.pending_focus = Some(FocusTarget::Workspace);
                     cx.notify();
@@ -333,6 +335,7 @@ impl WorkspaceView {
         let depth_f32 = f32::from(u16::try_from(depth).unwrap_or(u16::MAX));
         let target = note.clone();
         let middle_target = note.clone();
+        let menu_target = note.clone();
         let file = PathBuf::from(path);
         let middle_file = file.clone();
         let selected = self.file_selection.as_ref() == Some(note);
@@ -385,8 +388,17 @@ impl WorkspaceView {
             )
             .on_mouse_down(
                 gpui::MouseButton::Right,
-                cx.listener(|_this, _event, _window, cx| {
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
                     cx.stop_propagation();
+                    this.file_selection = Some(menu_target.clone());
+                    this.overlay = Overlay::FileMenu {
+                        note: menu_target.clone(),
+                        tab: None,
+                        position: event.position,
+                        submenu: None,
+                    };
+                    this.pending_focus = Some(FocusTarget::Workspace);
+                    cx.notify();
                 }),
             )
             .children(self.render_indent_guides(depth));
@@ -602,6 +614,7 @@ impl WorkspaceView {
                     this.overlay = Overlay::SidebarMenu {
                         folder: None,
                         position: event.position,
+                        submenu: None,
                     };
                     this.pending_focus = Some(FocusTarget::Workspace);
                     cx.notify();
@@ -631,6 +644,7 @@ impl WorkspaceView {
                         },
                     ),
                 )
+                .track_scroll(&self.file_tree_scroll)
                 .flex_1()
                 .min_h(px(0.0)),
             );
@@ -809,6 +823,40 @@ impl WorkspaceView {
                     ),
             );
         }
+        if let Some(folder) = &self.search_folder {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(RADIUS_S))
+                            .bg(theme.surface_high)
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.primary)
+                            .child(format!("in: {folder}")),
+                    )
+                    .child(
+                        div()
+                            .id("clear-folder-filter")
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.outline)
+                            .cursor_pointer()
+                            .hover(|style| style.text_color(theme.foreground))
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.search_folder = None;
+                                cx.notify();
+                            }))
+                            .child("clear"),
+                    ),
+            );
+        }
         let mut results = div()
             .id("search-results")
             .flex()
@@ -830,7 +878,10 @@ impl WorkspaceView {
                     .text_size(px(FONT_UI_SMALL))
                     .text_color(theme.muted)
                     .child(
-                        if self.search_query.is_empty() && self.tag_filter.is_none() {
+                        if self.search_query.is_empty()
+                            && self.tag_filter.is_none()
+                            && self.search_folder.is_none()
+                        {
                             "Type to search the vault"
                         } else {
                             "No matches"

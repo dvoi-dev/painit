@@ -199,6 +199,7 @@ impl WorkspaceView {
                 self.expanded_folders.clear();
                 self.folder_state_version = 0;
                 self.created_folders.clear();
+                self.search_folder = None;
                 self.suggest_popover.clear();
                 self.search_debounce_task = None;
                 self.cancel_autosave();

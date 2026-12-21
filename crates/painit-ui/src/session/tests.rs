@@ -17,6 +17,7 @@ use crate::backend::{
 #[derive(Debug, Default)]
 struct MockBackend {
     deleted_folders: Mutex<Vec<String>>,
+    created_folders: Mutex<Vec<String>>,
     renamed_folders: Mutex<Vec<(String, String)>>,
     /// Number of upcoming `note_metadata` calls that report an existing file.
     metadata_present_calls: Mutex<usize>,
@@ -44,6 +45,11 @@ impl ChangeFeed for NoopFeed {
 }
 
 impl UiBackend for MockBackend {
+    fn create_folder(&self, _root: &Path, path: &str) -> Result<(), BackendError> {
+        self.created_folders.lock().unwrap().push(path.to_owned());
+        Ok(())
+    }
+
     fn delete_folder(&self, _root: &Path, path: &str) -> Result<(), BackendError> {
         self.deleted_folders.lock().unwrap().push(path.to_owned());
         Ok(())
@@ -210,7 +216,7 @@ fn delete_folder_removes_notes_attachments_and_tabs_and_blocks_dirty_notes() {
     assert!(session.set_note_content(&alpha, "unsaved edit".to_owned()));
     let dirty_result = session.delete_folder("projects");
     assert!(matches!(dirty_result, Err(SessionError::DirtyDelete(ref id)) if id == &alpha));
-    assert!(backend.deleted_folders.lock().unwrap().is_empty());
+    assert_eq!(backend.deleted_folders.lock().unwrap().len(), 0);
     assert!(session.index().unwrap().contains(&alpha));
 
     session.discard_draft(&alpha);
@@ -298,7 +304,7 @@ fn rename_folder_rejects_dirty_and_invalid_targets() {
         session.rename_folder("projects", "archive"),
         Err(SessionError::DirtyRename(ref id)) if id == &alpha
     ));
-    assert!(backend.renamed_folders.lock().unwrap().is_empty());
+    assert_eq!(backend.renamed_folders.lock().unwrap().len(), 0);
 
     session.discard_draft(&alpha);
     assert!(matches!(
@@ -309,6 +315,33 @@ fn rename_folder_rejects_dirty_and_invalid_targets() {
         session.rename_folder("projects", "projects"),
         Err(SessionError::Backend(_))
     ));
+    for bad in ["archive?", "bad:name", "trailing ", "back\\slash"] {
+        assert!(
+            matches!(
+                session.rename_folder("projects", bad),
+                Err(SessionError::Vault(_))
+            ),
+            "{bad:?} must be rejected"
+        );
+    }
+    assert_eq!(backend.renamed_folders.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn create_folder_rejects_obsidian_forbidden_names() {
+    let (backend, mut session, _alpha, _beta, _other) = setup_folder_session();
+    for bad in ["bad?", "bad:name", "bad\\name", "trailing.", "CON"] {
+        assert!(
+            matches!(session.create_folder(bad), Err(SessionError::Vault(_))),
+            "{bad:?} must be rejected"
+        );
+    }
+    assert_eq!(backend.created_folders.lock().unwrap().len(), 0);
+    session.create_folder("Untitled 1").expect("valid folder");
+    assert_eq!(
+        *backend.created_folders.lock().unwrap(),
+        vec!["Untitled 1".to_owned()]
+    );
 }
 
 #[test]

@@ -270,7 +270,54 @@ impl WorkspaceView {
             CoreCommand::PopoutActive => self.open_popout(cx),
             CoreCommand::NewWindow => self.open_new_workspace_window(cx),
             CoreCommand::MoveToNewWindow => self.move_active_tab_to_new_window(cx),
-            CoreCommand::NewFolder => self.open_dialog(DialogMode::NewFolder, cx),
+            CoreCommand::NewFolder => self.create_folder_and_rename(None, cx),
+            CoreCommand::NewCanvas => {
+                self.create_external_in_folder(ExternalKind::Canvas, None, cx);
+            }
+            CoreCommand::NewBase => {
+                self.create_external_in_folder(ExternalKind::Bases, None, cx);
+            }
+            CoreCommand::RevealActiveFile => self.reveal_active_file(cx),
+            CoreCommand::CopyVaultPath => {
+                if let Some(path) = self.active_tree_path() {
+                    self.copy_vault_path(&path, cx);
+                } else {
+                    self.status = "No note is open".to_owned();
+                    cx.notify();
+                }
+            }
+            CoreCommand::CopySystemPath => {
+                if let Some(path) = self.active_tree_path() {
+                    self.copy_system_path(&path, cx);
+                } else {
+                    self.status = "No note is open".to_owned();
+                    cx.notify();
+                }
+            }
+            CoreCommand::CopyObsidianUrl => {
+                if let Some(path) = self.active_tree_path() {
+                    self.copy_obsidian_url(&path, cx);
+                } else {
+                    self.status = "No note is open".to_owned();
+                    cx.notify();
+                }
+            }
+            CoreCommand::OpenInDefaultApp => {
+                if let Some(path) = self.active_tree_path() {
+                    self.open_path_in_default_app(&path, cx);
+                } else {
+                    self.status = "No note is open".to_owned();
+                    cx.notify();
+                }
+            }
+            CoreCommand::ShowInSystemExplorer => {
+                if let Some(path) = self.active_tree_path() {
+                    self.show_path_in_system_explorer(&path, cx);
+                } else {
+                    self.status = "No note is open".to_owned();
+                    cx.notify();
+                }
+            }
             CoreCommand::MoveFile => {
                 if let Some(note) = self.session.active_note().cloned() {
                     self.open_dialog(DialogMode::Move(note), cx);

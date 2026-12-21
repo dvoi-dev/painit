@@ -469,6 +469,53 @@ pub(super) struct FolderTreeNode {
     files: Vec<FileTreeLeaf>,
 }
 
+/// The six file-explorer sort orders, matching Obsidian's File explorer menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum FileSortOrder {
+    /// File name, A to Z.
+    #[default]
+    NameAsc,
+    /// File name, Z to A.
+    NameDesc,
+    /// Modified time, newest first.
+    ModifiedNewest,
+    /// Modified time, oldest first.
+    ModifiedOldest,
+    /// Created time, newest first.
+    CreatedNewest,
+    /// Created time, oldest first.
+    CreatedOldest,
+}
+
+impl FileSortOrder {
+    /// Every order in menu order.
+    pub(super) const ALL: [Self; 6] = [
+        Self::NameAsc,
+        Self::NameDesc,
+        Self::ModifiedNewest,
+        Self::ModifiedOldest,
+        Self::CreatedNewest,
+        Self::CreatedOldest,
+    ];
+
+    /// The label shown in the sort menu.
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::NameAsc => "File name (A to Z)",
+            Self::NameDesc => "File name (Z to A)",
+            Self::ModifiedNewest => "Modified time (new to old)",
+            Self::ModifiedOldest => "Modified time (old to new)",
+            Self::CreatedNewest => "Created time (new to old)",
+            Self::CreatedOldest => "Created time (old to new)",
+        }
+    }
+
+    /// Whether this order needs file timestamps.
+    pub(super) const fn uses_times(self) -> bool {
+        !matches!(self, Self::NameAsc | Self::NameDesc)
+    }
+}
+
 pub(super) enum FileTreeLeaf {
     Note {
         path: NotePath,
@@ -555,6 +602,59 @@ pub(super) fn is_hidden_vault_path(path: &str) -> bool {
     path.split('/').any(|segment| segment.starts_with('.'))
 }
 
+/// Encodes a URI component the way `encodeURIComponent` does.
+pub(super) fn encode_uri_component(value: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => out.push(char::from(byte)),
+            _ => {
+                let _ = write!(out, "%{byte:02X}");
+            }
+        }
+    }
+    out
+}
+
+/// Builds the `Obsidian URL` copied by the file explorer for a vault path.
+///
+/// `.md` is dropped while every other extension stays, as Obsidian does.
+pub(super) fn obsidian_open_url(vault_name: &str, path: &str) -> String {
+    let file = path.strip_suffix(".md").unwrap_or(path);
+    format!(
+        "obsidian://open?vault={}&file={}",
+        encode_uri_component(vault_name),
+        encode_uri_component(file)
+    )
+}
+
+/// Joins a vault-relative path onto the vault root for a system path copy.
+pub(super) fn system_path(root: &std::path::Path, relative: &str) -> String {
+    root.join(relative).display().to_string()
+}
+
+/// Joins a vault-relative parent folder and one child name.
+pub(super) fn join_folder_child(parent: &str, child: &str) -> String {
+    let parent = parent.trim_matches('/');
+    if parent.is_empty() {
+        child.to_owned()
+    } else {
+        format!("{parent}/{child}")
+    }
+}
+
 pub(super) fn collect_ancestor_folders(dir_path: &str, out: &mut BTreeSet<String>) {
     let mut prefix = String::new();
     for segment in dir_path
@@ -585,11 +685,17 @@ pub(super) fn ensure_folder_node<'a>(
     current
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the recursive tree walk carries the shared sort context alongside its node"
+)]
 pub(super) fn flatten_folder_node(
     node: &FolderTreeNode,
     prefix: &str,
     depth: usize,
     expanded_folders: &HashSet<String>,
+    order: FileSortOrder,
+    times: &HashMap<String, (u64, u64)>,
     rows: &mut Vec<FileTreeRow>,
 ) {
     let mut subfolders: Vec<(&String, &FolderTreeNode)> = node.subfolders.iter().collect();
@@ -608,11 +714,19 @@ pub(super) fn flatten_folder_node(
             collapsed,
         });
         if !collapsed {
-            flatten_folder_node(child, &folder_path, depth + 1, expanded_folders, rows);
+            flatten_folder_node(
+                child,
+                &folder_path,
+                depth + 1,
+                expanded_folders,
+                order,
+                times,
+                rows,
+            );
         }
     }
     let mut files: Vec<&FileTreeLeaf> = node.files.iter().collect();
-    files.sort_by(|left, right| left.cmp_natural(right));
+    sort_file_leaves(&mut files, order, times);
     for leaf in files {
         rows.push(match leaf {
             FileTreeLeaf::Note { path, note, title } => FileTreeRow::Note {
@@ -637,11 +751,74 @@ pub(super) fn flatten_folder_node(
     }
 }
 
+fn sort_file_leaves(
+    files: &mut Vec<&FileTreeLeaf>,
+    order: FileSortOrder,
+    times: &HashMap<String, (u64, u64)>,
+) {
+    let stamp = |leaf: &FileTreeLeaf| {
+        times
+            .get(leaf.title_and_path().1)
+            .copied()
+            .unwrap_or((0, 0))
+    };
+    let natural = |left: &FileTreeLeaf, right: &FileTreeLeaf| left.cmp_natural(right);
+    match order {
+        FileSortOrder::NameAsc => files.sort_by(|left, right| {
+            natural(left, right).then_with(|| left.title_and_path().1.cmp(right.title_and_path().1))
+        }),
+        FileSortOrder::NameDesc => files.sort_by(|left, right| natural(right, left)),
+        FileSortOrder::ModifiedNewest => files.sort_by(|left, right| {
+            stamp(right)
+                .0
+                .cmp(&stamp(left).0)
+                .then_with(|| natural(left, right))
+        }),
+        FileSortOrder::ModifiedOldest => files.sort_by(|left, right| {
+            stamp(left)
+                .0
+                .cmp(&stamp(right).0)
+                .then_with(|| natural(left, right))
+        }),
+        FileSortOrder::CreatedNewest => files.sort_by(|left, right| {
+            stamp(right)
+                .1
+                .cmp(&stamp(left).1)
+                .then_with(|| natural(left, right))
+        }),
+        FileSortOrder::CreatedOldest => files.sort_by(|left, right| {
+            stamp(left)
+                .1
+                .cmp(&stamp(right).1)
+                .then_with(|| natural(left, right))
+        }),
+    }
+}
+
+#[cfg(test)]
 pub(super) fn build_file_tree_rows(
     notes: impl IntoIterator<Item = (NotePath, NoteId, String)>,
     externals: impl IntoIterator<Item = (String, NoteId, String, ExternalKind)>,
     created_folders: &BTreeSet<String>,
     expanded_folders: &HashSet<String>,
+) -> Vec<FileTreeRow> {
+    build_file_tree_rows_sorted(
+        notes,
+        externals,
+        created_folders,
+        expanded_folders,
+        FileSortOrder::NameAsc,
+        &HashMap::new(),
+    )
+}
+
+pub(super) fn build_file_tree_rows_sorted(
+    notes: impl IntoIterator<Item = (NotePath, NoteId, String)>,
+    externals: impl IntoIterator<Item = (String, NoteId, String, ExternalKind)>,
+    created_folders: &BTreeSet<String>,
+    expanded_folders: &HashSet<String>,
+    order: FileSortOrder,
+    times: &HashMap<String, (u64, u64)>,
 ) -> Vec<FileTreeRow> {
     let mut root = FolderTreeNode::default();
     for (path, note, title) in notes {
@@ -677,7 +854,7 @@ pub(super) fn build_file_tree_rows(
         let _ = ensure_folder_node(&mut root, folder);
     }
     let mut rows = Vec::new();
-    flatten_folder_node(&root, "", 0, expanded_folders, &mut rows);
+    flatten_folder_node(&root, "", 0, expanded_folders, order, times, &mut rows);
     rows
 }
 

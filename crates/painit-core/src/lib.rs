@@ -61,7 +61,10 @@ pub use lint::{FormatOptions, FormatResult, LintIssue, LintRule, format_markdown
 pub use markdown::{
     Document, Heading, HeadingLevel, ParseWarning, Tag, TagSource, WarningKind, WikiLink,
 };
-pub use note::{ContentDigest, Note, NoteContent, NoteId, NotePath, VaultId};
+pub use note::{
+    ContentDigest, Note, NoteContent, NoteId, NotePath, VaultId, is_valid_file_name,
+    validate_file_name, validate_folder_path,
+};
 pub use outline::{SectionMove, SectionPlacement, move_section};
 pub use plugin_contract::{
     ButtonState, Capability, CapabilityGrant, CapabilitySet, CommandId, CommandRegistration,

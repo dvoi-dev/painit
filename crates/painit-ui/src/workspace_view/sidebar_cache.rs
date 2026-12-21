@@ -70,64 +70,24 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    #[allow(
+        clippy::cognitive_complexity,
+        reason = "One cache refresh coordinates the Files, Search, Tags and Bookmarks panes"
+    )]
     pub(super) fn refresh_sidebar_cache(&mut self) {
         let index_key = IndexCacheKey::from_vault_key(self.session.cache_key());
+        if !self.left_visible || self.sidebar_tab != SidebarTab::Files {
+            self.revealed_active_note = None;
+        }
         if self.left_visible {
             match self.sidebar_tab {
-                SidebarTab::Files => {
-                    let tree_key = FileTreeCacheKey {
-                        index: index_key,
-                        collapsed_version: self.folder_state_version,
-                    };
-                    if self.sidebar_cache.file_tree.key != Some(tree_key) {
-                        let notes = self
-                            .session
-                            .note_paths()
-                            .into_iter()
-                            .map(|path| {
-                                let note = NoteId::from_path(&path);
-                                let title = self
-                                    .session
-                                    .index()
-                                    .and_then(|index| index.note(&note))
-                                    .map_or_else(
-                                        || path.file_stem().to_owned(),
-                                        |indexed| indexed.title().to_owned(),
-                                    );
-                                (path, note, title)
-                            })
-                            .collect::<Vec<_>>();
-                        let mut externals = Vec::new();
-                        if let Some(index) = self.session.index() {
-                            for attachment in index.attachments() {
-                                let path = std::path::Path::new(attachment);
-                                let Some(kind) = external_kind(path) else {
-                                    continue;
-                                };
-                                let Ok(note) = NoteId::new(attachment.to_owned()) else {
-                                    continue;
-                                };
-                                let title = path.file_stem().map_or_else(
-                                    || attachment.to_owned(),
-                                    |stem| stem.to_string_lossy().into_owned(),
-                                );
-                                externals.push((attachment.to_owned(), note, title, kind));
-                            }
-                        }
-                        self.sidebar_cache.file_tree.rows = build_file_tree_rows(
-                            notes,
-                            externals,
-                            &self.created_folders,
-                            &self.expanded_folders,
-                        );
-                        self.sidebar_cache.file_tree.key = Some(tree_key);
-                    }
-                }
+                SidebarTab::Files => self.refresh_file_tree_cache(index_key),
                 SidebarTab::Search => {
                     let search_key = SearchCacheKey {
                         index: index_key,
                         query: self.search_query.clone(),
                         tag_filter: self.tag_filter.clone(),
+                        folder_filter: self.search_folder.clone(),
                         sort: self.search_sort,
                     };
                     if self.sidebar_cache.search.key.as_ref() != Some(&search_key) {
@@ -228,6 +188,112 @@ impl WorkspaceView {
         }
     }
 
+    /// Rebuilds the file-tree rows for the current index, expansion state, and
+    /// sort order, scrolling a pending reveal into view.
+    fn refresh_file_tree_cache(&mut self, index_key: IndexCacheKey) {
+        self.auto_reveal_active_file_in_tree();
+        let tree_key = FileTreeCacheKey {
+            index: index_key,
+            collapsed_version: self.folder_state_version,
+            sort: self.file_sort,
+        };
+        if self.sidebar_cache.file_tree.key != Some(tree_key) {
+            let notes = self
+                .session
+                .note_paths()
+                .into_iter()
+                .map(|path| {
+                    let note = NoteId::from_path(&path);
+                    let title = self
+                        .session
+                        .index()
+                        .and_then(|index| index.note(&note))
+                        .map_or_else(
+                            || path.file_stem().to_owned(),
+                            |indexed| indexed.title().to_owned(),
+                        );
+                    (path, note, title)
+                })
+                .collect::<Vec<_>>();
+            let mut externals = Vec::new();
+            if let Some(index) = self.session.index() {
+                for attachment in index.attachments() {
+                    let path = std::path::Path::new(attachment);
+                    let Some(kind) = external_kind(path) else {
+                        continue;
+                    };
+                    let Ok(note) = NoteId::new(attachment.to_owned()) else {
+                        continue;
+                    };
+                    let title = path.file_stem().map_or_else(
+                        || attachment.to_owned(),
+                        |stem| stem.to_string_lossy().into_owned(),
+                    );
+                    externals.push((attachment.to_owned(), note, title, kind));
+                }
+            }
+            let mut times = HashMap::new();
+            if self.file_sort.uses_times()
+                && let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf)
+            {
+                for (path, _, _) in &notes {
+                    if let Some(stamp) = self.backend.file_times(&root, path.as_str()) {
+                        times.insert(path.as_str().to_owned(), stamp);
+                    }
+                }
+                for (path, _, _, _) in &externals {
+                    if let Some(stamp) = self.backend.file_times(&root, path) {
+                        times.insert(path.clone(), stamp);
+                    }
+                }
+            }
+            self.sidebar_cache.file_tree.rows = build_file_tree_rows_sorted(
+                notes,
+                externals,
+                &self.created_folders,
+                &self.expanded_folders,
+                self.file_sort,
+                &times,
+            );
+            self.sidebar_cache.file_tree.key = Some(tree_key);
+        }
+        if let Some(note) = self.pending_file_tree_scroll.take()
+            && let Some(index) = self.sidebar_cache.file_tree.rows.iter().position(|row| {
+                matches!(
+                    row,
+                    FileTreeRow::Note { note: candidate, .. }
+                        | FileTreeRow::External { note: candidate, .. }
+                        if candidate == &note
+                )
+            })
+        {
+            self.file_tree_scroll
+                .scroll_to_item(index, gpui::ScrollStrategy::Nearest);
+        }
+    }
+
+    /// Expands the active file's folder and queues a scroll when auto-reveal is on.
+    fn auto_reveal_active_file_in_tree(&mut self) {
+        let active = self.session.active_note().cloned();
+        if !self.auto_reveal_active_file || active.is_none() || self.revealed_active_note == active
+        {
+            return;
+        }
+        if let Some(note) = active.clone()
+            && let Some(path) = self.tree_path_for_note(&note)
+        {
+            if let Some(parent) = std::path::Path::new(&path).parent() {
+                let parent = parent.to_string_lossy().replace('\\', "/");
+                if !parent.is_empty() {
+                    self.expand_folder_and_ancestors(&parent);
+                }
+            }
+            self.file_selection = Some(note.clone());
+            self.pending_file_tree_scroll = Some(note);
+        }
+        self.revealed_active_note = active;
+    }
+
     /// Recomputes sorted Search hits and any query error for `key`.
     fn refresh_search_cache(&mut self, key: &SearchCacheKey) {
         let error = painit_core::search_query_error(&key.query);
@@ -239,6 +305,9 @@ impl WorkspaceView {
         let mut query = FullTextQuery::new(key.query.clone()).with_limit(50);
         if let Some(tag) = &key.tag_filter {
             query = query.with_tag(tag);
+        }
+        if let Some(folder) = &key.folder_filter {
+            query = query.with_folder(folder.clone());
         }
         let mut hits = self.session.search_full_text(&query);
         let mut times = HashMap::new();

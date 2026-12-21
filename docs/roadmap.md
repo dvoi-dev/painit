@@ -74,19 +74,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 - Open Settings in its own window (`settingsPopoutWindow`)
 - URI `?action=daily` support
 
-## Files
-
-- Six file-explorer sort orders (name, modified, created; each ascending and descending)
-- Auto-reveal current file toggle
-- Expand all and Collapse all
-- Copy path submenu (Obsidian URL, vault path, system path)
-- Open in default app
-- Show in system explorer
-- Search in folder
-- New canvas and New base from the folder menu
-- Folder creation flow (`Untitled`, inline rename)
-- File-name validation matching Obsidian's forbidden characters
-
 ## Canvas & Bases
 
 - Canvas export as image (`canvas:export-as-image`)

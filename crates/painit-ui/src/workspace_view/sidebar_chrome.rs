@@ -120,11 +120,6 @@ impl WorkspaceView {
 
     pub(super) fn render_explorer_strip(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let collapse_icon = if self.any_folder_expanded() {
-            IconName::ChevronsDownUp
-        } else {
-            IconName::ChevronsUpDown
-        };
         div()
             .flex()
             .flex_row()
@@ -138,6 +133,7 @@ impl WorkspaceView {
             .child(self.explorer_icon_button(
                 "explorer-new-note",
                 IconName::FilePlus,
+                TabState::Inactive,
                 cx.listener(|this, _event, _window, cx| {
                     this.open_dialog(DialogMode::NewNote, cx);
                 }),
@@ -145,15 +141,38 @@ impl WorkspaceView {
             .child(self.explorer_icon_button(
                 "explorer-new-folder",
                 IconName::FolderPlus,
+                TabState::Inactive,
                 cx.listener(|this, _event, _window, cx| {
-                    this.open_dialog(DialogMode::NewFolder, cx);
+                    this.create_folder_and_rename(None, cx);
                 }),
             ))
             .child(self.explorer_icon_button(
                 "explorer-collapse-all",
-                collapse_icon,
+                IconName::ChevronsDownUp,
+                TabState::Inactive,
                 cx.listener(|this, _event, _window, cx| {
-                    this.toggle_all_folders(cx);
+                    this.collapse_all_folders(cx);
+                }),
+            ))
+            .child(self.explorer_icon_button(
+                "explorer-expand-all",
+                IconName::ChevronsUpDown,
+                TabState::Inactive,
+                cx.listener(|this, _event, _window, cx| {
+                    this.expand_all_folders(cx);
+                }),
+            ))
+            .child(div().flex_1())
+            .child(self.explorer_icon_button(
+                "explorer-auto-reveal",
+                IconName::Crosshair,
+                if self.auto_reveal_active_file {
+                    TabState::Active
+                } else {
+                    TabState::Inactive
+                },
+                cx.listener(|this, _event, _window, cx| {
+                    this.toggle_auto_reveal(cx);
                 }),
             ))
             .into_any_element()
@@ -163,6 +182,7 @@ impl WorkspaceView {
         &self,
         id: &'static str,
         icon_name: IconName,
+        state: TabState,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let theme = self.theme;
@@ -176,7 +196,15 @@ impl WorkspaceView {
             .cursor_pointer()
             .hover(|style| style.bg(theme.hover))
             .on_click(handler)
-            .child(icon(icon_name, 14.0, theme.muted))
+            .child(icon(
+                icon_name,
+                14.0,
+                if state == TabState::Active {
+                    theme.primary
+                } else {
+                    theme.muted
+                },
+            ))
             .into_any_element()
     }
 

@@ -74,6 +74,229 @@ impl WorkspaceView {
         self.open_find(FindFocus::Find, cx);
     }
 
+    /// Returns the vault-relative path of a note or attachment shown in the tree.
+    pub(super) fn tree_path_for_note(&self, note: &NoteId) -> Option<String> {
+        if is_graph_view_note(note) {
+            return None;
+        }
+        if let Some(path) = self.session.note_path(note) {
+            return Some(path.as_str().to_owned());
+        }
+        let external = note.as_str();
+        external_kind(std::path::Path::new(external)).map(|_| external.to_owned())
+    }
+
+    /// Returns the active file's vault-relative path when it is shown in the tree.
+    pub(super) fn active_tree_path(&self) -> Option<String> {
+        let note = self.session.active_note()?;
+        self.tree_path_for_note(note)
+    }
+
+    /// Copies text to the clipboard and closes any open menu.
+    fn copy_path_text(&mut self, text: String, label: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        self.overlay = Overlay::None;
+        self.pending_focus = Some(self.note_focus_target());
+        self.status = format!("Copied {label}");
+        cx.notify();
+    }
+
+    /// Copies `relative` as a vault-relative path.
+    pub(super) fn copy_vault_path(&mut self, relative: &str, cx: &mut Context<Self>) {
+        self.copy_path_text(relative.to_owned(), "vault path", cx);
+    }
+
+    /// Copies `relative` as an Obsidian URL.
+    pub(super) fn copy_obsidian_url(&mut self, relative: &str, cx: &mut Context<Self>) {
+        let Some(vault) = self.session.vault().map(|vault| vault.name().to_owned()) else {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        };
+        let url = obsidian_open_url(&vault, relative);
+        self.copy_path_text(url, "Obsidian URL", cx);
+    }
+
+    /// Copies `relative` as an absolute system path.
+    pub(super) fn copy_system_path(&mut self, relative: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf) else {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        };
+        let path = system_path(&root, relative);
+        self.copy_path_text(path, "system path", cx);
+    }
+
+    /// Opens `relative` in the operating system's default app.
+    pub(super) fn open_path_in_default_app(&mut self, relative: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf) else {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        };
+        self.overlay = Overlay::None;
+        match self.backend.open_in_default_app(&root, relative) {
+            Ok(()) => self.status = format!("Opened {relative} in default app"),
+            Err(error) => self.status = error.to_string(),
+        }
+        self.pending_focus = Some(self.note_focus_target());
+        cx.notify();
+    }
+
+    /// Reveals `relative` in the operating system's file manager.
+    pub(super) fn show_path_in_system_explorer(&mut self, relative: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf) else {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        };
+        self.overlay = Overlay::None;
+        match self.backend.show_in_system_explorer(&root, relative) {
+            Ok(()) => self.status = format!("Showing {relative} in system explorer"),
+            Err(error) => self.status = error.to_string(),
+        }
+        self.pending_focus = Some(self.note_focus_target());
+        cx.notify();
+    }
+
+    /// Returns whether any visible note, attachment, or folder already uses `path`.
+    fn vault_path_is_taken(&self, path: &str) -> bool {
+        if self.all_folder_paths().contains(path) {
+            return true;
+        }
+        if self
+            .session
+            .note_paths()
+            .iter()
+            .any(|note| note.as_str() == path)
+        {
+            return true;
+        }
+        self.session.index().is_some_and(|index| {
+            index.attachments().any(|attachment| attachment == path)
+                || index.notes().any(|note| note.path().as_str() == path)
+        })
+    }
+
+    /// Creates an `Untitled` folder in `parent` and starts inline renaming it.
+    pub(super) fn create_folder_and_rename(
+        &mut self,
+        parent: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let parent = parent.unwrap_or_default();
+        let parent = parent.trim_matches('/').to_owned();
+        let path = painit_core::paste::unique_name("Untitled", "", |candidate| {
+            self.vault_path_is_taken(&join_folder_child(&parent, candidate))
+        });
+        let folder_path = join_folder_child(&parent, &path);
+        match self.session.create_folder(&folder_path) {
+            Ok(()) => {
+                self.record_created_folder(&folder_path);
+                self.expand_folder_and_ancestors(&parent);
+                self.start_inline_rename_folder(folder_path, cx);
+            }
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+            }
+        }
+    }
+
+    /// Creates a new canvas or base in `parent` and opens it.
+    pub(super) fn create_external_in_folder(
+        &mut self,
+        kind: ExternalKind,
+        parent: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let parent = parent.unwrap_or_default();
+        let parent = parent.trim_matches('/').to_owned();
+        let (stem, extension, bytes) = match kind {
+            ExternalKind::Canvas => (
+                "Untitled",
+                "canvas",
+                painit_core::settings::Canvas::default()
+                    .to_json()
+                    .into_bytes(),
+            ),
+            ExternalKind::Bases => ("Untitled", "base", Vec::new()),
+            ExternalKind::Pdf => return,
+        };
+        let name = painit_core::paste::unique_name(stem, extension, |candidate| {
+            self.vault_path_is_taken(&join_folder_child(&parent, candidate))
+        });
+        let path = join_folder_child(&parent, &name);
+        match self.session.create_vault_file(&path, &bytes) {
+            Ok(()) => {
+                if !parent.is_empty() {
+                    self.expand_folder_and_ancestors(&parent);
+                }
+                self.open_external(PathBuf::from(path), cx);
+                self.sidebar_cache.file_tree.key = None;
+                cx.notify();
+            }
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+            }
+        }
+    }
+
+    /// Turns automatic reveal of the active file on or off.
+    pub(super) fn toggle_auto_reveal(&mut self, cx: &mut Context<Self>) {
+        self.auto_reveal_active_file = !self.auto_reveal_active_file;
+        if self.auto_reveal_active_file {
+            self.revealed_active_note = None;
+            self.status = "Auto reveal enabled".to_owned();
+        } else {
+            self.status = "Auto reveal disabled".to_owned();
+        }
+        cx.notify();
+    }
+
+    /// Selects one of the six file-explorer sort orders.
+    pub(super) fn set_file_sort(&mut self, order: FileSortOrder, cx: &mut Context<Self>) {
+        if self.file_sort != order {
+            self.file_sort = order;
+            self.sidebar_cache.file_tree.key = None;
+            self.status = format!("Sort order: {}", order.label());
+            cx.notify();
+        }
+    }
+
+    /// Expands the active file's folder and scrolls it into view.
+    pub(super) fn reveal_active_file(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        let Some(path) = self.tree_path_for_note(&note) else {
+            return;
+        };
+        if let Some(parent) = std::path::Path::new(&path).parent() {
+            let parent = parent.to_string_lossy().replace('\\', "/");
+            if !parent.is_empty() {
+                self.expand_folder_and_ancestors(&parent);
+            }
+        }
+        self.left_visible = true;
+        self.sidebar_tab = SidebarTab::Files;
+        self.file_selection = Some(note.clone());
+        self.pending_file_tree_scroll = Some(note.clone());
+        self.revealed_active_note = Some(note);
+        self.folder_state_version = self.folder_state_version.wrapping_add(1);
+        cx.notify();
+    }
+
     pub(super) fn toggle_folder_expanded(&mut self, path: &str, cx: &mut Context<Self>) {
         if !self.expanded_folders.remove(path) {
             self.expanded_folders.insert(path.to_owned());
@@ -116,25 +339,27 @@ impl WorkspaceView {
         folders
     }
 
-    pub(super) fn any_folder_expanded(&self) -> bool {
-        self.all_folder_paths()
-            .into_iter()
-            .any(|folder| self.expanded_folders.contains(&folder))
-    }
-
-    pub(super) fn toggle_all_folders(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn expand_all_folders(&mut self, cx: &mut Context<Self>) {
         let folders = self.all_folder_paths();
         if folders.is_empty() {
             return;
         }
         if folders
             .iter()
-            .any(|folder| self.expanded_folders.contains(folder))
+            .all(|folder| self.expanded_folders.contains(folder))
         {
-            self.expanded_folders.clear();
-        } else {
-            self.expanded_folders.extend(folders);
+            return;
         }
+        self.expanded_folders.extend(folders);
+        self.folder_state_version = self.folder_state_version.wrapping_add(1);
+        cx.notify();
+    }
+
+    pub(super) fn collapse_all_folders(&mut self, cx: &mut Context<Self>) {
+        if self.expanded_folders.is_empty() {
+            return;
+        }
+        self.expanded_folders.clear();
         self.folder_state_version = self.folder_state_version.wrapping_add(1);
         cx.notify();
     }

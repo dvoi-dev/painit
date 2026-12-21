@@ -268,6 +268,20 @@ fn numeric_compare(left: &str, right: &str) -> std::cmp::Ordering {
 }
 
 impl WorkspaceView {
+    /// Opens the Search pane scoped to `folder` and its subfolders.
+    pub(super) fn search_in_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
+        let folder = folder.trim_matches('/').to_owned();
+        if folder.is_empty() {
+            return;
+        }
+        self.left_visible = true;
+        self.sidebar_tab = SidebarTab::Search;
+        self.search_folder = Some(folder.clone());
+        self.pending_focus = Some(FocusTarget::Search);
+        self.status = format!("Searching in {folder}");
+        cx.notify();
+    }
+
     pub(super) fn search_is_collapsed(&self, note: &NoteId) -> bool {
         self.search_collapse_all ^ self.search_collapsed.contains(note)
     }

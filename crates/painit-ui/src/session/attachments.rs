@@ -106,6 +106,30 @@ impl Session {
         self.register_attachment(&path)
     }
 
+    /// Writes a new non-Markdown vault file at an explicit vault-relative path
+    /// and registers it as an attachment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`], [`SessionError::Backend`] when the
+    /// write fails or the path is already taken, or a registration error when
+    /// the path is not a valid vault attachment path.
+    pub fn create_vault_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), SessionError> {
+        let root = self
+            .vault
+            .as_ref()
+            .ok_or(SessionError::NoVault)?
+            .vault
+            .root()
+            .to_path_buf();
+        self.backend
+            .write_attachment(&root, path, bytes)
+            .map_err(SessionError::Backend)?;
+        let _registered = self.register_attachment(path)?;
+        self.status = format!("Created {path}");
+        Ok(())
+    }
+
     fn ensure_attachment_extension(extension: &str) -> Result<(), SessionError> {
         if extension.eq_ignore_ascii_case("md") {
             return Err(SessionError::InvalidRequest(

@@ -41,8 +41,8 @@ pub use encryption::{
 pub use error::PlatformError;
 pub use fs_vault::{
     FileDiagnostic, FileDiagnosticKind, FsVault, ScanReport, VaultLayout, copy_attachment,
-    create_folder, delete_folder, file_times, read_attachment_text, rename_folder,
-    write_attachment,
+    create_folder, delete_folder, file_times, open_in_default_app, read_attachment_text,
+    rename_folder, show_in_file_manager, write_attachment,
 };
 pub use git::{
     commit_all as git_commit_all, file_at_revision as git_file_at_revision,

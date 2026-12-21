@@ -757,6 +757,8 @@ pub struct FullTextQuery {
     pub text: String,
     /// Tags that must all be present on a matching note.
     pub tags: Vec<String>,
+    /// Restricts hits to notes inside this vault-relative folder.
+    pub folder: Option<String>,
     /// Case handling for literal matching.
     pub case_sensitivity: CaseSensitivity,
     /// Maximum number of hits; `0` means unlimited.
@@ -770,6 +772,7 @@ impl FullTextQuery {
         Self {
             text: text.into(),
             tags: Vec::new(),
+            folder: None,
             case_sensitivity: CaseSensitivity::Insensitive,
             limit: 0,
         }
@@ -779,6 +782,13 @@ impl FullTextQuery {
     #[must_use]
     pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
         self.tags.push(tag.into());
+        self
+    }
+
+    /// Restricts results to notes inside `folder` and its subfolders.
+    #[must_use]
+    pub fn with_folder(mut self, folder: impl Into<String>) -> Self {
+        self.folder = Some(folder.into());
         self
     }
 
@@ -802,6 +812,7 @@ impl From<crate::index::SearchQuery> for FullTextQuery {
         Self {
             text: query.text,
             tags: query.tags,
+            folder: None,
             case_sensitivity: query.case_sensitivity,
             limit: query.limit,
         }
@@ -1677,9 +1688,17 @@ impl SearchIndex {
             CaseSensitivity::Sensitive => CaseMode::Sensitive,
             CaseSensitivity::Insensitive => CaseMode::Insensitive,
         };
+        let folder = query
+            .folder
+            .as_deref()
+            .map(|folder| folder.trim_matches('/'))
+            .filter(|folder| !folder.is_empty());
 
         let mut results = Vec::new();
         for prepared in self.documents.values() {
+            if folder.is_some_and(|folder| !path_in_folder(&prepared.document.path, folder)) {
+                continue;
+            }
             if let Some(result) = prepared.evaluate(&program, &filters, base_case) {
                 results.push(result);
             }
@@ -1982,6 +2001,12 @@ fn occurrence_bonus(count: usize) -> u32 {
 
 fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
+}
+
+fn path_in_folder(path: &str, folder: &str) -> bool {
+    let path = path.to_lowercase();
+    let prefix = format!("{}/", folder.to_lowercase());
+    path.starts_with(&prefix)
 }
 
 fn tags_contain(tags: &[String], wanted: &str) -> bool {
@@ -3482,6 +3507,31 @@ mod tests {
         );
         assert!(ids("file:board two").contains(&"Board.canvas".to_owned()));
         assert!(ids("-needle").contains(&"Empty.canvas".to_owned()));
+    }
+
+    #[test]
+    fn full_text_search_folder_scope_includes_subfolders_and_excludes_others() {
+        let mut index = SearchIndex::new();
+        index.upsert(document("projects/a.md", "A", "needle"));
+        index.upsert(document("projects/sub/b.md", "B", "needle"));
+        index.upsert(document("projects-other/c.md", "C", "needle"));
+        index.upsert(document("other/d.md", "D", "needle"));
+
+        let ids = |query: FullTextQuery| -> Vec<String> {
+            index
+                .search(&query)
+                .into_iter()
+                .map(|hit| hit.path)
+                .collect()
+        };
+        let mut scoped = ids(FullTextQuery::new("needle").with_folder("projects"));
+        scoped.sort();
+        assert_eq!(scoped, vec!["projects/a.md", "projects/sub/b.md"]);
+        let mut scoped_case = ids(FullTextQuery::new("needle").with_folder("Projects/"));
+        scoped_case.sort();
+        assert_eq!(scoped_case, vec!["projects/a.md", "projects/sub/b.md"]);
+        let unscoped = ids(FullTextQuery::new("needle"));
+        assert_eq!(unscoped.len(), 4);
     }
 
     #[test]

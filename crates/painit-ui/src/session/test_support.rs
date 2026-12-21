@@ -26,6 +26,10 @@ use crate::session::{Session, VaultSnapshot};
 pub(crate) struct MemoryBackend {
     pub(super) notes: Mutex<BTreeMap<String, String>>,
     pub(super) attachments: Mutex<BTreeMap<String, Vec<u8>>>,
+    pub(super) created_folders: Mutex<Vec<String>>,
+    pub(super) renamed_folders: Mutex<Vec<(String, String)>>,
+    pub(super) opened_default: Mutex<Vec<String>>,
+    pub(super) shown_explorer: Mutex<Vec<String>>,
 }
 
 impl MemoryBackend {
@@ -44,8 +48,28 @@ impl MemoryBackend {
         self.notes.lock().unwrap().contains_key(path)
     }
 
-    pub(super) fn attachment(&self, path: &str) -> Option<Vec<u8>> {
+    pub(crate) fn attachment(&self, path: &str) -> Option<Vec<u8>> {
         self.attachments.lock().unwrap().get(path).cloned()
+    }
+
+    pub(crate) fn attachment_paths(&self) -> Vec<String> {
+        self.attachments.lock().unwrap().keys().cloned().collect()
+    }
+
+    pub(crate) fn created_folders(&self) -> Vec<String> {
+        self.created_folders.lock().unwrap().clone()
+    }
+
+    pub(crate) fn renamed_folders(&self) -> Vec<(String, String)> {
+        self.renamed_folders.lock().unwrap().clone()
+    }
+
+    pub(crate) fn opened_default(&self) -> Vec<String> {
+        self.opened_default.lock().unwrap().clone()
+    }
+
+    pub(crate) fn shown_explorer(&self) -> Vec<String> {
+        self.shown_explorer.lock().unwrap().clone()
     }
 }
 
@@ -65,6 +89,29 @@ impl ChangeFeed for NoopFeed {
 }
 
 impl UiBackend for MemoryBackend {
+    fn create_folder(&self, _root: &Path, path: &str) -> Result<(), BackendError> {
+        self.created_folders.lock().unwrap().push(path.to_owned());
+        Ok(())
+    }
+
+    fn rename_folder(&self, _root: &Path, from: &str, to: &str) -> Result<(), BackendError> {
+        self.renamed_folders
+            .lock()
+            .unwrap()
+            .push((from.to_owned(), to.to_owned()));
+        Ok(())
+    }
+
+    fn open_in_default_app(&self, _root: &Path, path: &str) -> Result<(), BackendError> {
+        self.opened_default.lock().unwrap().push(path.to_owned());
+        Ok(())
+    }
+
+    fn show_in_system_explorer(&self, _root: &Path, path: &str) -> Result<(), BackendError> {
+        self.shown_explorer.lock().unwrap().push(path.to_owned());
+        Ok(())
+    }
+
     fn create_vault(&self, _root: &Path) -> Result<(), BackendError> {
         Ok(())
     }

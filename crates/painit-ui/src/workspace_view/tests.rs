@@ -7,8 +7,9 @@ use super::editor_menu::{
     estimate_editor_menu_height, link_action_context,
 };
 use super::helpers::{
-    ActiveTabPin, BookmarkTarget, fuzzy_score, looks_like_date, natural_cmp,
-    resolve_bookmark_target, resolve_open_target, safe_web_url, subpath_line,
+    ActiveTabPin, BookmarkTarget, FileSortOrder, build_file_tree_rows_sorted, encode_uri_component,
+    fuzzy_score, looks_like_date, natural_cmp, obsidian_open_url, resolve_bookmark_target,
+    resolve_open_target, safe_web_url, subpath_line, system_path,
 };
 use super::keybinding_actions::{SuggestionStep, editor_fallback_action, editor_vertical_action};
 
@@ -270,12 +271,14 @@ fn cache_keys_invalidate_across_vault_index_plugin_and_filter_changes() {
             index: IndexCacheKey::from_vault_key(base),
             query: "alpha".to_owned(),
             tag_filter: None,
+            folder_filter: None,
             sort: super::search_actions::SearchSortOrder::FileNameAsc,
         },
         SearchCacheKey {
             index: IndexCacheKey::from_vault_key(base),
             query: "alpha".to_owned(),
             tag_filter: Some("tag".to_owned()),
+            folder_filter: None,
             sort: super::search_actions::SearchSortOrder::FileNameAsc,
         }
     );
@@ -530,6 +533,7 @@ fn overlays_restore_focus_to_a_rendered_surface() {
         overlay_focus_target(&Overlay::SidebarMenu {
             folder: None,
             position: gpui::Point::default(),
+            submenu: None,
         }),
         Some(FocusTarget::Workspace)
     );
@@ -537,6 +541,7 @@ fn overlays_restore_focus_to_a_rendered_surface() {
         overlay_focus_target(&Overlay::SidebarMenu {
             folder: Some("projects".to_owned()),
             position: gpui::Point::default(),
+            submenu: None,
         }),
         Some(FocusTarget::Workspace)
     );
@@ -560,12 +565,6 @@ fn overlays_restore_focus_to_a_rendered_surface() {
     );
     assert_eq!(
         overlay_focus_target(&Overlay::Dialog(DialogMode::NewNoteIn("notes".to_owned()))),
-        Some(FocusTarget::Dialog)
-    );
-    assert_eq!(
-        overlay_focus_target(&Overlay::Dialog(DialogMode::NewFolderIn(
-            "notes".to_owned()
-        ))),
         Some(FocusTarget::Dialog)
     );
     assert_eq!(
@@ -679,12 +678,87 @@ fn hierarchical_file_tree_builds_nested_folders_sorted_folders_first_and_respect
             index_generation: 1,
         },
         collapsed_version: 0,
+        sort: super::helpers::FileSortOrder::NameAsc,
     };
     let key_b = FileTreeCacheKey {
         collapsed_version: 1,
         ..key_a
     };
     assert_ne!(key_a, key_b);
+}
+
+#[test]
+fn copy_path_helpers_match_obsidian_encoding_and_paths() {
+    assert_eq!(
+        obsidian_open_url("Probe Vault", "Sub/My Note.md"),
+        "obsidian://open?vault=Probe%20Vault&file=Sub%2FMy%20Note"
+    );
+    assert_eq!(
+        obsidian_open_url("Probe Vault", "Sub/Caf\u{e9} & Bar #2.md"),
+        "obsidian://open?vault=Probe%20Vault&file=Sub%2FCaf%C3%A9%20%26%20Bar%20%232"
+    );
+    assert_eq!(
+        obsidian_open_url("Probe Vault", "img/pic.png"),
+        "obsidian://open?vault=Probe%20Vault&file=img%2Fpic.png"
+    );
+    assert_eq!(encode_uri_component("a b&c"), "a%20b%26c");
+    assert_eq!(
+        system_path(std::path::Path::new("/vault"), "Sub/My Note.md"),
+        "/vault/Sub/My Note.md"
+    );
+}
+
+#[test]
+fn file_tree_sorts_by_name_modified_and_created_in_both_directions() {
+    let make_note = |raw: &str, title: &str| {
+        let path = NotePath::parse(raw).unwrap();
+        let note = NoteId::from_path(&path);
+        (path, note, title.to_owned())
+    };
+    let notes = vec![
+        make_note("a.md", "Alpha"),
+        make_note("b.md", "Beta"),
+        make_note("c.md", "Gamma"),
+    ];
+    let times = std::collections::HashMap::from([
+        ("a.md".to_owned(), (10_u64, 300_u64)),
+        ("b.md".to_owned(), (30_u64, 100_u64)),
+        ("c.md".to_owned(), (20_u64, 200_u64)),
+    ]);
+    let names = |order: FileSortOrder| -> Vec<String> {
+        build_file_tree_rows_sorted(
+            notes.clone(),
+            Vec::new(),
+            &BTreeSet::new(),
+            &HashSet::new(),
+            order,
+            &times,
+        )
+        .into_iter()
+        .filter_map(|row| match row {
+            FileTreeRow::Note { title, .. } => Some(title),
+            FileTreeRow::Directory { .. } | FileTreeRow::External { .. } => None,
+        })
+        .collect()
+    };
+    assert_eq!(names(FileSortOrder::NameAsc), ["Alpha", "Beta", "Gamma"]);
+    assert_eq!(names(FileSortOrder::NameDesc), ["Gamma", "Beta", "Alpha"]);
+    assert_eq!(
+        names(FileSortOrder::ModifiedNewest),
+        ["Beta", "Gamma", "Alpha"]
+    );
+    assert_eq!(
+        names(FileSortOrder::ModifiedOldest),
+        ["Alpha", "Gamma", "Beta"]
+    );
+    assert_eq!(
+        names(FileSortOrder::CreatedNewest),
+        ["Alpha", "Gamma", "Beta"]
+    );
+    assert_eq!(
+        names(FileSortOrder::CreatedOldest),
+        ["Beta", "Gamma", "Alpha"]
+    );
 }
 
 #[test]
@@ -1265,4 +1339,243 @@ fn search_results_sort_like_obsidian() {
         results.get(6).map(|hit| hit.path.as_str()),
         Some("9 needle.md")
     );
+}
+
+#[gpui::test]
+fn new_folder_creates_untitled_and_starts_inline_rename(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::{InlineRename, Overlay, WorkspaceView};
+
+    let (memory, session) =
+        session_with(&[("notes/alpha.md", "# Alpha\n")], VaultSettings::default());
+    let backend: std::sync::Arc<dyn UiBackend> = memory.clone();
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view.created_folders.insert("notes/Untitled".to_owned());
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.create_folder_and_rename(Some("notes".to_owned()), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        memory.created_folders(),
+        vec!["notes/Untitled 1".to_owned()]
+    );
+    view.read_with(cx, |view, _| {
+        assert!(view.created_folders.contains("notes/Untitled 1"));
+        assert!(view.expanded_folders.contains("notes"));
+        assert_eq!(
+            view.inline_rename,
+            Some(InlineRename::Folder {
+                path: "notes/Untitled 1".to_owned(),
+            })
+        );
+    });
+    view.update(cx, |view, cx| {
+        view.commit_inline_rename("Renamed?", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(memory.renamed_folders().len(), 0);
+    view.read_with(cx, |view, _| {
+        assert!(view.status.contains("invalid name"), "{}", view.status);
+        assert_eq!(view.inline_rename, None);
+    });
+}
+
+#[gpui::test]
+fn new_canvas_and_base_are_created_in_the_selected_folder(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    use painit_core::settings::Canvas;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::{ExternalKind, Overlay, WorkspaceView};
+
+    let (memory, session) =
+        session_with(&[("notes/alpha.md", "# Alpha\n")], VaultSettings::default());
+    let backend: std::sync::Arc<dyn UiBackend> = memory.clone();
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.create_external_in_folder(ExternalKind::Canvas, Some("notes".to_owned()), cx);
+    });
+    cx.run_until_parked();
+    let canvas = memory
+        .attachment("notes/Untitled.canvas")
+        .expect("canvas file written");
+    assert_eq!(
+        String::from_utf8(canvas).expect("canvas text"),
+        Canvas::default().to_json()
+    );
+    view.update(cx, |view, cx| {
+        view.create_external_in_folder(ExternalKind::Bases, Some("notes".to_owned()), cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        memory
+            .attachment_paths()
+            .contains(&"notes/Untitled.base".to_owned())
+    );
+    assert!(
+        memory
+            .attachment("notes/Untitled.base")
+            .is_some_and(|bytes| bytes.is_empty())
+    );
+    view.read_with(cx, |view, _| {
+        assert!(view.expanded_folders.contains("notes"));
+        assert!(
+            view.session
+                .active_note()
+                .is_some_and(|note| note.as_str() == "notes/Untitled.base")
+        );
+    });
+}
+
+#[gpui::test]
+fn auto_reveal_expands_ancestors_and_toggle_disables_it(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    use painit_core::NoteId;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::{Overlay, WorkspaceView};
+
+    let (memory, mut session) = session_with(
+        &[
+            ("projects/alpha.md", "# Alpha\n"),
+            ("other.md", "# Other\n"),
+        ],
+        VaultSettings::default(),
+    );
+    let note = NoteId::new("projects/alpha.md").expect("note id");
+    session.open_note(note).expect("open note");
+    let backend: std::sync::Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.refresh_sidebar_cache();
+        cx.notify();
+    });
+    view.read_with(cx, |view, _| {
+        assert!(view.expanded_folders.contains("projects"));
+        assert!(view.pending_file_tree_scroll.is_none());
+        assert_eq!(
+            view.file_selection.as_ref().map(NoteId::as_str),
+            Some("projects/alpha.md")
+        );
+    });
+
+    view.update(cx, |view, cx| {
+        view.auto_reveal_active_file = false;
+        view.expanded_folders.clear();
+        view.folder_state_version = view.folder_state_version.wrapping_add(1);
+        view.revealed_active_note = None;
+        view.file_selection = None;
+        view.refresh_sidebar_cache();
+        cx.notify();
+    });
+    view.read_with(cx, |view, _| {
+        assert!(!view.expanded_folders.contains("projects"));
+    });
+
+    view.update(cx, |view, cx| {
+        view.expand_all_folders(cx);
+    });
+    view.read_with(cx, |view, _| {
+        assert!(view.expanded_folders.contains("projects"));
+    });
+    view.update(cx, |view, cx| {
+        view.collapse_all_folders(cx);
+    });
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.expanded_folders.len(), 0);
+    });
+}
+
+#[gpui::test]
+fn search_in_folder_scopes_sidebar_hits(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::{Overlay, WorkspaceView};
+
+    let (memory, session) = session_with(
+        &[
+            ("notes/alpha.md", "needle"),
+            ("notes/sub/beta.md", "needle"),
+            ("other/gamma.md", "needle"),
+        ],
+        VaultSettings::default(),
+    );
+    let backend: std::sync::Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.search_query = "needle".to_owned();
+        view.search_in_folder("notes", cx);
+        view.refresh_sidebar_cache();
+        cx.notify();
+    });
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.search_folder.as_deref(), Some("notes"));
+        let mut paths: Vec<String> = view
+            .sidebar_cache
+            .search
+            .hits
+            .iter()
+            .map(|hit| hit.path.clone())
+            .collect();
+        paths.sort();
+        assert_eq!(paths, vec!["notes/alpha.md", "notes/sub/beta.md"]);
+    });
+}
+
+#[gpui::test]
+fn open_default_and_show_explorer_delegate_to_backend(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::{Overlay, WorkspaceView};
+
+    let (memory, session) =
+        session_with(&[("notes/alpha.md", "# Alpha\n")], VaultSettings::default());
+    let backend: std::sync::Arc<dyn UiBackend> = memory.clone();
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.open_path_in_default_app("notes/alpha.md", cx);
+        view.show_path_in_system_explorer("notes", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(memory.opened_default(), vec!["notes/alpha.md".to_owned()]);
+    assert_eq!(memory.shown_explorer(), vec!["notes".to_owned()]);
 }

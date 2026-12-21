@@ -69,6 +69,7 @@ impl Session {
     /// Returns [`SessionError::NoVault`] without a vault and
     /// [`SessionError::Backend`] when the directory cannot be created.
     pub fn create_folder(&mut self, path: &str) -> Result<(), SessionError> {
+        painit_core::validate_folder_path(path)?;
         let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
         self.backend
             .create_folder(context.vault.root(), path)
@@ -165,6 +166,7 @@ impl Session {
                 message: "new folder path must differ from the current path".to_owned(),
             }));
         }
+        painit_core::validate_folder_path(to_norm)?;
         let from_prefix = format!("{from_norm}/");
         if to_norm.starts_with(&from_prefix) {
             return Err(SessionError::Backend(BackendError::InvalidPath {
