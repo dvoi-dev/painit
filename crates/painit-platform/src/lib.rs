@@ -25,6 +25,7 @@ pub mod paths;
 pub mod recent_vaults;
 pub mod recovery;
 pub mod trash;
+pub mod update;
 pub mod vault_config;
 pub mod watcher;
 
@@ -64,6 +65,11 @@ pub use recovery::{
     save_snapshot,
 };
 pub use trash::delete_note;
+pub use update::{
+    InstallKind, InstalledUpdate, LATEST_RELEASE_URL, RESTART_PARENT_ENV, Release, UpdateCheck,
+    UpdateError, check_for_update, install_kind, install_target, install_update, restart_installed,
+    wait_for_restart_parent,
+};
 pub use vault_config::{
     VaultConfig, load_app_config, load_community_plugins, load_vault_config, write_app_config,
     write_appearance_config, write_bookmarks_config, write_community_plugins,

@@ -151,6 +151,13 @@ modal popup with a sidebar of tabs, a close button, and dismissal by pressing
 - **Core plugins** and **Community plugins** – plugin state.
 - **Daily notes**, **Unique notes**, and **File recovery** – the matching
   `.painit` documents.
+- **About** – the running version, a **Check for updates** button, and, when
+  GitHub Releases has a newer painit, the release notes, an **Install** button,
+  and a **Restart painit** button. Installing verifies the release archive's
+  SHA-256 checksum and replaces the running executable, or the AppImage when
+  painit runs from one; a read-only system installation reports that the file
+  could not be replaced. Nothing is checked or downloaded until you press the
+  button.
 
 Settings are written back to the vault as you change them. Unknown keys and
 the rest of each file stay byte-for-byte where possible, so a vault shared

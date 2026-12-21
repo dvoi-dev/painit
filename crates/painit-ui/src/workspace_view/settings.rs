@@ -91,6 +91,7 @@ impl WorkspaceView {
             SettingsTab::DailyNotes => self.render_text_settings(&SettingText::DAILY, cx),
             SettingsTab::UniqueNotes => self.render_text_settings(&SettingText::UNIQUE, cx),
             SettingsTab::FileRecovery => self.render_recovery_settings(cx),
+            SettingsTab::About => self.render_about_settings(cx),
         };
         let main = div()
             .flex()
@@ -200,6 +201,118 @@ impl WorkspaceView {
                     .child(main),
             )
             .into_any_element()
+    }
+
+    pub(super) fn render_about_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let version = painit_core::AppMetadata::current().version();
+        let mut pane = div()
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(self.settings_text_row("Application", painit_core::APP_NAME))
+            .child(self.settings_text_row("Version", version));
+        let (status_text, status_color) = match &self.update_state {
+            UpdateState::Idle => (
+                "Check GitHub Releases for a newer painit version.".to_owned(),
+                theme.muted,
+            ),
+            UpdateState::Checking => ("Checking for updates…".to_owned(), theme.muted),
+            UpdateState::UpToDate { latest } => (
+                format!("painit {latest} is the newest release."),
+                theme.foreground,
+            ),
+            UpdateState::Available(info) => (
+                format!(
+                    "painit {} is available; this window runs {}.",
+                    info.latest_version, info.current_version
+                ),
+                theme.foreground,
+            ),
+            UpdateState::Installing { version } => (
+                format!("Downloading and installing painit {version}…"),
+                theme.muted,
+            ),
+            UpdateState::Installed { version, target } => (
+                format!("painit {version} is installed at {target}. Restart to use it."),
+                theme.foreground,
+            ),
+            UpdateState::Failed { message } => (format!("Update failed: {message}"), theme.danger),
+        };
+        pane = pane.child(
+            div()
+                .w_full()
+                .min_w(px(0.0))
+                .pt(px(14.0))
+                .px(px(4.0))
+                .text_size(px(FONT_UI_SMALL))
+                .text_color(status_color)
+                .child(status_text),
+        );
+        if let UpdateState::Available(info) = &self.update_state
+            && !info.notes.trim().is_empty()
+        {
+            pane = pane.child(
+                div()
+                    .id("about-update-notes")
+                    .w_full()
+                    .min_w(px(0.0))
+                    .mt(px(10.0))
+                    .max_h(px(200.0))
+                    .overflow_y_scroll()
+                    .p(px(10.0))
+                    .rounded(px(RADIUS_M))
+                    .bg(theme.panel_alt)
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child(info.notes.clone()),
+            );
+        }
+        let mut actions = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .mt(px(14.0))
+            .px(px(4.0));
+        match &self.update_state {
+            UpdateState::Installed { .. } => {
+                actions = actions.child(self.styled_button(
+                    "update-restart",
+                    "Restart painit",
+                    ButtonTone::Primary,
+                    cx.listener(|this, _event, _window, cx| this.restart_after_update(cx)),
+                ));
+            }
+            UpdateState::Available(info) => {
+                let label = SharedString::from(format!("Install painit {}", info.latest_version));
+                actions = actions
+                    .child(self.styled_button(
+                        "update-install",
+                        label,
+                        ButtonTone::Primary,
+                        cx.listener(|this, _event, _window, cx| this.install_update(cx)),
+                    ))
+                    .child(self.action_button(
+                        "update-check",
+                        "Check again",
+                        cx.listener(|this, _event, _window, cx| this.check_for_updates(cx)),
+                    ));
+            }
+            UpdateState::Idle | UpdateState::UpToDate { .. } | UpdateState::Failed { .. } => {
+                actions = actions.child(self.action_button(
+                    "update-check",
+                    "Check for updates",
+                    cx.listener(|this, _event, _window, cx| this.check_for_updates(cx)),
+                ));
+            }
+            UpdateState::Checking | UpdateState::Installing { .. } => {}
+        }
+        pane.child(actions).into_any_element()
     }
 
     pub(super) fn render_general_settings(&self, cx: &mut Context<Self>) -> AnyElement {

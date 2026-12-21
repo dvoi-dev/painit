@@ -44,6 +44,9 @@ fn run() -> anyhow::Result<()> {
     if let Some(result) = cli::agent::run_subcommand(&raw_args) {
         return result;
     }
+    // A restarted instance waits for the process it replaces to release the
+    // single-instance socket before it can take over.
+    painit_platform::wait_for_restart_parent();
     let options = args::parse(raw_args).map_err(anyhow::Error::msg)?;
     if options.help {
         write_stdout(&args::usage())?;

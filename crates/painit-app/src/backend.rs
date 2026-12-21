@@ -26,9 +26,9 @@ use painit_plugin_host::{
     PluginTier as HostTier, WasmPlugin,
 };
 use painit_ui::backend::{
-    BackendError, ChangeFeed, PluginCatalog, PluginCommand, PluginSummary, PluginTier,
-    PluginToggle, RecoverySnapshot, ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan,
-    VaultSettings,
+    AppUpdateInfo, AppUpdateInstalled, BackendError, ChangeFeed, PluginCatalog, PluginCommand,
+    PluginSummary, PluginTier, PluginToggle, RecoverySnapshot, ThemeDefinition, UiBackend,
+    VaultFingerprintScan, VaultScan, VaultSettings,
 };
 
 use painit_core::ports::{VaultScanner as _, VaultStorage as _};
@@ -214,6 +214,35 @@ impl UiBackend for DesktopBackend {
         painit_platform::record_recent_vault(config_dir, root)
             .map(|_| ())
             .map_err(platform_error)
+    }
+
+    fn check_app_update(&self) -> Result<AppUpdateInfo, BackendError> {
+        let current = painit_core::AppMetadata::current().version();
+        let check =
+            painit_platform::check_for_update(current).map_err(|error| update_error(&error))?;
+        Ok(AppUpdateInfo {
+            current_version: check.current_version,
+            latest_version: check.latest_version,
+            notes: check.notes,
+            available: check.available,
+        })
+    }
+
+    fn install_app_update(&self) -> Result<AppUpdateInstalled, BackendError> {
+        let current = painit_core::AppMetadata::current().version();
+        let installed = painit_platform::install_update(current)
+            .map_err(|error| update_error(&error))?
+            .ok_or_else(|| BackendError::Update {
+                message: "painit is already up to date".to_owned(),
+            })?;
+        Ok(AppUpdateInstalled {
+            version: installed.version,
+            target: installed.path.display().to_string(),
+        })
+    }
+
+    fn restart_app(&self) -> Result<(), BackendError> {
+        painit_platform::restart_installed().map_err(|error| update_error(&error))
     }
 
     fn list_encrypted_notes(&self, root: &Path) -> Result<Vec<String>, BackendError> {
@@ -907,6 +936,12 @@ impl ChangeFeed for WatcherFeed {
 }
 
 /// Converts a platform adapter failure into the UI backend error.
+fn update_error(error: &painit_platform::UpdateError) -> BackendError {
+    BackendError::Update {
+        message: error.to_string(),
+    }
+}
+
 fn platform_error(error: PlatformError) -> BackendError {
     match error {
         PlatformError::ProjectDirsUnavailable => BackendError::ProjectDirsUnavailable,

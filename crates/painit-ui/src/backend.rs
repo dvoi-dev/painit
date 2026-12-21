@@ -65,6 +65,28 @@ pub struct RecoverySnapshot {
     pub size: usize,
 }
 
+/// What a check for a newer painit release found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppUpdateInfo {
+    /// Version of the running application.
+    pub current_version: String,
+    /// Version of the newest published release.
+    pub latest_version: String,
+    /// Release notes of the newest release.
+    pub notes: String,
+    /// Whether the newest release is newer than the running application.
+    pub available: bool,
+}
+
+/// A newer painit release that was written over the running installation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppUpdateInstalled {
+    /// Version that was installed.
+    pub version: String,
+    /// Path of the replaced executable or `AppImage`, for display.
+    pub target: String,
+}
+
 impl VaultSettings {
     /// The Daily notes options, or Obsidian's defaults when the file is absent.
     #[must_use]
@@ -393,6 +415,12 @@ pub enum BackendError {
         /// Human-readable explanation of the failure.
         message: String,
     },
+    /// An application update check or installation failed.
+    #[error("{message}")]
+    Update {
+        /// Human-readable explanation of the failure.
+        message: String,
+    },
 }
 
 impl From<VaultError> for BackendError {
@@ -473,6 +501,48 @@ pub trait UiBackend: Send + Sync + 'static {
     /// Returns [`BackendError`] when the vault list cannot be persisted.
     fn record_recent_vault(&self, _root: &Path) -> Result<(), BackendError> {
         Ok(())
+    }
+
+    /// Asks the release channel whether a newer painit version exists.
+    ///
+    /// The default reports the feature as unavailable so headless test
+    /// backends and read-only compositions keep working.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the release server cannot be reached or
+    /// answers unexpectedly.
+    fn check_app_update(&self) -> Result<AppUpdateInfo, BackendError> {
+        Err(BackendError::Unsupported {
+            feature: "application updates",
+        })
+    }
+
+    /// Downloads the newest release and replaces the running installation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when no newer release exists, the download or
+    /// its checksum fails, or the installation directory cannot be written.
+    fn install_app_update(&self) -> Result<AppUpdateInstalled, BackendError> {
+        Err(BackendError::Unsupported {
+            feature: "application updates",
+        })
+    }
+
+    /// Starts the installed painit executable as a detached process so a
+    /// finished update takes effect after this process quits.
+    ///
+    /// The default reports the feature as unavailable.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the executable cannot be located or
+    /// started.
+    fn restart_app(&self) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported {
+            feature: "application restart",
+        })
     }
 
     /// Lists encrypted notes (`*.md.age`) in the vault, sorted by path.

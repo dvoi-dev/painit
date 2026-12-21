@@ -29,7 +29,7 @@ use painit_core::{
 };
 use serde_json::{Value, json};
 
-use crate::backend::{BackendError, PluginTier, PluginToggle, UiBackend};
+use crate::backend::{AppUpdateInfo, BackendError, PluginTier, PluginToggle, UiBackend};
 use crate::declarative::{DeclarativeCallbacks, render_node};
 use crate::icons::{IconName, icon};
 use crate::panes::{
@@ -82,6 +82,7 @@ mod sidebar_file_tree;
 mod sidebar_note_panes;
 mod slash_actions;
 mod tab_actions;
+mod update_actions;
 mod vault_actions;
 mod window_actions;
 
@@ -283,6 +284,40 @@ enum SettingsTab {
     DailyNotes,
     UniqueNotes,
     FileRecovery,
+    About,
+}
+
+/// Progress of the in-app application update shown in the About settings tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UpdateState {
+    /// No check has run in this session.
+    Idle,
+    /// A release check is running.
+    Checking,
+    /// The running version is the newest published release.
+    UpToDate {
+        /// Newest released version.
+        latest: String,
+    },
+    /// A newer release is available to install.
+    Available(AppUpdateInfo),
+    /// A release is downloading and replacing the installed copy.
+    Installing {
+        /// Version being installed.
+        version: String,
+    },
+    /// The installed copy was replaced and needs a restart.
+    Installed {
+        /// Version now on disk.
+        version: String,
+        /// Path that was replaced.
+        target: String,
+    },
+    /// The last check or install failed.
+    Failed {
+        /// Human-readable failure message.
+        message: String,
+    },
 }
 
 /// An enabled/disabled state without a boolean parameter.
@@ -374,7 +409,7 @@ impl EmbedResolver for PreviewEmbedResolver<'_> {
 }
 
 impl SettingsTab {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::General,
         Self::Appearance,
         Self::Editor,
@@ -385,6 +420,7 @@ impl SettingsTab {
         Self::DailyNotes,
         Self::UniqueNotes,
         Self::FileRecovery,
+        Self::About,
     ];
 
     const fn label(self) -> &'static str {
@@ -399,6 +435,7 @@ impl SettingsTab {
             Self::DailyNotes => "Daily notes",
             Self::UniqueNotes => "Unique note creator",
             Self::FileRecovery => "File recovery",
+            Self::About => "About",
         }
     }
 
@@ -414,6 +451,7 @@ impl SettingsTab {
             Self::DailyNotes => "Where daily notes live and how they are named",
             Self::UniqueNotes => "Unique note prefixes and folders",
             Self::FileRecovery => "Local snapshot interval and history",
+            Self::About => "Version and application updates",
         }
     }
 }
@@ -1507,6 +1545,7 @@ pub struct WorkspaceView {
     pinned_tabs: BTreeSet<TabId>,
     stacked_tabs: bool,
     settings_tab: SettingsTab,
+    update_state: UpdateState,
     hotkey_recording: Option<hotkeys::HotkeyRecording>,
     hotkey_interceptor: Option<Subscription>,
     hotkey_escape_consumed: bool,
@@ -1889,6 +1928,7 @@ impl WorkspaceView {
             pinned_tabs: BTreeSet::new(),
             stacked_tabs: false,
             settings_tab: SettingsTab::General,
+            update_state: UpdateState::Idle,
             hotkey_recording: None,
             hotkey_interceptor: None,
             hotkey_escape_consumed: false,

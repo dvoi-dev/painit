@@ -17,8 +17,8 @@ use painit_core::{
 };
 
 use crate::backend::{
-    BackendError, ChangeFeed, PluginCatalog, PluginToggle, ThemeDefinition, UiBackend,
-    VaultFingerprintScan, VaultScan, VaultSettings,
+    AppUpdateInfo, AppUpdateInstalled, BackendError, ChangeFeed, PluginCatalog, PluginToggle,
+    ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan, VaultSettings,
 };
 use crate::session::{Session, VaultSnapshot};
 
@@ -31,6 +31,10 @@ pub(crate) struct MemoryBackend {
     pub(super) opened_default: Mutex<Vec<String>>,
     pub(super) shown_explorer: Mutex<Vec<String>>,
     pub(super) existing_folders: Mutex<Vec<String>>,
+    pub(super) update_check: Mutex<Option<Result<AppUpdateInfo, String>>>,
+    pub(super) update_install: Mutex<Option<Result<AppUpdateInstalled, String>>>,
+    pub(super) restart_error: Mutex<Option<String>>,
+    pub(super) restarts: Mutex<usize>,
 }
 
 impl MemoryBackend {
@@ -83,6 +87,22 @@ impl MemoryBackend {
             .unwrap()
             .insert(path.to_owned(), bytes.to_vec());
     }
+
+    pub(crate) fn seed_update_check(&self, result: Result<AppUpdateInfo, String>) {
+        *self.update_check.lock().unwrap() = Some(result);
+    }
+
+    pub(crate) fn seed_update_install(&self, result: Result<AppUpdateInstalled, String>) {
+        *self.update_install.lock().unwrap() = Some(result);
+    }
+
+    pub(crate) fn seed_restart_error(&self, message: &str) {
+        *self.restart_error.lock().unwrap() = Some(message.to_owned());
+    }
+
+    pub(crate) fn restart_count(&self) -> usize {
+        *self.restarts.lock().unwrap()
+    }
 }
 
 #[derive(Debug)]
@@ -101,6 +121,37 @@ impl ChangeFeed for NoopFeed {
 }
 
 impl UiBackend for MemoryBackend {
+    fn check_app_update(&self) -> Result<AppUpdateInfo, BackendError> {
+        let result = self.update_check.lock().unwrap().clone();
+        match result {
+            Some(Ok(info)) => Ok(info),
+            Some(Err(message)) => Err(BackendError::Update { message }),
+            None => Err(BackendError::Unsupported {
+                feature: "application updates",
+            }),
+        }
+    }
+
+    fn install_app_update(&self) -> Result<AppUpdateInstalled, BackendError> {
+        let result = self.update_install.lock().unwrap().clone();
+        match result {
+            Some(Ok(installed)) => Ok(installed),
+            Some(Err(message)) => Err(BackendError::Update { message }),
+            None => Err(BackendError::Unsupported {
+                feature: "application updates",
+            }),
+        }
+    }
+
+    fn restart_app(&self) -> Result<(), BackendError> {
+        let error = self.restart_error.lock().unwrap().clone();
+        if let Some(message) = error {
+            return Err(BackendError::Update { message });
+        }
+        *self.restarts.lock().unwrap() += 1;
+        Ok(())
+    }
+
     fn vault_entry_exists(&self, _root: &Path, path: &str) -> bool {
         if self
             .existing_folders

@@ -21,6 +21,14 @@ serde = "1.0"
 serde_json = "1"
 tempfile.workspace = true
 thiserror.workspace = true
+flate2.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+rustls-rustcrypto.workspace = true
+semver.workspace = true
+sha2.workspace = true
+tar.workspace = true
+ureq.workspace = true
 tracing.workspace = true
 
 [lints]

@@ -84,6 +84,20 @@ wasmtime = { version = "51.0.2", default-features = false, features = [
     "runtime",
     "std",
 ] }
+# Application self-update (`painit-platform`): the GitHub release API and the
+# release archive over HTTPS. ureq runs on rustls with the pure-Rust RustCrypto
+# provider and the operating system's root certificates, so the build needs no
+# C toolchain, no CMake, and no separate root-certificate bundle.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+# 0.x pre-release, pinned exactly like limu and ratex: the provider tracks the
+# RustCrypto releases its cipher crates are built from.
+rustls-rustcrypto = { version = "=0.1.0-pre.0", default-features = false, features = ["std", "tls12"] }
+rustls-native-certs = "0.8"
+semver = "1.0"
+sha2 = "0.10"
+flate2 = "1.1"
+tar = "0.4"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
