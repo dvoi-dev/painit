@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-21
+
 ### Added
 
 - Settings → Hotkeys now removes a single combination from a command with the **×** on its binding chip, and shows **Reset all** above the list once any command is customized to restore every default at once.
+- hotkeys: add per-binding removal and reset all (8730899)
 
 ## [0.11.0] - 2026-12-21
 
