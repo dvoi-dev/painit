@@ -135,6 +135,9 @@ debug = "line-tables-only"
 
 [profile.dev]
 opt-level = 1
+# Workspace crates need line tables, not full DWARF: backtraces stay readable
+# while recompiles, links and incremental state shrink considerably.
+debug = "line-tables-only"
 
 # CI only proves that the code compiles, lints, and passes its tests. Debug
 # info, incremental state, and optimized dependencies make CI artifacts large
