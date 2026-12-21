@@ -554,6 +554,14 @@ pub trait UiBackend: Send + Sync + 'static {
         None
     }
 
+    /// Reports whether a vault-relative file or folder exists on disk.
+    ///
+    /// The default returns `false` so headless test backends need no
+    /// filesystem and only rely on indexed paths.
+    fn vault_entry_exists(&self, _root: &Path, _path: &str) -> bool {
+        false
+    }
+
     /// Loads the per-vault `.painit` configuration.
     ///
     /// The default returns an empty configuration so test backends and

@@ -144,18 +144,17 @@ impl WorkspaceView {
         let Some(target) = self.inline_rename.take() else {
             return;
         };
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
+        if raw.trim().is_empty() {
             self.pending_focus = Some(self.note_focus_target());
             cx.notify();
             return;
         }
         match target {
             InlineRename::Note { note, .. } => {
-                let stem = trimmed
+                let stem = raw
                     .rsplit_once('.')
                     .filter(|(_, extension)| extension.eq_ignore_ascii_case("md"))
-                    .map_or(trimmed, |(stem, _)| stem);
+                    .map_or(raw, |(stem, _)| stem);
                 let Some(current_path) = self
                     .session
                     .index()
@@ -183,7 +182,7 @@ impl WorkspaceView {
                 self.rename_note(&note, new_path, cx);
             }
             InlineRename::Folder { path } => {
-                let Some(next_path) = resolve_inline_folder_target(&path, trimmed) else {
+                let Some(next_path) = resolve_inline_folder_target(&path, raw) else {
                     self.pending_focus = Some(self.note_focus_target());
                     cx.notify();
                     return;

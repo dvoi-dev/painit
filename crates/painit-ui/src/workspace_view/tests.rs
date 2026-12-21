@@ -1018,8 +1018,12 @@ fn inline_folder_rename_target_resolution() {
         Some("beta".to_owned())
     );
     assert_eq!(
-        resolve_inline_folder_target("projects/alpha", " /archive/beta/ "),
+        resolve_inline_folder_target("projects/alpha", "/archive/beta/"),
         Some("archive/beta".to_owned())
+    );
+    assert_eq!(
+        resolve_inline_folder_target("projects/alpha", "beta "),
+        Some("projects/beta ".to_owned())
     );
     assert_eq!(
         resolve_inline_folder_target("projects/alpha", "alpha"),
@@ -1347,17 +1351,18 @@ fn new_folder_creates_untitled_and_starts_inline_rename(cx: &mut gpui::TestAppCo
 
     use crate::backend::{UiBackend, VaultSettings};
     use crate::session::test_support::session_with;
-    use crate::workspace_view::{InlineRename, Overlay, WorkspaceView};
+    use crate::workspace_view::{InlineRename, InlineRenameLocation, Overlay, WorkspaceView};
 
     let (memory, session) =
         session_with(&[("notes/alpha.md", "# Alpha\n")], VaultSettings::default());
+    memory.seed_existing_folder("notes/Untitled");
+    memory.seed_attachment("notes/Untitled 1/pic.png", b"png");
     let backend: std::sync::Arc<dyn UiBackend> = memory.clone();
     let view = cx.new(|cx| {
         let mut view = WorkspaceView::new(cx, backend);
         view.session = session;
         view.overlay = Overlay::None;
         view.pending_focus = None;
-        view.created_folders.insert("notes/Untitled".to_owned());
         view
     });
     view.update(cx, |view, cx| {
@@ -1366,15 +1371,15 @@ fn new_folder_creates_untitled_and_starts_inline_rename(cx: &mut gpui::TestAppCo
     cx.run_until_parked();
     assert_eq!(
         memory.created_folders(),
-        vec!["notes/Untitled 1".to_owned()]
+        vec!["notes/Untitled 2".to_owned()]
     );
     view.read_with(cx, |view, _| {
-        assert!(view.created_folders.contains("notes/Untitled 1"));
+        assert!(view.created_folders.contains("notes/Untitled 2"));
         assert!(view.expanded_folders.contains("notes"));
         assert_eq!(
             view.inline_rename,
             Some(InlineRename::Folder {
-                path: "notes/Untitled 1".to_owned(),
+                path: "notes/Untitled 2".to_owned(),
             })
         );
     });
@@ -1386,6 +1391,29 @@ fn new_folder_creates_untitled_and_starts_inline_rename(cx: &mut gpui::TestAppCo
     view.read_with(cx, |view, _| {
         assert!(view.status.contains("invalid name"), "{}", view.status);
         assert_eq!(view.inline_rename, None);
+    });
+    view.update(cx, |view, cx| {
+        view.start_inline_rename_folder("notes/Untitled 2".to_owned(), cx);
+    });
+    view.update(cx, |view, cx| {
+        view.commit_inline_rename("Renamed ", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(memory.renamed_folders().len(), 0);
+    view.read_with(cx, |view, _| {
+        assert!(view.status.contains("dot or space"), "{}", view.status);
+    });
+    view.update(cx, |view, cx| {
+        let note = painit_core::NoteId::new("notes/alpha.md").expect("note id");
+        view.start_inline_rename_note(note, InlineRenameLocation::FileTree, cx);
+    });
+    view.update(cx, |view, cx| {
+        view.commit_inline_rename("alpha ", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(memory.note("notes/alpha.md").as_deref(), Some("# Alpha\n"));
+    view.read_with(cx, |view, _| {
+        assert!(view.status.contains("dot or space"), "{}", view.status);
     });
 }
 
@@ -1460,7 +1488,7 @@ fn auto_reveal_expands_ancestors_and_toggle_disables_it(cx: &mut gpui::TestAppCo
         VaultSettings::default(),
     );
     let note = NoteId::new("projects/alpha.md").expect("note id");
-    session.open_note(note).expect("open note");
+    let tab = session.open_note(note).expect("open note");
     let backend: std::sync::Arc<dyn UiBackend> = memory;
     let view = cx.new(|cx| {
         let mut view = WorkspaceView::new(cx, backend);
@@ -1480,6 +1508,26 @@ fn auto_reveal_expands_ancestors_and_toggle_disables_it(cx: &mut gpui::TestAppCo
             view.file_selection.as_ref().map(NoteId::as_str),
             Some("projects/alpha.md")
         );
+    });
+
+    view.update(cx, |view, cx| {
+        view.session.close_tab(tab).expect("close active tab");
+        view.refresh_sidebar_cache();
+        cx.notify();
+    });
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.revealed_active_note, None);
+    });
+    view.update(cx, |view, cx| {
+        view.expanded_folders.clear();
+        view.folder_state_version = view.folder_state_version.wrapping_add(1);
+        let note = NoteId::new("projects/alpha.md").expect("note id");
+        view.session.open_note(note).expect("reopen note");
+        view.refresh_sidebar_cache();
+        cx.notify();
+    });
+    view.read_with(cx, |view, _| {
+        assert!(view.expanded_folders.contains("projects"));
     });
 
     view.update(cx, |view, cx| {

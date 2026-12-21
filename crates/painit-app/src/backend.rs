@@ -253,6 +253,10 @@ impl UiBackend for DesktopBackend {
         painit_platform::file_times(root, path).ok().flatten()
     }
 
+    fn vault_entry_exists(&self, root: &Path, path: &str) -> bool {
+        painit_platform::vault_entry_exists(root, path).unwrap_or(false)
+    }
+
     fn load_vault_settings(&self, root: &Path) -> VaultSettings {
         match painit_platform::load_vault_config(root) {
             Ok(config) => VaultSettings {

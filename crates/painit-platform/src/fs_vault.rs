@@ -1925,6 +1925,27 @@ pub fn read_attachment_text(
     Ok(String::from_utf8(bytes).ok())
 }
 
+/// Reports whether a vault-relative file or folder exists without following a
+/// final symlink.
+///
+/// # Errors
+///
+/// Returns [`PlatformError::VaultPathEscape`] when `relative` escapes the
+/// vault or names an internal directory, [`PlatformError::InvalidVaultRoot`]
+/// for a bad vault root, and [`PlatformError::Io`] when metadata cannot be
+/// read.
+pub fn vault_entry_exists(root: &Path, relative: &str) -> Result<bool, PlatformError> {
+    let layout = VaultLayout::new(root)?;
+    let candidate = validate_attachment_relative(relative)?;
+    let target = layout.root().join(candidate);
+    layout.ensure_inside(&target)?;
+    match fs::symlink_metadata(&target) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(PlatformError::io("read vault path metadata", &error)),
+    }
+}
+
 /// Returns `(modified, created)` Unix milliseconds for a vault file.
 ///
 /// `created` falls back to `modified` when the filesystem does not expose a
@@ -2253,7 +2274,7 @@ mod tests {
     use super::{
         FsVault, VaultLayout, copy_attachment, create_folder, default_open_command, delete_folder,
         open_in_default_app, read_attachment_text, rename_folder, reveal_command,
-        show_in_file_manager, write_attachment,
+        show_in_file_manager, vault_entry_exists, write_attachment,
     };
     use crate::error::PlatformError;
 
@@ -2797,5 +2818,24 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn vault_entry_exists_detects_empty_folders_and_rejects_escapes() {
+        let directory = TempDir::new().expect("temporary vault");
+        let root = directory.path();
+        create_folder(root, "empty/Untitled").expect("create empty folder");
+        assert!(vault_entry_exists(root, "empty/Untitled").expect("folder metadata"));
+        assert!(!vault_entry_exists(root, "empty/Untitled 1").expect("missing metadata"));
+        write_attachment(root, "images/pic.png", b"png").expect("image write");
+        assert!(vault_entry_exists(root, "images/pic.png").expect("file metadata"));
+        assert!(matches!(
+            vault_entry_exists(root, "../outside"),
+            Err(PlatformError::VaultPathEscape { .. })
+        ));
+        assert!(matches!(
+            vault_entry_exists(root, ".painit"),
+            Err(PlatformError::VaultPathEscape { .. })
+        ));
     }
 }

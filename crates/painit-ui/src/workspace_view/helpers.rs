@@ -1020,17 +1020,17 @@ pub(super) fn remap_note_map<V>(map: &mut HashMap<NoteId, V>, from_prefix: &str,
 
 /// Resolves an inline folder rename input into a new vault-relative folder path.
 pub(super) fn resolve_inline_folder_target(current_path: &str, input: &str) -> Option<String> {
-    let current = current_path.trim().trim_matches('/');
-    let trimmed = input.trim().trim_matches('/');
-    if trimmed.is_empty() {
+    let current = current_path.trim_matches('/');
+    let input = input.trim_matches('/');
+    if input.trim().trim_matches('/').is_empty() {
         return None;
     }
-    let target = if trimmed.contains('/') {
-        trimmed.to_owned()
+    let target = if input.contains('/') {
+        input.to_owned()
     } else {
         current.rsplit_once('/').map_or_else(
-            || trimmed.to_owned(),
-            |(parent, _)| format!("{parent}/{trimmed}"),
+            || input.to_owned(),
+            |(parent, _)| format!("{parent}/{input}"),
         )
     };
     if target == current {

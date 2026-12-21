@@ -167,6 +167,13 @@ impl WorkspaceView {
         }
         if self
             .session
+            .vault_root()
+            .is_some_and(|root| self.backend.vault_entry_exists(root, path))
+        {
+            return true;
+        }
+        if self
+            .session
             .note_paths()
             .iter()
             .any(|note| note.as_str() == path)

@@ -30,6 +30,7 @@ pub(crate) struct MemoryBackend {
     pub(super) renamed_folders: Mutex<Vec<(String, String)>>,
     pub(super) opened_default: Mutex<Vec<String>>,
     pub(super) shown_explorer: Mutex<Vec<String>>,
+    pub(super) existing_folders: Mutex<Vec<String>>,
 }
 
 impl MemoryBackend {
@@ -40,7 +41,7 @@ impl MemoryBackend {
             .insert(path.to_owned(), body.to_owned());
     }
 
-    pub(super) fn note(&self, path: &str) -> Option<String> {
+    pub(crate) fn note(&self, path: &str) -> Option<String> {
         self.notes.lock().unwrap().get(path).cloned()
     }
 
@@ -71,6 +72,17 @@ impl MemoryBackend {
     pub(crate) fn shown_explorer(&self) -> Vec<String> {
         self.shown_explorer.lock().unwrap().clone()
     }
+
+    pub(crate) fn seed_existing_folder(&self, path: &str) {
+        self.existing_folders.lock().unwrap().push(path.to_owned());
+    }
+
+    pub(crate) fn seed_attachment(&self, path: &str, bytes: &[u8]) {
+        self.attachments
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), bytes.to_vec());
+    }
 }
 
 #[derive(Debug)]
@@ -89,6 +101,36 @@ impl ChangeFeed for NoopFeed {
 }
 
 impl UiBackend for MemoryBackend {
+    fn vault_entry_exists(&self, _root: &Path, path: &str) -> bool {
+        if self
+            .existing_folders
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|folder| folder == path)
+            || self
+                .created_folders
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|folder| folder == path)
+        {
+            return true;
+        }
+        let prefix = format!("{path}/");
+        self.notes
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|note| note.starts_with(&prefix))
+            || self
+                .attachments
+                .lock()
+                .unwrap()
+                .keys()
+                .any(|attachment| attachment.starts_with(&prefix))
+    }
+
     fn create_folder(&self, _root: &Path, path: &str) -> Result<(), BackendError> {
         self.created_folders.lock().unwrap().push(path.to_owned());
         Ok(())

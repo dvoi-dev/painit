@@ -275,13 +275,14 @@ impl WorkspaceView {
     /// Expands the active file's folder and queues a scroll when auto-reveal is on.
     fn auto_reveal_active_file_in_tree(&mut self) {
         let active = self.session.active_note().cloned();
-        if !self.auto_reveal_active_file || active.is_none() || self.revealed_active_note == active
-        {
+        let Some(note) = active else {
+            self.revealed_active_note = None;
+            return;
+        };
+        if !self.auto_reveal_active_file || self.revealed_active_note.as_ref() == Some(&note) {
             return;
         }
-        if let Some(note) = active.clone()
-            && let Some(path) = self.tree_path_for_note(&note)
-        {
+        if let Some(path) = self.tree_path_for_note(&note) {
             if let Some(parent) = std::path::Path::new(&path).parent() {
                 let parent = parent.to_string_lossy().replace('\\', "/");
                 if !parent.is_empty() {
@@ -289,9 +290,9 @@ impl WorkspaceView {
                 }
             }
             self.file_selection = Some(note.clone());
-            self.pending_file_tree_scroll = Some(note);
+            self.pending_file_tree_scroll = Some(note.clone());
         }
-        self.revealed_active_note = active;
+        self.revealed_active_note = Some(note);
     }
 
     /// Recomputes sorted Search hits and any query error for `key`.
