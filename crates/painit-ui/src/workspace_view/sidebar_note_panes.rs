@@ -1,3 +1,4 @@
+use super::helpers::{OutlineFold, visible_outline_rows};
 use super::*;
 
 /// A heading being dragged in the outline pane.
@@ -155,12 +156,20 @@ impl WorkspaceView {
             .border_color(theme.divider)
             .text_size(px(FONT_UI_SMALLER))
             .text_color(theme.muted)
-            .child(pane.title())
-            .children(count.filter(|count| *count > 0).map(|count| {
+            .child(
                 div()
-                    .text_color(theme.outline)
-                    .child(SharedString::from(count.to_string()))
-            }));
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(pane.title())
+                    .children(count.filter(|count| *count > 0).map(|count| {
+                        div()
+                            .text_color(theme.outline)
+                            .child(SharedString::from(count.to_string()))
+                    })),
+            )
+            .children((pane == NotePane::Outline).then(|| self.outline_auto_scroll_toggle(cx)));
         div()
             .relative()
             .flex()
@@ -347,47 +356,78 @@ impl WorkspaceView {
         (Some(entries.len()), list.into_any_element())
     }
 
+    /// The compact toggle in the outline header that follows the caret's heading.
+    pub(super) fn outline_auto_scroll_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let on = self.outline_auto_scroll;
+        div()
+            .id("outline-auto-scroll")
+            .px(px(6.0))
+            .py(px(2.0))
+            .rounded(px(RADIUS_S))
+            .text_size(px(FONT_UI_SMALLER))
+            .cursor_pointer()
+            .when(on, |el| el.bg(theme.surface_high).text_color(theme.primary))
+            .when(!on, |el| el.text_color(theme.outline))
+            .hover(|style| style.bg(theme.hover))
+            .on_click(cx.listener(|this, _event, _window, cx| {
+                this.toggle_outline_auto_scroll(cx);
+            }))
+            .child("Auto-scroll")
+            .into_any_element()
+    }
+
+    /// Toggles whether the outline scrolls the caret's heading into view.
+    pub(super) fn toggle_outline_auto_scroll(&mut self, cx: &mut Context<Self>) {
+        self.outline_auto_scroll = !self.outline_auto_scroll;
+        cx.notify();
+    }
+
     pub(super) fn render_outline(&self, cx: &mut Context<Self>) -> (Option<usize>, AnyElement) {
         let theme = self.theme;
         let entries = self
             .pane_document
             .as_ref()
             .map_or(&[][..], |document| document.outline.as_slice());
-        let Some(top_level) = entries.iter().map(|entry| entry.level).min() else {
+        if entries.is_empty() {
             return (
                 None,
                 self.empty_note_pane(IconName::List, "No headings in this note"),
             );
-        };
-        let mut list = div().flex().flex_col();
+        }
         let headings_foldable = self.editor.read(cx).fold_options().headings;
-        let mut hidden_levels: Vec<u8> = Vec::new();
-        let mut visible_count = 0usize;
-        for (index, entry) in entries.iter().enumerate() {
-            while hidden_levels
-                .last()
-                .is_some_and(|level| *level >= entry.level)
-            {
-                hidden_levels.pop();
+        let rows = visible_outline_rows(entries, |line_index| {
+            if !headings_foldable {
+                return OutlineFold::Disabled;
             }
-            if !hidden_levels.is_empty() {
-                continue;
+            if self.editor.read(cx).is_folded_at(line_index) {
+                OutlineFold::Folded
+            } else {
+                OutlineFold::Expanded
             }
-            visible_count = visible_count.saturating_add(1);
+        });
+        let visible_count = rows.len();
+        if self.outline_auto_scroll
+            && let Some(index) = self
+                .active_heading
+                .and_then(|line| rows.iter().position(|row| row.entry.line == line))
+        {
+            self.outline_scroll.scroll_to_item(index);
+        }
+        let mut list = div()
+            .id("outline-list")
+            .track_scroll(&self.outline_scroll)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll();
+        for row in &rows {
+            let entry = row.entry;
             let line = entry.line;
-            let line_index = usize::try_from(line.saturating_sub(1)).unwrap_or(usize::MAX);
-            let folded = self.editor.read(cx).is_folded_at(line_index);
-            let has_children = entries
-                .get(index.saturating_add(1))
-                .is_some_and(|next| next.level > entry.level);
-            let foldable = has_children && headings_foldable;
-            if folded && foldable {
-                hidden_levels.push(entry.level);
-            }
-            let depth = entry.level.saturating_sub(top_level);
             let active = self.active_heading == Some(line);
             let title: SharedString = entry.text.clone().into();
-            let mut row = div()
+            let mut element = div()
                 .id(SharedString::from(format!("outline-{line}")))
                 .relative()
                 .w_full()
@@ -396,7 +436,7 @@ impl WorkspaceView {
                 .flex_row()
                 .items_center()
                 .gap(px(2.0))
-                .pl(px(f32::from(depth).mul_add(TREE_INDENT, 8.0)))
+                .pl(px(f32::from(row.depth).mul_add(TREE_INDENT, 8.0)))
                 .pr(px(8.0))
                 .py(px(4.0))
                 .rounded(px(RADIUS_S))
@@ -423,14 +463,14 @@ impl WorkspaceView {
                 .on_drop(cx.listener(move |this, drag: &OutlineDrag, _window, cx| {
                     this.move_outline_section(drag.line, line, cx);
                 }))
-                .children(self.render_indent_guides(usize::from(depth)));
-            if foldable {
-                let chevron = if folded {
+                .children(self.render_indent_guides(usize::from(row.depth)));
+            if row.foldable {
+                let chevron = if row.folded {
                     IconName::ChevronRight
                 } else {
                     IconName::ChevronDown
                 };
-                row = row.child(
+                element = element.child(
                     div()
                         .id(SharedString::from(format!("outline-fold-{line}")))
                         .size(px(15.0))
@@ -448,7 +488,7 @@ impl WorkspaceView {
                         .child(icon(chevron, 12.0, theme.muted)),
                 );
             }
-            row = row.child(
+            element = element.child(
                 div()
                     .flex_1()
                     .min_w(px(0.0))
@@ -457,7 +497,7 @@ impl WorkspaceView {
                     .text_ellipsis()
                     .child(title),
             );
-            list = list.child(row);
+            list = list.child(element);
         }
         (Some(visible_count), list.into_any_element())
     }

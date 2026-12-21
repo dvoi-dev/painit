@@ -1443,6 +1443,10 @@ pub struct WorkspaceView {
     collapsed_groups: BTreeSet<NotePaneGroup>,
     /// Source line of the outline entry the caret is under.
     active_heading: Option<u32>,
+    /// Whether the outline pane scrolls the caret's heading into view.
+    outline_auto_scroll: bool,
+    /// Scroll position of the outline pane list.
+    outline_scroll: gpui::ScrollHandle,
     sidebar_tab: SidebarTab,
     search_query: String,
     tag_filter: Option<String>,
@@ -1842,6 +1846,8 @@ impl WorkspaceView {
             note_pane: NotePane::Outline,
             collapsed_groups: BTreeSet::new(),
             active_heading: None,
+            outline_auto_scroll: true,
+            outline_scroll: gpui::ScrollHandle::new(),
             sidebar_tab: SidebarTab::Files,
             search_query: String::new(),
             tag_filter: None,

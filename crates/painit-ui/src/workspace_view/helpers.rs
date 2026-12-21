@@ -133,6 +133,62 @@ pub(super) fn ellipsis_label(label: String) -> gpui::Div {
         .child(label)
 }
 
+/// One outline row as rendered, with nested rows hidden under folded headings.
+pub(super) struct OutlineRow<'a> {
+    pub(super) entry: &'a OutlineEntry,
+    pub(super) depth: u8,
+    pub(super) foldable: bool,
+    pub(super) folded: bool,
+}
+
+/// Whether heading folding applies to an outline row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OutlineFold {
+    Disabled,
+    Expanded,
+    Folded,
+}
+
+/// Flattens outline entries in render order, skipping rows under folded headings.
+pub(super) fn visible_outline_rows(
+    entries: &[OutlineEntry],
+    fold: impl Fn(usize) -> OutlineFold,
+) -> Vec<OutlineRow<'_>> {
+    let Some(top_level) = entries.iter().map(|entry| entry.level).min() else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    let mut hidden_levels: Vec<u8> = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        while hidden_levels
+            .last()
+            .is_some_and(|level| *level >= entry.level)
+        {
+            hidden_levels.pop();
+        }
+        if !hidden_levels.is_empty() {
+            continue;
+        }
+        let line_index = usize::try_from(entry.line.saturating_sub(1)).unwrap_or(usize::MAX);
+        let has_children = entries
+            .get(index.saturating_add(1))
+            .is_some_and(|next| next.level > entry.level);
+        let fold_state = fold(line_index);
+        let foldable = has_children && fold_state != OutlineFold::Disabled;
+        let folded = foldable && fold_state == OutlineFold::Folded;
+        if folded {
+            hidden_levels.push(entry.level);
+        }
+        rows.push(OutlineRow {
+            entry,
+            depth: entry.level.saturating_sub(top_level),
+            foldable,
+            folded,
+        });
+    }
+    rows
+}
+
 /// The line of the last outline entry at or above a one-based source line.
 pub(super) fn heading_at_line(outline: &[OutlineEntry], line: u32) -> Option<u32> {
     outline

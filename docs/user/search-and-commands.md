@@ -146,9 +146,10 @@ The left sidebar switches between **Files**, **Search**, **Tags**, and
 active note:
 
 - **Outline** lists the headings, highlights the section the caret is in, and
-  jumps to a heading on click. Click a heading's chevron to fold or unfold its
-  sections (the editor folds with it), and drag a heading onto another heading
-  to move its section before it.
+  jumps to a heading on click. The **Auto-scroll** toggle in its header scrolls
+  the list to follow the caret's heading. Click a heading's chevron to fold or
+  unfold its sections (the editor folds with it), and drag a heading onto another
+  heading to move its section before it.
 - **Backlinks** lists notes that link to this one, with the linking text, and
   notes that mention its title without a link.
 - **Outgoing links** lists the links in this note and unlinked mentions of

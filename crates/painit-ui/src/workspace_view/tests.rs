@@ -897,6 +897,72 @@ fn the_outline_follows_the_caret() {
 }
 
 #[test]
+fn outline_rows_follow_folds_and_the_active_line() {
+    use super::helpers::OutlineFold;
+
+    let entry = |level, line| super::OutlineEntry {
+        level,
+        text: String::new(),
+        line,
+    };
+    let outline = [entry(1, 3), entry(2, 5), entry(2, 8), entry(1, 12)];
+    let rows = super::helpers::visible_outline_rows(&outline, |_| OutlineFold::Expanded);
+    assert_eq!(
+        rows.iter().map(|row| row.entry.line).collect::<Vec<_>>(),
+        [3, 5, 8, 12]
+    );
+    assert_eq!(
+        rows.iter().map(|row| row.depth).collect::<Vec<_>>(),
+        [0, 1, 1, 0]
+    );
+    assert_eq!(
+        rows.iter().map(|row| row.foldable).collect::<Vec<_>>(),
+        [true, false, false, false]
+    );
+
+    // Folding the first heading hides the level-2 rows up to the next level-1 row.
+    let rows = super::helpers::visible_outline_rows(&outline, |line_index| {
+        if line_index == 2 {
+            OutlineFold::Folded
+        } else {
+            OutlineFold::Expanded
+        }
+    });
+    assert_eq!(
+        rows.iter().map(|row| row.entry.line).collect::<Vec<_>>(),
+        [3, 12]
+    );
+    assert!(rows.first().is_some_and(|row| row.folded));
+
+    // Without heading folds, existing folds do not hide outline rows.
+    let rows = super::helpers::visible_outline_rows(&outline, |_| OutlineFold::Disabled);
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().all(|row| !row.foldable && !row.folded));
+}
+
+#[gpui::test]
+fn outline_auto_scroll_toggle_defaults_on_and_flips(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::WorkspaceView;
+
+    let (memory, session) = session_with(&[("note.md", "# Note\n")], VaultSettings::default());
+    let backend: std::sync::Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view
+    });
+    view.read_with(cx, |view, _| assert!(view.outline_auto_scroll));
+    view.update(cx, WorkspaceView::toggle_outline_auto_scroll);
+    view.read_with(cx, |view, _| assert!(!view.outline_auto_scroll));
+    view.update(cx, WorkspaceView::toggle_outline_auto_scroll);
+    view.read_with(cx, |view, _| assert!(view.outline_auto_scroll));
+}
+
+#[test]
 fn only_iso_dates_look_like_dates() {
     assert!(looks_like_date("2026-11-30"));
     assert!(looks_like_date("2026-11-30T10:00"));

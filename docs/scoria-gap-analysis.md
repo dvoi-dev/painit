@@ -133,7 +133,7 @@ on 2026-12-21. Tick a box to pick a feature; add extra details on the `Notes:` l
   Notes:
 - [x] Command palette: recently run section
   Notes:
-- [ ] Outline: auto-scroll toggle
+- [x] Outline: auto-scroll toggle
   Notes:
 - [x] Outline: expand/collapse all
   Notes:
