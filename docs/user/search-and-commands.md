@@ -17,30 +17,73 @@ The same ranking is used by link autocomplete while typing `[[`.
 ## Full-text search
 
 Open the **Search** pane from the left sidebar. Type a query; results update
-as you type. A result lists the note, its path, and up to three matching
-lines with a short excerpt around each hit.
+as you type. Search covers note titles, aliases, paths, tags, frontmatter
+properties, and body text, plus the text cards of canvases, and results update
+as notes change. A result lists the note, its path, the strongest matching
+field, and up to three matching lines with a short excerpt around each hit.
 
-The query language supports:
+The query language supports Obsidian's search syntax:
 
 | Query | Meaning |
 | --- | --- |
 | `meeting notes` | All words, case-insensitively |
 | `"exact phrase"` | The words in that order |
 | `-draft` | Exclude notes containing `draft` |
-| `tag:project` | Notes carrying that tag |
+| `alpha OR beta` | Either word (uppercase `OR`) |
+| `(alpha OR beta) gamma` | Parentheses group a sub-query |
+| `/\d{4}-\d{2}/i` | Regular expression with `i`, `m`, and `s` flags |
+| `match-case:Term` | Force case-sensitive matching for one term or group |
+| `ignore-case:"exact"` | Force case-insensitive matching |
+| `tag:project` | Notes carrying that tag, including child tags such as `project/scoria` |
 | `-tag:archive` | Notes not carrying that tag |
 | `path:journal/2026` | Restrict a term to the path |
 | `file:index` | Restrict a term to the file name |
-| `title:index` | Same as `file:` |
+| `title:index` | Restrict a term to the note title |
 | `content:budget` | Restrict a term to the body |
+| `line:(quick fox)` | Every term on one line |
+| `block:(quick fox)` | Every term in one Markdown block |
+| `section:(quick fox)` | Every term under one heading |
+| `task:milk` | Every term on a task line |
+| `task-todo:milk` | Only open task lines |
+| `task-done:bob` | Only completed task lines |
+| `[status]` | Notes with a `status` frontmatter property |
+| `[status:done]` | Property value matches `done` (a query in its own right) |
+| `[status:null]` | Property exists but is empty |
+| `[done:true]` / `[done:false]` | Boolean property value |
+| `[priority:>3]` / `[priority:<3]` | Numeric or date property comparison |
 
-Prefixes are lowercase and combine: `tag:work -tag:done "quarterly plan"`
-finds notes tagged `work` that contain the phrase and are not tagged `done`.
-An unknown prefix stays part of the search word.
+`OR` must be uppercase, and binds looser than the implicit AND between
+adjacent terms. A field prefix applies to the next term, phrase, group, or
+regular expression. Unknown prefixes stay part of the search word. An invalid
+regular expression shows an error instead of results.
 
-Search matches titles, aliases, paths, tags, and content. Files excluded by
-the **Excluded files** setting are left out of the index, and the Search pane
-does not scan fenced code specially: it searches the note's text as written.
+Files excluded by the **Excluded files** setting are left out of the index.
+Canvas files are searched card by card: only text cards are searched, and a
+phrase or scoped operator stays inside one card, while `file:` and `path:` read
+the canvas's own name and path. Group labels, edge labels, link cards, and
+file cards are not searched.
+
+The Search pane toolbar has:
+
+- **Explain** shows the parsed query tree under the field, in Obsidian's
+  "Explain search terms" wording (`Match all of`, `Match any of`, `Excluding`,
+  `Matches text: "..."`, and so on).
+- **Fold** collapses or expands every file group; the chevron on each result
+  folds that file alone.
+- **±1 context** adds the non-blank line directly above and below every match
+  line.
+- The sort control cycles through **File name (A to Z)**, **File name (Z to A)**,
+  **Modified time (new to old)**, **Modified time (old to new)**,
+  **Created time (new to old)**, and **Created time (old to new)**.
+- The clipboard button opens **Copy search results**. Its preview follows
+  **Show path**, **Link style** (**None**, **Wikilink**, **Markdown link**), and
+  **List prefix** (**None**, **Dash (-)**, **Asterisk (\*)**, **Numbered**) for
+  24 combinations. **Copy results** places the preview on the clipboard, one file
+  per line in the current sort order with no trailing newline.
+- The bookmark button, or **Bookmarks: Bookmark current search...**
+  (`bookmarks:bookmark-current-search`), saves the current query to
+  `bookmarks.json`; opening the bookmark later restores the Search pane and its
+  query.
 
 Below the search field, the **Replace in vault** input and **Replace all**
 button replace the literal query, ignoring case, in every note in the vault.

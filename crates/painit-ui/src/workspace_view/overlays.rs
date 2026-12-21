@@ -112,6 +112,7 @@ impl WorkspaceView {
             Overlay::Diagnostics => self.render_diagnostics(cx),
             Overlay::EncryptedFiles => self.render_encrypted_files(cx),
             Overlay::Composer(prompt) => self.render_composer_prompt(&prompt, cx),
+            Overlay::CopySearchResults => self.render_copy_results(cx),
         };
         let mut layer = div()
             .absolute()

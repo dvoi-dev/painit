@@ -649,6 +649,7 @@ impl WorkspaceView {
             | Overlay::Help
             | Overlay::Diagnostics
             | Overlay::EncryptedFiles
+            | Overlay::CopySearchResults
             | Overlay::Composer(_) => {}
         }
     }

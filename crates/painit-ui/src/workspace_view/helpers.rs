@@ -93,6 +93,7 @@ pub(super) fn search_field_label(field: SearchField) -> &'static str {
     match field {
         SearchField::Title => "Title",
         SearchField::Alias => "Alias",
+        SearchField::Property => "Property",
         SearchField::Tag => "Tag",
         SearchField::Path => "Path",
         SearchField::Content => "Content",
@@ -885,6 +886,7 @@ pub(super) fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         | Overlay::Help
         | Overlay::Diagnostics
         | Overlay::EncryptedFiles
+        | Overlay::CopySearchResults
         | Overlay::Composer(ComposerPrompt::ConfirmMerge { .. }) => Some(FocusTarget::Workspace),
         Overlay::Slides => Some(FocusTarget::Slides),
     }

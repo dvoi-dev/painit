@@ -525,6 +525,14 @@ pub trait UiBackend: Send + Sync + 'static {
         Ok(None)
     }
 
+    /// Returns `(modified, created)` Unix milliseconds for a vault file.
+    ///
+    /// The default returns `None`, leaving Search sort orders that need times
+    /// on their tie-break order.
+    fn file_times(&self, _root: &Path, _path: &str) -> Option<(u64, u64)> {
+        None
+    }
+
     /// Loads the per-vault `.painit` configuration.
     ///
     /// The default returns an empty configuration so test backends and

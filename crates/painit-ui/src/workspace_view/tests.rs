@@ -270,11 +270,13 @@ fn cache_keys_invalidate_across_vault_index_plugin_and_filter_changes() {
             index: IndexCacheKey::from_vault_key(base),
             query: "alpha".to_owned(),
             tag_filter: None,
+            sort: super::search_actions::SearchSortOrder::FileNameAsc,
         },
         SearchCacheKey {
             index: IndexCacheKey::from_vault_key(base),
             query: "alpha".to_owned(),
             tag_filter: Some("tag".to_owned()),
+            sort: super::search_actions::SearchSortOrder::FileNameAsc,
         }
     );
 }
@@ -348,6 +350,10 @@ fn registered_command_ids_map_to_workspace_commands() {
     assert!(core_command_for("outline:open").is_some());
     assert!(core_command_for("tag-pane:open").is_some());
     assert!(core_command_for("bookmarks:open").is_some());
+    assert_eq!(
+        core_command_for("bookmarks:bookmark-current-search"),
+        Some(CoreCommand::BookmarkSearch)
+    );
     assert_eq!(core_command_for("graph:open"), Some(CoreCommand::OpenGraph));
     assert_eq!(
         core_command_for("footnotes:open"),
@@ -1026,5 +1032,237 @@ fn graph_current_follows_note_and_folder_renames_and_clears_on_delete() {
     assert_eq!(
         remapped_graph_folder_path("Other/alpha.md", "Notes/", "Archive/"),
         "Other/alpha.md"
+    );
+}
+
+#[test]
+fn copy_search_results_covers_all_24_formats() {
+    use super::search_actions::{
+        CopyEntry, SearchLinkStyle, SearchListPrefix, SearchPathMode, copy_search_text,
+    };
+
+    let entries = vec![
+        CopyEntry {
+            path: "apple.md".into(),
+            name: "apple".into(),
+        },
+        CopyEntry {
+            path: "Apple Pie.md".into(),
+            name: "Apple Pie".into(),
+        },
+        CopyEntry {
+            path: "notes/banana.md".into(),
+            name: "banana".into(),
+        },
+        CopyEntry {
+            path: "mango.md".into(),
+            name: "mango".into(),
+        },
+    ];
+    let banana = vec![CopyEntry {
+        path: "notes/banana.md".into(),
+        name: "banana".into(),
+    }];
+    let line = |path_mode, link, prefix| copy_search_text(&banana, path_mode, link, prefix);
+    assert_eq!(
+        line(
+            SearchPathMode::NameOnly,
+            SearchLinkStyle::None,
+            SearchListPrefix::None
+        ),
+        "banana"
+    );
+    assert_eq!(
+        line(
+            SearchPathMode::NameOnly,
+            SearchLinkStyle::Wikilink,
+            SearchListPrefix::None
+        ),
+        "[[banana]]"
+    );
+    assert_eq!(
+        line(
+            SearchPathMode::NameOnly,
+            SearchLinkStyle::Markdown,
+            SearchListPrefix::None
+        ),
+        "[banana](banana)"
+    );
+    assert_eq!(
+        line(
+            SearchPathMode::FullPath,
+            SearchLinkStyle::None,
+            SearchListPrefix::None
+        ),
+        "notes/banana.md"
+    );
+    assert_eq!(
+        line(
+            SearchPathMode::FullPath,
+            SearchLinkStyle::Wikilink,
+            SearchListPrefix::None
+        ),
+        "[[notes/banana.md]]"
+    );
+    assert_eq!(
+        line(
+            SearchPathMode::FullPath,
+            SearchLinkStyle::Markdown,
+            SearchListPrefix::None
+        ),
+        "[banana](notes/banana.md)"
+    );
+    assert_eq!(
+        copy_search_text(
+            &entries,
+            SearchPathMode::FullPath,
+            SearchLinkStyle::Markdown,
+            SearchListPrefix::Numbered
+        ),
+        "1. [apple](apple.md)\n2. [Apple Pie](Apple Pie.md)\n3. [banana](notes/banana.md)\n4. [mango](mango.md)"
+    );
+    assert_eq!(
+        line(
+            SearchPathMode::NameOnly,
+            SearchLinkStyle::None,
+            SearchListPrefix::Dash
+        ),
+        "- banana"
+    );
+    assert_eq!(
+        line(
+            SearchPathMode::NameOnly,
+            SearchLinkStyle::None,
+            SearchListPrefix::Asterisk
+        ),
+        "* banana"
+    );
+    let mut formats = BTreeSet::new();
+    for path_mode in [SearchPathMode::NameOnly, SearchPathMode::FullPath] {
+        for link in SearchLinkStyle::ALL {
+            for prefix in SearchListPrefix::ALL {
+                formats.insert(copy_search_text(&banana, path_mode, link, prefix));
+            }
+        }
+    }
+    assert_eq!(formats.len(), 24);
+}
+
+#[test]
+fn search_results_sort_like_obsidian() {
+    use std::collections::HashMap;
+
+    use super::search_actions::{SearchSortOrder, search_natural_cmp, sort_search_results};
+    use painit_core::{SearchField, SearchResult};
+
+    let result = |title: &str, path: &str| SearchResult {
+        id: NoteId::new(path).expect("id"),
+        path: path.to_owned(),
+        title: title.to_owned(),
+        score: 0,
+        matched_field: SearchField::Content,
+        name_ranges: Vec::new(),
+        content_ranges: Vec::new(),
+        lines: Vec::new(),
+    };
+    let mut names = vec![
+        "zebra",
+        "apple2",
+        "Apple Pie",
+        "kiwi",
+        "9 needle",
+        "apple",
+        "mango",
+        "_needle",
+        "banana",
+        "apple10",
+    ];
+    names.sort_by(|left, right| search_natural_cmp(left, right));
+    assert_eq!(
+        names,
+        vec![
+            "_needle",
+            "9 needle",
+            "apple",
+            "Apple Pie",
+            "apple2",
+            "apple10",
+            "banana",
+            "kiwi",
+            "mango",
+            "zebra",
+        ]
+    );
+    let mut results = vec![
+        result("apple", "apple.md"),
+        result("apple", "notes/apple.md"),
+        result("Apple Pie", "Apple Pie.md"),
+        result("apple2", "apple2.md"),
+        result("apple10", "apple10.md"),
+        result("_needle", "_needle.md"),
+        result("9 needle", "9 needle.md"),
+    ];
+    sort_search_results(&mut results, SearchSortOrder::FileNameAsc, &HashMap::new());
+    let titles: Vec<&str> = results.iter().map(|hit| hit.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        vec![
+            "_needle",
+            "9 needle",
+            "apple",
+            "apple",
+            "Apple Pie",
+            "apple2",
+            "apple10"
+        ]
+    );
+    assert_eq!(
+        results.get(2).map(|hit| hit.path.as_str()),
+        Some("notes/apple.md")
+    );
+    sort_search_results(&mut results, SearchSortOrder::FileNameDesc, &HashMap::new());
+    let titles: Vec<&str> = results.iter().map(|hit| hit.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        vec![
+            "apple10",
+            "apple2",
+            "Apple Pie",
+            "apple",
+            "apple",
+            "9 needle",
+            "_needle"
+        ]
+    );
+    assert_eq!(
+        results.get(3).map(|hit| hit.path.as_str()),
+        Some("notes/apple.md")
+    );
+    let times = HashMap::from([
+        ("apple.md".to_owned(), (30, 1)),
+        ("notes/apple.md".to_owned(), (10, 3)),
+        ("Apple Pie.md".to_owned(), (20, 2)),
+        ("apple2.md".to_owned(), (40, 4)),
+        ("apple10.md".to_owned(), (50, 5)),
+        ("_needle.md".to_owned(), (60, 6)),
+        ("9 needle.md".to_owned(), (70, 7)),
+    ]);
+    sort_search_results(&mut results, SearchSortOrder::ModifiedNewest, &times);
+    assert_eq!(
+        results.first().map(|hit| hit.path.as_str()),
+        Some("9 needle.md")
+    );
+    assert_eq!(
+        results.get(6).map(|hit| hit.path.as_str()),
+        Some("notes/apple.md")
+    );
+    sort_search_results(&mut results, SearchSortOrder::CreatedOldest, &times);
+    assert_eq!(
+        results.first().map(|hit| hit.path.as_str()),
+        Some("apple.md")
+    );
+    assert_eq!(
+        results.get(6).map(|hit| hit.path.as_str()),
+        Some("9 needle.md")
     );
 }

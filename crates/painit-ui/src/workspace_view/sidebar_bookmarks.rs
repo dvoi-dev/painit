@@ -176,6 +176,30 @@ impl WorkspaceView {
         self.mutate_bookmarks(move |bookmarks| bookmarks.push(bookmark), cx);
     }
 
+    /// Adds the current Search pane query to `bookmarks.json`.
+    pub(super) fn bookmark_current_search(&mut self, cx: &mut Context<Self>) {
+        let query = self.search_input.read(cx).content().trim().to_owned();
+        if query.is_empty() {
+            self.status = "No search to bookmark".to_owned();
+            cx.notify();
+            return;
+        }
+        let already = self.session.vault_settings().is_some_and(|settings| {
+            settings
+                .bookmarks
+                .items
+                .iter()
+                .any(|item| item.kind() == "search" && item.query() == Some(query.as_str()))
+        });
+        if already {
+            self.status = "This search is already bookmarked".to_owned();
+            cx.notify();
+            return;
+        }
+        let bookmark = painit_core::Bookmark::search(&query, None, now_millis());
+        self.mutate_bookmarks(move |bookmarks| bookmarks.push(bookmark), cx);
+    }
+
     /// Removes the active note's bookmark.
     pub(super) fn remove_active_bookmark(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self

@@ -74,10 +74,11 @@ pub use ports::{
     VaultChangeSource, VaultScanner, VaultStorage,
 };
 pub use search::{
-    FullTextQuery, FuzzyMatch, MAX_SNIPPET_LINES, MAX_SWITCH_RESULTS, MatchLine, SearchDocument,
-    SearchField, SearchIndex, SearchResult, SwitcherCandidate, SwitcherItem, SwitcherKind,
-    find_literal, fuzzy_match, fuzzy_match_path, match_lines, rank_switcher, replace_literal,
-    simple_search, switcher_create_target,
+    FullTextQuery, FuzzyMatch, MAX_SNIPPET_LINES, MAX_SWITCH_RESULTS, MatchLine, PropertyCompare,
+    SearchDocument, SearchError, SearchExpr, SearchField, SearchIndex, SearchResult, SearchScope,
+    SwitcherCandidate, SwitcherItem, SwitcherKind, explain_search, find_literal, fuzzy_match,
+    fuzzy_match_path, match_lines, parse_search, rank_switcher, replace_literal,
+    search_query_error, simple_search, switcher_create_target,
 };
 pub use settings::{
     AppConfig, AppearanceConfig, BackgroundStyle, Bookmark, Bookmarks, Canvas, ConfigError,

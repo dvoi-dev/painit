@@ -20,6 +20,7 @@ impl WorkspaceView {
         self.search_debounce_task = None;
         if self.search_query != query {
             self.search_query = query;
+            self.search_collapsed.clear();
             cx.notify();
         }
     }
@@ -127,13 +128,10 @@ impl WorkspaceView {
                         index: index_key,
                         query: self.search_query.clone(),
                         tag_filter: self.tag_filter.clone(),
+                        sort: self.search_sort,
                     };
                     if self.sidebar_cache.search.key.as_ref() != Some(&search_key) {
-                        let mut query = FullTextQuery::new(search_key.query.clone()).with_limit(50);
-                        if let Some(tag) = &search_key.tag_filter {
-                            query = query.with_tag(tag);
-                        }
-                        self.sidebar_cache.search.hits = self.session.search_full_text(&query);
+                        self.refresh_search_cache(&search_key);
                         self.sidebar_cache.search.key = Some(search_key);
                     }
                 }
@@ -228,6 +226,34 @@ impl WorkspaceView {
                 self.pane_document = None;
             }
         }
+    }
+
+    /// Recomputes sorted Search hits and any query error for `key`.
+    fn refresh_search_cache(&mut self, key: &SearchCacheKey) {
+        let error = painit_core::search_query_error(&key.query);
+        if error.is_some() {
+            self.sidebar_cache.search.hits.clear();
+            self.sidebar_cache.search.error = error;
+            return;
+        }
+        let mut query = FullTextQuery::new(key.query.clone()).with_limit(50);
+        if let Some(tag) = &key.tag_filter {
+            query = query.with_tag(tag);
+        }
+        let mut hits = self.session.search_full_text(&query);
+        let mut times = HashMap::new();
+        if key.sort.uses_times()
+            && let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf)
+        {
+            for hit in &hits {
+                if let Some(stamp) = self.backend.file_times(&root, &hit.path) {
+                    times.insert(hit.path.clone(), stamp);
+                }
+            }
+        }
+        sort_search_results(&mut hits, key.sort, &times);
+        self.sidebar_cache.search.hits = hits;
+        self.sidebar_cache.search.error = None;
     }
 
     /// Recomputes the word count, character count, and reading time for the

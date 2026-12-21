@@ -23,6 +23,7 @@ use std::io;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::UNIX_EPOCH;
 
 use painit_core::settings::TrashOption;
 use painit_core::{
@@ -1922,6 +1923,39 @@ pub fn read_attachment_text(
     let bytes =
         fs::read(&target).map_err(|error| PlatformError::io("read vault attachment", &error))?;
     Ok(String::from_utf8(bytes).ok())
+}
+
+/// Returns `(modified, created)` Unix milliseconds for a vault file.
+///
+/// `created` falls back to `modified` when the filesystem does not expose a
+/// birth time. Returns `Ok(None)` for missing files, symlinks, and directories.
+///
+/// # Errors
+///
+/// Returns [`PlatformError::VaultPathEscape`] for an invalid path and
+/// [`PlatformError::Io`] when the file metadata cannot be read.
+pub fn file_times(root: &Path, relative: &str) -> Result<Option<(u64, u64)>, PlatformError> {
+    let layout = VaultLayout::new(root)?;
+    let candidate = validate_attachment_relative(relative)?;
+    let target = layout.root().join(&candidate);
+    let metadata = match fs::symlink_metadata(&target) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(PlatformError::io("read vault file timestamps", &error)),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Ok(None);
+    }
+    layout.ensure_inside(&target)?;
+    let modified = metadata.modified().ok().map_or(0, time_millis);
+    let created = metadata.created().ok().map_or(modified, time_millis);
+    Ok(Some((modified, created)))
+}
+
+fn time_millis(time: std::time::SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).ok().map_or(0, |duration| {
+        u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+    })
 }
 
 /// Copies an existing local file into `root` at `relative`, refusing to

@@ -19,6 +19,9 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+use fancy_regex::{Regex, RegexBuilder};
+
+use crate::frontmatter::{Frontmatter, MetadataValue};
 use crate::index::CaseSensitivity;
 use crate::note::NoteId;
 
@@ -339,6 +342,94 @@ pub fn fuzzy_match_path(query: &str, path: &str, label: &str) -> Option<FuzzyMat
     Some(matched)
 }
 
+/// Case-folded text paired with the source byte range of every folded byte.
+#[derive(Debug)]
+struct FoldedText {
+    original: String,
+    folded: String,
+    source: Vec<Range<usize>>,
+}
+
+impl FoldedText {
+    fn new(original: String) -> Self {
+        let mut folded = String::with_capacity(original.len());
+        let mut source = Vec::with_capacity(original.len());
+        for (at, character) in original.char_indices() {
+            for lower in character.to_lowercase() {
+                folded.push(lower);
+            }
+            source.resize(folded.len(), at..at.saturating_add(character.len_utf8()));
+        }
+        Self {
+            original,
+            folded,
+            source,
+        }
+    }
+
+    fn find_all(&self, literal: &Literal, case_sensitivity: CaseSensitivity) -> Vec<Range<usize>> {
+        match case_sensitivity {
+            CaseSensitivity::Sensitive => self.find_exact(&literal.text),
+            CaseSensitivity::Insensitive => self.find_folded(&literal.folded),
+        }
+    }
+
+    fn find_first(
+        &self,
+        literal: &Literal,
+        case_sensitivity: CaseSensitivity,
+    ) -> Option<Range<usize>> {
+        self.find_all(literal, case_sensitivity).into_iter().next()
+    }
+
+    fn find_exact(&self, needle: &str) -> Vec<Range<usize>> {
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        self.original
+            .match_indices(needle)
+            .map(|(at, matched)| at..at.saturating_add(matched.len()))
+            .collect()
+    }
+
+    fn find_folded(&self, needle: &str) -> Vec<Range<usize>> {
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let mut ranges = Vec::new();
+        for (at, matched) in self.folded.match_indices(needle) {
+            let Some(first) = self.source.get(at) else {
+                continue;
+            };
+            let Some(last) = at
+                .checked_add(matched.len())
+                .and_then(|end| end.checked_sub(1))
+                .and_then(|last| self.source.get(last))
+            else {
+                continue;
+            };
+            ranges.push(first.start..last.end);
+        }
+        ranges
+    }
+}
+
+/// A literal query term in case-sensitive and case-folded form.
+#[derive(Debug, Clone)]
+struct Literal {
+    text: String,
+    folded: String,
+}
+
+impl Literal {
+    fn new(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            folded: text.to_lowercase(),
+        }
+    }
+}
+
 /// Every whitespace-separated token of `query` must be a case-insensitive
 /// substring of `candidate`; the first occurrence of each is returned.
 // Adapted from Scoria (MIT, (c) 2026 ragtux).
@@ -615,6 +706,10 @@ pub struct MatchLine {
     pub snippet: String,
     /// Hit ranges inside `snippet`.
     pub ranges: Vec<Range<usize>>,
+    /// Trimmed line directly above the match, when it is not blank.
+    pub before: Option<String>,
+    /// Trimmed line directly below the match, when it is not blank.
+    pub after: Option<String>,
 }
 
 /// Field that produced the strongest part of a full-text match.
@@ -624,6 +719,8 @@ pub enum SearchField {
     Title,
     /// Frontmatter alias.
     Alias,
+    /// Frontmatter property query.
+    Property,
     /// Tag filter.
     Tag,
     /// Vault-relative path.
@@ -638,8 +735,9 @@ impl SearchField {
     /// Priority used to keep the strongest field of a multi-term match.
     const fn priority(self) -> u8 {
         match self {
-            Self::Title => 5,
-            Self::Alias => 4,
+            Self::Title => 6,
+            Self::Alias => 5,
+            Self::Property => 4,
             Self::Tag => 3,
             Self::Path => 2,
             Self::Content => 1,
@@ -651,8 +749,11 @@ impl SearchField {
 /// Full-text and metadata search request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FullTextQuery {
-    /// Query text. Supports quoted phrases, `-term` exclusions, and the
-    /// `tag:`, `path:`, `file:`, `title:`, and `content:` scopes.
+    /// Query text. Supports boolean `OR` and parentheses, quoted phrases,
+    /// `-term` exclusions, `/regex/flags`, `match-case:` / `ignore-case:`,
+    /// scoped operators (`file:`, `path:`, `content:`, `tag:`, `line:`,
+    /// `block:`, `section:`, `task:`, `task-todo:`, `task-done:`), and
+    /// frontmatter property queries such as `[status:done]`.
     pub text: String,
     /// Tags that must all be present on a matching note.
     pub tags: Vec<String>,
@@ -708,7 +809,7 @@ impl From<crate::index::SearchQuery> for FullTextQuery {
 }
 
 /// One document stored in a [`SearchIndex`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SearchDocument {
     /// Stable note identifier.
     pub id: NoteId,
@@ -720,12 +821,18 @@ pub struct SearchDocument {
     pub aliases: Vec<String>,
     /// Tags declared by the note, without `#` and lowercased.
     pub tags: Vec<String>,
-    /// Full note content.
+    /// Full note content, or the empty string for a canvas file.
     pub content: String,
+    /// Parsed frontmatter, backing property queries. Defaults when absent.
+    pub frontmatter: Frontmatter,
+    /// Whether the document is a `.canvas` file searched card by card.
+    pub canvas: bool,
+    /// Text card contents of a canvas, in file order. Empty for notes.
+    pub cards: Vec<String>,
 }
 
 impl SearchDocument {
-    /// Creates a document with no aliases and no tags.
+    /// Creates a document with no aliases, tags, frontmatter, or cards.
     #[must_use]
     pub fn new(
         id: NoteId,
@@ -740,6 +847,9 @@ impl SearchDocument {
             aliases: Vec::new(),
             tags: Vec::new(),
             content: content.into(),
+            frontmatter: Frontmatter::default(),
+            canvas: false,
+            cards: Vec::new(),
         }
     }
 
@@ -757,6 +867,28 @@ impl SearchDocument {
         self.tags = tags.into_iter().collect();
         self
     }
+
+    /// Attaches parsed frontmatter for property queries.
+    #[must_use]
+    pub fn with_frontmatter(mut self, frontmatter: Frontmatter) -> Self {
+        self.frontmatter = frontmatter;
+        self
+    }
+
+    /// Marks this document as a canvas and records its text cards.
+    #[must_use]
+    pub fn with_cards(mut self, cards: impl IntoIterator<Item = String>) -> Self {
+        self.canvas = true;
+        self.cards = cards.into_iter().collect();
+        self
+    }
+
+    /// Marks this document as a canvas even when it has no text cards.
+    #[must_use]
+    pub const fn with_canvas(mut self) -> Self {
+        self.canvas = true;
+        self
+    }
 }
 
 /// A ranked full-text result.
@@ -764,6 +896,8 @@ impl SearchDocument {
 pub struct SearchResult {
     /// Matching note identifier.
     pub id: NoteId,
+    /// Matching vault-relative path.
+    pub path: String,
     /// Resolved note title.
     pub title: String,
     /// Relative score; higher is a better match.
@@ -778,11 +912,701 @@ pub struct SearchResult {
     pub lines: Vec<MatchLine>,
 }
 
+/// The field an expression is restricted to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchScope {
+    /// The note title, or the file name for `file:`.
+    Title,
+    /// The file name.
+    File,
+    /// The full vault path.
+    Path,
+    /// The note body.
+    Content,
+    /// A note tag.
+    Tag,
+    /// One line of the body.
+    Line,
+    /// One Markdown block.
+    Block,
+    /// One heading section.
+    Section,
+    /// One task list item.
+    Task,
+    /// One open task list item.
+    TaskTodo,
+    /// One completed task list item.
+    TaskDone,
+}
+
+impl SearchScope {
+    fn from_prefix(prefix: &str) -> Option<Self> {
+        Some(match prefix {
+            "file" => Self::File,
+            "title" => Self::Title,
+            "path" => Self::Path,
+            "content" => Self::Content,
+            "tag" => Self::Tag,
+            "line" => Self::Line,
+            "block" => Self::Block,
+            "section" => Self::Section,
+            "task" => Self::Task,
+            "task-todo" => Self::TaskTodo,
+            "task-done" => Self::TaskDone,
+            _ => return None,
+        })
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Title => "Match title",
+            Self::File => "Match file name",
+            Self::Path => "Match file path",
+            Self::Content => "Match file content",
+            Self::Tag => "Match tag",
+            Self::Line => "Match line",
+            Self::Block => "Match block",
+            Self::Section => "Match section",
+            Self::Task => "Match task",
+            Self::TaskTodo => "Match task (todo)",
+            Self::TaskDone => "Match task (done)",
+        }
+    }
+}
+
+/// Direction of a property comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropertyCompare {
+    /// `[name:>value]`.
+    Greater,
+    /// `[name:<value]`.
+    Less,
+}
+
+/// Parsed full-text search expression.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SearchExpr {
+    /// Every child matches; an empty group matches nothing.
+    All(Vec<Self>),
+    /// Any child matches.
+    Any(Vec<Self>),
+    /// The child does not match.
+    Not(Box<Self>),
+    /// A bare word.
+    Text(String),
+    /// A quoted phrase.
+    Exact(String),
+    /// `/pattern/flags`.
+    Regex {
+        /// Regular expression source.
+        pattern: String,
+        /// Flag letters (`i`, `m`, `s`).
+        flags: String,
+    },
+    /// `match-case:`.
+    CaseSensitive(Box<Self>),
+    /// `ignore-case:`.
+    CaseInsensitive(Box<Self>),
+    /// `scope:term`.
+    Field(SearchScope, Box<Self>),
+    /// `[name]`.
+    HasProperty(String),
+    /// `[name:null]`.
+    PropertyEmpty(String),
+    /// `[name:true]` or `[name:false]`.
+    PropertyBool(String, bool),
+    /// `[name:>value]` or `[name:<value]`.
+    PropertyCompare(String, PropertyCompare, String),
+    /// `[name:value]`, matching the value as a query.
+    PropertyMatch(String, Box<Self>),
+}
+
+impl SearchExpr {
+    /// Renders the tree in Obsidian's "Explain search terms" format.
+    #[must_use]
+    pub fn explain(&self) -> String {
+        let mut out = String::new();
+        self.explain_into(&mut out, 0);
+        out
+    }
+
+    fn explain_into(&self, out: &mut String, depth: usize) {
+        let indent = "  ".repeat(depth);
+        let mut line = |text: &str| {
+            out.push_str(&indent);
+            out.push_str(text);
+            out.push('\n');
+        };
+        match self {
+            Self::All(children) => {
+                line("Match all of");
+                for child in children {
+                    child.explain_into(out, depth.saturating_add(1));
+                }
+            }
+            Self::Any(children) => {
+                line("Match any of");
+                for child in children {
+                    child.explain_into(out, depth.saturating_add(1));
+                }
+            }
+            Self::Not(child) => {
+                line("Excluding");
+                child.explain_into(out, depth.saturating_add(1));
+            }
+            Self::Text(text) => line(&format!("Matches text: \"{text}\"")),
+            Self::Exact(text) => line(&format!("Contains exact text: {text}")),
+            Self::Regex { pattern, flags } => {
+                line(&format!("Matches regex: /{pattern}/{flags}"));
+            }
+            Self::CaseSensitive(child) => {
+                line("Case sensitive");
+                child.explain_into(out, depth.saturating_add(1));
+            }
+            Self::CaseInsensitive(child) => {
+                line("Case insensitive");
+                child.explain_into(out, depth.saturating_add(1));
+            }
+            Self::Field(field, child) => {
+                line(field.label());
+                child.explain_into(out, depth.saturating_add(1));
+            }
+            Self::HasProperty(name) => line(&format!("Contains property: {name}")),
+            Self::PropertyEmpty(name) => line(&format!("Is empty: {name}")),
+            Self::PropertyBool(name, true) => line(&format!("Is true: {name}")),
+            Self::PropertyBool(name, false) => line(&format!("Is false: {name}")),
+            Self::PropertyCompare(name, PropertyCompare::Greater, value) => {
+                line(&format!("Greater than: {name} > {value}"));
+            }
+            Self::PropertyCompare(name, PropertyCompare::Less, value) => {
+                line(&format!("Less than: {name} < {value}"));
+            }
+            Self::PropertyMatch(name, child) => {
+                line(&format!("Contains property: {name}"));
+                child.explain_into(out, depth.saturating_add(1));
+            }
+        }
+    }
+
+    /// Whether the expression holds no term able to match anything.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::All(children) | Self::Any(children) => children.iter().all(Self::is_empty),
+            Self::Not(child)
+            | Self::CaseSensitive(child)
+            | Self::CaseInsensitive(child)
+            | Self::Field(_, child)
+            | Self::PropertyMatch(_, child) => child.is_empty(),
+            Self::Text(text) | Self::Exact(text) => text.is_empty(),
+            Self::Regex { pattern, .. } => pattern.is_empty(),
+            Self::HasProperty(name) | Self::PropertyEmpty(name) | Self::PropertyBool(name, _) => {
+                name.is_empty()
+            }
+            Self::PropertyCompare(name, _, value) => name.is_empty() || value.is_empty(),
+        }
+    }
+}
+
+/// Parses a query string. Never fails: half-typed input is read as far as it
+/// goes, the way Obsidian's search field does while typing.
+#[must_use]
+pub fn parse_search(input: &str) -> SearchExpr {
+    let mut parser = QueryParser {
+        chars: input.chars().collect(),
+        pos: 0,
+    };
+    let first = parser.or(None);
+    parser.skip_ws();
+    if parser.pos < parser.chars.len() {
+        parser.pos = parser.pos.saturating_add(1);
+        let rest = parser.or(None);
+        return simplify_expr(SearchExpr::All(vec![first, rest]));
+    }
+    simplify_expr(first)
+}
+
+/// Returns the "Explain search terms" tree for `input`.
+#[must_use]
+pub fn explain_search(input: &str) -> String {
+    parse_search(input).explain()
+}
+
+/// Flattens single-child groups and nested groups of the same kind.
+fn simplify_expr(expr: SearchExpr) -> SearchExpr {
+    match expr {
+        SearchExpr::All(children) => {
+            let mut flat = Vec::new();
+            for child in children.into_iter().map(simplify_expr) {
+                match child {
+                    SearchExpr::All(inner) if !inner.is_empty() => flat.extend(inner),
+                    other => flat.push(other),
+                }
+            }
+            if flat.len() == 1 {
+                flat.pop().unwrap_or_else(|| SearchExpr::All(Vec::new()))
+            } else {
+                SearchExpr::All(flat)
+            }
+        }
+        SearchExpr::Any(children) => {
+            let mut flat = Vec::new();
+            for child in children.into_iter().map(simplify_expr) {
+                match child {
+                    SearchExpr::Any(inner) => flat.extend(inner),
+                    other => flat.push(other),
+                }
+            }
+            if flat.len() == 1 {
+                flat.pop().unwrap_or_else(|| SearchExpr::Any(Vec::new()))
+            } else {
+                SearchExpr::Any(flat)
+            }
+        }
+        SearchExpr::Not(child) => SearchExpr::Not(Box::new(simplify_expr(*child))),
+        SearchExpr::CaseSensitive(child) => {
+            SearchExpr::CaseSensitive(Box::new(simplify_expr(*child)))
+        }
+        SearchExpr::CaseInsensitive(child) => {
+            SearchExpr::CaseInsensitive(Box::new(simplify_expr(*child)))
+        }
+        SearchExpr::Field(field, child) => {
+            SearchExpr::Field(field, Box::new(simplify_expr(*child)))
+        }
+        SearchExpr::PropertyMatch(name, child) => {
+            SearchExpr::PropertyMatch(name, Box::new(simplify_expr(*child)))
+        }
+        other => other,
+    }
+}
+
+struct QueryParser {
+    chars: Vec<char>,
+    pos: usize,
+}
+
+impl QueryParser {
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    fn peek_at(&self, offset: usize) -> Option<char> {
+        self.chars.get(self.pos.saturating_add(offset)).copied()
+    }
+
+    fn skip_ws(&mut self) {
+        while self.peek().is_some_and(char::is_whitespace) {
+            self.pos = self.pos.saturating_add(1);
+        }
+    }
+
+    fn at_terminator(&self, close: Option<char>) -> bool {
+        match (self.peek(), close) {
+            (None, _) => true,
+            (Some(found), Some(close)) if found == close => true,
+            _ => false,
+        }
+    }
+
+    fn at_keyword(&self, word: &str) -> bool {
+        for (index, expected) in word.chars().enumerate() {
+            if self.peek_at(index) != Some(expected) {
+                return false;
+            }
+        }
+        self.peek_at(word.chars().count())
+            .is_none_or(|found| found.is_whitespace() || found == '(' || found == ')')
+    }
+
+    fn at_or(&self) -> bool {
+        self.at_keyword("OR")
+    }
+
+    fn nothing_follows(&self, offset: usize, close: Option<char>) -> bool {
+        let mut index = offset;
+        while self.peek_at(index).is_some_and(char::is_whitespace) {
+            index = index.saturating_add(1);
+        }
+        match (self.peek_at(index), close) {
+            (None, _) => true,
+            (Some(found), Some(close)) => found == close,
+            _ => false,
+        }
+    }
+
+    fn at_dangling_and(&self, close: Option<char>) -> bool {
+        self.at_keyword("AND") && self.nothing_follows(3, close)
+    }
+
+    fn or(&mut self, close: Option<char>) -> SearchExpr {
+        let mut branches = vec![self.and(close)];
+        loop {
+            self.skip_ws();
+            if self.at_or() {
+                self.pos = self.pos.saturating_add(2);
+                branches.push(self.and(close));
+            } else {
+                break;
+            }
+        }
+        if branches.len() == 1 {
+            branches
+                .pop()
+                .unwrap_or_else(|| SearchExpr::All(Vec::new()))
+        } else {
+            SearchExpr::Any(branches)
+        }
+    }
+
+    fn and(&mut self, close: Option<char>) -> SearchExpr {
+        let mut terms = Vec::new();
+        loop {
+            self.skip_ws();
+            if self.at_terminator(close) || self.at_or() {
+                break;
+            }
+            if close.is_none() && self.peek() == Some(')') {
+                self.pos = self.pos.saturating_add(1);
+                continue;
+            }
+            if self.at_dangling_and(close) {
+                self.pos = self.pos.saturating_add(3);
+                terms.push(SearchExpr::All(Vec::new()));
+                continue;
+            }
+            match self.unary(close) {
+                Some(term) => terms.push(term),
+                None => break,
+            }
+        }
+        SearchExpr::All(terms)
+    }
+
+    fn unary(&mut self, close: Option<char>) -> Option<SearchExpr> {
+        if self.peek() == Some('-') {
+            if self.nothing_follows(1, close) {
+                self.pos = self.pos.saturating_add(1);
+                self.skip_ws();
+                return None;
+            }
+            self.pos = self.pos.saturating_add(1);
+            return self.unary(close).map_or_else(
+                || Some(SearchExpr::Text("-".to_owned())),
+                |child| Some(SearchExpr::Not(Box::new(child))),
+            );
+        }
+        self.primary(close)
+    }
+
+    fn primary(&mut self, close: Option<char>) -> Option<SearchExpr> {
+        match self.peek()? {
+            '(' => {
+                self.pos = self.pos.saturating_add(1);
+                let inner = self.or(Some(')'));
+                if self.peek() == Some(')') {
+                    self.pos = self.pos.saturating_add(1);
+                }
+                Some(inner)
+            }
+            '"' => {
+                self.pos = self.pos.saturating_add(1);
+                Some(SearchExpr::Exact(self.quoted()))
+            }
+            '/' => {
+                self.pos = self.pos.saturating_add(1);
+                Some(self.regex())
+            }
+            '[' => {
+                self.pos = self.pos.saturating_add(1);
+                Some(self.property())
+            }
+            _ => self.word(close),
+        }
+    }
+
+    fn regex(&mut self) -> SearchExpr {
+        let mut pattern = String::new();
+        let mut closed = false;
+        while let Some(found) = self.peek() {
+            self.pos = self.pos.saturating_add(1);
+            if found == '\\' {
+                pattern.push(found);
+                if let Some(next) = self.peek() {
+                    pattern.push(next);
+                    self.pos = self.pos.saturating_add(1);
+                }
+            } else if found == '/' {
+                closed = true;
+                break;
+            } else {
+                pattern.push(found);
+            }
+        }
+        let mut flags = String::new();
+        if closed {
+            while let Some(found) = self.peek() {
+                if found.is_ascii_alphabetic() {
+                    flags.push(found);
+                    self.pos = self.pos.saturating_add(1);
+                } else {
+                    break;
+                }
+            }
+        }
+        SearchExpr::Regex { pattern, flags }
+    }
+
+    fn quoted(&mut self) -> String {
+        let mut out = String::new();
+        while let Some(found) = self.peek() {
+            self.pos = self.pos.saturating_add(1);
+            match found {
+                '\\' if self.peek() == Some('"') => {
+                    out.push('"');
+                    self.pos = self.pos.saturating_add(1);
+                }
+                '"' => break,
+                other => out.push(other),
+            }
+        }
+        out
+    }
+
+    fn word(&mut self, close: Option<char>) -> Option<SearchExpr> {
+        let start = self.pos;
+        let mut word = String::new();
+        while let Some(found) = self.peek() {
+            if found.is_whitespace() || found == '(' || found == ')' || Some(found) == close {
+                break;
+            }
+            if found == ':' {
+                let prefix = word.as_str();
+                let is_prefix = SearchScope::from_prefix(prefix).is_some()
+                    || prefix == "match-case"
+                    || prefix == "ignore-case";
+                if is_prefix {
+                    self.pos = self.pos.saturating_add(1);
+                    let inner = self
+                        .unary(close)
+                        .unwrap_or_else(|| SearchExpr::Text(String::new()));
+                    return Some(match prefix {
+                        "match-case" => SearchExpr::CaseSensitive(Box::new(inner)),
+                        "ignore-case" => SearchExpr::CaseInsensitive(Box::new(inner)),
+                        other => {
+                            let field = SearchScope::from_prefix(other)?;
+                            SearchExpr::Field(field, Box::new(inner))
+                        }
+                    });
+                }
+            }
+            if found == '"' && word.is_empty() {
+                break;
+            }
+            word.push(found);
+            self.pos = self.pos.saturating_add(1);
+        }
+        if word.is_empty() {
+            if self.pos == start {
+                self.pos = self.pos.saturating_add(1);
+            }
+            return None;
+        }
+        Some(SearchExpr::Text(word))
+    }
+
+    fn property(&mut self) -> SearchExpr {
+        let mut name = String::new();
+        while let Some(found) = self.peek() {
+            if found == ']' || found == ':' {
+                break;
+            }
+            name.push(found);
+            self.pos = self.pos.saturating_add(1);
+        }
+        let name = name.trim().trim_matches('"').trim().to_owned();
+        match self.peek() {
+            Some(']') => {
+                self.pos = self.pos.saturating_add(1);
+                SearchExpr::HasProperty(name)
+            }
+            Some(':') => {
+                self.pos = self.pos.saturating_add(1);
+                self.skip_ws();
+                let value_start = self.pos;
+                let value = self.or(Some(']'));
+                let raw: String = self
+                    .chars
+                    .get(value_start..self.pos)
+                    .map_or_else(String::new, |slice| slice.iter().collect());
+                if self.peek() == Some(']') {
+                    self.pos = self.pos.saturating_add(1);
+                }
+                let raw = raw.trim();
+                if raw == "null" {
+                    SearchExpr::PropertyEmpty(name)
+                } else if raw == "true" {
+                    SearchExpr::PropertyBool(name, true)
+                } else if raw == "false" {
+                    SearchExpr::PropertyBool(name, false)
+                } else if let Some(value) = raw.strip_prefix('>') {
+                    SearchExpr::PropertyCompare(
+                        name,
+                        PropertyCompare::Greater,
+                        value.trim().to_owned(),
+                    )
+                } else if let Some(value) = raw.strip_prefix('<') {
+                    SearchExpr::PropertyCompare(
+                        name,
+                        PropertyCompare::Less,
+                        value.trim().to_owned(),
+                    )
+                } else {
+                    SearchExpr::PropertyMatch(name, Box::new(value))
+                }
+            }
+            _ => SearchExpr::HasProperty(name),
+        }
+    }
+}
+
+/// An error while compiling a full-text query.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SearchError {
+    /// A `/pattern/` could not be compiled.
+    #[error("invalid regex: {0}")]
+    Regex(String),
+}
+
+/// Returns a diagnostic for a query that cannot be compiled, such as one with
+/// an invalid regular expression.
+#[must_use]
+pub fn search_query_error(input: &str) -> Option<String> {
+    SearchProgram::new(input)
+        .err()
+        .map(|error| error.to_string())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaseMode {
+    Insensitive,
+    Sensitive,
+}
+
+#[derive(Debug, Clone)]
+struct SearchProgram {
+    expr: SearchExpr,
+    root: CompiledNode,
+}
+
+impl SearchProgram {
+    fn new(input: &str) -> Result<Self, SearchError> {
+        let expr = parse_search(input);
+        let root = compile_expr(&expr)?;
+        Ok(Self { expr, root })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.expr.is_empty()
+    }
+}
+
+#[derive(Debug, Clone)]
+enum CompiledNode {
+    All(Vec<Self>),
+    Any(Vec<Self>),
+    Not(Box<Self>),
+    Text {
+        insensitive: Regex,
+        sensitive: Regex,
+    },
+    Tag(String),
+    Field(SearchScope, Box<Self>),
+    Case(CaseMode, Box<Self>),
+    HasProperty(String),
+    PropertyEmpty(String),
+    PropertyBool(String, bool),
+    PropertyCompare(String, PropertyCompare, String),
+    PropertyMatch(String, Box<Self>),
+}
+
+fn compile_expr(expr: &SearchExpr) -> Result<CompiledNode, SearchError> {
+    Ok(match expr {
+        SearchExpr::All(children) => CompiledNode::All(
+            children
+                .iter()
+                .map(compile_expr)
+                .collect::<Result<_, _>>()?,
+        ),
+        SearchExpr::Any(children) => CompiledNode::Any(
+            children
+                .iter()
+                .map(compile_expr)
+                .collect::<Result<_, _>>()?,
+        ),
+        SearchExpr::Not(child) => CompiledNode::Not(Box::new(compile_expr(child)?)),
+        SearchExpr::Text(text) | SearchExpr::Exact(text) => compile_literal(text)?,
+        SearchExpr::Regex { pattern, flags } => {
+            let build = |insensitive: CaseMode| {
+                RegexBuilder::new(pattern)
+                    .case_insensitive(
+                        matches!(insensitive, CaseMode::Insensitive) || flags.contains('i'),
+                    )
+                    .multi_line(flags.contains('m'))
+                    .dot_matches_new_line(flags.contains('s'))
+                    .build()
+                    .map_err(|error: fancy_regex::Error| SearchError::Regex(error.to_string()))
+            };
+            CompiledNode::Text {
+                insensitive: build(CaseMode::Insensitive)?,
+                sensitive: build(CaseMode::Sensitive)?,
+            }
+        }
+        SearchExpr::CaseSensitive(child) => {
+            CompiledNode::Case(CaseMode::Sensitive, Box::new(compile_expr(child)?))
+        }
+        SearchExpr::CaseInsensitive(child) => {
+            CompiledNode::Case(CaseMode::Insensitive, Box::new(compile_expr(child)?))
+        }
+        SearchExpr::Field(SearchScope::Tag, child) => match child.as_ref() {
+            SearchExpr::Text(tag) | SearchExpr::Exact(tag) => CompiledNode::Tag(normalize_tag(tag)),
+            other => CompiledNode::Field(SearchScope::Tag, Box::new(compile_expr(other)?)),
+        },
+        SearchExpr::Field(field, child) => {
+            CompiledNode::Field(*field, Box::new(compile_expr(child)?))
+        }
+        SearchExpr::HasProperty(name) => CompiledNode::HasProperty(name.to_lowercase()),
+        SearchExpr::PropertyEmpty(name) => CompiledNode::PropertyEmpty(name.to_lowercase()),
+        SearchExpr::PropertyBool(name, value) => {
+            CompiledNode::PropertyBool(name.to_lowercase(), *value)
+        }
+        SearchExpr::PropertyCompare(name, compare, value) => {
+            CompiledNode::PropertyCompare(name.to_lowercase(), *compare, value.clone())
+        }
+        SearchExpr::PropertyMatch(name, child) => {
+            CompiledNode::PropertyMatch(name.to_lowercase(), Box::new(compile_expr(child)?))
+        }
+    })
+}
+
+fn compile_literal(text: &str) -> Result<CompiledNode, SearchError> {
+    let escaped = fancy_regex::escape(text);
+    let build = |case: CaseMode| {
+        RegexBuilder::new(&escaped)
+            .case_insensitive(matches!(case, CaseMode::Insensitive))
+            .build()
+            .map_err(|error: fancy_regex::Error| SearchError::Regex(error.to_string()))
+    };
+    Ok(CompiledNode::Text {
+        insensitive: build(CaseMode::Insensitive)?,
+        sensitive: build(CaseMode::Sensitive)?,
+    })
+}
+
 /// In-memory full-text index for one vault.
 ///
-/// The index owns a prepared copy of every [`SearchDocument`], including
-/// case-folded text with byte-offset mapping, so repeated queries do not
-/// re-fold note bodies.
+/// The index owns a prepared copy of every [`SearchDocument`], including the
+/// structural ranges used by scoped operators, so repeated queries do not
+/// re-parse note bodies.
 #[derive(Debug, Default)]
 pub struct SearchIndex {
     documents: BTreeMap<NoteId, PreparedDocument>,
@@ -840,17 +1664,23 @@ impl SearchIndex {
     /// Runs a full-text and metadata search.
     #[must_use]
     pub fn search(&self, query: &FullTextQuery) -> Vec<SearchResult> {
-        let parsed = ParsedQuery::parse(&query.text);
+        let Ok(program) = SearchProgram::new(&query.text) else {
+            return Vec::new();
+        };
         let filters: Vec<String> = query
             .tags
             .iter()
             .map(|tag| normalize_tag(tag))
             .filter(|tag| !tag.is_empty())
             .collect();
+        let base_case = match query.case_sensitivity {
+            CaseSensitivity::Sensitive => CaseMode::Sensitive,
+            CaseSensitivity::Insensitive => CaseMode::Insensitive,
+        };
 
         let mut results = Vec::new();
         for prepared in self.documents.values() {
-            if let Some(result) = prepared.evaluate(&parsed, &filters, query.case_sensitivity) {
+            if let Some(result) = prepared.evaluate(&program, &filters, base_case) {
                 results.push(result);
             }
         }
@@ -869,316 +1699,273 @@ impl SearchIndex {
     }
 }
 
-/// Case-folded text paired with the source byte range of every folded byte.
+/// A task list line inside a document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TaskLine {
+    range: Range<usize>,
+    done: bool,
+}
+
+/// Structural ranges of one Markdown text, for scoped operators.
+#[derive(Debug, Default)]
+struct Structure {
+    blocks: Vec<Range<usize>>,
+    sections: Vec<Range<usize>>,
+    tasks: Vec<TaskLine>,
+}
+
+/// One prepared canvas text card.
 #[derive(Debug)]
-struct FoldedText {
-    original: String,
-    folded: String,
-    source: Vec<Range<usize>>,
-}
-
-impl FoldedText {
-    fn new(original: String) -> Self {
-        let mut folded = String::with_capacity(original.len());
-        let mut source = Vec::with_capacity(original.len());
-        for (at, character) in original.char_indices() {
-            for lower in character.to_lowercase() {
-                folded.push(lower);
-            }
-            source.resize(folded.len(), at..at.saturating_add(character.len_utf8()));
-        }
-        Self {
-            original,
-            folded,
-            source,
-        }
-    }
-
-    fn find_all(&self, literal: &Literal, case_sensitivity: CaseSensitivity) -> Vec<Range<usize>> {
-        match case_sensitivity {
-            CaseSensitivity::Sensitive => self.find_exact(&literal.text),
-            CaseSensitivity::Insensitive => self.find_folded(&literal.folded),
-        }
-    }
-
-    fn find_first(
-        &self,
-        literal: &Literal,
-        case_sensitivity: CaseSensitivity,
-    ) -> Option<Range<usize>> {
-        self.find_all(literal, case_sensitivity).into_iter().next()
-    }
-
-    fn find_exact(&self, needle: &str) -> Vec<Range<usize>> {
-        if needle.is_empty() {
-            return Vec::new();
-        }
-        self.original
-            .match_indices(needle)
-            .map(|(at, matched)| at..at.saturating_add(matched.len()))
-            .collect()
-    }
-
-    fn find_folded(&self, needle: &str) -> Vec<Range<usize>> {
-        if needle.is_empty() {
-            return Vec::new();
-        }
-        let mut ranges = Vec::new();
-        for (at, matched) in self.folded.match_indices(needle) {
-            let Some(first) = self.source.get(at) else {
-                continue;
-            };
-            let Some(last) = at
-                .checked_add(matched.len())
-                .and_then(|end| end.checked_sub(1))
-                .and_then(|last| self.source.get(last))
-            else {
-                continue;
-            };
-            ranges.push(first.start..last.end);
-        }
-        ranges
-    }
-
-    fn equals(&self, literal: &Literal, case_sensitivity: CaseSensitivity) -> bool {
-        match case_sensitivity {
-            CaseSensitivity::Sensitive => self.original == literal.text,
-            CaseSensitivity::Insensitive => self.folded == literal.folded,
-        }
-    }
-
-    fn starts_with(&self, literal: &Literal, case_sensitivity: CaseSensitivity) -> bool {
-        match case_sensitivity {
-            CaseSensitivity::Sensitive => self.original.starts_with(&literal.text),
-            CaseSensitivity::Insensitive => self.folded.starts_with(&literal.folded),
-        }
-    }
-}
-
-/// A literal query term in case-sensitive and case-folded form.
-#[derive(Debug, Clone)]
-struct Literal {
+struct PreparedCard {
     text: String,
-    folded: String,
+    tags: Vec<String>,
+    structure: Structure,
 }
 
-impl Literal {
-    fn new(text: &str) -> Self {
+/// A document with pre-parsed structure ready for matching.
+#[derive(Debug)]
+struct PreparedDocument {
+    document: SearchDocument,
+    normalized_tags: Vec<String>,
+    structure: Structure,
+    cards: Vec<PreparedCard>,
+}
+
+impl PreparedDocument {
+    fn new(document: SearchDocument) -> Self {
+        let normalized_tags = document.tags.iter().map(|tag| normalize_tag(tag)).collect();
+        let structure = if document.canvas {
+            Structure::default()
+        } else {
+            parse_structure(&document.content)
+        };
+        let cards = document
+            .cards
+            .iter()
+            .map(|card| {
+                let tags = crate::markdown::Document::parse(card, "")
+                    .tags
+                    .iter()
+                    .map(|tag| normalize_tag(&tag.name))
+                    .collect();
+                PreparedCard {
+                    text: card.clone(),
+                    tags,
+                    structure: parse_structure(card),
+                }
+            })
+            .collect();
         Self {
-            text: text.to_owned(),
-            folded: text.to_lowercase(),
+            document,
+            normalized_tags,
+            structure,
+            cards,
         }
     }
-}
 
-/// Field scope of one parsed term.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TermScope {
-    Any,
-    Title,
-    Path,
-    Content,
-}
+    fn has_all_tags(&self, filters: &[String]) -> bool {
+        filters
+            .iter()
+            .all(|tag| tags_contain(&self.normalized_tags, tag))
+    }
 
-/// One parsed positive or negative term.
-#[derive(Debug, Clone)]
-struct Term {
-    literal: Literal,
-    scope: TermScope,
-    negated: bool,
-}
+    fn evaluate(
+        &self,
+        program: &SearchProgram,
+        filters: &[String],
+        base_case: CaseMode,
+    ) -> Option<SearchResult> {
+        if self.document.canvas {
+            self.evaluate_canvas(program, filters, base_case)
+        } else {
+            self.evaluate_note(program, filters, base_case)
+        }
+    }
 
-/// Query text parsed into terms and tag filters.
-#[derive(Debug, Default)]
-struct ParsedQuery {
-    terms: Vec<Term>,
-    tags: Vec<String>,
-    excluded_tags: Vec<String>,
-}
-
-impl ParsedQuery {
-    fn parse(input: &str) -> Self {
-        let mut parsed = Self::default();
-        let mut remaining = input;
-
-        loop {
-            remaining = remaining.trim_start();
-            if remaining.is_empty() {
-                break;
+    fn evaluate_note(
+        &self,
+        program: &SearchProgram,
+        filters: &[String],
+        base_case: CaseMode,
+    ) -> Option<SearchResult> {
+        if !self.has_all_tags(filters) {
+            return None;
+        }
+        let content = self.document.content.as_str();
+        let mut hits = MatchAccumulator::default();
+        if program.is_empty() {
+            if filters.is_empty() {
+                return None;
             }
+            hits.tag = filters.len();
+            for tag in filters {
+                tag_occurrences(tag, content, 0, &mut hits.content);
+            }
+            return Some(self.finish(hits, content));
+        }
+        let view = SearchableView {
+            document: &self.document,
+            name: file_name(&self.document.path),
+            tags: &self.normalized_tags,
+            structure: &self.structure,
+        };
+        let scope = EvalScope {
+            text: content,
+            base: 0,
+            kind: ScopeKind::Note,
+            target: RangeTarget::Content,
+        };
+        if !eval_node(&program.root, &view, scope, base_case, &mut hits) {
+            return None;
+        }
+        Some(self.finish(hits, content))
+    }
 
-            let (negated, body) = if let Some(stripped) = remaining.strip_prefix('-') {
-                if stripped.is_empty() || stripped.starts_with(char::is_whitespace) {
-                    // A dangling `-` is ignored, matching Obsidian's tolerance
-                    // for half-typed input.
-                    remaining = stripped;
-                    continue;
-                }
-                (true, stripped)
-            } else {
-                (false, remaining)
+    fn evaluate_canvas(
+        &self,
+        program: &SearchProgram,
+        filters: &[String],
+        base_case: CaseMode,
+    ) -> Option<SearchResult> {
+        if program.is_empty() && filters.is_empty() {
+            return None;
+        }
+        let name = file_name(&self.document.path);
+        let whole_structure = Structure::default();
+        let whole_view = SearchableView {
+            document: &self.document,
+            name,
+            tags: &[],
+            structure: &whole_structure,
+        };
+        let mut hits = MatchAccumulator::default();
+        let matched = if program.is_empty() {
+            false
+        } else {
+            let scope = EvalScope {
+                text: "",
+                base: 0,
+                kind: ScopeKind::CanvasFile,
+                target: RangeTarget::Content,
             };
+            eval_node(&program.root, &whole_view, scope, base_case, &mut hits)
+        };
 
-            let (raw, quoted, rest) = body.strip_prefix('"').map_or_else(
-                || {
-                    let end = body.find(char::is_whitespace).unwrap_or(body.len());
-                    let raw = body.get(..end).unwrap_or(body);
-                    let rest = body.get(end..).unwrap_or("");
-                    (raw, false, rest)
-                },
-                |after_quote| {
-                    let end = after_quote.find('"');
-                    let raw = end.map_or(after_quote, |end| {
-                        after_quote.get(..end).unwrap_or(after_quote)
-                    });
-                    // An unclosed quote reads as the rest of the query.
-                    let rest = end.map_or("", |end| {
-                        after_quote.get(end.saturating_add(1)..).unwrap_or("")
-                    });
-                    (raw, true, rest)
-                },
-            );
-            remaining = rest;
+        let mut joined = String::new();
+        let mut bases = Vec::with_capacity(self.cards.len());
+        for card in &self.cards {
+            if !joined.is_empty() {
+                joined.push('\n');
+            }
+            bases.push(joined.len());
+            joined.push_str(&card.text);
+        }
 
-            let raw = raw.trim();
-            if raw.is_empty() {
+        let mut card_matched = false;
+        for (card, base) in self.cards.iter().zip(bases.iter().copied()) {
+            if !filters.iter().all(|tag| tags_contain(&card.tags, tag)) {
                 continue;
             }
-
-            if !quoted && let Some((prefix, _)) = raw.split_once(':') {
-                let value = raw.get(prefix.len().saturating_add(1)..).unwrap_or("");
-                match prefix.to_lowercase().as_str() {
-                    "tag" => {
-                        let tag = normalize_tag(value);
-                        if tag.is_empty() {
-                            continue;
-                        }
-                        if negated {
-                            parsed.excluded_tags.push(tag);
-                        } else {
-                            parsed.tags.push(tag);
-                        }
-                        continue;
+            if program.is_empty() {
+                if !filters.is_empty() {
+                    card_matched = true;
+                    for tag in filters {
+                        tag_occurrences(tag, &card.text, base, &mut hits.content);
                     }
-                    "path" => {
-                        if !value.trim().is_empty() {
-                            parsed.terms.push(Term {
-                                literal: Literal::new(value),
-                                scope: TermScope::Path,
-                                negated,
-                            });
-                        }
-                        continue;
-                    }
-                    "file" | "title" => {
-                        if !value.trim().is_empty() {
-                            parsed.terms.push(Term {
-                                literal: Literal::new(value),
-                                scope: TermScope::Title,
-                                negated,
-                            });
-                        }
-                        continue;
-                    }
-                    "content" => {
-                        if !value.trim().is_empty() {
-                            parsed.terms.push(Term {
-                                literal: Literal::new(value),
-                                scope: TermScope::Content,
-                                negated,
-                            });
-                        }
-                        continue;
-                    }
-                    // An unknown prefix stays part of the word.
-                    _ => {}
                 }
+                continue;
             }
-
-            parsed.terms.push(Term {
-                literal: Literal::new(raw),
-                scope: TermScope::Any,
-                negated,
-            });
-        }
-
-        parsed
-    }
-}
-
-/// Matches found for one term, split by field.
-#[derive(Debug, Default)]
-struct FieldMatches {
-    title: Vec<Range<usize>>,
-    alias: Vec<Range<usize>>,
-    path: Vec<Range<usize>>,
-    content: Vec<Range<usize>>,
-}
-
-impl FieldMatches {
-    const fn is_empty(&self) -> bool {
-        self.title.is_empty()
-            && self.alias.is_empty()
-            && self.path.is_empty()
-            && self.content.is_empty()
-    }
-}
-
-/// Accumulated score and highlight ranges while evaluating one document.
-#[derive(Debug, Default)]
-struct HitAccumulator {
-    score: u32,
-    best_field: Option<SearchField>,
-    name_ranges: Vec<Range<usize>>,
-    content_ranges: Vec<Range<usize>>,
-}
-
-impl HitAccumulator {
-    fn improve_field(&mut self, field: SearchField) {
-        let stronger = self
-            .best_field
-            .is_none_or(|current| field.priority() > current.priority());
-        if stronger {
-            self.best_field = Some(field);
-        }
-    }
-
-    fn absorb(
-        &mut self,
-        matches: &FieldMatches,
-        literal: &Literal,
-        case: CaseSensitivity,
-        title: &FoldedText,
-    ) {
-        if !matches.title.is_empty() {
-            let mut add = 260 + occurrence_bonus(matches.title.len());
-            if title.equals(literal, case) {
-                add += 80;
-            } else if title.starts_with(literal, case) {
-                add += 40;
+            let view = SearchableView {
+                document: &self.document,
+                name,
+                tags: &card.tags,
+                structure: &card.structure,
+            };
+            let scope = EvalScope {
+                text: &card.text,
+                base,
+                kind: ScopeKind::Text,
+                target: RangeTarget::Content,
+            };
+            let mut local = MatchAccumulator::default();
+            if eval_node(&program.root, &view, scope, base_case, &mut local) {
+                card_matched = true;
+                hits.extend(local);
             }
-            self.score = self.score.saturating_add(add);
-            self.improve_field(SearchField::Title);
-            self.name_ranges.extend(matches.title.iter().cloned());
         }
-        if !matches.alias.is_empty() {
-            self.score = self
-                .score
-                .saturating_add(220 + occurrence_bonus(matches.alias.len()));
-            self.improve_field(SearchField::Alias);
+        if !matched && !card_matched {
+            return None;
         }
-        if !matches.path.is_empty() {
-            self.score = self
-                .score
-                .saturating_add(180 + occurrence_bonus(matches.path.len()));
-            self.improve_field(SearchField::Path);
+        Some(self.finish(hits, &joined))
+    }
+
+    fn finish(&self, hits: MatchAccumulator, content_text: &str) -> SearchResult {
+        let name_ranges = merge_ranges(hits.title);
+        let content_ranges = merge_ranges(hits.content);
+        let mut lines = if content_ranges.is_empty() {
+            Vec::new()
+        } else {
+            match_lines(content_text, &content_ranges)
+        };
+        lines.truncate(MAX_SNIPPET_LINES);
+
+        let mut score: u32 = 0;
+        let mut matched_field = SearchField::All;
+        let improve = |candidate: SearchField, current: &mut SearchField| {
+            if candidate.priority() > current.priority() {
+                *current = candidate;
+            }
+        };
+        if !name_ranges.is_empty() {
+            score = score
+                .saturating_add(260)
+                .saturating_add(occurrence_bonus(name_ranges.len()));
+            improve(SearchField::Title, &mut matched_field);
         }
-        if !matches.content.is_empty() {
-            self.score = self
-                .score
-                .saturating_add(100 + occurrence_bonus(matches.content.len()));
-            self.improve_field(SearchField::Content);
-            self.content_ranges.extend(matches.content.iter().cloned());
+        if !hits.alias.is_empty() {
+            score = score
+                .saturating_add(220)
+                .saturating_add(occurrence_bonus(hits.alias.len()));
+            improve(SearchField::Alias, &mut matched_field);
+        }
+        if !hits.path.is_empty() {
+            score = score
+                .saturating_add(180)
+                .saturating_add(occurrence_bonus(hits.path.len()));
+            improve(SearchField::Path, &mut matched_field);
+        }
+        if hits.name_hit {
+            score = score.saturating_add(200);
+            improve(SearchField::Title, &mut matched_field);
+        }
+        if hits.property > 0 {
+            score = score
+                .saturating_add(250)
+                .saturating_add(occurrence_bonus(hits.property));
+            improve(SearchField::Property, &mut matched_field);
+        }
+        if hits.tag > 0 {
+            score = score
+                .saturating_add(300)
+                .saturating_add(occurrence_bonus(hits.tag));
+            improve(SearchField::Tag, &mut matched_field);
+        }
+        if !content_ranges.is_empty() {
+            score = score
+                .saturating_add(100)
+                .saturating_add(occurrence_bonus(content_ranges.len()));
+            improve(SearchField::Content, &mut matched_field);
+        }
+
+        SearchResult {
+            id: self.document.id.clone(),
+            path: self.document.path.clone(),
+            title: self.document.title.clone(),
+            score,
+            matched_field,
+            name_ranges,
+            content_ranges,
+            lines,
         }
     }
 }
@@ -1193,129 +1980,810 @@ fn occurrence_bonus(count: usize) -> u32 {
     }
 }
 
-/// A document with pre-folded fields ready for matching.
-#[derive(Debug)]
-struct PreparedDocument {
-    document: SearchDocument,
-    title: FoldedText,
-    path: FoldedText,
-    content: FoldedText,
-    aliases: Vec<FoldedText>,
-    tags_lower: Vec<String>,
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
 }
 
-impl PreparedDocument {
-    fn new(document: SearchDocument) -> Self {
-        let title = FoldedText::new(document.title.clone());
-        let path = FoldedText::new(document.path.clone());
-        let content = FoldedText::new(document.content.clone());
-        let aliases = document
-            .aliases
-            .iter()
-            .map(|alias| FoldedText::new(alias.clone()))
-            .collect();
-        let tags_lower = document.tags.iter().map(|tag| normalize_tag(tag)).collect();
-        Self {
-            document,
-            title,
-            path,
-            content,
-            aliases,
-            tags_lower,
+fn tags_contain(tags: &[String], wanted: &str) -> bool {
+    let wanted = normalize_tag(wanted);
+    if wanted.is_empty() {
+        return true;
+    }
+    let child_prefix = format!("{wanted}/");
+    tags.iter()
+        .any(|present| present == &wanted || present.starts_with(&child_prefix))
+}
+
+/// A document view for one evaluation, either a whole note, a canvas file, or
+/// one canvas text card.
+struct SearchableView<'a> {
+    document: &'a SearchDocument,
+    name: &'a str,
+    tags: &'a [String],
+    structure: &'a Structure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScopeKind {
+    /// Whole note: bare terms match title, aliases, path, and content.
+    Note,
+    /// Canvas file: bare terms match only the file name.
+    CanvasFile,
+    /// One part of a document: bare terms match only this text.
+    Text,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RangeTarget {
+    Title,
+    Alias,
+    Path,
+    Name,
+    Content,
+    Discard,
+}
+
+#[derive(Clone, Copy)]
+struct EvalScope<'a> {
+    text: &'a str,
+    base: usize,
+    kind: ScopeKind,
+    target: RangeTarget,
+}
+
+#[derive(Debug, Default)]
+struct MatchAccumulator {
+    title: Vec<Range<usize>>,
+    alias: Vec<Range<usize>>,
+    path: Vec<Range<usize>>,
+    content: Vec<Range<usize>>,
+    name_hit: bool,
+    tag: usize,
+    property: usize,
+}
+
+impl MatchAccumulator {
+    fn extend(&mut self, other: Self) {
+        self.title.extend(other.title);
+        self.alias.extend(other.alias);
+        self.path.extend(other.path);
+        self.content.extend(other.content);
+        self.name_hit |= other.name_hit;
+        self.tag = self.tag.saturating_add(other.tag);
+        self.property = self.property.saturating_add(other.property);
+    }
+
+    fn push(&mut self, target: RangeTarget, range: Range<usize>) {
+        match target {
+            RangeTarget::Title => self.title.push(range),
+            RangeTarget::Alias => self.alias.push(range),
+            RangeTarget::Path => self.path.push(range),
+            RangeTarget::Name => self.name_hit = true,
+            RangeTarget::Content => self.content.push(range),
+            RangeTarget::Discard => {}
         }
     }
+}
 
-    fn has_tag(&self, tag: &str) -> bool {
-        self.tags_lower
-            .iter()
-            .any(|present| present == tag || present.starts_with(&format!("{tag}/")))
+fn eval_node(
+    node: &CompiledNode,
+    view: &SearchableView<'_>,
+    scope: EvalScope<'_>,
+    case: CaseMode,
+    hits: &mut MatchAccumulator,
+) -> bool {
+    let found = eval_inner(node, view, scope, case, hits);
+    if found && let Some(name) = property_name(node) {
+        hits.property = hits.property.saturating_add(1);
+        if let Some(range) = property_key_range(&view.document.content, name) {
+            hits.content.push(range);
+        }
     }
+    found
+}
 
-    fn match_term(&self, term: &Term, case: CaseSensitivity) -> FieldMatches {
-        let mut matches = FieldMatches::default();
-        match term.scope {
-            TermScope::Any => {
-                matches.title = self.title.find_all(&term.literal, case);
-                for alias in &self.aliases {
-                    matches.alias.extend(alias.find_all(&term.literal, case));
+fn property_name(node: &CompiledNode) -> Option<&str> {
+    match node {
+        CompiledNode::HasProperty(name)
+        | CompiledNode::PropertyEmpty(name)
+        | CompiledNode::PropertyBool(name, _)
+        | CompiledNode::PropertyCompare(name, _, _)
+        | CompiledNode::PropertyMatch(name, _) => Some(name),
+        _ => None,
+    }
+}
+
+fn eval_inner(
+    node: &CompiledNode,
+    view: &SearchableView<'_>,
+    scope: EvalScope<'_>,
+    case: CaseMode,
+    hits: &mut MatchAccumulator,
+) -> bool {
+    match node {
+        CompiledNode::All(children) => {
+            if children.is_empty() {
+                return false;
+            }
+            let mut local = MatchAccumulator::default();
+            for child in children {
+                if !eval_node(child, view, scope, case, &mut local) {
+                    return false;
                 }
-                matches.path = self.path.find_all(&term.literal, case);
-                matches.content = self.content.find_all(&term.literal, case);
             }
-            TermScope::Title => {
-                matches.title = self.title.find_all(&term.literal, case);
-            }
-            TermScope::Path => {
-                matches.path = self.path.find_all(&term.literal, case);
-            }
-            TermScope::Content => {
-                matches.content = self.content.find_all(&term.literal, case);
-            }
+            hits.extend(local);
+            true
         }
-        matches
-    }
-
-    fn evaluate(
-        &self,
-        parsed: &ParsedQuery,
-        filters: &[String],
-        case: CaseSensitivity,
-    ) -> Option<SearchResult> {
-        for tag in filters.iter().chain(parsed.tags.iter()) {
-            if !self.has_tag(tag) {
-                return None;
-            }
-        }
-        for tag in &parsed.excluded_tags {
-            if self.has_tag(tag) {
-                return None;
-            }
-        }
-
-        let mut hits = HitAccumulator::default();
-        let mut positive_terms = 0;
-        for term in &parsed.terms {
-            let matches = self.match_term(term, case);
-            if term.negated {
-                if !matches.is_empty() {
-                    return None;
+        CompiledNode::Any(children) => {
+            let mut any = false;
+            for child in children {
+                let mut local = MatchAccumulator::default();
+                if eval_node(child, view, scope, case, &mut local) {
+                    any = true;
+                    hits.extend(local);
                 }
-                continue;
             }
-            positive_terms += 1;
-            if matches.is_empty() {
-                return None;
-            }
-            hits.absorb(&matches, &term.literal, case, &self.title);
+            any
         }
+        CompiledNode::Not(child) => {
+            let mut local = MatchAccumulator::default();
+            !eval_node(child, view, scope, case, &mut local)
+        }
+        CompiledNode::Text {
+            insensitive,
+            sensitive,
+        } => {
+            let regex = match case {
+                CaseMode::Insensitive => insensitive,
+                CaseMode::Sensitive => sensitive,
+            };
+            let mut found = find_all(regex, scope.text, scope.base, scope.target, hits);
+            match scope.kind {
+                ScopeKind::Note => {
+                    found |= find_all(regex, &view.document.title, 0, RangeTarget::Title, hits);
+                    for alias in &view.document.aliases {
+                        found |= find_all(regex, alias, 0, RangeTarget::Alias, hits);
+                    }
+                    found |= find_all(regex, &view.document.path, 0, RangeTarget::Path, hits);
+                    if view.name != view.document.title {
+                        found |= find_all(regex, view.name, 0, RangeTarget::Name, hits);
+                    }
+                }
+                ScopeKind::CanvasFile => {
+                    found |= find_all(regex, &view.document.title, 0, RangeTarget::Title, hits);
+                }
+                ScopeKind::Text => {}
+            }
+            found || regex.as_str().is_empty()
+        }
+        CompiledNode::Case(mode, child) => eval_node(child, view, scope, *mode, hits),
+        CompiledNode::Tag(tag) => {
+            let found = tags_contain(view.tags, tag);
+            if found {
+                hits.tag = hits.tag.saturating_add(1);
+                tag_occurrences(tag, scope.text, scope.base, &mut hits.content);
+            }
+            found
+        }
+        CompiledNode::Field(field, child) => eval_field(*field, child, view, scope, case, hits),
+        CompiledNode::HasProperty(_)
+        | CompiledNode::PropertyEmpty(_)
+        | CompiledNode::PropertyBool(_, _)
+        | CompiledNode::PropertyCompare(_, _, _)
+        | CompiledNode::PropertyMatch(_, _) => eval_property(node, view, case),
+    }
+}
 
-        let filter_count = filters.len() + parsed.tags.len();
-        if positive_terms == 0 {
-            if filter_count == 0 {
-                hits.best_field = Some(SearchField::All);
+fn eval_property(node: &CompiledNode, view: &SearchableView<'_>, case: CaseMode) -> bool {
+    match node {
+        CompiledNode::HasProperty(name) => property_value(view.document, name).is_some(),
+        CompiledNode::PropertyEmpty(name) => {
+            property_value(view.document, name).is_some_and(|value| property_is_empty(&value))
+        }
+        CompiledNode::PropertyBool(name, wanted) => {
+            let text = if *wanted { "true" } else { "false" };
+            property_value(view.document, name).is_some_and(|value| {
+                property_strings(&value)
+                    .iter()
+                    .any(|candidate| candidate.eq_ignore_ascii_case(text))
+            })
+        }
+        CompiledNode::PropertyCompare(name, compare, rhs) => property_value(view.document, name)
+            .is_some_and(|value| {
+                property_strings(&value)
+                    .iter()
+                    .any(|lhs| compare_property(lhs, rhs) == Some(*compare))
+            }),
+        CompiledNode::PropertyMatch(name, child) => property_value(view.document, name)
+            .is_some_and(|value| {
+                property_strings(&value).iter().any(|text| {
+                    let mut local = MatchAccumulator::default();
+                    let value_scope = EvalScope {
+                        text,
+                        base: 0,
+                        kind: ScopeKind::Text,
+                        target: RangeTarget::Discard,
+                    };
+                    eval_node(child, view, value_scope, case, &mut local)
+                })
+            }),
+        _ => false,
+    }
+}
+
+fn eval_field(
+    field: SearchScope,
+    child: &CompiledNode,
+    view: &SearchableView<'_>,
+    scope: EvalScope<'_>,
+    case: CaseMode,
+    hits: &mut MatchAccumulator,
+) -> bool {
+    match field {
+        SearchScope::Content => {
+            let content_scope = EvalScope {
+                kind: ScopeKind::Text,
+                ..scope
+            };
+            eval_node(child, view, content_scope, case, hits)
+        }
+        SearchScope::Title => eval_named_scope(
+            child,
+            view,
+            &view.document.title,
+            RangeTarget::Title,
+            case,
+            hits,
+        ),
+        SearchScope::File => {
+            let mut local = MatchAccumulator::default();
+            let title_found = eval_named_scope(
+                child,
+                view,
+                &view.document.title,
+                RangeTarget::Title,
+                case,
+                &mut local,
+            );
+            let name_found =
+                eval_named_scope(child, view, view.name, RangeTarget::Name, case, &mut local);
+            if title_found || name_found {
+                hits.extend(local);
+                true
             } else {
-                hits.score = hits.score.saturating_add(
-                    u32::try_from(filter_count).map_or(u32::MAX, |count| count.saturating_mul(300)),
-                );
-                hits.improve_field(SearchField::Tag);
+                false
             }
         }
-
-        let content_ranges = merge_ranges(hits.content_ranges);
-        let name_ranges = merge_ranges(hits.name_ranges);
-        let mut lines = match_lines(&self.content.original, &content_ranges);
-        lines.truncate(MAX_SNIPPET_LINES);
-
-        Some(SearchResult {
-            id: self.document.id.clone(),
-            title: self.document.title.clone(),
-            score: hits.score,
-            matched_field: hits.best_field.unwrap_or(SearchField::All),
-            name_ranges,
-            content_ranges,
-            lines,
-        })
+        SearchScope::Path => eval_named_scope(
+            child,
+            view,
+            &view.document.path,
+            RangeTarget::Path,
+            case,
+            hits,
+        ),
+        SearchScope::Tag => eval_tag_field(child, view, case, hits),
+        SearchScope::Line => eval_line_field(child, view, scope, case, hits),
+        SearchScope::Block => {
+            eval_ranges(child, view, scope, view.structure.blocks.iter(), case, hits)
+        }
+        SearchScope::Section => eval_ranges(
+            child,
+            view,
+            scope,
+            view.structure.sections.iter(),
+            case,
+            hits,
+        ),
+        SearchScope::Task | SearchScope::TaskTodo | SearchScope::TaskDone => {
+            let wanted = match field {
+                SearchScope::TaskTodo => Some(false),
+                SearchScope::TaskDone => Some(true),
+                _ => None,
+            };
+            let ranges = view
+                .structure
+                .tasks
+                .iter()
+                .filter(|task| wanted.is_none_or(|want| task.done == want))
+                .map(|task| &task.range);
+            eval_ranges(child, view, scope, ranges, case, hits)
+        }
     }
+}
+
+fn eval_tag_field(
+    child: &CompiledNode,
+    view: &SearchableView<'_>,
+    case: CaseMode,
+    hits: &mut MatchAccumulator,
+) -> bool {
+    let found = view.tags.iter().any(|tag| {
+        let mut local = MatchAccumulator::default();
+        let tag_scope = EvalScope {
+            text: tag,
+            base: 0,
+            kind: ScopeKind::Text,
+            target: RangeTarget::Discard,
+        };
+        eval_node(child, view, tag_scope, case, &mut local)
+    });
+    if found {
+        hits.tag = hits.tag.saturating_add(1);
+    }
+    found
+}
+
+fn eval_line_field(
+    child: &CompiledNode,
+    view: &SearchableView<'_>,
+    scope: EvalScope<'_>,
+    case: CaseMode,
+    hits: &mut MatchAccumulator,
+) -> bool {
+    let mut any = false;
+    let mut at: usize = 0;
+    for line in scope.text.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\n', '\r']);
+        let line_scope = EvalScope {
+            text: trimmed,
+            base: scope.base.saturating_add(at),
+            kind: ScopeKind::Text,
+            target: scope.target,
+        };
+        let mut local = MatchAccumulator::default();
+        if eval_node(child, view, line_scope, case, &mut local) {
+            any = true;
+            hits.extend(local);
+        }
+        at = at.saturating_add(line.len());
+    }
+    any
+}
+
+fn eval_named_scope(
+    child: &CompiledNode,
+    view: &SearchableView<'_>,
+    text: &str,
+    target: RangeTarget,
+    case: CaseMode,
+    hits: &mut MatchAccumulator,
+) -> bool {
+    let named_scope = EvalScope {
+        text,
+        base: 0,
+        kind: ScopeKind::Text,
+        target,
+    };
+    eval_node(child, view, named_scope, case, hits)
+}
+
+fn eval_ranges<'r>(
+    child: &CompiledNode,
+    view: &SearchableView<'_>,
+    scope: EvalScope<'_>,
+    ranges: impl Iterator<Item = &'r Range<usize>>,
+    case: CaseMode,
+    hits: &mut MatchAccumulator,
+) -> bool {
+    let mut any = false;
+    for range in ranges {
+        let Some(text) = scope.text.get(range.clone()) else {
+            continue;
+        };
+        let range_scope = EvalScope {
+            text,
+            base: scope.base.saturating_add(range.start),
+            kind: ScopeKind::Text,
+            target: scope.target,
+        };
+        let mut local = MatchAccumulator::default();
+        if eval_node(child, view, range_scope, case, &mut local) {
+            any = true;
+            hits.extend(local);
+        }
+    }
+    any
+}
+
+fn find_all(
+    regex: &Regex,
+    text: &str,
+    base: usize,
+    target: RangeTarget,
+    hits: &mut MatchAccumulator,
+) -> bool {
+    if regex.as_str().is_empty() {
+        return true;
+    }
+    let mut found = false;
+    for matched in regex.find_iter(text).flatten() {
+        found = true;
+        if matched.end() > matched.start() {
+            hits.push(
+                target,
+                base.saturating_add(matched.start())..base.saturating_add(matched.end()),
+            );
+        }
+    }
+    found
+}
+
+/// A frontmatter property value, borrowed from the document.
+enum PropertyValue<'a> {
+    Metadata(&'a MetadataValue),
+    Text(&'a str),
+    List(&'a [String]),
+}
+
+fn property_value<'a>(document: &'a SearchDocument, name: &str) -> Option<PropertyValue<'a>> {
+    if name.eq_ignore_ascii_case("title") {
+        return document
+            .frontmatter
+            .title
+            .as_deref()
+            .map(PropertyValue::Text);
+    }
+    if name.eq_ignore_ascii_case("aliases") || name.eq_ignore_ascii_case("alias") {
+        let aliases = if document.frontmatter.aliases.is_empty() {
+            document.aliases.as_slice()
+        } else {
+            document.frontmatter.aliases.as_slice()
+        };
+        return (!aliases.is_empty()).then_some(PropertyValue::List(aliases));
+    }
+    if name.eq_ignore_ascii_case("tags") || name.eq_ignore_ascii_case("tag") {
+        let tags = if document.frontmatter.tags.is_empty() {
+            document.tags.as_slice()
+        } else {
+            document.frontmatter.tags.as_slice()
+        };
+        return (!tags.is_empty()).then_some(PropertyValue::List(tags));
+    }
+    document
+        .frontmatter
+        .metadata
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| PropertyValue::Metadata(value))
+}
+
+fn property_is_empty(value: &PropertyValue<'_>) -> bool {
+    match value {
+        PropertyValue::Text(text) => text.trim().is_empty(),
+        PropertyValue::List(items) => items.is_empty(),
+        PropertyValue::Metadata(metadata) => metadata_is_empty(metadata),
+    }
+}
+
+fn metadata_is_empty(value: &MetadataValue) -> bool {
+    match value {
+        MetadataValue::Null => true,
+        MetadataValue::String(text) => text.trim().is_empty(),
+        MetadataValue::Sequence(items) => items.is_empty(),
+        MetadataValue::Mapping(map) => map.is_empty(),
+        MetadataValue::Bool(_) | MetadataValue::Integer(_) | MetadataValue::Float(_) => false,
+    }
+}
+
+fn property_strings(value: &PropertyValue<'_>) -> Vec<String> {
+    match value {
+        PropertyValue::Text(text) => vec![(*text).to_owned()],
+        PropertyValue::List(items) => items.to_vec(),
+        PropertyValue::Metadata(metadata) => metadata_strings(metadata),
+    }
+}
+
+fn metadata_strings(value: &MetadataValue) -> Vec<String> {
+    match value {
+        MetadataValue::Null => vec![String::new()],
+        MetadataValue::Bool(flag) => vec![flag.to_string()],
+        MetadataValue::Integer(number) => vec![number.to_string()],
+        MetadataValue::Float(number) => vec![number.to_string()],
+        MetadataValue::String(text) => vec![text.clone()],
+        MetadataValue::Sequence(items) => items.iter().flat_map(metadata_strings).collect(),
+        MetadataValue::Mapping(map) => map.values().flat_map(metadata_strings).collect(),
+    }
+}
+
+fn compare_property(lhs: &str, rhs: &str) -> Option<PropertyCompare> {
+    let ordering = match (lhs.trim().parse::<f64>(), rhs.trim().parse::<f64>()) {
+        (Ok(left), Ok(right)) => left.partial_cmp(&right)?,
+        _ => lhs.trim().cmp(rhs.trim()),
+    };
+    match ordering {
+        std::cmp::Ordering::Greater => Some(PropertyCompare::Greater),
+        std::cmp::Ordering::Less => Some(PropertyCompare::Less),
+        std::cmp::Ordering::Equal => None,
+    }
+}
+
+/// The key as written on its own frontmatter line, so a property hit has a
+/// line to show and highlights the key, matching Obsidian's result rows.
+fn property_key_range(content: &str, name: &str) -> Option<Range<usize>> {
+    let split = crate::frontmatter::split_document(content);
+    let _ = split.frontmatter?;
+    let frontmatter_len = content.len().saturating_sub(split.body.len());
+    let frontmatter = content.get(..frontmatter_len)?;
+    let last = name.rsplit('.').next().unwrap_or(name);
+    let dotted = name.contains('.');
+    let mut at: usize = 0;
+    for line in frontmatter.split_inclusive('\n') {
+        let body_line = line.trim_end_matches(['\n', '\r']);
+        let trimmed = body_line.trim_start();
+        let lead = body_line.len().saturating_sub(trimmed.len());
+        if let Some(colon) = trimmed.find(':') {
+            let raw_key = trimmed.get(..colon)?.trim();
+            let key = raw_key.trim_matches('"');
+            let matches = if lead == 0 {
+                key.eq_ignore_ascii_case(name) || (dotted && key.eq_ignore_ascii_case(last))
+            } else {
+                dotted && key.eq_ignore_ascii_case(last)
+            };
+            if matches && let Some(key_at) = body_line.find(raw_key) {
+                let quote = usize::from(raw_key.starts_with('"'));
+                let start = at.saturating_add(key_at).saturating_add(quote);
+                let end = at
+                    .saturating_add(key_at)
+                    .saturating_add(raw_key.len())
+                    .saturating_sub(quote);
+                return Some(start..end);
+            }
+        }
+        at = at.saturating_add(line.len());
+    }
+    None
+}
+
+/// Highlights where a matched tag is written: inline `#tag` and `#tag/sub`,
+/// and the bare name on a frontmatter `tags:` line or its list items.
+fn tag_occurrences(tag: &str, text: &str, base: usize, out: &mut Vec<Range<usize>>) {
+    let tag = normalize_tag(tag);
+    if tag.is_empty() {
+        return;
+    }
+    let mut at = 0;
+    while let Some(relative) = text.get(at..).and_then(|rest| rest.find('#')) {
+        let hash = at.saturating_add(relative);
+        let previous = text
+            .get(..hash)
+            .and_then(|before| before.chars().next_back());
+        let boundary = previous.is_none_or(|character| {
+            !character.is_alphanumeric() && character != '_' && character != '/' && character != '#'
+        });
+        let candidate_start = hash.saturating_add(1);
+        let candidate_len = tag_candidate_len(text.get(candidate_start..).unwrap_or(""));
+        let candidate_end = candidate_start.saturating_add(candidate_len);
+        if boundary && let Some(candidate) = text.get(candidate_start..candidate_end) {
+            let lower = candidate.to_lowercase();
+            if lower == tag || lower.starts_with(&format!("{tag}/")) {
+                out.push(base.saturating_add(hash)..base.saturating_add(candidate_end));
+            }
+        }
+        at = hash.saturating_add(1);
+    }
+
+    let split = crate::frontmatter::split_document(text);
+    let Some(frontmatter) = split.frontmatter else {
+        return;
+    };
+    let mut line_at = 0;
+    for line in frontmatter.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let trimmed = body.trim_start();
+        if trimmed.starts_with("tags:") || trimmed.starts_with("tag:") || trimmed.starts_with("- ")
+        {
+            let mut search_at = 0;
+            while let Some(found) = body.get(search_at..).and_then(|rest| rest.find(&tag)) {
+                let start = search_at.saturating_add(found);
+                let before_ok = body
+                    .get(..start)
+                    .and_then(|prefix| prefix.chars().next_back())
+                    .is_none_or(|character| {
+                        !character.is_alphanumeric() && character != '_' && character != '/'
+                    });
+                let end = start.saturating_add(tag.len());
+                let full_end = end.saturating_add(tag_candidate_len(body.get(end..).unwrap_or("")));
+                let after_ok = body
+                    .get(full_end..)
+                    .and_then(|rest| rest.chars().next())
+                    .is_none_or(|character| {
+                        !character.is_alphanumeric() && character != '_' && character != '/'
+                    });
+                if before_ok && after_ok {
+                    let include_hash =
+                        start > 0 && body.as_bytes().get(start.saturating_sub(1)) == Some(&b'#');
+                    let shown_start = if include_hash {
+                        start.saturating_sub(1)
+                    } else {
+                        start
+                    };
+                    out.push(
+                        base.saturating_add(line_at).saturating_add(shown_start)
+                            ..base.saturating_add(line_at).saturating_add(full_end),
+                    );
+                }
+                search_at = start.saturating_add(1);
+            }
+        }
+        line_at = line_at.saturating_add(line.len());
+    }
+}
+
+fn tag_candidate_len(text: &str) -> usize {
+    text.char_indices()
+        .take_while(|(_, character)| {
+            character.is_alphanumeric() || matches!(character, '_' | '-' | '/')
+        })
+        .map(|(at, character)| at.saturating_add(character.len_utf8()))
+        .last()
+        .unwrap_or(0)
+}
+
+fn parse_structure(content: &str) -> Structure {
+    let split = crate::frontmatter::split_document(content);
+    let body_first_line = split.body_first_line;
+    let mut lines: Vec<(usize, &str, bool)> = Vec::new();
+    let mut at: usize = 0;
+    for (index, raw) in content.split_inclusive('\n').enumerate() {
+        let body = raw.trim_end_matches(['\n', '\r']);
+        let line_number = u32::try_from(index.saturating_add(1)).unwrap_or(u32::MAX);
+        lines.push((at, body, line_number >= body_first_line));
+        at = at.saturating_add(raw.len());
+    }
+
+    let mut sections = Vec::new();
+    let mut section_start = 0;
+    for (offset, body, in_body) in &lines {
+        if *in_body && is_heading(body) {
+            if *offset > section_start {
+                sections.push(section_start..*offset);
+            }
+            section_start = *offset;
+        }
+    }
+    sections.push(section_start..content.len());
+
+    let mut blocks = Vec::new();
+    let mut tasks = Vec::new();
+    let mut index = 0;
+    let mut fence: Option<char> = None;
+    while let Some(&(offset, body, in_body)) = lines.get(index) {
+        if !in_body {
+            index = index.saturating_add(1);
+            continue;
+        }
+        let trimmed = body.trim();
+        if fence.is_some() {
+            if is_fence_closer(trimmed, fence) {
+                fence = None;
+            }
+            index = index.saturating_add(1);
+            continue;
+        }
+        if let Some(marker) = fence_open(body) {
+            let start = offset;
+            let mut end = offset.saturating_add(body.len());
+            fence = Some(marker);
+            index = index.saturating_add(1);
+            while let Some(&(next_offset, next_body, next_in_body)) = lines.get(index) {
+                end = next_offset.saturating_add(next_body.len());
+                if next_in_body && is_fence_closer(next_body.trim(), fence) {
+                    fence = None;
+                    index = index.saturating_add(1);
+                    break;
+                }
+                index = index.saturating_add(1);
+            }
+            blocks.push(start..end);
+            continue;
+        }
+        if trimmed.is_empty() {
+            index = index.saturating_add(1);
+            continue;
+        }
+        if is_heading(body) {
+            blocks.push(offset..offset.saturating_add(body.len()));
+            index = index.saturating_add(1);
+            continue;
+        }
+        let start = offset;
+        let mut end = offset.saturating_add(body.len());
+        if let Some(task) = task_line(body, offset) {
+            tasks.push(task);
+        }
+        index = index.saturating_add(1);
+        while let Some(&(next_offset, next_body, next_in_body)) = lines.get(index) {
+            if !next_in_body
+                || next_body.trim().is_empty()
+                || fence_open(next_body).is_some()
+                || is_heading(next_body)
+            {
+                break;
+            }
+            end = next_offset.saturating_add(next_body.len());
+            if let Some(task) = task_line(next_body, next_offset) {
+                tasks.push(task);
+            }
+            index = index.saturating_add(1);
+        }
+        blocks.push(start..end);
+    }
+
+    Structure {
+        blocks,
+        sections,
+        tasks,
+    }
+}
+
+fn is_heading(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let hashes = trimmed
+        .chars()
+        .take_while(|character| *character == '#')
+        .count();
+    if hashes == 0 || hashes > 6 {
+        return false;
+    }
+    let rest = trimmed.get(hashes..).unwrap_or("");
+    rest.is_empty() || rest.starts_with([' ', '\t'])
+}
+
+fn fence_open(line: &str) -> Option<char> {
+    let trimmed = line.trim_start();
+    let marker = trimmed.chars().next()?;
+    if marker != '`' && marker != '~' {
+        return None;
+    }
+    let count = trimmed
+        .chars()
+        .take_while(|character| *character == marker)
+        .count();
+    (count >= 3).then_some(marker)
+}
+
+fn is_fence_closer(line: &str, fence: Option<char>) -> bool {
+    let Some(marker) = fence else {
+        return false;
+    };
+    let trimmed = line.trim();
+    let count = trimmed
+        .chars()
+        .take_while(|character| *character == marker)
+        .count();
+    count >= 3 && trimmed.chars().all(|character| character == marker)
+}
+
+fn task_line(line: &str, offset: usize) -> Option<TaskLine> {
+    let trimmed = line.trim_start();
+    let lead = line.len().saturating_sub(trimmed.len());
+    let rest = if let Some(after) = trimmed
+        .strip_prefix('-')
+        .or_else(|| trimmed.strip_prefix('*'))
+        .or_else(|| trimmed.strip_prefix('+'))
+    {
+        after.strip_prefix([' ', '\t'])?
+    } else {
+        let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        let after = trimmed.get(digits..)?.strip_prefix('.')?;
+        after.strip_prefix([' ', '\t'])?
+    };
+    let rest = rest.trim_start();
+    let after_open = rest.strip_prefix('[')?;
+    let mut chars = after_open.chars();
+    let state = chars.next()?;
+    let after_state = chars.as_str().strip_prefix(']')?;
+    if !after_state.is_empty() && !after_state.starts_with([' ', '\t']) {
+        return None;
+    }
+    Some(TaskLine {
+        range: offset.saturating_add(lead)..offset.saturating_add(line.len()),
+        done: state != ' ',
+    })
 }
 
 /// Normalizes a tag by dropping a leading `#` and trailing `/` and folding
@@ -1362,25 +2830,32 @@ fn ceil_byte(text: &str, mut at: usize) -> usize {
 ///
 /// Ranges are byte offsets into `text`. Each returned snippet has a few words
 /// of lead-in and an ellipsis when the line was cut, and its ranges are
-/// rewritten against the snippet. The line number is one-based.
+/// rewritten against the snippet. The line number is one-based. Every line
+/// also carries the non-blank lines directly above and below it, for the
+/// expandable ±1 line context in the Search pane.
 // Adapted from Scoria (MIT, (c) 2026 ragtux).
 #[must_use]
 pub fn match_lines(text: &str, ranges: &[Range<usize>]) -> Vec<MatchLine> {
-    let mut lines = Vec::new();
-    let mut line_start: usize = 0;
-    let mut line_number = 1_u32;
-    let mut range_index = 0;
-    for line in text.split_inclusive('\n') {
-        let line_end = line_start.saturating_add(line.len());
-        let body = line.trim_end_matches(['\n', '\r']);
+    let entries: Vec<(usize, usize, &str)> = {
+        let mut entries = Vec::new();
+        let mut at: usize = 0;
+        for raw in text.split_inclusive('\n') {
+            let body = raw.trim_end_matches(['\n', '\r']);
+            entries.push((at, raw.len(), body));
+            at = at.saturating_add(raw.len());
+        }
+        entries
+    };
 
+    let mut lines = Vec::new();
+    let mut range_index = 0;
+    for (index, &(line_start, raw_len, body)) in entries.iter().enumerate() {
+        let line_end = line_start.saturating_add(raw_len);
         let mut hits: Vec<Range<usize>> = Vec::new();
         while let Some(range) = ranges.get(range_index) {
             if range.start >= line_end {
                 break;
             }
-            // A stale range over changed text can fall off a boundary; widen
-            // it to the characters it covers rather than splitting one.
             let start = floor_byte(body, range.start.saturating_sub(line_start));
             let end = ceil_byte(body, range.end.saturating_sub(line_start));
             if end > start {
@@ -1402,9 +2877,6 @@ pub fn match_lines(text: &str, ranges: &[Range<usize>]) -> Vec<MatchLine> {
                     .char_indices()
                     .find(|(_, character)| character.is_whitespace())
             {
-                // Resume after the whitespace nearest the left edge. That
-                // whitespace may be wider than one byte (NBSP, thin space,
-                // ideographic space), so its own width moves the offset.
                 window_start = window_start
                     .saturating_add(at)
                     .saturating_add(whitespace.len_utf8());
@@ -1422,6 +2894,9 @@ pub fn match_lines(text: &str, ranges: &[Range<usize>]) -> Vec<MatchLine> {
             let mut line_snippet = String::with_capacity(prefix.len() + snippet.len());
             line_snippet.push_str(prefix);
             line_snippet.push_str(snippet);
+            let before = context_line(index.checked_sub(1).and_then(|at| entries.get(at)));
+            let after = context_line(entries.get(index.saturating_add(1)));
+            let line_number = u32::try_from(index.saturating_add(1)).unwrap_or(u32::MAX);
             lines.push(MatchLine {
                 line: line_number,
                 offset: line_start,
@@ -1435,16 +2910,22 @@ pub fn match_lines(text: &str, ranges: &[Range<usize>]) -> Vec<MatchLine> {
                         Some(start..end)
                     })
                     .collect(),
+                before,
+                after,
             });
         }
 
-        line_start = line_end;
-        line_number = line_number.saturating_add(1);
         if range_index >= ranges.len() {
             break;
         }
     }
     lines
+}
+
+fn context_line(entry: Option<&(usize, usize, &str)>) -> Option<String> {
+    let (_, _, body) = entry?;
+    let trimmed = body.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 #[cfg(test)]
@@ -1460,8 +2941,9 @@ pub fn match_lines(text: &str, ranges: &[Range<usize>]) -> Vec<MatchLine> {
 mod tests {
     use super::{
         FullTextQuery, MAX_SNIPPET_LINES, SearchDocument, SearchField, SearchIndex,
-        SwitcherCandidate, SwitcherKind, fuzzy_match, fuzzy_match_path, match_lines, rank_switcher,
-        simple_search, switcher_create_target,
+        SwitcherCandidate, SwitcherKind, explain_search, fuzzy_match, fuzzy_match_path,
+        match_lines, parse_search, rank_switcher, search_query_error, simple_search,
+        switcher_create_target,
     };
     use crate::index::CaseSensitivity;
     use crate::note::NoteId;
@@ -1809,6 +3291,211 @@ mod tests {
         let needle = text.find("needle").expect("needle in text");
         let lines = match_lines(&text, &[needle..needle + 6]);
         assert_eq!(&lines[0].snippet[lines[0].ranges[0].clone()], "needle");
+    }
+
+    fn frontmatter_document(path: &str, title: &str, content: &str) -> SearchDocument {
+        let yaml = content
+            .strip_prefix("---\n")
+            .and_then(|rest| rest.split_once("\n---\n"))
+            .map(|(yaml, _)| yaml)
+            .unwrap_or("");
+        let frontmatter = crate::frontmatter::parse_yaml(yaml).unwrap_or_default();
+        document(path, title, content).with_frontmatter(frontmatter)
+    }
+
+    #[test]
+    fn boolean_or_parentheses_and_precedence() {
+        let mut index = SearchIndex::new();
+        index.upsert(document("a.md", "Alpha", "apple apple"));
+        index.upsert(document("b.md", "Beta", "banana"));
+        index.upsert(document("c.md", "Gamma", "cherry"));
+
+        let ids = |query: &str| -> Vec<String> {
+            index
+                .search(&FullTextQuery::new(query))
+                .into_iter()
+                .map(|hit| hit.id.as_str().to_owned())
+                .collect()
+        };
+        assert_eq!(ids("apple OR cherry").len(), 2);
+        assert_eq!(ids("apple OR banana cherry").len(), 1);
+        assert_eq!(ids("(apple OR banana) cherry").len(), 0);
+        assert_eq!(ids("apple banana OR cherry").len(), 1);
+        assert!(
+            parse_search("a b OR c")
+                .explain()
+                .starts_with("Match any of\n  Match all of\n")
+        );
+        assert!(parse_search("   ").is_empty());
+        assert!(!parse_search("foo OR").is_empty());
+    }
+
+    #[test]
+    fn regex_flags_and_case_operators() {
+        let mut index = SearchIndex::new();
+        index.upsert(document("a.md", "Alpha", "2026-12-21\nMiXeD Case"));
+        index.upsert(document("b.md", "Beta", "plain"));
+
+        let hits = index.search(&FullTextQuery::new(r"/\d{4}-\d{2}-\d{2}/"));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, note_id("a.md"));
+        assert_eq!(
+            hits[0].lines[0].ranges.len(),
+            1,
+            "the regex match is highlighted"
+        );
+        assert_eq!(
+            index.search(&FullTextQuery::new(r"/\d{4}-\d{2}/i")).len(),
+            1
+        );
+        assert_eq!(
+            index.search(&FullTextQuery::new("match-case:mixed")).len(),
+            0
+        );
+        assert_eq!(
+            index.search(&FullTextQuery::new("match-case:MiXeD")).len(),
+            1
+        );
+        assert_eq!(
+            index.search(&FullTextQuery::new("ignore-case:MIXED")).len(),
+            1
+        );
+        assert!(search_query_error("/(/").is_some());
+        assert!(search_query_error("plain").is_none());
+    }
+
+    #[test]
+    fn scoped_operators_match_lines_blocks_sections_and_tasks() {
+        let content =
+            "# One\nquick fox\n- [ ] buy milk\n- [x] call Bob\n\n## Two\nquick again\nfox apart\n";
+        let mut index = SearchIndex::new();
+        index.upsert(document("note.md", "Note", content));
+        let matches = |query: &str| index.search(&FullTextQuery::new(query)).len();
+
+        assert_eq!(matches("line:(quick fox)"), 1);
+        assert_eq!(matches("line:(quick apart)"), 0);
+        assert_eq!(matches("block:(quick apart)"), 1);
+        assert_eq!(matches("section:(milk quick)"), 1);
+        assert_eq!(matches("section:(milk again)"), 0);
+        assert_eq!(matches("task:milk"), 1);
+        assert_eq!(matches("task-done:milk"), 0);
+        assert_eq!(matches("task-done:bob"), 1);
+        assert_eq!(matches("task-todo:bob"), 0);
+        assert_eq!(matches("-line:(quick fox)"), 0);
+    }
+
+    #[test]
+    fn property_queries_compare_booleans_empties_and_numbers() {
+        let content = "---\nstatus: Done\nrating: 7\nwhen: 2026-10-16\nlist: [a, b]\nempty:\ndone: true\n---\n# Heading\nbody\n";
+        let mut index = SearchIndex::new();
+        index.upsert(frontmatter_document("note.md", "Note", content));
+        index.upsert(document("plain.md", "Plain", "no frontmatter"));
+        let hits = |query: &str| index.search(&FullTextQuery::new(query));
+
+        assert_eq!(hits("[status]").len(), 1);
+        assert_eq!(hits("[\"Status\"]").len(), 1);
+        assert_eq!(hits("[missing]").len(), 0);
+        assert_eq!(hits("[status:done]").len(), 1);
+        assert_eq!(hits("[status:don]").len(), 1);
+        assert_eq!(hits("[list:b]").len(), 1);
+        assert_eq!(hits("[empty:null]").len(), 1);
+        assert_eq!(hits("[status:null]").len(), 0);
+        assert_eq!(hits("[rating:>5]").len(), 1);
+        assert_eq!(hits("[rating:<5]").len(), 0);
+        assert_eq!(hits("[when:>2026-01-01]").len(), 1);
+        assert_eq!(hits("[done:true]").len(), 1);
+        assert_eq!(hits("[done:false]").len(), 0);
+        assert_eq!(hits("[rating:true]").len(), 0);
+        let hit = hits("[status]").into_iter().next().expect("property hit");
+        assert_eq!(hit.matched_field, SearchField::Property);
+        assert!(hit.lines[0].snippet.contains("status"));
+    }
+
+    #[test]
+    fn tag_search_includes_child_tags_and_explains() {
+        let mut index = SearchIndex::new();
+        index.upsert(
+            document("tagged.md", "Tagged", "See #project/scoria here")
+                .with_tags(["project/scoria".to_owned()]),
+        );
+        let hits = index.search(&FullTextQuery::new("tag:#project"));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].matched_field, SearchField::Tag);
+        assert_eq!(hits[0].lines[0].snippet, "See #project/scoria here");
+
+        let tree = explain_search(r#"-file:draft (tag:#work OR "exact one") match-case:Case"#);
+        assert!(tree.contains("Excluding"));
+        assert!(tree.contains("Match any of"));
+        assert!(tree.contains("Match tag"));
+        assert!(tree.contains("Matches text: \"Case\""));
+    }
+
+    #[test]
+    fn canvas_text_cards_are_searched_card_by_card() {
+        let mut index = SearchIndex::new();
+        index.upsert(
+            SearchDocument::new(note_id("Board.canvas"), "Board.canvas", "Board.canvas", "")
+                .with_cards([
+                    "needle first\nsecond line".to_owned(),
+                    "needle two".to_owned(),
+                    "## Heading needle\n#cardtag".to_owned(),
+                ]),
+        );
+        index.upsert(
+            SearchDocument::new(
+                note_id("Needle board.canvas"),
+                "Needle board.canvas",
+                "Needle board.canvas",
+                "",
+            )
+            .with_cards(["nothing here".to_owned()]),
+        );
+        index.upsert(
+            SearchDocument::new(note_id("Empty.canvas"), "Empty.canvas", "Empty.canvas", "")
+                .with_canvas(),
+        );
+
+        let ids = |query: &str| -> Vec<String> {
+            index
+                .search(&FullTextQuery::new(query))
+                .into_iter()
+                .map(|hit| hit.id.as_str().to_owned())
+                .collect()
+        };
+        let hits = index.search(&FullTextQuery::new("needle"));
+        assert_eq!(hits.len(), 2);
+        assert!(
+            hits.iter()
+                .any(|hit| hit.id.as_str() == "Needle board.canvas")
+        );
+        let board = hits
+            .iter()
+            .find(|hit| hit.id.as_str() == "Board.canvas")
+            .expect("board result");
+        assert_eq!(board.lines.len(), MAX_SNIPPET_LINES);
+        assert!(ids("section:(heading needle)").contains(&"Board.canvas".to_owned()));
+        assert!(ids("tag:#cardtag").contains(&"Board.canvas".to_owned()));
+        assert_eq!(ids("needle two"), vec!["Board.canvas".to_owned()]);
+        assert_eq!(
+            ids("nothing -needle"),
+            vec!["Needle board.canvas".to_owned()]
+        );
+        assert!(ids("file:board two").contains(&"Board.canvas".to_owned()));
+        assert!(ids("-needle").contains(&"Empty.canvas".to_owned()));
+    }
+
+    #[test]
+    fn match_lines_carry_one_line_of_context_each_side() {
+        let text = "before line\nmatching line\nafter line\n\ntail";
+        let match_at = text.find("matching").expect("needle");
+        let lines = match_lines(text, &[match_at..match_at + 8]);
+        assert_eq!(lines[0].before.as_deref(), Some("before line"));
+        assert_eq!(lines[0].after.as_deref(), Some("after line"));
+
+        let tail_at = text.find("tail").expect("tail");
+        let lines = match_lines(text, &[tail_at..tail_at + 4]);
+        assert_eq!(lines[0].before, None);
+        assert_eq!(lines[0].after, None);
     }
 }
 

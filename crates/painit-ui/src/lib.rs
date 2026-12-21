@@ -594,6 +594,7 @@ mod tests {
         assert!(command_action("switcher:open").is_some());
         assert!(command_action("workspace:split-vertical").is_some());
         assert!(command_action("bookmarks:open").is_some());
+        assert!(command_action("bookmarks:bookmark-current-search").is_some());
         assert!(command_action("graph:open").is_some());
         assert!(command_action("file-explorer:focus").is_some());
         assert!(command_action("editor:toggle-bold").is_some());

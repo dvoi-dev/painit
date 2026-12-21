@@ -112,6 +112,19 @@ impl UiBackend for MemoryBackend {
             })
     }
 
+    fn read_attachment_text(
+        &self,
+        _root: &Path,
+        path: &str,
+    ) -> Result<Option<String>, BackendError> {
+        Ok(self
+            .attachments
+            .lock()
+            .unwrap()
+            .get(path)
+            .and_then(|bytes| String::from_utf8(bytes.clone()).ok()))
+    }
+
     fn write_note(
         &self,
         _root: &Path,

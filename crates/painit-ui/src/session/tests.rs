@@ -1048,3 +1048,40 @@ fn git_session_methods_validate_inputs_and_use_the_backend() {
         Err(SessionError::NoVault)
     ));
 }
+
+#[test]
+fn full_text_search_indexes_canvas_text_cards_and_frontmatter_properties() {
+    let backend = Arc::new(MemoryVaultBackend::default());
+    backend.insert(
+        "Status.md",
+        "---\nstatus: Done\npriority: 5\n---\nbody needle\n",
+        10,
+    );
+    backend.insert_attachment(
+        "Board.canvas",
+        r#"{"nodes":[{"id":"a","type":"text","x":0,"y":0,"width":120,"height":40,"text":"needle first"},{"id":"b","type":"text","x":0,"y":100,"width":120,"height":40,"text":"needle two"}]}"#,
+    );
+    let backend_dyn: Arc<dyn UiBackend> = backend.clone();
+    let snapshot = super::load_vault(backend_dyn.as_ref(), PathBuf::from("/memory-vault")).unwrap();
+    let mut session = Session::new(Arc::clone(&backend_dyn));
+    session.apply_snapshot(snapshot).unwrap();
+
+    let ids = |query: &str| -> Vec<String> {
+        session
+            .search_full_text(&painit_core::FullTextQuery::new(query))
+            .into_iter()
+            .map(|hit| hit.id.as_str().to_owned())
+            .collect()
+    };
+    assert_eq!(ids("[status:done]"), vec!["Status.md".to_owned()]);
+    assert_eq!(ids("[priority:>3]"), vec!["Status.md".to_owned()]);
+    assert_eq!(ids("[priority:>9]"), Vec::<String>::new());
+    let needle = ids("needle");
+    assert!(needle.contains(&"Status.md".to_owned()));
+    assert!(needle.contains(&"Board.canvas".to_owned()));
+    assert_eq!(ids("\"needle two\""), vec!["Board.canvas".to_owned()]);
+    assert_eq!(ids("first needle two"), Vec::<String>::new());
+    assert_eq!(ids("file:board two"), vec!["Board.canvas".to_owned()]);
+    let hits = session.search_full_text(&painit_core::FullTextQuery::new("tag:#project"));
+    assert_eq!(hits, Vec::new());
+}

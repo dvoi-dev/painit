@@ -225,6 +225,7 @@ impl WorkspaceView {
             CoreCommand::RenameActiveNote => self.open_rename_dialog(cx),
             CoreCommand::FocusFileTree => self.prepare_file_tree_focus(cx),
             CoreCommand::BookmarkActive => self.bookmark_active_note(cx),
+            CoreCommand::BookmarkSearch => self.bookmark_current_search(cx),
             CoreCommand::RemoveActiveBookmark => self.remove_active_bookmark(cx),
             CoreCommand::ShowBacklinks => {
                 self.show_note_pane(NotePane::Backlinks, cx);

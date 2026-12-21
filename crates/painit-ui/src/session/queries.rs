@@ -154,6 +154,11 @@ impl Session {
                     .map(NoteContent::as_str)
                     .or_else(|| loaded_bodies.get(note.path()).map(NoteContent::as_str))
                     .unwrap_or_default();
+                let frontmatter = painit_core::split_document(body)
+                    .frontmatter
+                    .map_or_else(painit_core::Frontmatter::default, |yaml| {
+                        painit_core::parse_yaml(yaml).unwrap_or_default()
+                    });
                 prepared.upsert(
                     SearchDocument::new(
                         note.id().clone(),
@@ -162,8 +167,37 @@ impl Session {
                         body,
                     )
                     .with_aliases(note.aliases().to_vec())
-                    .with_tags(note.tags().iter().cloned()),
+                    .with_tags(note.tags().iter().cloned())
+                    .with_frontmatter(frontmatter),
                 );
+            }
+            for attachment in context.index.attachments() {
+                if !attachment.ends_with(".canvas") {
+                    continue;
+                }
+                let Ok(id) = NoteId::new(attachment.to_owned()) else {
+                    continue;
+                };
+                let cards = self
+                    .backend
+                    .read_attachment_text(root, attachment)
+                    .ok()
+                    .flatten()
+                    .and_then(|text| painit_core::Canvas::from_json(&text).ok())
+                    .map_or_else(Vec::new, |canvas| {
+                        canvas
+                            .nodes
+                            .into_iter()
+                            .filter(|node| node.kind == painit_core::NodeType::Text)
+                            .filter_map(|node| node.text)
+                            .collect()
+                    });
+                let title = attachment
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(attachment)
+                    .to_owned();
+                prepared.upsert(SearchDocument::new(id, title, attachment, "").with_cards(cards));
             }
             let mut cache = context.search.borrow_mut();
             cache.index = prepared;

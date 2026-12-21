@@ -71,6 +71,7 @@ mod overlays;
 mod palette_actions;
 mod plugin_actions;
 mod popout_actions;
+mod search_actions;
 mod security;
 mod settings;
 mod shell;
@@ -98,6 +99,7 @@ use helpers::{
     restore_workspace_node, search_field_label, stamp_from, status_statistics_labels,
     step_list_selection, subpath_line, workspace_node_value,
 };
+use search_actions::{SearchLinkStyle, SearchListPrefix, SearchSortOrder, sort_search_results};
 
 /// Builds single-line input colors seated on the recessed lowest surface.
 pub(crate) fn single_line_input_colors(theme: &Theme) -> TextAreaColors {
@@ -770,6 +772,7 @@ enum Overlay {
     Diagnostics,
     EncryptedFiles,
     Composer(ComposerPrompt),
+    CopySearchResults,
 }
 
 /// Interactive state of a Note Composer prompt.
@@ -1031,6 +1034,7 @@ enum CoreCommand {
     RenameActiveNote,
     FocusFileTree,
     BookmarkActive,
+    BookmarkSearch,
     RemoveActiveBookmark,
     ShowBacklinks,
     ShowOutline,
@@ -1110,6 +1114,7 @@ fn core_command_for(command: &str) -> Option<CoreCommand> {
         "workspace:edit-file-title" => CoreCommand::RenameActiveNote,
         "file-explorer:focus" => CoreCommand::FocusFileTree,
         "bookmarks:bookmark-current-view" => CoreCommand::BookmarkActive,
+        "bookmarks:bookmark-current-search" => CoreCommand::BookmarkSearch,
         "bookmarks:unbookmark-current-view" => CoreCommand::RemoveActiveBookmark,
         "backlink:open" | "backlink:open-backlinks" => CoreCommand::ShowBacklinks,
         "outline:open" | "outline:open-for-current" => CoreCommand::ShowOutline,
@@ -1253,12 +1258,14 @@ struct SearchCacheKey {
     index: IndexCacheKey,
     query: String,
     tag_filter: Option<String>,
+    sort: SearchSortOrder,
 }
 
 #[derive(Debug, Default)]
 struct SearchCache {
     key: Option<SearchCacheKey>,
     hits: Vec<SearchResult>,
+    error: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -1370,6 +1377,14 @@ pub struct WorkspaceView {
     sidebar_tab: SidebarTab,
     search_query: String,
     tag_filter: Option<String>,
+    search_sort: SearchSortOrder,
+    search_explain: bool,
+    search_collapse_all: bool,
+    search_collapsed: HashSet<NoteId>,
+    search_extra_context: bool,
+    search_copy_show_path: bool,
+    search_copy_link: SearchLinkStyle,
+    search_copy_prefix: SearchListPrefix,
     palette_selection: usize,
     suggest_popover: SuggestPopover,
     slash_popover: SlashPopover,
@@ -1737,6 +1752,14 @@ impl WorkspaceView {
             sidebar_tab: SidebarTab::Files,
             search_query: String::new(),
             tag_filter: None,
+            search_sort: SearchSortOrder::default(),
+            search_explain: false,
+            search_collapse_all: false,
+            search_collapsed: HashSet::new(),
+            search_extra_context: false,
+            search_copy_show_path: false,
+            search_copy_link: SearchLinkStyle::default(),
+            search_copy_prefix: SearchListPrefix::default(),
             palette_selection: 0,
             suggest_popover: SuggestPopover::new(),
             slash_popover: SlashPopover::new(),

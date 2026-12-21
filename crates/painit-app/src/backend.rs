@@ -241,6 +241,10 @@ impl UiBackend for DesktopBackend {
             .map_err(platform_error)
     }
 
+    fn file_times(&self, root: &Path, path: &str) -> Option<(u64, u64)> {
+        painit_platform::file_times(root, path).ok().flatten()
+    }
+
     fn load_vault_settings(&self, root: &Path) -> VaultSettings {
         match painit_platform::load_vault_config(root) {
             Ok(config) => VaultSettings {
