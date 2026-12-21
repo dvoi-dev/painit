@@ -41,3 +41,6 @@ Desktop.ini
 
 # Local manual-test vault
 .extras/painit-test-vault/
+
+# Local reference checkout of Scoria (see docs/README.md)
+.temp/
