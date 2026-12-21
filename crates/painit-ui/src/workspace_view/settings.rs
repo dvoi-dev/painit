@@ -480,8 +480,8 @@ impl WorkspaceView {
         let commands: Vec<(String, String, Vec<String>, bool)> = self
             .session
             .commands()
-            .named()
-            .filter(|command| command.is_named())
+            .iter()
+            .filter(|command| command.is_named() || command.custom)
             .map(|command| {
                 let keys = command
                     .hotkeys
@@ -496,6 +496,42 @@ impl WorkspaceView {
                 )
             })
             .collect();
+        let customized = self
+            .session
+            .commands()
+            .iter()
+            .filter(|command| command.custom)
+            .count();
+        if customized > 0 {
+            let label = if customized == 1 {
+                "1 command customized".to_owned()
+            } else {
+                format!("{customized} commands customized")
+            };
+            list = list.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .pb(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.muted)
+                            .child(label),
+                    )
+                    .child(self.action_button(
+                        "hotkeys-reset-all",
+                        "Reset all",
+                        cx.listener(|this, _event, _window, cx| {
+                            this.reset_all_hotkeys(cx);
+                        }),
+                    )),
+            );
+        }
         for (index, (id, name, keys, custom)) in commands.into_iter().enumerate() {
             let recording = self
                 .hotkey_recording
@@ -534,9 +570,14 @@ impl WorkspaceView {
                         .into_any_element()
                 } else {
                     let mut badges = div().flex().flex_row().flex_wrap().gap(px(4.0));
-                    for key in keys {
+                    for (binding_index, key) in keys.into_iter().enumerate() {
+                        let remove_id = id.clone();
                         badges = badges.child(
                             div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.0))
                                 .px(px(6.0))
                                 .py(px(2.0))
                                 .rounded(px(RADIUS_S))
@@ -545,7 +586,26 @@ impl WorkspaceView {
                                 .border_color(theme.border)
                                 .text_size(px(11.0))
                                 .text_color(theme.foreground)
-                                .child(key),
+                                .child(key)
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "hotkey-remove-{id}-{binding_index}"
+                                        )))
+                                        .px(px(2.0))
+                                        .rounded(px(2.0))
+                                        .text_color(theme.muted)
+                                        .cursor_pointer()
+                                        .hover(|style| style.text_color(theme.danger))
+                                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                                            this.remove_hotkey_binding(
+                                                &remove_id,
+                                                binding_index,
+                                                cx,
+                                            );
+                                        }))
+                                        .child("×"),
+                                ),
                         );
                     }
                     badges.into_any_element()

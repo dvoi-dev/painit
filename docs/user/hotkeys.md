@@ -155,9 +155,14 @@ and the controls to change them:
 
 - **Edit** waits for a keystroke combination and replaces the command's
   bindings with it.
-- **Add** waits for a combination and adds it next to the existing bindings.
+- **Add** waits for a combination and adds it next to the existing bindings,
+  so one command can have several combinations.
+- **×** on a binding chip removes just that combination. When the remaining
+  bindings match the defaults, the command's override disappears.
 - **Reset** appears on commands that have an override and removes it, restoring
   the defaults.
+- **Reset all** appears above the list once any command is customized and
+  clears every override, restoring all defaults at once.
 
 While recording, press `Esc` to cancel, or `Backspace`/`Delete` to unbind the
 command. Keys are captured before any command binding runs, so pressing an

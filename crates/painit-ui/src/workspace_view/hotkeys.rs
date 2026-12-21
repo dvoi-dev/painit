@@ -93,6 +93,76 @@ impl WorkspaceView {
         self.apply_hotkey_edit(command_id, HotkeyEdit::Reset, cx);
     }
 
+    /// Removes one binding from a command, dropping the override when the
+    /// remaining bindings are the defaults again.
+    pub(super) fn remove_hotkey_binding(
+        &mut self,
+        command_id: &str,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change hotkeys".to_owned();
+            self.stop_hotkey_recording();
+            cx.notify();
+            return;
+        };
+        let Some((next, defaults, name)) =
+            self.session.commands().get(command_id).and_then(|command| {
+                if index >= command.hotkeys.len() {
+                    return None;
+                }
+                let mut next = command.hotkeys.clone();
+                next.remove(index);
+                Some((next, command.default_hotkeys.clone(), command.name.clone()))
+            })
+        else {
+            return;
+        };
+        if next == defaults {
+            settings.hotkeys.shift_remove(command_id);
+        } else {
+            settings.hotkeys.insert(command_id.to_owned(), next);
+        }
+        match self.session.update_vault_settings(settings) {
+            Ok(()) => {
+                crate::bind_vault_hotkeys(cx, Some(self.session.commands()));
+                self.status = format!("Hotkey removed: {name}");
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        self.stop_hotkey_recording();
+        self.pending_focus = Some(FocusTarget::Settings);
+        cx.notify();
+    }
+
+    /// Clears every override so all commands use their default bindings again.
+    pub(super) fn reset_all_hotkeys(&mut self, cx: &mut Context<Self>) {
+        let Some(mut settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change hotkeys".to_owned();
+            self.stop_hotkey_recording();
+            cx.notify();
+            return;
+        };
+        if settings.hotkeys.is_empty() {
+            self.status = "Hotkeys already use their defaults".to_owned();
+            self.stop_hotkey_recording();
+            cx.notify();
+            return;
+        }
+        settings.hotkeys.clear();
+        match self.session.update_vault_settings(settings) {
+            Ok(()) => {
+                crate::bind_vault_hotkeys(cx, Some(self.session.commands()));
+                self.status = "All hotkeys reset to default".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        self.stop_hotkey_recording();
+        self.pending_focus = Some(FocusTarget::Settings);
+        cx.notify();
+    }
+
     fn stop_hotkey_recording(&mut self) {
         self.hotkey_recording = None;
         self.hotkey_interceptor = None;
@@ -339,18 +409,205 @@ pub(crate) fn core_command_action_for(command: &str) -> Option<Box<dyn gpui::Act
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        HotkeyEdit, PlatformFamily, hotkey_after_edit, hotkey_from_keystroke, is_bindable_shortcut,
-        is_modifier_key, obsidian_key_name,
-    };
-    use gpui::Keystroke;
+    use std::sync::Arc;
+
+    use gpui::{Entity, Keystroke, TestAppContext, VisualTestContext};
     use painit_core::settings::Hotkey;
+
+    use super::{
+        HotkeyEdit, HotkeyRecordMode, PlatformFamily, hotkey_after_edit, hotkey_from_keystroke,
+        is_bindable_shortcut, is_modifier_key, obsidian_key_name,
+    };
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::{Overlay, SettingsTab, WorkspaceView};
+
+    const COMMAND: &str = "editor:save-file";
 
     fn key(modifiers: &[&str], key: &str) -> Hotkey {
         Hotkey {
             modifiers: modifiers.iter().map(|m| (*m).to_owned()).collect(),
             key: key.to_owned(),
         }
+    }
+
+    fn open_hotkey_settings(
+        cx: &mut TestAppContext,
+    ) -> (Entity<WorkspaceView>, &mut VisualTestContext) {
+        let (memory, session) =
+            session_with(&[("notes/alpha.md", "# Alpha\n")], VaultSettings::default());
+        let backend: Arc<dyn UiBackend> = memory;
+        cx.add_window_view(|_window, cx| {
+            let mut view = WorkspaceView::new(cx, backend);
+            view.session = session;
+            view.overlay = Overlay::Settings;
+            view.settings_tab = SettingsTab::Hotkeys;
+            view
+        })
+    }
+
+    fn record(
+        view: &Entity<WorkspaceView>,
+        visual: &mut VisualTestContext,
+        command_id: &str,
+        mode: HotkeyRecordMode,
+        keys: &str,
+    ) {
+        let command_id = command_id.to_owned();
+        visual.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.start_hotkey_recording(command_id, mode, window, cx);
+            });
+        });
+        visual.simulate_keystrokes(keys);
+    }
+
+    fn effective_bindings(
+        view: &Entity<WorkspaceView>,
+        visual: &VisualTestContext,
+        command_id: &str,
+    ) -> (Vec<Hotkey>, bool) {
+        view.read_with(visual, |view, _| {
+            let command = view
+                .session
+                .commands()
+                .get(command_id)
+                .expect("command is registered");
+            (command.hotkeys.clone(), command.custom)
+        })
+    }
+
+    #[gpui::test]
+    fn recording_adds_a_second_binding_and_reset_restores_defaults(cx: &mut TestAppContext) {
+        let (view, visual) = open_hotkey_settings(cx);
+        let (defaults, custom) = effective_bindings(&view, visual, COMMAND);
+        assert_eq!(defaults, vec![key(&["Mod"], "S")]);
+        assert!(!custom);
+
+        record(&view, visual, COMMAND, HotkeyRecordMode::Append, "alt-j");
+        let (bindings, custom) = effective_bindings(&view, visual, COMMAND);
+        assert_eq!(bindings, vec![key(&["Mod"], "S"), key(&["Alt"], "J")]);
+        assert!(custom);
+
+        record(
+            &view,
+            visual,
+            COMMAND,
+            HotkeyRecordMode::Append,
+            "ctrl-alt-k",
+        );
+        let (bindings, _) = effective_bindings(&view, visual, COMMAND);
+        assert_eq!(
+            bindings,
+            vec![
+                key(&["Mod"], "S"),
+                key(&["Alt"], "J"),
+                key(&["Mod", "Alt"], "K")
+            ]
+        );
+
+        view.update(visual, |view, cx| view.reset_hotkey(COMMAND, cx));
+        let (bindings, custom) = effective_bindings(&view, visual, COMMAND);
+        assert_eq!(bindings, defaults);
+        assert!(!custom);
+    }
+
+    #[gpui::test]
+    fn recording_replaces_every_binding(cx: &mut TestAppContext) {
+        let (view, visual) = open_hotkey_settings(cx);
+        record(&view, visual, COMMAND, HotkeyRecordMode::Append, "alt-j");
+        record(
+            &view,
+            visual,
+            COMMAND,
+            HotkeyRecordMode::Replace,
+            "ctrl-shift-f",
+        );
+        let (bindings, custom) = effective_bindings(&view, visual, COMMAND);
+        assert_eq!(bindings, vec![key(&["Mod", "Shift"], "F")]);
+        assert!(custom);
+    }
+
+    #[gpui::test]
+    fn escape_cancels_and_delete_unbinds(cx: &mut TestAppContext) {
+        let (view, visual) = open_hotkey_settings(cx);
+        record(&view, visual, COMMAND, HotkeyRecordMode::Replace, "ctrl-j");
+        record(&view, visual, COMMAND, HotkeyRecordMode::Replace, "escape");
+        let (bindings, _) = effective_bindings(&view, visual, COMMAND);
+        assert_eq!(bindings, vec![key(&["Mod"], "J")]);
+
+        record(&view, visual, COMMAND, HotkeyRecordMode::Replace, "delete");
+        let (bindings, custom) = effective_bindings(&view, visual, COMMAND);
+        assert_eq!(bindings, Vec::<Hotkey>::new());
+        assert!(custom);
+    }
+
+    #[gpui::test]
+    fn removing_one_binding_keeps_the_rest_and_drops_the_override_at_defaults(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, visual) = open_hotkey_settings(cx);
+        record(&view, visual, COMMAND, HotkeyRecordMode::Append, "alt-j");
+        record(
+            &view,
+            visual,
+            COMMAND,
+            HotkeyRecordMode::Append,
+            "ctrl-alt-k",
+        );
+
+        view.update(visual, |view, cx| {
+            view.remove_hotkey_binding(COMMAND, 1, cx);
+        });
+        let (bindings, custom) = effective_bindings(&view, visual, COMMAND);
+        assert_eq!(
+            bindings,
+            vec![key(&["Mod"], "S"), key(&["Mod", "Alt"], "K")]
+        );
+        assert!(custom);
+
+        view.update(visual, |view, cx| {
+            view.remove_hotkey_binding(COMMAND, 1, cx);
+        });
+        let (bindings, custom) = effective_bindings(&view, visual, COMMAND);
+        assert_eq!(bindings, vec![key(&["Mod"], "S")]);
+        assert!(!custom);
+
+        // Removing the default binding leaves the command unbound.
+        view.update(visual, |view, cx| {
+            view.remove_hotkey_binding(COMMAND, 0, cx);
+        });
+        let (bindings, custom) = effective_bindings(&view, visual, COMMAND);
+        assert_eq!(bindings, Vec::<Hotkey>::new());
+        assert!(custom);
+    }
+
+    #[gpui::test]
+    fn reset_all_restores_every_command(cx: &mut TestAppContext) {
+        let (view, visual) = open_hotkey_settings(cx);
+        record(&view, visual, COMMAND, HotkeyRecordMode::Append, "alt-j");
+        record(
+            &view,
+            visual,
+            "editor:toggle-bold",
+            HotkeyRecordMode::Replace,
+            "ctrl-shift-b",
+        );
+        assert!(effective_bindings(&view, visual, COMMAND).1);
+        assert!(effective_bindings(&view, visual, "editor:toggle-bold").1);
+
+        view.update(visual, WorkspaceView::reset_all_hotkeys);
+        let (save, custom) = effective_bindings(&view, visual, COMMAND);
+        assert_eq!(save, vec![key(&["Mod"], "S")]);
+        assert!(!custom);
+        let (bold, custom) = effective_bindings(&view, visual, "editor:toggle-bold");
+        assert_eq!(bold, vec![key(&["Mod"], "B")]);
+        assert!(!custom);
+        assert!(view.read_with(visual, |view, _| {
+            view.session
+                .vault_settings()
+                .is_some_and(|settings| settings.hotkeys.is_empty())
+        }));
     }
 
     #[test]
