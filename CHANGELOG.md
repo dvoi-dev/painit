@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-22
+
 ### Added
 
 - The Outline pane's **Auto-scroll** toggle scrolls the heading list to follow the section the caret is in ([user guide](docs/user/search-and-commands.md#sidebar-panes)).
+- ui: add outline auto-scroll toggle (c1a5195)
 
 ## [0.13.0] - 2026-12-21
 
