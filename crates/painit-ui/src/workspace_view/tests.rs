@@ -940,6 +940,38 @@ fn outline_rows_follow_folds_and_the_active_line() {
     assert!(rows.iter().all(|row| !row.foldable && !row.folded));
 }
 
+#[test]
+fn outline_filter_keeps_matching_rows() {
+    use super::helpers::{OutlineFold, filter_outline_rows};
+
+    let entry = |level, line, text: &str| super::OutlineEntry {
+        level,
+        text: text.to_owned(),
+        line,
+    };
+    let outline = [
+        entry(1, 1, "Intro"),
+        entry(2, 2, "Deep Dive"),
+        entry(1, 5, "Summary"),
+    ];
+    let rows = super::helpers::visible_outline_rows(&outline, |_| OutlineFold::Expanded);
+    let filtered = filter_outline_rows(rows, "  DEEP ");
+    assert_eq!(
+        filtered
+            .iter()
+            .map(|row| row.entry.line)
+            .collect::<Vec<_>>(),
+        [2]
+    );
+    assert_eq!(filtered.first().map(|row| row.depth), Some(1));
+
+    let rows = super::helpers::visible_outline_rows(&outline, |_| OutlineFold::Expanded);
+    assert_eq!(filter_outline_rows(rows, "  ").len(), 3);
+
+    let rows = super::helpers::visible_outline_rows(&outline, |_| OutlineFold::Expanded);
+    assert!(filter_outline_rows(rows, "missing").is_empty());
+}
+
 #[gpui::test]
 fn outline_auto_scroll_toggle_defaults_on_and_flips(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext as _;
@@ -960,6 +992,41 @@ fn outline_auto_scroll_toggle_defaults_on_and_flips(cx: &mut gpui::TestAppContex
     view.read_with(cx, |view, _| assert!(!view.outline_auto_scroll));
     view.update(cx, WorkspaceView::toggle_outline_auto_scroll);
     view.read_with(cx, |view, _| assert!(view.outline_auto_scroll));
+}
+
+#[gpui::test]
+fn outline_filter_state_persists(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::{NotePane, WorkspaceView};
+
+    let (memory, mut session) = session_with(&[("note.md", "# Note\n")], VaultSettings::default());
+    let note = NoteId::new("note.md").expect("note id");
+    let _tab = session.open_note(note).expect("open note");
+    let backend: std::sync::Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.show_note_pane(NotePane::Outline, cx);
+        view.outline_show_search = true;
+        view.outline_filter = "note".to_owned();
+    });
+    view.update(cx, WorkspaceView::save_workspace_state);
+    view.read_with(cx, |view, _cx| {
+        let workspace = view
+            .session
+            .vault_settings()
+            .and_then(|settings| settings.workspace.as_ref())
+            .expect("workspace state");
+        let pane = workspace.pane("outline").expect("outline pane");
+        assert_eq!(pane.show_search, Some(true));
+        assert_eq!(pane.search_query.as_deref(), Some("note"));
+    });
 }
 
 #[gpui::test]

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The Outline pane's **Filter** chip shows a search field that narrows the heading list to titles containing the query (case-insensitive); the field's open state and query are saved per vault in `.painit/workspace.json` ([user guide](docs/user/search-and-commands.md#sidebar-panes)).
+
 ## [0.15.0] - 2026-12-22
 
 ### Added

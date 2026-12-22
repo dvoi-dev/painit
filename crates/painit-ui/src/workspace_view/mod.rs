@@ -1605,6 +1605,7 @@ pub struct WorkspaceView {
     welcome_input: Entity<TextArea>,
     search_input: Entity<TextArea>,
     backlink_filter_input: Entity<TextArea>,
+    outline_filter_input: Entity<TextArea>,
     property_input: Entity<TextArea>,
     vault_replace_input: Entity<TextArea>,
     palette_input: Entity<TextArea>,
@@ -1635,6 +1636,10 @@ pub struct WorkspaceView {
     active_heading: Option<u32>,
     /// Whether the outline pane scrolls the caret's heading into view.
     outline_auto_scroll: bool,
+    /// Whether the Outline pane's search filter field is on screen.
+    outline_show_search: bool,
+    /// The text in the Outline pane's search filter field.
+    outline_filter: String,
     /// Scroll position of the outline pane list.
     outline_scroll: gpui::ScrollHandle,
     sidebar_tab: SidebarTab,
@@ -1950,6 +1955,12 @@ impl WorkspaceView {
             area.set_key_context("SearchInput");
             area
         });
+        let outline_filter_input = cx.new(|cx| {
+            let mut area =
+                TextArea::new(cx, InputMode::SingleLine, "Filter outline…", input_colors);
+            area.set_key_context("SearchInput");
+            area
+        });
         let property_input = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::SingleLine, "Value", input_colors);
             area.set_key_context("DialogInput");
@@ -2044,6 +2055,19 @@ impl WorkspaceView {
             },
         ));
         subscriptions.push(cx.subscribe(
+            &outline_filter_input,
+            |this: &mut Self, entity, event: &TextAreaEvent, cx| {
+                if let TextAreaEvent::Changed { .. } = event {
+                    let content = entity.read(cx).content().to_owned();
+                    if this.outline_filter != content {
+                        this.outline_filter = content;
+                        this.schedule_workspace_state_save(cx);
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
             &property_input,
             |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
                 if let TextAreaEvent::Submitted { content } = event {
@@ -2113,6 +2137,7 @@ impl WorkspaceView {
             welcome_input,
             search_input,
             backlink_filter_input,
+            outline_filter_input,
             property_input,
             vault_replace_input,
             palette_input,
@@ -2137,6 +2162,8 @@ impl WorkspaceView {
             workspace_state_save_task: None,
             active_heading: None,
             outline_auto_scroll: true,
+            outline_show_search: false,
+            outline_filter: String::new(),
             outline_scroll: gpui::ScrollHandle::new(),
             sidebar_tab: SidebarTab::Files,
             search_query: String::new(),

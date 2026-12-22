@@ -146,7 +146,10 @@ The left sidebar switches between **Files**, **Search**, **Tags**, and
 active note:
 
 - **Outline** lists the headings, highlights the section the caret is in, and
-  jumps to a heading on click. The **Auto-scroll** toggle in its header scrolls
+  jumps to a heading on click. The **Filter** chip shows a search field that
+  narrows the list to headings whose title contains the query
+  (case-insensitive), and remembers its open state and query per vault. The
+  **Auto-scroll** toggle in its header scrolls
   the list to follow the caret's heading. The **Collapse all** and **Expand all**
   buttons next to it fold or unfold every heading section, leaving list folds
   untouched. Click a heading's chevron to fold or unfold its sections (the

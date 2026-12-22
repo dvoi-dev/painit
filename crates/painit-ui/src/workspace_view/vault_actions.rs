@@ -361,7 +361,7 @@ impl WorkspaceView {
         );
     }
 
-    /// Restores the persisted Backlinks pane and in-document block state.
+    /// Restores the persisted Backlinks and Outline pane state, and in-document block state.
     fn load_pane_state(
         &mut self,
         workspace: Option<&painit_core::settings::WorkspaceConfig>,
@@ -393,6 +393,14 @@ impl WorkspaceView {
         }
         let query = self.backlink_state.search_query.clone();
         self.backlink_filter_input
+            .update(cx, |input, cx| input.load_content(query, cx));
+        let outline = workspace.and_then(|workspace| workspace.pane("outline"));
+        self.outline_show_search = outline.and_then(|state| state.show_search).unwrap_or(false);
+        self.outline_filter = outline
+            .and_then(|state| state.search_query.clone())
+            .unwrap_or_default();
+        let query = self.outline_filter.clone();
+        self.outline_filter_input
             .update(cx, |input, cx| input.load_content(query, cx));
         self.backlink_selection = None;
         self.property_edit = None;
@@ -915,6 +923,7 @@ impl WorkspaceView {
             self.find_input.clone(),
             self.replace_input.clone(),
             self.backlink_filter_input.clone(),
+            self.outline_filter_input.clone(),
             self.property_input.clone(),
         ] {
             input.update(cx, |area, cx| area.set_colors(input_colors, cx));

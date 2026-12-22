@@ -1,4 +1,4 @@
-use super::helpers::{OutlineFold, natural_cmp, visible_outline_rows};
+use super::helpers::{OutlineFold, filter_outline_rows, natural_cmp, visible_outline_rows};
 use super::*;
 
 /// A heading being dragged in the outline pane.
@@ -282,7 +282,7 @@ impl WorkspaceView {
         }));
     }
 
-    /// Writes the Backlinks pane and in-document block state to the vault.
+    /// Writes the Backlinks, Outline pane, and in-document block state to the vault.
     pub(super) fn save_workspace_state(&mut self, cx: &mut Context<Self>) {
         let Some(mut workspace) = self
             .session
@@ -292,6 +292,12 @@ impl WorkspaceView {
             return;
         };
         workspace.set_pane("backlinks", self.backlink_state.to_config());
+        let outline = painit_core::settings::PaneState {
+            show_search: Some(self.outline_show_search),
+            search_query: Some(self.outline_filter.clone()),
+            ..Default::default()
+        };
+        workspace.set_pane("outline", outline);
         workspace
             .panes
             .retain(|key, _| !key.starts_with("document:"));
@@ -362,6 +368,28 @@ impl WorkspaceView {
     /// The trimmed, lowercased Backlinks pane filter.
     fn backlink_query(&self) -> String {
         self.backlink_state.search_query.trim().to_lowercase()
+    }
+
+    /// Shows or hides the Outline pane's search filter.
+    pub(super) fn toggle_outline_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.outline_show_search = !self.outline_show_search;
+        if self.outline_show_search {
+            let handle = self.outline_filter_input.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        }
+        self.schedule_workspace_state_save(cx);
+        cx.notify();
+    }
+
+    /// Empties the Outline pane's filter while keeping its field focused.
+    pub(super) fn clear_outline_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.outline_filter_input
+            .update(cx, |input, cx| input.load_content("", cx));
+        self.outline_filter.clear();
+        let handle = self.outline_filter_input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        self.schedule_workspace_state_save(cx);
+        cx.notify();
     }
 
     pub(super) fn render_right_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -483,6 +511,14 @@ impl WorkspaceView {
                     .flex_row()
                     .items_center()
                     .gap(px(4.0))
+                    .child(self.pane_chip(
+                        "outline-filter",
+                        "Filter",
+                        self.outline_show_search,
+                        cx.listener(|this, _event, window, cx| {
+                            this.toggle_outline_search(window, cx);
+                        }),
+                    ))
                     .child(self.outline_auto_scroll_toggle(cx))
                     .child(self.explorer_icon_button(
                         "outline-collapse-all",
@@ -502,8 +538,13 @@ impl WorkspaceView {
                     ))
             }))
             .children((pane == NotePane::Backlinks).then(|| self.backlink_pane_controls(cx)));
-        let filter = (pane == NotePane::Backlinks && self.backlink_state.show_search)
-            .then(|| self.render_backlink_filter(cx));
+        let filter = if pane == NotePane::Backlinks && self.backlink_state.show_search {
+            Some(self.render_backlink_filter(cx))
+        } else if pane == NotePane::Outline && self.outline_show_search {
+            Some(self.render_outline_filter(cx))
+        } else {
+            None
+        };
         div()
             .relative()
             .flex()
@@ -1194,6 +1235,45 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// The Outline pane's in-pane search filter field.
+    fn render_outline_filter(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let has_query = !self.outline_filter.is_empty();
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .px(px(8.0))
+            .py(px(6.0))
+            .border_b_1()
+            .border_color(theme.divider)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(self.recessed_input_well(self.outline_filter_input.clone())),
+            )
+            .when(has_query, |row| {
+                row.child(
+                    div()
+                        .id("outline-filter-clear")
+                        .size(px(22.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(RADIUS_S))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.hover))
+                        .on_click(cx.listener(|this, _event, window, cx| {
+                            this.clear_outline_filter(window, cx);
+                        }))
+                        .child(icon(IconName::X, 12.0, theme.muted)),
+                )
+            })
+            .into_any_element()
+    }
+
     pub(super) fn render_footnotes(&self, cx: &mut Context<Self>) -> (Option<usize>, AnyElement) {
         let theme = self.theme;
         let entries = self.sidebar_cache.footnotes.entries.as_slice();
@@ -1321,6 +1401,13 @@ impl WorkspaceView {
                 OutlineFold::Expanded
             }
         });
+        let rows = filter_outline_rows(rows, &self.outline_filter);
+        if rows.is_empty() {
+            return (
+                None,
+                self.empty_note_pane(IconName::List, "No matching headings"),
+            );
+        }
         let visible_count = rows.len();
         if self.outline_auto_scroll
             && let Some(index) = self

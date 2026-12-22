@@ -189,6 +189,20 @@ pub(super) fn visible_outline_rows(
     rows
 }
 
+/// Keeps the outline rows whose heading text contains the trimmed, lowercased `query`.
+pub(super) fn filter_outline_rows<'a>(
+    rows: Vec<OutlineRow<'a>>,
+    query: &str,
+) -> Vec<OutlineRow<'a>> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return rows;
+    }
+    rows.into_iter()
+        .filter(|row| row.entry.text.to_lowercase().contains(&query))
+        .collect()
+}
+
 /// The line of the last outline entry at or above a one-based source line.
 pub(super) fn heading_at_line(outline: &[OutlineEntry], line: u32) -> Option<u32> {
     outline
