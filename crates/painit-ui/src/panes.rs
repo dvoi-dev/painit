@@ -241,13 +241,17 @@ fn inside_link_on_line(line: &str, at: usize) -> bool {
 /// One unlinked mention with the line it sits on, ready to render.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MentionMatch {
-    /// The line, trimmed.
+    /// The context shown, trimmed: the line, or with more context the lines
+    /// either side joined by newlines.
     pub text: String,
     /// The matched name's range inside `text`.
     pub ranges: Vec<Range<usize>>,
     /// Byte offset in the source note to reveal on click.
     pub offset: usize,
-    /// For outgoing mentions, the note the name belongs to.
+    /// The matched name's byte range in the source note.
+    pub source_range: Range<usize>,
+    /// The note the mention names. Incoming mentions name the target note;
+    /// outgoing mentions name the note the source mentions.
     pub target: Option<NoteId>,
 }
 
@@ -276,6 +280,21 @@ pub struct MentionSection {
 /// Finds unlinked mentions of `target` in every other note.
 #[must_use]
 pub fn unlinked_incoming(index: &VaultIndex, target: &NoteId) -> MentionSection {
+    unlinked_incoming_with_context(index, target, false)
+}
+
+/// Finds unlinked mentions of `target`, optionally including the non-blank
+/// lines directly above and below each match.
+#[must_use]
+#[allow(
+    clippy::fn_params_excessive_bools,
+    reason = "One flag selects the wider context without a wrapper type"
+)]
+pub fn unlinked_incoming_with_context(
+    index: &VaultIndex,
+    target: &NoteId,
+    extra: bool,
+) -> MentionSection {
     let finder = MentionFinder::for_target(index, target);
     let mut groups: Vec<MentionGroup> = Vec::new();
     let mut count = 0_usize;
@@ -292,7 +311,12 @@ pub fn unlinked_incoming(index: &VaultIndex, target: &NoteId) -> MentionSection 
             if count >= MAX_MENTIONS {
                 break;
             }
-            matches.push(mention_match(content, mention.range, None));
+            matches.push(mention_match(
+                content,
+                mention.range,
+                Some(target.clone()),
+                extra,
+            ));
             count = count.saturating_add(1);
         }
         if !matches.is_empty() {
@@ -314,6 +338,21 @@ pub fn unlinked_incoming(index: &VaultIndex, target: &NoteId) -> MentionSection 
 /// Finds names in `source` that point at other notes but are not linked.
 #[must_use]
 pub fn unlinked_outgoing(index: &VaultIndex, source: &NoteId) -> Vec<MentionMatch> {
+    unlinked_outgoing_with_context(index, source, false)
+}
+
+/// Finds unlinked outgoing mentions, optionally including the non-blank lines
+/// directly above and below each match.
+#[must_use]
+#[allow(
+    clippy::fn_params_excessive_bools,
+    reason = "One flag selects the wider context without a wrapper type"
+)]
+pub fn unlinked_outgoing_with_context(
+    index: &VaultIndex,
+    source: &NoteId,
+    extra: bool,
+) -> Vec<MentionMatch> {
     let Some(note) = index.note(source) else {
         return Vec::new();
     };
@@ -326,40 +365,172 @@ pub fn unlinked_outgoing(index: &VaultIndex, source: &NoteId) -> Vec<MentionMatc
         .into_iter()
         .filter(|mention| &mention.note != source)
         .take(MAX_MENTIONS)
-        .map(|mention| mention_match(content, mention.range, Some(mention.note)))
+        .map(|mention| mention_match(content, mention.range, Some(mention.note), extra))
         .collect();
     matches.sort_by_key(|mention| mention.offset);
     matches
 }
 
 /// Builds a renderable mention from a source range.
-fn mention_match(text: &str, range: Range<usize>, target: Option<NoteId>) -> MentionMatch {
-    let line_start = text
-        .get(..range.start)
-        .and_then(|before| before.rfind('\n'))
-        .map_or(0, |ix| ix + 1);
-    let line_end = text
-        .get(range.end..)
-        .and_then(|after| after.find('\n'))
-        .map_or(text.len(), |ix| range.end.saturating_add(ix));
-    let line = text.get(line_start..line_end).unwrap_or_default();
-    let trimmed = line.trim();
-    let trim_start = line.len().saturating_sub(line.trim_start().len());
-    let start = range
-        .start
-        .saturating_sub(line_start)
-        .saturating_sub(trim_start);
-    let end = range
-        .end
-        .saturating_sub(line_start)
-        .saturating_sub(trim_start);
-    let start = start.min(trimmed.len());
-    let end = end.min(trimmed.len()).max(start);
+#[allow(
+    clippy::fn_params_excessive_bools,
+    reason = "One flag selects the wider context without a wrapper type"
+)]
+fn mention_match(
+    text: &str,
+    range: Range<usize>,
+    target: Option<NoteId>,
+    extra: bool,
+) -> MentionMatch {
+    let (snippet, mapped) = context_text(text, range.clone(), extra);
     MentionMatch {
-        text: trimmed.to_owned(),
-        ranges: std::iter::once(start..end).collect(),
+        text: snippet,
+        ranges: std::iter::once(mapped).collect(),
         offset: range.start,
+        source_range: range,
         target,
+    }
+}
+
+/// Returns the trimmed context around `range` in `text`: its line, or with
+/// `extra` also the non-blank line directly above and below. The second value
+/// is `range` moved into the returned text.
+#[must_use]
+#[allow(
+    clippy::fn_params_excessive_bools,
+    reason = "One flag selects the wider context without a wrapper type"
+)]
+pub fn context_text(text: &str, range: Range<usize>, extra: bool) -> (String, Range<usize>) {
+    let len = text.len();
+    let clamp = |at: usize| {
+        let mut at = at.min(len);
+        while at > 0 && !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    };
+    let range = clamp(range.start)..clamp(range.end.max(range.start));
+    let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |ix| ix + 1);
+    let line_end = |at: usize| text[at..].find('\n').map_or(len, |ix| at + ix);
+    let mut start = line_start(range.start);
+    let mut end = line_end(range.end);
+    if extra {
+        if start > 0 {
+            let before = line_start(start.saturating_sub(1));
+            if !text[before..start].trim().is_empty() {
+                start = before;
+            }
+        }
+        if end < len {
+            let after = line_end((end + 1).min(len));
+            if !text[end..after].trim().is_empty() {
+                end = after;
+            }
+        }
+    }
+    let mut out = String::new();
+    let mut mapped = 0..0;
+    let mut at = start;
+    let slice = text.get(start..end).unwrap_or_default();
+    for (index, line) in slice.split('\n').enumerate() {
+        let body = line.trim_end_matches('\r');
+        let lead = body.len() - body.trim_start().len();
+        let trimmed = body.trim();
+        if index > 0 {
+            out.push('\n');
+        }
+        let base = out.len();
+        let map = |point: usize| base + point.saturating_sub(at + lead).min(trimmed.len());
+        if range.start >= at && range.start <= at + line.len() {
+            mapped.start = map(range.start);
+        }
+        if range.end >= at && range.end <= at + line.len() {
+            mapped.end = map(range.end);
+        }
+        out.push_str(trimmed);
+        at = at.saturating_add(line.len()).saturating_add(1);
+    }
+    if mapped.end < mapped.start {
+        mapped.end = mapped.start;
+    }
+    (out, mapped)
+}
+
+/// Returns the trimmed line `line` (one-based) of `text`, with the non-blank
+/// lines directly above and below it when `extra` is true.
+#[must_use]
+#[allow(
+    clippy::fn_params_excessive_bools,
+    reason = "One flag selects the wider context without a wrapper type"
+)]
+pub fn line_context(text: &str, line: u32, extra: bool) -> Option<String> {
+    let target = usize::try_from(line.saturating_sub(1)).ok()?;
+    let lines: Vec<&str> = text
+        .split('\n')
+        .map(|line| line.trim_end_matches('\r'))
+        .collect();
+    let body = *lines.get(target)?;
+    if !extra {
+        return Some(body.trim().to_owned());
+    }
+    let start = if target > 0
+        && lines
+            .get(target - 1)
+            .is_some_and(|line| !line.trim().is_empty())
+    {
+        target - 1
+    } else {
+        target
+    };
+    let end = if lines
+        .get(target + 1)
+        .is_some_and(|line| !line.trim().is_empty())
+    {
+        target + 1
+    } else {
+        target
+    };
+    let context = lines.get(start..=end)?;
+    Some(
+        context
+            .iter()
+            .map(|line| line.trim())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// Returns the link the Link button writes over an unlinked mention: the
+/// target in the vault's link format, keeping the mentioned text as the alias
+/// when it differs from the path part.
+#[must_use]
+#[allow(
+    clippy::fn_params_excessive_bools,
+    reason = "One flag selects Markdown or wikilink output"
+)]
+pub fn link_for_mention(
+    index: &VaultIndex,
+    target: &NoteId,
+    source: &NoteId,
+    mentioned: &str,
+    format: painit_core::suggest::LinkFormat,
+    markdown_links: bool,
+) -> Option<String> {
+    let target_note = index.note(target)?;
+    let source_note = index.note(source)?;
+    let path = painit_core::suggest::links::link_path(
+        index,
+        target_note.path().as_str(),
+        source_note.path(),
+        format,
+    );
+    if markdown_links {
+        let dest = format!("{path}.md");
+        Some(format!("[{mentioned}]({})", dest.replace(' ', "%20")))
+    } else if path == mentioned {
+        Some(format!("[[{path}]]"))
+    } else {
+        Some(format!("[[{path}|{mentioned}]]"))
     }
 }
 
@@ -465,7 +636,8 @@ fn metadata_text(value: &MetadataValue) -> String {
 }
 
 /// Returns the gutter label for a metadata value.
-const fn metadata_kind(value: &MetadataValue) -> &'static str {
+#[must_use]
+pub const fn metadata_kind(value: &MetadataValue) -> &'static str {
     match value {
         MetadataValue::Null => "empty",
         MetadataValue::Bool(_) => "bool",
@@ -474,6 +646,80 @@ const fn metadata_kind(value: &MetadataValue) -> &'static str {
         MetadataValue::Sequence(_) => "list",
         MetadataValue::Mapping(_) => "object",
     }
+}
+
+/// One property key used across the vault, as the All properties pane lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultPropertyEntry {
+    /// The key in lowercase, merging different casings.
+    pub key: String,
+    /// Notes whose frontmatter carries the key.
+    pub count: usize,
+    /// The key's inferred type label.
+    pub kind: &'static str,
+}
+
+/// Aggregates every frontmatter property key in the vault, merging casings,
+/// with the number of notes using it and its inferred type. Entries sort by
+/// frequency high to low, then key case-insensitively.
+#[must_use]
+pub fn all_properties(index: &VaultIndex) -> Vec<VaultPropertyEntry> {
+    let mut rows: Vec<(String, VaultPropertyEntry)> = Vec::new();
+    let mut at: BTreeMap<String, usize> = BTreeMap::new();
+    let mut insert = |key: &str, kind: &'static str| {
+        let lowered = key.to_lowercase();
+        match at.get(&lowered) {
+            Some(&position) => {
+                if let Some((_, entry)) = rows.get_mut(position) {
+                    entry.count = entry.count.saturating_add(1);
+                }
+            }
+            None => {
+                at.insert(lowered, rows.len());
+                rows.push((
+                    key.to_lowercase(),
+                    VaultPropertyEntry {
+                        key: key.to_owned(),
+                        count: 1,
+                        kind,
+                    },
+                ));
+            }
+        }
+    };
+    for note in index.notes() {
+        let Some(content) = note.content().map(NoteContent::as_str) else {
+            continue;
+        };
+        let split = painit_core::split_document(content);
+        let Some(yaml) = split.frontmatter else {
+            continue;
+        };
+        let Ok(frontmatter) = painit_core::parse_yaml(yaml) else {
+            continue;
+        };
+        if frontmatter.title.is_some() {
+            insert("title", "text");
+        }
+        if !frontmatter.aliases.is_empty() {
+            insert("aliases", "list");
+        }
+        if !frontmatter.tags.is_empty() {
+            insert("tags", "tags");
+        }
+        for (key, value) in &frontmatter.metadata {
+            insert(key, metadata_kind(value));
+        }
+    }
+    let mut out: Vec<VaultPropertyEntry> = rows.into_iter().map(|(_, entry)| entry).collect();
+    out.sort_by(|left, right| {
+        right
+            .count
+            .cmp(&left.count)
+            .then_with(|| left.key.to_lowercase().cmp(&right.key.to_lowercase()))
+            .then_with(|| left.key.cmp(&right.key))
+    });
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -671,9 +917,12 @@ mod tests {
     use painit_core::settings::Bookmark;
     use painit_core::{Document, Frontmatter, MetadataValue, Note, NoteId, NotePath, VaultIndex};
 
+    use painit_core::suggest::LinkFormat;
+
     use super::{
-        MentionFinder, bookmark_key, bookmark_rows, outline, property_rows, tag_tree,
-        unlinked_incoming,
+        MentionFinder, all_properties, bookmark_key, bookmark_rows, context_text, line_context,
+        link_for_mention, outline, property_rows, tag_tree, unlinked_incoming,
+        unlinked_incoming_with_context, unlinked_outgoing_with_context,
     };
 
     fn id(path: &str) -> NoteId {
@@ -780,6 +1029,104 @@ mod tests {
         let filtered = bookmark_rows(&items, &std::collections::BTreeSet::new(), "alph");
         assert_eq!(filtered.len(), 2);
         assert_eq!(filtered[1].item.path(), Some("Alpha.md"));
+    }
+
+    #[test]
+    fn context_text_adds_adjacent_non_blank_lines_when_requested() {
+        let text = "intro\n\nabove\n  the plan line\nbelow\n\nfar";
+        let at = text.find("plan").expect("plan");
+        let (line, range) = context_text(text, at..at + 4, false);
+        assert_eq!(line, "the plan line");
+        assert_eq!(&line[range], "plan");
+
+        let (snippet, mapped) = context_text(text, at..at + 4, true);
+        assert_eq!(snippet, "above\nthe plan line\nbelow");
+        assert_eq!(&snippet[mapped], "plan");
+
+        let far = text.find("far").expect("far");
+        let (snippet, mapped) = context_text(text, far..far + 3, true);
+        assert_eq!(snippet, "far");
+        assert_eq!(&snippet[mapped], "far");
+    }
+
+    #[test]
+    fn line_context_reads_trimmed_lines_and_their_neighbours() {
+        let text = "one\n\ntwo\n  three  \nfour\n";
+        assert_eq!(line_context(text, 4, false).as_deref(), Some("three"));
+        assert_eq!(
+            line_context(text, 4, true).as_deref(),
+            Some("two\nthree\nfour")
+        );
+        assert_eq!(line_context(text, 99, true), None);
+    }
+
+    #[test]
+    fn mentions_keep_their_source_range_and_wider_context() {
+        let index = index_with(&[
+            ("Alpha.md", "# Alpha\n"),
+            (
+                "Beta.md",
+                "# Beta\n\nintro\n\nabove\nAlpha line\nbelow\n\nfar\n",
+            ),
+        ]);
+        let alpha = id("Alpha.md");
+        let section = unlinked_incoming_with_context(&index, &alpha, true);
+        let mention = &section.groups[0].matches[0];
+        assert_eq!(mention.text, "above\nAlpha line\nbelow");
+        assert_eq!(mention.ranges.len(), 1);
+        assert_eq!(&mention.text[mention.ranges[0].clone()], "Alpha");
+        assert_eq!(mention.target.as_ref(), Some(&alpha));
+        let beta = index.content(&id("Beta.md")).expect("beta body");
+        assert_eq!(&beta[mention.source_range.clone()], "Alpha");
+
+        let outgoing = unlinked_outgoing_with_context(&index, &id("Beta.md"), true);
+        assert_eq!(outgoing.len(), 1);
+        assert_eq!(&beta[outgoing[0].source_range.clone()], "Alpha");
+    }
+
+    #[test]
+    fn link_for_mention_keeps_the_mention_text_as_alias_when_needed() {
+        let index = index_with(&[("Alpha.md", "# Alpha\n"), ("Sub/Plan.md", "# Plan\n")]);
+        let alpha = id("Alpha.md");
+        let plan = id("Sub/Plan.md");
+        assert_eq!(
+            link_for_mention(&index, &plan, &alpha, "Plan", LinkFormat::Shortest, false).as_deref(),
+            Some("[[Plan]]")
+        );
+        assert_eq!(
+            link_for_mention(&index, &plan, &alpha, "plan", LinkFormat::Shortest, false).as_deref(),
+            Some("[[Plan|plan]]")
+        );
+        assert_eq!(
+            link_for_mention(&index, &plan, &alpha, "Plan", LinkFormat::Shortest, true).as_deref(),
+            Some("[Plan](Plan.md)")
+        );
+    }
+
+    #[test]
+    fn all_properties_merges_casings_and_lists_counts_and_types() {
+        let index = index_with(&[
+            (
+                "A.md",
+                "---\ntitle: A\nstatus: done\npriority: 3\ntags:\n  - rust\n---\nbody\n",
+            ),
+            ("B.md", "---\nStatus: open\naliases: [Bee]\n---\nbody\n"),
+        ]);
+        let entries = all_properties(&index);
+        let keys: Vec<(&str, usize, &str)> = entries
+            .iter()
+            .map(|entry| (entry.key.as_str(), entry.count, entry.kind))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                ("status", 2, "text"),
+                ("aliases", 1, "list"),
+                ("priority", 1, "number"),
+                ("tags", 1, "tags"),
+                ("title", 1, "text"),
+            ]
+        );
     }
 
     #[test]

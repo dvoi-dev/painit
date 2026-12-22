@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The right sidebar's **All properties** pane lists every frontmatter key in the vault with its inferred type and note count, while the **Properties** pane edits values, keys, adds, and removals in every view mode through surgical YAML edits.
+- **Backlinks** gained a **Link** button on unlinked mentions (in the Backlinks and Outgoing links panes and in-document blocks), **Show more context**, six sort orders, an in-pane search filter, per-pane state persisted in `.painit/workspace.json`, and in-document backlinks controlled by the **Backlinks in document** setting (`backlinkInDocument` in `.painit/backlink.json`) and the `backlink:toggle-backlinks-in-document` command ([user guide](docs/user/search-and-commands.md#sidebar-panes)).
 - Code blocks in the reading view have a copy button that copies the block's source to the clipboard.
 - Reading view renders `![[Board.canvas]]` as a minimap of the canvas cards and edges; clicking the picture opens the canvas.
 - Reading view renders `![[Table.base]]` as a live bases view with its view tabs and editable cells ([user guide](docs/user/markdown.md#embeds)).

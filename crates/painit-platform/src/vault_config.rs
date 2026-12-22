@@ -18,11 +18,12 @@ use std::path::{Path, PathBuf};
 
 use painit_core::PluginId;
 use painit_core::settings::{
-    APP_CONFIG_FILE, APPEARANCE_CONFIG_FILE, AppConfig, AppearanceConfig, BOOKMARKS_FILE,
-    Bookmarks, COMMUNITY_PLUGINS_FILE, CORE_PLUGINS_FILE, ConfigError, CorePlugins,
-    DAILY_NOTES_FILE, DailyNotesConfig, FILE_RECOVERY_FILE, FileRecoveryConfig, HOTKEYS_FILE,
-    Hotkeys, TEMPLATES_FILE, TemplatesConfig, WORKSPACES_FILE, Workspaces, ZK_PREFIXER_FILE,
-    ZkPrefixerConfig, parse_config, parse_config_or_default, replace_config, write_config,
+    APP_CONFIG_FILE, APPEARANCE_CONFIG_FILE, AppConfig, AppearanceConfig, BACKLINK_FILE,
+    BOOKMARKS_FILE, BacklinkConfig, Bookmarks, COMMUNITY_PLUGINS_FILE, CORE_PLUGINS_FILE,
+    ConfigError, CorePlugins, DAILY_NOTES_FILE, DailyNotesConfig, FILE_RECOVERY_FILE,
+    FileRecoveryConfig, HOTKEYS_FILE, Hotkeys, TEMPLATES_FILE, TemplatesConfig, WORKSPACE_FILE,
+    WORKSPACES_FILE, WorkspaceConfig, Workspaces, ZK_PREFIXER_FILE, ZkPrefixerConfig, parse_config,
+    parse_config_or_default, replace_config, write_config,
 };
 
 use crate::error::PlatformError;
@@ -51,6 +52,10 @@ pub struct VaultConfig {
     pub workspaces: Option<Workspaces>,
     /// `templates.json`, or `None` when the file is absent.
     pub templates: Option<TemplatesConfig>,
+    /// `backlink.json`, or `None` when the file is absent.
+    pub backlink: Option<BacklinkConfig>,
+    /// `workspace.json`: persisted per-pane UI state.
+    pub workspace: Option<WorkspaceConfig>,
     /// Non-fatal parse diagnostics, one per unreadable document.
     pub diagnostics: Vec<String>,
 }
@@ -90,6 +95,10 @@ pub fn load_vault_config(root: &Path) -> Result<VaultConfig, PlatformError> {
         load_optional_document::<Workspaces>(&directory, WORKSPACES_FILE, &mut diagnostics);
     let templates =
         load_optional_document::<TemplatesConfig>(&directory, TEMPLATES_FILE, &mut diagnostics);
+    let backlink =
+        load_optional_document::<BacklinkConfig>(&directory, BACKLINK_FILE, &mut diagnostics);
+    let workspace =
+        load_optional_document::<WorkspaceConfig>(&directory, WORKSPACE_FILE, &mut diagnostics);
 
     Ok(VaultConfig {
         app,
@@ -102,6 +111,8 @@ pub fn load_vault_config(root: &Path) -> Result<VaultConfig, PlatformError> {
         file_recovery,
         workspaces,
         templates,
+        backlink,
+        workspace,
         diagnostics,
     })
 }
@@ -276,6 +287,26 @@ pub fn write_templates_config(root: &Path, config: &TemplatesConfig) -> Result<(
     write_merged(root, TEMPLATES_FILE, config)
 }
 
+/// Writes `backlink.json`, merging into the document already on disk.
+///
+/// # Errors
+///
+/// Returns an error when the vault metadata directory cannot be created or the
+/// file cannot be rendered or replaced.
+pub fn write_backlink_config(root: &Path, config: &BacklinkConfig) -> Result<(), PlatformError> {
+    write_merged(root, BACKLINK_FILE, config)
+}
+
+/// Writes `workspace.json`, merging into the document already on disk.
+///
+/// # Errors
+///
+/// Returns an error when the vault metadata directory cannot be created or the
+/// file cannot be rendered or replaced.
+pub fn write_workspace_config(root: &Path, config: &WorkspaceConfig) -> Result<(), PlatformError> {
+    write_merged(root, WORKSPACE_FILE, config)
+}
+
 /// Writes every document in `config`.
 ///
 /// # Errors
@@ -304,6 +335,12 @@ pub fn write_vault_config(root: &Path, config: &VaultConfig) -> Result<(), Platf
     }
     if let Some(templates) = &config.templates {
         write_templates_config(root, templates)?;
+    }
+    if let Some(backlink) = &config.backlink {
+        write_backlink_config(root, backlink)?;
+    }
+    if let Some(workspace) = &config.workspace {
+        write_workspace_config(root, workspace)?;
     }
     Ok(())
 }
@@ -626,5 +663,44 @@ mod tests {
             load_community_plugins(directory.path()).expect("reload empty community plugins"),
             Some(Vec::new())
         );
+    }
+
+    #[test]
+    fn backlink_and_workspace_state_documents_round_trip() {
+        let directory = vault();
+        let missing = load_vault_config(directory.path()).expect("load empty config");
+        assert!(missing.backlink.is_none());
+        assert!(missing.workspace.is_none());
+
+        let backlink = painit_core::settings::BacklinkConfig {
+            backlink_in_document: Some(true),
+            ..painit_core::settings::BacklinkConfig::default()
+        };
+        super::write_backlink_config(directory.path(), &backlink).expect("write backlink");
+        let mut workspace = painit_core::settings::WorkspaceConfig::default();
+        workspace.set_pane(
+            "backlinks",
+            painit_core::settings::PaneState {
+                extra_context: Some(true),
+                sort_order: Some("alphabeticalReverse".to_owned()),
+                ..painit_core::settings::PaneState::default()
+            },
+        );
+        super::write_workspace_config(directory.path(), &workspace).expect("write workspace");
+
+        let loaded = load_vault_config(directory.path()).expect("load written config");
+        assert!(
+            loaded
+                .backlink
+                .is_some_and(|config| config.backlinks_in_document())
+        );
+        let pane = loaded
+            .workspace
+            .and_then(|workspace| workspace.pane("backlinks").cloned())
+            .expect("backlinks pane state");
+        assert_eq!(pane.extra_context, Some(true));
+        assert_eq!(pane.sort_order.as_deref(), Some("alphabeticalReverse"));
+        assert!(directory.path().join(".painit/backlink.json").is_file());
+        assert!(directory.path().join(".painit/workspace.json").is_file());
     }
 }

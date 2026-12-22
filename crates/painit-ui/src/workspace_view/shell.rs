@@ -720,7 +720,8 @@ impl WorkspaceView {
                             .mx_auto()
                             .px(px(32.0))
                             .py(px(24.0))
-                            .child(self.editor.clone()),
+                            .child(self.editor.clone())
+                            .child(self.render_document_backlinks(&note, cx)),
                     )
                     .into_any_element()
             }
@@ -766,7 +767,8 @@ impl WorkspaceView {
                             .py(px(24.0))
                             .child(
                                 self.render_preview_markdown(parsed, &note, &theme, &on_link, cx),
-                            ),
+                            )
+                            .child(self.render_document_backlinks(&note, cx)),
                     )
                     .into_any_element()
             }
@@ -877,7 +879,8 @@ impl WorkspaceView {
                     .mx_auto()
                     .px(px(24.0))
                     .py(px(16.0))
-                    .child(self.render_preview_markdown(parsed, tab.note(), &theme, &on_link, cx)),
+                    .child(self.render_preview_markdown(parsed, tab.note(), &theme, &on_link, cx))
+                    .child(self.render_document_backlinks(tab.note(), cx)),
             )
             .into_any_element()
     }

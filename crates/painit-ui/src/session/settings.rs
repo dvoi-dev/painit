@@ -1,3 +1,5 @@
+use painit_core::settings::{BacklinkConfig, WorkspaceConfig};
+
 use super::{
     AppearanceConfig, CORE_PLUGINS, CommandRegistry, CorePlugins, Session, SessionError,
     VaultSettings,
@@ -113,5 +115,56 @@ impl Session {
             .ok_or(SessionError::NoVault)?;
         settings.app = app;
         self.update_vault_settings(settings)
+    }
+
+    /// Updates the persisted per-pane UI state without changing the status.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] without an open vault and
+    /// [`SessionError::Backend`] when the write fails.
+    pub fn update_workspace_state(
+        &mut self,
+        workspace: WorkspaceConfig,
+    ) -> Result<(), SessionError> {
+        let mut settings = self
+            .vault_settings()
+            .cloned()
+            .ok_or(SessionError::NoVault)?;
+        settings.workspace = Some(workspace);
+        self.save_settings_silently(settings)
+    }
+
+    /// Updates the Backlinks plugin options without changing the status.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] without an open vault and
+    /// [`SessionError::Backend`] when the write fails.
+    pub fn update_backlink_config(&mut self, backlink: BacklinkConfig) -> Result<(), SessionError> {
+        let mut settings = self
+            .vault_settings()
+            .cloned()
+            .ok_or(SessionError::NoVault)?;
+        settings.backlink = Some(backlink);
+        self.save_settings_silently(settings)
+    }
+
+    /// Saves settings through the backend without replacing the status line.
+    fn save_settings_silently(&mut self, settings: VaultSettings) -> Result<(), SessionError> {
+        let root = self
+            .vault
+            .as_ref()
+            .ok_or(SessionError::NoVault)?
+            .vault
+            .root()
+            .to_path_buf();
+        self.backend
+            .save_vault_settings(&root, &settings)
+            .map_err(SessionError::Backend)?;
+        if let Some(context) = self.vault.as_mut() {
+            context.settings = settings;
+        }
+        Ok(())
     }
 }

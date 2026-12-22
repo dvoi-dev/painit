@@ -722,6 +722,15 @@ impl WorkspaceView {
         self.execute_core(CoreCommand::ShowProperties, cx);
     }
 
+    pub(super) fn show_all_properties_action(
+        &mut self,
+        _: &ShowAllProperties,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.execute_core(CoreCommand::ShowAllProperties, cx);
+    }
+
     pub(super) fn show_bookmarks_action(
         &mut self,
         _: &ShowBookmarks,

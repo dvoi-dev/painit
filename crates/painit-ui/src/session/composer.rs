@@ -50,6 +50,58 @@ impl Session {
             .map(NoteContent::into_string)
     }
 
+    /// Replaces the byte `range` of `note` with `replacement`, provided the
+    /// bytes there still equal `expected`.
+    ///
+    /// Used by the Link button on an unlinked mention in another note. The
+    /// active note is edited through its buffer by the caller; this path
+    /// writes the note directly and refreshes the index, draft, and tabs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`], [`SessionError::NoteNotFound`],
+    /// [`SessionError::InvalidRequest`] when the note has unsaved edits or the
+    /// bytes at `range` changed, or [`SessionError::Backend`] when the write
+    /// fails.
+    pub fn replace_note_span(
+        &mut self,
+        note: &NoteId,
+        range: Range<usize>,
+        expected: &str,
+        replacement: &str,
+    ) -> Result<(), SessionError> {
+        if self
+            .vault
+            .as_ref()
+            .is_some_and(|context| context.drafts.get(note).is_some_and(Draft::is_modified))
+        {
+            return Err(SessionError::InvalidRequest(format!(
+                "{} has unsaved edits; not linked",
+                note.as_str()
+            )));
+        }
+        let path = self
+            .vault
+            .as_ref()
+            .ok_or(SessionError::NoVault)?
+            .index
+            .note(note)
+            .ok_or_else(|| SessionError::NoteNotFound(note.clone()))?
+            .path()
+            .clone();
+        let text = self.current_note_text(note)?;
+        if text.get(range.clone()) != Some(expected) {
+            return Err(SessionError::InvalidRequest(format!(
+                "{} changed; not linked",
+                note.as_str()
+            )));
+        }
+        let mut updated = text;
+        updated.replace_range(range, replacement);
+        let _title = self.write_composed_note(note, &path, updated)?;
+        Ok(())
+    }
+
     /// Writes `text` to `note` at `path`, updates the index, draft, conflict
     /// baseline, and tab title, and marks the note clean.
     fn write_composed_note(

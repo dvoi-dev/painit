@@ -130,15 +130,19 @@ impl WorkspaceView {
                     self.sidebar_cache.backlinks.key = Some(key);
                 }
                 let revision = self.session.note_revision(note);
+                let extra = self.backlink_state.extra_context;
                 let mention_key = MentionCacheKey {
                     index: index_key,
                     note: note.clone(),
                     revision,
+                    extra_context: extra,
                 };
                 if self.sidebar_cache.mentions.key.as_ref() != Some(&mention_key) {
                     if let Some(index) = self.session.index() {
-                        self.sidebar_cache.mentions.incoming = unlinked_incoming(index, note);
-                        self.sidebar_cache.mentions.outgoing = unlinked_outgoing(index, note);
+                        self.sidebar_cache.mentions.incoming =
+                            unlinked_incoming_with_context(index, note, extra);
+                        self.sidebar_cache.mentions.outgoing =
+                            unlinked_outgoing_with_context(index, note, extra);
                     }
                     self.sidebar_cache.mentions.key = Some(mention_key);
                 }
@@ -184,8 +188,67 @@ impl WorkspaceView {
                 self.sidebar_cache.footnotes.key = None;
                 self.sidebar_cache.footnotes.entries.clear();
                 self.pane_document = None;
+                self.sidebar_cache.doc_backlinks.clear();
             }
         }
+        if self.right_visible && self.note_pane == NotePane::AllProperties {
+            self.refresh_all_properties();
+        }
+        self.refresh_doc_backlinks(active.as_ref(), index_key);
+    }
+
+    /// Refreshes the cached backlinks sections for every note whose
+    /// in-document block may be drawn this frame.
+    fn refresh_doc_backlinks(&mut self, active: Option<&NoteId>, index_key: IndexCacheKey) {
+        let mut notes = Vec::new();
+        if let Some(active) = active {
+            notes.push(active.clone());
+        }
+        collect_preview_notes(self.session.workspace(), &mut notes);
+        notes.sort();
+        notes.dedup();
+        for note in &notes {
+            let revision = self.session.note_revision(note);
+            if revision == 0 {
+                continue;
+            }
+            let extra = self
+                .doc_backlink_states
+                .get(note)
+                .is_some_and(|state| state.extra_context);
+            let key = DocBacklinkCacheKey {
+                index: index_key,
+                note: note.clone(),
+                revision,
+                extra_context: extra,
+            };
+            let stale = self
+                .sidebar_cache
+                .doc_backlinks
+                .get(note)
+                .is_none_or(|cached| cached.key.as_ref() != Some(&key));
+            if !stale {
+                continue;
+            }
+            let backlinks = self.session.backlinks(note);
+            let mentions = self
+                .session
+                .index()
+                .map_or_else(MentionSection::default, |index| {
+                    unlinked_incoming_with_context(index, note, extra)
+                });
+            self.sidebar_cache.doc_backlinks.insert(
+                note.clone(),
+                DocBacklinkCache {
+                    key: Some(key),
+                    backlinks,
+                    mentions,
+                },
+            );
+        }
+        self.sidebar_cache
+            .doc_backlinks
+            .retain(|note, _| self.session.note_revision(note) != 0);
     }
 
     /// Rebuilds the file-tree rows for the current index, expansion state, and

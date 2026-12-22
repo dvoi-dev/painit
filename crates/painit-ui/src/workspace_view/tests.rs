@@ -1835,3 +1835,141 @@ fn download_attachments_keeps_links_when_a_download_fails(cx: &mut gpui::TestApp
         assert!(view.status.contains("404"), "{}", view.status);
     });
 }
+
+#[gpui::test]
+fn backlink_pane_state_and_document_toggle_persist(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::{NotePane, WorkspaceView};
+
+    let (memory, mut session) = session_with(&[("note.md", "# Note\n")], VaultSettings::default());
+    let note = NoteId::new("note.md").expect("note id");
+    let _tab = session.open_note(note.clone()).expect("open note");
+    let backend: std::sync::Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.show_note_pane(NotePane::Backlinks, cx);
+        view.toggle_backlink_context(cx);
+        view.cycle_backlink_sort(cx);
+        view.backlink_state.show_search = true;
+    });
+    view.update(cx, WorkspaceView::save_workspace_state);
+    view.read_with(cx, |view, _cx| {
+        let workspace = view
+            .session
+            .vault_settings()
+            .and_then(|settings| settings.workspace.as_ref())
+            .expect("workspace state");
+        let pane = workspace.pane("backlinks").expect("backlinks pane");
+        assert_eq!(pane.extra_context, Some(true));
+        assert_eq!(pane.sort_order.as_deref(), Some("alphabeticalReverse"));
+        assert_eq!(pane.show_search, Some(true));
+    });
+
+    view.update(cx, WorkspaceView::toggle_backlinks_in_document);
+    view.update(cx, WorkspaceView::save_workspace_state);
+    view.read_with(cx, |view, cx| {
+        assert!(view.doc_backlinks_shown(&note));
+        let workspace = view
+            .session
+            .vault_settings()
+            .and_then(|settings| settings.workspace.as_ref())
+            .expect("workspace state");
+        let state = workspace
+            .pane("document:note.md")
+            .expect("document pane state");
+        assert_eq!(state.shown, Some(true));
+        let _ = cx;
+    });
+}
+
+#[gpui::test]
+fn properties_pane_edit_commits_through_the_editor_in_reading_view(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::{PropertyEditTarget, WorkspaceView};
+    use painit_core::ViewMode;
+
+    let source = "---\nstatus: draft\ncount: 1\n---\nbody\n";
+    let (memory, mut session) = session_with(&[("note.md", source)], VaultSettings::default());
+    let note = NoteId::new("note.md").expect("note id");
+    let tab = session.open_note(note.clone()).expect("open note");
+    if let Some(tab) = session.workspace_mut().tab_mut(tab) {
+        tab.set_view(ViewMode::Preview);
+    }
+    let backend: std::sync::Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.loaded_note = Some(note.clone());
+        view.editor.update(cx, |editor, cx| {
+            editor.set_content(source.to_owned(), cx);
+        });
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.property_edit = Some(PropertyEditTarget::Value {
+            key: "status".to_owned(),
+            kind: "text",
+        });
+        view.commit_property_edit("done", cx);
+    });
+    view.read_with(cx, |view, cx| {
+        let content = view.editor.read(cx).content().to_owned();
+        assert!(content.contains("status: done"), "{content}");
+        assert!(content.contains("count: 1"), "{content}");
+        let saved = view.session.note_content(&note).unwrap_or_default();
+        assert!(saved.contains("status: done"), "{saved}");
+        assert_eq!(view.status, "Unsaved changes");
+    });
+}
+
+#[gpui::test]
+fn mention_link_rewrites_the_unlinked_mention_in_the_active_note(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::WorkspaceView;
+
+    let source = "# Alpha\n\nSee Beta here.\n";
+    let (memory, mut session) = session_with(
+        &[("alpha.md", source), ("Beta.md", "# Beta\n")],
+        VaultSettings::default(),
+    );
+    let alpha = NoteId::new("alpha.md").expect("alpha");
+    let beta = NoteId::new("Beta.md").expect("beta");
+    let _tab = session.open_note(alpha.clone()).expect("open alpha");
+    let backend: std::sync::Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.loaded_note = Some(alpha.clone());
+        view.editor.update(cx, |editor, cx| {
+            editor.set_content(source.to_owned(), cx);
+        });
+        view
+    });
+    let start = source.find("Beta").expect("beta mention");
+    view.update(cx, |view, cx| {
+        view.link_mention(
+            alpha.clone(),
+            beta.clone(),
+            start..start + "Beta".len(),
+            "Beta".to_owned(),
+            cx,
+        );
+    });
+    view.read_with(cx, |view, cx| {
+        let content = view.editor.read(cx).content().to_owned();
+        assert_eq!(content, "# Alpha\n\nSee [[Beta]] here.\n");
+    });
+}

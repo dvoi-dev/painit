@@ -24,6 +24,17 @@ impl Session {
             .unwrap_or_default()
     }
 
+    /// Aggregates every frontmatter property key across the vault.
+    ///
+    /// Loads any unhydrated note bodies first so a warm cache does not hide
+    /// frontmatter keys from the All properties pane.
+    pub fn all_properties(&mut self) -> Vec<crate::panes::VaultPropertyEntry> {
+        self.ensure_all_bodies_loaded();
+        self.vault.as_ref().map_or_else(Vec::new, |context| {
+            crate::panes::all_properties(&context.index)
+        })
+    }
+
     /// Runs a full-text search.
     #[must_use]
     pub fn search(&self, query: &SearchQuery) -> Vec<SearchHit> {

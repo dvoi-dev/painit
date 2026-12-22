@@ -237,6 +237,8 @@ impl WorkspaceView {
             }
             CoreCommand::ShowOutline => self.show_note_pane(NotePane::Outline, cx),
             CoreCommand::ShowProperties => self.show_note_pane(NotePane::Properties, cx),
+            CoreCommand::ShowAllProperties => self.show_note_pane(NotePane::AllProperties, cx),
+            CoreCommand::ToggleBacklinksInDocument => self.toggle_backlinks_in_document(cx),
             CoreCommand::ShowTags => {
                 self.left_visible = true;
                 self.sidebar_tab = SidebarTab::Tags;

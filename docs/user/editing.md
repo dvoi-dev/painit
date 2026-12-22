@@ -304,9 +304,14 @@ mode. Saving is still `Mod+S`; there are no `:` ex commands.
 ## Frontmatter and properties
 
 A YAML frontmatter block at the top of a note is preserved as written. The
-**Properties** pane shows its keys and values, and the **Properties in
-document** setting (`propertiesInDocument`: `visible`, `hidden`, or `source`)
-controls whether the block is shown in Reading view.
+**Properties** pane shows its keys and values and edits them in the Editing,
+Live Preview, and Reading views: click a value or key to edit it, **+ Add
+property** inserts a `key: value` entry, and the `×` button removes a row.
+Edits change only the affected YAML entry, keeping comments, ordering, and the
+rest of the block byte-for-byte. The **Properties in document** setting
+(`propertiesInDocument`: `visible`, `hidden`, or `source`) controls whether the
+block is shown in Reading view, and the **All properties** pane lists every
+property key across the vault with its type and note count.
 
 ## Saving and conflicts
 

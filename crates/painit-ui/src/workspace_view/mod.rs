@@ -35,8 +35,9 @@ use crate::backend::{AppUpdateInfo, BackendError, PluginTier, PluginToggle, UiBa
 use crate::declarative::{DeclarativeCallbacks, render_node};
 use crate::icons::{IconName, icon};
 use crate::panes::{
-    BookmarkRow, MentionMatch, MentionSection, OutlineEntry, PropertyRow, TagNode, bookmark_rows,
-    outline, property_rows, tag_tree, unlinked_incoming, unlinked_outgoing,
+    BookmarkRow, MentionMatch, MentionSection, OutlineEntry, PropertyRow, TagNode,
+    VaultPropertyEntry, bookmark_rows, line_context, link_for_mention, outline, property_rows,
+    tag_tree, unlinked_incoming_with_context, unlinked_outgoing_with_context,
 };
 use crate::preview::{
     EmbedResolver, FootnoteSummary, LinkHandler, ParsedMarkdown, parse_markdown,
@@ -151,6 +152,7 @@ actions!(
         ShowOutline,
         ShowTags,
         ShowProperties,
+        ShowAllProperties,
         ShowBookmarks,
         ShowFootnotes,
         ToggleFocusMode,
@@ -245,6 +247,7 @@ enum NotePane {
     Backlinks,
     Outgoing,
     Properties,
+    AllProperties,
     Footnotes,
     Plugins,
 }
@@ -256,6 +259,7 @@ impl NotePane {
             Self::Backlinks => "Backlinks",
             Self::Outgoing => "Outgoing links",
             Self::Properties => "Properties",
+            Self::AllProperties => "All properties",
             Self::Footnotes => "Footnotes",
             Self::Plugins => "Plugins",
         }
@@ -1084,6 +1088,7 @@ enum CoreCommand {
     NewNote,
     SaveNote,
     TogglePreview,
+    ToggleBacklinksInDocument,
     Find,
     Replace,
     SearchVault,
@@ -1108,6 +1113,7 @@ enum CoreCommand {
     ShowOutline,
     ShowTags,
     ShowProperties,
+    ShowAllProperties,
     ShowBookmarks,
     ShowFootnotes,
     ToggleFocusMode,
@@ -1200,9 +1206,11 @@ fn core_command_for(command: &str) -> Option<CoreCommand> {
         "bookmarks:bookmark-current-search" => CoreCommand::BookmarkSearch,
         "bookmarks:unbookmark-current-view" => CoreCommand::RemoveActiveBookmark,
         "backlink:open" | "backlink:open-backlinks" => CoreCommand::ShowBacklinks,
+        "backlink:toggle-backlinks-in-document" => CoreCommand::ToggleBacklinksInDocument,
         "outline:open" | "outline:open-for-current" => CoreCommand::ShowOutline,
         "tag-pane:open" => CoreCommand::ShowTags,
-        "properties:open" | "properties:open-local" => CoreCommand::ShowProperties,
+        "properties:open" => CoreCommand::ShowAllProperties,
+        "properties:open-local" => CoreCommand::ShowProperties,
         "bookmarks:open" => CoreCommand::ShowBookmarks,
         "footnotes:open" => CoreCommand::ShowFootnotes,
         "insert-current-date" => CoreCommand::InsertCurrentDate,
@@ -1379,6 +1387,7 @@ struct MentionCacheKey {
     index: IndexCacheKey,
     note: NoteId,
     revision: u64,
+    extra_context: bool,
 }
 
 #[derive(Debug, Default)]
@@ -1420,6 +1429,9 @@ struct SidebarCache {
     backlinks: BacklinkCache,
     mentions: MentionCache,
     footnotes: FootnoteCache,
+    doc_backlinks: HashMap<NoteId, DocBacklinkCache>,
+    all_properties_key: Option<IndexCacheKey>,
+    all_properties: Vec<VaultPropertyEntry>,
 }
 
 /// Cached note statistics shown in the status bar.
@@ -1428,6 +1440,134 @@ struct StatusStatistics {
     note: NoteId,
     revision: u64,
     stats: painit_core::text::TextStatistics,
+}
+
+/// Persisted state of the right sidebar's Backlinks pane.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "The persisted pane state is a flat JSON-compatible view model"
+)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct BacklinkPaneState {
+    collapse_all: bool,
+    extra_context: bool,
+    sort: FileSortOrder,
+    show_search: bool,
+    search_query: String,
+    linked_collapsed: bool,
+    unlinked_collapsed: bool,
+}
+
+impl BacklinkPaneState {
+    fn from_config(state: Option<&painit_core::settings::PaneState>) -> Self {
+        let mut out = Self::default();
+        let Some(state) = state else {
+            return out;
+        };
+        if let Some(value) = state.collapse_all {
+            out.collapse_all = value;
+        }
+        if let Some(value) = state.extra_context {
+            out.extra_context = value;
+        }
+        if let Some(value) = state.sort_order.as_deref().and_then(FileSortOrder::parse) {
+            out.sort = value;
+        }
+        if let Some(value) = state.show_search {
+            out.show_search = value;
+        }
+        if let Some(value) = &state.search_query {
+            out.search_query.clone_from(value);
+        }
+        if let Some(value) = state.backlink_collapsed {
+            out.linked_collapsed = value;
+        }
+        if let Some(value) = state.unlinked_collapsed {
+            out.unlinked_collapsed = value;
+        }
+        out
+    }
+
+    fn to_config(&self) -> painit_core::settings::PaneState {
+        painit_core::settings::PaneState {
+            collapse_all: Some(self.collapse_all),
+            extra_context: Some(self.extra_context),
+            sort_order: Some(self.sort.as_str().to_owned()),
+            show_search: Some(self.show_search),
+            search_query: Some(self.search_query.clone()),
+            backlink_collapsed: Some(self.linked_collapsed),
+            unlinked_collapsed: Some(self.unlinked_collapsed),
+            ..painit_core::settings::PaneState::default()
+        }
+    }
+}
+
+/// Persisted options of one note's in-document backlinks block.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct DocBacklinkState {
+    shown: Option<bool>,
+    extra_context: bool,
+    sort: FileSortOrder,
+    linked_collapsed: bool,
+    unlinked_collapsed: bool,
+}
+
+impl DocBacklinkState {
+    fn from_config(state: Option<&painit_core::settings::PaneState>) -> Self {
+        let mut out = Self::default();
+        let Some(state) = state else {
+            return out;
+        };
+        out.shown = state.shown;
+        if let Some(value) = state.extra_context {
+            out.extra_context = value;
+        }
+        if let Some(value) = state.sort_order.as_deref().and_then(FileSortOrder::parse) {
+            out.sort = value;
+        }
+        if let Some(value) = state.backlink_collapsed {
+            out.linked_collapsed = value;
+        }
+        if let Some(value) = state.unlinked_collapsed {
+            out.unlinked_collapsed = value;
+        }
+        out
+    }
+
+    fn to_config(&self) -> painit_core::settings::PaneState {
+        painit_core::settings::PaneState {
+            shown: self.shown,
+            extra_context: Some(self.extra_context),
+            sort_order: Some(self.sort.as_str().to_owned()),
+            backlink_collapsed: Some(self.linked_collapsed),
+            unlinked_collapsed: Some(self.unlinked_collapsed),
+            ..painit_core::settings::PaneState::default()
+        }
+    }
+}
+
+/// Which property the File properties pane is editing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PropertyEditTarget {
+    Value { key: String, kind: &'static str },
+    Key { key: String },
+    New,
+}
+
+/// Notes and mentions cached for in-document backlinks blocks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DocBacklinkCacheKey {
+    index: IndexCacheKey,
+    note: NoteId,
+    revision: u64,
+    extra_context: bool,
+}
+
+#[derive(Debug, Default)]
+struct DocBacklinkCache {
+    key: Option<DocBacklinkCacheKey>,
+    backlinks: Vec<Backlink>,
+    mentions: MentionSection,
 }
 
 /// Parsed active note used by the properties and outline panes.
@@ -1454,6 +1594,8 @@ pub struct WorkspaceView {
     editor: Entity<TextArea>,
     welcome_input: Entity<TextArea>,
     search_input: Entity<TextArea>,
+    backlink_filter_input: Entity<TextArea>,
+    property_input: Entity<TextArea>,
     vault_replace_input: Entity<TextArea>,
     palette_input: Entity<TextArea>,
     dialog_input: Entity<TextArea>,
@@ -1471,6 +1613,14 @@ pub struct WorkspaceView {
     right_visible: bool,
     note_pane: NotePane,
     collapsed_groups: BTreeSet<NotePaneGroup>,
+    /// Persistent options of the right sidebar's Backlinks pane.
+    backlink_state: BacklinkPaneState,
+    /// Options of each note's in-document backlinks block.
+    doc_backlink_states: BTreeMap<NoteId, DocBacklinkState>,
+    /// Which property the File properties pane is editing.
+    property_edit: Option<PropertyEditTarget>,
+    /// Debounced write of the workspace's per-pane UI state.
+    workspace_state_save_task: Option<Task<()>>,
     /// Source line of the outline entry the caret is under.
     active_heading: Option<u32>,
     /// Whether the outline pane scrolls the caret's heading into view.
@@ -1782,6 +1932,17 @@ impl WorkspaceView {
             area.set_key_context("SearchInput");
             area
         });
+        let backlink_filter_input = cx.new(|cx| {
+            let mut area =
+                TextArea::new(cx, InputMode::SingleLine, "Filter backlinks…", input_colors);
+            area.set_key_context("SearchInput");
+            area
+        });
+        let property_input = cx.new(|cx| {
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "Value", input_colors);
+            area.set_key_context("DialogInput");
+            area
+        });
         let vault_replace_input = cx.new(|cx| {
             let mut area =
                 TextArea::new(cx, InputMode::SingleLine, "Replace in vault…", input_colors);
@@ -1857,6 +2018,28 @@ impl WorkspaceView {
             },
         ));
         subscriptions.push(cx.subscribe(
+            &backlink_filter_input,
+            |this: &mut Self, entity, event: &TextAreaEvent, cx| {
+                if let TextAreaEvent::Changed { .. } = event {
+                    let content = entity.read(cx).content().to_owned();
+                    if this.backlink_state.search_query != content {
+                        this.backlink_state.search_query = content;
+                        this.backlink_selection = None;
+                        this.schedule_workspace_state_save(cx);
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &property_input,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
+                if let TextAreaEvent::Submitted { content } = event {
+                    this.commit_property_edit(content, cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
             &vault_replace_input,
             |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
                 if let TextAreaEvent::Submitted { .. } = event {
@@ -1917,6 +2100,8 @@ impl WorkspaceView {
             editor,
             welcome_input,
             search_input,
+            backlink_filter_input,
+            property_input,
             vault_replace_input,
             palette_input,
             dialog_input,
@@ -1934,6 +2119,10 @@ impl WorkspaceView {
             right_visible: true,
             note_pane: NotePane::Outline,
             collapsed_groups: BTreeSet::new(),
+            backlink_state: BacklinkPaneState::default(),
+            doc_backlink_states: BTreeMap::new(),
+            property_edit: None,
+            workspace_state_save_task: None,
             active_heading: None,
             outline_auto_scroll: true,
             outline_scroll: gpui::ScrollHandle::new(),
@@ -2336,6 +2525,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::show_outline_action))
             .on_action(cx.listener(Self::show_tags_action))
             .on_action(cx.listener(Self::show_properties_action))
+            .on_action(cx.listener(Self::show_all_properties_action))
             .on_action(cx.listener(Self::show_bookmarks_action))
             .on_action(cx.listener(Self::show_footnotes_action))
             .on_action(cx.listener(Self::toggle_focus_mode_action))

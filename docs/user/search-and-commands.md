@@ -153,13 +153,33 @@ active note:
   editor folds with it), and drag a heading onto another heading to move its
   section before it.
 - **Backlinks** lists notes that link to this one, with the linking text, and
-  notes that mention its title without a link.
+  notes that mention its title without a link. The **Collapse** toggle folds or
+  unfolds both sections, **Context** (Show more context) adds the non-blank
+  lines directly above and below each match, the sort control cycles through the
+  six file orders, and **Filter** shows an in-pane search field that filters the
+  linked and unlinked groups. Each unlinked mention has a **Link** button that
+  replaces the mention with a link in the vault's link format. The pane's sort,
+  context, filter, and fold state is saved per vault in `.painit/workspace.json`.
 - **Outgoing links** lists the links in this note and unlinked mentions of
-  other notes.
-- **Properties** shows the frontmatter keys and values.
+  other notes; unlinked mentions there also have a **Link** button.
+- **Properties** shows the frontmatter keys and values and edits them in every
+  view mode: click a value or key to edit it, press `Enter` to save, use the
+  `×` button to remove a property, and **+ Add property** to insert one with a
+  `key: value` entry.
+- **All properties** lists every frontmatter key in the vault with its inferred
+  type and the number of notes carrying it, highest count first. Click a row to
+  run a property search in the Search pane.
 - **Footnotes** lists the active note's footnotes by number and text; click a
   row to jump to its definition. The pane updates while you edit.
 - **Plugins** appears when a plugin adds a panel.
 
 Click a group such as **Linked mentions** to fold it. The **Tags** pane lists
 every tag in the vault with its note count.
+
+Backlinks can also appear at the bottom of each note: turn on **Settings →
+Core plugins → Backlinks → Backlinks in document** (`backlinkInDocument` in
+`.painit/backlink.json`), or run **Backlinks: Toggle backlinks in document**
+(`backlink:toggle-backlinks-in-document`) to flip the active note's block.
+The block lists the same linked and unlinked mentions with clickable rows, a
+**Link** button on unlinked mentions, and its own **More context** and sort
+controls.

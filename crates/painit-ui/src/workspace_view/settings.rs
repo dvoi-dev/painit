@@ -806,6 +806,10 @@ impl WorkspaceView {
             .session
             .vault_settings()
             .and_then(|settings| settings.core_plugins.as_ref());
+        let backlink_in_document = self
+            .session
+            .vault_settings()
+            .is_some_and(|settings| settings.backlink().backlinks_in_document());
         let mut list = div().w_full().min_w(px(0.0)).flex().flex_col();
         for plugin in painit_core::settings::CORE_PLUGINS {
             let enabled =
@@ -855,8 +859,76 @@ impl WorkspaceView {
                     }),
                 ));
             list = list.child(row);
+            if id == "backlink" && enabled {
+                list = list.child(
+                    div()
+                        .id("core-plugin-backlink-in-document")
+                        .w_full()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(16.0))
+                        .py(px(8.0))
+                        .pl(px(24.0))
+                        .pr(px(4.0))
+                        .border_b_1()
+                        .border_color(theme.divider)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_UI_SMALLER))
+                                        .text_color(theme.foreground)
+                                        .child("Backlinks in document"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_UI_SMALLER))
+                                        .text_color(theme.muted)
+                                        .child("Show backlinks at the bottom of notes."),
+                                ),
+                        )
+                        .child(self.render_toggle_switch(
+                            "core-plugin-backlink-in-document-toggle",
+                            OnOff::from(backlink_in_document),
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.set_backlinks_in_document(
+                                    OnOff::from(!backlink_in_document),
+                                    cx,
+                                );
+                            }),
+                        )),
+                );
+            }
         }
         list.into_any_element()
+    }
+
+    pub(super) fn set_backlinks_in_document(&mut self, state: OnOff, cx: &mut Context<Self>) {
+        let mut config = self
+            .session
+            .vault_settings()
+            .map(crate::backend::VaultSettings::backlink)
+            .unwrap_or_default();
+        config.backlink_in_document = Some(state.is_on());
+        match self.session.update_backlink_config(config) {
+            Ok(()) => {
+                self.status = if state.is_on() {
+                    "Backlinks in document enabled".to_owned()
+                } else {
+                    "Backlinks in document disabled".to_owned()
+                };
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
     }
 
     pub(super) fn render_community_plugins(&self, cx: &mut Context<Self>) -> AnyElement {

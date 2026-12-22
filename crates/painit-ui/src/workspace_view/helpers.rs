@@ -570,6 +570,35 @@ impl FileSortOrder {
     pub(super) const fn uses_times(self) -> bool {
         !matches!(self, Self::NameAsc | Self::NameDesc)
     }
+
+    /// The string the persisted workspace state records.
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::NameAsc => "alphabetical",
+            Self::NameDesc => "alphabeticalReverse",
+            Self::ModifiedNewest => "byModifiedTime",
+            Self::ModifiedOldest => "byModifiedTimeReverse",
+            Self::CreatedNewest => "byCreatedTime",
+            Self::CreatedOldest => "byCreatedTimeReverse",
+        }
+    }
+
+    /// Parses a stored sort order, returning `None` for unknown strings.
+    pub(super) fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|order| order.as_str() == value)
+    }
+
+    /// The next order in the cycle.
+    pub(super) const fn next(self) -> Self {
+        match self {
+            Self::NameAsc => Self::NameDesc,
+            Self::NameDesc => Self::ModifiedNewest,
+            Self::ModifiedNewest => Self::ModifiedOldest,
+            Self::ModifiedOldest => Self::CreatedNewest,
+            Self::CreatedNewest => Self::CreatedOldest,
+            Self::CreatedOldest => Self::NameAsc,
+        }
+    }
 }
 
 pub(super) enum FileTreeLeaf {

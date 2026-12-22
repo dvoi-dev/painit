@@ -17,14 +17,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 ## Panes & Navigation
 
-- All properties pane with vault-wide keys, counts, and types
-- Editable File properties pane in every view mode
-- Backlinks: Link button on unlinked mentions
-- Backlinks: Show more context
-- Backlinks: sort order
-- Backlinks: in-pane search filter
-- Backlinks: per-pane persisted state
-- Backlinks in document at the bottom of notes
 - Linked views (Backlinks, Outgoing links, File properties, Outline, local graph) beside a note
 - Linked tabs (Link with tab and Unlink tab)
 - Graph: link graph tabs to note tabs

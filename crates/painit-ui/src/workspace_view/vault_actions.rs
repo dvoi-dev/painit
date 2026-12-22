@@ -352,6 +352,52 @@ impl WorkspaceView {
         });
         self.apply_editor_config_to_popouts(cx);
         crate::bind_vault_hotkeys(cx, Some(self.session.commands()));
+        self.load_pane_state(
+            settings
+                .as_ref()
+                .and_then(|settings| settings.workspace.as_ref()),
+            cx,
+        );
+    }
+
+    /// Restores the persisted Backlinks pane and in-document block state.
+    fn load_pane_state(
+        &mut self,
+        workspace: Option<&painit_core::settings::WorkspaceConfig>,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = workspace.and_then(|workspace| workspace.pane("backlinks"));
+        self.backlink_state = BacklinkPaneState::from_config(pane);
+        self.doc_backlink_states.clear();
+        if let Some(workspace) = workspace {
+            for (key, state) in &workspace.panes {
+                let Some(note) = key.strip_prefix("document:") else {
+                    continue;
+                };
+                if let Ok(note) = NoteId::new(note.to_owned()) {
+                    self.doc_backlink_states
+                        .insert(note, DocBacklinkState::from_config(Some(state)));
+                }
+            }
+        }
+        self.collapsed_groups.remove(&NotePaneGroup::Linked);
+        self.collapsed_groups
+            .remove(&NotePaneGroup::UnlinkedIncoming);
+        if self.backlink_state.linked_collapsed {
+            self.collapsed_groups.insert(NotePaneGroup::Linked);
+        }
+        if self.backlink_state.unlinked_collapsed {
+            self.collapsed_groups
+                .insert(NotePaneGroup::UnlinkedIncoming);
+        }
+        let query = self.backlink_state.search_query.clone();
+        self.backlink_filter_input
+            .update(cx, |input, cx| input.load_content(query, cx));
+        self.backlink_selection = None;
+        self.property_edit = None;
+        self.sidebar_cache.backlinks.key = None;
+        self.sidebar_cache.mentions = MentionCache::default();
+        self.sidebar_cache.doc_backlinks.clear();
     }
 
     /// The vault-backed embed resolver Live Preview widgets read images and
@@ -852,6 +898,8 @@ impl WorkspaceView {
             self.inline_rename_input.clone(),
             self.find_input.clone(),
             self.replace_input.clone(),
+            self.backlink_filter_input.clone(),
+            self.property_input.clone(),
         ] {
             input.update(cx, |area, cx| area.set_colors(input_colors, cx));
         }

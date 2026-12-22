@@ -1,4 +1,4 @@
-use super::helpers::{OutlineFold, visible_outline_rows};
+use super::helpers::{OutlineFold, natural_cmp, visible_outline_rows};
 use super::*;
 
 /// A heading being dragged in the outline pane.
@@ -44,7 +44,125 @@ enum BacklinkListRow {
         ranges: Vec<Range<usize>>,
         note: NoteId,
         line: Option<u32>,
+        mention: Option<MentionLink>,
     },
+}
+
+/// An unlinked mention the Link button can turn into a link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct MentionLink {
+    target: NoteId,
+    source_range: Range<usize>,
+    mentioned: String,
+}
+
+/// The text shown when editing a property row's value.
+fn property_edit_text(row: &PropertyRow) -> String {
+    if row.kind == "tags" {
+        row.value
+            .split_whitespace()
+            .map(|tag| tag.trim_start_matches('#'))
+            .filter(|tag| !tag.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        row.value.clone()
+    }
+}
+
+/// Builds the editable YAML value for a property field commit.
+fn property_value_from_text(
+    key: &str,
+    kind: &str,
+    raw: &str,
+) -> painit_core::composer::properties::Value {
+    use painit_core::composer::properties::Value;
+    let text = raw.trim();
+    match kind {
+        "tags" => {
+            let items: Vec<String> = text
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .map(|item| item.trim().trim_start_matches('#').trim().to_owned())
+                .filter(|item| !item.is_empty())
+                .collect();
+            if items.is_empty() {
+                Value::Empty
+            } else {
+                Value::List(items)
+            }
+        }
+        "list" => {
+            let items: Vec<String> = text
+                .split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(ToOwned::to_owned)
+                .collect();
+            if items.is_empty() {
+                Value::Empty
+            } else {
+                Value::List(items)
+            }
+        }
+        "bool" => {
+            if text.is_empty() {
+                Value::Empty
+            } else {
+                Value::Checkbox(text.eq_ignore_ascii_case("true"))
+            }
+        }
+        "number" => {
+            if text.is_empty() {
+                Value::Empty
+            } else {
+                text.parse::<f64>()
+                    .map_or_else(|_| Value::Text(text.to_owned()), Value::Number)
+            }
+        }
+        _ if key == "tags" => property_value_from_text(key, "tags", raw),
+        _ => {
+            if text.is_empty() {
+                Value::Empty
+            } else {
+                Value::Text(text.to_owned())
+            }
+        }
+    }
+}
+
+/// Infers a new property's YAML value from its typed text.
+fn infer_property_value(text: &str) -> painit_core::composer::properties::Value {
+    use painit_core::composer::properties::Value;
+    let text = text.trim();
+    if text.is_empty() {
+        Value::Empty
+    } else if text.eq_ignore_ascii_case("true") {
+        Value::Checkbox(true)
+    } else if text.eq_ignore_ascii_case("false") {
+        Value::Checkbox(false)
+    } else if let Ok(number) = text.parse::<f64>() {
+        Value::Number(number)
+    } else if text.contains(',') {
+        Value::List(
+            text.split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(ToOwned::to_owned)
+                .collect(),
+        )
+    } else {
+        Value::Text(text.to_owned())
+    }
+}
+
+/// The icon for an All properties type label.
+fn property_kind_icon(kind: &str) -> IconName {
+    match kind {
+        "tags" => IconName::Hash,
+        "list" | "object" => IconName::List,
+        "bool" => IconName::CheckCircle,
+        _ => IconName::FileText,
+    }
 }
 
 /// Keyboard navigation target for a snippet row.
@@ -59,7 +177,115 @@ impl WorkspaceView {
     pub(super) fn show_note_pane(&mut self, pane: NotePane, cx: &mut Context<Self>) {
         self.right_visible = true;
         self.note_pane = pane;
+        if pane == NotePane::AllProperties {
+            self.refresh_all_properties();
+        }
         cx.notify();
+    }
+
+    /// Rebuilds the All properties rows when the index changed.
+    pub(super) fn refresh_all_properties(&mut self) {
+        let key = IndexCacheKey::from_vault_key(self.session.cache_key());
+        if self.sidebar_cache.all_properties_key == Some(key) {
+            return;
+        }
+        self.sidebar_cache.all_properties = self.session.all_properties();
+        self.sidebar_cache.all_properties_key = Some(key);
+    }
+
+    /// Schedules a debounced write of the workspace's per-pane UI state.
+    pub(super) fn schedule_workspace_state_save(&mut self, cx: &mut Context<Self>) {
+        self.workspace_state_save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.workspace_state_save_task = None;
+                this.save_workspace_state(cx);
+            });
+        }));
+    }
+
+    /// Writes the Backlinks pane and in-document block state to the vault.
+    pub(super) fn save_workspace_state(&mut self, cx: &mut Context<Self>) {
+        let Some(mut workspace) = self
+            .session
+            .vault_settings()
+            .map(crate::backend::VaultSettings::workspace_state)
+        else {
+            return;
+        };
+        workspace.set_pane("backlinks", self.backlink_state.to_config());
+        workspace
+            .panes
+            .retain(|key, _| !key.starts_with("document:"));
+        for (note, state) in &self.doc_backlink_states {
+            workspace.set_pane(format!("document:{}", note.as_str()), state.to_config());
+        }
+        if let Err(error) = self.session.update_workspace_state(workspace) {
+            self.status = error.to_string();
+            cx.notify();
+        }
+    }
+
+    /// Toggles whether backlinks show the surrounding lines.
+    pub(super) fn toggle_backlink_context(&mut self, cx: &mut Context<Self>) {
+        self.backlink_state.extra_context = !self.backlink_state.extra_context;
+        self.sidebar_cache.mentions.key = None;
+        self.schedule_workspace_state_save(cx);
+        cx.notify();
+    }
+
+    /// Toggles whether every backlinks section starts collapsed.
+    pub(super) fn toggle_backlink_collapse_all(&mut self, cx: &mut Context<Self>) {
+        self.backlink_state.collapse_all = !self.backlink_state.collapse_all;
+        self.backlink_state.linked_collapsed = self.backlink_state.collapse_all;
+        self.backlink_state.unlinked_collapsed = self.backlink_state.collapse_all;
+        self.collapsed_groups.remove(&NotePaneGroup::Linked);
+        self.collapsed_groups
+            .remove(&NotePaneGroup::UnlinkedIncoming);
+        if self.backlink_state.collapse_all {
+            self.collapsed_groups.insert(NotePaneGroup::Linked);
+            self.collapsed_groups
+                .insert(NotePaneGroup::UnlinkedIncoming);
+        }
+        self.schedule_workspace_state_save(cx);
+        cx.notify();
+    }
+
+    /// Cycles the Backlinks pane's sort order.
+    pub(super) fn cycle_backlink_sort(&mut self, cx: &mut Context<Self>) {
+        self.backlink_state.sort = self.backlink_state.sort.next();
+        self.schedule_workspace_state_save(cx);
+        cx.notify();
+    }
+
+    /// Shows or hides the Backlinks pane's search filter.
+    pub(super) fn toggle_backlink_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.backlink_state.show_search = !self.backlink_state.show_search;
+        if self.backlink_state.show_search {
+            let handle = self.backlink_filter_input.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        }
+        self.schedule_workspace_state_save(cx);
+        cx.notify();
+    }
+
+    /// Empties the Backlinks pane's filter while keeping its field focused.
+    pub(super) fn clear_backlink_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.backlink_filter_input
+            .update(cx, |input, cx| input.load_content("", cx));
+        self.backlink_state.search_query.clear();
+        self.backlink_selection = None;
+        let handle = self.backlink_filter_input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        self.schedule_workspace_state_save(cx);
+        cx.notify();
+    }
+
+    /// The trimmed, lowercased Backlinks pane filter.
+    fn backlink_query(&self) -> String {
+        self.backlink_state.search_query.trim().to_lowercase()
     }
 
     pub(super) fn render_right_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -77,7 +303,8 @@ impl WorkspaceView {
             NotePane::Outline => self.render_outline(cx),
             NotePane::Backlinks => self.render_backlinks(cx),
             NotePane::Outgoing => self.render_outgoing(cx),
-            NotePane::Properties => self.render_properties(),
+            NotePane::Properties => self.render_properties(cx),
+            NotePane::AllProperties => self.render_all_properties(cx),
             NotePane::Footnotes => self.render_footnotes(cx),
             NotePane::Plugins => self.render_plugins(cx),
         };
@@ -121,6 +348,11 @@ impl WorkspaceView {
                 "note-pane-properties",
                 IconName::Properties,
                 NotePane::Properties,
+            ),
+            (
+                "note-pane-all-properties",
+                IconName::Hash,
+                NotePane::AllProperties,
             ),
             (
                 "note-pane-footnotes",
@@ -192,7 +424,10 @@ impl WorkspaceView {
                             this.expand_all_outline(cx);
                         }),
                     ))
-            }));
+            }))
+            .children((pane == NotePane::Backlinks).then(|| self.backlink_pane_controls(cx)));
+        let filter = (pane == NotePane::Backlinks && self.backlink_state.show_search)
+            .then(|| self.render_backlink_filter(cx));
         div()
             .relative()
             .flex()
@@ -212,6 +447,7 @@ impl WorkspaceView {
             })
             .child(tabs)
             .child(title)
+            .children(filter)
             .child(content)
             .child(self.render_sidebar_resize_handle(SidebarEdge::Right, cx))
             .into_any_element()
@@ -253,41 +489,125 @@ impl WorkspaceView {
         (Some(self.plugin_panels.len()), content.into_any_element())
     }
 
-    pub(super) fn render_properties(&self) -> (Option<usize>, AnyElement) {
+    pub(super) fn render_properties(&self, cx: &mut Context<Self>) -> (Option<usize>, AnyElement) {
         let theme = self.theme;
+        let Some(_note) = self.session.active_note() else {
+            return (
+                None,
+                self.empty_note_pane(IconName::Properties, "No note is open"),
+            );
+        };
         let rows = self
             .pane_document
             .as_ref()
             .map_or(&[][..], |document| document.rows.as_slice());
+        let mut list = div().flex().flex_col().gap(px(2.0));
         if rows.is_empty() {
-            let empty = self.empty_note_pane(IconName::Properties, "No properties in this note");
-            return (None, empty);
+            list = list
+                .child(self.empty_note_pane(IconName::Properties, "No properties in this note"));
         }
-        let mut list = div().flex().flex_col();
         for row in rows {
-            let separator = if row.kind == "tags" { " " } else { ", " };
-            let value = if matches!(row.kind, "tags" | "list") {
-                div().flex().flex_row().flex_wrap().gap(px(4.0)).children(
-                    row.value.split(separator).map(|item| {
-                        div()
-                            .px(px(7.0))
-                            .py(px(1.0))
-                            .rounded_full()
-                            .bg(theme.surface_high)
-                            .text_size(px(FONT_UI_SMALLER))
-                            .text_color(theme.primary)
-                            .child(item.trim_start_matches('#').to_owned())
-                    }),
-                )
+            let editing_value = matches!(
+                &self.property_edit,
+                Some(PropertyEditTarget::Value { key, .. }) if key == &row.key
+            );
+            let editing_key = matches!(
+                &self.property_edit,
+                Some(PropertyEditTarget::Key { key }) if key == &row.key
+            );
+            let key_el = if editing_key {
+                div()
+                    .w(px(96.0))
+                    .flex_shrink_0()
+                    .child(self.recessed_input_well(self.property_input.clone()))
+                    .into_any_element()
             } else {
-                div().text_color(theme.foreground).child(row.value.clone())
+                let edit_key = row.key.clone();
+                let edit_value = row.key.clone();
+                div()
+                    .id(SharedString::from(format!("property-key-{}", row.key)))
+                    .w(px(96.0))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .cursor_pointer()
+                    .text_color(theme.muted)
+                    .hover(|style| style.text_color(theme.foreground))
+                    .on_click(cx.listener(move |this, _event, window, cx| {
+                        this.begin_property_edit(
+                            PropertyEditTarget::Key {
+                                key: edit_key.clone(),
+                            },
+                            edit_value.clone(),
+                            window,
+                            cx,
+                        );
+                    }))
+                    .child(row.key.clone())
+                    .into_any_element()
             };
+            let value_el = if editing_value {
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(self.recessed_input_well(self.property_input.clone()))
+                    .into_any_element()
+            } else {
+                let edit_key = row.key.clone();
+                let kind = row.kind;
+                let edit_text = property_edit_text(row);
+                let value = if matches!(row.kind, "tags" | "list") {
+                    let separator = if row.kind == "tags" { " " } else { ", " };
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(4.0))
+                        .children(row.value.split(separator).map(|item| {
+                            div()
+                                .px(px(7.0))
+                                .py(px(1.0))
+                                .rounded_full()
+                                .bg(theme.surface_high)
+                                .text_size(px(FONT_UI_SMALLER))
+                                .text_color(theme.primary)
+                                .child(item.trim_start_matches('#').to_owned())
+                        }))
+                        .into_any_element()
+                } else {
+                    div()
+                        .text_color(theme.foreground)
+                        .child(row.value.clone())
+                        .into_any_element()
+                };
+                div()
+                    .id(SharedString::from(format!("property-value-{}", row.key)))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _event, window, cx| {
+                        this.begin_property_edit(
+                            PropertyEditTarget::Value {
+                                key: edit_key.clone(),
+                                kind,
+                            },
+                            edit_text.clone(),
+                            window,
+                            cx,
+                        );
+                    }))
+                    .child(value)
+                    .into_any_element()
+            };
+            let delete_key = row.key.clone();
             list = list.child(
                 div()
                     .id(SharedString::from(format!("property-{}", row.key)))
                     .flex()
                     .flex_row()
-                    .items_start()
+                    .items_center()
                     .gap(px(8.0))
                     .min_h(px(ROW_HEIGHT))
                     .px(px(8.0))
@@ -295,25 +615,422 @@ impl WorkspaceView {
                     .rounded(px(RADIUS_S))
                     .text_size(px(FONT_UI_SMALL))
                     .hover(|style| style.bg(theme.hover))
-                    .child(div().flex_shrink_0().pt(px(3.0)).child(icon(
+                    .child(div().flex_shrink_0().child(icon(
                         property_icon(row),
                         14.0,
                         theme.outline,
                     )))
+                    .child(key_el)
+                    .child(value_el)
                     .child(
                         div()
-                            .w(px(84.0))
+                            .id(SharedString::from(format!("property-delete-{}", row.key)))
+                            .size(px(18.0))
                             .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(RADIUS_S))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.hover))
+                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                                cx.stop_propagation();
+                                this.delete_property(&delete_key, cx);
+                            }))
+                            .child(icon(IconName::X, 11.0, theme.outline)),
+                    ),
+            );
+            if let Some(target) = &self.property_edit
+                && matches!(target, PropertyEditTarget::Value { key, .. } | PropertyEditTarget::Key { key } if key == &row.key)
+            {
+                list = list.child(self.property_edit_actions(cx));
+            }
+        }
+        if matches!(self.property_edit, Some(PropertyEditTarget::New)) {
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .px(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.outline)
+                            .child("key: value"),
+                    )
+                    .child(self.recessed_input_well(self.property_input.clone()))
+                    .child(self.property_edit_actions(cx)),
+            );
+        }
+        list = list.child(
+            div()
+                .id("properties-add")
+                .mt(px(4.0))
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded(px(RADIUS_S))
+                .text_size(px(FONT_UI_SMALLER))
+                .text_color(theme.muted)
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                .on_click(cx.listener(|this, _event, window, cx| {
+                    this.begin_property_edit(PropertyEditTarget::New, String::new(), window, cx);
+                }))
+                .child("+ Add property"),
+        );
+        (Some(rows.len()), list.into_any_element())
+    }
+
+    /// The Save and Cancel buttons under an open property field.
+    fn property_edit_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .gap(px(4.0))
+            .child(self.action_button(
+                "property-edit-cancel",
+                "Cancel",
+                cx.listener(|this, _event, _window, cx| this.cancel_property_edit(cx)),
+            ))
+            .child(self.action_button(
+                "property-edit-save",
+                "Save",
+                cx.listener(|this, _event, _window, cx| {
+                    let content = this.property_input.read(cx).content().to_owned();
+                    this.commit_property_edit(&content, cx);
+                }),
+            ))
+            .into_any_element()
+    }
+
+    fn begin_property_edit(
+        &mut self,
+        target: PropertyEditTarget,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.property_input.update(cx, |input, cx| {
+            input.load_content(text, cx);
+            input.select_all_text(cx);
+        });
+        self.property_edit = Some(target);
+        let handle = self.property_input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn cancel_property_edit(&mut self, cx: &mut Context<Self>) {
+        self.property_edit = None;
+        self.pending_focus = Some(self.note_focus_target());
+        cx.notify();
+    }
+
+    pub(super) fn commit_property_edit(&mut self, raw: &str, cx: &mut Context<Self>) {
+        let Some(target) = self.property_edit.clone() else {
+            return;
+        };
+        let change = match target {
+            PropertyEditTarget::Value { key, kind } => {
+                painit_core::composer::properties::Change::Set {
+                    key: key.clone(),
+                    value: property_value_from_text(&key, kind, raw),
+                }
+            }
+            PropertyEditTarget::Key { key } => {
+                let new_key = raw.trim();
+                if new_key.is_empty() || new_key == key {
+                    self.property_edit = None;
+                    cx.notify();
+                    return;
+                }
+                painit_core::composer::properties::Change::Rename {
+                    from: key,
+                    to: new_key.to_owned(),
+                }
+            }
+            PropertyEditTarget::New => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    self.property_edit = None;
+                    cx.notify();
+                    return;
+                }
+                let (key, value_text) = match trimmed.split_once(':') {
+                    Some((key, value)) => (key.trim(), value.trim()),
+                    None => (trimmed, ""),
+                };
+                if key.is_empty() {
+                    self.property_edit = None;
+                    cx.notify();
+                    return;
+                }
+                painit_core::composer::properties::Change::Set {
+                    key: key.to_owned(),
+                    value: infer_property_value(value_text),
+                }
+            }
+        };
+        self.apply_property_change(change, cx);
+        self.property_edit = None;
+        self.pending_focus = Some(self.note_focus_target());
+        cx.notify();
+    }
+
+    fn delete_property(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.apply_property_change(
+            painit_core::composer::properties::Change::Remove {
+                key: key.to_owned(),
+            },
+            cx,
+        );
+        self.property_edit = None;
+        self.pending_focus = Some(self.note_focus_target());
+        cx.notify();
+    }
+
+    /// Applies one surgical frontmatter edit to the active note, through the
+    /// editor buffer when it is loaded so the change is undoable and autosaved.
+    fn apply_property_change(
+        &mut self,
+        change: painit_core::composer::properties::Change,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "No note is open".to_owned();
+            return;
+        };
+        let loaded = self.loaded_note.as_ref() == Some(&note);
+        let text = if loaded {
+            self.editor.read(cx).content().to_owned()
+        } else if let Some(content) = self.session.note_content(&note) {
+            content.to_owned()
+        } else {
+            self.status = "The note is not open".to_owned();
+            return;
+        };
+        let changes = [change];
+        if let Some(props) = painit_core::composer::properties::note_properties(&text) {
+            let Some(edits) = painit_core::composer::properties::plan(&text, &props, &changes)
+            else {
+                self.status = "Property unchanged".to_owned();
+                return;
+            };
+            if loaded {
+                let selection = self.editor.read(cx).selection_range();
+                let plan = edits
+                    .iter()
+                    .map(|edit| (edit.start..edit.end, edit.text.clone()))
+                    .collect();
+                self.editor
+                    .update(cx, |editor, cx| editor.apply_edit_plan(plan, selection, cx));
+            } else {
+                let updated = painit_core::composer::properties::apply(&text, &edits);
+                let _modified = self.session.set_note_content(&note, updated);
+                self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+            }
+            self.status = "Updated property".to_owned();
+        } else if let painit_core::composer::properties::Change::Set { key, value } = &changes[0] {
+            let entry = painit_core::composer::properties::render_entry(key, value, "\n");
+            let insertion = format!("---\n{entry}\n---\n");
+            if loaded {
+                self.editor.update(cx, |editor, cx| {
+                    editor.apply_edit_plan(vec![(0..0, insertion)], 0..0, cx);
+                });
+            } else {
+                let updated = format!("{insertion}{text}");
+                let _modified = self.session.set_note_content(&note, updated);
+                self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+            }
+            self.status = "Added property".to_owned();
+        }
+    }
+
+    pub(super) fn render_all_properties(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> (Option<usize>, AnyElement) {
+        let theme = self.theme;
+        let entries = self.sidebar_cache.all_properties.as_slice();
+        if entries.is_empty() {
+            return (
+                None,
+                self.empty_note_pane(IconName::Hash, "No properties in this vault"),
+            );
+        }
+        let mut list = div().flex().flex_col().gap(px(2.0));
+        for entry in entries {
+            let key = entry.key.clone();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("all-property-{}", entry.key)))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .min_h(px(ROW_HEIGHT))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(RADIUS_S))
+                    .text_size(px(FONT_UI_SMALL))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.search_property(&key, cx);
+                    }))
+                    .child(icon(property_kind_icon(entry.kind), 14.0, theme.outline))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_color(theme.muted)
-                            .child(row.key.clone()),
+                            .text_color(theme.foreground)
+                            .child(entry.key.clone()),
                     )
-                    .child(div().flex_1().min_w(px(0.0)).overflow_hidden().child(value)),
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.outline)
+                            .child(entry.kind),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.muted)
+                            .child(SharedString::from(entry.count.to_string())),
+                    ),
             );
         }
-        (Some(rows.len()), list.into_any_element())
+        (Some(entries.len()), list.into_any_element())
+    }
+
+    /// Opens the Search pane filtered to the clicked property.
+    fn search_property(&mut self, key: &str, cx: &mut Context<Self>) {
+        let query = format!("[\"{key}\"]");
+        self.left_visible = true;
+        self.sidebar_tab = SidebarTab::Search;
+        self.search_query.clone_from(&query);
+        self.search_collapsed.clear();
+        self.search_debounce_task = None;
+        self.search_input
+            .update(cx, |input, cx| input.set_content(query, cx));
+        self.pending_focus = Some(FocusTarget::Search);
+        cx.notify();
+    }
+
+    /// The Backlinks pane header's collapse, context, sort, and filter controls.
+    fn backlink_pane_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let state = &self.backlink_state;
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .child(self.pane_chip(
+                "backlinks-collapse",
+                "Collapse",
+                state.collapse_all,
+                cx.listener(|this, _event, _window, cx| this.toggle_backlink_collapse_all(cx)),
+            ))
+            .child(self.pane_chip(
+                "backlinks-context",
+                "Context",
+                state.extra_context,
+                cx.listener(|this, _event, _window, cx| this.toggle_backlink_context(cx)),
+            ))
+            .child(
+                div()
+                    .id("backlinks-sort")
+                    .px(px(5.0))
+                    .py(px(2.0))
+                    .rounded(px(RADIUS_S))
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.outline)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    .on_click(cx.listener(|this, _event, _window, cx| this.cycle_backlink_sort(cx)))
+                    .child(SharedString::from(format!("Sort: {}", state.sort.label()))),
+            )
+            .child(self.pane_chip(
+                "backlinks-filter",
+                "Filter",
+                state.show_search,
+                cx.listener(|this, _event, window, cx| this.toggle_backlink_search(window, cx)),
+            ))
+            .into_any_element()
+    }
+
+    #[allow(
+        clippy::fn_params_excessive_bools,
+        reason = "A chip's state is one display flag passed at the call site"
+    )]
+    fn pane_chip(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        on: bool,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .id(id)
+            .px(px(5.0))
+            .py(px(2.0))
+            .rounded(px(RADIUS_S))
+            .text_size(px(FONT_UI_SMALLER))
+            .cursor_pointer()
+            .when(on, |el| el.bg(theme.surface_high).text_color(theme.primary))
+            .when(!on, |el| el.text_color(theme.outline))
+            .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+            .on_click(handler)
+            .child(label)
+            .into_any_element()
+    }
+
+    /// The Backlinks pane's in-pane search filter field.
+    fn render_backlink_filter(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let has_query = !self.backlink_state.search_query.is_empty();
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .px(px(8.0))
+            .py(px(6.0))
+            .border_b_1()
+            .border_color(theme.divider)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(self.recessed_input_well(self.backlink_filter_input.clone())),
+            )
+            .when(has_query, |row| {
+                row.child(
+                    div()
+                        .id("backlinks-filter-clear")
+                        .size(px(22.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(RADIUS_S))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.hover))
+                        .on_click(cx.listener(|this, _event, window, cx| {
+                            this.clear_backlink_filter(window, cx);
+                        }))
+                        .child(icon(IconName::X, 12.0, theme.muted)),
+                )
+            })
+            .into_any_element()
     }
 
     pub(super) fn render_footnotes(&self, cx: &mut Context<Self>) -> (Option<usize>, AnyElement) {
@@ -682,10 +1399,7 @@ impl WorkspaceView {
                     this.backlink_selection = Some(index);
                     window.focus(&this.backlink_list_focus, cx);
                 }
-                if !this.collapsed_groups.remove(&group) {
-                    this.collapsed_groups.insert(group);
-                }
-                cx.notify();
+                this.toggle_note_pane_group(group, cx);
             }))
             .child(icon(
                 if collapsed {
@@ -754,12 +1468,14 @@ impl WorkspaceView {
                     ranges,
                     note,
                     line,
+                    mention,
                 } => self.snippet_row(
                     id.clone(),
                     text,
                     ranges,
                     note.clone(),
                     Some(SnippetNavigation { index, line: *line }),
+                    mention.as_ref(),
                     cx,
                 ),
             };
@@ -802,39 +1518,185 @@ impl WorkspaceView {
         (Some(backlinks.len()), content.into_any_element())
     }
 
-    /// Flattens the visible backlinks pane rows in render order.
-    fn backlink_list_rows(&self) -> Vec<BacklinkListRow> {
-        let backlinks = &self.sidebar_cache.backlinks.backlinks;
-        let mentions = &self.sidebar_cache.mentions.incoming;
-        let mut rows = vec![BacklinkListRow::Group(NotePaneGroup::Linked)];
-        if !self.collapsed_groups.contains(&NotePaneGroup::Linked) {
-            let mut previous: Option<(&NoteId, u32)> = None;
-            for backlink in backlinks {
-                let place = (&backlink.source, backlink.line);
-                // Several links on one line share one excerpt.
-                if previous == Some(place) {
-                    continue;
-                }
-                if previous.map(|(source, _)| source) != Some(&backlink.source) {
+    /// Sorts backlink or mention groups in the given order.
+    fn sort_backlink_groups(
+        &self,
+        groups: &mut [(NoteId, String, Vec<BacklinkListRow>)],
+        order: FileSortOrder,
+    ) {
+        let root = self.session.vault_root().map(std::path::Path::to_path_buf);
+        let stamps: HashMap<NoteId, (u64, u64)> = groups
+            .iter()
+            .map(|(note, _, _)| {
+                let stamp = root
+                    .as_deref()
+                    .and_then(|root| self.session.note_path(note).map(|path| (root, path)))
+                    .and_then(|(root, path)| self.backend.file_times(root, path.as_str()))
+                    .unwrap_or((0, 0));
+                (note.clone(), stamp)
+            })
+            .collect();
+        groups.sort_by(|(left_note, left_title, _), (right_note, right_title, _)| {
+            let by_name = natural_cmp(left_title, right_title)
+                .then_with(|| natural_cmp(left_note.as_str(), right_note.as_str()));
+            let left_stamp = stamps.get(left_note).copied().unwrap_or((0, 0));
+            let right_stamp = stamps.get(right_note).copied().unwrap_or((0, 0));
+            match order {
+                FileSortOrder::NameAsc => by_name,
+                FileSortOrder::NameDesc => by_name.reverse(),
+                FileSortOrder::ModifiedNewest => right_stamp.0.cmp(&left_stamp.0).then(by_name),
+                FileSortOrder::ModifiedOldest => left_stamp.0.cmp(&right_stamp.0).then(by_name),
+                FileSortOrder::CreatedNewest => right_stamp.1.cmp(&left_stamp.1).then(by_name),
+                FileSortOrder::CreatedOldest => left_stamp.1.cmp(&right_stamp.1).then(by_name),
+            }
+        });
+    }
+
+    /// Builds the linked and unlinked groups from cached backlink data.
+    #[allow(
+        clippy::fn_params_excessive_bools,
+        reason = "One flag selects the wider context without a wrapper type"
+    )]
+    fn build_backlink_group_lists(
+        &self,
+        backlinks: &[Backlink],
+        mentions: &MentionSection,
+        extra: bool,
+        query: &str,
+        order: FileSortOrder,
+    ) -> (
+        Vec<(NoteId, String, Vec<BacklinkListRow>)>,
+        Vec<(NoteId, String, Vec<BacklinkListRow>)>,
+    ) {
+        let mut linked_groups: Vec<(NoteId, String, Vec<BacklinkListRow>)> = Vec::new();
+        let mut group_at: HashMap<NoteId, usize> = HashMap::new();
+        let mut source_texts: HashMap<NoteId, Option<String>> = HashMap::new();
+        let mut previous: Option<(&NoteId, u32)> = None;
+        for backlink in backlinks {
+            let place = (&backlink.source, backlink.line);
+            // Several links on one line share one excerpt.
+            if previous == Some(place) {
+                continue;
+            }
+            let group_index = match group_at.get(&backlink.source).copied() {
+                Some(index) => index,
+                None => {
                     let title = self
                         .session
                         .note_title(&backlink.source)
                         .unwrap_or_else(|| backlink.source_path.as_str())
                         .to_owned();
-                    rows.push(BacklinkListRow::Note {
-                        id: format!("backlink-{}", backlink.source.as_str()),
-                        title,
-                        note: backlink.source.clone(),
-                    });
+                    let index = linked_groups.len();
+                    linked_groups.push((backlink.source.clone(), title, Vec::new()));
+                    group_at.insert(backlink.source.clone(), index);
+                    index
                 }
-                previous = Some(place);
-                rows.push(BacklinkListRow::Snippet {
+            };
+            previous = Some(place);
+            let text = if extra {
+                source_texts
+                    .entry(backlink.source.clone())
+                    .or_insert_with(|| self.note_source_text(&backlink.source))
+                    .as_deref()
+                    .and_then(|text| line_context(text, backlink.line, true))
+                    .unwrap_or_else(|| backlink.snippet.clone())
+            } else {
+                backlink.snippet.clone()
+            };
+            if let Some((_, _, snippets)) = linked_groups.get_mut(group_index) {
+                snippets.push(BacklinkListRow::Snippet {
                     id: format!("backlink-{}:{}", backlink.source.as_str(), backlink.line),
-                    text: backlink.snippet.clone(),
+                    text,
                     ranges: Vec::new(),
                     note: backlink.source.clone(),
                     line: Some(backlink.line),
+                    mention: None,
                 });
+            }
+        }
+        let unlinked_groups: Vec<(NoteId, String, Vec<BacklinkListRow>)> = mentions
+            .groups
+            .iter()
+            .map(|group| {
+                let snippets = group
+                    .matches
+                    .iter()
+                    .map(|mention| {
+                        let mentioned = mention
+                            .ranges
+                            .first()
+                            .and_then(|range| mention.text.get(range.clone()))
+                            .unwrap_or_default()
+                            .to_owned();
+                        let mention_link = mention
+                            .target
+                            .clone()
+                            .filter(|_| !mentioned.is_empty())
+                            .map(|target| MentionLink {
+                                target,
+                                source_range: mention.source_range.clone(),
+                                mentioned,
+                            });
+                        BacklinkListRow::Snippet {
+                            id: format!("mention-{}:{}", group.note.as_str(), mention.offset),
+                            text: mention.text.clone(),
+                            ranges: mention.ranges.clone(),
+                            note: group.note.clone(),
+                            line: None,
+                            mention: mention_link,
+                        }
+                    })
+                    .collect();
+                (group.note.clone(), group.label.clone(), snippets)
+            })
+            .collect();
+        let filter = |groups: Vec<(NoteId, String, Vec<BacklinkListRow>)>| {
+            let query = query.trim().to_lowercase();
+            if query.is_empty() {
+                return groups;
+            }
+            groups
+                .into_iter()
+                .filter(|(note, title, snippets)| {
+                    title.to_lowercase().contains(&query)
+                        || self
+                            .session
+                            .note_path(note)
+                            .is_some_and(|path| path.as_str().to_lowercase().contains(&query))
+                        || snippets.iter().any(|row| match row {
+                            BacklinkListRow::Snippet { text, .. } => {
+                                text.to_lowercase().contains(&query)
+                            }
+                            _ => false,
+                        })
+                })
+                .collect()
+        };
+        let mut linked_groups = filter(linked_groups);
+        let mut unlinked_groups = filter(unlinked_groups);
+        self.sort_backlink_groups(&mut linked_groups, order);
+        self.sort_backlink_groups(&mut unlinked_groups, order);
+        (linked_groups, unlinked_groups)
+    }
+
+    /// Flattens the visible backlinks pane rows in render order.
+    fn backlink_list_rows(&self) -> Vec<BacklinkListRow> {
+        let (linked_groups, unlinked_groups) = self.build_backlink_group_lists(
+            &self.sidebar_cache.backlinks.backlinks,
+            &self.sidebar_cache.mentions.incoming,
+            self.backlink_state.extra_context,
+            &self.backlink_query(),
+            self.backlink_state.sort,
+        );
+        let mut rows = vec![BacklinkListRow::Group(NotePaneGroup::Linked)];
+        if !self.collapsed_groups.contains(&NotePaneGroup::Linked) {
+            for (note, title, snippets) in linked_groups {
+                rows.push(BacklinkListRow::Note {
+                    id: format!("backlink-{}", note.as_str()),
+                    title,
+                    note,
+                });
+                rows.extend(snippets);
             }
         }
         rows.push(BacklinkListRow::Group(NotePaneGroup::UnlinkedIncoming));
@@ -842,24 +1704,92 @@ impl WorkspaceView {
             .collapsed_groups
             .contains(&NotePaneGroup::UnlinkedIncoming)
         {
-            for group in &mentions.groups {
+            for (note, title, snippets) in unlinked_groups {
                 rows.push(BacklinkListRow::Note {
-                    id: format!("mentions-{}", group.note.as_str()),
-                    title: group.label.clone(),
-                    note: group.note.clone(),
+                    id: format!("mentions-{}", note.as_str()),
+                    title,
+                    note,
                 });
-                for mention in &group.matches {
-                    rows.push(BacklinkListRow::Snippet {
-                        id: format!("mention-{}:{}", group.note.as_str(), mention.offset),
-                        text: mention.text.clone(),
-                        ranges: mention.ranges.clone(),
-                        note: group.note.clone(),
-                        line: None,
-                    });
-                }
+                rows.extend(snippets);
             }
         }
         rows
+    }
+
+    /// Returns a note's source text for building wider backlink context.
+    fn note_source_text(&self, note: &NoteId) -> Option<String> {
+        if let Some(content) = self.session.note_content(note) {
+            return Some(content.to_owned());
+        }
+        if let Some(content) = self.session.index().and_then(|index| index.content(note)) {
+            return Some(content.to_owned());
+        }
+        let root = self.session.vault_root()?;
+        let path = self.session.note_path(note)?;
+        self.backend
+            .read_note(root, path)
+            .ok()
+            .map(painit_core::NoteContent::into_string)
+    }
+
+    /// Turns an unlinked mention of `target` in `source` into a link.
+    pub(super) fn link_mention(
+        &mut self,
+        source: NoteId,
+        target: NoteId,
+        range: Range<usize>,
+        mentioned: String,
+        cx: &mut Context<Self>,
+    ) {
+        let format = LinkFormat::from_config(
+            self.session
+                .vault_settings()
+                .and_then(|settings| settings.app.new_link_format.as_deref()),
+        );
+        let markdown = self
+            .session
+            .vault_settings()
+            .and_then(|settings| settings.app.use_markdown_links)
+            .unwrap_or(false);
+        let link = self.session.index().and_then(|index| {
+            link_for_mention(index, &target, &source, &mentioned, format, markdown)
+        });
+        let Some(link) = link else {
+            self.status = "Could not build a link for that mention".to_owned();
+            cx.notify();
+            return;
+        };
+        let active_loaded = self.session.active_note() == Some(&source)
+            && self.loaded_note.as_ref() == Some(&source);
+        if active_loaded {
+            let content = self.editor.read(cx).content().to_owned();
+            if content.get(range.clone()) != Some(mentioned.as_str()) {
+                self.status = format!("{} changed; not linked", source.as_str());
+                cx.notify();
+                return;
+            }
+            self.editor.update(cx, |editor, cx| {
+                editor.replace_text_at(range, &link, cx);
+            });
+        } else {
+            match self
+                .session
+                .replace_note_span(&source, range, &mentioned, &link)
+            {
+                Ok(()) => {}
+                Err(error) => {
+                    self.status = error.to_string();
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        self.sidebar_cache.backlinks.key = None;
+        self.sidebar_cache.mentions.key = None;
+        self.sidebar_cache.doc_backlinks.clear();
+        self.sync_popouts_from_session(cx);
+        self.status = "Linked mention".to_owned();
+        cx.notify();
     }
 
     /// The direct child index inside the backlinks scroll container for a
@@ -907,8 +1837,22 @@ impl WorkspaceView {
 
     /// Toggles whether a backlinks group shows its rows.
     fn toggle_note_pane_group(&mut self, group: NotePaneGroup, cx: &mut Context<Self>) {
-        if !self.collapsed_groups.remove(&group) {
+        let collapsed = if self.collapsed_groups.remove(&group) {
+            false
+        } else {
             self.collapsed_groups.insert(group);
+            true
+        };
+        match group {
+            NotePaneGroup::Linked => {
+                self.backlink_state.linked_collapsed = collapsed;
+                self.schedule_workspace_state_save(cx);
+            }
+            NotePaneGroup::UnlinkedIncoming => {
+                self.backlink_state.unlinked_collapsed = collapsed;
+                self.schedule_workspace_state_save(cx);
+            }
+            NotePaneGroup::Links | NotePaneGroup::UnlinkedOutgoing => {}
         }
         cx.notify();
     }
@@ -1122,6 +2066,10 @@ impl WorkspaceView {
     }
 
     /// The text around a mention, set below its note.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "A row needs its text, ranges, navigation, and optional mention action"
+    )]
     pub(super) fn snippet_row(
         &self,
         id: String,
@@ -1129,12 +2077,44 @@ impl WorkspaceView {
         ranges: &[Range<usize>],
         note: NoteId,
         navigation: Option<SnippetNavigation>,
+        mention_link: Option<&MentionLink>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
         let selected = navigation.is_some_and(|nav| self.backlink_selection == Some(nav.index));
+        let element_id = SharedString::from(id.clone());
+        let link_id = SharedString::from(format!("mention-link-{id}"));
+        let link_button = mention_link.map(|link| {
+            let source = note.clone();
+            let target = link.target.clone();
+            let range = link.source_range.clone();
+            let mentioned = link.mentioned.clone();
+            div()
+                .id(link_id)
+                .flex_shrink_0()
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(RADIUS_S))
+                .bg(theme.surface_high)
+                .text_size(px(FONT_UI_SMALLER))
+                .text_color(theme.primary)
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.hover))
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    cx.stop_propagation();
+                    this.link_mention(
+                        source.clone(),
+                        target.clone(),
+                        range.clone(),
+                        mentioned.clone(),
+                        cx,
+                    );
+                }))
+                .child("Link")
+                .into_any_element()
+        });
         div()
-            .id(SharedString::from(id))
+            .id(element_id)
             .ml(px(40.0))
             .mr(px(8.0))
             .mb(px(4.0))
@@ -1165,7 +2145,19 @@ impl WorkspaceView {
                     this.open_note(note.clone(), cx);
                 }
             }))
-            .child(highlighted_text(text, ranges, theme.primary))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(6.0))
+                    .child(div().flex_1().min_w(px(0.0)).child(highlighted_text(
+                        text,
+                        ranges,
+                        theme.primary,
+                    )))
+                    .children(link_button),
+            )
             .into_any_element()
     }
 
@@ -1176,14 +2168,445 @@ impl WorkspaceView {
         mention: &MentionMatch,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let link = mention.target.clone().and_then(|target| {
+            let mentioned = mention
+                .ranges
+                .first()
+                .and_then(|range| mention.text.get(range.clone()))?
+                .to_owned();
+            Some(MentionLink {
+                target,
+                source_range: mention.source_range.clone(),
+                mentioned,
+            })
+        });
         self.snippet_row(
             format!("mention-{}:{}", source.as_str(), mention.offset),
             &mention.text,
             &mention.ranges,
             source.clone(),
             None,
+            link.as_ref(),
             cx,
         )
+    }
+
+    /// Returns a note's in-document backlinks state, or its defaults.
+    fn doc_backlink_state(&self, note: &NoteId) -> DocBacklinkState {
+        self.doc_backlink_states
+            .get(note)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Whether `note`'s in-document backlinks block is shown.
+    pub(super) fn doc_backlinks_shown(&self, note: &NoteId) -> bool {
+        if !self.session.core_plugin_enabled("backlink") {
+            return false;
+        }
+        let setting = self
+            .session
+            .vault_settings()
+            .is_some_and(|settings| settings.backlink().backlinks_in_document());
+        self.doc_backlink_state(note).shown.unwrap_or(setting)
+    }
+
+    /// `backlink:toggle-backlinks-in-document`: flips the active note's block.
+    pub(super) fn toggle_backlinks_in_document(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        let shown = self.doc_backlinks_shown(&note);
+        let state = self.doc_backlink_states.entry(note.clone()).or_default();
+        state.shown = Some(!shown);
+        self.sidebar_cache.doc_backlinks.remove(&note);
+        self.schedule_workspace_state_save(cx);
+        self.status = if shown {
+            "Backlinks hidden in document".to_owned()
+        } else {
+            "Backlinks shown in document".to_owned()
+        };
+        cx.notify();
+    }
+
+    /// Updates one document backlinks block's state and persists it.
+    fn update_doc_backlink_state(
+        &mut self,
+        note: &NoteId,
+        cx: &mut Context<Self>,
+        update: impl FnOnce(&mut DocBacklinkState),
+    ) {
+        let state = self.doc_backlink_states.entry(note.clone()).or_default();
+        update(state);
+        self.sidebar_cache.doc_backlinks.remove(note);
+        self.schedule_workspace_state_save(cx);
+        cx.notify();
+    }
+
+    /// The in-document backlinks block drawn at the foot of `note`.
+    ///
+    /// Returns an empty element when the block is off or the Backlinks core
+    /// plugin is disabled, so the editor and reading view can always append
+    /// it unconditionally.
+    pub(super) fn render_document_backlinks(
+        &self,
+        note: &NoteId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !self.doc_backlinks_shown(note) {
+            return div().into_any_element();
+        }
+        let theme = self.theme;
+        let state = self.doc_backlink_state(note);
+        let Some(cache) = self.sidebar_cache.doc_backlinks.get(note) else {
+            return div().into_any_element();
+        };
+        let (linked_groups, unlinked_groups) = self.build_backlink_group_lists(
+            &cache.backlinks,
+            &cache.mentions,
+            state.extra_context,
+            "",
+            state.sort,
+        );
+        let linked_count: usize = linked_groups.iter().map(|(_, _, rows)| rows.len()).sum();
+        let unlinked_count: usize = unlinked_groups.iter().map(|(_, _, rows)| rows.len()).sum();
+        let field_id = format!("doc-backlinks-{}", note.as_str());
+        let mut block = div()
+            .id(SharedString::from(field_id))
+            .w_full()
+            .mt(px(24.0))
+            .pt(px(12.0))
+            .border_t_1()
+            .border_color(theme.divider)
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .text_size(px(FONT_UI_SMALL))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.muted)
+                            .child("Backlinks"),
+                    )
+                    .child(self.pane_chip(
+                        "doc-backlinks-context",
+                        "More context",
+                        state.extra_context,
+                        {
+                            let note = note.clone();
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.update_doc_backlink_state(&note, cx, |state| {
+                                    state.extra_context = !state.extra_context;
+                                });
+                            })
+                        },
+                    ))
+                    .child({
+                        let note = note.clone();
+                        div()
+                            .id("doc-backlinks-sort")
+                            .px(px(5.0))
+                            .py(px(2.0))
+                            .rounded(px(RADIUS_S))
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.outline)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                                this.update_doc_backlink_state(&note, cx, |state| {
+                                    state.sort = state.sort.next();
+                                });
+                            }))
+                            .child(SharedString::from(format!("Sort: {}", state.sort.label())))
+                    }),
+            );
+        if linked_groups.is_empty() && unlinked_groups.is_empty() {
+            return block
+                .child(
+                    div()
+                        .py(px(6.0))
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.outline)
+                        .child("No backlinks found."),
+                )
+                .into_any_element();
+        }
+        // Linked mentions section.
+        block = block.child(self.document_section_header(
+            note,
+            NotePaneGroup::Linked,
+            "Linked mentions",
+            linked_count,
+            state.linked_collapsed,
+            cx,
+        ));
+        if !state.linked_collapsed {
+            if linked_groups.is_empty() {
+                block = block.child(self.document_section_none());
+            }
+            for (group_note, title, snippets) in linked_groups {
+                block = block.child(self.document_note_row(
+                    note,
+                    &group_note,
+                    title,
+                    format!("doc-linked-{}-{}", note.as_str(), group_note.as_str()),
+                    cx,
+                ));
+                for snippet in snippets {
+                    if let BacklinkListRow::Snippet {
+                        id,
+                        text,
+                        ranges,
+                        note: source,
+                        line,
+                        ..
+                    } = snippet
+                    {
+                        block = block.child(self.document_snippet_row(
+                            note,
+                            format!("doc-{id}"),
+                            &text,
+                            &ranges,
+                            source,
+                            line,
+                            None,
+                            cx,
+                        ));
+                    }
+                }
+            }
+        }
+        // Unlinked mentions section.
+        block = block.child(self.document_section_header(
+            note,
+            NotePaneGroup::UnlinkedIncoming,
+            "Unlinked mentions",
+            unlinked_count,
+            state.unlinked_collapsed,
+            cx,
+        ));
+        if !state.unlinked_collapsed {
+            if unlinked_groups.is_empty() {
+                block = block.child(self.document_section_none());
+            }
+            for (group_note, title, snippets) in unlinked_groups {
+                block = block.child(self.document_note_row(
+                    note,
+                    &group_note,
+                    title,
+                    format!("doc-unlinked-{}-{}", note.as_str(), group_note.as_str()),
+                    cx,
+                ));
+                for snippet in snippets {
+                    if let BacklinkListRow::Snippet {
+                        id,
+                        text,
+                        ranges,
+                        note: source,
+                        line,
+                        mention,
+                    } = snippet
+                    {
+                        block = block.child(self.document_snippet_row(
+                            note,
+                            format!("doc-{id}"),
+                            &text,
+                            &ranges,
+                            source,
+                            line,
+                            mention.as_ref(),
+                            cx,
+                        ));
+                    }
+                }
+            }
+        }
+        block.into_any_element()
+    }
+
+    #[allow(
+        clippy::fn_params_excessive_bools,
+        reason = "A section header's folded state is one display flag"
+    )]
+    fn document_section_header(
+        &self,
+        note: &NoteId,
+        group: NotePaneGroup,
+        label: &'static str,
+        count: usize,
+        collapsed: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let note = note.clone();
+        div()
+            .id(SharedString::from(format!(
+                "doc-backlinks-section-{}-{label}",
+                note.as_str()
+            )))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .py(px(4.0))
+            .cursor_pointer()
+            .text_size(px(FONT_UI_SMALLER))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(theme.muted)
+            .hover(|style| style.text_color(theme.foreground))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.update_doc_backlink_state(&note, cx, |state| match group {
+                    NotePaneGroup::Linked => state.linked_collapsed = !state.linked_collapsed,
+                    NotePaneGroup::UnlinkedIncoming => {
+                        state.unlinked_collapsed = !state.unlinked_collapsed;
+                    }
+                    NotePaneGroup::Links | NotePaneGroup::UnlinkedOutgoing => {}
+                });
+            }))
+            .child(icon(
+                if collapsed {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                },
+                12.0,
+                theme.outline,
+            ))
+            .child(div().flex_1().child(label))
+            .child(
+                div()
+                    .text_color(theme.outline)
+                    .font_weight(gpui::FontWeight::NORMAL)
+                    .child(SharedString::from(count.to_string())),
+            )
+            .into_any_element()
+    }
+
+    fn document_section_none(&self) -> AnyElement {
+        div()
+            .pl(px(18.0))
+            .py(px(2.0))
+            .text_size(px(FONT_UI_SMALLER))
+            .text_color(self.theme.outline)
+            .child("None")
+            .into_any_element()
+    }
+
+    fn document_note_row(
+        &self,
+        _owner: &NoteId,
+        note: &NoteId,
+        title: String,
+        id: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let target = note.clone();
+        div()
+            .id(SharedString::from(id))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .py(px(2.0))
+            .px(px(4.0))
+            .rounded(px(RADIUS_S))
+            .cursor_pointer()
+            .text_color(theme.muted)
+            .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.open_note(target.clone(), cx);
+            }))
+            .child(icon(IconName::FileText, 13.0, theme.outline))
+            .child(ellipsis_label(title))
+            .into_any_element()
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "A document row needs its text, ranges, note target, and optional mention action"
+    )]
+    fn document_snippet_row(
+        &self,
+        _owner: &NoteId,
+        id: String,
+        text: &str,
+        ranges: &[Range<usize>],
+        note: NoteId,
+        line: Option<u32>,
+        mention_link: Option<&MentionLink>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let element_id = SharedString::from(id.clone());
+        let link_id = SharedString::from(format!("{id}-link"));
+        let link_button = mention_link.map(|link| {
+            let source = note.clone();
+            let target = link.target.clone();
+            let range = link.source_range.clone();
+            let mentioned = link.mentioned.clone();
+            div()
+                .id(link_id)
+                .flex_shrink_0()
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(RADIUS_S))
+                .bg(theme.surface_high)
+                .text_size(px(FONT_UI_SMALLER))
+                .text_color(theme.primary)
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.hover))
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    cx.stop_propagation();
+                    this.link_mention(
+                        source.clone(),
+                        target.clone(),
+                        range.clone(),
+                        mentioned.clone(),
+                        cx,
+                    );
+                }))
+                .child("Link")
+                .into_any_element()
+        });
+        div()
+            .id(element_id)
+            .ml(px(24.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(RADIUS_S))
+            .bg(theme.background)
+            .text_size(px(FONT_UI_SMALLER))
+            .text_color(theme.muted)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.open_backlink_note(note.clone(), line, cx);
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(6.0))
+                    .child(div().flex_1().min_w(px(0.0)).child(highlighted_text(
+                        text,
+                        ranges,
+                        theme.primary,
+                    )))
+                    .children(link_button),
+            )
+            .into_any_element()
     }
 
     pub(super) fn render_plugin_panel(

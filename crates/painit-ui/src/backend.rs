@@ -13,8 +13,8 @@ use std::time::Duration;
 pub use painit_core::VaultWindowState;
 use painit_core::git::{FileDiff, GitCommit, GitStatus};
 use painit_core::settings::{
-    AppConfig, AppearanceConfig, Bookmarks, CorePlugins, DailyNotesConfig, FileRecoveryConfig,
-    Hotkeys, TemplatesConfig, Workspaces, ZkPrefixerConfig,
+    AppConfig, AppearanceConfig, BacklinkConfig, Bookmarks, CorePlugins, DailyNotesConfig,
+    FileRecoveryConfig, Hotkeys, TemplatesConfig, WorkspaceConfig, Workspaces, ZkPrefixerConfig,
 };
 use painit_core::{
     CapabilitySet, CommandId, ContentDigest, IndexCacheSnapshot, NoteContent, NoteFileMetadata,
@@ -49,6 +49,10 @@ pub struct VaultSettings {
     pub workspaces: Option<Workspaces>,
     /// `templates.json`, or `None` when the file is absent.
     pub templates: Option<TemplatesConfig>,
+    /// `backlink.json`, or `None` when the file is absent.
+    pub backlink: Option<BacklinkConfig>,
+    /// `workspace.json`: persisted per-pane UI state.
+    pub workspace: Option<WorkspaceConfig>,
     /// Non-fatal configuration diagnostics, one per unreadable document.
     pub diagnostics: Vec<String>,
 }
@@ -126,6 +130,18 @@ impl VaultSettings {
     #[must_use]
     pub fn templates(&self) -> TemplatesConfig {
         self.templates.clone().unwrap_or_default()
+    }
+
+    /// The Backlinks plugin options, or Obsidian's defaults when the file is absent.
+    #[must_use]
+    pub fn backlink(&self) -> BacklinkConfig {
+        self.backlink.clone().unwrap_or_default()
+    }
+
+    /// The persisted per-pane UI state, empty when the file is absent.
+    #[must_use]
+    pub fn workspace_state(&self) -> WorkspaceConfig {
+        self.workspace.clone().unwrap_or_default()
     }
 
     /// Returns the configured base font size in pixels, when present.

@@ -1118,3 +1118,42 @@ fn full_text_search_indexes_canvas_text_cards_and_frontmatter_properties() {
     let hits = session.search_full_text(&painit_core::FullTextQuery::new("tag:#project"));
     assert_eq!(hits, Vec::new());
 }
+
+#[test]
+fn replace_note_span_rewrites_only_the_expected_bytes() {
+    use super::test_support::session_with;
+
+    let (backend, mut session) = session_with(
+        &[("Alpha.md", "The Plan is here.\n")],
+        VaultSettings::default(),
+    );
+    let alpha = NoteId::new("Alpha.md").expect("note id");
+    let range = 4..8;
+    assert!(matches!(
+        session.replace_note_span(&alpha, range.clone(), "plan", "[[Plan]]"),
+        Err(SessionError::InvalidRequest(_))
+    ));
+    session
+        .replace_note_span(&alpha, range, "Plan", "[[Plan]]")
+        .expect("replace mention");
+    assert_eq!(
+        backend.note("Alpha.md").as_deref(),
+        Some("The [[Plan]] is here.\n")
+    );
+}
+
+#[test]
+fn all_properties_loads_unhydrated_bodies_before_aggregating() {
+    use super::test_support::session_with;
+
+    let (_backend, mut session) = session_with(
+        &[("Alpha.md", "---\nstatus: done\n---\nbody\n")],
+        VaultSettings::default(),
+    );
+    let entries = session.all_properties();
+    assert_eq!(entries.len(), 1);
+    let entry = entries.first().expect("one property entry");
+    assert_eq!(entry.key, "status");
+    assert_eq!(entry.count, 1);
+    assert_eq!(entry.kind, "text");
+}

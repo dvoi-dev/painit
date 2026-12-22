@@ -31,6 +31,7 @@ mod canvas;
 mod core_plugins;
 mod hotkeys;
 mod plugins;
+mod workspace;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -49,6 +50,7 @@ pub use plugins::{
     TEMPLATES_DEFAULT_TIME_FORMAT, TemplatesConfig, Workspaces, ZK_PREFIXER_DEFAULT_FORMAT,
     ZkPrefixerConfig,
 };
+pub use workspace::{BacklinkConfig, PaneState, WorkspaceConfig};
 
 /// Name of the per-vault settings directory. painit keeps its own settings
 /// separate from Obsidian's `.obsidian` directory.
@@ -83,6 +85,12 @@ pub const TEMPLATES_FILE: &str = "templates.json";
 
 /// File name of `workspaces.json` inside the configuration directory.
 pub const WORKSPACES_FILE: &str = "workspaces.json";
+
+/// File name of `backlink.json` inside the configuration directory.
+pub const BACKLINK_FILE: &str = "backlink.json";
+
+/// File name of `workspace.json` inside the configuration directory.
+pub const WORKSPACE_FILE: &str = "workspace.json";
 
 /// File name of `community-plugins.json` inside the configuration directory:
 /// the IDs of enabled community plugins, as an array.
