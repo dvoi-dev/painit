@@ -6,7 +6,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 - Live `.base` embeds
 - Live `.canvas` embeds with a minimap that opens on click
-- Code block copy button in Reading view
 - "Download attachments for current file" (`editor:download-attachments`)
 
 ## PDF

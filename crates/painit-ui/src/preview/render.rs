@@ -1317,15 +1317,38 @@ fn render_code_block(lines: &[String], language: Option<&str>, ctx: &RenderCtx<'
         .font_family(crate::fonts::mono())
         .text_size(px(FONT_UI_SMALL * scale))
         .text_color(theme.code);
+    let mut header = div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .pb(px(4.0));
     if let Some(language) = language {
-        block = block.child(
+        header = header.child(
             div()
-                .pb(px(4.0))
                 .text_size(px(11.0 * scale))
                 .text_color(theme.muted)
                 .child(language.to_owned()),
         );
+    } else {
+        header = header.child(div());
     }
+    let copy_code = code.clone();
+    let copy = div()
+        .id(ctx.ids.id("code-copy"))
+        .flex()
+        .items_center()
+        .rounded(px(RADIUS_S))
+        .p(px(3.0))
+        .cursor_pointer()
+        .text_color(theme.muted)
+        .hover(|style| style.bg(theme.hover))
+        .on_click(move |_event, _window, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_code.clone()));
+        })
+        .child(icon(IconName::Copy, 13.0, theme.muted));
+    block = block.child(header.child(copy));
     let spans = painit_core::highlight::highlight(&code, language);
     let styles: Vec<(std::ops::Range<usize>, HighlightStyle)> = spans
         .into_iter()

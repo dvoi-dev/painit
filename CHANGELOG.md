@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Code blocks in the reading view have a copy button that copies the block's source to the clipboard.
 - The Outline pane header has **Collapse all** and **Expand all** buttons that fold or unfold every heading section in the editor, leaving list folds untouched ([user guide](docs/user/search-and-commands.md#sidebar-panes)).
 - Live Preview pipe tables stay rendered as tables while you edit them: click a cell or navigate with `Tab`, the arrow keys, `Home`/`End`, and `Enter` to edit cell text in place instead of the Markdown pipe source, while typing a `|`, pasting multi-line text, and deleting at cell edges keep the table intact ([editing](docs/user/editing.md#live-preview)).
 
