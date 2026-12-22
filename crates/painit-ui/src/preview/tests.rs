@@ -25,6 +25,12 @@ impl super::EmbedResolver for FixtureResolver {
     fn absolute(&self, _path: &str) -> Option<PathBuf> {
         Some(PathBuf::from("/tmp/image.png"))
     }
+
+    fn render_base_embed(&self, _target: &str, _theme: &Theme) -> Option<gpui::AnyElement> {
+        use gpui::{IntoElement as _, ParentElement as _};
+
+        Some(gpui::div().child("base").into_any_element())
+    }
 }
 
 #[test]
@@ -579,6 +585,8 @@ Paragraph with **bold**, *italic*, ~~gone~~, `code`, ==🟢green==, #tag,
 
 ![[Note]]
 
+![[Table.base]]
+
 ![alt](image.png)
 
 ```rust
@@ -593,6 +601,15 @@ fn main() {}
     let _ = super::render_parsed_markdown_scaled(&parsed, &theme, 16.0, &handler);
     let _ = super::render_parsed_markdown_with(&parsed, &theme, 16.0, &handler, &FixtureResolver);
     let _ = super::render_hover_preview("Note", source, &theme, 16.0, &handler);
+}
+
+#[test]
+fn base_embeds_are_collected_from_nested_blocks() {
+    let parsed = parse_markdown("![[Table.base]]\n\n> [!note]\n> ![[Other.base]]\n");
+    assert_eq!(
+        parsed.base_embed_targets(),
+        vec!["Table.base".to_owned(), "Other.base".to_owned()]
+    );
 }
 
 #[test]

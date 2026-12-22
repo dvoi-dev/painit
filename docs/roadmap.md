@@ -4,10 +4,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 ## Reading View & Markdown
 
-- Live `.base` embeds
-- Live `.canvas` embeds with a minimap that opens on click
-- "Download attachments for current file" (`editor:download-attachments`)
-
 ## PDF
 
 - PDF text selection and copy

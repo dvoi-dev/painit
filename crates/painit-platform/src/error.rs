@@ -67,6 +67,12 @@ pub enum PlatformError {
         /// Human-readable explanation of the failure.
         message: String,
     },
+    /// A remote attachment could not be downloaded.
+    #[error("could not download attachment: {message}")]
+    Download {
+        /// Human-readable explanation of the failure.
+        message: String,
+    },
     /// A desktop integration is not available in the current environment.
     #[error("desktop feature `{feature}` is not available in this environment")]
     UnsupportedDesktopFeature {

@@ -5,6 +5,7 @@
 //! implement the traits in [`ports`], while the UI consumes the state models in
 //! [`workspace`], [`index`], and [`markdown`].
 
+pub mod attachments;
 pub mod bases;
 pub mod canvas;
 pub mod commands;

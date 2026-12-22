@@ -199,6 +199,9 @@ impl WorkspaceView {
             self.preview_cache.remove(note);
             self.canvas_views.remove(note);
             self.bases_views.remove(note);
+            self.base_embeds
+                .borrow_mut()
+                .retain(|(owner, _), _| owner != note);
             self.pdf_views.remove(note);
             self.external_subscriptions.remove(note);
             self.dirty_externals.remove(note);

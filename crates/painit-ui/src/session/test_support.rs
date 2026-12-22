@@ -17,8 +17,8 @@ use painit_core::{
 };
 
 use crate::backend::{
-    AppUpdateInfo, AppUpdateInstalled, BackendError, ChangeFeed, PluginCatalog, PluginToggle,
-    ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan, VaultSettings,
+    AppUpdateInfo, AppUpdateInstalled, BackendError, ChangeFeed, DownloadedFile, PluginCatalog,
+    PluginToggle, ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan, VaultSettings,
 };
 use crate::session::{Session, VaultSnapshot};
 
@@ -35,6 +35,7 @@ pub(crate) struct MemoryBackend {
     pub(super) update_install: Mutex<Option<Result<AppUpdateInstalled, String>>>,
     pub(super) restart_error: Mutex<Option<String>>,
     pub(super) restarts: Mutex<usize>,
+    pub(super) downloads: Mutex<BTreeMap<String, Result<DownloadedFile, String>>>,
 }
 
 impl MemoryBackend {
@@ -103,6 +104,23 @@ impl MemoryBackend {
     pub(crate) fn restart_count(&self) -> usize {
         *self.restarts.lock().unwrap()
     }
+
+    pub(crate) fn seed_download(&self, url: &str, bytes: &[u8], content_type: Option<&str>) {
+        self.downloads.lock().unwrap().insert(
+            url.to_owned(),
+            Ok(DownloadedFile {
+                bytes: bytes.to_vec(),
+                content_type: content_type.map(ToOwned::to_owned),
+            }),
+        );
+    }
+
+    pub(crate) fn seed_download_error(&self, url: &str, message: &str) {
+        self.downloads
+            .lock()
+            .unwrap()
+            .insert(url.to_owned(), Err(message.to_owned()));
+    }
 }
 
 #[derive(Debug)]
@@ -121,6 +139,17 @@ impl ChangeFeed for NoopFeed {
 }
 
 impl UiBackend for MemoryBackend {
+    fn download(&self, url: &str) -> Result<DownloadedFile, BackendError> {
+        let download = self.downloads.lock().unwrap().get(url).cloned();
+        match download {
+            Some(Ok(file)) => Ok(file),
+            Some(Err(message)) => Err(BackendError::Download { message }),
+            None => Err(BackendError::Download {
+                message: format!("no seeded download for {url}"),
+            }),
+        }
+    }
+
     fn check_app_update(&self) -> Result<AppUpdateInfo, BackendError> {
         let result = self.update_check.lock().unwrap().clone();
         match result {

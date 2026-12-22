@@ -7,7 +7,13 @@
 use std::io::Cursor;
 use std::path::PathBuf;
 
+use painit_core::attachments::{
+    AttachmentLinks, extension_for_content_type, external_attachments,
+    rewrite_external_attachments, url_stem_extension,
+};
 use painit_core::paste::{self, Civil, Incoming};
+
+use crate::backend::DownloadedFile;
 
 use super::*;
 
@@ -211,6 +217,157 @@ impl WorkspaceView {
             .map(|path| self.session.attachment_embed(note, path))
             .collect();
         paste::joined_embeds(&embeds)
+    }
+
+    /// Downloads every remote image and attachment linked from the active
+    /// note, saves it in the vault, and rewrites the links to local files.
+    pub(super) fn download_attachments(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "No note is open".to_owned();
+            cx.notify();
+            return;
+        };
+        if self.canvas_views.contains_key(&note)
+            || self.bases_views.contains_key(&note)
+            || self.pdf_views.contains_key(&note)
+        {
+            self.status = "This view is not Markdown".to_owned();
+            cx.notify();
+            return;
+        }
+        self.editor.update(cx, TextArea::commit_preedit);
+        let content = self.editor.read(cx).content().to_owned();
+        let urls = unique_attachment_urls(&content);
+        if urls.is_empty() {
+            self.status = "No external attachments in this note".to_owned();
+            cx.notify();
+            return;
+        }
+        self.status = format!("Downloading {} attachment(s)…", urls.len());
+        let backend = Arc::clone(&self.backend);
+        let task = cx.background_spawn(async move {
+            urls.into_iter()
+                .map(|url| {
+                    let result = backend.download(&url);
+                    (url, result)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let results = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.finish_download_attachments(&note, results, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_download_attachments(
+        &mut self,
+        note: &NoteId,
+        results: Vec<(String, Result<DownloadedFile, BackendError>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut links = BTreeMap::new();
+        let mut saved = 0_usize;
+        let mut failures: Vec<String> = Vec::new();
+        for (url, result) in results {
+            match result {
+                Ok(file) => {
+                    let (stem, extension) = attachment_name(&url, file.content_type.as_deref());
+                    match self
+                        .session
+                        .save_attachment_bytes(note, &stem, &extension, &file.bytes)
+                    {
+                        Ok(path) => {
+                            links.insert(
+                                url,
+                                AttachmentLinks {
+                                    embed: self.session.attachment_embed(note, &path),
+                                    link: self.session.attachment_link(note, &path),
+                                },
+                            );
+                            saved = saved.saturating_add(1);
+                        }
+                        Err(error) => failures.push(format!("{url}: {error}")),
+                    }
+                }
+                Err(error) => failures.push(format!("{url}: {error}")),
+            }
+        }
+        if saved > 0 {
+            self.refresh_embed_sources(cx);
+        }
+        let mut rewrote = false;
+        if !links.is_empty()
+            && self.session.active_note() == Some(note)
+            && self.loaded_note.as_ref() == Some(note)
+        {
+            let content = self.editor.read(cx).content().to_owned();
+            let updated = rewrite_external_attachments(&content, &links);
+            if updated != content {
+                let cursor = self.editor.read(cx).cursor_offset().min(updated.len());
+                self.editor.update(cx, |editor, cx| {
+                    editor.set_content(updated, cx);
+                    editor.set_selection(cursor, cursor, cx);
+                });
+                self.sync_active_editor_draft(cx);
+                self.pending_focus = Some(FocusTarget::Editor);
+                rewrote = true;
+            }
+        }
+        let status = download_status(saved, failures.first().map(String::as_str));
+        self.status = status.clone();
+        if rewrote {
+            // The editor's deferred change event sets the status to
+            // "Unsaved changes"; restore the download result after it runs.
+            let workspace = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    this.status = status;
+                    cx.notify();
+                });
+            });
+        }
+        cx.notify();
+    }
+}
+
+fn unique_attachment_urls(source: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    external_attachments(source)
+        .into_iter()
+        .map(|attachment| attachment.url)
+        .filter(|url| seen.insert(url.clone()))
+        .collect()
+}
+
+fn attachment_name(url: &str, content_type: Option<&str>) -> (String, String) {
+    if let Some((stem, extension)) = url_stem_extension(url) {
+        return (stem, extension);
+    }
+    let extension = content_type
+        .and_then(extension_for_content_type)
+        .unwrap_or("bin")
+        .to_owned();
+    ("attachment".to_owned(), extension)
+}
+
+fn download_status(saved: usize, failure: Option<&str>) -> String {
+    let saved_label = if saved == 1 {
+        "Downloaded 1 attachment".to_owned()
+    } else {
+        format!("Downloaded {saved} attachments")
+    };
+    match (saved, failure) {
+        (0, Some(error)) => format!("Could not download attachments: {error}"),
+        (0, None) => "No attachments downloaded".to_owned(),
+        (_, None) => saved_label,
+        (_, Some(error)) => format!("{saved_label} · {error}"),
     }
 }
 

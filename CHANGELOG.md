@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Code blocks in the reading view have a copy button that copies the block's source to the clipboard.
+- Reading view renders `![[Board.canvas]]` as a minimap of the canvas cards and edges; clicking the picture opens the canvas.
+- Reading view renders `![[Table.base]]` as a live bases view with its view tabs and editable cells ([user guide](docs/user/markdown.md#embeds)).
+- The command palette's **Download attachments for current file** (`editor:download-attachments`) downloads remote images and linked attachments into the vault and rewrites the note's links ([editing](docs/user/editing.md#images-and-attachments)).
 - The Outline pane header has **Collapse all** and **Expand all** buttons that fold or unfold every heading section in the editor, leaving list folds untouched ([user guide](docs/user/search-and-commands.md#sidebar-panes)).
 - Live Preview pipe tables stay rendered as tables while you edit them: click a cell or navigate with `Tab`, the arrow keys, `Home`/`End`, and `Enter` to edit cell text in place instead of the Markdown pipe source, while typing a `|`, pasting multi-line text, and deleting at cell edges keep the table intact ([editing](docs/user/editing.md#live-preview)).
 

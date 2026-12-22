@@ -26,9 +26,9 @@ use painit_plugin_host::{
     PluginTier as HostTier, WasmPlugin,
 };
 use painit_ui::backend::{
-    AppUpdateInfo, AppUpdateInstalled, BackendError, ChangeFeed, PluginCatalog, PluginCommand,
-    PluginSummary, PluginTier, PluginToggle, RecoverySnapshot, ThemeDefinition, UiBackend,
-    VaultFingerprintScan, VaultScan, VaultSettings,
+    AppUpdateInfo, AppUpdateInstalled, BackendError, ChangeFeed, DownloadedFile, PluginCatalog,
+    PluginCommand, PluginSummary, PluginTier, PluginToggle, RecoverySnapshot, ThemeDefinition,
+    UiBackend, VaultFingerprintScan, VaultScan, VaultSettings,
 };
 
 use painit_core::ports::{VaultScanner as _, VaultStorage as _};
@@ -276,6 +276,14 @@ impl UiBackend for DesktopBackend {
     ) -> Result<Option<String>, BackendError> {
         painit_platform::read_attachment_text(root, path, MAX_DIAGNOSTIC_ATTACHMENT_BYTES)
             .map_err(platform_error)
+    }
+
+    fn download(&self, url: &str) -> Result<DownloadedFile, BackendError> {
+        let file = painit_platform::download(url).map_err(platform_error)?;
+        Ok(DownloadedFile {
+            bytes: file.bytes,
+            content_type: file.content_type,
+        })
     }
 
     fn file_times(&self, root: &Path, path: &str) -> Option<(u64, u64)> {
@@ -958,6 +966,7 @@ fn platform_error(error: PlatformError) -> BackendError {
         PlatformError::WatcherUnavailable { message } => BackendError::Watcher { message },
         PlatformError::Encryption { message } => BackendError::Encryption { message },
         PlatformError::Git { message } => BackendError::Git { message },
+        PlatformError::Download { message } => BackendError::Download { message },
         PlatformError::UnsupportedDesktopFeature { feature } => {
             BackendError::Unsupported { feature }
         }

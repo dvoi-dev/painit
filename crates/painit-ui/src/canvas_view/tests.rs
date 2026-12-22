@@ -2,6 +2,15 @@ use super::{clean_preview_line, load_preview, parse_canvas, resolve_path, wrap_t
 use std::path::Path;
 
 #[test]
+fn a_canvas_embed_builds_only_when_the_canvas_has_cards() {
+    let theme = crate::theme::Theme::default();
+    assert!(super::embed_minimap("", theme).is_none());
+    assert!(super::embed_minimap(r#"{"nodes":[],"edges":[]}"#, theme).is_none());
+    let board = r#"{"nodes":[{"id":"a","type":"text","x":0,"y":0,"width":200,"height":100,"text":"A"}],"edges":[]}"#;
+    assert!(super::embed_minimap(board, theme).is_some());
+}
+
+#[test]
 fn an_empty_file_is_an_empty_canvas() {
     assert_eq!(parse_canvas("").expect("empty").nodes.len(), 0);
     assert_eq!(parse_canvas("  \n").expect("blank").edges.len(), 0);

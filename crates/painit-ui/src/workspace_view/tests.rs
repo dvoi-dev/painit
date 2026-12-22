@@ -1737,3 +1737,101 @@ fn open_default_and_show_explorer_delegate_to_backend(cx: &mut gpui::TestAppCont
     assert_eq!(memory.opened_default(), vec!["notes/alpha.md".to_owned()]);
     assert_eq!(memory.shown_explorer(), vec!["notes".to_owned()]);
 }
+
+#[test]
+fn download_attachments_command_is_registered() {
+    assert_eq!(
+        core_command_for("editor:download-attachments"),
+        Some(super::CoreCommand::DownloadAttachments)
+    );
+}
+
+#[gpui::test]
+fn download_attachments_saves_remote_files_and_rewrites_links(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    use painit_core::NoteId;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::{EditorSyncMode, Overlay, WorkspaceView};
+
+    let source =
+        "![Photo](https://example.com/photo.png)\n[Report](https://example.com/files/report.pdf)\n";
+    let (memory, mut session) =
+        session_with(&[("notes/alpha.md", source)], VaultSettings::default());
+    memory.seed_download(
+        "https://example.com/photo.png",
+        b"photo-bytes",
+        Some("image/png"),
+    );
+    memory.seed_download(
+        "https://example.com/files/report.pdf",
+        b"pdf-bytes",
+        Some("application/pdf"),
+    );
+    let note = NoteId::new("notes/alpha.md").expect("note id");
+    let _tab = session.open_note(note.clone()).expect("open note");
+    let backend: std::sync::Arc<dyn UiBackend> = memory.clone();
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+    });
+    view.update(cx, WorkspaceView::download_attachments);
+    cx.run_until_parked();
+    assert_eq!(
+        memory.attachment("photo.png").as_deref(),
+        Some(b"photo-bytes".as_slice())
+    );
+    assert_eq!(
+        memory.attachment("report.pdf").as_deref(),
+        Some(b"pdf-bytes".as_slice())
+    );
+    view.read_with(cx, |view, cx| {
+        let content = view.editor.read(cx).content().to_owned();
+        assert!(!content.contains("https://"), "{content}");
+        assert!(content.contains("photo.png"), "{content}");
+        assert!(content.contains("report.pdf"), "{content}");
+        assert!(view.status.contains("2 attachments"), "{}", view.status);
+    });
+}
+
+#[gpui::test]
+fn download_attachments_keeps_links_when_a_download_fails(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    use painit_core::NoteId;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::{EditorSyncMode, Overlay, WorkspaceView};
+
+    let source = "![Photo](https://example.com/missing.png)\n";
+    let (memory, mut session) =
+        session_with(&[("notes/alpha.md", source)], VaultSettings::default());
+    memory.seed_download_error("https://example.com/missing.png", "server answered 404");
+    let note = NoteId::new("notes/alpha.md").expect("note id");
+    let _tab = session.open_note(note.clone()).expect("open note");
+    let backend: std::sync::Arc<dyn UiBackend> = memory.clone();
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+    });
+    view.update(cx, WorkspaceView::download_attachments);
+    cx.run_until_parked();
+    assert_eq!(memory.attachment_paths().len(), 0);
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.editor.read(cx).content(), source);
+        assert!(view.status.contains("404"), "{}", view.status);
+    });
+}

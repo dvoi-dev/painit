@@ -764,7 +764,9 @@ impl WorkspaceView {
                             .mx_auto()
                             .px(px(32.0))
                             .py(px(24.0))
-                            .child(self.render_preview_markdown(parsed, &note, &theme, &on_link)),
+                            .child(
+                                self.render_preview_markdown(parsed, &note, &theme, &on_link, cx),
+                            ),
                     )
                     .into_any_element()
             }
@@ -875,7 +877,7 @@ impl WorkspaceView {
                     .mx_auto()
                     .px(px(24.0))
                     .py(px(16.0))
-                    .child(self.render_preview_markdown(parsed, tab.note(), &theme, &on_link)),
+                    .child(self.render_preview_markdown(parsed, tab.note(), &theme, &on_link, cx)),
             )
             .into_any_element()
     }
@@ -886,16 +888,46 @@ impl WorkspaceView {
         note: &NoteId,
         theme: &Theme,
         on_link: &LinkHandler,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let body_size = FONT_TEXT * self.text_scale;
         let (Some(index), Some(root)) = (self.session.index(), self.session.vault_root()) else {
             return render_parsed_markdown_scaled(parsed, theme, body_size, on_link);
         };
-        let resolver = PreviewEmbedResolver {
+        let mut resolver = PreviewEmbedResolver {
             index,
             root,
             source: Some(note.as_str()),
+            bases: HashMap::new(),
         };
+        for target in parsed.base_embed_targets() {
+            let Some(path) = resolver.resolve(&target) else {
+                continue;
+            };
+            if resolver.bases.contains_key(&path) {
+                continue;
+            }
+            let cached = self
+                .base_embeds
+                .borrow()
+                .get(&(note.clone(), path.clone()))
+                .cloned();
+            let entity = cached.unwrap_or_else(|| {
+                let full = root.join(&path);
+                let root = root.to_path_buf();
+                let theme = *theme;
+                let entity = cx.new(|cx| {
+                    let mut view = crate::bases_view::BasesView::new(cx, full, root);
+                    view.set_theme(theme, cx);
+                    view
+                });
+                self.base_embeds
+                    .borrow_mut()
+                    .insert((note.clone(), path.clone()), entity.clone());
+                entity
+            });
+            resolver.bases.insert(path, entity);
+        }
         render_parsed_markdown_with(parsed, theme, body_size, on_link, &resolver)
     }
 

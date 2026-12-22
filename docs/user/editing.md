@@ -189,6 +189,12 @@ The destination folder comes from `attachmentFolderPath` in `app.json`, which
   note;
 - any other value such as `Assets` saves in that vault-relative folder.
 
+**Download attachments for current file** (`editor:download-attachments`, in
+the command palette) downloads every remote image and linked file (images,
+audio, video, PDFs, documents, and archives) in the active note into the
+attachment folder and replaces each link with a local embed or link. Failed
+downloads leave their links unchanged.
+
 Missing folders are created as needed. Markdown files are notes, not
 attachments, and are refused when pasted or dropped.
 

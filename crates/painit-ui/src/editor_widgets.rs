@@ -860,9 +860,30 @@ fn media_height(
         }
         MediaKind::Audio | MediaKind::Video | MediaKind::Pdf => px(220.0),
         MediaKind::Other => {
-            let lines = embed
-                .and_then(|resolver| resolver.resolve(path).and_then(|path| resolver.read(&path)))
-                .map_or(2, |text| text.split('\n').count());
+            let text = embed
+                .and_then(|resolver| resolver.resolve(path).and_then(|path| resolver.read(&path)));
+            if path
+                .rsplit_once('.')
+                .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("canvas"))
+            {
+                let Some(text) = text else {
+                    return line_height + px(WIDGET_MARGIN);
+                };
+                let Ok(canvas) = painit_core::settings::Canvas::from_json(&text) else {
+                    return line_height + px(WIDGET_MARGIN);
+                };
+                let Some(minimap) = painit_core::canvas::minimap::Minimap::of(&canvas) else {
+                    return line_height + px(WIDGET_MARGIN);
+                };
+                let height = painit_core::canvas::minimap::picture_height(
+                    &minimap.view,
+                    f64::from(width),
+                    crate::canvas_view::EMBED_PADDING,
+                    crate::canvas_view::EMBED_MAX_HEIGHT,
+                ) as f32;
+                return px(height) + px(2.0 * WIDGET_MARGIN);
+            }
+            let lines = text.map_or(2, |text| text.split('\n').count());
             line_height * (lines as f32) + px(3.0 * WIDGET_MARGIN)
         }
     }

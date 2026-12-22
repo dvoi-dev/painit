@@ -200,6 +200,7 @@ impl WorkspaceView {
                 self.open_search_sidebar(FocusTarget::VaultReplace, cx);
             }
             CoreCommand::FormatNote => self.format_active_note(cx),
+            CoreCommand::DownloadAttachments => self.download_attachments(cx),
             CoreCommand::ToggleFormatOnSave => self.toggle_format_on_save(cx),
             CoreCommand::ShowFootnotes => self.show_note_pane(NotePane::Footnotes, cx),
             CoreCommand::ToggleFocusMode => self.toggle_focus_mode(cx),

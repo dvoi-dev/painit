@@ -87,6 +87,15 @@ pub struct AppUpdateInstalled {
     pub target: String,
 }
 
+/// Bytes and response metadata for one file fetched from an external URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadedFile {
+    /// File contents.
+    pub bytes: Vec<u8>,
+    /// `Content-Type` response header, when the server sent one.
+    pub content_type: Option<String>,
+}
+
 impl VaultSettings {
     /// The Daily notes options, or Obsidian's defaults when the file is absent.
     #[must_use]
@@ -421,6 +430,12 @@ pub enum BackendError {
         /// Human-readable explanation of the failure.
         message: String,
     },
+    /// A remote attachment could not be downloaded.
+    #[error("could not download attachment: {message}")]
+    Download {
+        /// Human-readable explanation of the failure.
+        message: String,
+    },
 }
 
 impl From<VaultError> for BackendError {
@@ -614,6 +629,21 @@ pub trait UiBackend: Send + Sync + 'static {
         _path: &str,
     ) -> Result<Option<String>, BackendError> {
         Ok(None)
+    }
+
+    /// Fetches an external URL for `editor:download-attachments`.
+    ///
+    /// The default reports the feature as unavailable so headless test
+    /// backends keep working without network access.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::Download`] when the URL is not HTTP(S), the
+    /// server cannot be reached, or the response exceeds the size limit.
+    fn download(&self, _url: &str) -> Result<DownloadedFile, BackendError> {
+        Err(BackendError::Download {
+            message: "downloads are not available in this backend".to_owned(),
+        })
     }
 
     /// Returns `(modified, created)` Unix milliseconds for a vault file.

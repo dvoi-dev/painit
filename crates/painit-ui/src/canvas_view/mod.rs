@@ -43,6 +43,7 @@ use painit_core::settings::{Canvas, Edge, Node, NodeType, Side};
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
 use crate::theme::{FONT_UI_SMALL, LINE_HEIGHT_NORMAL, RADIUS_L, RADIUS_M, RADIUS_S, Theme};
 
+pub mod embed;
 mod interaction;
 mod paint;
 mod render;
@@ -82,6 +83,7 @@ const MINIMAP_MARGIN: f32 = 12.0;
 const CONTROL_BUTTON: f32 = 30.0;
 const CONTROL_MARGIN: f32 = 10.0;
 const CONTROL_GAP: f32 = 2.0;
+pub(crate) use embed::{EMBED_MAX_HEIGHT, EMBED_PADDING, minimap_element as embed_minimap};
 
 /// What the view tells the workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]

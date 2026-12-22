@@ -1,6 +1,7 @@
 //! GPUI workspace shell: vault flow, sidebars, tabs, split panes, editor,
 //! Command Palette, plugin manager, and conflict resolution.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -380,6 +381,8 @@ struct PreviewEmbedResolver<'a> {
     index: &'a painit_core::VaultIndex,
     root: &'a std::path::Path,
     source: Option<&'a str>,
+    /// Interactive bases views for `.base` embeds, keyed by resolved path.
+    bases: HashMap<String, Entity<crate::bases_view::BasesView>>,
 }
 
 impl EmbedResolver for PreviewEmbedResolver<'_> {
@@ -405,6 +408,11 @@ impl EmbedResolver for PreviewEmbedResolver<'_> {
             target,
             *theme,
         ))
+    }
+
+    fn render_base_embed(&self, target: &str, _theme: &Theme) -> Option<AnyElement> {
+        let path = self.resolve(target)?;
+        Some(self.bases.get(&path)?.clone().into_any_element())
     }
 }
 
@@ -1073,6 +1081,7 @@ enum CoreCommand {
     SearchVault,
     VaultReplace,
     FormatNote,
+    DownloadAttachments,
     ToggleFormatOnSave,
     ToggleLeftSidebar,
     ToggleRightSidebar,
@@ -1159,6 +1168,7 @@ fn core_command_for(command: &str) -> Option<CoreCommand> {
         "editor:open-search" => CoreCommand::Find,
         "editor:open-search-replace" => CoreCommand::Replace,
         "editor:format-note" => CoreCommand::FormatNote,
+        "editor:download-attachments" => CoreCommand::DownloadAttachments,
         "editor:toggle-format-on-save" => CoreCommand::ToggleFormatOnSave,
         "global-search:open" => CoreCommand::SearchVault,
         "global-search:open-replace" => CoreCommand::VaultReplace,
@@ -1543,6 +1553,9 @@ pub struct WorkspaceView {
     slides_subscription: Option<Subscription>,
     canvas_views: HashMap<NoteId, Entity<crate::canvas_view::CanvasView>>,
     bases_views: HashMap<NoteId, Entity<crate::bases_view::BasesView>>,
+    /// Interactive bases views mounted by `.base` embeds, keyed by note and
+    /// resolved base path.
+    base_embeds: RefCell<HashMap<(NoteId, String), Entity<crate::bases_view::BasesView>>>,
     pdf_views: HashMap<NoteId, Entity<crate::rich::pdf_view::PdfView>>,
     external_subscriptions: HashMap<NoteId, Subscription>,
     dirty_externals: BTreeSet<NoteId>,
@@ -1928,6 +1941,7 @@ impl WorkspaceView {
             slides_subscription: None,
             canvas_views: HashMap::new(),
             bases_views: HashMap::new(),
+            base_embeds: RefCell::new(HashMap::new()),
             pdf_views: HashMap::new(),
             external_subscriptions: HashMap::new(),
             dirty_externals: BTreeSet::new(),

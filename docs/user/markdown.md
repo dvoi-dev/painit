@@ -40,6 +40,8 @@ rendered text without writing Markdown syntax around them.
 | `![[document.pdf]]` | The first page of a PDF |
 | `![[document.pdf#page=3]]` | A specific PDF page |
 | `![[sound.mp3]]`, `![[clip.mp4]]` | Clickable audio/video cards |
+| `![[Board.canvas]]` | A minimap of the canvas's cards and edges; click it to open the canvas |
+| `![[Table.base]]` | A live bases view of the `.base` file, with its view tabs and editable cells |
 
 Supported image extensions include PNG, JPEG, GIF, WebP, SVG, BMP, AVIF, ICO,
 and TIFF. Unresolved embeds show a labelled placeholder instead of
@@ -93,6 +95,8 @@ Without a title, the type name supplies one.
 Fenced code blocks carry an info string (` ```rust `) and are highlighted with
 the Prism grammars painit bundles. The language name is case-insensitive, and
 several aliases (`js`, `ts`, `sh`, `html`, `md`, and others) are recognised.
+Each block has a copy button next to its language label that copies the block's
+source to the clipboard.
 
 ## Math
 

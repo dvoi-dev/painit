@@ -154,23 +154,33 @@ impl Session {
     /// `note`, following the vault's link format settings.
     #[must_use]
     pub fn attachment_embed(&self, note: &NoteId, attachment: &str) -> String {
+        self.attachment_link_for(note, attachment, suggest::Kind::Embed)
+    }
+
+    /// Returns the plain link a downloaded attachment replaces its remote
+    /// link with, following the vault's link format settings.
+    #[must_use]
+    pub fn attachment_link(&self, note: &NoteId, attachment: &str) -> String {
+        self.attachment_link_for(note, attachment, suggest::Kind::Link)
+    }
+
+    fn attachment_link_for(&self, note: &NoteId, attachment: &str, kind: suggest::Kind) -> String {
+        let fallback = if kind.is_embed() {
+            format!("![[{attachment}]]")
+        } else {
+            format!("[[{attachment}]]")
+        };
         let Some(context) = self.vault.as_ref() else {
-            return format!("![[{attachment}]]");
+            return fallback;
         };
         let Some(source) = context.index.note(note).map(painit_core::IndexedNote::path) else {
-            return format!("![[{attachment}]]");
+            return fallback;
         };
         let options = LinkOptions {
             format: LinkFormat::from_config(context.settings.app.new_link_format.as_deref()),
             markdown_links: context.settings.app.use_markdown_links.unwrap_or(false),
         };
-        suggest::file_link(
-            &context.index,
-            attachment,
-            source,
-            suggest::Kind::Embed,
-            options,
-        )
+        suggest::file_link(&context.index, attachment, source, kind, options)
     }
 }
 

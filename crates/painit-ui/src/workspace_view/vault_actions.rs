@@ -830,6 +830,9 @@ impl WorkspaceView {
         for view in self.bases_views.values() {
             view.update(cx, |view, cx| view.set_theme(theme, cx));
         }
+        for view in self.base_embeds.borrow().values() {
+            view.update(cx, |view, cx| view.set_theme(theme, cx));
+        }
         for view in self.pdf_views.values() {
             view.update(cx, |view, cx| view.set_theme(theme, cx));
         }

@@ -1,6 +1,9 @@
 use super::parse::parse_markdown;
 use super::*;
 
+/// Height of a `.base` embed box; the bases view scrolls inside it.
+const BASE_EMBED_HEIGHT: f32 = 360.0;
+
 #[must_use]
 pub fn render_parsed_markdown(
     parsed: &ParsedMarkdown,
@@ -1034,6 +1037,39 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
         ..
     } = ctx;
     let target = embed.target.split('#').next().unwrap_or(&embed.target);
+    if has_extension(target, "base")
+        && let Some(resolver) = resolver
+        && let Some(element) = resolver.render_base_embed(target, theme)
+    {
+        return div()
+            .w_full()
+            .my(px(6.0))
+            .h(px(BASE_EMBED_HEIGHT))
+            .rounded(px(RADIUS_M))
+            .border_1()
+            .border_color(theme.border)
+            .overflow_hidden()
+            .child(element)
+            .into_any_element();
+    }
+    if has_extension(target, "canvas")
+        && let Some(resolver) = resolver
+        && let Some(path) = resolver.resolve(target)
+        && let Some(text) = resolver.read(&path)
+        && let Some(element) = crate::canvas_view::embed_minimap(&text, *theme)
+    {
+        let handler = Rc::clone(ctx.on_link);
+        let open = embed.target.clone();
+        return div()
+            .id(ctx.ids.id("canvas-embed"))
+            .w_full()
+            .my(px(6.0))
+            .rounded(px(RADIUS_M))
+            .cursor_pointer()
+            .on_click(move |_event, _window, cx| handler(open.clone(), cx))
+            .child(element)
+            .into_any_element();
+    }
     if media::kind_for(&embed.target) == MediaKind::Pdf
         && let Some(resolver) = resolver
         && let Some(element) = resolver.render_pdf_embed(&embed.target, theme)
@@ -1063,6 +1099,8 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
         }
     }
     if !embed.image
+        && !has_extension(target, "canvas")
+        && !has_extension(target, "base")
         && let Some(resolver) = resolver
         && depth < MAX_EMBED_DEPTH
         && let Some(path) = resolver.resolve(target)
@@ -1118,6 +1156,12 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
         .text_size(px(body_size * 0.9))
         .child(SharedString::from(text))
         .into_any_element()
+}
+
+fn has_extension(target: &str, extension: &str) -> bool {
+    target
+        .rsplit_once('.')
+        .is_some_and(|(_, actual)| actual.eq_ignore_ascii_case(extension))
 }
 
 fn image_element(

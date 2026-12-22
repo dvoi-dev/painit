@@ -16,10 +16,12 @@
 pub mod clipboard;
 pub mod crash_report;
 pub mod desktop_env;
+pub mod download;
 pub mod encryption;
 pub mod error;
 pub mod fs_vault;
 pub mod git;
+pub mod http;
 pub mod index_cache;
 pub mod paths;
 pub mod recent_vaults;
@@ -39,6 +41,7 @@ pub use desktop_env::{
     Clipboard, DesktopEnvironment, DesktopServices, FolderPicker, SessionType,
     UnavailableClipboard, UnavailableFolderPicker,
 };
+pub use download::{Download, MAX_ATTACHMENT_BYTES, download};
 pub use encryption::{
     ENCRYPTED_SUFFIX, KEY_DIRECTORY, decrypt_folder, decrypt_note, encrypt_folder, encrypt_note,
     encrypted_path_for, is_encrypted_path, key_file_path, list_encrypted_notes, vault_recipient,
