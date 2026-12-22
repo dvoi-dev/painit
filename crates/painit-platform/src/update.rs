@@ -136,8 +136,8 @@ pub struct InstalledUpdate {
 
 /// Detects how this binary was installed.
 ///
-/// A process started from an `AppImage` carries the image's path in `APPIMAGE`;
-/// every other installation replaces the running executable.
+/// A process started from an `AppImage` runs from the image's mount; every
+/// other installation replaces the running executable.
 #[must_use]
 pub fn install_kind() -> InstallKind {
     if appimage_path().is_some() {
@@ -158,11 +158,13 @@ pub fn install_target() -> Result<PathBuf, UpdateError> {
     if let Some(appimage) = appimage_path() {
         return Ok(appimage);
     }
-    std::env::current_exe().map_err(|error| UpdateError::Install {
-        context: "locate the running executable",
-        path: PathBuf::from("painit"),
-        message: error.to_string(),
-    })
+    std::env::current_exe()
+        .map(replaced_executable_path)
+        .map_err(|error| UpdateError::Install {
+            context: "locate the running executable",
+            path: PathBuf::from("painit"),
+            message: error.to_string(),
+        })
 }
 
 /// Starts the installed executable as a detached process.
@@ -221,9 +223,35 @@ pub fn wait_for_restart_parent() {
     }
 }
 
+/// Returns the path the running executable was started from.
+///
+/// Once an update has replaced the file, Linux reports the old inode as
+/// `<path> (deleted)`; the new binary is at `<path>`.
+fn replaced_executable_path(executable: PathBuf) -> PathBuf {
+    if executable.exists() {
+        return executable;
+    }
+    executable
+        .to_str()
+        .and_then(|path| path.strip_suffix(" (deleted)"))
+        .map(PathBuf::from)
+        .unwrap_or(executable)
+}
+
 fn appimage_path() -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var_os("APPIMAGE")?);
-    path.is_file().then_some(path)
+    let image = PathBuf::from(std::env::var_os("APPIMAGE")?);
+    let mount = PathBuf::from(std::env::var_os("APPDIR")?);
+    running_appimage(image, &mount, &std::env::current_exe().ok()?)
+}
+
+/// Returns `image` only when `executable` runs from its `mount`.
+///
+/// Child processes inherit `APPIMAGE` and `APPDIR`, so painit started from a
+/// terminal or editor that is itself an `AppImage` sees that program's image.
+fn running_appimage(image: PathBuf, mount: &Path, executable: &Path) -> Option<PathBuf> {
+    let mount = mount.canonicalize().ok()?;
+    let executable = executable.canonicalize().ok()?;
+    (image.is_file() && executable.starts_with(mount)).then_some(image)
 }
 
 /// Asks the release server for the newest version and compares it with
@@ -521,7 +549,7 @@ mod tests {
 
     use super::{
         InstallKind, UpdateError, extract_binary, parse_checksum, parse_release, parse_version,
-        replace_executable, verify_checksum,
+        replace_executable, replaced_executable_path, running_appimage, verify_checksum,
     };
 
     fn release_json(tag: &str) -> String {
@@ -684,6 +712,33 @@ mod tests {
         let archive = tar_gz(&[("painit-0.13.0-linux-x86_64/README", b"readme")]);
         let error = extract_binary(&archive).expect_err("missing binary");
         assert!(matches!(error, UpdateError::Archive { .. }));
+    }
+
+    #[test]
+    fn an_inherited_appimage_variable_is_ignored() {
+        let workspace = tempfile::TempDir::new().expect("tempdir");
+        let image = workspace.path().join("Editor.AppImage");
+        let mount = workspace.path().join("mount");
+        let own = mount.join("usr/bin/painit");
+        let elsewhere = workspace.path().join("painit");
+        std::fs::create_dir_all(mount.join("usr/bin")).expect("mount");
+        for file in [&image, &own, &elsewhere] {
+            std::fs::write(file, b"binary").expect("write file");
+        }
+        assert_eq!(running_appimage(image.clone(), &mount, &elsewhere), None);
+        assert_eq!(running_appimage(image.clone(), &mount, &own), Some(image));
+        let missing = workspace.path().join("Missing.AppImage");
+        assert_eq!(running_appimage(missing, &mount, &own), None);
+    }
+
+    #[test]
+    fn a_replaced_executable_resolves_to_the_new_file() {
+        let workspace = tempfile::TempDir::new().expect("tempdir");
+        let target = workspace.path().join("painit");
+        std::fs::write(&target, b"new binary").expect("write binary");
+        let reported = workspace.path().join("painit (deleted)");
+        assert_eq!(replaced_executable_path(reported), target);
+        assert_eq!(replaced_executable_path(target.clone()), target);
     }
 
     #[cfg(unix)]
