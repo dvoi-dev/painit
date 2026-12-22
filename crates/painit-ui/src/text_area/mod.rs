@@ -54,7 +54,7 @@ mod input;
 #[cfg(test)]
 mod tests;
 
-use element::{line_origin_x, line_point};
+use element::{content_width, line_origin_x, line_point};
 use input::{VimClipboard, vim_key};
 
 actions!(
@@ -1020,7 +1020,56 @@ impl TextArea {
             usize::MAX
         };
         self.widgets = if self.live_preview {
-            editor_widgets::detect(self.buffer.content(), active_line)
+            let mut widgets = editor_widgets::detect(self.buffer.content(), active_line);
+            if revealed.is_some() {
+                let cursor = self.buffer.cursor();
+                let focused = self.focus_handle.is_focused(window);
+                for widget in &mut widgets {
+                    if widget.kind != editor_widgets::WidgetKind::Table {
+                        continue;
+                    }
+                    let start = self.buffer.line_start_for(widget.start);
+                    let end = start
+                        .saturating_add(widget.source.len())
+                        .min(self.buffer.content().len());
+                    if cursor < start || cursor > end {
+                        continue;
+                    }
+                    let mut relative = cursor.saturating_sub(start).min(widget.source.len());
+                    if let Some(at) = painit_core::text::table::table_at(&widget.source, relative)
+                        && let Some(cell) =
+                            painit_core::text::table::cell_bounds(&at, at.row, at.col)
+                        && (relative < cell.start || relative > cell.end)
+                    {
+                        relative = if relative <= cell.start {
+                            cell.start
+                        } else {
+                            cell.end
+                        };
+                        let global = start.saturating_add(relative);
+                        let had_selection = !self.selection_range().is_empty();
+                        self.buffer.set_cursor_offset(global);
+                        if !had_selection {
+                            self.buffer.set_anchor_offset(global);
+                        }
+                    }
+                    let selection = self.selection_range();
+                    let relative_selection = if selection.is_empty() {
+                        None
+                    } else {
+                        let sel_start = selection.start.max(start).saturating_sub(start);
+                        let sel_end = selection.end.min(end).saturating_sub(start);
+                        (sel_start < sel_end).then_some(sel_start..sel_end)
+                    };
+                    widget.editing = Some(editor_widgets::TableCaret {
+                        cursor: relative,
+                        selection: relative_selection,
+                        focused,
+                    });
+                    break;
+                }
+            }
+            widgets
         } else {
             Vec::new()
         };
@@ -1381,8 +1430,7 @@ impl TextArea {
     /// Moves the selection to the adjacent cell in Live Preview's table grid.
     ///
     /// Tab at the last cell grows the table by one row and lands in the new
-    /// row's first cell; the arrows stop at the table's edges so ordinary
-    /// cursor movement can leave it.
+    /// row's first cell. The arrows leave the table at its outer edges.
     pub fn table_move_cell(
         &mut self,
         direction: painit_core::text::CellStep,
@@ -1402,13 +1450,24 @@ impl TextArea {
                 }
                 (new_row, 0)
             }
-            None => return false,
+            None if direction == painit_core::text::CellStep::Previous => {
+                cx.notify();
+                return true;
+            }
+            None => return self.leave_table(direction, cx),
         };
         self.select_table_cell(row, col, cx)
     }
 
     /// Enter in a table grid: insert a row below and select its cell.
     pub fn table_enter(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(at) =
+            painit_core::text::table::table_at(self.buffer.content(), self.buffer.cursor())
+        else {
+            return false;
+        };
+        let target_row = at.row.saturating_add(1);
+        let target_col = at.col;
         if !self
             .buffer
             .core
@@ -1417,21 +1476,62 @@ impl TextArea {
             return false;
         }
         self.after_core_edit(EditOutcome::Changed, cx);
-        let Some(at) =
-            painit_core::text::table::table_at(self.buffer.content(), self.buffer.cursor())
-        else {
+        self.select_table_cell(target_row, target_col, cx)
+    }
+
+    /// Moves the caret out of a table onto the line before or after it.
+    fn leave_table(
+        &mut self,
+        direction: painit_core::text::CellStep,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use painit_core::text::CellStep;
+        let backwards = match direction {
+            CellStep::Up | CellStep::Left => true,
+            CellStep::Down | CellStep::Right => false,
+            CellStep::Next | CellStep::Previous => return false,
+        };
+        let (line, _) = self.buffer.line_column(self.buffer.cursor());
+        let Some(widget) = self.table_widget_for_line(line) else {
             return false;
         };
-        self.select_table_cell(at.row.saturating_add(1), at.col, cx)
+        let target = if backwards {
+            widget.start.checked_sub(1).map(|previous| {
+                let start = self.buffer.line_start_for(previous);
+                self.buffer.line_bounds(start).1
+            })
+        } else {
+            let next = widget.end.saturating_add(1);
+            (next < self.buffer.line_count()).then(|| self.buffer.line_start_for(next))
+        };
+        let Some(target) = target else {
+            cx.notify();
+            return true;
+        };
+        self.buffer.core.forget_planted();
+        self.buffer.set_cursor_offset(target);
+        self.buffer.set_anchor_offset(target);
+        self.buffer.marked_range = None;
+        self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+        cx.notify();
+        true
+    }
+
+    fn table_widget_for_line(&self, line: usize) -> Option<&editor_widgets::Widget> {
+        self.widgets.iter().rev().find(|widget| {
+            widget.kind == editor_widgets::WidgetKind::Table
+                && widget.start <= line
+                && line <= widget.end
+        })
     }
 
     fn table_move_cell_at_edge(
         &mut self,
         direction: painit_core::text::CellStep,
+        selection: SelectionMode,
         cx: &mut Context<Self>,
     ) -> bool {
-        let range = self.selection_range();
-        if !range.is_empty() {
+        if selection == SelectionMode::Move && !self.selection_range().is_empty() {
             return false;
         }
         let Some(at) =
@@ -1448,7 +1548,93 @@ impl TextArea {
             painit_core::text::CellStep::Right => cursor >= bounds.end,
             _ => false,
         };
-        at_edge && self.table_move_cell(direction, cx)
+        if !at_edge {
+            return false;
+        }
+        let Some((row, col)) = painit_core::text::cell_step(&at, direction) else {
+            return if selection == SelectionMode::Move {
+                self.leave_table(direction, cx)
+            } else {
+                cx.notify();
+                true
+            };
+        };
+        if selection == SelectionMode::Move {
+            return self.select_table_cell(row, col, cx);
+        }
+        let Some(range) = painit_core::text::table::cell_bounds(&at, row, col) else {
+            return false;
+        };
+        let target = match direction {
+            painit_core::text::CellStep::Left => range.start,
+            painit_core::text::CellStep::Right => range.end,
+            _ => return false,
+        };
+        self.buffer.core.forget_planted();
+        self.buffer.set_cursor_offset(target);
+        self.buffer.marked_range = None;
+        self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+        cx.notify();
+        true
+    }
+
+    fn table_cell_edge(
+        &mut self,
+        edge: HorizontalDirection,
+        selection: SelectionMode,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(at) =
+            painit_core::text::table::table_at(self.buffer.content(), self.buffer.cursor())
+        else {
+            return false;
+        };
+        let Some(bounds) = painit_core::text::table::cell_bounds(&at, at.row, at.col) else {
+            return false;
+        };
+        let target = match edge {
+            HorizontalDirection::Left => bounds.start,
+            HorizontalDirection::Right => bounds.end,
+        };
+        self.buffer.core.forget_planted();
+        self.buffer.set_cursor_offset(target);
+        if selection == SelectionMode::Move {
+            self.buffer.set_anchor_offset(target);
+        }
+        self.buffer.marked_range = None;
+        self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+        cx.notify();
+        true
+    }
+
+    fn table_extend_to_cell(
+        &mut self,
+        direction: painit_core::text::CellStep,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use painit_core::text::CellStep;
+        let Some(at) =
+            painit_core::text::table::table_at(self.buffer.content(), self.buffer.cursor())
+        else {
+            return false;
+        };
+        let Some((row, col)) = painit_core::text::cell_step(&at, direction) else {
+            cx.notify();
+            return true;
+        };
+        let Some(range) = painit_core::text::table::cell_bounds(&at, row, col) else {
+            return false;
+        };
+        let target = match direction {
+            CellStep::Up | CellStep::Left | CellStep::Previous => range.start,
+            CellStep::Down | CellStep::Right | CellStep::Next => range.end,
+        };
+        self.buffer.core.forget_planted();
+        self.buffer.set_cursor_offset(target);
+        self.buffer.marked_range = None;
+        self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+        cx.notify();
+        true
     }
 
     /// Inserts a newline, continuing lists and quotes in multi-line mode.
@@ -1457,6 +1643,10 @@ impl TextArea {
             cx.emit(TextAreaEvent::Submitted {
                 content: self.buffer.content().to_owned(),
             });
+            return;
+        }
+        if self.live_preview && self.buffer.core.in_table() {
+            self.table_enter(cx);
             return;
         }
         let (_, tab_size) = self.tab_settings();
@@ -1617,6 +1807,11 @@ impl TextArea {
             && self.buffer.core.in_table()
         {
             let shift = event.keystroke.modifiers.shift;
+            let selection = if shift {
+                SelectionMode::Extend
+            } else {
+                SelectionMode::Move
+            };
             let handled = match event.keystroke.key.as_str() {
                 "tab" => self.table_move_cell(
                     if shift {
@@ -1627,14 +1822,28 @@ impl TextArea {
                     cx,
                 ),
                 "enter" if !shift => self.table_enter(cx),
-                "up" if !shift => self.table_move_cell(painit_core::text::CellStep::Up, cx),
-                "down" if !shift => self.table_move_cell(painit_core::text::CellStep::Down, cx),
-                "left" if !shift => {
-                    self.table_move_cell_at_edge(painit_core::text::CellStep::Left, cx)
+                "up" => {
+                    if shift {
+                        self.table_extend_to_cell(painit_core::text::CellStep::Up, cx)
+                    } else {
+                        self.table_move_cell(painit_core::text::CellStep::Up, cx)
+                    }
                 }
-                "right" if !shift => {
-                    self.table_move_cell_at_edge(painit_core::text::CellStep::Right, cx)
+                "down" => {
+                    if shift {
+                        self.table_extend_to_cell(painit_core::text::CellStep::Down, cx)
+                    } else {
+                        self.table_move_cell(painit_core::text::CellStep::Down, cx)
+                    }
                 }
+                "left" => {
+                    self.table_move_cell_at_edge(painit_core::text::CellStep::Left, selection, cx)
+                }
+                "right" => {
+                    self.table_move_cell_at_edge(painit_core::text::CellStep::Right, selection, cx)
+                }
+                "home" => self.table_cell_edge(HorizontalDirection::Left, selection, cx),
+                "end" => self.table_cell_edge(HorizontalDirection::Right, selection, cx),
                 _ => false,
             };
             if handled {
@@ -2193,6 +2402,10 @@ impl TextArea {
     }
 
     fn backspace(&mut self, _: &Backspace, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.table_delete_blocked(HorizontalDirection::Left) {
+            cx.notify();
+            return;
+        }
         if self.buffer.backspace() == EditOutcome::Changed {
             self.emit_changed(cx);
         }
@@ -2200,6 +2413,10 @@ impl TextArea {
     }
 
     fn delete(&mut self, _: &Delete, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.table_delete_blocked(HorizontalDirection::Right) {
+            cx.notify();
+            return;
+        }
         if self.buffer.delete_forward() == EditOutcome::Changed {
             self.emit_changed(cx);
         }
@@ -2212,6 +2429,10 @@ impl TextArea {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.table_delete_blocked(HorizontalDirection::Left) {
+            cx.notify();
+            return;
+        }
         if self.buffer.delete_word(HorizontalDirection::Left) == EditOutcome::Changed {
             self.emit_changed(cx);
         }
@@ -2224,6 +2445,10 @@ impl TextArea {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.table_delete_blocked(HorizontalDirection::Right) {
+            cx.notify();
+            return;
+        }
         if self.buffer.delete_word(HorizontalDirection::Right) == EditOutcome::Changed {
             self.emit_changed(cx);
         }
@@ -2236,10 +2461,51 @@ impl TextArea {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.buffer.mode == InputMode::MultiLine
+            && self.live_preview
+            && self.selection_range().is_empty()
+            && self.buffer.core.in_table()
+            && let Some(bounds) = self.table_cell_bounds_at_caret()
+        {
+            let cursor = self.buffer.cursor();
+            if cursor <= bounds.start {
+                cx.notify();
+                return;
+            }
+            self.replace_range_with_kind(bounds.start..cursor, "", EditKind::Backspace, cx);
+            return;
+        }
         if self.buffer.delete_to_line_start() == EditOutcome::Changed {
             self.emit_changed(cx);
         }
         cx.notify();
+    }
+
+    /// The cell the caret is in, when it is inside a pipe table.
+    fn table_cell_bounds_at_caret(&self) -> Option<Range<usize>> {
+        let at = painit_core::text::table::table_at(self.buffer.content(), self.buffer.cursor())?;
+        painit_core::text::table::cell_bounds(&at, at.row, at.col)
+    }
+
+    /// Whether a deletion at the caret would remove table syntax instead of
+    /// cell text. Live Preview keeps the pipes hidden, so deleting at a cell
+    /// edge stops there.
+    fn table_delete_blocked(&self, direction: HorizontalDirection) -> bool {
+        if !self.live_preview
+            || self.buffer.mode != InputMode::MultiLine
+            || !self.selection_range().is_empty()
+            || !self.buffer.core.in_table()
+        {
+            return false;
+        }
+        let Some(bounds) = self.table_cell_bounds_at_caret() else {
+            return false;
+        };
+        let cursor = self.buffer.cursor();
+        match direction {
+            HorizontalDirection::Left => cursor <= bounds.start,
+            HorizontalDirection::Right => cursor >= bounds.end,
+        }
     }
 
     fn move_left(&mut self, _: &MoveLeft, _window: &mut Window, cx: &mut Context<Self>) {
@@ -2505,6 +2771,11 @@ impl TextArea {
             return;
         };
         if !self.buffer.core.extra.is_empty() {
+            let clipboard = if multi_line && self.buffer.core.in_table() {
+                painit_core::text::table::cell_text(&clipboard)
+            } else {
+                clipboard
+            };
             if self.buffer.insert_at_cursors(&clipboard, EditKind::Other) == EditOutcome::Changed {
                 self.emit_changed(cx);
             }
@@ -2519,6 +2790,11 @@ impl TextArea {
             .unwrap_or_default()
             .to_owned();
         let replacement = paste_replacement(self.buffer.mode, mode, &selected, &clipboard);
+        let replacement = if multi_line && self.buffer.core.in_table() {
+            painit_core::text::table::cell_text(&replacement)
+        } else {
+            replacement
+        };
         self.replace_range(range, &replacement, cx);
     }
 
@@ -2623,6 +2899,20 @@ impl TextArea {
             cx.emit(TextAreaEvent::LinkActivated { target });
             return;
         }
+        if let Some(offset) = self.table_offset_for_position(event.position, window) {
+            self.is_selecting = true;
+            self.buffer.core.collapse_cursors();
+            self.buffer.core.forget_planted();
+            self.buffer.set_cursor_offset(offset);
+            if !event.modifiers.shift {
+                self.buffer.set_anchor_offset(offset);
+            }
+            if self.typewriter {
+                self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+            }
+            cx.notify();
+            return;
+        }
         if event.modifiers.alt && self.buffer.mode == InputMode::MultiLine {
             let offset = self.offset_for_position(event.position);
             let mut cursors = self.buffer.core.cursors();
@@ -2662,7 +2952,9 @@ impl TextArea {
         }
         window.focus(&self.focus_handle, cx);
         cx.stop_propagation();
-        let click_offset = self.offset_for_position(event.position);
+        let click_offset = self
+            .table_offset_for_position(event.position, window)
+            .unwrap_or_else(|| self.offset_for_position(event.position));
         if should_move_caret_on_context_click(self.selection_range(), click_offset) {
             self.buffer.core.forget_planted();
             self.buffer.set_cursor_offset(click_offset);
@@ -2686,16 +2978,80 @@ impl TextArea {
     fn on_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.is_selecting {
             self.buffer.core.forget_planted();
-            self.buffer
-                .set_cursor_offset(self.offset_for_position(event.position));
+            let offset = self
+                .table_offset_for_position(event.position, window)
+                .unwrap_or_else(|| self.offset_for_position(event.position));
+            self.buffer.set_cursor_offset(offset);
             self.buffer.reveal = RevealRequest::EnsureCaretVisible;
             cx.notify();
         }
+    }
+
+    /// Maps a window position on a table widget to a note offset, placing
+    /// the caret inside the clicked cell.
+    fn table_offset_for_position(&self, position: Point<Pixels>, window: &Window) -> Option<usize> {
+        let bounds = self.last_bounds?;
+        let relative_y = (position.y - bounds.top()).max(px(0.0));
+        let row = self
+            .rows
+            .row_at(relative_y)
+            .and_then(|index| self.rows.rows.get(index))?;
+        let widget = self.widgets.get(row.widget?)?;
+        if widget.kind != editor_widgets::WidgetKind::Table {
+            return None;
+        }
+        let width = content_width(bounds, self.chrome);
+        let geometry = widget.table_geometry(width, f32::from(self.font_size))?;
+        let left = if self.chrome.line_numbers && !self.chrome.right_to_left {
+            bounds.left() + px(editor_preview::GUTTER_WIDTH)
+        } else {
+            bounds.left()
+        };
+        let x = position.x - left;
+        let y = relative_y - row.top;
+        let (cell_row, cell_col) = geometry.locate(x, y)?;
+        let at = painit_core::text::table::table_at(&widget.source, 0)?;
+        let cell = painit_core::text::table::cell_bounds(&at, cell_row, cell_col)?;
+        let text = widget.source.get(cell.clone())?;
+        let (tx, ty, tw, _) = geometry.cell_text_rect(cell_row, cell_col)?;
+        let alignment = at
+            .table
+            .alignments
+            .get(cell_col)
+            .copied()
+            .unwrap_or(painit_core::text::Alignment::None);
+        let key = LineKey {
+            request: PreviewRequest::Source,
+            context: LineContext::default(),
+            folded: FoldState::Open,
+            position: LinePosition::Later,
+            dimmed: false,
+        };
+        let context = ShapeContext {
+            text_font: &self.font,
+            base: self.base_metrics(),
+            colors: &self.colors,
+            theme: &self.theme,
+            width: Some(tw),
+        };
+        let line = EditorLine::shape(text, key, &context, window);
+        let offset_x = match alignment {
+            painit_core::text::Alignment::Center => ((tw - line.width()) * 0.5).max(px(0.0)),
+            painit_core::text::Alignment::Right => (tw - line.width()).max(px(0.0)),
+            painit_core::text::Alignment::Left | painit_core::text::Alignment::None => px(0.0),
+        };
+        let local = point(
+            position.x - (left + tx + offset_x),
+            position.y - (bounds.top() + row.top + ty),
+        );
+        let column = line.source_at(local).min(text.len());
+        let start = self.buffer.line_start_for(widget.start);
+        Some(self.buffer.floor_boundary(start + cell.start + column))
     }
 
     /// Asks the shaped line under a window position about that point.

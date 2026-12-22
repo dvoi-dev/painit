@@ -52,10 +52,12 @@ the Markdown in place:
 
 Syntax reappears only where you work: the `**` around a bold word shows while
 the caret or selection touches that word, and the rest of the line stays
-formatted. Put the caret into a table or another block to edit its source.
-Inside a pipe table, `Tab` and `Shift+Tab` move between cells, the arrow keys
-move between cells at the edges, and `Enter` adds a row below the caret;
-typing `|` in a cell escapes it as `\|`.
+formatted. Other blocks show their source while the caret is in them, but a
+pipe table stays a table: click a cell or move into the table and type
+directly in the cell. `Tab` and `Shift+Tab` move between cells, the arrow keys
+move between cells and leave the table at its outer edges, `Home` and `End`
+jump to the cell edges, and `Enter` adds a row below the caret. Backspace and
+Delete stop at the cell edge, and typing `|` in a cell escapes it as `\|`.
 
 Long lines wrap to the editor width, and wrapped list items line up with their
 text. When Live Preview is off, the editor is plain Markdown with line numbers

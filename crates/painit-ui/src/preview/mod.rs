@@ -62,12 +62,14 @@ pub use parse::parse_markdown;
 pub(crate) fn split_table_row(line: &str) -> Vec<String> {
     parse::split_table_row(line)
 }
+pub(crate) use render::{
+    TableEditingRender, render_parsed_markdown_embedded,
+    render_parsed_markdown_embedded_table_editing, render_parsed_markdown_embedded_with,
+    syntax_color,
+};
 pub use render::{
     render_hover_preview, render_markdown, render_parsed_markdown, render_parsed_markdown_scaled,
     render_parsed_markdown_with,
-};
-pub(crate) use render::{
-    render_parsed_markdown_embedded, render_parsed_markdown_embedded_with, syntax_color,
 };
 
 /// Maximum indentation depth applied visually to nested list items.
@@ -255,7 +257,7 @@ fn blocks_text(blocks: &[MarkdownBlock]) -> String {
 }
 
 /// Flattens inline spans into their visible text.
-fn inlines_text(inlines: &[InlineSpan]) -> String {
+pub(crate) fn inlines_text(inlines: &[InlineSpan]) -> String {
     inlines
         .iter()
         .map(|span| match span {

@@ -561,7 +561,7 @@ impl<L> TextBuffer<L> {
         if range_utf16.is_none()
             && self.preedit.is_none()
             && self.mode == InputMode::MultiLine
-            && new_text.contains('|')
+            && (new_text.contains('|') || new_text.contains('\n') || new_text.contains('\r'))
             && self.core.in_table()
         {
             let escaped = painit_core::text::table::cell_text(new_text);

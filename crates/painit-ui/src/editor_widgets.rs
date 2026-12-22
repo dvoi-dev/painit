@@ -14,7 +14,8 @@
 //! ```` ```math ```` fences, `$$…$$` display math, a lone `![[…]]` or
 //! `![…](…)` image/embed, a `> [!type]` callout, and a pipe table. A block is
 //! a widget only while the caret is outside it: the line holding the caret
-//! always shows its source.
+//! always shows its source. A pipe table is the exception: it stays a table
+//! while the caret is inside it, and the active cell is edited in place.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -25,6 +26,7 @@
 )]
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
@@ -67,6 +69,92 @@ pub(crate) struct Widget {
     pub kind: WidgetKind,
     /// The fence body for Mermaid and math, the whole block otherwise.
     pub source: String,
+    /// The caret and selection in an active table, in bytes of [`Self::source`].
+    pub editing: Option<TableCaret>,
+}
+
+/// Caret and selection inside an editable table widget.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TableCaret {
+    /// Caret byte offset within the widget source.
+    pub cursor: usize,
+    /// Selection byte range within the widget source, if any.
+    pub selection: Option<Range<usize>>,
+    /// Whether the editor has focus and should draw the caret.
+    pub focused: bool,
+}
+
+/// One rendered table column, relative to the widget's content origin.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TableColumnGeometry {
+    /// Left edge including the outer border.
+    pub x: f32,
+    /// Width including cell padding.
+    pub width: f32,
+}
+
+/// One rendered table row, relative to the widget's content origin.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TableRowGeometry {
+    /// Top edge of the row.
+    pub top: f32,
+    /// Row height including cell padding.
+    pub height: f32,
+}
+
+/// Where a rendered pipe table's cells sit, for clicks and the cell editor.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TableGeometry {
+    /// Columns from left to right.
+    pub columns: Vec<TableColumnGeometry>,
+    /// Header row first, then body rows.
+    pub rows: Vec<TableRowGeometry>,
+    /// The widget's height, matching the rendered table's flex layout.
+    pub height: Pixels,
+}
+
+impl TableGeometry {
+    /// The cell holding `x`, `y`, relative to the widget's content origin.
+    #[must_use]
+    pub(crate) fn locate(&self, x: Pixels, y: Pixels) -> Option<(usize, usize)> {
+        if self.columns.is_empty() || self.rows.is_empty() {
+            return None;
+        }
+        let x = f32::from(x.max(px(0.0)));
+        let y = f32::from(y.max(px(0.0)));
+        let row = self
+            .rows
+            .iter()
+            .position(|row| y < row.top + row.height)
+            .unwrap_or_else(|| self.rows.len().saturating_sub(1));
+        let col = self
+            .columns
+            .iter()
+            .position(|column| x < column.x + column.width)
+            .unwrap_or_else(|| self.columns.len().saturating_sub(1));
+        Some((row, col))
+    }
+
+    /// The cell's text rectangle, inside its padding.
+    #[must_use]
+    pub(crate) fn cell_text_rect(
+        &self,
+        row: usize,
+        col: usize,
+    ) -> Option<(Pixels, Pixels, Pixels, Pixels)> {
+        const CELL_PAD_X: f32 = 10.0;
+        const CELL_PAD_Y: f32 = 6.0;
+        let column = self.columns.get(col)?;
+        let row = self.rows.get(row)?;
+        let width = CELL_PAD_X.mul_add(-2.0, column.width).max(1.0);
+        let height = CELL_PAD_Y.mul_add(-2.0, row.height).max(1.0);
+        Some((
+            px(column.x + CELL_PAD_X),
+            px(row.top + CELL_PAD_Y),
+            px(width),
+            px(height),
+        ))
+    }
 }
 
 /// One painted row: either a source line or a widget.
@@ -118,7 +206,8 @@ impl Rows {
 }
 
 /// Finds the blocks that Live Preview draws, skipping any block that holds
-/// `active_line` (its source is shown while the caret is in it).
+/// `active_line` (its source is shown while the caret is in it). Pipe tables
+/// stay widgets: the text area edits their active cell in place.
 #[must_use]
 pub(crate) fn detect(content: &str, active_line: usize) -> Vec<Widget> {
     let lines: Vec<&str> = content.split('\n').collect();
@@ -150,18 +239,20 @@ pub(crate) fn detect(content: &str, active_line: usize) -> Vec<Widget> {
                     end,
                     kind,
                     source,
+                    editing: None,
                 });
             }
             index = end.saturating_add(1);
             continue;
         }
         if let Some((kind, end, source)) = block_start(&lines, index) {
-            if !(index..=end).contains(&active_line) {
+            if kind == WidgetKind::Table || !(index..=end).contains(&active_line) {
                 widgets.push(Widget {
                     start: index,
                     end,
                     kind,
                     source,
+                    editing: None,
                 });
             }
             index = end.saturating_add(1);
@@ -342,7 +433,12 @@ impl Widget {
                 |_| px(font_size * 1.5 * lines as f32) + px(WIDGET_MARGIN),
                 |formula| px(formula.total_height() as f32 * font_size) + px(WIDGET_MARGIN),
             ),
-            WidgetKind::Table => table_height(&self.source, width, font_size),
+            WidgetKind::Table => {
+                let active = self.active_table_cell().and_then(|(row, col, range)| {
+                    self.source.get(range).map(|text| (row, col, text))
+                });
+                table_height(&self.source, width, font_size, active)
+            }
             WidgetKind::Callout => {
                 let inner_width = (width - 28.0).max(font_size);
                 let wrapped_lines: f32 = self
@@ -359,6 +455,25 @@ impl Widget {
             WidgetKind::Media => media_height(&self.source, width, line_height, embed),
         }
         .max(line_height)
+    }
+
+    /// The active cell of an editable table: its row, column, and byte range
+    /// within [`Self::source`].
+    #[must_use]
+    pub(crate) fn active_table_cell(&self) -> Option<(usize, usize, Range<usize>)> {
+        let caret = self.editing.as_ref()?;
+        let at = painit_core::text::table::table_at(&self.source, caret.cursor)?;
+        let range = painit_core::text::table::cell_bounds(&at, at.row, at.col)?;
+        Some((at.row, at.col, range))
+    }
+
+    /// Where this table's cells sit at `width`, or `None` for another widget.
+    #[must_use]
+    pub(crate) fn table_geometry(&self, width: Pixels, font_size: f32) -> Option<TableGeometry> {
+        let active = self
+            .active_table_cell()
+            .and_then(|(row, col, range)| self.source.get(range).map(|text| (row, col, text)));
+        table_geometry(&self.source, f32::from(width).max(1.0), font_size, active)
     }
 
     /// The widget as a GPUI element, at the width its row gives it.
@@ -387,6 +502,26 @@ impl Widget {
             },
             WidgetKind::Table | WidgetKind::Callout | WidgetKind::Media => {
                 let parsed = parsed_source(&self.source);
+                if self.kind == WidgetKind::Table
+                    && let Some((row, col, text)) =
+                        self.active_table_cell().and_then(|(row, col, range)| {
+                            self.source.get(range).map(|text| (row, col, text))
+                        })
+                {
+                    let editing = preview::TableEditingRender {
+                        row,
+                        col,
+                        cell_text: text.to_owned(),
+                    };
+                    return preview::render_parsed_markdown_embedded_table_editing(
+                        &parsed,
+                        theme,
+                        font_size,
+                        &link_handler(),
+                        embed.map(Rc::as_ref),
+                        &editing,
+                    );
+                }
                 match embed {
                     Some(resolver) => preview::render_parsed_markdown_embedded_with(
                         &parsed,
@@ -501,12 +636,30 @@ fn link_handler() -> LinkHandler {
 
 /// Height the table widget needs at `width`, matching
 /// `preview::render_table`'s flex layout.
+fn table_height(
+    source: &str,
+    width: f32,
+    font_size: f32,
+    active_cell: Option<(usize, usize, &str)>,
+) -> Pixels {
+    table_geometry(source, width, font_size, active_cell).map_or_else(
+        || px(font_size * LINE_HEIGHT_NORMAL),
+        |geometry| geometry.height,
+    )
+}
+
+/// Where a pipe table's rows and columns sit, matching
+/// `preview::render_table`'s flex layout.
 ///
-/// Cells wrap their text, so a row is as tall as its tallest cell and can
-/// span several lines. Counting source lines alone underestimated wrapped
-/// tables, and the widget row clips whatever exceeds its height, cutting off
-/// the table's bottom border and any rows that overflowed.
-fn table_height(source: &str, width: f32, font_size: f32) -> Pixels {
+/// The active cell, when one is being edited, contributes its raw source
+/// instead of its rendered text, so the editable cell and the table agree on
+/// the row height while the caret is in it.
+fn table_geometry(
+    source: &str,
+    width: f32,
+    font_size: f32,
+    active_cell: Option<(usize, usize, &str)>,
+) -> Option<TableGeometry> {
     // Every constant here mirrors a value in `preview::render::render_table`.
     const BORDER: f32 = 1.0;
     const MARGIN_Y: f32 = 6.0;
@@ -517,20 +670,55 @@ fn table_height(source: &str, width: f32, font_size: f32) -> Pixels {
     // wide so wrapping can only overstate a row's height, never clip it.
     const CHAR_WIDTH: f32 = 0.6;
 
-    let lines: Vec<&str> = source.split('\n').collect();
-    let rows: Vec<Vec<String>> = lines
-        .iter()
+    let parsed = parsed_source(source);
+    let (header, body) = parsed.blocks().iter().find_map(|block| match block {
+        preview::MarkdownBlock::Table { header, rows, .. } => Some((header, rows)),
+        _ => None,
+    })?;
+    let raw_rows: Vec<Vec<String>> = source
+        .split('\n')
         .enumerate()
         .filter(|(index, _)| *index != 1)
         .map(|(_, line)| preview::split_table_row(line))
         .collect();
-    let columns = lines
-        .get(1)
-        .map_or(1, |line| preview::split_table_row(line).len())
+    let row_count = body.len().saturating_add(1);
+    let columns = header
+        .len()
+        .max(body.iter().map(Vec::len).max().unwrap_or(0))
         .max(1);
+    let mut display: Vec<Vec<String>> = Vec::with_capacity(row_count);
+    for row in 0..row_count {
+        let mut cells = Vec::with_capacity(columns);
+        for col in 0..columns {
+            let cell = match active_cell {
+                Some((active_row, active_col, text)) if active_row == row && active_col == col => {
+                    text.to_owned()
+                }
+                _ => {
+                    let parsed_cell = if row == 0 {
+                        header.get(col)
+                    } else {
+                        body.get(row.saturating_sub(1)).and_then(|r| r.get(col))
+                    };
+                    parsed_cell.map_or_else(
+                        || {
+                            raw_rows
+                                .get(row)
+                                .and_then(|r| r.get(col))
+                                .cloned()
+                                .unwrap_or_default()
+                        },
+                        |inlines| preview::inlines_text(inlines),
+                    )
+                }
+            };
+            cells.push(cell);
+        }
+        display.push(cells);
+    }
     let mut chars = vec![0_usize; columns];
-    for row in &rows {
-        for (column, cell) in row.iter().enumerate().take(columns) {
+    for row in &display {
+        for (column, cell) in row.iter().enumerate() {
             if let Some(width) = chars.get_mut(column) {
                 *width = (*width).max(cell.chars().count());
             }
@@ -538,17 +726,27 @@ fn table_height(source: &str, width: f32, font_size: f32) -> Pixels {
     }
     let basis: Vec<f32> = chars
         .iter()
-        .map(|&width| preview::render::table_basis_width(width, font_size))
+        .map(|&chars| preview::render::table_basis_width(chars, font_size))
         .collect();
     let borders = BORDER.mul_add(columns.saturating_sub(1) as f32, BORDER * 2.0);
     let widths = preview::render::table_flex_widths(&basis, (width - borders).max(0.0));
     let line_height = font_size * LINE_HEIGHT_NORMAL;
 
-    let mut height = BORDER.mul_add(2.0, MARGIN_Y * 2.0);
-    for (index, row) in rows.iter().enumerate() {
+    let mut columns_geometry = Vec::with_capacity(columns);
+    let mut x = BORDER;
+    for width in &widths {
+        columns_geometry.push(TableColumnGeometry { x, width: *width });
+        x += *width + BORDER;
+    }
+    let mut rows_geometry = Vec::with_capacity(row_count);
+    let mut top = MARGIN_Y + BORDER;
+    for (index, row) in display.iter().enumerate() {
+        if index > 0 {
+            // Body rows draw `border_t_1`.
+            top += BORDER;
+        }
         let wrapped = row
             .iter()
-            .take(columns)
             .enumerate()
             .map(|(column, cell)| {
                 let column_width = widths
@@ -561,13 +759,16 @@ fn table_height(source: &str, width: f32, font_size: f32) -> Pixels {
             })
             .max()
             .unwrap_or(0);
-        height += (wrapped as f32).mul_add(line_height, CELL_PAD_Y * 2.0);
-        if index > 0 {
-            // Body rows draw `border_t_1`.
-            height += BORDER;
-        }
+        let height = (wrapped as f32).mul_add(line_height, CELL_PAD_Y * 2.0);
+        rows_geometry.push(TableRowGeometry { top, height });
+        top += height;
     }
-    px(height)
+    let height = px(top + BORDER + MARGIN_Y);
+    Some(TableGeometry {
+        columns: columns_geometry,
+        rows: rows_geometry,
+        height,
+    })
 }
 
 /// How many lines one cell's text occupies at `width`.

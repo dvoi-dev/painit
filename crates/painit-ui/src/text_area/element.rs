@@ -114,8 +114,205 @@ impl Render for TextArea {
                     })
                     .child(element),
             );
+            if let Some(overlay) = active_table_cell_overlay(self, widget, row, width, gutter) {
+                root = root.child(overlay);
+            }
         }
         root
+    }
+}
+
+/// The editable text of a table cell, painted over its hidden static twin.
+fn active_table_cell_overlay(
+    input: &TextArea,
+    widget: &editor_widgets::Widget,
+    row: editor_widgets::Row,
+    width: Pixels,
+    gutter: Pixels,
+) -> Option<gpui::AnyElement> {
+    let caret = widget.editing.as_ref()?;
+    let (cell_row, cell_col, cell_range) = widget.active_table_cell()?;
+    let cell_text = widget.source.get(cell_range.clone())?;
+    let geometry = widget.table_geometry(width, f32::from(input.font_size))?;
+    let (x, y, cell_width, cell_height) = geometry.cell_text_rect(cell_row, cell_col)?;
+    let cursor = caret
+        .cursor
+        .saturating_sub(cell_range.start)
+        .min(cell_text.len());
+    let cursor = floor_char_boundary(cell_text, cursor);
+    let selection = caret.selection.as_ref().and_then(|selection| {
+        let start = floor_char_boundary(
+            cell_text,
+            selection
+                .start
+                .max(cell_range.start)
+                .saturating_sub(cell_range.start)
+                .min(cell_text.len()),
+        );
+        let end = floor_char_boundary(
+            cell_text,
+            selection
+                .end
+                .min(cell_range.end)
+                .saturating_sub(cell_range.start)
+                .min(cell_text.len()),
+        );
+        (start < end).then_some(start..end)
+    });
+    let at = painit_core::text::table::table_at(&widget.source, caret.cursor)?;
+    let alignment = at
+        .table
+        .alignments
+        .get(cell_col)
+        .copied()
+        .unwrap_or(painit_core::text::Alignment::None);
+    let mut font = input.font.clone();
+    if cell_row == 0 {
+        font.weight = gpui::FontWeight::SEMIBOLD;
+    }
+    let element = ActiveTableCellElement {
+        text: SharedString::from(cell_text.to_owned()),
+        cursor,
+        selection,
+        focused: caret.focused,
+        width: cell_width,
+        height: cell_height,
+        font,
+        base: input.base_metrics(),
+        colors: input.colors,
+        theme: input.theme,
+        alignment,
+    };
+    Some(
+        div()
+            .absolute()
+            .left(gutter + x)
+            .top(row.top + y)
+            .w(cell_width)
+            .h(cell_height)
+            .overflow_hidden()
+            .child(element)
+            .into_any_element(),
+    )
+}
+
+fn floor_char_boundary(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    while at > 0 && !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// Paints one table cell's editable source text, selection, and caret.
+struct ActiveTableCellElement {
+    text: SharedString,
+    cursor: usize,
+    selection: Option<Range<usize>>,
+    focused: bool,
+    width: Pixels,
+    height: Pixels,
+    font: Font,
+    base: BaseMetrics,
+    colors: TextAreaColors,
+    theme: Theme,
+    alignment: painit_core::text::Alignment,
+}
+
+struct ActiveTableCellPrepaint {
+    line: EditorLine,
+}
+
+impl Element for ActiveTableCellElement {
+    type RequestLayoutState = ();
+    type PrepaintState = ActiveTableCellPrepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = self.width.into();
+        style.size.height = self.height.into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+        let key = LineKey {
+            request: PreviewRequest::Source,
+            context: LineContext::default(),
+            folded: FoldState::Open,
+            position: LinePosition::Later,
+            dimmed: false,
+        };
+        let context = ShapeContext {
+            text_font: &self.font,
+            base: self.base,
+            colors: &self.colors,
+            theme: &self.theme,
+            width: Some(bounds.size.width.max(px(1.0))),
+        };
+        let line = EditorLine::shape(&self.text, key, &context, window);
+        ActiveTableCellPrepaint { line }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let line = &prepaint.line;
+        let offset_x = match self.alignment {
+            painit_core::text::Alignment::Center => {
+                ((bounds.size.width - line.width()) * 0.5).max(px(0.0))
+            }
+            painit_core::text::Alignment::Right => (bounds.size.width - line.width()).max(px(0.0)),
+            painit_core::text::Alignment::Left | painit_core::text::Alignment::None => px(0.0),
+        };
+        let origin = point(bounds.origin.x + offset_x, bounds.origin.y);
+        if let Some(selection) = &self.selection {
+            for (left, top, right) in line.selection_strips(selection.clone()) {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(origin.x + left, origin.y + top),
+                        size((right - left).max(px(0.0)), line.metrics.line_height),
+                    ),
+                    self.colors.selection,
+                ));
+            }
+        }
+        line.paint_text(origin, window, cx);
+        if self.focused {
+            let caret = origin + line.point_of_source(self.cursor);
+            window.paint_quad(fill(
+                Bounds::new(caret, size(px(2.0), line.metrics.line_height)),
+                self.colors.cursor,
+            ));
+        }
     }
 }
 
@@ -649,7 +846,7 @@ fn text_left(bounds: Bounds<Pixels>, chrome: EditorChrome) -> Pixels {
 }
 
 /// The width a row's text or widget may use inside `bounds`.
-fn content_width(bounds: Bounds<Pixels>, chrome: EditorChrome) -> Pixels {
+pub(super) fn content_width(bounds: Bounds<Pixels>, chrome: EditorChrome) -> Pixels {
     let gutter = if chrome.line_numbers {
         px(editor_preview::GUTTER_WIDTH)
     } else {

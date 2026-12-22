@@ -1,9 +1,10 @@
 use super::buffer::{LineSlotCache, TextBuffer};
 use super::{
-    EditKind, EditOutcome, HorizontalDirection, InputMode, PasteMode, SelectionMode,
-    TextAreaHistory, VerticalDirection, compute_typewriter_offset, compute_vertical_reveal_offset,
-    normalize_for_mode, page_row_index, page_step, page_target_y, paste_replacement,
-    should_move_caret_on_context_click, utf8_to_utf16_offset, utf16_to_utf8_offset,
+    EditKind, EditOutcome, HorizontalDirection, InputMode, PasteMode, SelectionMode, TextArea,
+    TextAreaColors, TextAreaHistory, VerticalDirection, compute_typewriter_offset,
+    compute_vertical_reveal_offset, normalize_for_mode, page_row_index, page_step, page_target_y,
+    paste_replacement, should_move_caret_on_context_click, utf8_to_utf16_offset,
+    utf16_to_utf8_offset,
 };
 use crate::editor_widgets::{Row, Rows};
 use gpui::px;
@@ -806,4 +807,104 @@ fn typing_a_pipe_inside_a_table_escapes_it() {
     );
     assert!(buffer.content().contains("\\|"));
     assert_eq!(painit_core::text::table::tables(buffer.content()).len(), 1);
+}
+
+#[test]
+fn typing_a_newline_inside_a_table_stays_in_the_cell() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    let source = "| A | B |\n| --- | --- |\n| x | y |";
+    buffer.load_content(source);
+    let cursor = source.find('x').expect("the cell has text");
+    buffer.set_cursor_offset(cursor);
+    buffer.set_anchor_offset(cursor);
+    assert_eq!(
+        buffer.replace_text_in_range(None, "one\ntwo"),
+        EditOutcome::Changed
+    );
+    assert!(buffer.content().contains("one two"));
+    assert_eq!(painit_core::text::table::tables(buffer.content()).len(), 1);
+}
+
+#[gpui::test]
+fn enter_in_a_table_cell_lands_in_the_new_row(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    let source = "| A | B |\n| --- | --- |\n| x | y |";
+    let editor = cx.new(|cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content(source, cx);
+        editor
+    });
+    let header = source.find('A').expect("the header has text");
+    editor.update(cx, |editor, cx| {
+        editor.set_selection(header, header, cx);
+        assert!(editor.table_enter(cx));
+        assert!(editor.live_preview);
+        let at = painit_core::text::table::table_at(editor.content(), editor.cursor_offset())
+            .expect("the caret stays in the table");
+        assert_eq!((at.row, at.col), (1, 0));
+        assert_eq!(at.table.rows.len(), 3);
+    });
+    editor.update(cx, TextArea::insert_smart_newline);
+    editor.read_with(cx, |editor, _| {
+        let at = painit_core::text::table::table_at(editor.content(), editor.cursor_offset())
+            .expect("the caret stays in the table");
+        assert_eq!(at.table.rows.len(), 4);
+        assert_eq!(painit_core::text::table::tables(editor.content()).len(), 1);
+    });
+}
+
+#[gpui::test]
+fn deleting_at_a_table_cell_edge_keeps_the_table(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    let source = "| A | B |\n| --- | --- |\n| x | y |";
+    let editor = cx.new(|cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content(source, cx);
+        editor
+    });
+    let cell = source.find('x').expect("the cell has text");
+    editor.update(cx, |editor, cx| {
+        editor.set_selection(cell, cell, cx);
+        assert!(editor.table_delete_blocked(HorizontalDirection::Left));
+        assert!(!editor.table_delete_blocked(HorizontalDirection::Right));
+        let end = cell + 1;
+        editor.set_selection(end, end, cx);
+        assert!(editor.table_delete_blocked(HorizontalDirection::Right));
+    });
+}
+
+#[gpui::test]
+fn a_rendered_table_keeps_editing_state_for_its_active_cell(cx: &mut gpui::TestAppContext) {
+    let source = "| A | B |\n| --- | --- |\n| x | y |";
+    let (editor, visual) = cx.add_window_view(|_window, cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content(source, cx);
+        editor
+    });
+    let cell = source.find('x').expect("the cell has text");
+    visual.update(|_window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_selection(cell, cell + 1, cx);
+        });
+    });
+    visual.run_until_parked();
+    editor.read_with(&*visual, |editor, _| {
+        let widget = editor
+            .widgets
+            .iter()
+            .find(|widget| widget.kind == crate::editor_widgets::WidgetKind::Table)
+            .expect("the table stays a widget");
+        let caret = widget.editing.as_ref().expect("the active cell is edited");
+        assert_eq!(caret.cursor, cell + 1);
+        assert_eq!(caret.selection, Some(cell..cell + 1));
+        assert_eq!(
+            widget
+                .active_table_cell()
+                .map(|(row, col, range)| (row, col, source.get(range))),
+            Some((1, 0, Some("x")))
+        );
+        assert!(editor.rows.rows.iter().any(|row| row.widget.is_some()));
+    });
 }

@@ -32,6 +32,7 @@ pub fn render_parsed_markdown_scaled(
         ids: &ids,
         depth: 0,
         surface: SurfaceKind::Document,
+        active_table: None,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -55,6 +56,7 @@ pub fn render_parsed_markdown_with(
         ids: &ids,
         depth: 0,
         surface: SurfaceKind::Document,
+        active_table: None,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -78,6 +80,7 @@ pub(crate) fn render_parsed_markdown_embedded(
         ids: &ids,
         depth: 0,
         surface: SurfaceKind::Nested,
+        active_table: None,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -102,6 +105,47 @@ pub(crate) fn render_parsed_markdown_embedded_with(
         ids: &ids,
         depth: 0,
         surface: SurfaceKind::Nested,
+        active_table: None,
+    };
+    render_blocks(&parsed.blocks, &ctx)
+}
+
+/// How an editable table marks the cell the caret is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TableEditingRender {
+    /// Row index, the header being 0.
+    pub row: usize,
+    /// Column index.
+    pub col: usize,
+    /// Raw cell source, hidden in the static table and painted by the cell editor.
+    pub cell_text: String,
+}
+
+/// Renders a parsed table widget while the caret is inside one of its cells.
+///
+/// The active cell keeps its space and row height but hides its rendered
+/// text; the text area paints the editable cell and caret at the same
+/// rectangle.
+#[must_use]
+pub(crate) fn render_parsed_markdown_embedded_table_editing(
+    parsed: &ParsedMarkdown,
+    theme: &Theme,
+    body_size: f32,
+    on_link: &LinkHandler,
+    resolver: Option<&dyn EmbedResolver>,
+    editing: &TableEditingRender,
+) -> AnyElement {
+    let ids = RenderIds::default();
+    let ctx = RenderCtx {
+        theme,
+        body_size,
+        on_link,
+        folds: &parsed.folded_callouts,
+        resolver,
+        ids: &ids,
+        depth: 0,
+        surface: SurfaceKind::Nested,
+        active_table: Some(editing),
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -133,6 +177,7 @@ pub fn render_hover_preview(
         ids: &ids,
         depth: 0,
         surface: SurfaceKind::HoverCard,
+        active_table: None,
     };
     div()
         .flex()
@@ -207,6 +252,8 @@ struct RenderCtx<'a> {
     ids: &'a RenderIds,
     depth: usize,
     surface: SurfaceKind,
+    /// The editable cell of a Live Preview table widget, when one is active.
+    active_table: Option<&'a TableEditingRender>,
 }
 
 impl RenderCtx<'_> {
@@ -479,16 +526,29 @@ fn render_table(
     let columns = header
         .len()
         .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+    let active_text = |row: usize, col: usize| {
+        ctx.active_table
+            .filter(|editing| editing.row == row && editing.col == col)
+            .map(|editing| editing.cell_text.as_str())
+    };
     let mut widths = vec![0_usize; columns];
     for (index, cell) in header.iter().enumerate() {
         if let Some(width) = widths.get_mut(index) {
-            *width = (*width).max(super::inlines_text(cell).chars().count());
+            let chars = active_text(0, index).map_or_else(
+                || super::inlines_text(cell).chars().count(),
+                |text| text.chars().count(),
+            );
+            *width = (*width).max(chars);
         }
     }
-    for row in rows {
+    for (row_index, row) in rows.iter().enumerate() {
         for (index, cell) in row.iter().enumerate() {
             if let Some(width) = widths.get_mut(index) {
-                *width = (*width).max(super::inlines_text(cell).chars().count());
+                let chars = active_text(row_index.saturating_add(1), index).map_or_else(
+                    || super::inlines_text(cell).chars().count(),
+                    |text| text.chars().count(),
+                );
+                *width = (*width).max(chars);
             }
         }
     }
@@ -525,13 +585,11 @@ fn render_table(
                 } else {
                     ColumnEdge::Inner
                 };
-                table_cell(
-                    cell,
-                    alignments.get(ix).copied().unwrap_or(TableAlignment::None),
-                    edge,
-                    basis_at(ix),
-                    ctx,
-                )
+                let alignment = alignments.get(ix).copied().unwrap_or(TableAlignment::None);
+                if let Some(text) = active_text(0, ix) {
+                    return table_cell_raw(text, alignment, edge, basis_at(ix), ctx);
+                }
+                table_cell(cell, alignment, edge, basis_at(ix), ctx)
             })),
     );
     for (row_ix, row) in rows.iter().enumerate() {
@@ -552,13 +610,11 @@ fn render_table(
             } else {
                 ColumnEdge::Inner
             };
-            table_cell(
-                cell,
-                alignments.get(ix).copied().unwrap_or(TableAlignment::None),
-                edge,
-                basis_at(ix),
-                ctx,
-            )
+            let alignment = alignments.get(ix).copied().unwrap_or(TableAlignment::None);
+            if let Some(text) = active_text(row_ix.saturating_add(1), ix) {
+                return table_cell_raw(text, alignment, edge, basis_at(ix), ctx);
+            }
+            table_cell(cell, alignment, edge, basis_at(ix), ctx)
         })));
     }
     table.into_any_element()
@@ -610,6 +666,42 @@ fn table_cell(
     basis: gpui::Pixels,
     ctx: &RenderCtx<'_>,
 ) -> AnyElement {
+    let content = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .children(render_inlines(inlines, None, ctx))
+        .into_any_element();
+    table_cell_content(content, alignment, edge, basis, ctx)
+}
+
+/// A cell whose text keeps its layout but is invisible, while Live Preview
+/// edits that cell over it.
+fn table_cell_raw(
+    text: &str,
+    alignment: TableAlignment,
+    edge: ColumnEdge,
+    basis: gpui::Pixels,
+    ctx: &RenderCtx<'_>,
+) -> AnyElement {
+    let mut words = div().w_full().flex().flex_wrap();
+    for word in text.split_inclusive(' ') {
+        words = words.child(
+            div()
+                .opacity(0.0)
+                .child(SharedString::from(word.to_owned())),
+        );
+    }
+    table_cell_content(words.into_any_element(), alignment, edge, basis, ctx)
+}
+
+fn table_cell_content(
+    content: AnyElement,
+    alignment: TableAlignment,
+    edge: ColumnEdge,
+    basis: gpui::Pixels,
+    ctx: &RenderCtx<'_>,
+) -> AnyElement {
     let theme = ctx.theme;
     let mut cell = div()
         .flex_grow(1.0)
@@ -624,13 +716,7 @@ fn table_cell(
             TableAlignment::Center => TextAlign::Center,
             TableAlignment::Right => TextAlign::Right,
         })
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .children(render_inlines(inlines, None, ctx)),
-        );
+        .child(content);
     if edge == ColumnEdge::Inner {
         cell = cell.border_r_1().border_color(theme.border);
     }

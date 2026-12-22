@@ -54,6 +54,74 @@ fn callouts_tables_and_media_are_widgets() {
 }
 
 #[test]
+fn a_table_stays_a_widget_on_the_caret_line() {
+    let source = "| a | b |\n| --- | --- |\n| 1 | 2 |";
+    assert_eq!(kinds(source, 1), vec![(WidgetKind::Table, 0, 2)]);
+    assert_eq!(kinds(source, 99), vec![(WidgetKind::Table, 0, 2)]);
+}
+
+#[test]
+fn table_geometry_locates_cells_and_their_text_rects() {
+    let source = "| a | b |\n| --- | --- |\n| 1 | 2 |";
+    let widget = detect(source, 99).remove(0);
+    let geometry = widget
+        .table_geometry(px(400.0), 16.0)
+        .expect("a table has geometry");
+    assert_eq!(geometry.columns.len(), 2);
+    assert_eq!(geometry.rows.len(), 2);
+    let (x, y, width, height) = geometry
+        .cell_text_rect(0, 0)
+        .expect("the header cell has a rect");
+    assert!(x > px(0.0) && y > px(0.0));
+    assert!(width > px(0.0) && height > px(0.0));
+    let column = *geometry
+        .columns
+        .get(1)
+        .expect("the table has a second column");
+    let row = *geometry.rows.get(1).expect("the table has a body row");
+    assert_eq!(
+        geometry.locate(
+            px(column.x + column.width / 2.0),
+            px(row.top + row.height / 2.0)
+        ),
+        Some((1, 1))
+    );
+}
+
+#[test]
+fn the_active_cell_reads_its_source_text() {
+    let source = "| a | b |\n| --- | --- |\n| **bold** | y |";
+    let mut widget = detect(source, 99).remove(0);
+    let parsed_width = widget
+        .table_geometry(px(900.0), 16.0)
+        .expect("a table has geometry")
+        .columns
+        .first()
+        .expect("the table has a first column")
+        .width;
+    let cursor = source.find("bold").expect("the cell has text");
+    widget.editing = Some(TableCaret {
+        cursor,
+        selection: None,
+        focused: true,
+    });
+    assert_eq!(
+        widget
+            .active_table_cell()
+            .map(|(row, col, range)| (row, col, &source[range])),
+        Some((1, 0, "**bold**"))
+    );
+    let editing_width = widget
+        .table_geometry(px(900.0), 16.0)
+        .expect("a table has geometry")
+        .columns
+        .first()
+        .expect("the table has a first column")
+        .width;
+    assert!(editing_width > parsed_width);
+}
+
+#[test]
 fn a_widget_collapses_its_lines_to_one_row() {
     let source = "a\n```mermaid\nflowchart LR\nA --> B\n```\nb";
     let widgets = detect(source, 0);

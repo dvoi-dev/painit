@@ -122,7 +122,7 @@ impl EntityInputHandler for TextArea {
     fn character_index_for_point(
         &mut self,
         point: Point<Pixels>,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let bounds = self.last_bounds?;
@@ -132,6 +132,9 @@ impl EntityInputHandler for TextArea {
         let line_index = row.line;
         let line_start = self.buffer.line_start_for(line_index);
         if row.widget.is_some() {
+            if let Some(offset) = self.table_offset_for_position(point, window) {
+                return Some(self.buffer.offset_to_utf16(offset));
+            }
             return Some(
                 self.buffer
                     .offset_to_utf16(self.buffer.floor_boundary(line_start)),
