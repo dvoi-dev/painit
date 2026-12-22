@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-22
+
 ### Added
 
 - The right sidebar's **All properties** pane lists every frontmatter key in the vault with its inferred type and note count, while the **Properties** pane edits values, keys, adds, and removals in every view mode through surgical YAML edits.
@@ -19,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Live Preview pipe tables stay rendered as tables while you edit them: click a cell or navigate with `Tab`, the arrow keys, `Home`/`End`, and `Enter` to edit cell text in place instead of the Markdown pipe source, while typing a `|`, pasting multi-line text, and deleting at cell edges keep the table intact ([editing](docs/user/editing.md#live-preview)).
 - Canvas has a **Settings** popover for mouse wheel behavior, the zoom threshold, snapping, and a per-view **Read-only** mode, stored in `.painit/canvas.json`; selected cards and edges can be given one of Obsidian's six colours, `.canvas` file cards show their canvas as a minimap, and **Canvas: Export as image** (`canvas:export-as-image`) writes the full canvas as a PNG beside the file ([canvas](docs/user/canvas.md)).
 - Vault windows gained zoom (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`) saved per vault, **Always on top** for popouts, popout windows with full tabs and splits, moving tabs between windows, restored floating geometry on launch, and **Reload app without saving** (`app:reload`) ([windows](docs/user/windows.md)).
+- ui: add all properties pane and backlink navigation tools (c80d56c)
+- window: add zoom, always-on-top, and floating popouts (0fa4739)
+- canvas: add settings, colours, minimaps, and image export (029c9df)
+- editor: add base and canvas embeds and attachment downloads (1ce331c)
+- editor: add copy button to reading view code blocks (b1bd769)
+- editor: edit live preview tables in place (5193f72)
+- ui: add outline collapse-all and expand-all buttons (12f4cd9)
 
 ### Fixed
 
@@ -31,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Renaming a note refreshes links in the open editor, including links from the note to itself.
 - Renaming, moving, or deleting a folder outside painit no longer leaves its old notes in the vault, and renamed notes no longer open tabs.
 - Saving a canvas that another program changed shows a conflict notice instead of overwriting it ([canvas](docs/user/canvas.md#changes-made-by-other-programs)).
+- [MPR] close review findings in URIs, updater, sync, canvases, and properties (#172) (6196dc4)
 
 ## [0.14.0] - 2026-12-22
 
