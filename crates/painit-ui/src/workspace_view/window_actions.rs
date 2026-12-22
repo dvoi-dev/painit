@@ -427,7 +427,7 @@ impl WorkspaceView {
                     self.queue_conflict(
                         ConflictNotice {
                             note: note.clone(),
-                            path,
+                            path: path.as_str().to_owned(),
                             kind,
                             expected,
                             observed,

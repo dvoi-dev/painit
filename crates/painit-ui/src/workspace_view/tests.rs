@@ -1895,7 +1895,7 @@ fn properties_pane_edit_commits_through_the_editor_in_reading_view(cx: &mut gpui
 
     use crate::backend::{UiBackend, VaultSettings};
     use crate::session::test_support::session_with;
-    use crate::workspace_view::{PropertyEditTarget, WorkspaceView};
+    use crate::workspace_view::WorkspaceView;
     use painit_core::ViewMode;
 
     let source = "---\nstatus: draft\ncount: 1\n---\nbody\n";
@@ -1916,10 +1916,7 @@ fn properties_pane_edit_commits_through_the_editor_in_reading_view(cx: &mut gpui
         view
     });
     view.update(cx, |view, cx| {
-        view.property_edit = Some(PropertyEditTarget::Value {
-            key: "status".to_owned(),
-            kind: "text",
-        });
+        view.property_edit = Some(value_edit("note.md", "status", "text", "draft"));
         view.commit_property_edit("done", cx);
     });
     view.read_with(cx, |view, cx| {
@@ -1972,4 +1969,268 @@ fn mention_link_rewrites_the_unlinked_mention_in_the_active_note(cx: &mut gpui::
         let content = view.editor.read(cx).content().to_owned();
         assert_eq!(content, "# Alpha\n\nSee [[Beta]] here.\n");
     });
+}
+
+/// Opens `notes` in a workspace with the first one active in the editor.
+fn workspace_with(
+    cx: &mut gpui::TestAppContext,
+    notes: &[(&str, &str)],
+) -> (
+    std::sync::Arc<crate::session::test_support::MemoryBackend>,
+    gpui::Entity<super::WorkspaceView>,
+) {
+    use gpui::AppContext as _;
+
+    let (memory, mut session) =
+        crate::session::test_support::session_with(notes, crate::backend::VaultSettings::default());
+    memory.disable_watcher();
+    let (first, _) = notes.first().expect("a note");
+    let first = NoteId::new(*first).expect("note id");
+    let _tab = session.open_note(first).expect("open note");
+    let backend: std::sync::Arc<dyn crate::backend::UiBackend> = memory.clone();
+    let view = cx.new(|cx| {
+        let mut view = super::WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view.sync_editor(super::EditorSyncMode::ForceReloadActive, cx);
+        view
+    });
+    (memory, view)
+}
+
+#[gpui::test]
+fn undo_history_survives_the_watcher_echo_of_a_save(cx: &mut gpui::TestAppContext) {
+    use painit_core::{VaultChange, VaultChangeBatch};
+
+    let (_memory, view) = workspace_with(cx, &[("alpha.md", "one")]);
+    view.update(cx, |view, cx| {
+        view.editor.update(cx, |editor, cx| {
+            editor.apply_edit_plan(vec![(3..3, " two".to_owned())], 7..7, cx);
+        });
+    });
+    cx.run_until_parked();
+    view.update(cx, super::WorkspaceView::save_active);
+    view.update(cx, |view, cx| {
+        assert!(!view.session.has_dirty_notes(), "{}", view.status);
+        let batch = VaultChangeBatch {
+            changes: vec![VaultChange::Modified {
+                path: NotePath::parse("alpha.md").expect("path"),
+            }],
+            ..VaultChangeBatch::default()
+        };
+        view.handle_change_batch(batch, cx);
+        let history = view.editor.update(cx, |editor, _| editor.take_history());
+        assert!(!history.is_empty(), "undo must still be possible");
+    });
+}
+
+#[gpui::test]
+fn a_resync_of_the_previous_vault_is_dropped(cx: &mut gpui::TestAppContext) {
+    use crate::backend::{VaultSettings, VaultWindowState};
+    use crate::session::load_vault;
+    use crate::session::test_support::session_with;
+
+    let (_memory, view) = workspace_with(cx, &[("from-a.md", "# A\n")]);
+    let (other, _session) = session_with(&[("from-b.md", "# B\n")], VaultSettings::default());
+    let snapshot = load_vault(other.as_ref(), "/vault-b".into()).expect("snapshot");
+    view.update(cx, |view, cx| {
+        view.request_resync(cx);
+        view.finish_open_vault(Ok(snapshot), VaultWindowState::default(), cx);
+        assert_eq!(view.resync_state, super::ResyncState::Idle);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        let notes: Vec<&str> = view
+            .session
+            .index()
+            .expect("index")
+            .notes()
+            .map(|note| note.path().as_str())
+            .collect();
+        assert_eq!(notes, ["from-b.md"]);
+    });
+}
+
+#[gpui::test]
+fn extracting_creates_the_typed_note_instead_of_a_fuzzy_match(cx: &mut gpui::TestAppContext) {
+    use super::Placement;
+
+    let (memory, view) = workspace_with(
+        cx,
+        &[
+            ("Source.md", "# Plan\n\nSteps.\n"),
+            ("Project Planning.md", "# Project Planning\n"),
+        ],
+    );
+    view.update(cx, |view, cx| {
+        view.open_composer_extract_heading(cx);
+        let name = view.dialog_input.read(cx).content().to_owned();
+        assert_eq!(name, "Plan");
+        view.submit_composer_pick(name, Placement::Append, cx);
+    });
+    let created = memory.note("Plan.md").expect("a new note");
+    assert!(created.contains("Steps."), "{created}");
+    assert_eq!(
+        memory.note("Project Planning.md").as_deref(),
+        Some("# Project Planning\n")
+    );
+}
+
+#[gpui::test]
+fn renaming_a_note_refreshes_links_in_the_open_editor(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace_with(
+        cx,
+        &[
+            ("Old.md", "# Setup\n\n[[Old#Setup]]\n"),
+            ("Other.md", "[[Old]]\n"),
+        ],
+    );
+    let rename = |cx: &mut gpui::TestAppContext, from: &str, to: &str| {
+        view.update(cx, |view, cx| {
+            view.rename_note(
+                &NoteId::new(from).expect("id"),
+                NotePath::parse(to).expect("path"),
+                cx,
+            );
+            view.editor.read(cx).content().to_owned()
+        })
+    };
+    let shown = rename(cx, "Old.md", "New.md");
+    assert!(shown.contains("[[New#Setup]]"), "{shown}");
+    assert_eq!(memory.note("New.md"), Some(shown));
+
+    view.update(cx, |view, cx| {
+        let other = NoteId::new("Other.md").expect("id");
+        view.session.open_note(other).expect("open");
+        view.sync_editor(super::EditorSyncMode::PreserveIfUnchanged, cx);
+    });
+    let shown = rename(cx, "New.md", "Newer.md");
+    assert_eq!(memory.note("Other.md").as_deref(), Some("[[Newer]]\n"));
+    assert_eq!(shown, "[[Newer]]\n");
+}
+
+fn value_edit(note: &str, key: &str, kind: &'static str, initial: &str) -> super::PropertyEdit {
+    super::PropertyEdit {
+        note: NoteId::new(note).expect("note id"),
+        target: super::PropertyEditTarget::Value {
+            key: key.to_owned(),
+            kind,
+        },
+        initial: initial.to_owned(),
+    }
+}
+
+#[gpui::test]
+fn a_property_edit_never_lands_in_another_note(cx: &mut gpui::TestAppContext) {
+    let (_memory, view) = workspace_with(
+        cx,
+        &[
+            ("a.md", "---\nstatus: draft\n---\n"),
+            ("b.md", "---\nstatus: final\n---\n"),
+        ],
+    );
+    let b = NoteId::new("b.md").expect("note id");
+    view.update(cx, |view, cx| {
+        view.property_edit = Some(value_edit("a.md", "status", "text", "draft"));
+        view.session.open_note(b.clone()).expect("open b");
+        view.commit_property_edit("changed", cx);
+        assert_eq!(view.property_edit, None);
+        assert_eq!(
+            view.session.note_content(&b),
+            Some("---\nstatus: final\n---\n")
+        );
+
+        view.property_edit = Some(value_edit("a.md", "status", "text", "draft"));
+        view.sync_editor(super::EditorSyncMode::PreserveIfUnchanged, cx);
+        assert_eq!(view.property_edit, None, "switching notes cancels the edit");
+    });
+}
+
+#[gpui::test]
+fn structured_properties_survive_the_properties_pane(cx: &mut gpui::TestAppContext) {
+    let source = "---\nauthor:\n  name: Ann\n  mail: a@b.c\nlinks:\n  - url: x\npeople:\n  - \"Doe, Jane\"\n  - Bob\n---\nbody\n";
+    let (_memory, workspace) = workspace_with(cx, &[("note.md", source)]);
+    let (view, cx) = cx.add_window_view(|_, _| gpui::Empty);
+    let _ = view;
+    let editor_text =
+        |view: &super::WorkspaceView, cx: &gpui::App| view.editor.read(cx).content().to_owned();
+    cx.update(|window, cx| {
+        workspace.update(cx, |view, cx| {
+            for (key, kind, row) in [
+                ("author", "object", "mail: a@b.c, name: Ann"),
+                ("links", "list", "url: x"),
+            ] {
+                view.begin_property_value_edit(key.to_owned(), kind, row.to_owned(), window, cx);
+                assert_eq!(view.property_edit, None, "{key} is not a one-line value");
+                view.property_edit = Some(value_edit("note.md", key, kind, ""));
+                view.commit_property_edit(row, cx);
+                assert_eq!(editor_text(view, cx), source);
+            }
+
+            let row = "Doe, Jane, Bob".to_owned();
+            view.begin_property_value_edit("people".to_owned(), "list", row, window, cx);
+            let field = view.property_input.read(cx).content().to_owned();
+            assert_eq!(field, "\"Doe, Jane\", Bob");
+            view.commit_property_edit(&field, cx);
+            assert_eq!(
+                editor_text(view, cx),
+                source,
+                "an unchanged edit is a no-op"
+            );
+
+            view.property_edit = Some(value_edit("note.md", "people", "list", &field));
+            view.commit_property_edit("\"Doe, Jane\", Bob, Eve", cx);
+            let text = editor_text(view, cx);
+            assert!(text.contains("  - Doe, Jane\n  - Bob\n  - Eve\n"), "{text}");
+        });
+    });
+}
+
+#[gpui::test]
+fn a_canvas_conflict_asks_before_overwriting(cx: &mut gpui::TestAppContext) {
+    use crate::canvas_view::CanvasView;
+    use crate::session::ConflictResolution;
+    use gpui::AppContext as _;
+    use painit_core::canvas::Point;
+
+    let theirs = r#"{"nodes":[{"id":"t","type":"text","x":0,"y":0,"width":200,"height":100,"text":"theirs"}],"edges":[]}"#;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = dir.path().join("Board.canvas");
+    let (memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n")]);
+    let board = NoteId::new("Board.canvas").expect("canvas id");
+    for resolution in [
+        ConflictResolution::SaveCopy,
+        ConflictResolution::ReloadDisk,
+        ConflictResolution::KeepLocal,
+    ] {
+        std::fs::write(&file, r#"{"nodes":[],"edges":[]}"#).expect("canvas file");
+        let canvas = cx.new(|cx| CanvasView::new(cx, file.clone(), dir.path().to_path_buf()));
+        canvas.update(cx, |canvas, cx| {
+            let _id = canvas.add_text_at(Point::new(0.0, 0.0), "local", cx);
+        });
+        std::fs::write(&file, theirs).expect("external edit");
+        view.update(cx, |view, cx| {
+            view.canvas_views.insert(board.clone(), canvas.clone());
+            assert!(!view.save_external(&board, cx));
+            assert_eq!(view.overlay, Overlay::Conflict);
+            view.resolve_conflict(resolution, cx);
+            assert_eq!(view.conflict, None);
+            assert_eq!(view.overlay, Overlay::None);
+        });
+        assert!(!canvas.read_with(cx, |canvas, _| canvas.is_dirty()));
+        let disk = std::fs::read_to_string(&file).expect("canvas");
+        if resolution == ConflictResolution::KeepLocal {
+            assert!(disk.contains("local"), "{disk}");
+        } else {
+            assert_eq!(disk, theirs);
+        }
+    }
+    let copies = memory.attachment_paths();
+    let [copy] = copies.as_slice() else {
+        unreachable!("one conflict copy, got {copies:?}");
+    };
+    assert!(copy.starts_with("Board.conflict-"), "{copies:?}");
+    let copy = memory.attachment(copy).expect("copy");
+    assert!(String::from_utf8_lossy(&copy).contains("local"));
 }

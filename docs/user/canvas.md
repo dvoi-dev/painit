@@ -90,6 +90,13 @@ palette while a canvas is open. painit writes `<name>.png` beside the
 `.canvas` file: the whole canvas at zoom 1 with a 100-unit margin, its
 background and dot grid, groups, edges, cards, text, and labels.
 
+## Changes made by other programs
+
+When another program changed or deleted the `.canvas` file while it was open,
+saving shows the same conflict notice as
+[notes](editing.md#saving-and-conflicts): reload the file, keep the local
+version, or save a copy named `<name>.conflict-<time>.canvas`.
+
 ## File format
 
 The file is plain JSON Canvas, so it can be shared with Obsidian:

@@ -29,6 +29,16 @@ impl Session {
                 None
             }
         };
+        if let Some(feed) = &feed {
+            // The watcher needs the known notes to report what a folder rename
+            // or removal outside the app did to them.
+            let paths: Vec<NotePath> = snapshot
+                .index
+                .notes()
+                .map(|indexed| indexed.path().clone())
+                .collect();
+            feed.reseed_known_notes(&paths);
+        }
         let mut diagnostics = snapshot.diagnostics;
         diagnostics.extend(snapshot.settings.diagnostics.iter().cloned());
         if feed.is_none() {
@@ -231,14 +241,16 @@ impl Session {
             {
                 update.conflicts.push(ConflictNotice {
                     note: id,
-                    path,
+                    path: path.as_str().to_owned(),
                     kind: ConflictKind::Modified,
                     expected,
                     observed: digest,
                 });
             }
         } else {
-            if let Some(draft) = context.drafts.get_mut(&id) {
+            if let Some(draft) = context.drafts.get_mut(&id)
+                && draft.digest != digest
+            {
                 let reload_content = resolved_content.unwrap_or_else(|| draft.saved.clone());
                 draft.reload(reload_content);
                 update.reloaded.push(id.clone());

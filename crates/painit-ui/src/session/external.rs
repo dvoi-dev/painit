@@ -52,14 +52,19 @@ impl Session {
         let note = Note::new(path.clone(), content.clone());
         let note_id = note.id().clone();
         let mut conflict = None;
+        // The watcher also reports this session's own writes. Reloading those
+        // would drop the editor's undo history after every save.
+        let mut own_write = false;
         {
             let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
             context.index.upsert_note(&note, &document)?;
             context.cache_meta.remove(&note_id);
             if let Some(draft) = context.drafts.get_mut(&note_id) {
-                if draft.is_modified() && draft.digest != content.digest() {
+                if draft.digest == content.digest() {
+                    own_write = true;
+                } else if draft.is_modified() {
                     conflict = Some((draft.digest, content.digest()));
-                } else if !draft.is_modified() {
+                } else {
                     draft.reload(content.clone());
                     context.conflicts.record_loaded(&note_id, note.digest());
                 }
@@ -68,12 +73,12 @@ impl Session {
         if let Some((expected, observed)) = conflict {
             update.conflicts.push(ConflictNotice {
                 note: note_id,
-                path: path.clone(),
+                path: path.as_str().to_owned(),
                 kind: ConflictKind::Modified,
                 expected,
                 observed,
             });
-        } else {
+        } else if !own_write {
             self.retitle_tabs(&note_id, &document.title);
             update.reloaded.push(note_id);
         }
@@ -90,7 +95,7 @@ impl Session {
         {
             update.conflicts.push(ConflictNotice {
                 note: note_id,
-                path: path.clone(),
+                path: path.as_str().to_owned(),
                 kind: ConflictKind::Deleted,
                 expected: draft.digest,
                 observed: ContentDigest::of(b""),
@@ -124,6 +129,16 @@ impl Session {
             None => return,
         };
         let old_id = NoteId::from_path(from);
+        let already_applied = self.vault.as_ref().is_some_and(|context| {
+            !context.index.contains(&old_id) && !context.drafts.contains_key(&old_id)
+        });
+        if already_applied {
+            // This session renamed the note itself, or never knew it.
+            if let Err(error) = self.apply_modified(to, update) {
+                update.diagnostics.push(error.to_string());
+            }
+            return;
+        }
         let content = match self.backend.read_note(&root, to) {
             Ok(content) => content,
             Err(error) => {
@@ -158,7 +173,7 @@ impl Session {
             context.conflicts.record_loaded(&new_id, expected);
             update.conflicts.push(ConflictNotice {
                 note: new_id.clone(),
-                path: to.clone(),
+                path: to.as_str().to_owned(),
                 kind: ConflictKind::Modified,
                 expected,
                 observed,
@@ -167,13 +182,11 @@ impl Session {
             context.conflicts.record_loaded(&new_id, note.digest());
         }
 
-        if self
+        // Notes without a tab stay closed: moving a folder reports one rename
+        // for every note in it.
+        let _retargeted = self
             .workspace
-            .retarget_tabs(&old_id, &new_id, &document.title)
-            == 0
-        {
-            let _opened = self.workspace.open_note(new_id.clone(), document.title);
-        }
+            .retarget_tabs(&old_id, &new_id, &document.title);
         if conflict.is_none() {
             update.reloaded.push(new_id);
         }

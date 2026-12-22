@@ -161,7 +161,7 @@ impl WorkspaceView {
     }
 
     /// Returns whether any visible note, attachment, or folder already uses `path`.
-    fn vault_path_is_taken(&self, path: &str) -> bool {
+    pub(super) fn vault_path_is_taken(&self, path: &str) -> bool {
         if self.all_folder_paths().contains(path) {
             return true;
         }
@@ -565,7 +565,7 @@ impl WorkspaceView {
                         self.queue_conflict(
                             ConflictNotice {
                                 note,
-                                path,
+                                path: path.as_str().to_owned(),
                                 kind,
                                 expected,
                                 observed,

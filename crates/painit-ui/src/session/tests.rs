@@ -1157,3 +1157,136 @@ fn all_properties_loads_unhydrated_bodies_before_aggregating() {
     assert_eq!(entry.count, 1);
     assert_eq!(entry.kind, "text");
 }
+
+#[test]
+fn opening_a_vault_tells_the_watcher_which_notes_exist() {
+    use super::test_support::session_with;
+
+    let (backend, _session) = session_with(
+        &[("Projects/plan.md", "# Plan\n"), ("inbox.md", "# Inbox\n")],
+        VaultSettings::default(),
+    );
+    let seeded: Vec<String> = backend
+        .reseeded
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|path| path.as_str().to_owned())
+        .collect();
+    assert_eq!(seeded, ["Projects/plan.md", "inbox.md"]);
+}
+
+#[test]
+fn an_own_save_is_not_reported_as_an_external_reload() {
+    use super::SaveMode;
+    use super::test_support::session_with;
+    use painit_core::VaultChange;
+
+    let (backend, mut session) =
+        session_with(&[("alpha.md", "# Alpha\n")], VaultSettings::default());
+    let alpha = NoteId::new("alpha.md").unwrap();
+    let path = NotePath::parse("alpha.md").unwrap();
+    session.open_note(alpha.clone()).unwrap();
+    session.set_note_content(&alpha, "# Alpha\n\nEdited\n".to_owned());
+    session.save_note(&alpha, SaveMode::CheckConflict).unwrap();
+    let echo = vec![VaultChange::Modified { path: path.clone() }];
+
+    assert!(session.apply_external_changes(echo.clone()).is_empty());
+
+    session.set_note_content(&alpha, "# Alpha\n\nEdited more\n".to_owned());
+    assert!(session.apply_external_changes(echo.clone()).is_empty());
+    assert_eq!(
+        session.note_content(&alpha),
+        Some("# Alpha\n\nEdited more\n")
+    );
+
+    session.save_note(&alpha, SaveMode::CheckConflict).unwrap();
+    backend.set_note("alpha.md", "# External\n");
+    let update = session.apply_external_changes(echo);
+    assert_eq!(update.reloaded, std::slice::from_ref(&alpha));
+    assert_eq!(session.note_content(&alpha), Some("# External\n"));
+}
+
+#[test]
+fn a_resync_does_not_reload_unchanged_drafts() {
+    use super::test_support::session_with;
+
+    let (backend, mut session) = session_with(
+        &[("alpha.md", "# Alpha\n"), ("beta.md", "# Beta\n")],
+        VaultSettings::default(),
+    );
+    let alpha = NoteId::new("alpha.md").unwrap();
+    let beta = NoteId::new("beta.md").unwrap();
+    session.open_note(alpha).unwrap();
+    session.open_note(beta.clone()).unwrap();
+    backend.set_note("beta.md", "# Changed\n");
+
+    let snapshot = super::load_vault(backend.as_ref(), PathBuf::from("/mock-vault")).unwrap();
+    let update = session.apply_resync_snapshot(snapshot).unwrap();
+    assert_eq!(update.reloaded, std::slice::from_ref(&beta));
+    assert_eq!(session.note_content(&beta), Some("# Changed\n"));
+}
+
+#[test]
+fn renamed_notes_move_without_opening_tabs() {
+    use super::test_support::session_with;
+    use painit_core::VaultChange;
+
+    let (backend, mut session) = session_with(
+        &[
+            ("Projects/one.md", "# One\n"),
+            ("Projects/two.md", "# Two\n"),
+        ],
+        VaultSettings::default(),
+    );
+    let one = NoteId::new("Projects/one.md").unwrap();
+    session.open_note(one).unwrap();
+    let mut changes = Vec::new();
+    for name in ["one.md", "two.md"] {
+        let from = NotePath::parse(&format!("Projects/{name}")).unwrap();
+        let to = NotePath::parse(&format!("Archive/{name}")).unwrap();
+        backend
+            .rename_note(Path::new("/mock-vault"), &from, &to)
+            .unwrap();
+        changes.push(VaultChange::Renamed { from, to });
+    }
+
+    let _update = session.apply_external_changes(changes.clone());
+    let indexed: Vec<&str> = session
+        .index()
+        .unwrap()
+        .notes()
+        .map(|note| note.path().as_str())
+        .collect();
+    assert_eq!(indexed, ["Archive/one.md", "Archive/two.md"]);
+    assert_eq!(session.workspace().tab_count(), 1);
+    assert_eq!(
+        session.active_note(),
+        Some(&NoteId::new("Archive/one.md").unwrap())
+    );
+
+    // The same events again are what the watcher reports for a rename this
+    // session made itself.
+    let echoed = session.apply_external_changes(vec![changes.remove(0)]);
+    assert!(echoed.is_empty());
+    assert_eq!(session.workspace().tab_count(), 1);
+}
+
+#[test]
+fn renaming_a_note_updates_the_draft_that_links_to_itself() {
+    use super::test_support::session_with;
+
+    let (backend, mut session) = session_with(
+        &[("Old.md", "# Setup\n\nSee [[Old#Setup]].\n")],
+        VaultSettings::default(),
+    );
+    let old = NoteId::new("Old.md").unwrap();
+    session.open_note(old.clone()).unwrap();
+    let new = session
+        .rename_note(&old, NotePath::parse("New.md").unwrap())
+        .unwrap();
+    let on_disk = backend.note("New.md").unwrap();
+    assert!(on_disk.contains("[[New#Setup]]"), "{on_disk}");
+    assert_eq!(session.note_content(&new), Some(on_disk.as_str()));
+    assert!(!session.is_dirty(&new));
+}

@@ -29,6 +29,7 @@ use gpui::{
     prelude::*, px, size,
 };
 
+use painit_core::ContentDigest;
 use painit_core::canvas::minimap::Minimap;
 use painit_core::canvas::options::{
     self as canvas_options, CanvasConfig, Hover, Options, SnapTarget, WheelBehavior,
@@ -42,6 +43,7 @@ use painit_core::canvas::{
 use painit_core::frontmatter::split_document;
 use painit_core::settings::{Canvas, Edge, Node, NodeType, Side};
 
+use crate::session::ConflictKind;
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
 use crate::theme::{FONT_UI_SMALL, LINE_HEIGHT_NORMAL, RADIUS_L, RADIUS_M, RADIUS_S, Theme};
 
@@ -104,6 +106,22 @@ pub enum CanvasEvent {
     RequestSave,
     /// The tab should close.
     Close,
+}
+
+/// Why a canvas was not saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CanvasSaveError {
+    /// Another program changed or deleted the file since it was read.
+    Conflict {
+        /// What happened to the file.
+        kind: ConflictKind,
+        /// Digest of the text last read or written here.
+        expected: ContentDigest,
+        /// Digest of the text now on disk.
+        observed: ContentDigest,
+    },
+    /// The file could not be read or written.
+    Failed(String),
 }
 
 /// A mouse interaction in progress.

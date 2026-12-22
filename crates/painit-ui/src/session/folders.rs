@@ -437,7 +437,9 @@ impl Session {
                 }
             }
         }
-        if let Some(draft) = context.drafts.remove(from) {
+        if let Some(mut draft) = context.drafts.remove(from) {
+            // The rename may have rewritten the note's links to itself.
+            draft.reload(renamed_note.content().clone());
             context.drafts.insert(new_id.clone(), draft);
         }
         context.conflicts.forget(from);

@@ -1554,6 +1554,16 @@ enum PropertyEditTarget {
     New,
 }
 
+/// An open edit in the File properties pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PropertyEdit {
+    /// The note the edit belongs to.
+    note: NoteId,
+    target: PropertyEditTarget,
+    /// What the field held when it opened.
+    initial: String,
+}
+
 /// Notes and mentions cached for in-document backlinks blocks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DocBacklinkCacheKey {
@@ -1618,7 +1628,7 @@ pub struct WorkspaceView {
     /// Options of each note's in-document backlinks block.
     doc_backlink_states: BTreeMap<NoteId, DocBacklinkState>,
     /// Which property the File properties pane is editing.
-    property_edit: Option<PropertyEditTarget>,
+    property_edit: Option<PropertyEdit>,
     /// Debounced write of the workspace's per-pane UI state.
     workspace_state_save_task: Option<Task<()>>,
     /// Source line of the outline entry the caret is under.
@@ -1687,7 +1697,9 @@ pub struct WorkspaceView {
     loaded_note: Option<NoteId>,
     loaded_tab: Option<TabId>,
     editor_generation: u64,
-    note_histories: HashMap<NoteId, TextAreaHistory>,
+    /// Undo history of notes not in the editor, with the draft revision each
+    /// one was recorded on.
+    note_histories: HashMap<NoteId, (u64, TextAreaHistory)>,
     preview_cache: HashMap<NoteId, CachedPreview>,
     palette_cache: PaletteCache,
     sidebar_cache: SidebarCache,

@@ -137,8 +137,8 @@ pub enum ConflictResolution {
 pub struct ConflictNotice {
     /// Note identifier.
     pub note: NoteId,
-    /// Vault-relative path.
-    pub path: NotePath,
+    /// Vault-relative path of the note or canvas.
+    pub path: String,
     /// Whether the disk copy changed or was deleted.
     pub kind: ConflictKind,
     /// Digest recorded when the note was loaded.

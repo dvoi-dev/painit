@@ -156,3 +156,64 @@ fn exporting_a_canvas_writes_a_png_beside_it(cx: &mut gpui::TestAppContext) {
         "the exported canvas draws its card and grid"
     );
 }
+
+#[gpui::test]
+fn saving_reports_a_canvas_another_program_changed(cx: &mut gpui::TestAppContext) {
+    use super::{CanvasSaveError, CanvasView};
+    use crate::session::ConflictKind;
+    use gpui::AppContext as _;
+    use painit_core::canvas::Point;
+
+    let card = |text: &str| {
+        format!(
+            r#"{{"nodes":[{{"id":"a","type":"text","x":0,"y":0,"width":200,"height":100,"text":"{text}"}}],"edges":[]}}"#
+        )
+    };
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("Board.canvas");
+    std::fs::write(&path, card("mine")).expect("canvas file");
+    let view = cx.new(|cx| CanvasView::new(cx, path.clone(), dir.path().to_path_buf()));
+    view.update(cx, |view, cx| {
+        let _id = view.add_text_at(Point::new(400.0, 0.0), "local", cx);
+        assert_eq!(view.save(cx), Ok(()), "an untouched file saves");
+        let _id = view.add_text_at(Point::new(800.0, 0.0), "second", cx);
+    });
+
+    std::fs::write(&path, card("theirs")).expect("external edit");
+    view.update(cx, |view, cx| {
+        assert!(matches!(
+            view.save(cx),
+            Err(CanvasSaveError::Conflict {
+                kind: ConflictKind::Modified,
+                ..
+            })
+        ));
+        assert!(view.is_dirty());
+    });
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("canvas"),
+        card("theirs")
+    );
+
+    std::fs::remove_file(&path).expect("external removal");
+    view.update(cx, |view, cx| {
+        assert!(matches!(
+            view.save(cx),
+            Err(CanvasSaveError::Conflict {
+                kind: ConflictKind::Deleted,
+                ..
+            })
+        ));
+        view.save_over_disk(cx).expect("keep the local version");
+        assert!(!view.is_dirty());
+    });
+    let kept = std::fs::read_to_string(&path).expect("canvas");
+    assert!(kept.contains("second"), "{kept}");
+
+    std::fs::write(&path, card("theirs")).expect("external edit");
+    view.update(cx, |view, cx| {
+        view.reload_from_disk(cx);
+        assert!(!view.is_dirty());
+        assert!(view.text().contains("theirs"));
+    });
+}

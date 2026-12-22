@@ -1,4 +1,5 @@
 use super::*;
+use crate::canvas_view::CanvasSaveError;
 
 impl WorkspaceView {
     pub(super) fn open_welcome(&mut self, cx: &mut Context<Self>) {
@@ -480,8 +481,31 @@ impl WorkspaceView {
     }
 
     pub(super) fn save_external(&mut self, note: &NoteId, cx: &mut Context<Self>) -> bool {
-        let result = if let Some(view) = self.canvas_views.get(note) {
-            view.update(cx, crate::canvas_view::CanvasView::save)
+        let result = if let Some(view) = self.canvas_views.get(note).cloned() {
+            match view.update(cx, crate::canvas_view::CanvasView::save) {
+                Ok(()) => Ok(()),
+                Err(CanvasSaveError::Failed(error)) => Err(error),
+                Err(CanvasSaveError::Conflict {
+                    kind,
+                    expected,
+                    observed,
+                }) => {
+                    self.queue_conflict(
+                        ConflictNotice {
+                            note: note.clone(),
+                            path: note.as_str().to_owned(),
+                            kind,
+                            expected,
+                            observed,
+                        },
+                        cx,
+                    );
+                    Err(match kind {
+                        ConflictKind::Modified => "The canvas changed on disk".to_owned(),
+                        ConflictKind::Deleted => "The canvas was deleted on disk".to_owned(),
+                    })
+                }
+            }
         } else if let Some(view) = self.bases_views.get(note) {
             view.update(cx, crate::bases_view::BasesView::save)
         } else {
@@ -498,6 +522,90 @@ impl WorkspaceView {
                 self.status = error;
                 false
             }
+        }
+    }
+
+    /// Applies the user's choice for a canvas that changed on disk.
+    pub(super) fn resolve_canvas_conflict(
+        &mut self,
+        conflict: ConflictNotice,
+        view: &Entity<crate::canvas_view::CanvasView>,
+        resolution: ConflictResolution,
+        cx: &mut Context<Self>,
+    ) {
+        let resolved = match resolution {
+            ConflictResolution::KeepLocal => view
+                .update(cx, crate::canvas_view::CanvasView::save_over_disk)
+                .map(|()| "Saved".to_owned()),
+            ConflictResolution::ReloadDisk => Ok("Reloaded canvas from disk".to_owned()),
+            ConflictResolution::SaveCopy => {
+                let text = view.read(cx).text();
+                self.save_canvas_conflict_copy(&conflict.note, &text)
+                    .map(|copy| format!("Preserved conflict copy at {copy}"))
+            }
+        };
+        match resolved {
+            Ok(status) => {
+                if resolution != ConflictResolution::KeepLocal {
+                    view.update(cx, crate::canvas_view::CanvasView::reload_from_disk);
+                }
+                self.set_note_tabs_dirty(&conflict.note, TabDirty::Clean);
+                self.track_external_dirty(&conflict.note, TabDirty::Clean);
+                if conflict.kind == ConflictKind::Deleted
+                    && resolution != ConflictResolution::KeepLocal
+                {
+                    self.close_external_tabs(&conflict.note, cx);
+                }
+                self.show_next_conflict(cx);
+                if self.conflict.is_none() {
+                    self.status = status;
+                }
+            }
+            Err(error) => {
+                self.status = error;
+                self.conflict = Some(conflict);
+                self.overlay = Overlay::Conflict;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Writes `text` as a new canvas beside `note` and returns its path.
+    fn save_canvas_conflict_copy(&mut self, note: &NoteId, text: &str) -> Result<String, String> {
+        let (parent, name) = note
+            .as_str()
+            .rsplit_once('/')
+            .unwrap_or(("", note.as_str()));
+        let stem = name.strip_suffix(".canvas").unwrap_or(name);
+        let seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        let copy = painit_core::paste::unique_name(
+            &format!("{stem}.conflict-{seconds}"),
+            "canvas",
+            |candidate| self.vault_path_is_taken(&join_folder_child(parent, candidate)),
+        );
+        let path = join_folder_child(parent, &copy);
+        self.session
+            .create_vault_file(&path, text.as_bytes())
+            .map_err(|error| error.to_string())?;
+        self.sidebar_cache.file_tree.key = None;
+        Ok(path)
+    }
+
+    /// Closes every tab of an external view whose file is gone.
+    fn close_external_tabs(&mut self, note: &NoteId, cx: &mut Context<Self>) {
+        for tab in self.session.workspace().find_tabs_by_note(note) {
+            let closed_kind = if self.loaded_tab == Some(tab) {
+                ClosedTabKind::Active
+            } else {
+                ClosedTabKind::Background
+            };
+            self.pinned_tabs.remove(&tab);
+            if let Err(error) = self.session.close_tab(tab) {
+                tracing::warn!(%error, "could not close the tab of a deleted canvas");
+            }
+            self.finish_close_tab(note, closed_kind, cx);
         }
     }
 

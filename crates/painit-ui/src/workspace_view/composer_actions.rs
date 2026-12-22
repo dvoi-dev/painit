@@ -9,6 +9,13 @@ use painit_core::{Document, NotePath};
 
 use super::*;
 
+/// Whether `query` is the file name or path of `path`, not merely its title.
+fn names_file(query: &str, path: &NotePath) -> bool {
+    let name = query.to_lowercase();
+    let name = name.strip_suffix(".md").unwrap_or(&name);
+    name == path.file_stem().to_lowercase() || name == path.link_target().to_lowercase()
+}
+
 impl WorkspaceView {
     /// `note-composer:merge-file`: pick a note to merge the active note into.
     pub(super) fn open_composer_merge(&mut self, cx: &mut Context<Self>) {
@@ -167,8 +174,9 @@ impl WorkspaceView {
         }
     }
 
-    /// Resolves a typed query to an existing note or a new note path next to
-    /// the source note.
+    /// Resolves a typed name to the note it names exactly, or to a new note
+    /// path next to the source note. Fuzzy matches count only when the user
+    /// picks one from the list.
     fn composer_target(&self, source: &NoteId, query: &str) -> Result<NotePath, String> {
         if let Some(index) = self.session.index() {
             let candidate = if has_markdown_extension(query) {
@@ -183,14 +191,10 @@ impl WorkspaceView {
             }
             if let Some(resolved) = index.resolve_link(query)
                 && let Some(path) = self.session.note_path(&resolved)
+                && names_file(query, path)
             {
                 return Ok(path.clone());
             }
-        }
-        if let Some(first) = self.session.quick_switch_items(query, 1).first()
-            && let Ok(path) = NotePath::parse(first.path.as_str())
-        {
-            return Ok(path);
         }
         composer::check_name(query).map_err(str::to_owned)?;
         let source_path = self

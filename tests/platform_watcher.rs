@@ -87,6 +87,30 @@ fn watcher_trait_drain_returns_buffered_events() {
     }
 }
 
+#[test]
+fn reseeded_notes_move_with_the_first_folder_rename() {
+    let directory = TempDir::new().expect("temporary vault");
+    fs::create_dir(directory.path().join("Projects")).expect("folder");
+    fs::write(directory.path().join("Projects/plan.md"), "# Plan\n").expect("note");
+    let watcher = VaultWatcher::new(
+        directory.path(),
+        WatcherOptions::new(Duration::from_millis(50)),
+    )
+    .expect("watcher should start");
+    // Let the worker reach its blocking wait before the notes are seeded.
+    std::thread::sleep(Duration::from_millis(100));
+    watcher.reseed_known_notes([note("Projects/plan.md")]);
+
+    fs::rename(
+        directory.path().join("Projects"),
+        directory.path().join("Archive"),
+    )
+    .expect("external folder rename");
+    wait_until(&watcher, Duration::from_secs(10), &|changes| {
+        rename_observed(changes, &note("Projects/plan.md"), &note("Archive/plan.md"))
+    });
+}
+
 fn rename_observed(changes: &[VaultChange], from: &NotePath, to: &NotePath) -> bool {
     if changes.iter().any(
         |change| matches!(change, VaultChange::Renamed { from: a, to: b } if a == from && b == to),

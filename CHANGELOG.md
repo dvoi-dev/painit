@@ -20,6 +20,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Canvas has a **Settings** popover for mouse wheel behavior, the zoom threshold, snapping, and a per-view **Read-only** mode, stored in `.painit/canvas.json`; selected cards and edges can be given one of Obsidian's six colours, `.canvas` file cards show their canvas as a minimap, and **Canvas: Export as image** (`canvas:export-as-image`) writes the full canvas as a PNG beside the file ([canvas](docs/user/canvas.md)).
 - Vault windows gained zoom (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`) saved per vault, **Always on top** for popouts, popout windows with full tabs and splits, moving tabs between windows, restored floating geometry on launch, and **Reload app without saving** (`app:reload`) ([windows](docs/user/windows.md)).
 
+### Fixed
+
+- `painit://new` links write Markdown notes only and can no longer reach `.git`, `.painit`, `.trash`, or files behind symlinks. Before, a link on a web page could overwrite `.git/config` and so run a command.
+- Undo history and the Vim mode survive a save. The editor no longer reloads a note because of its own write.
+- Opening another vault during a rescan no longer mixes the two vaults.
+- Extracting text creates the typed note instead of appending to the closest fuzzy match.
+- The **Properties** pane keeps an open edit with its note, leaves nested values to the source editor, and keeps list items that contain commas (written as `"Doe, Jane"`).
+- The updater ignores an `APPIMAGE` variable inherited from another program, and restarting after an archive update starts the new version.
+- Renaming a note refreshes links in the open editor, including links from the note to itself.
+- Renaming, moving, or deleting a folder outside painit no longer leaves its old notes in the vault, and renamed notes no longer open tabs.
+- Saving a canvas that another program changed shows a conflict notice instead of overwriting it ([canvas](docs/user/canvas.md#changes-made-by-other-programs)).
+
 ## [0.14.0] - 2026-12-22
 
 ### Added
