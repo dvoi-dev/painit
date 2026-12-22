@@ -201,20 +201,51 @@ pub enum PluginToggle {
     Disable,
 }
 
-/// Parsed declarative theme tokens.
+/// One CSS theme installed in `<vault>/.painit/themes/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultTheme {
+    /// Theme id written to `appearance.json` as `cssTheme`.
+    pub id: String,
+    /// Display name from the theme manifest, or the id when there is none.
+    pub name: String,
+    /// Author from the theme manifest, when declared.
+    pub author: Option<String>,
+    /// Version from the theme manifest, when declared.
+    pub version: Option<String>,
+}
+
+/// Parsed declarative theme tokens and/or vault CSS sheets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThemeDefinition {
     /// Human-readable theme name.
     pub name: String,
     /// Named color tokens such as `background` and `accent`.
     pub colors: BTreeMap<String, String>,
+    /// CSS sheets read from `.painit/themes/` and enabled
+    /// `.painit/snippets/`, applied to the token cascade after painit's own
+    /// defaults in order.
+    pub sheets: Vec<String>,
 }
 
 impl ThemeDefinition {
     /// Creates a theme definition.
     #[must_use]
     pub const fn new(name: String, colors: BTreeMap<String, String>) -> Self {
-        Self { name, colors }
+        Self {
+            name,
+            colors,
+            sheets: Vec::new(),
+        }
+    }
+
+    /// Creates a theme definition driven by CSS sheets and no named tokens.
+    #[must_use]
+    pub const fn cascading(name: String, sheets: Vec<String>) -> Self {
+        Self {
+            name,
+            colors: BTreeMap::new(),
+            sheets,
+        }
     }
 
     /// Returns a color token by name.
@@ -1061,6 +1092,46 @@ pub trait UiBackend: Send + Sync + 'static {
     ///
     /// Returns [`BackendError`] when the plugin is not a theme or cannot be loaded.
     fn theme_for(&self, id: &PluginId) -> Result<ThemeDefinition, BackendError>;
+
+    /// Lists the CSS themes installed in `<vault>/.painit/themes/`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the theme directory cannot be read.
+    fn list_vault_themes(&self, _root: &Path) -> Result<Vec<VaultTheme>, BackendError> {
+        Ok(Vec::new())
+    }
+
+    /// Lists the CSS snippet names installed in `<vault>/.painit/snippets/`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the snippets directory cannot be read.
+    fn list_css_snippets(&self, _root: &Path) -> Result<Vec<String>, BackendError> {
+        Ok(Vec::new())
+    }
+
+    /// Reads the stylesheet of a theme in `<vault>/.painit/themes/`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the stylesheet exists but cannot be read.
+    fn read_vault_theme_css(
+        &self,
+        _root: &Path,
+        _id: &str,
+    ) -> Result<Option<String>, BackendError> {
+        Ok(None)
+    }
+
+    /// Reads one CSS snippet from `<vault>/.painit/snippets/`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the snippet exists but cannot be read.
+    fn read_css_snippet(&self, _root: &Path, _name: &str) -> Result<Option<String>, BackendError> {
+        Ok(None)
+    }
 
     /// Returns the Git repository status for a vault, or `None` when the vault
     /// is not inside a Git repository.

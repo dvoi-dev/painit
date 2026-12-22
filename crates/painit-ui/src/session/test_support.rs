@@ -20,7 +20,7 @@ use painit_core::{
 use crate::backend::{
     AppUpdateInfo, AppUpdateInstalled, BackendError, ChangeFeed, DownloadedFile, PluginCatalog,
     PluginToggle, ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan, VaultSettings,
-    VaultWindowState,
+    VaultTheme, VaultWindowState,
 };
 use crate::session::{Session, VaultSnapshot};
 
@@ -41,6 +41,8 @@ pub(crate) struct MemoryBackend {
     pub(super) window_state: Mutex<VaultWindowState>,
     pub(super) watcher_disabled: AtomicBool,
     pub(super) reseeded: Arc<Mutex<Vec<NotePath>>>,
+    pub(super) vault_themes: Mutex<BTreeMap<String, (String, String)>>,
+    pub(super) css_snippets: Mutex<BTreeMap<String, String>>,
 }
 
 impl MemoryBackend {
@@ -139,6 +141,20 @@ impl MemoryBackend {
             .lock()
             .unwrap()
             .insert(url.to_owned(), Err(message.to_owned()));
+    }
+
+    pub(crate) fn seed_vault_theme(&self, id: &str, name: &str, css: &str) {
+        self.vault_themes
+            .lock()
+            .unwrap()
+            .insert(id.to_owned(), (name.to_owned(), css.to_owned()));
+    }
+
+    pub(crate) fn seed_css_snippet(&self, name: &str, css: &str) {
+        self.css_snippets
+            .lock()
+            .unwrap()
+            .insert(name.to_owned(), css.to_owned());
     }
 }
 
@@ -448,6 +464,38 @@ impl UiBackend for MemoryBackend {
 
     fn theme_for(&self, _id: &PluginId) -> Result<ThemeDefinition, BackendError> {
         Err(BackendError::Unsupported { feature: "themes" })
+    }
+
+    fn list_vault_themes(&self, _root: &Path) -> Result<Vec<VaultTheme>, BackendError> {
+        Ok(self
+            .vault_themes
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, (name, _))| VaultTheme {
+                id: id.clone(),
+                name: name.clone(),
+                author: None,
+                version: None,
+            })
+            .collect())
+    }
+
+    fn list_css_snippets(&self, _root: &Path) -> Result<Vec<String>, BackendError> {
+        Ok(self.css_snippets.lock().unwrap().keys().cloned().collect())
+    }
+
+    fn read_vault_theme_css(&self, _root: &Path, id: &str) -> Result<Option<String>, BackendError> {
+        Ok(self
+            .vault_themes
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|(_, css)| css.clone()))
+    }
+
+    fn read_css_snippet(&self, _root: &Path, name: &str) -> Result<Option<String>, BackendError> {
+        Ok(self.css_snippets.lock().unwrap().get(name).cloned())
     }
 }
 

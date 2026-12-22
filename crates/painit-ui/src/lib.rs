@@ -75,7 +75,7 @@ use crate::backend::UiBackend;
 pub use crate::backend::{
     BackendError, ChangeFeed, NativeClipboard, PluginCatalog, PluginCommand, PluginSummary,
     PluginTier, PluginToggle, ThemeDefinition, UiBackend as UiBackendTrait, VaultFingerprintScan,
-    VaultScan,
+    VaultScan, VaultTheme,
 };
 pub use crate::session::{
     ConflictKind, ConflictNotice, ConflictResolution, ExternalUpdate, SaveMode, SaveOutcome,

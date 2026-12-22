@@ -24,7 +24,7 @@ use painit_core::{
 use painit_platform::{FsVault, IndexCacheStore, VaultLayout};
 use painit_ui::backend::{
     BackendError, ChangeFeed, PluginCatalog, PluginSummary, PluginTier, PluginToggle,
-    ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan,
+    ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme,
 };
 use painit_ui::session::{
     ConflictKind, ConflictResolution, SaveMode, SaveOutcome, Session, SessionError, VaultCacheKey,
@@ -158,6 +158,81 @@ impl UiBackend for TestBackend {
         Err(BackendError::InvalidRequest {
             message: "plugins are not available in this test backend".to_owned(),
         })
+    }
+
+    fn load_vault_settings(&self, root: &Path) -> VaultSettings {
+        match painit_platform::load_vault_config(root) {
+            Ok(config) => VaultSettings {
+                app: config.app,
+                appearance: config.appearance,
+                hotkeys: config.hotkeys,
+                core_plugins: config.core_plugins,
+                bookmarks: config.bookmarks,
+                daily_notes: config.daily_notes,
+                zk_prefixer: config.zk_prefixer,
+                file_recovery: config.file_recovery,
+                workspaces: config.workspaces,
+                templates: config.templates,
+                backlink: config.backlink,
+                workspace: config.workspace,
+                diagnostics: config.diagnostics,
+            },
+            Err(error) => VaultSettings {
+                diagnostics: vec![error.to_string()],
+                ..VaultSettings::default()
+            },
+        }
+    }
+
+    fn save_vault_settings(
+        &self,
+        root: &Path,
+        settings: &VaultSettings,
+    ) -> Result<(), BackendError> {
+        let config = painit_platform::VaultConfig {
+            app: settings.app.clone(),
+            appearance: settings.appearance.clone(),
+            hotkeys: settings.hotkeys.clone(),
+            core_plugins: settings.core_plugins.clone(),
+            bookmarks: settings.bookmarks.clone(),
+            daily_notes: settings.daily_notes.clone(),
+            zk_prefixer: settings.zk_prefixer.clone(),
+            file_recovery: settings.file_recovery.clone(),
+            workspaces: settings.workspaces.clone(),
+            templates: settings.templates.clone(),
+            backlink: settings.backlink.clone(),
+            workspace: settings.workspace.clone(),
+            diagnostics: Vec::new(),
+        };
+        painit_platform::write_vault_config(root, &config).map_err(|error| platform_error(&error))
+    }
+
+    fn list_vault_themes(&self, root: &Path) -> Result<Vec<VaultTheme>, BackendError> {
+        painit_platform::list_vault_themes(root)
+            .map(|themes| {
+                themes
+                    .into_iter()
+                    .map(|theme| VaultTheme {
+                        id: theme.id,
+                        name: theme.name,
+                        author: theme.author,
+                        version: theme.version,
+                    })
+                    .collect()
+            })
+            .map_err(|error| platform_error(&error))
+    }
+
+    fn list_css_snippets(&self, root: &Path) -> Result<Vec<String>, BackendError> {
+        painit_platform::list_css_snippets(root).map_err(|error| platform_error(&error))
+    }
+
+    fn read_vault_theme_css(&self, root: &Path, id: &str) -> Result<Option<String>, BackendError> {
+        painit_platform::read_vault_theme_css(root, id).map_err(|error| platform_error(&error))
+    }
+
+    fn read_css_snippet(&self, root: &Path, name: &str) -> Result<Option<String>, BackendError> {
+        painit_platform::read_css_snippet(root, name).map_err(|error| platform_error(&error))
     }
 }
 
@@ -1769,4 +1844,61 @@ fn warm_cache_rename_lazily_rewrites_unloaded_linking_notes_like_cold_open() {
         warm_session.search_full_text(&FullTextQuery::new("target_moved")),
         cold_session.search_full_text(&FullTextQuery::new("target_moved"))
     );
+}
+
+#[test]
+fn vault_themes_and_snippets_apply_from_dot_painit() {
+    let (directory, backend) = fixture_vault();
+    let root = directory.path();
+    fs::create_dir_all(root.join(".painit/themes/nord")).expect("theme directory");
+    fs::write(
+        root.join(".painit/themes/nord/theme.css"),
+        ".theme-dark { --color-base-00: #2e3440; --interactive-accent: #88c0d0; }",
+    )
+    .expect("theme css");
+    fs::write(
+        root.join(".painit/themes/nord/manifest.json"),
+        r#"{"name": "Nord"}"#,
+    )
+    .expect("theme manifest");
+    fs::create_dir_all(root.join(".painit/snippets")).expect("snippets directory");
+    fs::write(
+        root.join(".painit/snippets/wide-tables.css"),
+        ".theme-dark { --color-base-100: #eceff4; }",
+    )
+    .expect("snippet css");
+
+    let mut session = open_session(&directory, &backend);
+    assert_eq!(session.vault_themes().len(), 1);
+    assert_eq!(session.vault_themes()[0].id, "nord");
+    assert_eq!(session.vault_themes()[0].name, "Nord");
+    assert_eq!(session.css_snippets(), ["wide-tables".to_owned()]);
+
+    let mut appearance = session
+        .vault_settings()
+        .expect("open vault settings")
+        .appearance
+        .clone();
+    appearance.css_theme = Some("nord".to_owned());
+    appearance.enabled_css_snippets = Some(vec!["wide-tables".to_owned()]);
+    session
+        .update_appearance(appearance)
+        .expect("save appearance");
+
+    let theme = painit_ui::Theme::from_definition(session.theme());
+    assert_eq!(
+        theme.background,
+        painit_ui::theme::parse_color("#2E3440").expect("hex")
+    );
+    assert_eq!(
+        theme.accent,
+        painit_ui::theme::parse_color("#88C0D0").expect("hex")
+    );
+    assert_eq!(
+        theme.foreground,
+        painit_ui::theme::parse_color("#ECEFF4").expect("hex")
+    );
+    let saved = read(root, ".painit/appearance.json");
+    assert!(saved.contains("\"cssTheme\": \"nord\""), "{saved}");
+    assert!(saved.contains("\"wide-tables\""), "{saved}");
 }

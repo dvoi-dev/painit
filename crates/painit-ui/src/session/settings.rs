@@ -96,7 +96,9 @@ impl Session {
             .cloned()
             .ok_or(SessionError::NoVault)?;
         settings.appearance = appearance;
-        self.update_vault_settings(settings)
+        self.update_vault_settings(settings)?;
+        self.refresh_theme();
+        Ok(())
     }
 
     /// Updates the `app.json` document and writes it back.

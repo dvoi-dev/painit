@@ -29,7 +29,7 @@ use painit_plugin_host::{
 use painit_ui::backend::{
     AppUpdateInfo, AppUpdateInstalled, BackendError, ChangeFeed, DownloadedFile, PluginCatalog,
     PluginCommand, PluginSummary, PluginTier, PluginToggle, RecoverySnapshot, ThemeDefinition,
-    UiBackend, VaultFingerprintScan, VaultScan, VaultSettings,
+    UiBackend, VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme,
 };
 
 use painit_core::ports::{VaultScanner as _, VaultStorage as _};
@@ -915,6 +915,34 @@ impl UiBackend for DesktopBackend {
                 message: format!("plugin `{id}` is not a theme"),
             }),
         }
+    }
+
+    fn list_vault_themes(&self, root: &Path) -> Result<Vec<VaultTheme>, BackendError> {
+        painit_platform::list_vault_themes(root)
+            .map(|themes| {
+                themes
+                    .into_iter()
+                    .map(|theme| VaultTheme {
+                        id: theme.id,
+                        name: theme.name,
+                        author: theme.author,
+                        version: theme.version,
+                    })
+                    .collect()
+            })
+            .map_err(platform_error)
+    }
+
+    fn list_css_snippets(&self, root: &Path) -> Result<Vec<String>, BackendError> {
+        painit_platform::list_css_snippets(root).map_err(platform_error)
+    }
+
+    fn read_vault_theme_css(&self, root: &Path, id: &str) -> Result<Option<String>, BackendError> {
+        painit_platform::read_vault_theme_css(root, id).map_err(platform_error)
+    }
+
+    fn read_css_snippet(&self, root: &Path, name: &str) -> Result<Option<String>, BackendError> {
+        painit_platform::read_css_snippet(root, name).map_err(platform_error)
     }
 
     fn git_status(&self, root: &Path) -> Result<Option<GitStatus>, BackendError> {

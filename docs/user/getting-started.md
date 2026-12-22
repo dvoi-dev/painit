@@ -104,8 +104,10 @@ reads `.obsidian/`. Files are written sparsely, in Obsidian-compatible JSON:
 a key appears only when it differs from the default, and keys painit does not
 model are preserved when it saves.
 
-| File | Purpose |
+| Path | Purpose |
 | --- | --- |
+| `themes/` | Vault CSS themes (`<id>/theme.css` or `<id>.css`) |
+| `snippets/` | Vault CSS snippets (`<name>.css`) |
 | `app.json` | Editor, Files and links, and Export to PDF settings |
 | `appearance.json` | Theme name, accent colour, font families, and base font size |
 | `hotkeys.json` | Per-command key overrides |
@@ -137,8 +139,12 @@ indexed, searched, or shown in the file tree.
 `appearance.json` accepts `theme` (`obsidian` for dark, `moonstone` for
 light, or `system`), `accentColor`, `baseFontSize`, and the
 `interfaceFontFamily`, `textFontFamily`, and `monospaceFontFamily` lists.
-The **Appearance** tab in Settings adjusts the vault's base font size; themes
-are supplied by declarative theme plugins.
+It also stores `cssTheme`, the id of the selected theme in
+`.painit/themes/`, and `enabledCssSnippets`, the enabled names from
+`.painit/snippets/`. The **Appearance** tab in Settings manages themes and
+CSS snippets and adjusts the vault's base font size; without a selected
+theme painit uses its own Molten Ember palette ([Themes and CSS
+snippets](themes.md)).
 
 ## Settings
 
@@ -147,7 +153,8 @@ modal popup with a sidebar of tabs, a close button, and dismissal by pressing
 `Escape` or clicking the backdrop. The tabs are:
 
 - **General** – vault-level options and plugin toggles.
-- **Appearance** – body font size, applied to the editor and Reading view.
+- **Appearance** – themes, CSS snippets, and body font size, applied to the
+  editor and Reading view.
 - **Editor** – Live Preview, Vim mode, line numbers, indent guides, folding,
   right-to-left layout, and editing behaviours.
 - **Files** – delete behaviour, link updates, new-file location, link format,

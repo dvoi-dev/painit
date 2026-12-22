@@ -157,11 +157,19 @@ pub struct Theme {
 }
 
 impl Theme {
-    /// Builds a theme from declarative tokens, falling back to the defaults for
-    /// missing or malformed colors.
+    /// Builds a theme from vault CSS sheets and declarative tokens, falling
+    /// back to the defaults for missing or malformed colors.
+    ///
+    /// CSS sheets are read into the same cascade as painit's defaults, so
+    /// Obsidian custom properties like `--color-base-00` propagate through
+    /// `var()` chains before the named tokens are applied on top.
     #[must_use]
     pub fn from_definition(definition: &ThemeDefinition) -> Self {
-        let default = Self::default();
+        let default = if definition.sheets.is_empty() {
+            Self::default()
+        } else {
+            Self::from_sheets(&definition.sheets)
+        };
         Self {
             background: token(definition, "background", default.background),
             surface_lowest: token(definition, "surface-lowest", default.surface_lowest),
@@ -205,6 +213,17 @@ impl Theme {
             warning: token(definition, "warning", default.warning),
             info: token(definition, "info", default.info),
         }
+    }
+
+    /// Resolves the default dark cascade with `sheets` appended in order.
+    fn from_sheets(sheets: &[String]) -> Self {
+        let mut cascade = base_cascade().clone();
+        for sheet in sheets {
+            cascade.add_css(sheet);
+        }
+        let resolved = cascade.table(true).resolve_all();
+        Tokens::from_resolved(&resolved, base_tokens())
+            .map_or_else(|_| Self::fallback(), |tokens| Self::from_tokens(&tokens))
     }
 }
 
@@ -517,6 +536,34 @@ mod tests {
         assert_eq!(theme.secondary, hex("#999999"));
         assert_eq!(theme.secondary_container, hex("#aaaaaa"));
         assert_eq!(theme.on_danger, hex("#bbbbbb"));
+    }
+
+    #[test]
+    fn css_sheets_override_obsidian_tokens() {
+        let definition = ThemeDefinition::cascading(
+            "Nord".to_owned(),
+            vec![
+                ".theme-dark { --color-base-00: #2e3440; --interactive-accent: #88c0d0; }"
+                    .to_owned(),
+                ".theme-dark { --color-base-100: #eceff4; }".to_owned(),
+            ],
+        );
+        let theme = Theme::from_definition(&definition);
+        assert_eq!(theme.background, hex("#2E3440"));
+        assert_eq!(theme.accent, hex("#88C0D0"));
+        assert_eq!(theme.foreground, hex("#ECEFF4"));
+        // A token no sheet mentioned keeps the Molten Ember default.
+        assert_eq!(theme.danger, hex("#FFB4AB"));
+    }
+
+    #[test]
+    fn malformed_theme_tokens_keep_the_default_palette() {
+        let definition = ThemeDefinition::cascading(
+            "Broken".to_owned(),
+            vec![".theme-dark { --color-base-00: not-a-colour; }".to_owned()],
+        );
+        let theme = Theme::from_definition(&definition);
+        assert_eq!(theme.background, hex("#1E100D"));
     }
 
     #[test]

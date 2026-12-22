@@ -26,7 +26,7 @@ use thiserror::Error;
 
 use crate::backend::{
     BackendError, ChangeFeed, PluginCatalog, PluginToggle, ThemeDefinition, UiBackend,
-    VaultSettings,
+    VaultSettings, VaultTheme,
 };
 
 mod attachments;
@@ -316,6 +316,8 @@ pub struct Session {
     plugins: PluginCatalog,
     commands: CommandRegistry,
     theme: ThemeDefinition,
+    vault_themes: Vec<VaultTheme>,
+    css_snippets: Vec<String>,
     status: String,
     vault_epoch: u64,
     plugin_generation: u64,
@@ -349,6 +351,8 @@ impl Session {
             plugins,
             commands: CommandRegistry::with_known_ids(),
             theme,
+            vault_themes: Vec::new(),
+            css_snippets: Vec::new(),
             status: "Ready".to_owned(),
             vault_epoch: 0,
             plugin_generation: 1,
@@ -440,6 +444,18 @@ impl Session {
     #[must_use]
     pub const fn theme(&self) -> &ThemeDefinition {
         &self.theme
+    }
+
+    /// Returns the CSS themes installed in the open vault's `.painit/themes/`.
+    #[must_use]
+    pub fn vault_themes(&self) -> &[VaultTheme] {
+        &self.vault_themes
+    }
+
+    /// Returns the CSS snippet names in the open vault's `.painit/snippets/`.
+    #[must_use]
+    pub fn css_snippets(&self) -> &[String] {
+        &self.css_snippets
     }
 
     /// Returns the current status line.

@@ -2,7 +2,7 @@ use super::{
     BTreeMap, BTreeSet, ConflictKind, ConflictNotice, ConflictTracker, ContentDigest, Document,
     Draft, ExternalUpdate, Note, NoteCacheMeta, NoteContent, NoteId, NotePath, Path, PathBuf,
     PluginCatalog, PluginId, PluginToggle, RefCell, SearchCache, Session, SessionError,
-    VaultContext, VaultSnapshot, Workspace,
+    ThemeDefinition, VaultContext, VaultSnapshot, Workspace,
 };
 
 struct IncomingResyncNote {
@@ -58,6 +58,7 @@ impl Session {
         });
         self.vault_epoch = self.vault_epoch.wrapping_add(1);
         self.apply_plugin_catalog(snapshot.plugins);
+        self.refresh_vault_themes();
         self.rebuild_commands();
         let note_count = self.vault.as_ref().map_or(0, |context| context.index.len());
         self.status = format!("Opened vault with {note_count} notes");
@@ -261,11 +262,64 @@ impl Session {
     }
 
     pub(super) fn refresh_theme(&mut self) {
-        self.theme = self
-            .plugins
-            .active_theme()
-            .and_then(|plugin| self.backend.theme_for(&plugin.id).ok())
+        let vault_theme = self.vault_theme_definition();
+        self.theme = vault_theme
+            .or_else(|| {
+                self.plugins
+                    .active_theme()
+                    .and_then(|plugin| self.backend.theme_for(&plugin.id).ok())
+            })
             .unwrap_or_default();
+    }
+
+    /// The theme selected in `appearance.json` plus enabled snippets, as CSS
+    /// sheets for the token cascade.
+    fn vault_theme_definition(&self) -> Option<ThemeDefinition> {
+        let root = self.vault_root()?;
+        let appearance = &self.vault_settings()?.appearance;
+        let selected = appearance
+            .css_theme
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let mut sheets = Vec::new();
+        if let Some(id) = selected
+            && let Ok(Some(css)) = self.backend.read_vault_theme_css(root, id)
+        {
+            sheets.push(css);
+        }
+        for snippet in appearance.enabled_css_snippets.as_deref().unwrap_or(&[]) {
+            let snippet = snippet.trim();
+            if snippet.is_empty() {
+                continue;
+            }
+            if let Ok(Some(css)) = self.backend.read_css_snippet(root, snippet) {
+                sheets.push(css);
+            }
+        }
+        if sheets.is_empty() {
+            return None;
+        }
+        let name = selected.unwrap_or("CSS snippets").to_owned();
+        Some(ThemeDefinition::cascading(name, sheets))
+    }
+
+    /// Rescans `.painit/themes/` and `.painit/snippets/` and re-applies the
+    /// active theme.
+    pub fn refresh_vault_themes(&mut self) {
+        let root = self.vault_root().map(Path::to_path_buf);
+        let (themes, snippets) = root.map_or_else(
+            || (Vec::new(), Vec::new()),
+            |root| {
+                (
+                    self.backend.list_vault_themes(&root).unwrap_or_default(),
+                    self.backend.list_css_snippets(&root).unwrap_or_default(),
+                )
+            },
+        );
+        self.vault_themes = themes;
+        self.css_snippets = snippets;
+        self.refresh_theme();
     }
 
     /// Returns the plugin search roots for the active vault (if any) and global root.

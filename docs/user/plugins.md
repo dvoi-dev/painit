@@ -65,7 +65,9 @@ a Wasm plugin's requested capabilities are granted only when you enable it.
 the plugin host; no plugin code runs.
 
 - **Themes (`kind = "theme"`):** a named palette of hexadecimal colour tokens.
-  An enabled theme plugin supplies the active colour theme.
+  An enabled theme plugin supplies the active colour theme when no CSS theme
+  in `.painit/themes/` is selected ([Themes and CSS
+  snippets](themes.md)).
 - **Keymaps (`kind = "keymap"`):** a JSON object with a `bindings` list of
   `command` and `keys` chords, such as `<C-s>`. Keymaps require the
   `keymap:override` capability and start disabled, so they never silently

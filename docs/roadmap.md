@@ -49,7 +49,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 ## Settings & Obsidian Compatibility
 
 - Read and write the vault's `.obsidian/` folder so a vault opens with its existing Obsidian settings, workspace, and graph
-- Theme and CSS snippet custom properties from `.obsidian/themes/` and `.obsidian/snippets/`
 - List Obsidian community plugin manifests in Settings (read-only)
 - Support `types.json` property types
 - Per-plugin settings tabs
@@ -65,7 +64,7 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 ## Plugins & Themes
 
 - Apply keymap plugins and Wasm Markdown transforms at runtime
-- Theme browser and CSS-style snippets loaded from plugin manifests
+- Theme browser and CSS snippets loaded from plugin manifests
 - Plugin manager in the settings: install, enable, disable, and update plugins
 - Plugin SDK with an authoring guide and an example plugin
 

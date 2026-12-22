@@ -1458,12 +1458,209 @@ impl WorkspaceView {
     /// Renders the per-vault appearance controls.
     pub(super) fn render_appearance_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        let settings = self.session.vault_settings();
+        let active_theme = settings
+            .and_then(|settings| settings.appearance.css_theme.as_deref())
+            .map(str::trim)
+            .unwrap_or("");
+        let enabled_snippets: BTreeSet<&str> = settings
+            .and_then(|settings| settings.appearance.enabled_css_snippets.as_deref())
+            .unwrap_or(&[])
+            .iter()
+            .map(String::as_str)
+            .collect();
         let base = self
             .session
             .vault_settings()
             .and_then(crate::backend::VaultSettings::base_font_size)
             .unwrap_or(FONT_TEXT);
-        div()
+
+        let mut theme_rows = div().w_full().min_w(px(0.0)).flex().flex_col();
+        theme_rows = theme_rows.child(self.render_theme_row(
+            "appearance-theme-default",
+            "Default",
+            "painit's Molten Ember palette",
+            OnOff::from(active_theme.is_empty()),
+            cx.listener(|this, _event, _window, cx| {
+                this.select_theme(None, cx);
+            }),
+        ));
+        for entry in self.session.vault_themes() {
+            let theme_id = entry.id.clone();
+            let selected = active_theme == entry.id.as_str();
+            let mut detail = String::new();
+            if let Some(author) = &entry.author {
+                detail.push_str(author);
+            }
+            if let Some(version) = &entry.version {
+                if !detail.is_empty() {
+                    detail.push_str(" · ");
+                }
+                detail.push('v');
+                detail.push_str(version);
+            }
+            if detail.is_empty() {
+                detail.push_str("CSS theme in .painit/themes/");
+            }
+            let display_name = entry.name.clone();
+            let row_id = format!("appearance-theme-{}", entry.id);
+            theme_rows = theme_rows.child(self.render_theme_row(
+                row_id,
+                &display_name,
+                &detail,
+                OnOff::from(selected),
+                cx.listener(move |this, _event, _window, cx| {
+                    this.select_theme(Some(&theme_id), cx);
+                }),
+            ));
+        }
+        let themes_section = div()
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .rounded(px(RADIUS_M))
+            .bg(theme.panel_alt)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .border_b_1()
+                    .border_color(theme.divider)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w(px(0.0))
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SMALL))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .child("Themes"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SMALLER))
+                                    .text_color(theme.muted)
+                                    .child("Installed in .painit/themes/"),
+                            ),
+                    )
+                    .child(self.action_button(
+                        "appearance-themes-rescan",
+                        "Rescan",
+                        cx.listener(|this, _event, _window, cx| {
+                            this.rescan_themes(cx);
+                        }),
+                    )),
+            )
+            .child(div().px(px(6.0)).py(px(2.0)).child(theme_rows));
+
+        let mut snippet_rows = div().w_full().min_w(px(0.0)).flex().flex_col();
+        if self.session.css_snippets().is_empty() {
+            snippet_rows = snippet_rows.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(12.0))
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child("No CSS snippets in .painit/snippets/"),
+            );
+        } else {
+            for name in self.session.css_snippets() {
+                let snippet = name.clone();
+                let enabled = enabled_snippets.contains(name.as_str());
+                let row = div()
+                    .id(SharedString::from(format!("appearance-snippet-{snippet}")))
+                    .w_full()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.0))
+                    .py(px(10.0))
+                    .px(px(4.0))
+                    .border_b_1()
+                    .border_color(theme.divider)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SMALL))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .child(snippet.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SMALLER))
+                                    .text_color(theme.muted)
+                                    .child(format!(".painit/snippets/{snippet}.css")),
+                            ),
+                    )
+                    .child(self.render_toggle_switch(
+                        SharedString::from(format!("appearance-snippet-toggle-{snippet}")),
+                        OnOff::from(enabled),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.set_css_snippet(&snippet, OnOff::from(!enabled), cx);
+                        }),
+                    ));
+                snippet_rows = snippet_rows.child(row);
+            }
+        }
+        let snippets_section = div()
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .rounded(px(RADIUS_M))
+            .bg(theme.panel_alt)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .border_b_1()
+                    .border_color(theme.divider)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w(px(0.0))
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SMALL))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .child("CSS snippets"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SMALLER))
+                                    .text_color(theme.muted)
+                                    .child("Custom properties from .painit/snippets/"),
+                            ),
+                    ),
+            )
+            .child(div().px(px(6.0)).py(px(2.0)).child(snippet_rows));
+
+        let font_row = div()
             .w_full()
             .min_w(px(0.0))
             .flex()
@@ -1511,8 +1708,162 @@ impl WorkspaceView {
                             this.adjust_base_font_size(1, cx);
                         }),
                     )),
+            );
+
+        div()
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(themes_section)
+            .child(snippets_section)
+            .child(font_row)
+            .into_any_element()
+    }
+
+    /// Renders one selectable theme row.
+    fn render_theme_row(
+        &self,
+        id: impl Into<ElementId>,
+        name: &str,
+        detail: &str,
+        state: OnOff,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let active = state.is_on();
+        div()
+            .id(id)
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(16.0))
+            .py(px(10.0))
+            .px(px(4.0))
+            .border_b_1()
+            .border_color(theme.divider)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover))
+            .on_click(handler)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALL))
+                            .text_color(theme.foreground)
+                            .when(active, |row| row.font_weight(gpui::FontWeight::SEMIBOLD))
+                            .child(name.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.muted)
+                            .child(detail.to_owned()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(if active { theme.primary } else { theme.muted })
+                    .child(if active { "Active" } else { "Use" }),
             )
             .into_any_element()
+    }
+
+    /// Selects a vault CSS theme, or the painit default for `None`.
+    pub(super) fn select_theme(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change themes".to_owned();
+            cx.notify();
+            return;
+        };
+        let selected = id.unwrap_or("").trim().to_owned();
+        let current = settings
+            .appearance
+            .css_theme
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("");
+        if current == selected {
+            return;
+        }
+        let appearance = painit_core::AppearanceConfig {
+            css_theme: Some(selected.clone()),
+            ..settings.appearance.clone()
+        };
+        match self.session.update_appearance(appearance) {
+            Ok(()) => {
+                self.theme = Theme::from_definition(self.session.theme());
+                self.apply_theme_to_inputs(cx);
+                self.status = if selected.is_empty() {
+                    "Using the default painit theme".to_owned()
+                } else {
+                    format!("Theme set to {selected}")
+                };
+            }
+            Err(error) => self.status = format!("Could not save appearance: {error}"),
+        }
+        cx.notify();
+    }
+
+    /// Enables or disables one CSS snippet from `.painit/snippets/`.
+    pub(super) fn set_css_snippet(&mut self, name: &str, state: OnOff, cx: &mut Context<Self>) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change CSS snippets".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut enabled = settings
+            .appearance
+            .enabled_css_snippets
+            .clone()
+            .unwrap_or_default();
+        if state.is_on() {
+            if !enabled.iter().any(|entry| entry == name) {
+                enabled.push(name.to_owned());
+            }
+        } else {
+            enabled.retain(|entry| entry != name);
+        }
+        enabled.sort_by_key(|entry| entry.to_lowercase());
+        let appearance = painit_core::AppearanceConfig {
+            enabled_css_snippets: Some(enabled),
+            ..settings.appearance.clone()
+        };
+        match self.session.update_appearance(appearance) {
+            Ok(()) => {
+                self.theme = Theme::from_definition(self.session.theme());
+                self.apply_theme_to_inputs(cx);
+                self.status = if state.is_on() {
+                    format!("Enabled CSS snippet {name}")
+                } else {
+                    format!("Disabled CSS snippet {name}")
+                };
+            }
+            Err(error) => self.status = format!("Could not save appearance: {error}"),
+        }
+        cx.notify();
+    }
+
+    /// Rescans `.painit/themes/` and `.painit/snippets/` and applies changes.
+    pub(super) fn rescan_themes(&mut self, cx: &mut Context<Self>) {
+        self.session.refresh_vault_themes();
+        self.theme = Theme::from_definition(self.session.theme());
+        self.apply_theme_to_inputs(cx);
+        let themes = self.session.vault_themes().len();
+        let snippets = self.session.css_snippets().len();
+        self.status = format!("Found {themes} themes and {snippets} CSS snippets");
+        cx.notify();
     }
 
     /// Changes the vault base font size and writes `appearance.json`.

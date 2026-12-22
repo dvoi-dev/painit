@@ -26,6 +26,7 @@ pub mod index_cache;
 pub mod paths;
 pub mod recent_vaults;
 pub mod recovery;
+pub mod themes;
 pub mod trash;
 pub mod update;
 pub mod vault_config;
@@ -68,6 +69,11 @@ pub use recent_vaults::{
 pub use recovery::{
     RecoverySnapshot, clear_snapshots, delete_snapshot, list_snapshots, read_snapshot,
     save_snapshot,
+};
+pub use themes::{
+    MAX_SNIPPET_CSS_BYTES, MAX_THEME_CSS_BYTES, SNIPPETS_DIRECTORY, THEME_CSS_FILE,
+    THEME_MANIFEST_FILE, THEMES_DIRECTORY, VaultTheme, list_css_snippets, list_vault_themes,
+    read_css_snippet, read_vault_theme_css,
 };
 pub use trash::delete_note;
 pub use update::{

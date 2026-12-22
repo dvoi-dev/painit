@@ -1290,3 +1290,48 @@ fn renaming_a_note_updates_the_draft_that_links_to_itself() {
     assert_eq!(session.note_content(&new), Some(on_disk.as_str()));
     assert!(!session.is_dirty(&new));
 }
+
+#[test]
+fn vault_theme_and_snippets_resolve_into_the_active_theme() {
+    use super::test_support::session_with;
+    use crate::theme::{Theme, parse_color};
+    use painit_core::AppearanceConfig;
+
+    let (backend, mut session) =
+        session_with(&[("alpha.md", "# Alpha\n")], VaultSettings::default());
+    backend.seed_vault_theme(
+        "nord",
+        "Nord",
+        ".theme-dark { --color-base-00: #2e3440; --interactive-accent: #88c0d0; }",
+    );
+    backend.seed_css_snippet("wide-tables", ".theme-dark { --color-base-100: #eceff4; }");
+    session.refresh_vault_themes();
+    assert_eq!(session.vault_themes().len(), 1);
+    let nord = session
+        .vault_themes()
+        .first()
+        .expect("installed vault theme");
+    assert_eq!(nord.id, "nord");
+    assert_eq!(nord.name, "Nord");
+    assert_eq!(session.css_snippets(), ["wide-tables".to_owned()]);
+
+    let mut appearance = AppearanceConfig {
+        css_theme: Some("nord".to_owned()),
+        enabled_css_snippets: Some(vec!["wide-tables".to_owned()]),
+        ..AppearanceConfig::default()
+    };
+    session.update_appearance(appearance.clone()).unwrap();
+    assert_eq!(session.theme().name, "nord");
+    assert_eq!(session.theme().sheets.len(), 2);
+    let theme = Theme::from_definition(session.theme());
+    assert_eq!(theme.background, parse_color("#2E3440").unwrap());
+    assert_eq!(theme.accent, parse_color("#88C0D0").unwrap());
+    assert_eq!(theme.foreground, parse_color("#ECEFF4").unwrap());
+
+    appearance.css_theme = Some(String::new());
+    appearance.enabled_css_snippets = None;
+    session.update_appearance(appearance).unwrap();
+    assert_eq!(session.theme().sheets.len(), 0);
+    let theme = Theme::from_definition(session.theme());
+    assert_eq!(theme.background, parse_color("#1E100D").unwrap());
+}
