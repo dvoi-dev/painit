@@ -53,6 +53,9 @@ painit://search?vault=Notes&query=meeting
 painit://new?vault=Notes&file=Scratch&content=Hello
 ```
 
+`new` writes Markdown notes only: it refuses other file types, `.git`,
+`.painit`, `.trash`, and symlinks.
+
 A second launch for a vault that is already open hands its arguments to the
 existing window. Pass `--new-window` to start an independent window instead.
 
