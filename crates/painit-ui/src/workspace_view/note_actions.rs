@@ -279,7 +279,7 @@ impl WorkspaceView {
                 self.queue_conflict(
                     ConflictNotice {
                         note: note.clone(),
-                        path,
+                        path: path.as_str().to_owned(),
                         kind,
                         expected,
                         observed,
@@ -322,7 +322,7 @@ impl WorkspaceView {
                 self.queue_conflict(
                     ConflictNotice {
                         note: note.clone(),
-                        path,
+                        path: path.as_str().to_owned(),
                         kind,
                         expected,
                         observed,
@@ -472,6 +472,10 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
+        if let Some(view) = self.canvas_views.get(&conflict.note).cloned() {
+            self.resolve_canvas_conflict(conflict, &view, resolution, cx);
+            return;
+        }
         match self
             .session
             .resolve_conflict(&conflict.note, resolution, conflict.kind)
@@ -576,6 +580,7 @@ impl WorkspaceView {
                 self.file_selection = Some(new_id);
                 self.overlay = Overlay::None;
                 self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.reload_rewritten_editor(cx);
                 self.sync_popouts_from_session(cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
@@ -584,6 +589,20 @@ impl WorkspaceView {
             Err(error) => self.status = error.to_string(),
         }
         cx.notify();
+    }
+
+    /// Reloads the editor when a rename rewrote links in the note it shows.
+    fn reload_rewritten_editor(&mut self, cx: &mut Context<Self>) {
+        let rewritten = self.loaded_note.as_ref().is_some_and(|note| {
+            self.session.active_note() == Some(note)
+                && self
+                    .session
+                    .note_content(note)
+                    .is_some_and(|content| content != self.editor.read(cx).content())
+        });
+        if rewritten {
+            self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+        }
     }
 
     pub(super) fn duplicate_note(&mut self, note: &NoteId, path: NotePath, cx: &mut Context<Self>) {

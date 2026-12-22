@@ -46,7 +46,7 @@ const INTERNAL_DIRECTORIES: [&str; 3] = [".git", ".painit", LOCAL_TRASH_DIRECTOR
 /// The scanner, folder validation, and watcher all use this one predicate so
 /// membership cannot diverge between platforms or code paths.
 #[must_use]
-pub(crate) fn is_internal_directory_name(name: &str) -> bool {
+pub fn is_internal_directory_name(name: &str) -> bool {
     INTERNAL_DIRECTORIES
         .iter()
         .any(|internal| name.eq_ignore_ascii_case(internal))

@@ -538,6 +538,60 @@ mod tests {
     }
 
     #[test]
+    fn a_new_uri_cannot_write_outside_the_notes() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let vault = directory.path().join("Notes");
+        std::fs::create_dir_all(vault.join(".git")).expect("a repository");
+        std::fs::write(vault.join(".git/config"), "[core]\n").expect("a git config");
+        for path in [
+            ".git%2Fconfig",
+            ".GIT%2Fconfig",
+            ".git%2Fnote.md",
+            "Sub%2F.git%2Fnote.md",
+            ".painit%2Fapp.json",
+            ".painit%2Fnote.md",
+            ".trash%2Fnote.md",
+            "run.sh",
+        ] {
+            let raw = format!("painit://new?path={path}&overwrite&silent&content=x");
+            assert!(uri::apply(&vault, "Notes", &raw).is_err(), "{path}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(vault.join(".git/config")).expect("config"),
+            "[core]\n"
+        );
+        assert!(!vault.join(".git/note.md").exists());
+        assert!(!vault.join("run.sh").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_uri_does_not_follow_a_symlink_out_of_the_vault() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let vault = directory.path().join("Notes");
+        let outside = directory.path().join("outside");
+        std::fs::create_dir_all(&vault).expect("a vault");
+        std::fs::create_dir_all(&outside).expect("an outside folder");
+        std::os::unix::fs::symlink(&outside, vault.join("link")).expect("a symlink");
+        assert!(uri::apply(&vault, "Notes", "painit://new?path=link%2FNew.md&content=x").is_err());
+        assert!(!outside.join("New.md").exists());
+    }
+
+    #[test]
+    fn a_dotted_note_name_gets_the_markdown_extension() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let request = uri::apply(
+            directory.path(),
+            "Notes",
+            "painit://new?name=v1.2&content=x",
+        )
+        .expect("resolves")
+        .expect("a request");
+        assert_eq!(request.note.as_deref(), Some("v1.2.md"));
+        assert!(directory.path().join("v1.2.md").is_file());
+    }
+
+    #[test]
     fn sockets_are_named_after_the_vault_and_can_be_found_by_name() {
         let directory = tempfile::tempdir().expect("a temp dir");
         let vault = directory.path().join("Probe Vault");

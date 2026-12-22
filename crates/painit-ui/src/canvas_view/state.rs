@@ -1,24 +1,30 @@
 use super::*;
 
+/// Reads the canvas at `path` as its scene, a problem to show, and the text
+/// on disk. A missing file is an empty canvas.
+fn load_canvas(path: &Path) -> (Canvas, Option<String>, String) {
+    match std::fs::read_to_string(path) {
+        Ok(text) => match parse_canvas(&text) {
+            Ok(canvas) => (canvas, None, text),
+            Err(message) => (Canvas::default(), Some(message), text),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            (Canvas::default(), None, String::new())
+        }
+        Err(error) => (
+            Canvas::default(),
+            Some(format!("could not read {}: {error}", path.display())),
+            String::new(),
+        ),
+    }
+}
+
 impl CanvasView {
     /// Opens the canvas at `path`, resolving a relative path against `vault_root`.
     pub fn new(cx: &mut Context<Self>, path: PathBuf, vault_root: PathBuf) -> Self {
         let theme = Theme::default();
         let full = resolve_path(&path, &vault_root);
-        let (canvas, error, saved_text) = match std::fs::read_to_string(&full) {
-            Ok(text) => match parse_canvas(&text) {
-                Ok(canvas) => (canvas, None, text),
-                Err(message) => (Canvas::default(), Some(message), text),
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                (Canvas::default(), None, String::new())
-            }
-            Err(error) => (
-                Canvas::default(),
-                Some(format!("could not read {}: {error}", full.display())),
-                String::new(),
-            ),
-        };
+        let (canvas, error, saved_text) = load_canvas(&full);
         let mut scene = Scene::new(canvas);
         scene.mark_saved();
         let store = CanvasStore::for_vault(&vault_root);
@@ -103,22 +109,85 @@ impl CanvasView {
     ///
     /// # Errors
     ///
-    /// Returns a diagnostic when the file cannot be written.
-    pub fn save(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+    /// Returns [`CanvasSaveError::Conflict`] when another program changed the
+    /// file since it was read, and [`CanvasSaveError::Failed`] when the file
+    /// cannot be read or written.
+    pub fn save(&mut self, cx: &mut Context<Self>) -> Result<(), CanvasSaveError> {
         if let Some(error) = &self.error {
-            return Err(format!(
+            return Err(CanvasSaveError::Failed(format!(
                 "refusing to overwrite {} while it is unreadable: {error}",
                 self.path.display()
-            ));
+            )));
         }
         let text = self.scene.to_json();
         if text == self.saved_text {
-            self.scene.mark_saved();
-            self.status = Some("Saved".to_owned());
-            cx.emit(CanvasEvent::Dirty(false));
-            cx.notify();
+            self.finish_save(text, cx);
             return Ok(());
         }
+        self.check_disk(&text)?;
+        self.write(text, cx).map_err(CanvasSaveError::Failed)
+    }
+
+    /// Writes the canvas even when another program changed the file.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic when the file cannot be written.
+    pub fn save_over_disk(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.write(self.scene.to_json(), cx)
+    }
+
+    /// Drops the local edits and shows the file as it is on disk.
+    pub fn reload_from_disk(&mut self, cx: &mut Context<Self>) {
+        let (canvas, error, saved_text) = load_canvas(&self.path);
+        self.editing = None;
+        self.drag = None;
+        self.hovered = None;
+        self.prompt = None;
+        self.guides.clear();
+        self.previews.clear();
+        self.scene = Scene::new(canvas);
+        self.scene.mark_saved();
+        self.error = error;
+        self.saved_text = saved_text;
+        self.status = None;
+        cx.emit(CanvasEvent::Dirty(false));
+        cx.notify();
+    }
+
+    /// The canvas as the text a save writes.
+    #[must_use]
+    pub fn text(&self) -> String {
+        self.scene.to_json()
+    }
+
+    /// Compares the file with the text last read or written here. A file that
+    /// already holds `next` is no conflict.
+    fn check_disk(&self, next: &str) -> Result<(), CanvasSaveError> {
+        let (kind, disk) = match std::fs::read_to_string(&self.path) {
+            Ok(disk) if disk == self.saved_text || disk == next => return Ok(()),
+            Ok(disk) => (ConflictKind::Modified, disk),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if self.saved_text.is_empty() {
+                    return Ok(());
+                }
+                (ConflictKind::Deleted, String::new())
+            }
+            Err(error) => {
+                return Err(CanvasSaveError::Failed(format!(
+                    "could not read {}: {error}",
+                    self.path.display()
+                )));
+            }
+        };
+        Err(CanvasSaveError::Conflict {
+            kind,
+            expected: ContentDigest::of(self.saved_text.as_bytes()),
+            observed: ContentDigest::of(disk.as_bytes()),
+        })
+    }
+
+    fn write(&mut self, text: String, cx: &mut Context<Self>) -> Result<(), String> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
@@ -133,12 +202,16 @@ impl CanvasView {
                 self.path.display()
             ));
         }
+        self.finish_save(text, cx);
+        Ok(())
+    }
+
+    fn finish_save(&mut self, text: String, cx: &mut Context<Self>) {
         self.saved_text = text;
         self.scene.mark_saved();
         self.status = Some("Saved".to_owned());
         cx.emit(CanvasEvent::Dirty(false));
         cx.notify();
-        Ok(())
     }
 
     // ---- geometry ---------------------------------------------------------
@@ -308,7 +381,7 @@ impl CanvasView {
         }
     }
 
-    pub(super) fn add_text_at(&mut self, at: Point, text: &str, cx: &mut Context<Self>) -> String {
+    pub(crate) fn add_text_at(&mut self, at: Point, text: &str, cx: &mut Context<Self>) -> String {
         if !self.editable() {
             return String::new();
         }

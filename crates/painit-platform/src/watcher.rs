@@ -732,13 +732,7 @@ fn spawn_watcher_worker(
         .name("painit-vault-watcher".to_owned())
         .spawn(move || {
             let mut accumulator = BatchAccumulator::new(options.rename_window_ttl());
-            loop {
-                if let Some(replacement) = reseed.lock().ok().and_then(|mut slot| slot.take()) {
-                    known = replacement;
-                }
-                let Ok(first) = receiver.recv() else {
-                    break;
-                };
+            while let Ok(first) = receiver.recv() {
                 let mut batch = Vec::new();
                 let mut disconnected = false;
                 match first {
@@ -776,15 +770,17 @@ fn spawn_watcher_worker(
                     }
                 }
 
+                // Taken after the wait, so a reseed that arrived while the
+                // worker was idle already applies to this batch.
+                if let Some(replacement) = reseed.lock().ok().and_then(|mut slot| slot.take()) {
+                    known = replacement;
+                }
                 if !batch.is_empty() {
                     for event in batch {
                         accumulator.apply_event(&root, &mut known, &event);
                     }
                     let changes = accumulator.flush_window(&root, &mut known);
                     buffer.push_changes(changes, options.max_buffered_changes());
-                }
-                if let Some(replacement) = reseed.lock().ok().and_then(|mut slot| slot.take()) {
-                    known = replacement;
                 }
                 if disconnected {
                     break;

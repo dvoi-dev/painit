@@ -190,6 +190,7 @@ impl WorkspaceView {
                     cx.notify();
                     return;
                 }
+                self.resync_state = ResyncState::Idle;
                 self.close_popout_windows(cx);
                 if let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf) {
                     if let Some(listener) = self.vault_listener.as_ref() {
@@ -586,11 +587,17 @@ impl WorkspaceView {
             return;
         };
         self.resync_state = ResyncState::Running;
+        let epoch = self.session.cache_key().vault_epoch;
         let backend = Arc::clone(&self.backend);
         let task = cx.background_spawn(async move { load_vault(backend.as_ref(), root) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            let _ = this.update(cx, |this, cx| this.finish_resync(result, cx));
+            let _ = this.update(cx, |this, cx| {
+                // Another vault was opened while this scan ran.
+                if this.session.cache_key().vault_epoch == epoch {
+                    this.finish_resync(result, cx);
+                }
+            });
         })
         .detach();
     }
@@ -834,6 +841,13 @@ impl WorkspaceView {
             .map(|tab| (tab.id(), tab.cursor()));
         let next_tab_id = next_tab.map(|(tab, _)| tab);
         let next_note = self.session.active_note().cloned();
+        if self
+            .property_edit
+            .as_ref()
+            .is_some_and(|edit| next_note.as_ref() != Some(&edit.note))
+        {
+            self.property_edit = None;
+        }
 
         if mode == EditorSyncMode::PreserveIfUnchanged {
             if self.loaded_tab == next_tab_id && self.loaded_note == next_note {
@@ -852,7 +866,8 @@ impl WorkspaceView {
                 if history.is_empty() {
                     self.note_histories.remove(&outgoing);
                 } else {
-                    self.note_histories.insert(outgoing, history);
+                    let revision = self.session.note_revision(&outgoing);
+                    self.note_histories.insert(outgoing, (revision, history));
                 }
             }
         } else if let Some(active) = &next_note {
@@ -868,9 +883,10 @@ impl WorkspaceView {
         self.loaded_tab = next_tab_id;
         self.editor_generation = self.editor_generation.wrapping_add(1);
         let generation = self.editor_generation;
-        let restored_history = next_note
-            .as_ref()
-            .and_then(|note| self.note_histories.remove(note));
+        let restored_history = next_note.as_ref().and_then(|note| {
+            let (revision, history) = self.note_histories.remove(note)?;
+            (revision == self.session.note_revision(note)).then_some(history)
+        });
         let colors = TextAreaColors::from_theme(&self.theme);
         self.editor.update(cx, |editor, cx| {
             editor.set_colors(colors, cx);

@@ -70,6 +70,87 @@ fn property_edit_text(row: &PropertyRow) -> String {
     }
 }
 
+/// Shown when a value has more structure than a one-line field can hold.
+const NESTED_PROPERTY: &str = "Edit this property in the note's source; it has nested values";
+
+/// Returns the text a value's field opens with, or `None` when a one-line
+/// field cannot hold the value without losing structure. `row_text` is the
+/// pane's own text for simple values.
+fn property_field_text(
+    kind: &str,
+    value: Option<&painit_core::composer::properties::Value>,
+    row_text: String,
+) -> Option<String> {
+    use painit_core::composer::properties::Value;
+    match value {
+        Some(Value::Other(_)) => None,
+        Some(Value::Text(text)) if text.contains('\n') => None,
+        Some(Value::List(items)) if items.iter().any(|item| item.contains('\n')) => None,
+        Some(Value::List(items)) if kind == "list" => Some(join_list_items(items)),
+        Some(Value::Text(text)) if kind == "list" => {
+            Some(join_list_items(std::slice::from_ref(text)))
+        }
+        None if kind == "object" => None,
+        _ => Some(row_text),
+    }
+}
+
+/// Joins list items with commas, quoting the ones that would not survive
+/// [`split_list_items`].
+fn join_list_items(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|item| {
+            if item.is_empty() || item.contains(',') || item.starts_with('"') || item.trim() != item
+            {
+                format!("\"{}\"", item.replace('\\', "\\\\").replace('"', "\\\""))
+            } else {
+                item.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Splits a list field at its commas, except inside double quotes.
+fn split_list_items(text: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    let mut rest = text.trim_start();
+    while !rest.is_empty() {
+        if let Some((item, after)) = quoted_list_item(rest) {
+            items.push(item);
+            rest = after.trim_start();
+        } else {
+            let (item, after) = rest.split_once(',').unwrap_or((rest, ""));
+            if !item.trim().is_empty() {
+                items.push(item.trim().to_owned());
+            }
+            rest = after.trim_start();
+        }
+    }
+    items
+}
+
+/// Reads a leading `"quoted item"` and returns it with the text after its
+/// comma. Text that only starts with a quote is not a quoted item.
+fn quoted_list_item(text: &str) -> Option<(String, &str)> {
+    let mut chars = text.strip_prefix('"')?.chars();
+    let mut item = String::new();
+    loop {
+        match chars.next()? {
+            '\\' => item.push(chars.next()?),
+            '"' => break,
+            other => item.push(other),
+        }
+    }
+    let after = chars.as_str().trim_start();
+    if after.is_empty() {
+        Some((item, after))
+    } else {
+        Some((item, after.strip_prefix(',')?))
+    }
+}
+
 /// Builds the editable YAML value for a property field commit.
 fn property_value_from_text(
     key: &str,
@@ -92,12 +173,7 @@ fn property_value_from_text(
             }
         }
         "list" => {
-            let items: Vec<String> = text
-                .split(',')
-                .map(str::trim)
-                .filter(|item| !item.is_empty())
-                .map(ToOwned::to_owned)
-                .collect();
+            let items = split_list_items(text);
             if items.is_empty() {
                 Value::Empty
             } else {
@@ -501,6 +577,7 @@ impl WorkspaceView {
             .pane_document
             .as_ref()
             .map_or(&[][..], |document| document.rows.as_slice());
+        let editing = self.active_property_edit();
         let mut list = div().flex().flex_col().gap(px(2.0));
         if rows.is_empty() {
             list = list
@@ -508,11 +585,11 @@ impl WorkspaceView {
         }
         for row in rows {
             let editing_value = matches!(
-                &self.property_edit,
+                editing,
                 Some(PropertyEditTarget::Value { key, .. }) if key == &row.key
             );
             let editing_key = matches!(
-                &self.property_edit,
+                editing,
                 Some(PropertyEditTarget::Key { key }) if key == &row.key
             );
             let key_el = if editing_key {
@@ -588,11 +665,9 @@ impl WorkspaceView {
                     .overflow_hidden()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _event, window, cx| {
-                        this.begin_property_edit(
-                            PropertyEditTarget::Value {
-                                key: edit_key.clone(),
-                                kind,
-                            },
+                        this.begin_property_value_edit(
+                            edit_key.clone(),
+                            kind,
                             edit_text.clone(),
                             window,
                             cx,
@@ -640,13 +715,13 @@ impl WorkspaceView {
                             .child(icon(IconName::X, 11.0, theme.outline)),
                     ),
             );
-            if let Some(target) = &self.property_edit
+            if let Some(target) = editing
                 && matches!(target, PropertyEditTarget::Value { key, .. } | PropertyEditTarget::Key { key } if key == &row.key)
             {
                 list = list.child(self.property_edit_actions(cx));
             }
         }
-        if matches!(self.property_edit, Some(PropertyEditTarget::New)) {
+        if matches!(editing, Some(PropertyEditTarget::New)) {
             list = list.child(
                 div()
                     .flex()
@@ -705,6 +780,60 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// The open property edit, when it belongs to the active note.
+    fn active_property_edit(&self) -> Option<&PropertyEditTarget> {
+        self.property_edit
+            .as_ref()
+            .filter(|edit| self.session.active_note() == Some(&edit.note))
+            .map(|edit| &edit.target)
+    }
+
+    /// The text a property's field opens with, or `None` when it must be
+    /// edited in the note's source.
+    fn property_value_field(
+        &self,
+        key: &str,
+        kind: &str,
+        row_text: String,
+        cx: &Context<Self>,
+    ) -> Option<String> {
+        let properties = self
+            .session
+            .active_note()
+            .and_then(|note| self.property_source(note, cx))
+            .and_then(|text| painit_core::composer::properties::note_properties(&text));
+        let value = properties
+            .as_ref()
+            .and_then(|properties| properties.get(key))
+            .map(|property| &property.value);
+        property_field_text(kind, value, row_text)
+    }
+
+    /// The current text of `note`: the editor's when it is loaded there.
+    fn property_source(&self, note: &NoteId, cx: &Context<Self>) -> Option<String> {
+        if self.loaded_note.as_ref() == Some(note) {
+            Some(self.editor.read(cx).content().to_owned())
+        } else {
+            self.session.note_content(note).map(ToOwned::to_owned)
+        }
+    }
+
+    pub(super) fn begin_property_value_edit(
+        &mut self,
+        key: String,
+        kind: &'static str,
+        row_text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(text) = self.property_value_field(&key, kind, row_text, cx) {
+            self.begin_property_edit(PropertyEditTarget::Value { key, kind }, text, window, cx);
+        } else {
+            self.status = NESTED_PROPERTY.to_owned();
+            cx.notify();
+        }
+    }
+
     fn begin_property_edit(
         &mut self,
         target: PropertyEditTarget,
@@ -712,11 +841,19 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.property_input.update(cx, |input, cx| {
+        let Some(note) = self.session.active_note().cloned() else {
+            return;
+        };
+        let initial = self.property_input.update(cx, |input, cx| {
             input.load_content(text, cx);
             input.select_all_text(cx);
+            input.content().to_owned()
         });
-        self.property_edit = Some(target);
+        self.property_edit = Some(PropertyEdit {
+            note,
+            target,
+            initial,
+        });
         let handle = self.property_input.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         cx.notify();
@@ -729,11 +866,30 @@ impl WorkspaceView {
     }
 
     pub(super) fn commit_property_edit(&mut self, raw: &str, cx: &mut Context<Self>) {
-        let Some(target) = self.property_edit.clone() else {
+        let Some(edit) = self.property_edit.clone() else {
             return;
         };
-        let change = match target {
+        if self.session.active_note() != Some(&edit.note) {
+            self.property_edit = None;
+            self.status = "Property edit cancelled: another note is open".to_owned();
+            cx.notify();
+            return;
+        }
+        let change = match edit.target {
+            PropertyEditTarget::Value { .. } if raw == edit.initial => {
+                self.cancel_property_edit(cx);
+                return;
+            }
             PropertyEditTarget::Value { key, kind } => {
+                if self
+                    .property_value_field(&key, kind, String::new(), cx)
+                    .is_none()
+                {
+                    self.property_edit = None;
+                    self.status = NESTED_PROPERTY.to_owned();
+                    cx.notify();
+                    return;
+                }
                 painit_core::composer::properties::Change::Set {
                     key: key.clone(),
                     value: property_value_from_text(&key, kind, raw),
@@ -764,6 +920,15 @@ impl WorkspaceView {
                 };
                 if key.is_empty() {
                     self.property_edit = None;
+                    cx.notify();
+                    return;
+                }
+                if self
+                    .property_value_field(key, "text", String::new(), cx)
+                    .is_none()
+                {
+                    self.property_edit = None;
+                    self.status = NESTED_PROPERTY.to_owned();
                     cx.notify();
                     return;
                 }
@@ -803,11 +968,7 @@ impl WorkspaceView {
             return;
         };
         let loaded = self.loaded_note.as_ref() == Some(&note);
-        let text = if loaded {
-            self.editor.read(cx).content().to_owned()
-        } else if let Some(content) = self.session.note_content(&note) {
-            content.to_owned()
-        } else {
+        let Some(text) = self.property_source(&note, cx) else {
             self.status = "The note is not open".to_owned();
             return;
         };

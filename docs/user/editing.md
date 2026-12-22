@@ -211,6 +211,8 @@ The Note Composer commands are in the command palette:
   an existing or new note and leaves a link behind.
 - **Note composer: Extract this heading...** moves the heading section under
   the caret the same way, suggesting the heading text as the note name.
+  A typed name goes to the note with exactly that name, or creates it; pick a
+  row in the list to use another existing note.
 
 Extracted links follow the vault's `newLinkFormat` and `useMarkdownLinks`
 settings. The destination note opens after the command completes.
@@ -308,7 +310,9 @@ A YAML frontmatter block at the top of a note is preserved as written. The
 Live Preview, and Reading views: click a value or key to edit it, **+ Add
 property** inserts a `key: value` entry, and the `×` button removes a row.
 Edits change only the affected YAML entry, keeping comments, ordering, and the
-rest of the block byte-for-byte. The **Properties in document** setting
+rest of the block byte-for-byte. List items are separated by commas; quote an
+item that contains one (`"Doe, Jane", Bob`). Nested values can only be edited
+in the note's source. The **Properties in document** setting
 (`propertiesInDocument`: `visible`, `hidden`, or `source`) controls whether the
 block is shown in Reading view, and the **All properties** pane lists every
 property key across the vault with its type and note count.

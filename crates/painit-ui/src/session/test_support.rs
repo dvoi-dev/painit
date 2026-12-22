@@ -40,6 +40,7 @@ pub(crate) struct MemoryBackend {
     pub(super) downloads: Mutex<BTreeMap<String, Result<DownloadedFile, String>>>,
     pub(super) window_state: Mutex<VaultWindowState>,
     pub(super) watcher_disabled: AtomicBool,
+    pub(super) reseeded: Arc<Mutex<Vec<NotePath>>>,
 }
 
 impl MemoryBackend {
@@ -142,7 +143,9 @@ impl MemoryBackend {
 }
 
 #[derive(Debug)]
-struct NoopFeed;
+struct NoopFeed {
+    reseeded: Arc<Mutex<Vec<NotePath>>>,
+}
 
 impl ChangeFeed for NoopFeed {
     fn drain(&self) -> Result<VaultChangeBatch, String> {
@@ -153,7 +156,9 @@ impl ChangeFeed for NoopFeed {
         Ok(VaultChangeBatch::default())
     }
 
-    fn reseed_known_notes(&self, _notes: &[NotePath]) {}
+    fn reseed_known_notes(&self, notes: &[NotePath]) {
+        *self.reseeded.lock().unwrap() = notes.to_vec();
+    }
 }
 
 impl UiBackend for MemoryBackend {
@@ -407,7 +412,9 @@ impl UiBackend for MemoryBackend {
                 feature: "vault watcher",
             });
         }
-        Ok(Arc::new(NoopFeed))
+        Ok(Arc::new(NoopFeed {
+            reseeded: Arc::clone(&self.reseeded),
+        }))
     }
 
     fn plugin_roots(&self, _vault_root: Option<&Path>) -> Vec<PathBuf> {

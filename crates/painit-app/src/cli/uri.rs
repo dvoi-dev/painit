@@ -21,6 +21,9 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use painit_core::ports::VaultStorage as _;
+use painit_core::{NoteContent, NotePath, VaultError};
+use painit_platform::{FsVault, is_internal_directory_name};
 use painit_ui::StartupRequest;
 
 /// One parsed URI.
@@ -293,16 +296,16 @@ pub fn apply(vault: &Path, vault_name: &str, raw: &str) -> Result<Option<Startup
             ..
         } => {
             let relative = path
-                .or_else(|| name.map(ensure_markdown))
+                .or_else(|| name.map(note_file_name))
                 .ok_or_else(|| "the new URI names no note".to_owned())?;
-            let relative = safe_relative(&relative)?;
-            write_new_note(vault, &relative, content.as_deref().unwrap_or(""), flags)?;
+            let note = writable_note(&relative)?;
+            write_new_note(vault, &note, content.as_deref().unwrap_or(""), flags)?;
             if flags.silent() {
                 return Ok(None);
             }
             Ok(Some(StartupRequest::new(
                 Some(vault.to_path_buf()),
-                Some(relative),
+                Some(note.as_str().to_owned()),
                 None,
             )))
         }
@@ -322,46 +325,56 @@ fn ensure_markdown(name: String) -> String {
     }
 }
 
-/// Rejects absolute paths and `..` so a URI cannot leave its vault.
-fn safe_relative(path: &str) -> Result<String, String> {
-    if path.trim().is_empty() {
-        return Err("the URI names an empty note path".to_owned());
+/// The file a `new` URI's note name stands for. Unlike [`ensure_markdown`], a
+/// dot in the name is part of it: `v1.2` names `v1.2.md`.
+fn note_file_name(name: String) -> String {
+    let is_markdown = Path::new(&name)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("md"));
+    if is_markdown {
+        name
+    } else {
+        format!("{name}.md")
     }
-    let candidate = Path::new(path);
-    if candidate.is_absolute()
-        || candidate.components().any(|component| {
-            matches!(
-                component,
-                std::path::Component::ParentDir
-                    | std::path::Component::RootDir
-                    | std::path::Component::Prefix(_)
-            )
-        })
-    {
-        return Err(format!("{path} is not a vault-relative path"));
-    }
-    Ok(path.replace('\\', "/"))
 }
 
+/// Accepts only a Markdown note inside the vault and outside its internal
+/// directories.
+///
+/// Any web page can open a `painit://` link, so a URI must never reach files
+/// that other programs act on, such as `.git/config`.
+fn writable_note(path: &str) -> Result<NotePath, String> {
+    let note = NotePath::parse(path).map_err(|error| error.to_string())?;
+    if note.as_str().split('/').any(is_internal_directory_name) {
+        return Err(format!("{path} is inside an internal vault directory"));
+    }
+    Ok(note)
+}
+
+/// Writes the note through [`FsVault`], which replaces it atomically and
+/// refuses symlinks that would lead outside the vault.
 fn write_new_note(
     vault: &Path,
-    relative: &str,
+    note: &NotePath,
     content: &str,
     flags: NewFlags,
 ) -> Result<(), String> {
-    let path = vault.join(relative);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let current = std::fs::read_to_string(&path).ok();
-    let text = match current {
-        None => content.to_owned(),
-        Some(_existing) if flags.overwrite() => content.to_owned(),
-        Some(existing) if flags.prepend() => format!("{content}{existing}"),
-        Some(existing) if flags.append() => format!("{existing}{content}"),
-        Some(existing) => existing,
+    let storage = FsVault::new(vault).map_err(|error| error.to_string())?;
+    let text = if flags.overwrite() {
+        content.to_owned()
+    } else {
+        match storage.read(note) {
+            Ok(existing) if flags.prepend() => format!("{content}{}", existing.as_str()),
+            Ok(existing) if flags.append() => format!("{}{content}", existing.as_str()),
+            Ok(_existing) => return Ok(()),
+            Err(VaultError::NotFound { .. }) => content.to_owned(),
+            Err(error) => return Err(error.to_string()),
+        }
     };
-    std::fs::write(&path, text).map_err(|error| error.to_string())
+    storage
+        .write_atomically(note, &NoteContent::new(text))
+        .map(|_digest| ())
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
