@@ -874,6 +874,23 @@ impl TextArea {
         cx.notify();
     }
 
+    /// Closes every heading fold, leaving list folds as they are.
+    pub fn fold_headings(&mut self, cx: &mut Context<Self>) {
+        self.folds.fold_headings(&self.foldables);
+        self.rebuild_visible_lines();
+        self.reveal_caret_row();
+        self.buffer.shaped_cache.invalidate_all();
+        cx.notify();
+    }
+
+    /// Opens every heading fold, leaving list folds as they are.
+    pub fn unfold_headings(&mut self, cx: &mut Context<Self>) {
+        self.folds.unfold_headings();
+        self.rebuild_visible_lines();
+        self.buffer.shaped_cache.invalidate_all();
+        cx.notify();
+    }
+
     fn refresh_folds(&mut self) {
         self.contexts = if self.buffer.mode == InputMode::MultiLine {
             editor_preview::line_contexts(self.buffer.content())

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The Outline pane header has **Collapse all** and **Expand all** buttons that fold or unfold every heading section in the editor, leaving list folds untouched ([user guide](docs/user/search-and-commands.md#sidebar-panes)).
+
 ## [0.14.0] - 2026-12-22
 
 ### Added

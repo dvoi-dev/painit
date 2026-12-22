@@ -39,7 +39,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 - Quick switcher: Shift+Enter creates the typed name
 - Command palette: pinned commands from `command-palette.json`
 - Command palette: recently run section
-- Outline: expand and collapse all
 - Outline: search filter
 - Tags pane: sort orders
 - Tags pane: search filter

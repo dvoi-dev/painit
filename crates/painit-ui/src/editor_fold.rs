@@ -282,6 +282,22 @@ impl Folds {
         self.keys.clear();
     }
 
+    /// Closes every foldable heading, leaving list folds as they are.
+    pub fn fold_headings(&mut self, foldables: &[Foldable]) {
+        let keys = keys_of(foldables);
+        for (key, foldable) in keys.into_iter().zip(foldables) {
+            if matches!(foldable.kind, FoldKind::Heading(_)) && foldable.end > foldable.line {
+                self.keys.insert(key);
+            }
+        }
+    }
+
+    /// Opens every heading fold, leaving list folds as they are.
+    pub fn unfold_headings(&mut self) {
+        self.keys
+            .retain(|key| !matches!(key.kind, FoldKind::Heading(_)));
+    }
+
     /// Drops folds whose line no longer folds after an edit.
     pub fn reconcile(&mut self, foldables: &[Foldable]) {
         let valid: BTreeSet<FoldKey> = keys_of(foldables).into_iter().collect();
@@ -408,6 +424,22 @@ mod tests {
         assert!(folds.is_folded(&found, 2));
         folds.unfold_all();
         assert!(!folds.is_folded(&found, 0));
+    }
+
+    #[test]
+    fn heading_folds_leave_list_folds_alone() {
+        let found = all("# One\ntext\n- item\n  nested\n# Two\ntext\n");
+        let mut folds = Folds::default();
+        folds.fold_headings(&found);
+        assert!(folds.is_folded(&found, 0));
+        assert!(!folds.is_folded(&found, 2));
+        assert!(folds.is_folded(&found, 4));
+
+        assert!(folds.toggle(&found, 2));
+        folds.unfold_headings();
+        assert!(!folds.is_folded(&found, 0));
+        assert!(folds.is_folded(&found, 2));
+        assert!(!folds.is_folded(&found, 4));
     }
 
     #[test]

@@ -169,7 +169,30 @@ impl WorkspaceView {
                             .child(SharedString::from(count.to_string()))
                     })),
             )
-            .children((pane == NotePane::Outline).then(|| self.outline_auto_scroll_toggle(cx)));
+            .children((pane == NotePane::Outline).then(|| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(self.outline_auto_scroll_toggle(cx))
+                    .child(self.explorer_icon_button(
+                        "outline-collapse-all",
+                        IconName::ChevronsDownUp,
+                        TabState::Inactive,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.collapse_all_outline(cx);
+                        }),
+                    ))
+                    .child(self.explorer_icon_button(
+                        "outline-expand-all",
+                        IconName::ChevronsUpDown,
+                        TabState::Inactive,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.expand_all_outline(cx);
+                        }),
+                    ))
+            }));
         div()
             .relative()
             .flex()
@@ -380,6 +403,20 @@ impl WorkspaceView {
     /// Toggles whether the outline scrolls the caret's heading into view.
     pub(super) fn toggle_outline_auto_scroll(&mut self, cx: &mut Context<Self>) {
         self.outline_auto_scroll = !self.outline_auto_scroll;
+        cx.notify();
+    }
+
+    /// Collapses every outline heading by folding heading sections in the editor.
+    pub(super) fn collapse_all_outline(&mut self, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, crate::text_area::TextArea::fold_headings);
+        cx.notify();
+    }
+
+    /// Expands every outline heading by unfolding heading sections in the editor.
+    pub(super) fn expand_all_outline(&mut self, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, crate::text_area::TextArea::unfold_headings);
         cx.notify();
     }
 

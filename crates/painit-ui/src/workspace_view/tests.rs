@@ -962,6 +962,50 @@ fn outline_auto_scroll_toggle_defaults_on_and_flips(cx: &mut gpui::TestAppContex
     view.read_with(cx, |view, _| assert!(view.outline_auto_scroll));
 }
 
+#[gpui::test]
+fn outline_collapse_and_expand_all_fold_headings(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::WorkspaceView;
+
+    let (memory, session) = session_with(
+        &[("note.md", "# One\ntext\n- item\n  nested\n# Two\ntext\n")],
+        VaultSettings::default(),
+    );
+    let backend: std::sync::Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.editor.update(cx, |editor, cx| {
+            editor.set_content(
+                "# One\ntext\n- item\n  nested\n# Two\ntext\n".to_owned(),
+                cx,
+            );
+        });
+        view
+    });
+    view.update(cx, WorkspaceView::collapse_all_outline);
+    view.read_with(cx, |view, cx| {
+        let editor = view.editor.read(cx);
+        assert!(editor.is_folded_at(0));
+        assert!(!editor.is_folded_at(2));
+        assert!(editor.is_folded_at(4));
+    });
+    view.update(cx, |view, cx| {
+        view.editor
+            .update(cx, |editor, cx| editor.toggle_fold_at(2, cx));
+    });
+    view.update(cx, WorkspaceView::expand_all_outline);
+    view.read_with(cx, |view, cx| {
+        let editor = view.editor.read(cx);
+        assert!(!editor.is_folded_at(0));
+        assert!(editor.is_folded_at(2));
+        assert!(!editor.is_folded_at(4));
+    });
+}
+
 #[test]
 fn only_iso_dates_look_like_dates() {
     assert!(looks_like_date("2026-11-30"));
