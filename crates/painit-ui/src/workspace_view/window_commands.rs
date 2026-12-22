@@ -387,18 +387,18 @@ mod tests {
             view.session = session;
             view
         });
-        view.update(cx, |view, cx| view.zoom_in(cx));
+        view.update(cx, WorkspaceView::zoom_in);
         cx.run_until_parked();
         assert!((view.read_with(cx, |view, _| view.zoom_level) - 0.5).abs() < f32::EPSILON);
         cx.executor().advance_clock(Duration::from_millis(300));
         cx.run_until_parked();
         assert!((memory.window_state().zoom - 0.5).abs() < f32::EPSILON);
 
-        view.update(cx, |view, cx| view.zoom_out(cx));
+        view.update(cx, WorkspaceView::zoom_out);
         assert!((view.read_with(cx, |view, _| view.zoom_level)).abs() < f32::EPSILON);
 
-        view.update(cx, |view, cx| view.zoom_in(cx));
-        view.update(cx, |view, cx| view.reset_zoom(cx));
+        view.update(cx, WorkspaceView::zoom_in);
+        view.update(cx, WorkspaceView::reset_zoom);
         assert!((view.read_with(cx, |view, _| view.zoom_level)).abs() < f32::EPSILON);
     }
 
@@ -426,7 +426,7 @@ mod tests {
         cx.run_until_parked();
         assert!(view.read_with(cx, |view, _| view.session.has_dirty_notes()));
 
-        view.update(cx, |view, cx| view.reload_app(cx));
+        view.update(cx, WorkspaceView::reload_app);
         cx.run_until_parked();
         assert_eq!(memory.note(NOTE).as_deref(), Some(DISK));
         view.read_with(cx, |view, cx| {
@@ -486,7 +486,7 @@ mod tests {
         cx.run_until_parked();
         let state = memory.window_state();
         assert_eq!(state.floating.len(), 1);
-        let saved = &state.floating[0];
+        let saved = state.floating.first().expect("a floating window");
         assert_eq!(
             saved.geometry,
             Some(painit_core::WindowGeometry {

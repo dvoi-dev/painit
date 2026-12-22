@@ -1181,16 +1181,16 @@ mod tests {
             level = stepped(level, 1);
             ins.push(level);
         }
-        assert_eq!(&ins[..7], &[0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.0]);
+        assert!(ins.starts_with(&[0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.0]));
         assert!(ins.iter().all(|l| *l <= MAX_LEVEL));
         let mut outs = vec![];
         for _ in 0..40 {
             level = stepped(level, -1);
             outs.push(level);
         }
-        assert_eq!(outs[10], -2.5);
-        assert_eq!(outs[9], -2.0);
-        assert!(outs[10..].iter().all(|l| *l == MIN_LEVEL));
+        assert_eq!(outs.get(9), Some(&-2.0));
+        assert_eq!(outs.get(10), Some(&-2.5));
+        assert!(outs.iter().skip(10).all(|l| *l == MIN_LEVEL));
         // A level read from a file off the half grid snaps back to it.
         assert_eq!(stepped(0.4999, 1), 1.0);
     }
@@ -1204,7 +1204,7 @@ mod tests {
             modifiers: Modifiers::default(),
         });
         let PlatformInput::MouseMove(m) = zoom_input(e, f) else {
-            panic!("not a move");
+            unreachable!("not a move");
         };
         assert!((m.position.x.as_f32() - 100.).abs() < 0.001);
         assert!((m.position.y.as_f32() - 50.).abs() < 0.001);

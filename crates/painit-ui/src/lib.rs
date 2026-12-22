@@ -505,12 +505,11 @@ fn command_action(command: &str) -> Option<Box<dyn gpui::Action>> {
         EncryptCurrentNote, EncryptFolder, FindInNote, FocusFileTree, GotoTab1, GotoTab2, GotoTab3,
         GotoTab4, GotoTab5, GotoTab6, GotoTab7, GotoTab8, InsertCurrentDate, InsertCurrentTime,
         NewNote, NextTab, OpenGraph, OpenHelp, OpenSettings, OpenVault, PreviousTab, QuickSwitch,
-        ReloadApp, RemoveBookmark, RenameActiveNote, ReplaceInNote, SaveNote, ShowBacklinks,
-        ShowAllProperties, ShowBookmarks, ShowEncryptedFiles, ShowFootnotes, ShowOutline,
-        ShowProperties, ShowTags,
-        SplitDown, SplitRight, ToggleAlwaysOnTop, ToggleFocusMode, ToggleLeftSidebar, TogglePin,
-        TogglePlugins, TogglePreview, ToggleRightSidebar, ToggleStackedTabs, ToggleTypewriterMode,
-        VaultDiagnostics, ZoomIn, ZoomOut,
+        ReloadApp, RemoveBookmark, RenameActiveNote, ReplaceInNote, SaveNote, ShowAllProperties,
+        ShowBacklinks, ShowBookmarks, ShowEncryptedFiles, ShowFootnotes, ShowOutline,
+        ShowProperties, ShowTags, SplitDown, SplitRight, ToggleAlwaysOnTop, ToggleFocusMode,
+        ToggleLeftSidebar, TogglePin, TogglePlugins, TogglePreview, ToggleRightSidebar,
+        ToggleStackedTabs, ToggleTypewriterMode, VaultDiagnostics, ZoomIn, ZoomOut,
     };
 
     if let Some(editor) = workspace_view::editor_command_for(command) {
