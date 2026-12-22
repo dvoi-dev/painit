@@ -16,7 +16,7 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, StyledText, Subscription, WeakEntity,
     Window, WindowBounds, WindowOptions, div, prelude::*, px, rgba, size,
 };
-use painit_core::{NoteId, PaneId, SplitAxis, TabDirection, TabId, ViewMode};
+use painit_core::{NoteId, PaneId, SplitAxis, TabDirection, TabId, ViewMode, WindowGeometry};
 
 use crate::popout::{PopoutEditorConfig, PopoutSaveOutcome};
 use crate::preview::{
@@ -29,13 +29,27 @@ use crate::theme::{
     RADIUS_M, RADIUS_S, TAB_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, Theme,
 };
 use crate::workspace_view::{
-    CloseOverlay, CloseTab, CloseWorkspaceWindow, EditorOptions, NextTab, PaletteDown, PaletteUp,
-    PreviousTab, QuickSwitch, SaveNote, SplitDown, SplitRight, TogglePreview, WorkspaceView,
-    clamp_context_menu_position, single_line_input_colors,
+    ActualSize, CloseOverlay, CloseTab, CloseWorkspaceWindow, EditorOptions, NextTab, PaletteDown,
+    PaletteUp, PreviousTab, QuickSwitch, SaveNote, SplitDown, SplitRight, ToggleAlwaysOnTop,
+    TogglePreview, WindowFlag, WorkspaceView, ZoomIn, ZoomOut, clamp_context_menu_position,
+    single_line_input_colors,
 };
 
 /// Default inner size of a secondary workspace window in logical pixels.
 pub const WORKSPACE_WINDOW_SIZE: (f32, f32) = (1024.0, 800.0);
+
+/// Initial placement and window flags for a secondary workspace window.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct WorkspaceWindowPlacement {
+    /// Restored desktop geometry, or `None` to center the window.
+    pub(crate) geometry: Option<WindowGeometry>,
+    /// Whether the restored window was maximized.
+    pub(crate) maximized: bool,
+    /// Whether the window stays above other windows.
+    pub(crate) always_on_top: bool,
+    /// Vault zoom level applied before the first frame.
+    pub(crate) zoom: f32,
+}
 
 /// Width of the secondary window tab context menu.
 const WINDOW_MENU_WIDTH: f32 = 224.0;
@@ -343,6 +357,7 @@ pub struct WorkspaceWindowView {
     status: String,
     window_title: String,
     focus_editor_pending: bool,
+    always_on_top: bool,
     _subscription: Subscription,
     _picker_subscription: Subscription,
     #[allow(
@@ -350,6 +365,11 @@ pub struct WorkspaceWindowView {
         reason = "holds the window activation observer subscription for the view lifetime"
     )]
     activation_subscription: Option<Subscription>,
+    #[allow(
+        dead_code,
+        reason = "holds the window geometry observer subscription for the view lifetime"
+    )]
+    bounds_subscription: Option<Subscription>,
 }
 
 impl std::fmt::Debug for WorkspaceWindowView {
@@ -376,6 +396,7 @@ impl WorkspaceWindowView {
         state: WorkspaceWindowState,
         config: PopoutEditorConfig,
         workspace: WeakEntity<WorkspaceView>,
+        always_on_top: WindowFlag,
     ) -> Self {
         let key = state.key;
         let colors = TextAreaColors::from_theme(&config.theme);
@@ -449,9 +470,11 @@ impl WorkspaceWindowView {
             },
             window_title: String::new(),
             focus_editor_pending: false,
+            always_on_top: always_on_top.is_on(),
             _subscription: subscription,
             _picker_subscription: picker_subscription,
             activation_subscription: None,
+            bounds_subscription: None,
         }
     }
 
@@ -1140,6 +1163,66 @@ impl WorkspaceWindowView {
             }
         });
         self.activation_subscription = Some(subscription);
+    }
+
+    fn watch_window_bounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let subscription = cx.observe_window_bounds(window, |this, window, cx| {
+            let geometry = window_geometry(window);
+            let maximized = WindowFlag::from(window.is_maximized());
+            let key = this.key;
+            let _ = this.workspace.update(cx, |ws, cx| {
+                ws.window_geometry_changed(key, geometry, maximized, cx);
+            });
+        });
+        self.bounds_subscription = Some(subscription);
+    }
+
+    fn zoom_in_action(&mut self, _: &ZoomIn, _window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.workspace.update(cx, WorkspaceView::zoom_in);
+    }
+
+    fn zoom_out_action(&mut self, _: &ZoomOut, _window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.workspace.update(cx, WorkspaceView::zoom_out);
+    }
+
+    fn actual_size_action(&mut self, _: &ActualSize, _window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.workspace.update(cx, WorkspaceView::reset_zoom);
+    }
+
+    fn toggle_always_on_top_action(
+        &mut self,
+        _: &ToggleAlwaysOnTop,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_always_on_top(window, cx);
+    }
+
+    fn toggle_always_on_top_clicked(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_always_on_top(window, cx);
+    }
+
+    fn toggle_always_on_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on = !self.always_on_top;
+        self.always_on_top = on;
+        let applied = crate::zoom::set_always_on_top(window, crate::zoom::OnTop::from(on));
+        let key = self.key;
+        let _ = self.workspace.update(cx, |ws, cx| {
+            ws.window_always_on_top_changed(key, WindowFlag::from(on), cx);
+        });
+        self.status = if !applied {
+            "This desktop does not let a window keep itself on top".to_owned()
+        } else if on {
+            "Always on top".to_owned()
+        } else {
+            "No longer always on top".to_owned()
+        };
+        cx.notify();
     }
 
     fn flush_on_focus_loss(&mut self, cx: &mut Context<Self>) {
@@ -2291,6 +2374,10 @@ impl gpui::Render for WorkspaceWindowView {
             .on_action(cx.listener(Self::close_overlay_action))
             .on_action(cx.listener(Self::palette_up_action))
             .on_action(cx.listener(Self::palette_down_action))
+            .on_action(cx.listener(Self::zoom_in_action))
+            .on_action(cx.listener(Self::zoom_out_action))
+            .on_action(cx.listener(Self::actual_size_action))
+            .on_action(cx.listener(Self::toggle_always_on_top_action))
             .on_drop(cx.listener(Self::on_external_paths_drop))
             .flex()
             .flex_col()
@@ -2322,8 +2409,34 @@ impl gpui::Render for WorkspaceWindowView {
                     .child(status)
                     .child(
                         div()
-                            .text_color(theme.outline)
-                            .child(format!("Window {}", self.key + 1)),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id(gpui::SharedString::from(format!(
+                                        "workspace-window-always-on-top-{}",
+                                        self.key
+                                    )))
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(RADIUS_S))
+                                    .cursor_pointer()
+                                    .text_color(if self.always_on_top {
+                                        theme.primary
+                                    } else {
+                                        theme.outline
+                                    })
+                                    .hover(|style| style.bg(theme.hover))
+                                    .on_click(cx.listener(Self::toggle_always_on_top_clicked))
+                                    .child("Always on top"),
+                            )
+                            .child(
+                                div()
+                                    .text_color(theme.outline)
+                                    .child(format!("Window {}", self.key + 1)),
+                            ),
                     ),
             );
         if let Some(prompt) = self.prompt.clone() {
@@ -2339,6 +2452,30 @@ impl gpui::Render for WorkspaceWindowView {
     }
 }
 
+/// Reads a window's desktop geometry in whole logical pixels.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "window bounds are whole logical pixels well within i32 range"
+)]
+pub(crate) fn window_geometry(window: &Window) -> WindowGeometry {
+    let bounds = window.window_bounds().get_bounds();
+    WindowGeometry {
+        x: f32::from(bounds.origin.x).round() as i32,
+        y: f32::from(bounds.origin.y).round() as i32,
+        width: f32::from(bounds.size.width).round() as i32,
+        height: f32::from(bounds.size.height).round() as i32,
+    }
+}
+
+/// Converts a recorded logical-pixel coordinate to GPUI pixels.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "desktop window coordinates are far smaller than f32's 24-bit exact integer range"
+)]
+fn geometry_pixels(value: i32) -> gpui::Pixels {
+    px(value as f32)
+}
+
 /// Opens a secondary workspace window for `state`.
 ///
 /// Window creation is asynchronous; the main workspace registers the handle
@@ -2350,21 +2487,42 @@ pub(crate) fn open_workspace_window(
     state: WorkspaceWindowState,
     config: PopoutEditorConfig,
     vault_epoch: u64,
+    placement: WorkspaceWindowPlacement,
 ) {
     let title = if state.title.trim().is_empty() {
         "painit".to_owned()
     } else {
         state.title.clone()
     };
-    let bounds = Bounds::centered(
-        None,
-        size(px(WORKSPACE_WINDOW_SIZE.0), px(WORKSPACE_WINDOW_SIZE.1)),
-        cx,
-    );
+    let default_size = size(px(WORKSPACE_WINDOW_SIZE.0), px(WORKSPACE_WINDOW_SIZE.1));
+    let bounds = match placement.geometry {
+        Some(recorded) if recorded.width > 0 && recorded.height > 0 => {
+            let restored_size = size(
+                geometry_pixels(recorded.width),
+                geometry_pixels(recorded.height),
+            );
+            let origin = gpui::point(geometry_pixels(recorded.x), geometry_pixels(recorded.y));
+            let on_screen = cx
+                .displays()
+                .iter()
+                .any(|display| display.bounds().contains(&origin));
+            if on_screen {
+                Bounds::new(origin, restored_size)
+            } else {
+                Bounds::centered(None, restored_size, cx)
+            }
+        }
+        _ => Bounds::centered(None, default_size, cx),
+    };
+    let window_bounds = if placement.maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    };
     let view_workspace = workspace.clone();
     let task = cx.open_window(
         WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(window_bounds),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(title.clone().into()),
                 ..gpui::TitlebarOptions::default()
@@ -2374,8 +2532,21 @@ pub(crate) fn open_workspace_window(
             ..WindowOptions::default()
         },
         move |window, cx| {
+            let _level = crate::zoom::set_level(window, cx, placement.zoom);
+            if placement.always_on_top {
+                let _applied =
+                    crate::zoom::set_always_on_top(window, crate::zoom::OnTop::from(true));
+            }
             window.set_window_title(&title);
-            let view = cx.new(|cx| WorkspaceWindowView::new(cx, state, config, view_workspace));
+            let view = cx.new(|cx| {
+                WorkspaceWindowView::new(
+                    cx,
+                    state,
+                    config,
+                    view_workspace,
+                    WindowFlag::from(placement.always_on_top),
+                )
+            });
             let close_view = view.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
                 close_view
@@ -2384,6 +2555,7 @@ pub(crate) fn open_workspace_window(
             });
             view.update(cx, |view, cx| {
                 view.watch_window_focus(window, cx);
+                view.watch_window_bounds(window, cx);
                 view.focus_initial(window, cx);
             });
             view

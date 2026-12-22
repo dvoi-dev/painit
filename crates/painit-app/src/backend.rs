@@ -17,6 +17,7 @@ use painit_core::settings::TrashOption;
 use painit_core::{
     CapabilityGrant, CommandId, ContentDigest, FileFingerprint, IndexCacheSnapshot, NoteContent,
     NoteFileMetadata, NotePath, PluginId, UiEvent, UiPanel, VaultChangeBatch, VaultError,
+    VaultWindowState,
 };
 use painit_platform::{
     FsVault, IndexCacheStore, PlatformError, VaultLayout, VaultWatcher, WatcherOptions,
@@ -292,6 +293,41 @@ impl UiBackend for DesktopBackend {
 
     fn vault_entry_exists(&self, root: &Path, path: &str) -> bool {
         painit_platform::vault_entry_exists(root, path).unwrap_or(false)
+    }
+
+    fn load_window_state(&self, root: &Path) -> VaultWindowState {
+        let config_dir = match self.config_dir.as_ref() {
+            Some(config_dir) => config_dir.clone(),
+            None => match painit_platform::PlatformPaths::detect().and_then(|paths| {
+                paths
+                    .config_dir()
+                    .map_err(|_| painit_platform::PlatformError::ProjectDirsUnavailable)
+            }) {
+                Ok(config_dir) => config_dir,
+                Err(error) => {
+                    tracing::warn!(%error, "window state config directory unavailable");
+                    return VaultWindowState::default();
+                }
+            },
+        };
+        match painit_platform::load_window_state(&config_dir, root) {
+            Ok(state) => state,
+            Err(error) => {
+                tracing::warn!(%error, vault = %root.display(), "could not load window state");
+                VaultWindowState::default()
+            }
+        }
+    }
+
+    fn save_window_state(&self, root: &Path, state: &VaultWindowState) -> Result<(), BackendError> {
+        let config_dir = match self.config_dir.as_ref() {
+            Some(config_dir) => config_dir.clone(),
+            None => painit_platform::PlatformPaths::detect()
+                .map_err(platform_error)?
+                .config_dir()
+                .map_err(|_| BackendError::ProjectDirsUnavailable)?,
+        };
+        painit_platform::save_window_state(&config_dir, root, state).map_err(platform_error)
     }
 
     fn load_vault_settings(&self, root: &Path) -> VaultSettings {

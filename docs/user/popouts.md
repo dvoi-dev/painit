@@ -2,11 +2,11 @@
 
 A popout opens the active note in its own editable window beside the main
 workspace. Run **Open current tab in new window** (`workspace:open-in-new-window`)
-from the command palette while a note is active. A note has at most one
-popout; running the command again raises the existing window.
+from the command palette while a note is active.
 
-For a full second workspace with tabs and split panes, see
-[Workspace windows](windows.md).
+Markdown notes open in a full [workspace window](windows.md) with its own tab
+strip and split panes, so notes can be opened, moved, and split there. The
+single-note popout described below remains the fallback for non-Markdown views.
 
 ## Editing and saving
 
@@ -26,8 +26,9 @@ into the shared workspace draft:
 - theme and editor setting changes apply to open popouts immediately.
 
 The header shows the note title and an **Unsaved** marker, the window title
-adds `(unsaved)` while edits are pending, and the footer shows the popout's
-status.
+adds `(unsaved)` while edits are pending, the **Always on top** toggle keeps
+the window above the others, and the footer shows the popout's status. The
+fallback popout follows the vault window zoom.
 
 ## Closing
 

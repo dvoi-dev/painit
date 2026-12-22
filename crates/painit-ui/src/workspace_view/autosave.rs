@@ -72,6 +72,7 @@ impl WorkspaceView {
 
     /// Registers the window activation observer that flushes on focus loss.
     pub(crate) fn watch_window_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.main_window = Some(window.window_handle());
         let subscription = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.flush_on_focus_loss(cx);

@@ -122,6 +122,7 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
+        self.pending_reload = None;
         self.start_open_vault(path, cx);
     }
 
@@ -139,6 +140,7 @@ impl WorkspaceView {
         self.status = format!("Opening {}…", path.display());
         self.overlay = Overlay::None;
         self.inline_rename = None;
+        self.flush_window_state_now(cx);
         self.cancel_autosave();
         self.cache_flush_task = None;
         let prev_key = IndexCacheKey::from_vault_key(self.session.cache_key());
@@ -150,17 +152,22 @@ impl WorkspaceView {
                 .map(|(root, _generation, snapshot)| (root, snapshot))
         };
         let backend = Arc::clone(&self.backend);
+        let state_root = path.clone();
         let task = cx.background_spawn(async move {
             if let Some((prev_root, snapshot)) = pending_flush
                 && let Err(error) = backend.save_index_cache(&prev_root, &snapshot)
             {
                 tracing::warn!(%error, root = %prev_root.display(), "failed to save index cache");
             }
-            load_vault(backend.as_ref(), path)
+            let window_state = backend.load_window_state(&state_root);
+            let result = load_vault(backend.as_ref(), path);
+            (result, window_state)
         });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| this.finish_open_vault(result, cx));
+            let (result, window_state) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.finish_open_vault(result, window_state, cx);
+            });
         })
         .detach();
         cx.notify();
@@ -169,6 +176,7 @@ impl WorkspaceView {
     pub(super) fn finish_open_vault(
         &mut self,
         result: Result<VaultSnapshot, SessionError>,
+        window_state: VaultWindowState,
         cx: &mut Context<Self>,
     ) {
         self.loading = false;
@@ -218,6 +226,31 @@ impl WorkspaceView {
                 self.left_visible = true;
                 self.right_visible = true;
                 self.sidebar_tab = SidebarTab::Files;
+                let reload = self.pending_reload.take();
+                let reloading = reload.is_some();
+                let floating = if let Some(reload) = reload {
+                    self.zoom_level = reload.zoom.clamp(zoom::MIN_LEVEL, zoom::MAX_LEVEL);
+                    self.restore_main_workspace_layout(
+                        &reload.layout,
+                        WindowFlag::from(reload.stacked_tabs),
+                        reload.pinned,
+                    );
+                    self.left_visible = reload.left_visible;
+                    self.right_visible = reload.right_visible;
+                    self.sidebar_tab = reload.sidebar_tab;
+                    self.search_query = reload.search_query;
+                    self.search_folder = reload.search_folder;
+                    self.search_sort = reload.search_sort;
+                    self.note_pane = reload.note_pane;
+                    let query = self.search_query.clone();
+                    self.search_input
+                        .update(cx, |input, cx| input.set_content(query, cx));
+                    reload.floating
+                } else {
+                    self.zoom_level = window_state.zoom.clamp(zoom::MIN_LEVEL, zoom::MAX_LEVEL);
+                    window_state.floating
+                };
+                self.apply_zoom_to_windows(cx);
                 self.status = self.session.status().to_owned();
                 self.refresh_plugin_panels(PanelRefreshScope::All, cx);
                 self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
@@ -232,9 +265,10 @@ impl WorkspaceView {
                     .vault_settings()
                     .and_then(|settings| settings.workspaces.as_ref())
                     .is_some_and(|workspaces| workspaces.active.is_some());
-                if saved_workspace && self.session.workspace().tab_count() == 0 {
+                if !reloading && saved_workspace && self.session.workspace().tab_count() == 0 {
                     self.load_workspace(cx);
                 }
+                self.restore_floating_windows(&floating, cx);
                 if let Some(request) = self.pending_startup.take() {
                     self.apply_startup_action(request, cx);
                 } else if let Some(note) = self.pending_note.take() {
@@ -243,6 +277,7 @@ impl WorkspaceView {
                 self.spawn_body_hydration(cx);
             }
             Err(error) => {
+                self.pending_reload = None;
                 self.status = format!("Could not open vault: {error}");
                 self.overlay = Overlay::Welcome;
                 self.pending_focus = Some(FocusTarget::Welcome);

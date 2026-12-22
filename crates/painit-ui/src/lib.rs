@@ -59,6 +59,7 @@ pub mod theme;
 pub mod title_field;
 pub mod workspace_view;
 pub mod workspace_window;
+pub(crate) mod zoom;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -155,108 +156,110 @@ pub fn launch_app_with_startup(
     let error_slot = Arc::clone(&startup_error);
     let title = metadata.name();
 
-    gpui_platform::application()
-        .with_assets(crate::icons::IconAssets)
-        .run(move |cx| {
-            crate::fonts::register(cx);
-            bind_keys(cx);
-            cx.on_window_closed(|cx, _window_id| {
-                if cx.windows().is_empty() {
-                    request_quit(cx);
-                }
-            })
-            .detach();
+    let app = gpui::Application::with_platform(crate::zoom::ZoomPlatform::wrap(
+        gpui_platform::current_platform(false),
+    ))
+    .with_assets(crate::icons::IconAssets);
+    app.run(move |cx| {
+        crate::fonts::register(cx);
+        bind_keys(cx);
+        cx.on_window_closed(|cx, _window_id| {
+            if cx.windows().is_empty() {
+                request_quit(cx);
+            }
+        })
+        .detach();
 
-            let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), cx);
-            let window_options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(title.into()),
-                    ..TitlebarOptions::default()
-                }),
-                app_id: Some("dev.dvoi.painit".to_owned()),
-                icon: window_icon(),
-                window_min_size: Some(size(px(720.0), px(480.0))),
-                ..WindowOptions::default()
-            };
+        let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), cx);
+        let window_options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.into()),
+                ..TitlebarOptions::default()
+            }),
+            app_id: Some("dev.dvoi.painit".to_owned()),
+            icon: window_icon(),
+            window_min_size: Some(size(px(720.0), px(480.0))),
+            ..WindowOptions::default()
+        };
 
-            let initial_vault = options.initial_vault.clone();
-            let vault_listener = options.vault_listener.clone();
-            let agent_queue = options.agent_queue.clone();
-            cx.spawn(async move |cx| {
-                let result = cx
-                    .open_window(window_options, move |window, cx| {
-                        window.set_window_title(title);
-                        let view = cx.new(|cx| {
-                            let mut view = WorkspaceView::new(cx, Arc::clone(&backend));
-                            view.set_vault_listener(vault_listener);
-                            view
-                        });
-                        let close_view = view.clone();
-                        view.update(cx, |view, cx| view.watch_window_focus(window, cx));
-                        window.on_window_should_close(cx, move |_window, cx| {
-                            close_view.update(cx, WorkspaceView::request_close_window)
-                        });
-                        if let Some(path) = initial_vault {
-                            view.update(cx, |view, cx| view.open_initial_vault(path, cx));
-                        }
-                        if !startup.is_empty() {
-                            view.update(cx, |view, cx| view.apply_startup_request(startup, cx));
-                        }
+        let initial_vault = options.initial_vault.clone();
+        let vault_listener = options.vault_listener.clone();
+        let agent_queue = options.agent_queue.clone();
+        cx.spawn(async move |cx| {
+            let result = cx
+                .open_window(window_options, move |window, cx| {
+                    window.set_window_title(title);
+                    let view = cx.new(|cx| {
+                        let mut view = WorkspaceView::new(cx, Arc::clone(&backend));
+                        view.set_vault_listener(vault_listener);
                         view
-                    })
-                    .await;
+                    });
+                    let close_view = view.clone();
+                    view.update(cx, |view, cx| view.watch_window_focus(window, cx));
+                    window.on_window_should_close(cx, move |_window, cx| {
+                        close_view.update(cx, WorkspaceView::request_close_window)
+                    });
+                    if let Some(path) = initial_vault {
+                        view.update(cx, |view, cx| view.open_initial_vault(path, cx));
+                    }
+                    if !startup.is_empty() {
+                        view.update(cx, |view, cx| view.apply_startup_request(startup, cx));
+                    }
+                    view
+                })
+                .await;
 
-                match result {
-                    Ok(handle) => {
-                        if let Some(requests) = requests {
-                            cx.spawn(async move |cx| {
-                                loop {
-                                    cx.background_executor()
-                                        .timer(Duration::from_millis(50))
-                                        .await;
-                                    let queued = crate::startup::drain(&requests);
-                                    let had_requests = !queued.is_empty();
-                                    let mut alive = true;
-                                    for request in queued {
-                                        alive &= handle
-                                            .update(cx, |view, _window, cx| {
-                                                view.apply_startup_request(request, cx);
-                                            })
-                                            .is_ok();
-                                    }
-                                    if alive && let Some(queue) = agent_queue.as_ref() {
-                                        alive = handle
-                                            .update(cx, |view, _window, _cx| {
-                                                let _ = view.drain_agent_requests(queue);
-                                            })
-                                            .is_ok();
-                                    }
-                                    if !alive {
-                                        break;
-                                    }
-                                    if had_requests {
-                                        cx.update(|cx| cx.activate(false));
-                                    }
+            match result {
+                Ok(handle) => {
+                    if let Some(requests) = requests {
+                        cx.spawn(async move |cx| {
+                            loop {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(50))
+                                    .await;
+                                let queued = crate::startup::drain(&requests);
+                                let had_requests = !queued.is_empty();
+                                let mut alive = true;
+                                for request in queued {
+                                    alive &= handle
+                                        .update(cx, |view, _window, cx| {
+                                            view.apply_startup_request(request, cx);
+                                        })
+                                        .is_ok();
                                 }
-                            })
-                            .detach();
-                        }
-                        cx.update(|cx| cx.activate(false));
+                                if alive && let Some(queue) = agent_queue.as_ref() {
+                                    alive = handle
+                                        .update(cx, |view, _window, _cx| {
+                                            let _ = view.drain_agent_requests(queue);
+                                        })
+                                        .is_ok();
+                                }
+                                if !alive {
+                                    break;
+                                }
+                                if had_requests {
+                                    cx.update(|cx| cx.activate(false));
+                                }
+                            }
+                        })
+                        .detach();
                     }
-                    Err(error) => {
-                        store_error(
-                            &error_slot,
-                            UiError::WindowOpen {
-                                message: error.to_string(),
-                            },
-                        );
-                        cx.update(|cx| request_quit(cx));
-                    }
+                    cx.update(|cx| cx.activate(false));
                 }
-            })
-            .detach();
-        });
+                Err(error) => {
+                    store_error(
+                        &error_slot,
+                        UiError::WindowOpen {
+                            message: error.to_string(),
+                        },
+                    );
+                    cx.update(|cx| request_quit(cx));
+                }
+            }
+        })
+        .detach();
+    });
 
     take_error(&startup_error).map_or_else(|| Ok(()), Err)
 }
@@ -272,10 +275,11 @@ fn builtin_key_bindings() -> Vec<KeyBinding> {
         SelectParagraphUp, SelectRight, SelectUp, SelectWordLeft, SelectWordRight, Undo,
     };
     use workspace_view::{
-        CloseOverlay, ConflictKeepLocal, ConflictReload, ConflictSaveCopy, FileTreeDown,
-        FileTreeOpen, FileTreeUp, PaletteDown, PaletteUp, QuickSwitch, SettingsDown, SettingsUp,
-        SidebarListDown, SidebarListOpen, SidebarListUp, SuggestAccept, SuggestAcceptInside,
-        SuggestDown, SuggestTyped, SuggestUp, ToggleSelectedPlugin,
+        ActualSize, CloseOverlay, ConflictKeepLocal, ConflictReload, ConflictSaveCopy,
+        FileTreeDown, FileTreeOpen, FileTreeUp, PaletteDown, PaletteUp, QuickSwitch, SettingsDown,
+        SettingsUp, SidebarListDown, SidebarListOpen, SidebarListUp, SuggestAccept,
+        SuggestAcceptInside, SuggestDown, SuggestTyped, SuggestUp, ToggleSelectedPlugin, ZoomIn,
+        ZoomOut,
     };
 
     // A heap-allocated Vec: on Windows `KeyBinding` is large enough that an
@@ -408,6 +412,21 @@ fn builtin_key_bindings() -> Vec<KeyBinding> {
             KeyBinding::new("cmd-backspace", DeleteToLineStart, None),
         ]);
     }
+    // Window zoom accelerators match Obsidian's View menu rather than
+    // hotkeys.json: Ctrl+= / Ctrl+- / Ctrl+0, and Cmd on macOS, act on the
+    // focused window. A canvas or graph keeps these keys for its own zoom.
+    for context in ["Workspace", "WorkspaceWindow", "Popout"] {
+        bindings.extend([
+            KeyBinding::new("ctrl-=", ZoomIn, Some(context)),
+            KeyBinding::new("ctrl-shift-=", ZoomIn, Some(context)),
+            KeyBinding::new("ctrl--", ZoomOut, Some(context)),
+            KeyBinding::new("ctrl-0", ActualSize, Some(context)),
+            KeyBinding::new("cmd-=", ZoomIn, Some(context)),
+            KeyBinding::new("cmd-shift-=", ZoomIn, Some(context)),
+            KeyBinding::new("cmd--", ZoomOut, Some(context)),
+            KeyBinding::new("cmd-0", ActualSize, Some(context)),
+        ]);
+    }
     bindings
 }
 
@@ -463,6 +482,10 @@ fn command_context(command: &str) -> &'static str {
         return "Editor || PopoutEditor";
     }
     match command {
+        "window:zoom-in"
+        | "window:zoom-out"
+        | "window:reset-zoom"
+        | "window:toggle-always-on-top" => "Workspace || WorkspaceWindow || Popout",
         "editor:save-file" | "workspace:close" => "Workspace || Popout || WorkspaceWindow",
         "markdown:toggle-preview"
         | "switcher:open"
@@ -478,14 +501,15 @@ fn command_context(command: &str) -> &'static str {
 /// Maps a supported command id to its workspace action.
 fn command_action(command: &str) -> Option<Box<dyn gpui::Action>> {
     use workspace_view::{
-        BookmarkActive, CloseTab, CloseWorkspaceWindow, CommandPalette, EncryptCurrentNote,
-        EncryptFolder, FindInNote, FocusFileTree, GotoTab1, GotoTab2, GotoTab3, GotoTab4, GotoTab5,
-        GotoTab6, GotoTab7, GotoTab8, InsertCurrentDate, InsertCurrentTime, NewNote, NextTab,
-        OpenGraph, OpenHelp, OpenSettings, OpenVault, PreviousTab, QuickSwitch, RemoveBookmark,
-        RenameActiveNote, ReplaceInNote, SaveNote, ShowBacklinks, ShowBookmarks,
-        ShowEncryptedFiles, ShowFootnotes, ShowOutline, ShowProperties, ShowTags, SplitDown,
-        SplitRight, ToggleFocusMode, ToggleLeftSidebar, TogglePin, TogglePlugins, TogglePreview,
-        ToggleRightSidebar, ToggleStackedTabs, ToggleTypewriterMode, VaultDiagnostics,
+        ActualSize, BookmarkActive, CloseTab, CloseWorkspaceWindow, CommandPalette,
+        EncryptCurrentNote, EncryptFolder, FindInNote, FocusFileTree, GotoTab1, GotoTab2, GotoTab3,
+        GotoTab4, GotoTab5, GotoTab6, GotoTab7, GotoTab8, InsertCurrentDate, InsertCurrentTime,
+        NewNote, NextTab, OpenGraph, OpenHelp, OpenSettings, OpenVault, PreviousTab, QuickSwitch,
+        ReloadApp, RemoveBookmark, RenameActiveNote, ReplaceInNote, SaveNote, ShowBacklinks,
+        ShowBookmarks, ShowEncryptedFiles, ShowFootnotes, ShowOutline, ShowProperties, ShowTags,
+        SplitDown, SplitRight, ToggleAlwaysOnTop, ToggleFocusMode, ToggleLeftSidebar, TogglePin,
+        TogglePlugins, TogglePreview, ToggleRightSidebar, ToggleStackedTabs, ToggleTypewriterMode,
+        VaultDiagnostics, ZoomIn, ZoomOut,
     };
 
     if let Some(editor) = workspace_view::editor_command_for(command) {
@@ -495,6 +519,11 @@ fn command_action(command: &str) -> Option<Box<dyn gpui::Action>> {
     }
 
     let action: Box<dyn gpui::Action> = match command {
+        "window:zoom-in" => Box::new(ZoomIn),
+        "window:zoom-out" => Box::new(ZoomOut),
+        "window:reset-zoom" => Box::new(ActualSize),
+        "window:toggle-always-on-top" => Box::new(ToggleAlwaysOnTop),
+        "app:reload" => Box::new(ReloadApp),
         "switcher:open" => Box::new(QuickSwitch),
         "command-palette:open" => Box::new(CommandPalette),
         "editor:save-file" => Box::new(SaveNote),

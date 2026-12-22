@@ -33,6 +33,7 @@ pub mod suggest;
 pub mod templates;
 pub mod text;
 pub mod vault;
+pub mod window_state;
 pub mod workspace;
 
 pub use conflict::{
@@ -90,6 +91,7 @@ pub use settings::{
     Side,
 };
 pub use vault::Vault;
+pub use window_state::{FloatingWindowState, VaultWindowState, WindowGeometry};
 pub use workspace::{
     CursorPosition, DirtyState, EditHistory, Pane, PaneId, PaneNode, SplitAxis, SplitContainer,
     Tab, TabDirection, TabId, ViewMode, Workspace,

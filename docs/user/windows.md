@@ -9,6 +9,9 @@ note drafts, saving, conflicts, and external reloads.
 - **New window** (`workspace:new-window`) opens an empty workspace window. Use
   its `+` button or `Ctrl+O`/`Ctrl+K`/`Ctrl+T` to open a note in it through the
   note picker.
+- **Open current tab in new window** (`workspace:open-in-new-window`) opens the
+  active Markdown note in a new workspace window with its own tabs and split
+  panes; the source tab stays open in the main window.
 - **Move current tab to new window** (`workspace:move-to-new-window`) moves the
   active tab from the main window into a fresh workspace window.
 - Right-click any tab for **Move to new window**, **Move to main window**, or
@@ -19,7 +22,11 @@ note drafts, saving, conflicts, and external reloads.
   a read-only copy of the note until you click them.
 - A note can have tabs in several windows. Canvas, Bases, PDF, and slides stay
   in the main window; only Markdown notes open or move into workspace windows.
-  [Popouts](popouts.md) remain the single-note shortcut for the active tab.
+  [Popouts](popouts.md) describe the single-note fallback for other views.
+- Each workspace window has an **Always on top** toggle in its footer and the
+  `window:toggle-always-on-top` command.
+- Window zoom (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`) applies to the vault and its
+  workspace windows, and the level is saved per vault.
 
 ## Editing and saving
 
@@ -57,3 +64,15 @@ that note would otherwise lose its only open copy, closing asks **Save**,
 **Discard**, or **Cancel**. **Discard** reverts the shared draft in every
 window. Closing the main window or switching vaults flushes pending edits and
 closes every workspace window.
+
+Open workspace windows, their tabs and split panes, their desktop geometry,
+their always-on-top flag, and the vault zoom are saved per vault in the
+application configuration directory and restored when the vault opens again.
+
+## Reloading without saving
+
+**Reload app without saving** (`app:reload`) rereads the vault, settings,
+hotkeys, theme, and plugins from disk and drops unsaved edits. The open tabs,
+split panes, floating windows, modes, sidebar state, and search query stay as
+they are; caret positions and undo history reset. Window zoom stays at its
+current level.

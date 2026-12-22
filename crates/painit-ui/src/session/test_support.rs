@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,6 +20,7 @@ use painit_core::{
 use crate::backend::{
     AppUpdateInfo, AppUpdateInstalled, BackendError, ChangeFeed, DownloadedFile, PluginCatalog,
     PluginToggle, ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan, VaultSettings,
+    VaultWindowState,
 };
 use crate::session::{Session, VaultSnapshot};
 
@@ -36,6 +38,8 @@ pub(crate) struct MemoryBackend {
     pub(super) restart_error: Mutex<Option<String>>,
     pub(super) restarts: Mutex<usize>,
     pub(super) downloads: Mutex<BTreeMap<String, Result<DownloadedFile, String>>>,
+    pub(super) window_state: Mutex<VaultWindowState>,
+    pub(super) watcher_disabled: AtomicBool,
 }
 
 impl MemoryBackend {
@@ -44,6 +48,20 @@ impl MemoryBackend {
             .lock()
             .unwrap()
             .insert(path.to_owned(), body.to_owned());
+    }
+
+    pub(crate) fn window_state(&self) -> VaultWindowState {
+        self.window_state.lock().unwrap().clone()
+    }
+
+    pub(crate) fn set_window_state(&self, state: VaultWindowState) {
+        *self.window_state.lock().unwrap() = state;
+    }
+
+    /// Stops the instant no-op watcher from spinning `run_until_parked` loops
+    /// in tests that open a vault.
+    pub(crate) fn disable_watcher(&self) {
+        self.watcher_disabled.store(true, Ordering::Relaxed);
     }
 
     pub(crate) fn note(&self, path: &str) -> Option<String> {
@@ -178,6 +196,19 @@ impl UiBackend for MemoryBackend {
             return Err(BackendError::Update { message });
         }
         *self.restarts.lock().unwrap() += 1;
+        Ok(())
+    }
+
+    fn load_window_state(&self, _root: &Path) -> VaultWindowState {
+        self.window_state.lock().unwrap().clone()
+    }
+
+    fn save_window_state(
+        &self,
+        _root: &Path,
+        state: &VaultWindowState,
+    ) -> Result<(), BackendError> {
+        *self.window_state.lock().unwrap() = state.clone();
         Ok(())
     }
 
@@ -371,6 +402,11 @@ impl UiBackend for MemoryBackend {
     }
 
     fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, BackendError> {
+        if self.watcher_disabled.load(Ordering::Relaxed) {
+            return Err(BackendError::Unsupported {
+                feature: "vault watcher",
+            });
+        }
         Ok(Arc::new(NoopFeed))
     }
 

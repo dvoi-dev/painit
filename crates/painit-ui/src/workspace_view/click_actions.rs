@@ -717,6 +717,7 @@ impl WorkspaceView {
             return false;
         }
         if self.flush_pending_edits(cx) {
+            self.flush_window_state_now(cx);
             self.close_popout_windows(cx);
             self.flush_index_cache_now();
             return true;

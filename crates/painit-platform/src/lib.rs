@@ -30,6 +30,7 @@ pub mod trash;
 pub mod update;
 pub mod vault_config;
 pub mod watcher;
+pub mod window_state;
 
 pub use clipboard::{
     ClipboardFormat, parse_uri_list, read_clipboard_files, read_clipboard_html, read_clipboard_text,
@@ -81,3 +82,6 @@ pub use vault_config::{
     write_zk_prefixer_config,
 };
 pub use watcher::{VaultWatcher, WatcherOptions};
+pub use window_state::{
+    WINDOW_STATE_DIRECTORY, load_window_state, save_window_state, window_state_path,
+};

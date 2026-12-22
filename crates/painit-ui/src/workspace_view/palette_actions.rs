@@ -335,6 +335,14 @@ impl WorkspaceView {
             CoreCommand::MergeFile => self.open_composer_merge(cx),
             CoreCommand::ExtractSelection => self.open_composer_extract_selection(cx),
             CoreCommand::ExtractHeading => self.open_composer_extract_heading(cx),
+            CoreCommand::ZoomIn => self.zoom_in(cx),
+            CoreCommand::ZoomOut => self.zoom_out(cx),
+            CoreCommand::ResetZoom => self.reset_zoom(cx),
+            CoreCommand::ReloadApp => self.reload_app(cx),
+            CoreCommand::ToggleAlwaysOnTop => {
+                self.status = "Run Toggle window always on top in a popout window".to_owned();
+                cx.notify();
+            }
             CoreCommand::Editor(command) => self.execute_editor_command(command, cx),
         }
     }

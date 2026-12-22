@@ -1,6 +1,6 @@
 use super::{
     ConflictKind, ConflictNotice, Context, EditorOptions, FONT_TEXT, NoteId, PopoutWindow,
-    SaveMode, SaveOutcome, WorkspaceView, remap_folder_note_id,
+    SaveMode, SaveOutcome, Tab, ViewMode, Workspace, WorkspaceView, remap_folder_note_id,
 };
 
 use crate::popout::{PopoutEditorConfig, PopoutInit, PopoutSaveOutcome, PopoutState};
@@ -79,6 +79,36 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
+        // Markdown notes open in a full workspace window with tabs and
+        // split panes. Non-Markdown views keep the single-note popout.
+        if super::window_actions::window_note_is_markdown(&note) {
+            let Some(title) = self.session.note_title(&note).map(ToOwned::to_owned) else {
+                self.status = "The note is no longer in the vault".to_owned();
+                cx.notify();
+                return;
+            };
+            let view = self
+                .session
+                .workspace()
+                .focused_tab()
+                .filter(|tab| tab.note() == &note)
+                .map(Tab::view)
+                .unwrap_or(ViewMode::Source);
+            let mut workspace = Workspace::new();
+            match workspace.open_note(note.clone(), title) {
+                Ok(tab_id) => {
+                    if let Some(tab) = workspace.tab_mut(tab_id) {
+                        tab.set_view(view);
+                    }
+                    self.session.ensure_draft(&note);
+                    self.spawn_workspace_window(workspace, None, cx);
+                    self.status = "Opened note in a new window".to_owned();
+                }
+                Err(error) => self.status = error.to_string(),
+            }
+            cx.notify();
+            return;
+        }
         self.prune_popouts(cx);
         if let Some(existing) = self
             .popouts

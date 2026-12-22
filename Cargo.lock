@@ -5193,21 +5193,28 @@ name = "painit-ui"
 version = "0.14.0"
 dependencies = [
  "ab_glyph",
+ "anyhow",
+ "futures",
  "gpui",
  "gpui_platform",
  "image",
  "indexmap",
  "jiff 0.2.46",
+ "objc2 0.6.5",
  "painit-core",
  "painit-rich",
+ "raw-window-handle",
  "rayon",
  "serde",
  "serde_json",
+ "smallvec",
  "tempfile",
  "thiserror 2.0.21",
  "tiny-skia",
  "tracing",
  "unicode-segmentation",
+ "windows 0.62.2",
+ "x11rb",
 ]
 
 [[package]]

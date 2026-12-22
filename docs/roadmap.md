@@ -41,12 +41,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 ## Windows & Workspace
 
-- Window zoom via `Ctrl+=`, `Ctrl+-`, `Ctrl+0`, persisted per vault
-- Always on top for popouts
-- Reload app without saving (`app:reload`)
-- Popout windows with full tabs and splits
-- Move tabs between windows
-- Restore popout floating geometry on launch
 - Drag a tab between groups or onto a group's edge to split
 - Tab menu: Close others, Close tabs after, Close all
 - Saved workspaces with a manage window

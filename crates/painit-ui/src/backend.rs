@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use painit_core::VaultWindowState;
 use painit_core::git::{FileDiff, GitCommit, GitStatus};
 use painit_core::settings::{
     AppConfig, AppearanceConfig, Bookmarks, CorePlugins, DailyNotesConfig, FileRecoveryConfig,
@@ -683,6 +684,29 @@ pub trait UiBackend: Send + Sync + 'static {
         &self,
         _root: &Path,
         _settings: &VaultSettings,
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    /// Loads the saved window state for the vault at `root`.
+    ///
+    /// The default returns the default state so headless test backends and
+    /// read-only compositions open windows at their normal zoom and placement.
+    fn load_window_state(&self, _root: &Path) -> VaultWindowState {
+        VaultWindowState::default()
+    }
+
+    /// Persists the window state for the vault at `root`.
+    ///
+    /// The default accepts the write without persisting anything.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the window state cannot be written.
+    fn save_window_state(
+        &self,
+        _root: &Path,
+        _state: &VaultWindowState,
     ) -> Result<(), BackendError> {
         Ok(())
     }

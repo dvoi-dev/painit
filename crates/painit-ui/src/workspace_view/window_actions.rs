@@ -12,7 +12,7 @@ use crate::popout::PopoutSaveOutcome;
 use crate::workspace_window::{
     DirtyFlag, WindowLayoutState, WindowMoveOutcome, WindowMoveTarget, WindowPaneState,
     WindowSwitcherRow, WindowTabCloseOutcome, WindowTabState, WindowTargetChoice,
-    WorkspaceWindowState,
+    WorkspaceWindowPlacement, WorkspaceWindowState,
 };
 
 impl WorkspaceView {
@@ -198,13 +198,22 @@ impl WorkspaceView {
         }
     }
 
-    fn spawn_workspace_window(&mut self, workspace: Workspace, cx: &mut Context<Self>) {
+    pub(super) fn spawn_workspace_window(
+        &mut self,
+        workspace: Workspace,
+        restored: Option<(Option<WindowGeometry>, bool, bool)>,
+        cx: &mut Context<Self>,
+    ) {
         let key = self.next_window_key;
         self.next_window_key = self.next_window_key.wrapping_add(1).max(1);
+        let (geometry, maximized, always_on_top) = restored.unwrap_or((None, false, false));
         self.workspace_windows.push(SecondaryWindow {
             key,
             workspace,
             handle: None,
+            geometry,
+            maximized,
+            always_on_top,
         });
         let Some(state) = self.window_state(key) else {
             return;
@@ -212,6 +221,12 @@ impl WorkspaceView {
         let config = self.secondary_editor_config();
         let vault_epoch = self.session.cache_key().vault_epoch;
         let workspace = cx.weak_entity();
+        let placement = WorkspaceWindowPlacement {
+            geometry,
+            maximized,
+            always_on_top,
+            zoom: self.zoom_level,
+        };
         cx.defer(move |cx| {
             crate::workspace_window::open_workspace_window(
                 cx,
@@ -220,8 +235,10 @@ impl WorkspaceView {
                 state,
                 config,
                 vault_epoch,
+                placement,
             );
         });
+        self.schedule_window_state_save(cx);
         cx.notify();
     }
 
@@ -232,7 +249,7 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        self.spawn_workspace_window(Workspace::new(), cx);
+        self.spawn_workspace_window(Workspace::new(), None, cx);
         self.status = "Opened a new window".to_owned();
         cx.notify();
     }
@@ -262,10 +279,26 @@ impl WorkspaceView {
             return Err(());
         };
         let config = self.secondary_editor_config();
-        let _ = handle.update(cx, |view, _window, cx| {
-            view.apply_state(state, cx);
-            view.apply_editor_config(config, cx);
-        });
+        let geometry = handle
+            .update(cx, |view, window, cx| {
+                view.apply_state(state, cx);
+                view.apply_editor_config(config, cx);
+                (
+                    crate::workspace_window::window_geometry(window),
+                    window.is_maximized(),
+                )
+            })
+            .ok();
+        if let Some(window) = self
+            .workspace_windows
+            .iter_mut()
+            .find(|window| window.key == key)
+            && let Some((geometry, maximized)) = geometry
+        {
+            window.geometry = Some(geometry);
+            window.maximized = maximized;
+        }
+        self.schedule_window_state_save(cx);
         cx.notify();
         Ok(())
     }
@@ -308,6 +341,7 @@ impl WorkspaceView {
                 self.session.forget_draft(&note);
             }
         }
+        self.schedule_window_state_save(cx);
         cx.notify();
     }
 
@@ -505,6 +539,7 @@ impl WorkspaceView {
             .activate_tab(tab)
             .map_err(|error| error.to_string())?;
         self.session.ensure_draft(note);
+        self.schedule_window_state_save(cx);
         cx.notify();
         Ok(())
     }
@@ -529,6 +564,7 @@ impl WorkspaceView {
         if let Some(note) = window.workspace.focused_tab().map(|tab| tab.note().clone()) {
             self.session.ensure_draft(&note);
         }
+        self.schedule_window_state_save(cx);
         cx.notify();
         Ok(())
     }
@@ -560,6 +596,7 @@ impl WorkspaceView {
             };
             tab.set_view(view);
         }
+        self.schedule_window_state_save(cx);
         cx.notify();
         Ok(())
     }
@@ -587,6 +624,7 @@ impl WorkspaceView {
         if let Some(note) = window.workspace.focused_tab().map(|tab| tab.note().clone()) {
             self.session.ensure_draft(&note);
         }
+        self.schedule_window_state_save(cx);
         cx.notify();
         Ok(())
     }
@@ -629,6 +667,7 @@ impl WorkspaceView {
                 if let Some(note) = &note {
                     self.session.ensure_draft(note);
                 }
+                self.schedule_window_state_save(cx);
                 cx.notify();
                 Ok(())
             }
@@ -685,6 +724,7 @@ impl WorkspaceView {
         if let Some(tab) = window.workspace.tab_mut(tab) {
             tab.set_view(default_view);
         }
+        self.schedule_window_state_save(cx);
         cx.notify();
         Ok(())
     }
@@ -855,6 +895,7 @@ impl WorkspaceView {
         };
         if empty {
             self.workspace_windows.remove(index);
+            self.schedule_window_state_save(cx);
             self.push_window_states(cx, None);
             cx.notify();
             return Ok(WindowTabCloseOutcome::Closed {
@@ -864,6 +905,7 @@ impl WorkspaceView {
         if !self.note_open_anywhere(&actual_note) {
             self.session.forget_draft(&actual_note);
         }
+        self.schedule_window_state_save(cx);
         self.push_window_states(cx, None);
         cx.notify();
         Ok(WindowTabCloseOutcome::Closed {
@@ -903,6 +945,7 @@ impl WorkspaceView {
         };
         if empty {
             self.workspace_windows.remove(index);
+            self.schedule_window_state_save(cx);
             self.push_window_states(cx, None);
             cx.notify();
             return Ok(true);
@@ -910,6 +953,7 @@ impl WorkspaceView {
         if !self.note_open_anywhere(&actual_note) {
             self.session.forget_draft(&actual_note);
         }
+        self.schedule_window_state_save(cx);
         self.push_window_states(cx, None);
         cx.notify();
         Ok(false)
@@ -1022,6 +1066,7 @@ impl WorkspaceView {
         if source_closed {
             self.workspace_windows.remove(source_index);
         }
+        self.schedule_window_state_save(cx);
         self.push_window_states(cx, Some(source_key));
         self.status = match target {
             WindowMoveTarget::Main => "Moved tab to the main window".to_owned(),
@@ -1074,7 +1119,7 @@ impl WorkspaceView {
         if source_closed {
             self.workspace_windows.remove(source_index);
         }
-        self.spawn_workspace_window(workspace, cx);
+        self.spawn_workspace_window(workspace, None, cx);
         self.push_window_states(cx, Some(source_key));
         self.status = "Moved tab to a new window".to_owned();
         cx.notify();
@@ -1130,7 +1175,7 @@ impl WorkspaceView {
             return;
         }
         self.session.ensure_draft(note);
-        self.spawn_workspace_window(workspace, cx);
+        self.spawn_workspace_window(workspace, None, cx);
         self.status = "Moved tab to a new window".to_owned();
         cx.notify();
     }
@@ -1184,6 +1229,7 @@ impl WorkspaceView {
             return;
         }
         self.session.ensure_draft(note);
+        self.schedule_window_state_save(cx);
         self.sync_workspace_windows_except(cx, None);
         self.status = "Moved tab to another window".to_owned();
         cx.notify();
@@ -1278,6 +1324,7 @@ impl WorkspaceView {
         if !remove_keys.is_empty() {
             self.workspace_windows
                 .retain(|window| !remove_keys.contains(&window.key));
+            self.schedule_window_state_save(cx);
         }
         for handle in close_handles {
             let _ = handle.update(cx, |_view, window, _cx| window.remove_window());
@@ -1449,6 +1496,6 @@ fn collect_layout_tabs<'a>(node: &'a WindowLayoutState, out: &mut Vec<&'a Window
     }
 }
 
-fn window_note_is_markdown(note: &NoteId) -> bool {
+pub(super) fn window_note_is_markdown(note: &NoteId) -> bool {
     !is_graph_view_note(note) && external_kind(std::path::Path::new(note.as_str())).is_none()
 }

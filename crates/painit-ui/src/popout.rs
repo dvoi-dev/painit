@@ -23,7 +23,8 @@ use crate::theme::{
     TAB_HEIGHT, Theme,
 };
 use crate::workspace_view::{
-    CloseTab, EditorCommandAction, EditorOptions, SaveNote, WorkspaceView,
+    ActualSize, CloseTab, EditorCommandAction, EditorOptions, SaveNote, ToggleAlwaysOnTop,
+    WorkspaceView, ZoomIn, ZoomOut,
 };
 
 /// The inner size a popout opens at, in logical pixels.
@@ -744,6 +745,42 @@ impl PopoutView {
         self.close_from_user(window, cx);
     }
 
+    fn zoom_in_action(&mut self, _: &ZoomIn, _window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.workspace.update(cx, WorkspaceView::zoom_in);
+    }
+
+    fn zoom_out_action(&mut self, _: &ZoomOut, _window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.workspace.update(cx, WorkspaceView::zoom_out);
+    }
+
+    fn actual_size_action(&mut self, _: &ActualSize, _window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.workspace.update(cx, WorkspaceView::reset_zoom);
+    }
+
+    fn toggle_always_on_top_action(
+        &mut self,
+        _: &ToggleAlwaysOnTop,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on = !crate::zoom::always_on_top(window);
+        let _applied = crate::zoom::set_always_on_top(window, crate::zoom::OnTop::from(on));
+        self.focus_editor(window, cx);
+        cx.notify();
+    }
+
+    fn toggle_always_on_top_clicked(
+        &mut self,
+        _event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on = !crate::zoom::always_on_top(window);
+        let _applied = crate::zoom::set_always_on_top(window, crate::zoom::OnTop::from(on));
+        self.focus_editor(window, cx);
+        cx.notify();
+    }
+
     fn popout_button(
         &self,
         id: &'static str,
@@ -942,6 +979,7 @@ impl gpui::Render for PopoutView {
         let dirty = self.model.dirty().is_modified();
         let status = self.model.status().to_owned();
         let prompt_open = self.model.prompt_open();
+        let always_on_top = crate::zoom::always_on_top(window);
 
         let mut header = div()
             .h(px(TAB_HEIGHT))
@@ -983,6 +1021,23 @@ impl gpui::Render for PopoutView {
         }
         header = header.child(
             div()
+                .id("popout-always-on-top")
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(RADIUS_S))
+                .cursor_pointer()
+                .text_size(px(FONT_UI_SMALLER))
+                .text_color(if always_on_top {
+                    theme.primary
+                } else {
+                    theme.muted
+                })
+                .hover(|style| style.bg(theme.hover))
+                .on_click(cx.listener(Self::toggle_always_on_top_clicked))
+                .child("Always on top"),
+        );
+        header = header.child(
+            div()
                 .id("popout-close")
                 .px_2()
                 .py(px(2.0))
@@ -1001,6 +1056,10 @@ impl gpui::Render for PopoutView {
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(Self::save_action))
             .on_action(cx.listener(Self::close_action))
+            .on_action(cx.listener(Self::zoom_in_action))
+            .on_action(cx.listener(Self::zoom_out_action))
+            .on_action(cx.listener(Self::actual_size_action))
+            .on_action(cx.listener(Self::toggle_always_on_top_action))
             .on_action(cx.listener(Self::editor_command_action))
             .on_drop(cx.listener(Self::on_external_paths_drop))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_editor_click))

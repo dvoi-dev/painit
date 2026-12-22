@@ -24,9 +24,10 @@ use painit_core::suggest::{
     Vault as SuggestVault,
 };
 use painit_core::{
-    Backlink, CaseSensitivity, CommandId, DeclarativeUiNode, FullTextQuery, NoteId, NotePath, Pane,
-    PaneId, PaneNode, PluginId, ResyncRequirement, SearchField, SearchResult, SplitAxis, Tab,
-    TabDirection, TabId, UiEvent, UiPanel, VaultChangeBatch, ViewMode, Workspace,
+    Backlink, CaseSensitivity, CommandId, DeclarativeUiNode, FloatingWindowState, FullTextQuery,
+    NoteId, NotePath, Pane, PaneId, PaneNode, PluginId, ResyncRequirement, SearchField,
+    SearchResult, SplitAxis, Tab, TabDirection, TabId, UiEvent, UiPanel, VaultChangeBatch,
+    VaultWindowState, ViewMode, WindowGeometry, Workspace,
 };
 use serde_json::{Value, json};
 
@@ -53,6 +54,7 @@ use crate::theme::{
     LINE_HEIGHT_NORMAL, RADIUS_L, RADIUS_M, RADIUS_S, RAIL_WIDTH, ROW_GAP, ROW_HEIGHT,
     SIDEBAR_WIDTH, SUBHEADER_HEIGHT, TAB_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TREE_INDENT, Theme,
 };
+use crate::zoom;
 
 mod attachments;
 mod autosave;
@@ -86,6 +88,7 @@ mod tab_actions;
 mod update_actions;
 mod vault_actions;
 mod window_actions;
+mod window_commands;
 
 #[cfg(test)]
 mod tests;
@@ -188,6 +191,11 @@ actions!(
         EncryptCurrentNote,
         EncryptFolder,
         ShowEncryptedFiles,
+        ZoomIn,
+        ZoomOut,
+        ActualSize,
+        ReloadApp,
+        ToggleAlwaysOnTop,
     ]
 );
 
@@ -1147,6 +1155,11 @@ enum CoreCommand {
     MergeFile,
     ExtractSelection,
     ExtractHeading,
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
+    ReloadApp,
+    ToggleAlwaysOnTop,
     Editor(EditorCommand),
 }
 
@@ -1237,6 +1250,11 @@ fn core_command_for(command: &str) -> Option<CoreCommand> {
         "note-composer:merge-file" => CoreCommand::MergeFile,
         "note-composer:split-file" => CoreCommand::ExtractSelection,
         "note-composer:extract-heading" => CoreCommand::ExtractHeading,
+        "window:zoom-in" => CoreCommand::ZoomIn,
+        "window:zoom-out" => CoreCommand::ZoomOut,
+        "window:reset-zoom" => CoreCommand::ResetZoom,
+        "app:reload" => CoreCommand::ReloadApp,
+        "window:toggle-always-on-top" => CoreCommand::ToggleAlwaysOnTop,
         _ => return editor_command_for(command).map(CoreCommand::Editor),
     })
 }
@@ -1528,6 +1546,14 @@ pub struct WorkspaceView {
     cache_flush_task: Option<Task<()>>,
     last_flushed_cache_key: Option<IndexCacheKey>,
     resync_state: ResyncState,
+    /// Resolved main window handle for zoom changes after the first frame.
+    main_window: Option<gpui::AnyWindowHandle>,
+    /// Vault window zoom level; `0.0` is 100%.
+    zoom_level: f32,
+    /// Debounced writer for the per-vault window state file.
+    window_state_save_task: Option<Task<()>>,
+    /// Layout and floating windows preserved across `app:reload`.
+    pending_reload: Option<PendingReload>,
     text_scale: f32,
     left_sidebar_width: f32,
     right_sidebar_width: f32,
@@ -1604,11 +1630,59 @@ struct GraphTabView {
     _subscription: Subscription,
 }
 
+/// Main-window state kept across `app:reload` while vault data is reread.
+struct PendingReload {
+    layout: Value,
+    stacked_tabs: bool,
+    pinned: Vec<String>,
+    left_visible: bool,
+    right_visible: bool,
+    sidebar_tab: SidebarTab,
+    search_query: String,
+    search_folder: Option<String>,
+    search_sort: SearchSortOrder,
+    note_pane: NotePane,
+    floating: Vec<FloatingWindowState>,
+    zoom: f32,
+}
+
+/// Explicit on/off flag passed across window-management APIs.
+///
+/// The workspace lints reject `bool` function parameters, so two-state
+/// window properties use this enum instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowFlag {
+    /// The property is off.
+    Off,
+    /// The property is on.
+    On,
+}
+
+impl WindowFlag {
+    /// Returns whether the flag is on.
+    #[must_use]
+    pub(crate) const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+}
+
+impl From<bool> for WindowFlag {
+    fn from(on: bool) -> Self {
+        if on { Self::On } else { Self::Off }
+    }
+}
+
 /// One secondary workspace window with its own tabs and split panes.
 struct SecondaryWindow {
     key: u64,
     workspace: Workspace,
     handle: Option<gpui::WindowHandle<crate::workspace_window::WorkspaceWindowView>>,
+    /// Last observed desktop geometry, saved for the next launch.
+    geometry: Option<WindowGeometry>,
+    /// Whether the window was maximized.
+    maximized: bool,
+    /// Whether the window stays above other windows.
+    always_on_top: bool,
 }
 
 /// The `app.json` editor options applied to the shared note editor.
@@ -1922,6 +1996,10 @@ impl WorkspaceView {
             cache_flush_task: None,
             last_flushed_cache_key: None,
             resync_state: ResyncState::Idle,
+            main_window: None,
+            zoom_level: 0.0,
+            window_state_save_task: None,
+            pending_reload: None,
             text_scale: 1.0,
             left_sidebar_width: SIDEBAR_WIDTH,
             right_sidebar_width: SIDEBAR_WIDTH,
@@ -2286,6 +2364,11 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::extract_heading_action))
             .on_action(cx.listener(Self::editor_command_action))
             .on_action(cx.listener(Self::core_command_action))
+            .on_action(cx.listener(Self::zoom_in_action))
+            .on_action(cx.listener(Self::zoom_out_action))
+            .on_action(cx.listener(Self::actual_size_action))
+            .on_action(cx.listener(Self::reload_app_action))
+            .on_action(cx.listener(Self::toggle_always_on_top_action))
             .on_action(cx.listener(Self::toggle_plugins))
             .on_action(cx.listener(Self::conflict_reload_action))
             .on_action(cx.listener(Self::conflict_keep_local_action))
