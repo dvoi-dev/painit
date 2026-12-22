@@ -7,8 +7,8 @@
 )]
 
 use super::options::{
-    Axis, CardLabels, Hover, ModDrag, Modifier, Options, WheelBehavior, drag_correction, guides,
-    snap_resize, snap_targets,
+    Axis, CanvasConfig, CardLabels, Hover, ModDrag, Modifier, Options, SnapTarget, WheelBehavior,
+    drag_correction, guides, snap_resize, snap_targets,
 };
 use super::{
     ARROW, ARROW_WIDTH, Color, EDGE_INSET, EdgePath, GRID, HANDLE, Handle, MIN_NODE, Point, Rect,
@@ -930,6 +930,48 @@ fn card_names_follow_show_card_names() {
     assert!(options.shows_card_label(Hover::Over));
     options.card_labels = CardLabels::Never;
     assert!(!options.shows_card_label(Hover::Over));
+}
+
+#[test]
+fn canvas_config_writes_obsidians_keys_and_keeps_unknown_ones() {
+    let first = CanvasConfig::default()
+        .toggled(SnapTarget::Grid)
+        .with_snap_keys();
+    assert_eq!(
+        serde_json::to_string_pretty(&first).expect("serialized"),
+        "{\n  \"snapToObjects\": true,\n  \"snapToGrid\": false\n}"
+    );
+    let objects = first
+        .toggled(SnapTarget::Objects)
+        .with_wheel_behavior(WheelBehavior::Zoom)
+        .with_zoom_breakpoint(0.5);
+    assert_eq!(
+        serde_json::to_string(&objects).expect("serialized"),
+        r#"{"snapToObjects":false,"snapToGrid":false,"defaultWheelBehavior":"zoom","zoomBreakpoint":0.5}"#
+    );
+    let held: CanvasConfig = serde_json::from_str(
+        r#"{"zoomBreakpoint":0.5,"someFutureKey":{"a":[1]},"snapToObjects":true}"#,
+    )
+    .expect("config");
+    let next = held.toggled(SnapTarget::Grid).with_snap_keys();
+    let next_json: serde_json::Value =
+        serde_json::from_str(&serde_json::to_string(&next).expect("serialized"))
+            .expect("valid JSON");
+    assert_eq!(
+        next_json,
+        serde_json::json!({
+            "zoomBreakpoint": 0.5,
+            "someFutureKey": {"a": [1]},
+            "snapToObjects": true,
+            "snapToGrid": false
+        })
+    );
+    assert_eq!(Options::from_config(&next).zoom_breakpoint, 0.5);
+    assert_eq!(
+        serde_json::to_string(&CanvasConfig::default().with_zoom_breakpoint(2.0))
+            .expect("serialized"),
+        r#"{"zoomBreakpoint":2}"#
+    );
 }
 
 const B: Rect = Rect::new(400.0, 0.0, 200.0, 100.0);

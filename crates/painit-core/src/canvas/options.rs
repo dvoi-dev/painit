@@ -6,7 +6,8 @@
 //! `.painit/canvas.json` can be read directly. Every option takes effect at
 //! once in an open canvas, no reopening.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::settings::{Canvas, NodeType};
 
@@ -24,6 +25,17 @@ pub enum WheelBehavior {
     Pan,
     /// A plain wheel zooms and Ctrl (or Cmd) pans.
     Zoom,
+}
+
+impl WheelBehavior {
+    /// The string `defaultWheelBehavior` carries in `canvas.json`.
+    #[must_use]
+    pub const fn file_value(self) -> &'static str {
+        match self {
+            Self::Pan => "pan",
+            Self::Zoom => "zoom",
+        }
+    }
 }
 
 /// "Default Ctrl + Drag behavior": what a Ctrl+drag on the background does
@@ -103,21 +115,100 @@ impl Axis {
 /// The keys of a vault's `.painit/canvas.json` that the view reads.
 ///
 /// Unknown keys are ignored and absent keys take Obsidian's defaults.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CanvasConfig {
-    /// `snapToGrid`.
-    pub snap_to_grid: Option<bool>,
     /// `snapToObjects`.
+    #[serde(rename = "snapToObjects", skip_serializing_if = "Option::is_none")]
     pub snap_to_objects: Option<bool>,
+    /// `snapToGrid`.
+    #[serde(rename = "snapToGrid", skip_serializing_if = "Option::is_none")]
+    pub snap_to_grid: Option<bool>,
     /// `defaultWheelBehavior`.
+    #[serde(
+        rename = "defaultWheelBehavior",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub default_wheel_behavior: Option<String>,
     /// `defaultModDragBehavior`.
+    #[serde(
+        rename = "defaultModDragBehavior",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub default_mod_drag_behavior: Option<String>,
     /// `cardLabelVisibility`.
+    #[serde(
+        rename = "cardLabelVisibility",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub card_label_visibility: Option<String>,
     /// `zoomBreakpoint`.
-    pub zoom_breakpoint: Option<serde_json::Value>,
+    #[serde(rename = "zoomBreakpoint", skip_serializing_if = "Option::is_none")]
+    pub zoom_breakpoint: Option<Value>,
+    /// Keys this crate does not model, kept when the file is written again.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl CanvasConfig {
+    /// The file as Obsidian writes it: both snap keys are present, `true`
+    /// unless they were turned off.
+    #[must_use]
+    pub fn with_snap_keys(mut self) -> Self {
+        self.snap_to_objects.get_or_insert(true);
+        self.snap_to_grid.get_or_insert(true);
+        self
+    }
+
+    /// Returns the config with one snap setting flipped, keeping every other
+    /// key.
+    #[must_use]
+    pub fn toggled(&self, target: SnapTarget) -> Self {
+        let options = Options::from_config(self);
+        let mut next = self.clone();
+        match target {
+            SnapTarget::Grid => next.snap_to_grid = Some(!options.snap_to_grid),
+            SnapTarget::Objects => next.snap_to_objects = Some(!options.snap_to_objects),
+        }
+        next
+    }
+
+    /// Returns the config with `defaultWheelBehavior` set.
+    #[must_use]
+    pub fn with_wheel_behavior(mut self, wheel: WheelBehavior) -> Self {
+        self.default_wheel_behavior = Some(wheel.file_value().to_owned());
+        self
+    }
+
+    /// Returns the config with `zoomBreakpoint` set as the number Obsidian
+    /// writes (`0`, not `0.0`, when the value is whole).
+    #[must_use]
+    pub fn with_zoom_breakpoint(mut self, breakpoint: f64) -> Self {
+        self.zoom_breakpoint = js_number(breakpoint);
+        self
+    }
+}
+
+/// Which snap setting a quick toggle flips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapTarget {
+    /// `snapToGrid`.
+    Grid,
+    /// `snapToObjects`.
+    Objects,
+}
+
+/// A finite number as the JSON Obsidian writes, with whole numbers written
+/// without a decimal point.
+fn js_number(value: f64) -> Option<Value> {
+    if !value.is_finite() {
+        return None;
+    }
+    value
+        .to_string()
+        .parse::<serde_json::Number>()
+        .ok()
+        .map(Value::Number)
 }
 
 /// The options the view reads, with Obsidian's defaults for absent keys and
@@ -172,7 +263,7 @@ impl Options {
             zoom_breakpoint: config
                 .zoom_breakpoint
                 .as_ref()
-                .and_then(serde_json::Value::as_f64)
+                .and_then(Value::as_f64)
                 .filter(|value| value.is_finite())
                 .unwrap_or(0.0),
         }

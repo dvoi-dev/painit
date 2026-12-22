@@ -501,6 +501,25 @@ impl WorkspaceView {
         }
     }
 
+    /// `canvas:export-as-image`: writes the active canvas as a PNG beside it.
+    pub(super) fn export_active_canvas(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.session.active_note().cloned() else {
+            self.status = "Open a canvas to export it".to_owned();
+            cx.notify();
+            return;
+        };
+        let Some(view) = self.canvas_views.get(&note).cloned() else {
+            self.status = "Open a canvas to export it".to_owned();
+            cx.notify();
+            return;
+        };
+        self.status = match view.update(cx, crate::canvas_view::CanvasView::export_image) {
+            Ok(path) => format!("Exported {}", path.display()),
+            Err(error) => error,
+        };
+        cx.notify();
+    }
+
     pub(super) fn set_note_tabs_dirty(&mut self, note: &NoteId, change: TabDirty) {
         let tab_ids = self.session.workspace().find_tabs_by_note(note);
         for tab in tab_ids {

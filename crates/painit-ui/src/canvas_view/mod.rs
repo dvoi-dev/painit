@@ -30,12 +30,14 @@ use gpui::{
 };
 
 use painit_core::canvas::minimap::Minimap;
-use painit_core::canvas::options::{self as canvas_options, Options};
+use painit_core::canvas::options::{
+    self as canvas_options, CanvasConfig, Hover, Options, SnapTarget, WheelBehavior,
+};
 use painit_core::canvas::{
     ARROW, CARD_RADIUS, Color, EDGE_TOLERANCE, EDGE_WIDTH, GRID, HANDLE, Handle, MIN_NODE, NUDGE,
-    NUDGE_LARGE, Point, Rect, Scene, Selection, Viewport, WHEEL_ZOOM, ZOOM_THRESHOLD, anchor,
-    arrow_head, edge_path, edge_stub, facing_side, hit_edge, hit_handle, hit_node, nodes_in,
-    side_normal, visible_nodes,
+    NUDGE_LARGE, Point, Rect, Scene, Selection, Viewport, WHEEL_ZOOM, anchor, arrow_head,
+    edge_path, edge_stub, facing_side, hit_edge, hit_handle, hit_node, nodes_in, side_normal,
+    visible_nodes,
 };
 use painit_core::frontmatter::split_document;
 use painit_core::settings::{Canvas, Edge, Node, NodeType, Side};
@@ -44,10 +46,12 @@ use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
 use crate::theme::{FONT_UI_SMALL, LINE_HEIGHT_NORMAL, RADIUS_L, RADIUS_M, RADIUS_S, Theme};
 
 pub mod embed;
+mod export;
 mod interaction;
 mod paint;
 mod render;
 mod state;
+mod store;
 mod ui;
 
 #[cfg(test)]
@@ -83,7 +87,13 @@ const MINIMAP_MARGIN: f32 = 12.0;
 const CONTROL_BUTTON: f32 = 30.0;
 const CONTROL_MARGIN: f32 = 10.0;
 const CONTROL_GAP: f32 = 2.0;
+/// The `zoomBreakpoint` slider's range and step, as Obsidian's Canvas tab.
+const ZOOM_BREAKPOINT_MIN: f64 = -0.7;
+const ZOOM_BREAKPOINT_MAX: f64 = 2.39;
+const ZOOM_BREAKPOINT_STEP: f64 = 0.1;
+
 pub(crate) use embed::{EMBED_MAX_HEIGHT, EMBED_PADDING, minimap_element as embed_minimap};
+use store::CanvasStore;
 
 /// What the view tells the workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,12 +194,21 @@ pub struct CanvasView {
     guides: Vec<canvas_options::Guide>,
     label_hits: Vec<(String, Bounds<Pixels>)>,
     previews: HashMap<String, Preview>,
+    /// The vault's `.painit/canvas.json` settings.
+    config: CanvasConfig,
+    store: CanvasStore,
+    /// Read-only is per view and never written to disk.
+    read_only: bool,
+    settings_open: bool,
+    palette_open: bool,
 }
 
 /// The text a file card shows under its name.
 #[derive(Debug, Clone)]
 struct Preview {
     lines: Vec<String>,
+    /// The picture of an embedded `.canvas` file card, when it has one.
+    minimap: Option<Minimap>,
 }
 
 impl EventEmitter<CanvasEvent> for CanvasView {}
@@ -230,8 +249,24 @@ fn load_preview(root: &Path, file: &str, subpath: Option<&str>) -> Preview {
     } else {
         root.join(file)
     };
+    if Path::new(file)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("canvas"))
+    {
+        let minimap = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| parse_canvas(&text).ok())
+            .and_then(|canvas| Minimap::of(&canvas));
+        return Preview {
+            lines: Vec::new(),
+            minimap,
+        };
+    }
     let Ok(source) = std::fs::read_to_string(&path) else {
-        return Preview { lines: Vec::new() };
+        return Preview {
+            lines: Vec::new(),
+            minimap: None,
+        };
     };
     let split = split_document(&source);
     let raw: Vec<&str> = split.body.lines().collect();
@@ -266,7 +301,10 @@ fn load_preview(root: &Path, file: &str, subpath: Option<&str>) -> Preview {
         lines.remove(0);
     }
     lines.truncate(40);
-    Preview { lines }
+    Preview {
+        lines,
+        minimap: None,
+    }
 }
 
 fn clean_preview_line(line: &str) -> String {

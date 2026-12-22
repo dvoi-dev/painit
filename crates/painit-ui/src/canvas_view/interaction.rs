@@ -47,11 +47,11 @@ impl CanvasView {
             return;
         }
         let shift = event.modifiers.shift;
-        if let Some((from, side)) = self.connector_at(local) {
+        if let Some((from, side)) = self.connector_at(local).filter(|_| self.editable()) {
             self.drag = Some(Drag::Connect { from, side, to: at });
             return;
         }
-        if let Some((id, handle, origin)) = self.handle_at(local) {
+        if let Some((id, handle, origin)) = self.handle_at(local).filter(|_| self.editable()) {
             self.scene.begin();
             self.drag = Some(Drag::Resize {
                 id,
@@ -84,7 +84,7 @@ impl CanvasView {
         }
         if let Some(index) = hit_node(&self.scene.canvas, at) {
             let id = self.scene.canvas.nodes[index].id.clone();
-            if event.click_count == 2 {
+            if event.click_count == 2 && self.editable() {
                 match self.scene.canvas.nodes[index].kind {
                     NodeType::Text => {
                         self.begin_edit(&id, cx);
@@ -109,13 +109,17 @@ impl CanvasView {
             } else if !self.scene.selection.has_node(&id) {
                 self.scene.selection = Selection::only_node(&id);
             }
-            self.scene.begin();
-            self.drag = Some(Drag::Move {
-                press: at,
-                applied: Point::default(),
-                primary: id,
-                moved: false,
-            });
+            if self.editable() {
+                self.scene.begin();
+                self.drag = Some(Drag::Move {
+                    press: at,
+                    applied: Point::default(),
+                    primary: id,
+                    moved: false,
+                });
+            } else {
+                cx.notify();
+            }
             return;
         }
         if let Some(index) = hit_edge(&self.scene.canvas, at, EDGE_TOLERANCE / self.scale()) {
@@ -127,11 +131,11 @@ impl CanvasView {
             }
             return;
         }
-        if event.modifiers.secondary(cx) {
+        if event.modifiers.secondary(cx) && self.editable() {
             self.drag = Some(Drag::Create { start: at, end: at });
             return;
         }
-        if event.click_count == 2 {
+        if event.click_count == 2 && self.editable() {
             let (width, height) = painit_core::canvas::DEFAULT_CARD;
             let id = self.add_text_at(
                 Point::new((at.x - width / 2.0).round(), (at.y - height / 2.0).round()),
@@ -201,7 +205,7 @@ impl CanvasView {
                 self.scene
                     .move_selection(total.x - applied.x, total.y - applied.y);
                 let mut applied = total;
-                let mut options = Self::options();
+                let mut options = self.options();
                 if event.modifiers.alt {
                     options = options.without_snapping();
                 }
@@ -256,11 +260,24 @@ impl CanvasView {
             } => {
                 let total = Point::new(at.x - press.x, at.y - press.y);
                 let target = handle.resize(&origin, total.x, total.y, MIN_NODE);
-                if let Some(node) = self.scene.node(&id) {
-                    let now = Rect::of(node);
-                    self.scene.set_node_rect(&id, target);
-                    let _ = now;
+                let mut options = self.options();
+                if event.modifiers.alt {
+                    options = options.without_snapping();
                 }
+                let moving = self.scene.node_index(&id).map(|index| [index]);
+                let others = moving.map_or_else(Vec::new, |moving| {
+                    canvas_options::snap_targets(&self.scene.canvas, &moving)
+                });
+                let tolerance = canvas_options::SNAP_DISTANCE / self.scale();
+                let target = canvas_options::snap_resize(
+                    &options, handle, &origin, &target, &others, tolerance, MIN_NODE,
+                );
+                self.scene.set_node_rect(&id, target);
+                self.guides = if options.snap_to_objects {
+                    canvas_options::guides(&[target], &others)
+                } else {
+                    Vec::new()
+                };
             }
             Drag::Connect { from, side, .. } => {
                 self.drag = Some(Drag::Connect { from, side, to: at });
@@ -362,7 +379,7 @@ impl CanvasView {
         } else {
             canvas_options::Modifier::Plain
         };
-        if Self::options().wheel_zooms(modifier) {
+        if self.options().wheel_zooms(modifier) {
             self.viewport
                 .zoom_at(dy * WHEEL_ZOOM, self.local(event.position), self.size());
         } else {
@@ -401,10 +418,10 @@ impl CanvasView {
                 self.scene.select_all();
                 cx.notify();
             }
-            ("d", true, _) => self.duplicate(cx),
-            ("g", true, _) => self.group_selection(cx),
+            ("d", true, _) if self.editable() => self.duplicate(cx),
+            ("g", true, _) if self.editable() => self.group_selection(cx),
             ("c", true, _) => self.copy_selection(cx),
-            ("v", true, _) => self.paste_clipboard(cx),
+            ("v", true, _) if self.editable() => self.paste_clipboard(cx),
             ("=", true, _) => self.zoom_in(cx),
             ("-", true, _) => self.zoom_out(cx),
             ("0", true, _) => self.reset_zoom(cx),
@@ -412,10 +429,13 @@ impl CanvasView {
             ("2", false, true) => self.zoom_to_selection(cx),
             ("escape", false, _) => {
                 self.scene.selection.clear();
+                self.settings_open = false;
+                self.palette_open = false;
+                self.close_editor(cx);
                 cx.notify();
             }
-            ("delete" | "backspace", false, _) => self.delete_selection(cx),
-            ("enter", false, _) => {
+            ("delete" | "backspace", false, _) if self.editable() => self.delete_selection(cx),
+            ("enter", false, _) if self.editable() => {
                 if let Some(id) = self.scene.selection.nodes.first().cloned() {
                     match self.scene.node(&id).map(|node| node.kind) {
                         Some(NodeType::Text) => self.begin_edit(&id, cx),
@@ -424,10 +444,18 @@ impl CanvasView {
                     }
                 }
             }
-            ("left", false, _) => self.nudge(if shift { -NUDGE_LARGE } else { -NUDGE }, 0.0, cx),
-            ("right", false, _) => self.nudge(if shift { NUDGE_LARGE } else { NUDGE }, 0.0, cx),
-            ("up", false, _) => self.nudge(0.0, if shift { -NUDGE_LARGE } else { -NUDGE }, cx),
-            ("down", false, _) => self.nudge(0.0, if shift { NUDGE_LARGE } else { NUDGE }, cx),
+            ("left", false, _) if self.editable() => {
+                self.nudge(if shift { -NUDGE_LARGE } else { -NUDGE }, 0.0, cx);
+            }
+            ("right", false, _) if self.editable() => {
+                self.nudge(if shift { NUDGE_LARGE } else { NUDGE }, 0.0, cx);
+            }
+            ("up", false, _) if self.editable() => {
+                self.nudge(0.0, if shift { -NUDGE_LARGE } else { -NUDGE }, cx);
+            }
+            ("down", false, _) if self.editable() => {
+                self.nudge(0.0, if shift { NUDGE_LARGE } else { NUDGE }, cx);
+            }
             ("space", false, _) => {
                 self.space_held = true;
                 cx.notify();

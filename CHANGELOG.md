@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The command palette's **Download attachments for current file** (`editor:download-attachments`) downloads remote images and linked attachments into the vault and rewrites the note's links ([editing](docs/user/editing.md#images-and-attachments)).
 - The Outline pane header has **Collapse all** and **Expand all** buttons that fold or unfold every heading section in the editor, leaving list folds untouched ([user guide](docs/user/search-and-commands.md#sidebar-panes)).
 - Live Preview pipe tables stay rendered as tables while you edit them: click a cell or navigate with `Tab`, the arrow keys, `Home`/`End`, and `Enter` to edit cell text in place instead of the Markdown pipe source, while typing a `|`, pasting multi-line text, and deleting at cell edges keep the table intact ([editing](docs/user/editing.md#live-preview)).
+- Canvas has a **Settings** popover for mouse wheel behavior, the zoom threshold, snapping, and a per-view **Read-only** mode, stored in `.painit/canvas.json`; selected cards and edges can be given one of Obsidian's six colours, `.canvas` file cards show their canvas as a minimap, and **Canvas: Export as image** (`canvas:export-as-image`) writes the full canvas as a PNG beside the file ([canvas](docs/user/canvas.md)).
 
 ## [0.14.0] - 2026-12-22
 

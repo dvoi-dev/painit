@@ -55,10 +55,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 ## Canvas & Bases
 
-- Canvas export as image (`canvas:export-as-image`)
-- Canvas view settings (wheel behavior, zoom thresholds, snapping, read-only)
-- Canvas card and link color editing
-- Canvas embed minimap
 - Bases range selection (Shift+arrows, Shift+click, Ctrl+A)
 - Bases copy and paste ranges as TSV (Ctrl+C/V)
 - Bases Delete clears a range

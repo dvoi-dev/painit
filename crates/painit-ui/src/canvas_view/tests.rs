@@ -55,3 +55,104 @@ fn text_wraps_on_words_and_keeps_blank_lines() {
     assert_eq!(wrap_text("one two three", 7), ["one two", "three"]);
     assert_eq!(wrap_text("a\n\nb", 4), ["a", "", "b"]);
 }
+
+#[test]
+fn a_canvas_file_card_loads_its_minimap_instead_of_lines() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(
+        dir.path().join("Child.canvas"),
+        r#"{"nodes":[{"id":"a","type":"text","x":0,"y":0,"width":200,"height":100,"text":"A"}],"edges":[]}"#,
+    )
+    .expect("child canvas");
+    let preview = load_preview(dir.path(), "Child.canvas", None);
+    assert!(preview.minimap.is_some());
+    assert_eq!(preview.lines, Vec::<String>::new());
+}
+
+#[gpui::test]
+fn canvas_settings_persist_and_read_only_blocks_edits(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    use painit_core::canvas::options::{SnapTarget, WheelBehavior};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("Board.canvas");
+    std::fs::write(
+        &path,
+        r#"{"nodes":[{"id":"a","type":"text","x":0,"y":0,"width":200,"height":100,"text":"A"}],"edges":[]}"#,
+    )
+    .expect("canvas file");
+    let view = cx.new(|cx| super::CanvasView::new(cx, path.clone(), dir.path().to_path_buf()));
+    view.update(cx, |view, cx| {
+        view.set_wheel_behavior(WheelBehavior::Zoom, cx);
+        view.toggle_snap(SnapTarget::Grid, cx);
+        view.step_zoom_breakpoint(1.0, cx);
+    });
+    let config = std::fs::read_to_string(dir.path().join(".painit/canvas.json"))
+        .expect("canvas.json written");
+    assert!(
+        config.contains("\"defaultWheelBehavior\": \"zoom\""),
+        "{config}"
+    );
+    assert!(config.contains("\"snapToGrid\": false"), "{config}");
+    assert!(config.contains("\"snapToObjects\": true"), "{config}");
+    assert!(config.contains("\"zoomBreakpoint\": 0.1"), "{config}");
+
+    let reopened = cx.new(|cx| super::CanvasView::new(cx, path.clone(), dir.path().to_path_buf()));
+    reopened.read_with(cx, |view, _| {
+        let options = view.options();
+        assert_eq!(options.wheel, WheelBehavior::Zoom);
+        assert!(!options.snap_to_grid);
+        assert_eq!(options.zoom_breakpoint, 0.1);
+        assert!(!view.read_only);
+    });
+
+    view.update(cx, |view, cx| {
+        view.scene.selection = painit_core::canvas::Selection::only_node("a");
+        view.toggle_read_only(cx);
+        view.delete_selection(cx);
+        let _ = view.add_text_at(painit_core::canvas::Point::new(50.0, 50.0), "B", cx);
+        view.set_selection_color(painit_core::canvas::Color::Preset(4), cx);
+    });
+    view.read_with(cx, |view, _| {
+        assert!(view.read_only);
+        assert_eq!(view.scene.canvas.nodes.len(), 1);
+        assert_eq!(view.scene.canvas.nodes[0].color, None);
+    });
+
+    view.update(cx, |view, cx| {
+        view.toggle_read_only(cx);
+        view.scene.selection = painit_core::canvas::Selection::only_node("a");
+        view.set_selection_color(painit_core::canvas::Color::Preset(4), cx);
+    });
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.scene.canvas.nodes[0].color.as_deref(), Some("4"));
+    });
+}
+
+#[gpui::test]
+fn exporting_a_canvas_writes_a_png_beside_it(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("Board.canvas");
+    std::fs::write(
+        &path,
+        r#"{"nodes":[{"id":"a","type":"text","x":0,"y":0,"width":200,"height":100,"text":"Hello"}],"edges":[]}"#,
+    )
+    .expect("canvas file");
+    let view = cx.new(|cx| super::CanvasView::new(cx, path.clone(), dir.path().to_path_buf()));
+    view.update(cx, |view, cx| {
+        view.export_image(cx).expect("exported image");
+    });
+    let png = dir.path().join("Board.png");
+    let bytes = std::fs::read(&png).expect("PNG written");
+    assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']));
+    let image = image::load_from_memory(&bytes).expect("PNG decodes");
+    assert_eq!((image.width(), image.height()), (400, 300));
+    let rgba = image.to_rgba8();
+    let background = *rgba.get_pixel(0, 0);
+    assert!(
+        rgba.pixels().any(|pixel| *pixel != background),
+        "the exported canvas draws its card and grid"
+    );
+}

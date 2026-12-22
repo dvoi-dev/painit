@@ -54,6 +54,12 @@ impl WorkspaceView {
             self.open_external(PathBuf::from(full), cx);
             return;
         }
+        if crate::canvas_view::handles(std::path::Path::new(target))
+            || crate::bases_view::handles(std::path::Path::new(target))
+        {
+            self.open_external(PathBuf::from(full), cx);
+            return;
+        }
         let resolved = self
             .session
             .index()

@@ -25,6 +25,13 @@ The note preview is read from the vault on first paint and cached for the
 canvas tab; the card's label above it shows the note's file name. Reopen the
 tab (or edit the note in another pane) to refresh a preview.
 
+A **Note** card that points at another `.canvas` file draws that canvas as a
+minimap picture inside the card instead of a text preview.
+
+Select one or more cards or edges and click **Color** in the controls to pick
+one of Obsidian's six preset colours or clear the colour back to the theme
+default. The colour is written to the node's or edge's `color` field.
+
 ## Connections
 
 Hover a card to reveal its connection points. Drag from a point to another
@@ -51,7 +58,37 @@ at the target. Select an edge and press `Delete` to remove it.
 | Close / clear selection | `Esc` |
 
 A minimap in the corner shows the board's extent and the current viewport.
-The toolbar also has **Undo**, **Redo**, zoom buttons, and **Fit**.
+The toolbar also has **Undo**, **Redo**, **Color**, zoom buttons, and **Fit**.
+
+## Settings
+
+Click **Settings** in the controls to open the canvas view settings:
+
+- **Wheel behavior** – whether a plain wheel pans and `Ctrl`+wheel zooms
+  (**Pan**, the default) or the other way round (**Zoom**).
+- **Zoom threshold** – lowers or raises the zoom at which cards give way to
+  their placeholders.
+- **Snap to grid** and **Snap to objects** – turn snapping off or on without
+  holding `Alt`.
+- **Read-only** – stops edits in this view without changing the file; the
+  setting is per view and is not saved.
+
+The saved options live in `.painit/canvas.json` under Obsidian's keys
+(`defaultWheelBehavior`, `zoomBreakpoint`, `snapToGrid`, `snapToObjects`), and
+unknown keys in that file are kept. A canvas reads them when it opens.
+
+## Embeds
+
+In a note, `![[Board.canvas]]` draws the canvas as a minimap of its cards and
+edges; click the picture to open the canvas. The `|width` size hints do not
+change the picture.
+
+## Export as image
+
+Run **Canvas: Export as image** (`canvas:export-as-image`) from the command
+palette while a canvas is open. painit writes `<name>.png` beside the
+`.canvas` file: the whole canvas at zoom 1 with a 100-unit margin, its
+background and dot grid, groups, edges, cards, text, and labels.
 
 ## File format
 

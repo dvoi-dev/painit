@@ -21,6 +21,8 @@ impl CanvasView {
         };
         let mut scene = Scene::new(canvas);
         scene.mark_saved();
+        let store = CanvasStore::for_vault(&vault_root);
+        let config = store.load();
         let editor = cx.new(|cx| {
             let mut colors = TextAreaColors::from_theme(&theme);
             colors.background = theme.surface_lowest;
@@ -66,6 +68,11 @@ impl CanvasView {
             guides: Vec::new(),
             label_hits: Vec::new(),
             previews: HashMap::new(),
+            config,
+            store,
+            read_only: false,
+            settings_open: false,
+            palette_open: false,
         }
     }
 
@@ -181,8 +188,98 @@ impl CanvasView {
         )
     }
 
-    pub(super) fn options() -> Options {
-        Options::default()
+    pub(super) fn options(&self) -> Options {
+        Options::from_config(&self.config)
+    }
+
+    /// Whether the view may edit the canvas.
+    pub(super) fn editable(&self) -> bool {
+        !self.read_only
+    }
+
+    pub(super) fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = !self.settings_open;
+        if self.settings_open {
+            self.palette_open = false;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_palette(&mut self, cx: &mut Context<Self>) {
+        self.palette_open = !self.palette_open;
+        if self.palette_open {
+            self.settings_open = false;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        cx.notify();
+    }
+
+    pub(super) fn set_wheel_behavior(&mut self, wheel: WheelBehavior, cx: &mut Context<Self>) {
+        let next = self
+            .config
+            .clone()
+            .with_wheel_behavior(wheel)
+            .with_snap_keys();
+        self.apply_config(next, cx);
+    }
+
+    pub(super) fn toggle_snap(&mut self, target: SnapTarget, cx: &mut Context<Self>) {
+        let next = self.config.toggled(target).with_snap_keys();
+        self.apply_config(next, cx);
+    }
+
+    pub(super) fn step_zoom_breakpoint(&mut self, direction: f64, cx: &mut Context<Self>) {
+        let current = self.options().zoom_breakpoint;
+        let stepped = direction
+            .mul_add(ZOOM_BREAKPOINT_STEP, current)
+            .clamp(ZOOM_BREAKPOINT_MIN, ZOOM_BREAKPOINT_MAX);
+        let stepped = (stepped * 100.0).round() / 100.0;
+        let next = self
+            .config
+            .clone()
+            .with_zoom_breakpoint(stepped)
+            .with_snap_keys();
+        self.apply_config(next, cx);
+    }
+
+    pub(super) fn toggle_read_only(&mut self, cx: &mut Context<Self>) {
+        self.read_only = !self.read_only;
+        if self.read_only {
+            self.close_editor(cx);
+            self.editing = None;
+            self.drag = None;
+            self.prompt = None;
+            self.palette_open = false;
+            self.guides.clear();
+        }
+        cx.notify();
+    }
+
+    fn apply_config(&mut self, next: CanvasConfig, cx: &mut Context<Self>) {
+        if next == self.config {
+            return;
+        }
+        self.status = Some(match self.store.save(&next) {
+            Ok(()) => "Canvas settings saved".to_owned(),
+            Err(error) => error,
+        });
+        self.config = next;
+        cx.notify();
+    }
+
+    pub(super) fn set_selection_color(&mut self, color: Color, cx: &mut Context<Self>) {
+        if !self.editable() || self.scene.selection.is_empty() {
+            return;
+        }
+        self.scene.begin();
+        self.scene.set_selection_color(color);
+        self.scene.commit();
+        self.palette_open = false;
+        Self::edited(cx);
     }
 
     // ---- operations -------------------------------------------------------
@@ -212,6 +309,9 @@ impl CanvasView {
     }
 
     pub(super) fn add_text_at(&mut self, at: Point, text: &str, cx: &mut Context<Self>) -> String {
+        if !self.editable() {
+            return String::new();
+        }
         self.scene.begin();
         let id = self.scene.add_text_card(at, text);
         self.scene.commit();
@@ -238,6 +338,9 @@ impl CanvasView {
     }
 
     pub(super) fn begin_edit(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.editable() {
+            return;
+        }
         self.close_editor(cx);
         let Some(text) = self.scene.node(id).and_then(|node| node.text.clone()) else {
             return;
@@ -252,6 +355,9 @@ impl CanvasView {
     }
 
     pub(super) fn begin_group_edit(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.editable() {
+            return;
+        }
         self.close_editor(cx);
         let Some(label) = self
             .scene
@@ -278,7 +384,7 @@ impl CanvasView {
     }
 
     pub(super) fn delete_selection(&mut self, cx: &mut Context<Self>) {
-        if self.scene.selection.is_empty() {
+        if !self.editable() || self.scene.selection.is_empty() {
             return;
         }
         self.scene.begin();
@@ -288,6 +394,9 @@ impl CanvasView {
     }
 
     pub(super) fn nudge(&mut self, dx: f64, dy: f64, cx: &mut Context<Self>) {
+        if !self.editable() {
+            return;
+        }
         self.scene.begin();
         self.scene.nudge_selection(dx, dy);
         self.scene.commit();
@@ -295,13 +404,13 @@ impl CanvasView {
     }
 
     pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
-        if self.scene.undo() {
+        if self.editable() && self.scene.undo() {
             Self::edited(cx);
         }
     }
 
     pub(super) fn redo(&mut self, cx: &mut Context<Self>) {
-        if self.scene.redo() {
+        if self.editable() && self.scene.redo() {
             Self::edited(cx);
         }
     }
@@ -332,7 +441,7 @@ impl CanvasView {
     }
 
     pub(super) fn duplicate(&mut self, cx: &mut Context<Self>) {
-        if self.scene.selection.is_empty() {
+        if !self.editable() || self.scene.selection.is_empty() {
             return;
         }
         self.scene.begin();
@@ -342,7 +451,7 @@ impl CanvasView {
     }
 
     pub(super) fn group_selection(&mut self, cx: &mut Context<Self>) {
-        if self.scene.selection.nodes.is_empty() {
+        if !self.editable() || self.scene.selection.nodes.is_empty() {
             return;
         }
         self.scene.begin();
@@ -362,6 +471,9 @@ impl CanvasView {
     }
 
     pub(super) fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        if !self.editable() {
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
@@ -375,6 +487,9 @@ impl CanvasView {
     }
 
     pub(super) fn add_file_card(&mut self, value: &str, cx: &mut Context<Self>) {
+        if !self.editable() {
+            return;
+        }
         let centre = self.viewport_center();
         let (width, height) = painit_core::canvas::DEFAULT_FILE_CARD;
         let (file, subpath) = value
@@ -395,6 +510,9 @@ impl CanvasView {
     }
 
     pub(super) fn add_link_card(&mut self, value: &str, cx: &mut Context<Self>) {
+        if !self.editable() {
+            return;
+        }
         let centre = self.viewport_center();
         let (width, height) = painit_core::canvas::DEFAULT_FILE_CARD;
         self.scene.begin();
@@ -411,6 +529,9 @@ impl CanvasView {
     }
 
     pub(super) fn open_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {
+        if !self.editable() {
+            return;
+        }
         let theme = self.theme;
         let input = cx.new(|cx| {
             TextArea::new(

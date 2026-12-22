@@ -278,6 +278,7 @@ impl WorkspaceView {
             CoreCommand::NewBase => {
                 self.create_external_in_folder(ExternalKind::Bases, None, cx);
             }
+            CoreCommand::ExportCanvasImage => self.export_active_canvas(cx),
             CoreCommand::RevealActiveFile => self.reveal_active_file(cx),
             CoreCommand::CopyVaultPath => {
                 if let Some(path) = self.active_tree_path() {

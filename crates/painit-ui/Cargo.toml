@@ -14,6 +14,8 @@ painit-rich = { workspace = true, features = ["math", "mermaid", "pdf"] }
 gpui.workspace = true
 gpui_platform.workspace = true
 image.workspace = true
+ab_glyph.workspace = true
+tiny-skia = "0.12"
 thiserror.workspace = true
 tracing.workspace = true
 indexmap = "2"

@@ -13,6 +13,8 @@ impl Render for CanvasView {
         let prompt = self.render_prompt();
         let controls = self.render_controls(cx);
         let toolbar = self.render_toolbar(cx);
+        let settings = self.render_settings(cx);
+        let palette = self.render_color_palette(cx);
         let error = self.error.clone();
         div()
             .key_context("CanvasView")
@@ -49,6 +51,8 @@ impl Render for CanvasView {
             .children(editor)
             .child(toolbar)
             .child(controls)
+            .children(settings)
+            .children(palette)
             .children(error.map(|message| {
                 div()
                     .absolute()

@@ -78,7 +78,12 @@ impl CanvasView {
     }
 
     pub(super) fn card_color(node: &Node, theme: Theme) -> Option<Hsla> {
-        match Color::parse(node.color.as_deref()) {
+        Self::color_value(Color::parse(node.color.as_deref()), theme)
+    }
+
+    /// The theme colour a canvas `color` paints as, `None` for the default.
+    pub(super) fn color_value(color: Color, theme: Theme) -> Option<Hsla> {
+        match color {
             Color::Default => None,
             Color::Preset(preset) => Some(match preset {
                 1 => theme.danger,
@@ -303,7 +308,7 @@ impl CanvasView {
                 quad.corner_radii = Corners::all(px((CARD_RADIUS * scale) as f32));
                 window.paint_quad(quad);
             }
-            if self.viewport.zoom <= ZOOM_THRESHOLD {
+            if self.options().content_hidden(self.viewport.zoom) {
                 continue;
             }
             let inner = Bounds::new(
@@ -335,59 +340,54 @@ impl CanvasView {
         {
             return;
         }
-        let font = px((CARD_TEXT_SIZE * scale.min(1.5)) as f32);
-        let pad = px((CARD_PAD * scale.min(1.5)) as f32);
-        let origin = point(frame.origin.x + pad, frame.origin.y + pad);
-        let max_width = (frame.size.width - pad * 2.0).max(px(10.0));
-        let lines: Vec<String> = match node.kind {
-            NodeType::Text => wrap_text(
-                node.text.as_deref().unwrap_or_default(),
-                ((f64::from(f32::from(max_width)) / f64::from(f32::from(font)) * 1.7) as usize)
-                    .max(8),
-            ),
-            NodeType::File => self.previews.get(&preview_key(node)).map_or_else(
-                || {
-                    vec![node.file.as_deref().map_or_else(
-                        || "Empty file card".to_owned(),
-                        |file| file.rsplit('/').next().unwrap_or(file).to_owned(),
-                    )]
-                },
-                |preview| preview.lines.clone(),
-            ),
-            NodeType::Link => vec![
-                node.url
-                    .as_deref()
-                    .map_or_else(|| "Empty link card".to_owned(), str::to_owned),
-            ],
-            NodeType::Group => Vec::new(),
+        let minimap = if node.kind == NodeType::File {
+            self.previews
+                .get(&preview_key(node))
+                .and_then(|preview| preview.minimap.as_ref())
+        } else {
+            None
         };
-        let line_height = font * LABEL_LINE_HEIGHT as f32;
-        for (index, text) in lines.iter().take(20).enumerate() {
-            if text.is_empty() && index == 0 && node.kind == NodeType::Text {
-                let placeholder =
-                    shape_label("Empty card", font, theme.faint, Some(max_width), window);
-                let _ = placeholder.paint(origin, line_height, TextAlign::Left, None, window, cx);
-                continue;
-            }
-            let line = shape_label(text, font, theme.foreground, Some(max_width), window);
-            let _ = line.paint(
-                point(origin.x, origin.y + line_height * index as f32),
-                line_height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
-        }
-        if node.kind == NodeType::File {
-            if let Some(subpath) = node
-                .subpath
-                .as_deref()
-                .filter(|subpath| !subpath.is_empty())
-            {
-                let line = shape_label(subpath, font, theme.link, Some(max_width), window);
+        if let Some(minimap) = minimap {
+            Self::paint_card_minimap(minimap, frame, scale, theme, window);
+        } else {
+            let font = px((CARD_TEXT_SIZE * scale.min(1.5)) as f32);
+            let pad = px((CARD_PAD * scale.min(1.5)) as f32);
+            let origin = point(frame.origin.x + pad, frame.origin.y + pad);
+            let max_width = (frame.size.width - pad * 2.0).max(px(10.0));
+            let lines: Vec<String> = match node.kind {
+                NodeType::Text => wrap_text(
+                    node.text.as_deref().unwrap_or_default(),
+                    ((f64::from(f32::from(max_width)) / f64::from(f32::from(font)) * 1.7) as usize)
+                        .max(8),
+                ),
+                NodeType::File => self.previews.get(&preview_key(node)).map_or_else(
+                    || {
+                        vec![node.file.as_deref().map_or_else(
+                            || "Empty file card".to_owned(),
+                            |file| file.rsplit('/').next().unwrap_or(file).to_owned(),
+                        )]
+                    },
+                    |preview| preview.lines.clone(),
+                ),
+                NodeType::Link => vec![
+                    node.url
+                        .as_deref()
+                        .map_or_else(|| "Empty link card".to_owned(), str::to_owned),
+                ],
+                NodeType::Group => Vec::new(),
+            };
+            let line_height = font * LABEL_LINE_HEIGHT as f32;
+            for (index, text) in lines.iter().take(20).enumerate() {
+                if text.is_empty() && index == 0 && node.kind == NodeType::Text {
+                    let placeholder =
+                        shape_label("Empty card", font, theme.faint, Some(max_width), window);
+                    let _ =
+                        placeholder.paint(origin, line_height, TextAlign::Left, None, window, cx);
+                    continue;
+                }
+                let line = shape_label(text, font, theme.foreground, Some(max_width), window);
                 let _ = line.paint(
-                    point(origin.x, origin.y + line_height * 1.2),
+                    point(origin.x, origin.y + line_height * index as f32),
                     line_height,
                     TextAlign::Left,
                     None,
@@ -395,8 +395,33 @@ impl CanvasView {
                     cx,
                 );
             }
+            if node.kind == NodeType::File {
+                if let Some(subpath) = node
+                    .subpath
+                    .as_deref()
+                    .filter(|subpath| !subpath.is_empty())
+                {
+                    let line = shape_label(subpath, font, theme.link, Some(max_width), window);
+                    let _ = line.paint(
+                        point(origin.x, origin.y + line_height * 1.2),
+                        line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            }
         }
         if node.kind != NodeType::Text {
+            let hover = if self.hovered.as_deref() == Some(node.id.as_str()) {
+                Hover::Over
+            } else {
+                Hover::Away
+            };
+            if !self.options().shows_card_label(hover) {
+                return;
+            }
             let label = match node.kind {
                 NodeType::File => node
                     .file
@@ -416,6 +441,78 @@ impl CanvasView {
                     window,
                     cx,
                 );
+            }
+        }
+    }
+
+    /// Paints a `.canvas` file card's minimap inside `frame`.
+    fn paint_card_minimap(
+        minimap: &Minimap,
+        frame: Bounds<Pixels>,
+        scale: f64,
+        theme: Theme,
+        window: &mut Window,
+    ) {
+        const PADDING: f32 = 4.0;
+        let padding = PADDING * scale as f32;
+        let width = f64::from(
+            2.0f32
+                .mul_add(-padding, f32::from(frame.size.width))
+                .max(0.0),
+        );
+        let height = f64::from(
+            2.0f32
+                .mul_add(-padding, f32::from(frame.size.height))
+                .max(0.0),
+        );
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        let (fit, offset) = minimap.fit(width, height);
+        let origin = point(frame.origin.x + px(padding), frame.origin.y + px(padding));
+        let view = minimap.view;
+        let map = |at: Point| {
+            point(
+                origin.x + px((at.x - view.x).mul_add(fit, offset.x) as f32),
+                origin.y + px((at.y - view.y).mul_add(fit, offset.y) as f32),
+            )
+        };
+        let color_of =
+            |value: Option<&str>| -> Option<Hsla> { Self::color_value(Color::parse(value), theme) };
+        for card in minimap.groups.iter().chain(minimap.cards.iter()) {
+            let top_left = map(Point::new(card.rect.x, card.rect.y));
+            let rect = Bounds::new(
+                top_left,
+                size(
+                    px((card.rect.width * fit) as f32),
+                    px((card.rect.height * fit) as f32),
+                ),
+            );
+            let base = color_of(card.color.as_deref()).unwrap_or(theme.border);
+            let mut tint = base;
+            tint.a *= if card.color.is_some() {
+                painit_core::canvas::minimap::COLORED_FILL_OPACITY
+            } else {
+                painit_core::canvas::minimap::FILL_OPACITY
+            };
+            let mut quad = fill(rect, tint);
+            quad.corner_radii =
+                Corners::all(px((painit_core::canvas::minimap::CARD_RADIUS * fit) as f32));
+            quad.border_widths = Edges::all(px(
+                (painit_core::canvas::minimap::CARD_STROKE * fit).max(1.0) as f32
+            ));
+            quad.border_color = base;
+            window.paint_quad(quad);
+        }
+        let edge_width = px((minimap.edge_width * fit).max(0.5) as f32);
+        for curve in &minimap.edges {
+            let color: Hsla =
+                color_of(curve.color.as_deref()).unwrap_or_else(|| gpui::rgb(0x00c0_c0c0).into());
+            let mut builder = PathBuilder::stroke(edge_width);
+            builder.move_to(map(curve.from));
+            builder.cubic_bezier_to(map(curve.to), map(curve.c1), map(curve.c2));
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, color);
             }
         }
     }
@@ -441,7 +538,7 @@ impl CanvasView {
             quad.border_widths = Edges::all(ring);
             quad.border_color = color;
             window.paint_quad(quad);
-            if self.scene.selection.nodes.len() == 1 {
+            if self.scene.selection.nodes.len() == 1 && self.editable() {
                 for handle in Handle::ALL {
                     let at = handle.position(&Rect::of(node));
                     let centre = self.window_point(at);
@@ -461,7 +558,9 @@ impl CanvasView {
     }
 
     pub(super) fn paint_overlays(&self, window: &mut Window, theme: Theme) {
-        if self.drag.is_none() || matches!(self.drag, Some(Drag::Connect { .. })) {
+        if self.editable()
+            && (self.drag.is_none() || matches!(self.drag, Some(Drag::Connect { .. })))
+        {
             if let Some(node) = self.hovered.as_ref().and_then(|id| self.scene.node(id)) {
                 let rect = self.screen_rect(&Rect::of(node));
                 for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
