@@ -1,7 +1,7 @@
 //! The token registry: every value the shell paints from, keyed by the CSS
 //! custom property Obsidian paints the same surface from.
 //!
-//! The names are Obsidian's (`docs/scoria/Theming.md`, "The registry: use
+//! The names are Obsidian's (Scoria's `docs/scoria/Theming.md`, "The registry: use
 //! Obsidian's variable names"): a community theme's `--nav-item-color` lands
 //! on [`Tokens::nav_item_color`] by a dictionary lookup, and the default
 //! values in `defaults.rs` are the declarations the app's own stylesheet was

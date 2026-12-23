@@ -3,7 +3,7 @@
 //! cascade that picks one value per property for the body of a page in
 //! one base theme.
 //!
-//! This is a property scanner, not a CSS engine (`docs/scoria/Theming.md`,
+//! This is a property scanner, not a CSS engine (Scoria's `docs/scoria/Theming.md`,
 //! "The loader"). Every rule whose selector is anything else — a component,
 //! a descendant, a pseudo-element — is skipped without being understood,
 //! and so is every declaration whose property does not begin `--`. What is

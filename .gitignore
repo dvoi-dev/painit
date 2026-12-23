@@ -39,8 +39,8 @@ Desktop.ini
 .env*
 !.env.example
 
-# Local manual-test vault
-.extras/painit-test-vault/
+# Local manual-test vaults and reference analyses (not part of the repository)
+.extras/
 
 # Local reference checkout of Scoria (see docs/README.md)
 .temp/

@@ -9,7 +9,7 @@
 //! `transparent`, `none`), a shorthand sequence (`1px solid transparent`) or
 //! a comma list (shadow layers). Nothing here is a cascade: a selector never
 //! appears, only names and values, which is the whole reason this stays small
-//! (see `docs/scoria/Theming.md`, "The loader").
+//! (see Scoria's `docs/scoria/Theming.md`, "The loader").
 //!
 //! Resolution follows the CSS rules that matter for these values: a `var()`
 //! substitutes the referenced property's value (or its fallback when the
