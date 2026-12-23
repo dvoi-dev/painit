@@ -800,16 +800,21 @@ impl PopoutView {
             .child(label);
         match tone {
             PopoutButton::Primary => button
-                .bg(theme.primary_container)
-                .text_color(theme.on_primary_container)
+                .bg(theme.accent)
+                .text_color(theme.on_primary)
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .hover(|style| style.bg(theme.accent).text_color(theme.on_primary)),
+                .hover(|style| style.bg(theme.accent_hover).text_color(theme.on_primary)),
             PopoutButton::Secondary => button
                 .bg(theme.panel_alt)
                 .border_1()
                 .border_color(theme.border)
                 .text_color(theme.foreground)
-                .hover(|style| style.bg(theme.hover).text_color(theme.foreground)),
+                .hover(|style| {
+                    style
+                        .bg(theme.secondary_container)
+                        .border_color(theme.outline)
+                        .text_color(theme.foreground)
+                }),
             PopoutButton::Danger => button
                 .bg(theme.danger)
                 .text_color(theme.on_danger)

@@ -11,6 +11,39 @@ const CONTEXT_MENU_PADDING: f32 = 8.0;
 /// Width of a context-menu flyout submenu.
 const CONTEXT_SUBMENU_WIDTH: f32 = 210.0;
 
+/// Renders palette text with matched byte ranges highlighted sharply in the
+/// monochrome palette.
+fn palette_highlighted_text(text: &str, ranges: &[Range<usize>], theme: &Theme) -> AnyElement {
+    let highlights: Vec<(Range<usize>, HighlightStyle)> = ranges
+        .iter()
+        .filter(|range| {
+            range.start < range.end
+                && range.end <= text.len()
+                && text.is_char_boundary(range.start)
+                && text.is_char_boundary(range.end)
+        })
+        .map(|range| {
+            (
+                range.clone(),
+                HighlightStyle {
+                    color: Some(theme.primary),
+                    background_color: Some(theme.selection),
+                    font_weight: Some(gpui::FontWeight::BOLD),
+                    ..HighlightStyle::default()
+                },
+            )
+        })
+        .collect();
+    if highlights.is_empty() {
+        return div()
+            .child(SharedString::from(text.to_owned()))
+            .into_any_element();
+    }
+    StyledText::new(text.to_owned())
+        .with_highlights(highlights)
+        .into_any_element()
+}
+
 /// Estimated pixel height of a context menu with `rows` action rows and
 /// `dividers` divider rows.
 fn context_menu_height(rows: u16, dividers: u16) -> f32 {
@@ -341,7 +374,7 @@ impl WorkspaceView {
             .justify_center()
             .items_start()
             .pt(px(70.0))
-            .bg(self.theme.surface_lowest.opacity(0.72));
+            .bg(self.theme.surface_lowest.opacity(0.76));
         if dismiss_on_backdrop {
             layer = layer
                 .on_mouse_down(
@@ -423,63 +456,91 @@ impl WorkspaceView {
             .vault()
             .map_or_else(String::new, |vault| vault.name().to_owned());
         self.style_modal_card(div().id("welcome-card"), 560.0)
-            .gap(px(12.0))
-            .p(px(24.0))
+            .gap(px(14.0))
+            .p(px(28.0))
             .child(
                 div()
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(div().size(px(10.0)).rounded_full().bg(theme.accent))
+                    .flex_col()
+                    .gap(px(8.0))
                     .child(
                         div()
-                            .text_2xl()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(theme.foreground)
-                            .child("painit"),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(28.0))
+                                    .rounded(px(RADIUS_M))
+                                    .bg(theme.accent)
+                                    .child(icon(IconName::FileText, 15.0, theme.on_primary)),
+                            )
+                            .child(
+                                div()
+                                    .text_2xl()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(theme.foreground)
+                                    .child("painit"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALL))
+                            .text_color(theme.muted)
+                            .child(
+                                "Local-first Markdown notes. Open an existing vault folder or create a new one.",
+                            ),
                     ),
             )
-            .child(div().text_size(px(FONT_UI_SMALL)).text_color(theme.muted).child(
-                "Local-first Markdown notes. Open an existing vault folder or create a new one.",
-            ))
-            .child(div().h(px(2.0)))
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.outline)
-                    .child(if current.is_empty() {
-                        "Vault directory".to_owned()
-                    } else {
-                        format!("Current vault: {current}")
-                    }),
-            )
-            .child(self.recessed_input_well(self.welcome_input.clone()))
             .child(
                 div()
                     .flex()
-                    .flex_row()
+                    .flex_col()
                     .gap(px(8.0))
-                    .pt(px(4.0))
-                    .child(self.styled_button(
-                        "welcome-open",
-                        "Open or Create Vault",
-                        ButtonTone::Primary,
-                        cx.listener(Self::open_vault_clicked),
-                    ))
-                    .child(self.styled_button(
-                        "welcome-browse",
-                        "Browse…",
-                        ButtonTone::Secondary,
-                        cx.listener(Self::browse_vault_clicked),
-                    ))
-                    .child(self.styled_button(
-                        "welcome-settings",
-                        "Plugins",
-                        ButtonTone::Secondary,
-                        cx.listener(Self::settings_clicked),
-                    )),
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.outline)
+                            .child(if current.is_empty() {
+                                "Vault directory".to_owned()
+                            } else {
+                                format!("Current vault · {current}")
+                            }),
+                    )
+                    .child(self.recessed_input_well(self.welcome_input.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(8.0))
+                            .pt(px(4.0))
+                            .child(self.styled_button(
+                                "welcome-open",
+                                "Open or Create Vault",
+                                ButtonTone::Primary,
+                                cx.listener(Self::open_vault_clicked),
+                            ))
+                            .child(self.styled_button(
+                                "welcome-browse",
+                                "Browse…",
+                                ButtonTone::Secondary,
+                                cx.listener(Self::browse_vault_clicked),
+                            ))
+                            .child(self.styled_button(
+                                "welcome-settings",
+                                "Settings",
+                                ButtonTone::Secondary,
+                                cx.listener(Self::settings_clicked),
+                            )),
+                    ),
             )
             .child(self.render_recent_vaults(cx))
             .into_any_element()
@@ -488,24 +549,32 @@ impl WorkspaceView {
     pub(super) fn render_recent_vaults(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let recent: Vec<_> = self.recent_vaults.clone();
-        let mut pane = div().w_full().min_w(px(0.0)).flex().flex_col().gap(px(4.0));
+        let mut pane = div().w_full().min_w(px(0.0)).flex().flex_col().gap(px(6.0));
         if recent.is_empty() {
             return pane.into_any_element();
         }
-        pane = pane.child(
-            div()
-                .pt(px(4.0))
-                .text_size(px(11.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme.outline)
-                .child("Recent vaults"),
-        );
+        pane = pane
+            .pt(px(12.0))
+            .border_t_1()
+            .border_color(theme.divider)
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.outline)
+                    .child("Recent vaults"),
+            );
         let mut list = div()
             .id("welcome-recent")
             .w_full()
             .min_w(px(0.0))
             .max_h(px(210.0))
             .overflow_y_scroll()
+            .p(px(4.0))
+            .rounded(px(RADIUS_M))
+            .bg(theme.panel_alt)
+            .border_1()
+            .border_color(theme.border)
             .flex()
             .flex_col()
             .gap(px(2.0));
@@ -521,35 +590,48 @@ impl WorkspaceView {
                     .w_full()
                     .min_w(px(0.0))
                     .flex()
-                    .flex_col()
-                    .gap(px(1.0))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
                     .px(px(10.0))
-                    .py(px(6.0))
+                    .py(px(7.0))
                     .rounded(px(RADIUS_S))
-                    .bg(theme.surface_high)
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover))
+                    .hover(|style| style.bg(theme.secondary_container))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.begin_open_vault(target.clone(), cx);
                     }))
+                    .child(icon(IconName::Folder, 15.0, theme.muted))
                     .child(
                         div()
-                            .text_size(px(FONT_UI_SMALL))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.foreground)
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .w_full()
+                            .flex_1()
                             .min_w(px(0.0))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(FONT_UI_SMALLER))
-                            .text_color(theme.muted)
-                            .child(path.display().to_string()),
-                    ),
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(FONT_UI_SMALL))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w(px(0.0))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(FONT_UI_SMALLER))
+                                    .text_color(theme.outline)
+                                    .child(path.display().to_string()),
+                            ),
+                    )
+                    .child(icon(IconName::ChevronRight, 13.0, theme.faint)),
             );
         }
         pane.child(list).into_any_element()
@@ -559,25 +641,40 @@ impl WorkspaceView {
         let theme = self.theme;
         let entries = &self.palette_cache.entries;
         let selected = self.palette_selection.min(entries.len().saturating_sub(1));
+        let (heading_icon, heading_title) = match mode {
+            PaletteMode::Commands => (IconName::Terminal, "Command Palette"),
+            PaletteMode::Notes => (IconName::QuickSwitch, "Quick Note Switcher"),
+        };
         let mut list = div()
             .id("palette-list")
             .flex()
             .flex_col()
             .max_h(px(360.0))
             .overflow_y_scroll()
+            .px(px(6.0))
+            .py(px(6.0))
             .gap(px(2.0));
         if entries.is_empty() {
             list = list.child(
                 div()
-                    .p(px(10.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.0))
+                    .py(px(20.0))
                     .text_size(px(FONT_UI_SMALL))
                     .text_color(theme.muted)
+                    .child(icon(IconName::Search, 14.0, theme.outline))
                     .child("No matches"),
             );
         }
         for (index, entry) in entries.iter().enumerate() {
             let active = index == selected;
             let action_index = index;
+            let detail_is_shortcut = matches!(mode, PaletteMode::Commands)
+                && !entry.detail.is_empty()
+                && !entry.detail.contains(" · ");
             let mut row = div()
                 .id(SharedString::from(format!("palette-entry-{index}")))
                 .relative()
@@ -585,13 +682,20 @@ impl WorkspaceView {
                 .flex_row()
                 .justify_between()
                 .items_center()
+                .gap(px(12.0))
                 .px(px(10.0))
-                .py(px(6.0))
+                .py(px(7.0))
                 .rounded(px(RADIUS_M))
+                .border_1()
+                .border_color(if active {
+                    theme.border_focus.opacity(0.45)
+                } else {
+                    gpui::transparent_black()
+                })
                 .bg(if active {
                     theme.secondary_container
                 } else {
-                    theme.surface_high
+                    gpui::transparent_black()
                 })
                 .cursor_pointer()
                 .when(!active, |row| row.hover(|style| style.bg(theme.hover)))
@@ -600,27 +704,73 @@ impl WorkspaceView {
                 }))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
                         .text_size(px(FONT_UI_SMALL))
-                        .text_color(theme.foreground)
-                        .child(highlighted_text(&entry.title, &entry.ranges, theme.primary)),
-                )
-                .child(
-                    div()
-                        .text_size(px(FONT_UI_SMALLER))
-                        .text_color(if active {
-                            theme.foreground
+                        .font_weight(if active {
+                            gpui::FontWeight::MEDIUM
                         } else {
-                            theme.outline
+                            gpui::FontWeight::NORMAL
                         })
-                        .child(entry.detail.clone()),
+                        .text_color(if active {
+                            theme.primary
+                        } else {
+                            theme.foreground
+                        })
+                        .child(palette_highlighted_text(
+                            &entry.title,
+                            &entry.ranges,
+                            &theme,
+                        )),
                 );
+            if !entry.detail.is_empty() {
+                if detail_is_shortcut {
+                    row = row.child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(RADIUS_S))
+                            .bg(theme.surface_lowest)
+                            .border_1()
+                            .border_color(if active {
+                                theme.border_focus
+                            } else {
+                                theme.border
+                            })
+                            .text_size(px(11.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(if active {
+                                theme.foreground
+                            } else {
+                                theme.muted
+                            })
+                            .child(entry.detail.clone()),
+                    );
+                } else {
+                    row = row.child(
+                        div()
+                            .flex_shrink_0()
+                            .max_w(px(240.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(if active { theme.muted } else { theme.outline })
+                            .child(entry.detail.clone()),
+                    );
+                }
+            }
             if active {
                 row = row.child(
                     div()
                         .absolute()
                         .left_0()
-                        .top(px(5.0))
-                        .bottom(px(5.0))
+                        .top(px(6.0))
+                        .bottom(px(6.0))
                         .w(px(2.0))
                         .rounded(px(1.0))
                         .bg(theme.accent),
@@ -628,21 +778,66 @@ impl WorkspaceView {
             }
             list = list.child(row);
         }
+        let count_label = match entries.len() {
+            0 => String::new(),
+            1 => "1 result".to_owned(),
+            n => format!("{n} results"),
+        };
         self.style_modal_card(div().id("palette-card"), 640.0)
-            .gap(px(8.0))
-            .p(px(12.0))
             .child(
                 div()
-                    .text_size(px(11.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.outline)
-                    .child(match mode {
-                        PaletteMode::Commands => "Command Palette",
-                        PaletteMode::Notes => "Quick Note Switcher",
-                    }),
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .p(px(12.0))
+                    .border_b_1()
+                    .border_color(theme.divider)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .text_size(px(11.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.muted)
+                                    .child(icon(heading_icon, 13.0, theme.muted))
+                                    .child(heading_title),
+                            )
+                            .when(!count_label.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(theme.outline)
+                                        .child(count_label),
+                                )
+                            }),
+                    )
+                    .child(self.recessed_input_well(self.palette_input.clone())),
             )
-            .child(self.recessed_input_well(self.palette_input.clone()))
             .child(list)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .px(px(12.0))
+                    .py(px(7.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
+                    .bg(theme.panel_alt)
+                    .rounded_b(px(RADIUS_L))
+                    .text_size(px(11.0))
+                    .text_color(theme.outline)
+                    .child("↑↓ navigate  ·  Enter select  ·  Esc close"),
+            )
             .into_any_element()
     }
 
@@ -674,20 +869,28 @@ impl WorkspaceView {
         self.style_modal_card(div().id("conflict-card"), 560.0)
             .track_focus(&self.conflict_focus)
             .key_context("Conflict")
-            .gap(px(10.0))
-            .p(px(20.0))
-            .border_color(theme.danger)
+            .gap(px(12.0))
+            .p(px(22.0))
+            .border_color(theme.danger.opacity(0.65))
             .child(
                 div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(theme.danger)
-                    .child(title),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon(IconName::AlertTriangle, 18.0, theme.danger))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.danger)
+                            .child(title),
+                    ),
             )
             .child(
                 div()
                     .text_size(px(FONT_UI_SMALL))
-                    .text_color(theme.foreground)
+                    .text_color(theme.muted)
                     .child(description),
             )
             .child(
@@ -695,8 +898,11 @@ impl WorkspaceView {
                     .flex()
                     .flex_row()
                     .flex_wrap()
+                    .justify_end()
                     .gap(px(8.0))
-                    .pt(px(4.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
                     .child(self.styled_button(
                         "conflict-reload",
                         reload_label,
@@ -739,21 +945,25 @@ impl WorkspaceView {
             .p(px(4.0))
             .gap(px(2.0))
             .rounded(px(RADIUS_M))
-            .bg(theme.surface_high)
+            .bg(theme.surface_highest)
             .border_1()
             .border_color(theme.border)
             .shadow_lg()
             .child(
                 div()
                     .min_w(px(0.0))
+                    .h(px(24.0))
+                    .mb(px(2.0))
                     .px(px(8.0))
-                    .py(px(4.0))
+                    .flex()
+                    .items_center()
                     .border_b_1()
                     .border_color(theme.divider)
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_size(px(11.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.outline)
                     .child(header.into()),
             )
@@ -763,6 +973,7 @@ impl WorkspaceView {
         div()
             .h(px(1.0))
             .my(px(2.0))
+            .mx(px(6.0))
             .bg(self.theme.divider)
             .into_any_element()
     }
@@ -782,8 +993,8 @@ impl WorkspaceView {
         };
         div()
             .id(id)
+            .h(px(26.0))
             .px(px(8.0))
-            .py(px(5.0))
             .rounded(px(RADIUS_S))
             .flex()
             .flex_row()
@@ -819,15 +1030,24 @@ impl WorkspaceView {
         let selected = state.is_on();
         div()
             .id(id)
+            .h(px(26.0))
             .px(px(8.0))
-            .py(px(5.0))
             .rounded(px(RADIUS_S))
             .flex()
             .flex_row()
             .items_center()
             .gap(px(8.0))
             .text_size(px(FONT_UI_SMALL))
-            .text_color(theme.foreground)
+            .text_color(if selected {
+                theme.primary
+            } else {
+                theme.foreground
+            })
+            .font_weight(if selected {
+                gpui::FontWeight::MEDIUM
+            } else {
+                gpui::FontWeight::NORMAL
+            })
             .cursor_pointer()
             .hover(move |style| style.bg(theme.hover))
             .on_click(handler)
@@ -875,18 +1095,22 @@ impl WorkspaceView {
         );
         div()
             .id(id)
+            .h(px(26.0))
             .px(px(8.0))
-            .py(px(5.0))
             .rounded(px(RADIUS_S))
             .flex()
             .flex_row()
             .items_center()
             .gap(px(8.0))
             .text_size(px(FONT_UI_SMALL))
-            .text_color(theme.foreground)
-            .when(active, |row| row.bg(theme.hover))
+            .text_color(if active {
+                theme.primary
+            } else {
+                theme.foreground
+            })
+            .when(active, |row| row.bg(theme.primary_container))
             .cursor_pointer()
-            .hover(move |style| style.bg(theme.hover))
+            .when(!active, |row| row.hover(move |style| style.bg(theme.hover)))
             .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
                 if *hovered {
                     this.set_menu_submenu(Some(target), cx);
@@ -908,7 +1132,11 @@ impl WorkspaceView {
                     cx,
                 );
             }))
-            .child(icon(glyph, 14.0, theme.muted))
+            .child(icon(
+                glyph,
+                14.0,
+                if active { theme.primary } else { theme.muted },
+            ))
             .child(
                 div()
                     .flex_1()
@@ -918,7 +1146,15 @@ impl WorkspaceView {
                     .text_ellipsis()
                     .child(label.into()),
             )
-            .child(icon(IconName::ChevronRight, 13.0, theme.faint))
+            .child(icon(
+                IconName::ChevronRight,
+                13.0,
+                if active {
+                    theme.foreground
+                } else {
+                    theme.muted
+                },
+            ))
             .into_any_element()
     }
 
@@ -1187,7 +1423,7 @@ impl WorkspaceView {
         card.child(self.context_menu_divider())
             .child(self.context_menu_item(
                 "file-menu-delete",
-                IconName::X,
+                IconName::Trash2,
                 "Delete",
                 MenuItemTone::Danger,
                 cx.listener(move |this, _event, _window, cx| {
@@ -1475,7 +1711,7 @@ impl WorkspaceView {
                 .child(self.context_menu_divider())
                 .child(self.context_menu_item(
                     "sidebar-menu-delete-folder",
-                    IconName::X,
+                    IconName::Trash2,
                     "Delete folder",
                     MenuItemTone::Danger,
                     cx.listener(move |this, _event, _window, cx| {
@@ -1602,28 +1838,48 @@ impl WorkspaceView {
         }
         for (index, entry) in self.recovery_entries.iter().enumerate() {
             let active = index == self.recovery_selection;
-            let row = div()
+            let mut row = div()
                 .id(SharedString::from(format!("recovery-{}", entry.id)))
-                .px(px(8.0))
-                .py(px(5.0))
+                .relative()
+                .px(px(10.0))
+                .py(px(6.0))
                 .rounded(px(RADIUS_S))
+                .border_1()
+                .border_color(if active {
+                    theme.border_focus.opacity(0.45)
+                } else {
+                    gpui::transparent_black()
+                })
                 .bg(if active {
                     theme.secondary_container
                 } else {
-                    theme.surface_high
+                    gpui::transparent_black()
                 })
                 .text_size(px(FONT_UI_SMALLER))
-                .text_color(if active {
-                    theme.foreground
+                .font_weight(if active {
+                    gpui::FontWeight::MEDIUM
                 } else {
-                    theme.muted
+                    gpui::FontWeight::NORMAL
                 })
+                .text_color(if active { theme.primary } else { theme.muted })
                 .cursor_pointer()
                 .when(!active, |row| row.hover(|style| style.bg(theme.hover)))
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     this.select_recovery(index, cx);
                 }))
                 .child(recovery_time(entry.created_ms));
+            if active {
+                row = row.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(5.0))
+                        .bottom(px(5.0))
+                        .w(px(2.0))
+                        .rounded(px(1.0))
+                        .bg(theme.accent),
+                );
+            }
             list = list.child(row);
         }
         let preview = div()
@@ -1633,34 +1889,57 @@ impl WorkspaceView {
             .flex_1()
             .min_h(px(0.0))
             .ml(px(10.0))
-            .p(px(12.0))
+            .p(px(14.0))
             .rounded(px(RADIUS_M))
             .bg(theme.surface_lowest)
             .border_1()
             .border_color(theme.border)
             .overflow_y_scroll()
+            .font_family(crate::fonts::mono())
             .text_size(px(FONT_UI_SMALLER))
             .text_color(theme.foreground)
             .child(self.recovery_preview.clone());
         self.style_modal_card(div().id("recovery-card"), 860.0)
             .gap(px(10.0))
             .h(px(560.0))
-            .p(px(16.0))
+            .p(px(18.0))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .justify_between()
                     .items_center()
-                    .pb(px(8.0))
+                    .gap(px(12.0))
+                    .pb(px(10.0))
                     .border_b_1()
                     .border_color(theme.divider)
                     .child(
                         div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(theme.foreground)
-                            .child(format!("File recovery · {note}")),
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_lg()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .child("File recovery"),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(FONT_UI_SMALLER))
+                                    .text_color(theme.outline)
+                                    .child(note),
+                            ),
                     )
                     .child(self.styled_button(
                         "recovery-close",
@@ -1688,6 +1967,9 @@ impl WorkspaceView {
                     .flex_row()
                     .justify_end()
                     .gap(px(8.0))
+                    .pt(px(10.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
                     .child(self.styled_button(
                         "recovery-delete",
                         "Delete snapshot",
@@ -1716,18 +1998,26 @@ impl WorkspaceView {
             .map_or_else(|| note.as_str().to_owned(), |path| path.as_str().to_owned());
         let target = note.clone();
         self.style_modal_card(div().id("confirm-delete-card"), 460.0)
-            .gap(px(10.0))
-            .p(px(20.0))
+            .gap(px(12.0))
+            .p(px(22.0))
             .child(
                 div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(theme.foreground)
-                    .child("Delete note?"),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon(IconName::Trash2, 17.0, theme.danger))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child("Delete note?"),
+                    ),
             )
             .child(
                 div()
-                    .text_size(px(FONT_UI_SMALLER))
+                    .text_size(px(FONT_UI_SMALL))
                     .text_color(theme.muted)
                     .child(format!("{path} will be removed from the vault.")),
             )
@@ -1737,7 +2027,9 @@ impl WorkspaceView {
                     .flex_row()
                     .justify_end()
                     .gap(px(8.0))
-                    .pt(px(4.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
                     .child(self.styled_button(
                         "confirm-delete-cancel",
                         "Cancel",
@@ -1781,18 +2073,26 @@ impl WorkspaceView {
         };
         let target = folder.to_owned();
         self.style_modal_card(div().id("confirm-delete-folder-card"), 460.0)
-            .gap(px(10.0))
-            .p(px(20.0))
+            .gap(px(12.0))
+            .p(px(22.0))
             .child(
                 div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(theme.foreground)
-                    .child("Delete folder?"),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon(IconName::Trash2, 17.0, theme.danger))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child("Delete folder?"),
+                    ),
             )
             .child(
                 div()
-                    .text_size(px(FONT_UI_SMALLER))
+                    .text_size(px(FONT_UI_SMALL))
                     .text_color(theme.muted)
                     .child(message),
             )
@@ -1802,7 +2102,9 @@ impl WorkspaceView {
                     .flex_row()
                     .justify_end()
                     .gap(px(8.0))
-                    .pt(px(4.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
                     .child(self.styled_button(
                         "cancel-delete-folder",
                         "Cancel",
@@ -1846,19 +2148,27 @@ impl WorkspaceView {
             }
         };
         self.style_modal_card(div().id("confirm-unsaved-card"), 520.0)
-            .gap(px(10.0))
-            .p(px(20.0))
+            .gap(px(12.0))
+            .p(px(22.0))
             .child(
                 div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(theme.foreground)
-                    .child("Unsaved changes"),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon(IconName::AlertCircle, 17.0, theme.warning))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child("Unsaved changes"),
+                    ),
             )
             .child(
                 div()
                     .text_size(px(FONT_UI_SMALL))
-                    .text_color(theme.foreground)
+                    .text_color(theme.muted)
                     .child(description),
             )
             .child(
@@ -1867,7 +2177,9 @@ impl WorkspaceView {
                     .flex_row()
                     .justify_end()
                     .gap(px(8.0))
-                    .pt(px(4.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
                     .child(self.styled_button(
                         "unsaved-cancel",
                         "Cancel",
@@ -1903,23 +2215,33 @@ impl WorkspaceView {
                 "Encrypt folder",
                 "Folder path relative to the vault; leave empty for the whole vault",
             ),
+            DialogMode::SettingText(SettingText::AccentColor) => (
+                SettingText::AccentColor.label(),
+                "Hex color like #3B82F6; leave empty for the theme default",
+            ),
             DialogMode::SettingText(field) => (field.label(), "Leave empty to use the default"),
         };
         self.style_modal_card(div().id("dialog-card"), 480.0)
-            .gap(px(10.0))
-            .p(px(20.0))
+            .gap(px(12.0))
+            .p(px(22.0))
             .child(
                 div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(theme.foreground)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .text_size(px(FONT_UI_SMALLER))
-                    .text_color(theme.muted)
-                    .child(prompt),
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALL))
+                            .text_color(theme.muted)
+                            .child(prompt),
+                    ),
             )
             .child(self.recessed_input_well(self.dialog_input.clone()))
             .child(
@@ -1928,7 +2250,9 @@ impl WorkspaceView {
                     .flex_row()
                     .justify_end()
                     .gap(px(8.0))
-                    .pt(px(4.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
                     .child(self.styled_button(
                         "dialog-cancel",
                         "Cancel",
@@ -1954,14 +2278,22 @@ impl WorkspaceView {
     pub(super) fn render_create_link(&self, target: &str, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         self.style_modal_card(div().id("create-link-card"), 480.0)
-            .gap(px(10.0))
-            .p(px(20.0))
+            .gap(px(12.0))
+            .p(px(22.0))
             .child(
                 div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(theme.foreground)
-                    .child("Create missing note?"),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon(IconName::Link, 16.0, theme.muted))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child("Create missing note?"),
+                    ),
             )
             .child(
                 div()
@@ -1975,7 +2307,9 @@ impl WorkspaceView {
                     .flex_row()
                     .justify_end()
                     .gap(px(8.0))
-                    .pt(px(4.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
                     .child(self.styled_button(
                         "create-link-cancel",
                         "Cancel",

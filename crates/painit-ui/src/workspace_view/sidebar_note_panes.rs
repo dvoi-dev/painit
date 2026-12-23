@@ -580,7 +580,7 @@ impl WorkspaceView {
             .flex_col()
             .items_center()
             .gap(px(10.0))
-            .child(icon(icon_name, 22.0, theme.border))
+            .child(icon(icon_name, 22.0, theme.outline))
             .child(
                 div()
                     .text_size(px(FONT_UI_SMALLER))

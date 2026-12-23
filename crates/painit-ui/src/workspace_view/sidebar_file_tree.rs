@@ -2,7 +2,7 @@ use super::*;
 
 impl WorkspaceView {
     pub(super) fn render_indent_guides(&self, depth: usize) -> Vec<AnyElement> {
-        let guide_color = self.theme.border.opacity(0.4);
+        let guide_color = self.theme.border.opacity(0.65);
         (0..depth)
             .map(|level| {
                 let level_f32 = f32::from(u16::try_from(level).unwrap_or(u16::MAX));
@@ -111,13 +111,14 @@ impl WorkspaceView {
                 theme.muted
             })
             .cursor_pointer()
+            .border_1()
             .when(row_active, |row| {
                 row.bg(theme.secondary_container)
-                    .border_1()
-                    .border_color(theme.accent)
+                    .border_color(theme.outline.opacity(0.75))
             })
             .when(!row_active, |row| {
-                row.hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                row.border_color(theme.panel.opacity(0.0))
+                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
             })
             .when(!renaming, |row| {
                 row.on_click(cx.listener(move |this, _event, _window, cx| {
@@ -140,14 +141,18 @@ impl WorkspaceView {
             .on_drop(cx.listener(move |this, drag: &FileDrag, _window, cx| {
                 this.move_note_to_directory(&drag.note, &drop_target, cx);
             }))
-            .drag_over::<FileDrag>(move |style, _drag, _window, _cx| style.bg(theme.hover))
+            .drag_over::<FileDrag>(move |style, _drag, _window, _cx| {
+                style
+                    .bg(theme.secondary_container)
+                    .border_color(theme.accent)
+            })
             .when(row_active, |row| {
                 row.child(
                     div()
                         .absolute()
                         .left_0()
-                        .top(px(5.0))
-                        .bottom(px(5.0))
+                        .top(px(6.0))
+                        .bottom(px(6.0))
                         .w(px(2.0))
                         .rounded(px(1.0))
                         .bg(theme.accent),
@@ -242,8 +247,13 @@ impl WorkspaceView {
             } else {
                 theme.panel
             })
-            .when(menu_active || renaming, |row| {
-                row.border_1().border_color(theme.accent)
+            .border_1()
+            .border_color(if menu_active || renaming {
+                theme.outline.opacity(0.75)
+            } else if selected {
+                theme.border.opacity(0.75)
+            } else {
+                theme.panel.opacity(0.0)
             })
             .cursor_pointer()
             .when(!highlighted, |row| {
@@ -300,8 +310,8 @@ impl WorkspaceView {
                 div()
                     .absolute()
                     .left_0()
-                    .top(px(5.0))
-                    .bottom(px(5.0))
+                    .top(px(6.0))
+                    .bottom(px(6.0))
                     .w(px(2.0))
                     .rounded(px(1.0))
                     .bg(theme.accent),
@@ -366,6 +376,12 @@ impl WorkspaceView {
             } else {
                 theme.panel
             })
+            .border_1()
+            .border_color(if selected {
+                theme.border.opacity(0.75)
+            } else {
+                theme.panel.opacity(0.0)
+            })
             .cursor_pointer()
             .when(!selected, |row| {
                 row.hover(|style| style.bg(theme.hover).text_color(theme.foreground))
@@ -407,8 +423,8 @@ impl WorkspaceView {
                 div()
                     .absolute()
                     .left_0()
-                    .top(px(5.0))
-                    .bottom(px(5.0))
+                    .top(px(6.0))
+                    .bottom(px(6.0))
                     .w(px(2.0))
                     .rounded(px(1.0))
                     .bg(theme.accent),
@@ -750,8 +766,9 @@ impl WorkspaceView {
                     .flex()
                     .flex_row()
                     .items_center()
+                    .justify_between()
                     .gap(px(4.0))
-                    .px(px(6.0))
+                    .px(px(8.0))
                     .py(px(3.0))
                     .rounded(px(RADIUS_S))
                     .bg(theme.panel_alt)
@@ -766,7 +783,8 @@ impl WorkspaceView {
                         this.sidebar_cache.search.key = None;
                         cx.notify();
                     }))
-                    .child(format!("Sort: {}", self.search_sort.label())),
+                    .child(format!("Sort: {}", self.search_sort.label()))
+                    .child(icon(IconName::ChevronsUpDown, 12.0, theme.outline)),
             );
         if self.search_explain && !self.search_query.trim().is_empty() {
             let tree = painit_core::explain_search(&self.search_query);
@@ -811,10 +829,13 @@ impl WorkspaceView {
                     .child(
                         div()
                             .id("clear-tag")
+                            .px(px(4.0))
+                            .py(px(2.0))
+                            .rounded(px(RADIUS_S))
                             .text_size(px(FONT_UI_SMALLER))
                             .text_color(theme.outline)
                             .cursor_pointer()
-                            .hover(|style| style.text_color(theme.foreground))
+                            .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
                             .on_click(cx.listener(|this, _event, _window, cx| {
                                 this.tag_filter = None;
                                 cx.notify();
@@ -845,10 +866,13 @@ impl WorkspaceView {
                     .child(
                         div()
                             .id("clear-folder-filter")
+                            .px(px(4.0))
+                            .py(px(2.0))
+                            .rounded(px(RADIUS_S))
                             .text_size(px(FONT_UI_SMALLER))
                             .text_color(theme.outline)
                             .cursor_pointer()
-                            .hover(|style| style.text_color(theme.foreground))
+                            .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
                             .on_click(cx.listener(|this, _event, _window, cx| {
                                 this.search_folder = None;
                                 cx.notify();
@@ -931,7 +955,7 @@ impl WorkspaceView {
                         .justify_center()
                         .rounded(px(RADIUS_S))
                         .cursor_pointer()
-                        .hover(|style| style.bg(theme.surface_high))
+                        .hover(|style| style.bg(theme.surface_highest))
                         .on_click(cx.listener(move |this, _event, _window, cx| {
                             cx.stop_propagation();
                             this.toggle_search_fold(fold_note.clone(), cx);
@@ -968,8 +992,15 @@ impl WorkspaceView {
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(RADIUS_S))
+                        .bg(theme.panel_alt)
+                        .border_1()
+                        .border_color(theme.border.opacity(0.6))
                         .text_size(px(FONT_UI_SMALLER))
-                        .text_color(theme.faint)
+                        .text_color(theme.muted)
                         .child(lines.len().to_string()),
                 );
             let mut group = div()
@@ -1022,6 +1053,7 @@ impl WorkspaceView {
                             }))
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .text_size(px(FONT_UI_SMALLER))
                                     .text_color(theme.outline)
                                     .child(format!("{}:", line.line)),
@@ -1104,9 +1136,13 @@ impl WorkspaceView {
         let full = node.full.clone();
         let mut row = div()
             .id(SharedString::from(format!("tag-{}", node.full)))
+            .relative()
             .flex()
             .flex_row()
+            .items_center()
             .justify_between()
+            .gap(px(6.0))
+            .min_h(px(ROW_HEIGHT))
             .pl(px(f32::mul_add(
                 f32::from(u16::try_from(depth).unwrap_or(0)),
                 12.0,
@@ -1115,14 +1151,31 @@ impl WorkspaceView {
             .pr(px(6.0))
             .py(px(3.0))
             .rounded(px(RADIUS_M))
+            .border_1()
             .cursor_pointer()
             .bg(if selected {
                 theme.secondary_container
             } else {
                 theme.panel
+            })
+            .border_color(if selected {
+                theme.border.opacity(0.75)
+            } else {
+                theme.panel.opacity(0.0)
             });
-        if !selected {
-            row = row.hover(|style| style.bg(theme.hover));
+        if selected {
+            row = row.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(6.0))
+                    .bottom(px(6.0))
+                    .w(px(2.0))
+                    .rounded(px(1.0))
+                    .bg(theme.accent),
+            );
+        } else {
+            row = row.hover(|style| style.bg(theme.hover).text_color(theme.foreground));
         }
         row.on_click(cx.listener(move |this, _event, window, cx| {
             this.tag_selection = Some(index);
@@ -1130,14 +1183,20 @@ impl WorkspaceView {
             this.apply_tag_filter(full.clone());
             cx.notify();
         }))
+        .text_color(if selected { theme.primary } else { theme.muted })
         .child(
             div()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .text_size(px(FONT_UI_SMALL))
-                .text_color(theme.primary)
                 .child(format!("#{}", node.name)),
         )
         .child(
             div()
+                .flex_shrink_0()
                 .text_size(px(FONT_UI_SMALLER))
                 .text_color(theme.outline)
                 .child(node.count.to_string()),

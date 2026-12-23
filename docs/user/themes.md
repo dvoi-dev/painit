@@ -61,6 +61,17 @@ The active theme applies to open popouts, workspace windows, canvases, bases,
 PDF views, and the graph as well as the main workspace. An enabled declarative
 theme plugin is still used when no `.painit/themes/` theme is selected.
 
+## Accent color
+
+**Settings → Appearance** also includes an **Accent color** picker with a
+**Default** reset swatch, eight preset colours, and a **Custom hex** editor
+(`#RGB` or `#RRGGBB`). Choosing a colour saves `accentColor` to
+`.painit/appearance.json` and overrides `accent`, `accent-hover`, `on-primary`
+(picked automatically for contrast), `primary`, `secondary`, `link`, and
+`selection` on top of the active theme across all open windows. Selecting
+**Default** or **Reset** clears `accentColor` and restores the active theme's
+accent.
+
 ## CSS snippets
 
 Files in `.painit/snippets/<name>.css` appear as toggles in the same tab.

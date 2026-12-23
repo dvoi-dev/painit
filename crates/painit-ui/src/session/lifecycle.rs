@@ -262,14 +262,24 @@ impl Session {
     }
 
     pub(super) fn refresh_theme(&mut self) {
-        let vault_theme = self.vault_theme_definition();
-        self.theme = vault_theme
+        let mut definition = self
+            .vault_theme_definition()
             .or_else(|| {
                 self.plugins
                     .active_theme()
                     .and_then(|plugin| self.backend.theme_for(&plugin.id).ok())
             })
             .unwrap_or_default();
+        if let Some(accent) = self
+            .vault_settings()
+            .and_then(|settings| settings.appearance.accent_color.as_deref())
+            .and_then(crate::theme::accent_overrides)
+        {
+            for (key, value) in accent {
+                definition.colors.insert(key.to_owned(), value);
+            }
+        }
+        self.theme = definition;
     }
 
     /// The theme selected in `appearance.json` plus enabled snippets, as CSS

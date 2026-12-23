@@ -1758,6 +1758,7 @@ impl WorkspaceWindowView {
                     .hover(|style| style.bg(theme.hover))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _event, window, cx| {
+                        cx.stop_propagation();
                         this.begin_close_tab(tab_id, close_note.clone(), window, cx);
                     }))
                     .child(crate::icons::icon(
@@ -1845,7 +1846,12 @@ impl WorkspaceWindowView {
                     .text_color(theme.foreground)
                     .text_size(px(FONT_UI_SMALL))
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover))
+                    .hover(|style| {
+                        style
+                            .bg(theme.secondary_container)
+                            .border_color(theme.outline)
+                            .text_color(theme.foreground)
+                    })
                     .on_click(cx.listener(|this, _event, window, cx| {
                         this.open_picker(window, cx);
                     }))
@@ -1962,16 +1968,21 @@ impl WorkspaceWindowView {
             .child(label);
         match tone {
             WindowButton::Primary => button
-                .bg(theme.primary_container)
-                .text_color(theme.on_primary_container)
+                .bg(theme.accent)
+                .text_color(theme.on_primary)
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .hover(|style| style.bg(theme.accent).text_color(theme.on_primary)),
+                .hover(|style| style.bg(theme.accent_hover).text_color(theme.on_primary)),
             WindowButton::Secondary => button
                 .bg(theme.panel_alt)
                 .border_1()
                 .border_color(theme.border)
                 .text_color(theme.foreground)
-                .hover(|style| style.bg(theme.hover).text_color(theme.foreground)),
+                .hover(|style| {
+                    style
+                        .bg(theme.secondary_container)
+                        .border_color(theme.outline)
+                        .text_color(theme.foreground)
+                }),
             WindowButton::Danger => button
                 .bg(theme.danger)
                 .text_color(theme.on_danger)

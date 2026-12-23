@@ -1335,3 +1335,46 @@ fn vault_theme_and_snippets_resolve_into_the_active_theme() {
     let theme = Theme::from_definition(session.theme());
     assert_eq!(theme.background, parse_color("#141414").unwrap());
 }
+
+#[test]
+fn accent_color_overrides_active_theme_and_resets_cleanly() {
+    use super::test_support::session_with;
+    use crate::theme::{Theme, parse_color};
+    use painit_core::AppearanceConfig;
+
+    let (backend, mut session) =
+        session_with(&[("alpha.md", "# Alpha\n")], VaultSettings::default());
+    backend.seed_vault_theme(
+        "nord",
+        "Nord",
+        ".theme-dark { --color-base-00: #2e3440; --interactive-accent: #88c0d0; }",
+    );
+    session.refresh_vault_themes();
+
+    let mut appearance = AppearanceConfig {
+        accent_color: Some("#3b82f6".to_owned()),
+        ..AppearanceConfig::default()
+    };
+    session.update_appearance(appearance.clone()).unwrap();
+    let default_with_accent = Theme::from_definition(session.theme());
+    assert_eq!(
+        default_with_accent.background,
+        parse_color("#141414").unwrap()
+    );
+    assert_eq!(default_with_accent.accent, parse_color("#3B82F6").unwrap());
+    assert_eq!(
+        default_with_accent.on_primary,
+        parse_color("#111111").unwrap()
+    );
+
+    appearance.css_theme = Some("nord".to_owned());
+    session.update_appearance(appearance.clone()).unwrap();
+    let nord_with_accent = Theme::from_definition(session.theme());
+    assert_eq!(nord_with_accent.background, parse_color("#2E3440").unwrap());
+    assert_eq!(nord_with_accent.accent, parse_color("#3B82F6").unwrap());
+
+    appearance.accent_color = Some(String::new());
+    session.update_appearance(appearance).unwrap();
+    let nord_default = Theme::from_definition(session.theme());
+    assert_eq!(nord_default.accent, parse_color("#88C0D0").unwrap());
+}

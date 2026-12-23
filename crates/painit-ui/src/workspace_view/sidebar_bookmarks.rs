@@ -23,10 +23,15 @@ impl WorkspaceView {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .pb(px(4.0))
+                    .px(px(4.0))
+                    .pt(px(2.0))
+                    .pb(px(6.0))
+                    .mb(px(4.0))
+                    .border_b_1()
+                    .border_color(theme.divider.opacity(0.6))
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(FONT_UI_SMALLER))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.outline)
                             .child("Bookmarks"),
@@ -42,6 +47,8 @@ impl WorkspaceView {
         if rows.is_empty() {
             list = list.child(
                 div()
+                    .px(px(6.0))
+                    .py(px(8.0))
                     .text_size(px(FONT_UI_SMALL))
                     .text_color(theme.muted)
                     .child("Bookmark the active note to keep it here"),
@@ -68,6 +75,9 @@ impl WorkspaceView {
         let label = item.display_title();
         let mut line = div()
             .id(SharedString::from(format!("bookmark-{}", row.key)))
+            .w_full()
+            .min_w(px(0.0))
+            .min_h(px(ROW_HEIGHT))
             .flex()
             .flex_row()
             .items_center()
@@ -114,12 +124,26 @@ impl WorkspaceView {
                     }
                     cx.notify();
                 }))
-                .child(div().flex_1().text_color(theme.foreground).child(label));
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.muted)
+                        .child(label),
+                );
         } else {
             line = line.child(
                 div()
                     .id(SharedString::from(format!("bookmark-open-{}", row.key)))
                     .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
                     .text_color(theme.foreground)
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _event, _window, cx| {
@@ -131,16 +155,17 @@ impl WorkspaceView {
                 div()
                     .id(SharedString::from(format!("bookmark-remove-{}", row.key)))
                     .size(px(18.0))
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(px(RADIUS_S))
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover))
+                    .hover(|style| style.bg(theme.surface_highest))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.remove_bookmark_at(&at, cx);
                     }))
-                    .child(icon(IconName::X, 12.0, theme.faint)),
+                    .child(icon(IconName::X, 12.0, theme.outline)),
             );
         }
         line.into_any_element()

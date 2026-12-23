@@ -267,6 +267,8 @@ pub(super) fn highlighted_text(
                 range.clone(),
                 HighlightStyle {
                     color: Some(color),
+                    background_color: Some(color.opacity(0.2)),
+                    font_weight: Some(gpui::FontWeight::SEMIBOLD),
                     ..HighlightStyle::default()
                 },
             )

@@ -376,13 +376,15 @@ struct FileDragGhost {
 impl gpui::Render for FileDragGhost {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(RADIUS_S))
-            .bg(self.theme.surface_high)
+            .px(px(10.0))
+            .py(px(5.0))
+            .rounded(px(RADIUS_M))
+            .bg(self.theme.surface_highest)
             .border_1()
-            .border_color(self.theme.accent)
+            .border_color(self.theme.border_focus)
+            .shadow_lg()
             .text_size(px(FONT_UI_SMALL))
+            .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(self.theme.foreground)
             .child(self.label.clone())
     }
@@ -429,20 +431,6 @@ impl EmbedResolver for PreviewEmbedResolver<'_> {
 }
 
 impl SettingsTab {
-    const ALL: [Self; 11] = [
-        Self::General,
-        Self::Appearance,
-        Self::Editor,
-        Self::Files,
-        Self::Hotkeys,
-        Self::CorePlugins,
-        Self::CommunityPlugins,
-        Self::DailyNotes,
-        Self::UniqueNotes,
-        Self::FileRecovery,
-        Self::About,
-    ];
-
     const fn label(self) -> &'static str {
         match self {
             Self::General => "General",
@@ -503,31 +491,6 @@ enum AppToggle {
 
 impl AppToggle {
     const GENERAL: [Self; 1] = [Self::CliAccess];
-
-    const EDITOR: [Self; 15] = [
-        Self::AutoPairBrackets,
-        Self::AutoPairMarkdown,
-        Self::SmartIndentList,
-        Self::VimMode,
-        Self::ShowInlineTitle,
-        Self::ReadableLineLength,
-        Self::StrictLineBreaks,
-        Self::FoldHeading,
-        Self::FoldIndent,
-        Self::ShowLineNumber,
-        Self::ShowIndentGuide,
-        Self::RightToLeft,
-        Self::LivePreview,
-        Self::FocusNewTab,
-        Self::FormatOnSave,
-    ];
-
-    const FILES: [Self; 4] = [
-        Self::PromptDelete,
-        Self::AlwaysUpdateLinks,
-        Self::UseMarkdownLinks,
-        Self::ShowUnsupportedFiles,
-    ];
 
     const fn label(self) -> &'static str {
         match self {
@@ -617,12 +580,6 @@ enum AppChoice {
 }
 
 impl AppChoice {
-    const FILES: [Self; 3] = [
-        Self::NewFileLocation,
-        Self::TrashOption,
-        Self::NewLinkFormat,
-    ];
-
     const fn label(self) -> &'static str {
         match self {
             Self::DefaultViewMode => "Default view",
@@ -700,6 +657,7 @@ enum SettingText {
     UniqueTemplate,
     NewNoteFolder,
     AttachmentFolder,
+    AccentColor,
 }
 
 impl SettingText {
@@ -714,6 +672,7 @@ impl SettingText {
             Self::DailyTemplate | Self::UniqueTemplate => "Template file location",
             Self::NewNoteFolder => "New note folder",
             Self::AttachmentFolder => "Attachment folder",
+            Self::AccentColor => "Accent color",
         }
     }
 
@@ -735,6 +694,7 @@ impl SettingText {
                 .attachment_folder_path
                 .clone()
                 .unwrap_or_default(),
+            Self::AccentColor => settings.appearance.accent_color.clone().unwrap_or_default(),
         }
     }
 
@@ -775,6 +735,16 @@ impl SettingText {
             }
             Self::AttachmentFolder => {
                 settings.app.attachment_folder_path = (!value.trim().is_empty()).then_some(value);
+            }
+            Self::AccentColor => {
+                let normalized = value
+                    .trim()
+                    .is_empty()
+                    .then_some(String::new())
+                    .or_else(|| crate::theme::normalize_hex_color(&value));
+                if let Some(color) = normalized {
+                    settings.appearance.accent_color = Some(color);
+                }
             }
         }
     }
@@ -2311,6 +2281,12 @@ impl WorkspaceView {
         let theme = self.theme;
         let button = div()
             .id(id)
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
             .px(px(10.0))
             .py(px(4.0))
             .rounded(px(RADIUS_S))
@@ -2321,33 +2297,39 @@ impl WorkspaceView {
         match tone {
             ButtonTone::Ghost => button
                 .text_color(theme.muted)
-                .hover(|style| style.bg(theme.surface_high).text_color(theme.foreground)),
+                .hover(|style| style.bg(theme.hover).text_color(theme.foreground)),
             ButtonTone::Secondary => button
                 .bg(theme.panel_alt)
                 .border_1()
                 .border_color(theme.border)
                 .text_color(theme.foreground)
-                .hover(|style| style.bg(theme.hover).text_color(theme.foreground)),
+                .hover(|style| {
+                    style
+                        .bg(theme.surface_highest)
+                        .border_color(theme.border_focus)
+                        .text_color(theme.foreground)
+                }),
             ButtonTone::Primary => button
-                .bg(theme.primary_container)
-                .text_color(theme.on_primary_container)
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .hover(|style| style.bg(theme.accent).text_color(theme.on_primary)),
+                .bg(theme.accent)
+                .text_color(theme.on_primary)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .hover(|style| style.bg(theme.accent_hover).text_color(theme.on_primary)),
             ButtonTone::Danger => button
                 .bg(theme.danger)
                 .text_color(theme.on_danger)
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .hover(|style| style.bg(theme.danger.opacity(0.9))),
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .hover(|style| style.bg(theme.danger.opacity(0.86))),
             ButtonTone::Active => button
                 .bg(theme.secondary_container)
                 .border_1()
-                .border_color(theme.border)
+                .border_color(theme.border_focus)
                 .text_color(theme.primary)
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .hover(|style| {
                     style
-                        .bg(theme.secondary_container)
-                        .text_color(theme.foreground)
+                        .bg(theme.surface_highest)
+                        .border_color(theme.border_focus)
+                        .text_color(theme.primary)
                 }),
         }
         .into_any_element()
@@ -2357,12 +2339,13 @@ impl WorkspaceView {
         let theme = self.theme;
         div()
             .w_full()
-            .px(px(8.0))
+            .px(px(10.0))
             .py(px(6.0))
             .rounded(px(RADIUS_S))
             .bg(theme.surface_lowest)
             .border_1()
             .border_color(theme.border)
+            .hover(|style| style.border_color(theme.border_focus))
             .child(input)
             .into_any_element()
     }
@@ -2393,31 +2376,35 @@ impl WorkspaceView {
             .flex()
             .flex_row()
             .items_center()
-            .w(px(40.0))
-            .h(px(22.0))
+            .w(px(38.0))
+            .h(px(20.0))
+            .px(px(2.0))
             .rounded_full()
+            .border_1()
             .cursor_pointer()
             .on_click(handler);
-        let thumb = div().size(px(16.0)).rounded_full().bg(if enabled {
+        let thumb = div().size(px(14.0)).rounded_full().bg(if enabled {
             theme.on_primary
         } else {
             theme.muted
         });
         if enabled {
             pill = pill
-                .px(px(3.0))
                 .justify_end()
                 .bg(theme.accent)
-                .hover(|style| style.bg(theme.accent_hover))
+                .border_color(theme.accent)
+                .hover(|style| {
+                    style
+                        .bg(theme.accent_hover)
+                        .border_color(theme.accent_hover)
+                })
                 .child(thumb);
         } else {
             pill = pill
-                .px(px(2.0))
                 .justify_start()
-                .bg(theme.surface_highest)
-                .border_1()
+                .bg(theme.surface_lowest)
                 .border_color(theme.border)
-                .hover(|style| style.bg(theme.hover))
+                .hover(|style| style.bg(theme.panel_alt).border_color(theme.border_focus))
                 .child(thumb);
         }
         pill.into_any_element()
@@ -2474,11 +2461,7 @@ impl WorkspaceView {
     ) -> AnyElement {
         let theme = self.theme;
         let active = state == TabState::Active;
-        let color = if active {
-            theme.foreground
-        } else {
-            theme.muted
-        };
+        let color = if active { theme.primary } else { theme.muted };
         let mut button = div()
             .id(id)
             .flex()
@@ -2491,11 +2474,12 @@ impl WorkspaceView {
             .on_click(handler)
             .child(icon(icon_name, 16.0, color));
         if active {
-            button = button.bg(theme.surface_high).border_color(theme.border);
+            button = button
+                .bg(theme.secondary_container)
+                .border_color(theme.border);
         } else {
             button = button
-                .bg(theme.panel)
-                .border_color(theme.panel)
+                .border_color(gpui::transparent_black())
                 .hover(|style| style.bg(theme.hover));
         }
         button.into_any_element()
@@ -2646,21 +2630,32 @@ impl Render for WorkspaceView {
                     .top_0()
                     .left_0()
                     .size_full()
+                    .occlude()
                     .flex()
                     .justify_center()
                     .items_center()
-                    .bg(theme.surface_lowest.opacity(0.72))
+                    .bg(theme.surface_lowest.opacity(0.76))
                     .child(
                         div()
-                            .px(px(16.0))
-                            .py(px(10.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .px(px(20.0))
+                            .py(px(12.0))
                             .rounded(px(RADIUS_L))
                             .bg(theme.surface_high)
                             .border_1()
                             .border_color(theme.border)
                             .shadow_lg()
-                            .text_color(theme.foreground)
-                            .child("Opening vault…"),
+                            .child(div().size(px(8.0)).rounded_full().bg(theme.accent))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SMALL))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .child("Opening vault…"),
+                            ),
                     ),
             );
         }

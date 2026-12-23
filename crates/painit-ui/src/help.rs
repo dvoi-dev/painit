@@ -137,7 +137,108 @@ pub type HelpHandler = Rc<dyn Fn(String, &mut App)>;
 /// Renders the Help card.
 #[must_use]
 pub fn render_help(theme: &Theme, on_action: &HelpHandler) -> AnyElement {
-    let mut card = div()
+    let mut rows_card = div()
+        .flex()
+        .flex_col()
+        .rounded(px(RADIUS_M))
+        .bg(theme.panel_alt)
+        .border_1()
+        .border_color(theme.border)
+        .overflow_hidden();
+    for (index, row) in ROWS.iter().enumerate() {
+        let handler = Rc::clone(on_action);
+        let target = row.action.target().to_owned();
+        let is_sandbox = matches!(row.action, HelpAction::Sandbox);
+        let mut entry = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(16.0))
+            .px(px(16.0))
+            .py(px(14.0))
+            .hover(|style| style.bg(theme.hover));
+        if index > 0 {
+            entry = entry.border_t_1().border_color(theme.divider);
+        }
+        entry = entry
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(row.title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALL))
+                            .text_color(theme.muted)
+                            .child(row.blurb),
+                    ),
+            )
+            .child({
+                let button = div()
+                    .id(SharedString::from(format!("help-{}", row.title)))
+                    .min_w(px(96.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .rounded(px(RADIUS_M))
+                    .border_1()
+                    .cursor_pointer()
+                    .text_size(px(FONT_UI_SMALL))
+                    .child(row.button)
+                    .on_click(move |_event, _window, cx| handler(target.clone(), cx));
+                if row.primary {
+                    button
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .bg(theme.accent)
+                        .border_color(theme.accent)
+                        .text_color(theme.on_primary)
+                        .hover(|style| {
+                            style
+                                .bg(theme.accent_hover)
+                                .border_color(theme.accent_hover)
+                                .text_color(theme.on_primary)
+                        })
+                } else if is_sandbox {
+                    button
+                        .font_weight(FontWeight::NORMAL)
+                        .bg(theme.panel)
+                        .border_color(theme.divider)
+                        .text_color(theme.muted)
+                        .hover(|style| {
+                            style
+                                .bg(theme.surface_highest)
+                                .border_color(theme.border)
+                                .text_color(theme.foreground)
+                        })
+                } else {
+                    button
+                        .font_weight(FontWeight::MEDIUM)
+                        .bg(theme.surface_highest)
+                        .border_color(theme.border)
+                        .text_color(theme.foreground)
+                        .hover(|style| {
+                            style
+                                .bg(theme.secondary_container)
+                                .border_color(theme.outline)
+                                .text_color(theme.primary)
+                        })
+                }
+            });
+        rows_card = rows_card.child(entry);
+    }
+    div()
         .flex()
         .flex_col()
         .w(px(600.0))
@@ -181,84 +282,20 @@ pub fn render_help(theme: &Theme, on_action: &HelpHandler) -> AnyElement {
                 )
                 .child(
                     div()
-                        .px(px(6.0))
-                        .py(px(2.0))
+                        .px(px(7.0))
+                        .py(px(3.0))
                         .rounded(px(RADIUS_S))
-                        .bg(theme.surface_highest)
+                        .bg(theme.surface_lowest)
                         .border_1()
                         .border_color(theme.border)
                         .text_size(px(FONT_UI_SMALLER))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted)
                         .child("Esc"),
                 ),
-        );
-    for row in ROWS {
-        let handler = Rc::clone(on_action);
-        let target = row.action.target().to_owned();
-        card = card.child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(16.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.foreground)
-                                .child(row.title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(FONT_UI_SMALL))
-                                .text_color(theme.muted)
-                                .child(row.blurb),
-                        ),
-                )
-                .child({
-                    let button = div()
-                        .id(SharedString::from(format!("help-{}", row.title)))
-                        .px(px(12.0))
-                        .py(px(5.0))
-                        .rounded(px(RADIUS_M))
-                        .border_1()
-                        .cursor_pointer()
-                        .text_size(px(FONT_UI_SMALL))
-                        .child(row.button)
-                        .on_click(move |_event, _window, cx| handler(target.clone(), cx));
-                    if row.primary {
-                        button
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .bg(theme.accent)
-                            .border_color(theme.accent)
-                            .text_color(theme.background)
-                            .hover(|style| {
-                                style
-                                    .bg(theme.accent_hover)
-                                    .border_color(theme.accent_hover)
-                            })
-                    } else {
-                        button
-                            .font_weight(FontWeight::NORMAL)
-                            .bg(theme.surface_highest)
-                            .border_color(theme.border)
-                            .text_color(theme.foreground)
-                            .hover(|style| {
-                                style
-                                    .bg(theme.hover)
-                                    .border_color(theme.outline)
-                                    .text_color(theme.primary)
-                            })
-                    }
-                }),
-        );
-    }
-    card.into_any_element()
+        )
+        .child(rows_card)
+        .into_any_element()
 }
 
 #[cfg(test)]

@@ -101,7 +101,7 @@ impl WorkspaceView {
             .child(
                 div()
                     .id("sidebar-collapse")
-                    .size(px(24.0))
+                    .size(px(26.0))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -113,7 +113,7 @@ impl WorkspaceView {
                         this.redirect_sidebar_focus(window, cx);
                         cx.notify();
                     }))
-                    .child(icon(IconName::PanelLeftClose, 15.0, theme.outline)),
+                    .child(icon(IconName::PanelLeftClose, 15.0, theme.muted)),
             )
             .into_any_element()
     }
@@ -186,26 +186,33 @@ impl WorkspaceView {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let theme = self.theme;
-        div()
+        let active = state == TabState::Active;
+        let mut button = div()
             .id(id)
             .size(px(22.0))
             .flex()
             .items_center()
             .justify_center()
             .rounded(px(RADIUS_S))
+            .border_1()
             .cursor_pointer()
-            .hover(|style| style.bg(theme.hover))
             .on_click(handler)
             .child(icon(
                 icon_name,
                 14.0,
-                if state == TabState::Active {
-                    theme.primary
-                } else {
-                    theme.muted
-                },
-            ))
-            .into_any_element()
+                if active { theme.primary } else { theme.muted },
+            ));
+        if active {
+            button = button
+                .bg(theme.secondary_container)
+                .border_color(theme.outline.opacity(0.6))
+                .hover(|style| style.bg(theme.surface_highest));
+        } else {
+            button = button
+                .border_color(theme.panel.opacity(0.0))
+                .hover(|style| style.bg(theme.hover));
+        }
+        button.into_any_element()
     }
 
     pub(super) fn render_vault_footer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -237,8 +244,14 @@ impl WorkspaceView {
                     .px(px(6.0))
                     .py(px(4.0))
                     .rounded(px(RADIUS_S))
+                    .border_1()
+                    .border_color(theme.surface_lowest.opacity(0.0))
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover))
+                    .hover(|style| {
+                        style
+                            .bg(theme.hover)
+                            .border_color(theme.border.opacity(0.6))
+                    })
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.open_welcome(cx);
                     }))
@@ -266,7 +279,7 @@ impl WorkspaceView {
             .child(
                 div()
                     .id("sidebar-settings")
-                    .size(px(24.0))
+                    .size(px(26.0))
                     .flex_shrink_0()
                     .flex()
                     .items_center()

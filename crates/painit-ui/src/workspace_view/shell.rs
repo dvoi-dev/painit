@@ -100,9 +100,9 @@ impl WorkspaceView {
             SidebarEdge::Right => handle.left_0(),
         };
         if active {
-            handle = handle.bg(theme.accent.opacity(0.35));
+            handle = handle.bg(theme.accent.opacity(0.55));
         } else {
-            handle = handle.hover(|style| style.bg(theme.accent.opacity(0.28)));
+            handle = handle.hover(|style| style.bg(theme.accent.opacity(0.30)));
         }
         handle
             .on_mouse_down(
@@ -309,7 +309,7 @@ impl WorkspaceView {
                     title_pill.child(div().flex_shrink_0().flex().items_center().child(icon(
                         IconName::Pencil,
                         12.0,
-                        theme.muted,
+                        theme.outline.opacity(0.75),
                     )));
             }
             breadcrumb = breadcrumb.child(title_pill);
@@ -325,21 +325,21 @@ impl WorkspaceView {
             controls = controls.child(
                 div()
                     .id("tool-save")
+                    .h(px(22.0))
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(4.0))
-                    .px(px(8.0))
-                    .py(px(2.0))
+                    .px(px(9.0))
                     .rounded(px(RADIUS_S))
-                    .bg(theme.primary_container)
+                    .bg(theme.accent)
                     .text_size(px(FONT_UI_SMALLER))
-                    .text_color(theme.on_primary_container)
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.on_primary)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.accent).text_color(theme.on_primary))
+                    .hover(|style| style.bg(theme.accent_hover))
                     .on_click(cx.listener(Self::save_clicked))
-                    .child(icon(IconName::Save, 13.0, theme.on_primary_container))
+                    .child(icon(IconName::Save, 13.0, theme.on_primary))
                     .child("Save"),
             );
         }
@@ -357,16 +357,16 @@ impl WorkspaceView {
             .child(
                 div()
                     .id("tool-preview")
+                    .h(px(22.0))
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(5.0))
                     .px(px(8.0))
-                    .py(px(2.0))
                     .rounded(px(RADIUS_S))
                     .border_1()
                     .border_color(if previewing {
-                        theme.border
+                        theme.outline.opacity(0.6)
                     } else {
                         theme.divider
                     })
@@ -378,7 +378,16 @@ impl WorkspaceView {
                     .text_size(px(FONT_UI_SMALLER))
                     .text_color(preview_color)
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    .hover(|style| {
+                        style
+                            .bg(if previewing {
+                                theme.surface_highest
+                            } else {
+                                theme.hover
+                            })
+                            .border_color(theme.border_focus.opacity(0.8))
+                            .text_color(theme.foreground)
+                    })
                     .on_click(cx.listener(Self::preview_clicked))
                     .child(icon(preview_icon, 13.0, preview_color))
                     .child(preview_label),
@@ -391,8 +400,25 @@ impl WorkspaceView {
                     .items_center()
                     .justify_center()
                     .rounded(px(RADIUS_S))
+                    .border_1()
+                    .border_color(if self.find_visible {
+                        theme.outline.opacity(0.6)
+                    } else {
+                        theme.background.opacity(0.0)
+                    })
+                    .bg(if self.find_visible {
+                        theme.secondary_container
+                    } else {
+                        theme.background.opacity(0.0)
+                    })
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover))
+                    .hover(|style| {
+                        style.bg(if self.find_visible {
+                            theme.surface_highest
+                        } else {
+                            theme.hover
+                        })
+                    })
                     .on_click(cx.listener(Self::find_clicked))
                     .child(icon(
                         IconName::Search,
@@ -464,11 +490,21 @@ impl WorkspaceView {
                     .border_color(theme.divider)
                     .child(
                         div()
+                            .relative()
                             .px(px(10.0))
                             .py(px(5.0))
                             .border_b_1()
-                            .border_color(theme.divider)
+                            .border_color(if is_active {
+                                theme.accent
+                            } else {
+                                theme.divider
+                            })
                             .text_size(px(FONT_UI_SMALLER))
+                            .font_weight(if is_active {
+                                gpui::FontWeight::MEDIUM
+                            } else {
+                                gpui::FontWeight::NORMAL
+                            })
                             .text_color(if is_active {
                                 theme.foreground
                             } else {
@@ -479,6 +515,9 @@ impl WorkspaceView {
                             } else {
                                 theme.panel
                             })
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .child(tab.title().to_owned()),
                     )
                     .child(body),
@@ -489,6 +528,7 @@ impl WorkspaceView {
 
     pub(super) fn render_tabs(&self, pane: &Pane, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        let pane_focused = pane.id() == self.session.workspace().focused_pane_id();
         let mut bar = div()
             .flex()
             .flex_row()
@@ -546,11 +586,35 @@ impl WorkspaceView {
                 pill = pill
                     .bg(theme.background)
                     .border_1()
-                    .border_color(theme.border)
-                    .text_color(theme.foreground)
-                    .font_weight(gpui::FontWeight::MEDIUM);
+                    .border_color(if pane_focused {
+                        theme.border
+                    } else {
+                        theme.divider.opacity(0.75)
+                    })
+                    .text_color(if pane_focused {
+                        theme.foreground
+                    } else {
+                        theme.muted
+                    })
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(8.0))
+                            .right(px(8.0))
+                            .bottom_0()
+                            .h(px(2.0))
+                            .rounded_t(px(1.0))
+                            .bg(if pane_focused {
+                                theme.accent
+                            } else {
+                                theme.outline.opacity(0.55)
+                            }),
+                    );
             } else {
                 pill = pill
+                    .border_1()
+                    .border_color(theme.panel.opacity(0.0))
                     .text_color(theme.muted)
                     .hover(|style| style.bg(theme.hover).text_color(theme.foreground));
             }
@@ -558,12 +622,14 @@ impl WorkspaceView {
                 pill = pill.child(
                     div()
                         .id(SharedString::from(format!("pin-{}", tab_id.value())))
-                        .size(px(14.0))
+                        .size(px(16.0))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
                         .justify_center()
+                        .rounded(px(RADIUS_S))
                         .cursor_pointer()
+                        .hover(|style| style.bg(theme.surface_highest))
                         .on_click(cx.listener(move |this, _event, _window, cx| {
                             cx.stop_propagation();
                             this.toggle_tab_pin(tab_id, cx);
@@ -572,19 +638,23 @@ impl WorkspaceView {
                 );
             }
             if dirty {
-                pill = pill.child(
-                    div()
-                        .size(px(6.0))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(theme.accent),
-                );
+                pill = pill.child(div().size(px(6.0)).flex_shrink_0().rounded_full().bg(
+                    if active && pane_focused {
+                        theme.accent
+                    } else {
+                        theme.accent.opacity(0.8)
+                    },
+                ));
             }
             if is_graph_tab {
                 pill = pill.child(icon(
                     IconName::Graph,
                     13.0,
-                    if active { theme.primary } else { theme.muted },
+                    if active && pane_focused {
+                        theme.primary
+                    } else {
+                        theme.muted
+                    },
                 ));
             }
             let title = div()
@@ -603,9 +673,10 @@ impl WorkspaceView {
                         .items_center()
                         .justify_center()
                         .rounded(px(RADIUS_S))
-                        .hover(|style| style.bg(theme.hover))
+                        .hover(|style| style.bg(theme.surface_highest))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _event, _window, cx| {
+                            cx.stop_propagation();
                             this.close_tab(tab_id, &close_note, cx);
                         }))
                         .child(icon(IconName::X, 12.0, theme.muted)),
@@ -1026,7 +1097,19 @@ impl WorkspaceView {
             .when(!summary.is_empty(), |row| {
                 row.child(
                     div()
-                        .text_size(px(12.0))
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(RADIUS_S))
+                        .bg(theme.panel_alt)
+                        .border_1()
+                        .border_color(if summary == "Invalid regex" {
+                            theme.danger.opacity(0.6)
+                        } else {
+                            theme.border
+                        })
+                        .text_size(px(FONT_UI_SMALLER))
                         .text_color(if summary == "Invalid regex" {
                             theme.danger
                         } else {
@@ -1067,6 +1150,7 @@ impl WorkspaceView {
         } else {
             None
         };
+        let sep_color = theme.outline.opacity(0.5);
         let mut bar = div()
             .flex()
             .flex_row()
@@ -1079,37 +1163,84 @@ impl WorkspaceView {
             .border_color(theme.divider)
             .text_size(px(FONT_UI_SMALLER))
             .text_color(theme.outline)
-            .child(div().text_color(theme.muted).child(self.status.clone()))
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(theme.muted)
+                    .child(self.status.clone()),
+            )
             .child(div().flex_1());
         if let Some((words, characters, reading)) = statistics {
             bar = bar
-                .child(words)
-                .child(div().text_color(theme.divider).child("·"))
-                .child(characters)
-                .child(div().text_color(theme.divider).child("·"))
-                .child(reading)
-                .child(div().text_color(theme.divider).child("·"));
+                .child(div().flex_shrink_0().whitespace_nowrap().child(words))
+                .child(div().flex_shrink_0().text_color(sep_color).child("·"))
+                .child(div().flex_shrink_0().whitespace_nowrap().child(characters))
+                .child(div().flex_shrink_0().text_color(sep_color).child("·"))
+                .child(div().flex_shrink_0().whitespace_nowrap().child(reading))
+                .child(div().flex_shrink_0().text_color(sep_color).child("·"));
         }
         if self.focus_mode {
             bar = bar
-                .child(div().text_color(theme.primary).child("Focus"))
-                .child(div().text_color(theme.divider).child("·"));
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .px(px(6.0))
+                        .py(px(1.0))
+                        .rounded(px(RADIUS_S))
+                        .bg(theme.secondary_container)
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_color(theme.primary)
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child("Focus"),
+                )
+                .child(div().flex_shrink_0().text_color(sep_color).child("·"));
         }
         if self.typewriter {
             bar = bar
-                .child(div().text_color(theme.primary).child("Typewriter"))
-                .child(div().text_color(theme.divider).child("·"));
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .px(px(6.0))
+                        .py(px(1.0))
+                        .rounded(px(RADIUS_S))
+                        .bg(theme.secondary_container)
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_color(theme.primary)
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child("Typewriter"),
+                )
+                .child(div().flex_shrink_0().text_color(sep_color).child("·"));
         }
-        bar.child(format!("{note_count} notes"))
-            .child(div().text_color(theme.divider).child("·"))
-            .child(
-                div()
-                    .text_color(theme.primary)
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(view),
-            )
-            .child(div().text_color(theme.divider).child("·"))
-            .child(vault)
-            .into_any_element()
+        bar.child(
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .child(format!("{note_count} notes")),
+        )
+        .child(div().flex_shrink_0().text_color(sep_color).child("·"))
+        .child(
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_color(theme.foreground)
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child(view),
+        )
+        .child(div().flex_shrink_0().text_color(sep_color).child("·"))
+        .child(
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_color(theme.muted)
+                .child(vault),
+        )
+        .into_any_element()
     }
 }

@@ -506,8 +506,7 @@ impl CanvasView {
         }
         let edge_width = px((minimap.edge_width * fit).max(0.5) as f32);
         for curve in &minimap.edges {
-            let color: Hsla =
-                color_of(curve.color.as_deref()).unwrap_or_else(|| gpui::rgb(0x00c0_c0c0).into());
+            let color: Hsla = color_of(curve.color.as_deref()).unwrap_or(theme.muted);
             let mut builder = PathBuilder::stroke(edge_width);
             builder.move_to(map(curve.from));
             builder.cubic_bezier_to(map(curve.to), map(curve.c1), map(curve.c2));

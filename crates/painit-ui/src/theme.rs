@@ -486,6 +486,117 @@ pub fn parse_color(value: &str) -> Option<Hsla> {
     }
 }
 
+/// Normalizes `#RGB`, `RGB`, `#RRGGBB`, or `RRGGBB` to uppercase `#RRGGBB`.
+#[must_use]
+pub fn normalize_hex_color(value: &str) -> Option<String> {
+    let hex = value.trim().trim_start_matches('#');
+    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    match hex.len() {
+        3 => {
+            let mut out = String::with_capacity(7);
+            out.push('#');
+            for byte in hex.bytes() {
+                let ch = char::from(byte.to_ascii_uppercase());
+                out.push(ch);
+                out.push(ch);
+            }
+            Some(out)
+        }
+        6 => Some(format!("#{}", hex.to_ascii_uppercase())),
+        _ => None,
+    }
+}
+
+/// Computes derived theme colour token overrides for a custom accent hex color.
+///
+/// Picks high-contrast foreground ink (`#111111` or `#FFFFFF`) automatically
+/// using relative luminance and lifts very dark accents slightly for link and
+/// label readability on dark surfaces.
+#[must_use]
+pub fn accent_overrides(value: &str) -> Option<Vec<(&'static str, String)>> {
+    let normalized = normalize_hex_color(value)?;
+    let accent = parse_color(&normalized)?;
+    let luminance = relative_luminance(accent);
+    let on_primary = if luminance > 0.179 {
+        "#111111".to_owned()
+    } else {
+        "#FFFFFF".to_owned()
+    };
+    let hover = Hsla {
+        l: if accent.l < 0.85 {
+            (accent.l + 0.08).clamp(0.0, 1.0)
+        } else {
+            (accent.l - 0.12).clamp(0.0, 1.0)
+        },
+        ..accent
+    };
+    let link_color = if luminance >= 0.16 {
+        accent
+    } else {
+        Hsla {
+            l: accent.l.max(0.68).clamp(0.0, 1.0),
+            ..accent
+        }
+    };
+    let link_hex = format_rgb_hex(link_color);
+    Some(vec![
+        ("accent", normalized),
+        ("accent-hover", format_rgb_hex(hover)),
+        ("on-primary", on_primary),
+        ("primary", link_hex.clone()),
+        ("secondary", link_hex.clone()),
+        ("link", link_hex),
+        ("selection", format_rgba_hex(accent, 0x3d)),
+    ])
+}
+
+fn srgb_to_linear(channel: f32) -> f32 {
+    if channel <= 0.04045 {
+        channel / 12.92
+    } else {
+        ((channel + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn relative_luminance(color: Hsla) -> f32 {
+    let rgba = Rgba::from(color);
+    let r = srgb_to_linear(rgba.r);
+    let g = srgb_to_linear(rgba.g);
+    let b = srgb_to_linear(rgba.b);
+    0.0722_f32.mul_add(b, 0.7152_f32.mul_add(g, 0.2126 * r))
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "channel is clamped to 0.0..=1.0 and scaled to 0.0..=255.0 before conversion"
+)]
+fn channel_u8(value: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+fn format_rgb_hex(color: Hsla) -> String {
+    let rgba = Rgba::from(color);
+    format!(
+        "#{:02X}{:02X}{:02X}",
+        channel_u8(rgba.r),
+        channel_u8(rgba.g),
+        channel_u8(rgba.b)
+    )
+}
+
+fn format_rgba_hex(color: Hsla, alpha: u8) -> String {
+    let rgba = Rgba::from(color);
+    format!(
+        "#{:02X}{:02X}{:02X}{alpha:02X}",
+        channel_u8(rgba.r),
+        channel_u8(rgba.g),
+        channel_u8(rgba.b)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CONTENT_MAX_WIDTH, RADIUS_L, RAIL_WIDTH, Theme, heading_style, parse_color};
@@ -666,5 +777,44 @@ mod tests {
         assert_eq!(size, super::FONT_TEXT * 1.618);
         assert_eq!(weight, FontWeight::BOLD);
         assert!((line_height - 1.2).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn normalize_hex_color_accepts_rgb_and_rrggbb() {
+        assert_eq!(
+            super::normalize_hex_color("#abc").as_deref(),
+            Some("#AABBCC")
+        );
+        assert_eq!(
+            super::normalize_hex_color(" 3b82f6 ").as_deref(),
+            Some("#3B82F6")
+        );
+        assert_eq!(super::normalize_hex_color("#3B82F680"), None);
+        assert_eq!(super::normalize_hex_color("#12345"), None);
+        assert_eq!(super::normalize_hex_color("not-a-color"), None);
+    }
+
+    #[test]
+    fn accent_overrides_pick_contrasting_ink_and_keep_surfaces() {
+        let mut definition = ThemeDefinition::default();
+        for (key, value) in super::accent_overrides("#e0e0e0").expect("valid light accent") {
+            definition.colors.insert(key.to_owned(), value);
+        }
+        let light = Theme::from_definition(&definition);
+        assert_eq!(light.accent, hex("#E0E0E0"));
+        assert_eq!(light.on_primary, hex("#111111"));
+        assert_eq!(light.background, hex("#141414"));
+        assert_eq!(light.panel, hex("#1B1B1B"));
+
+        let mut dark_def = ThemeDefinition::default();
+        for (key, value) in super::accent_overrides("#1d4ed8").expect("valid dark accent") {
+            dark_def.colors.insert(key.to_owned(), value);
+        }
+        let dark = Theme::from_definition(&dark_def);
+        assert_eq!(dark.accent, hex("#1D4ED8"));
+        assert_eq!(dark.on_primary, hex("#FFFFFF"));
+        assert!(dark.link.l >= 0.68 - 0.01);
+        assert_eq!(dark.selection, hex("#1D4ED83D"));
+        assert_ne!(dark.accent_hover, dark.accent);
     }
 }

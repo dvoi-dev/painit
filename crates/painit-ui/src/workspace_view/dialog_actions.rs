@@ -728,6 +728,21 @@ impl WorkspaceView {
                 self.overlay = Overlay::None;
                 self.start_encrypt_folder(value, cx);
             }
+            Overlay::Dialog(DialogMode::SettingText(SettingText::AccentColor)) => {
+                let trimmed = value.trim();
+                if trimmed.is_empty() {
+                    self.set_accent_color(None, cx);
+                    self.overlay = Overlay::Settings;
+                    self.pending_focus = Some(FocusTarget::Settings);
+                } else if let Some(normalized) = crate::theme::normalize_hex_color(trimmed) {
+                    self.set_accent_color(Some(&normalized), cx);
+                    self.overlay = Overlay::Settings;
+                    self.pending_focus = Some(FocusTarget::Settings);
+                } else {
+                    self.status = "Accent color must be a hex color like #3B82F6".to_owned();
+                }
+                cx.notify();
+            }
             Overlay::Dialog(DialogMode::SettingText(field)) => {
                 self.overlay = Overlay::None;
                 let Some(mut settings) = self.session.vault_settings().cloned() else {

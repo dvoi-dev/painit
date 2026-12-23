@@ -389,12 +389,9 @@ impl BasesView {
                         theme.panel_alt
                     })
                     .border_1()
-                    .border_color(theme.border)
-                    .text_color(if active {
-                        theme.on_primary_container
-                    } else {
-                        theme.muted
-                    })
+                    .border_color(if active { theme.outline } else { theme.border })
+                    .text_color(if active { theme.primary } else { theme.muted })
+                    .when(active, |pill| pill.font_weight(gpui::FontWeight::MEDIUM))
                     .text_size(px(FONT_UI_SMALL))
                     .cursor_pointer()
                     .when(!active, |pill| {
@@ -515,7 +512,7 @@ impl BasesView {
                         })
                         .text_size(px(10.0))
                         .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(theme.surface_lowest)
+                        .text_color(theme.on_primary)
                         .when(checked, |checkbox| checkbox.child("✓")),
                 );
             } else {
