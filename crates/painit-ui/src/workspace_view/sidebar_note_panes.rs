@@ -1,4 +1,4 @@
-use super::sidebar_backlinks::MentionLink;
+use super::backlinks_model::MentionLink;
 use super::*;
 
 /// Keyboard navigation target for a snippet row.
@@ -391,7 +391,8 @@ impl WorkspaceView {
 
     /// Renders a group as flat direct children for a scrollable list: the
     /// header, its rows (or the "None" placeholder), and the group's bottom
-    /// spacer. The child count matches `backlink_child_index`.
+    /// spacer. The child count matches
+    /// `backlinks_model::scroll_child_index`.
     pub(super) fn note_pane_group_rows(
         &self,
         group: NotePaneGroup,

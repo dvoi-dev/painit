@@ -59,6 +59,7 @@ use crate::zoom;
 
 mod attachments;
 mod autosave;
+mod backlinks_model;
 mod click_actions;
 mod composer_actions;
 mod core_command;
@@ -132,7 +133,6 @@ mod tests;
 use core_command::{CoreCommand, core_command_for};
 use file_tree::{
     FileSortOrder, build_file_tree_rows_sorted, collect_ancestor_folders, is_hidden_vault_path,
-    natural_cmp,
 };
 use helpers::{
     BookmarkTarget, ExternalKind, TabDirty, add_days, add_minutes, collect_preview_notes,

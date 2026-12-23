@@ -1,9 +1,9 @@
 //! Confirmation and name dialogs.
 
 use super::{
-    AnyElement, ButtonTone, Context, DialogMode, Element, FONT_UI_SMALL, FocusTarget, IconName,
+    AnyElement, ButtonTone, Context, DialogMode, FONT_UI_SMALL, FocusTarget, IconName,
     InteractiveElement, IntoElement, NoteId, Overlay, ParentElement, RADIUS_M, ReplaceAllRequest,
-    SettingText, Styled, UiBackend, UnsavedAction, WorkspaceView, div, icon, px,
+    SettingText, Styled, UnsavedAction, WorkspaceView, div, icon, px,
 };
 
 impl WorkspaceView {

@@ -1,6 +1,6 @@
 //! The app's own commands and the command identifiers they answer to.
 
-use super::{EditorCommand, FluentBuilder, editor_command_for};
+use super::{EditorCommand, editor_command_for};
 
 /// Built-in workspace commands exposed in the Command Palette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,10 +1,9 @@
 //! Buttons, inputs and cards used all over the workspace view.
 
 use super::{
-    AnyElement, App, ButtonTone, ClickEvent, Element, ElementId, EmbedResolver, FONT_UI_SMALL,
-    IconName, InteractiveElement, IntoElement, OnOff, ParentElement, RADIUS_L, RADIUS_S,
-    SharedString, StatefulInteractiveElement, Styled, TabState, Window, WorkspaceView, div, icon,
-    px,
+    AnyElement, App, ButtonTone, ClickEvent, ElementId, FONT_UI_SMALL, IconName,
+    InteractiveElement, IntoElement, OnOff, ParentElement, RADIUS_L, RADIUS_S, SharedString,
+    StatefulInteractiveElement, Styled, TabState, Window, WorkspaceView, div, icon, px,
 };
 
 impl WorkspaceView {

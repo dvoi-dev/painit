@@ -1,10 +1,10 @@
 //! The backlinks section below a note.
 
-use super::sidebar_backlinks::{BacklinkListRow, MentionLink};
+use super::backlinks_model::{BacklinkGroup, MentionLink};
 use super::{
-    AnyElement, Context, DocBacklinkState, Element, FONT_UI_SMALL, FONT_UI_SMALLER, FluentBuilder,
-    IconName, InteractiveElement, IntoElement, NoteId, NotePaneGroup, ParentElement, RADIUS_S,
-    Range, SharedString, StatefulInteractiveElement, Styled, WorkspaceView, div, ellipsis_label,
+    AnyElement, Context, DocBacklinkState, FONT_UI_SMALL, FONT_UI_SMALLER, IconName,
+    InteractiveElement, IntoElement, NoteId, NotePaneGroup, ParentElement, RADIUS_S, Range,
+    SharedString, StatefulInteractiveElement, Styled, WorkspaceView, div, ellipsis_label,
     highlighted_text, icon, px,
 };
 
@@ -81,17 +81,15 @@ impl WorkspaceView {
         let Some(cache) = self.sidebar_cache.doc_backlinks.get(note) else {
             return div().into_any_element();
         };
-        let (linked_groups, unlinked_groups) = self.build_backlink_group_lists(
+        let groups = self.backlink_groups(
             &cache.backlinks,
             &cache.mentions,
             state.extra_context,
             "",
             state.sort,
         );
-        let linked_count: usize = linked_groups.iter().map(|(_, _, rows)| rows.len()).sum();
-        let unlinked_count: usize = unlinked_groups.iter().map(|(_, _, rows)| rows.len()).sum();
         let field_id = format!("doc-backlinks-{}", note.as_str());
-        let mut block = div()
+        let block = div()
             .id(SharedString::from(field_id))
             .w_full()
             .mt(px(24.0))
@@ -148,7 +146,7 @@ impl WorkspaceView {
                             .child(SharedString::from(format!("Sort: {}", state.sort.label())))
                     }),
             );
-        if linked_groups.is_empty() && unlinked_groups.is_empty() {
+        if groups.linked.is_empty() && groups.unlinked.is_empty() {
             return block
                 .child(
                     div()
@@ -159,97 +157,74 @@ impl WorkspaceView {
                 )
                 .into_any_element();
         }
-        // Linked mentions section.
-        block = block.child(self.document_section_header(
-            note,
-            NotePaneGroup::Linked,
-            "Linked mentions",
-            linked_count,
-            state.linked_collapsed,
-            cx,
-        ));
-        if !state.linked_collapsed {
-            if linked_groups.is_empty() {
-                block = block.child(self.document_section_none());
-            }
-            for (group_note, title, snippets) in linked_groups {
-                block = block.child(self.document_note_row(
-                    note,
-                    &group_note,
-                    title,
-                    format!("doc-linked-{}-{}", note.as_str(), group_note.as_str()),
+        block
+            .children(self.document_section(
+                note,
+                NotePaneGroup::Linked,
+                "Linked mentions",
+                groups.linked,
+                state.linked_collapsed,
+                cx,
+            ))
+            .children(self.document_section(
+                note,
+                NotePaneGroup::UnlinkedIncoming,
+                "Unlinked mentions",
+                groups.unlinked,
+                state.unlinked_collapsed,
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    /// One section: its header and, unless it is folded, its notes.
+    #[allow(
+        clippy::fn_params_excessive_bools,
+        reason = "A section's folded state is one display flag"
+    )]
+    fn document_section(
+        &self,
+        note: &NoteId,
+        section: NotePaneGroup,
+        label: &'static str,
+        groups: Vec<BacklinkGroup>,
+        collapsed: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let count = groups.iter().map(|group| group.snippets.len()).sum();
+        let mut rows =
+            vec![self.document_section_header(note, section, label, count, collapsed, cx)];
+        if collapsed {
+            return rows;
+        }
+        if groups.is_empty() {
+            rows.push(self.document_section_none());
+        }
+        let kind = match section {
+            NotePaneGroup::Linked => "linked",
+            _ => "unlinked",
+        };
+        for group in groups {
+            rows.push(self.document_note_row(
+                note,
+                &group.note,
+                group.title,
+                format!("doc-{kind}-{}-{}", note.as_str(), group.note.as_str()),
+                cx,
+            ));
+            for snippet in group.snippets {
+                rows.push(self.document_snippet_row(
+                    format!("doc-{}", snippet.id),
+                    &snippet.text,
+                    &snippet.ranges,
+                    snippet.note,
+                    snippet.line,
+                    snippet.mention.as_ref(),
                     cx,
                 ));
-                for snippet in snippets {
-                    if let BacklinkListRow::Snippet {
-                        id,
-                        text,
-                        ranges,
-                        note: source,
-                        line,
-                        ..
-                    } = snippet
-                    {
-                        block = block.child(self.document_snippet_row(
-                            note,
-                            format!("doc-{id}"),
-                            &text,
-                            &ranges,
-                            source,
-                            line,
-                            None,
-                            cx,
-                        ));
-                    }
-                }
             }
         }
-        // Unlinked mentions section.
-        block = block.child(self.document_section_header(
-            note,
-            NotePaneGroup::UnlinkedIncoming,
-            "Unlinked mentions",
-            unlinked_count,
-            state.unlinked_collapsed,
-            cx,
-        ));
-        if !state.unlinked_collapsed {
-            if unlinked_groups.is_empty() {
-                block = block.child(self.document_section_none());
-            }
-            for (group_note, title, snippets) in unlinked_groups {
-                block = block.child(self.document_note_row(
-                    note,
-                    &group_note,
-                    title,
-                    format!("doc-unlinked-{}-{}", note.as_str(), group_note.as_str()),
-                    cx,
-                ));
-                for snippet in snippets {
-                    if let BacklinkListRow::Snippet {
-                        id,
-                        text,
-                        ranges,
-                        note: source,
-                        line,
-                        mention,
-                    } = snippet
-                    {
-                        block = block.child(self.document_snippet_row(
-                            note,
-                            format!("doc-{id}"),
-                            &text,
-                            &ranges,
-                            source,
-                            line,
-                            mention.as_ref(),
-                            cx,
-                        ));
-                    }
-                }
-            }
-        }
-        block.into_any_element()
+        rows
     }
 
     #[allow(
@@ -356,7 +331,6 @@ impl WorkspaceView {
     )]
     fn document_snippet_row(
         &self,
-        _owner: &NoteId,
         id: String,
         text: &str,
         ranges: &[Range<usize>],

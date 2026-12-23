@@ -1,34 +1,8 @@
 //! The Backlinks pane and linking an unlinked mention.
 
+use super::backlinks_model::{BacklinkGroups, BacklinkListRow, NoteTimes, scroll_child_index};
 use super::sidebar_note_panes::SnippetNavigation;
 use super::*;
-
-/// One navigable row of the backlinks pane in render order.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum BacklinkListRow {
-    Group(NotePaneGroup),
-    Note {
-        id: String,
-        title: String,
-        note: NoteId,
-    },
-    Snippet {
-        id: String,
-        text: String,
-        ranges: Vec<Range<usize>>,
-        note: NoteId,
-        line: Option<u32>,
-        mention: Option<MentionLink>,
-    },
-}
-
-/// An unlinked mention the Link button can turn into a link.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct MentionLink {
-    pub(super) target: NoteId,
-    pub(super) source_range: Range<usize>,
-    pub(super) mentioned: String,
-}
 
 impl WorkspaceView {
     /// Toggles whether backlinks show the surrounding lines.
@@ -202,20 +176,16 @@ impl WorkspaceView {
                 BacklinkListRow::Note { id, title, note } => {
                     self.linked_note_row(id.clone(), title.clone(), note.clone(), Some(index), cx)
                 }
-                BacklinkListRow::Snippet {
-                    id,
-                    text,
-                    ranges,
-                    note,
-                    line,
-                    mention,
-                } => self.snippet_row(
-                    id.clone(),
-                    text,
-                    ranges,
-                    note.clone(),
-                    Some(SnippetNavigation { index, line: *line }),
-                    mention.as_ref(),
+                BacklinkListRow::Snippet(snippet) => self.snippet_row(
+                    snippet.id.clone(),
+                    &snippet.text,
+                    &snippet.ranges,
+                    snippet.note.clone(),
+                    Some(SnippetNavigation {
+                        index,
+                        line: snippet.line,
+                    }),
+                    snippet.mention.as_ref(),
                     cx,
                 ),
             };
@@ -260,10 +230,7 @@ impl WorkspaceView {
 
     /// The modification and creation times of `notes`, read from disk once per
     /// index state. The panes ask on every frame.
-    pub(super) fn backlink_times<'a>(
-        &self,
-        notes: impl Iterator<Item = &'a NoteId>,
-    ) -> HashMap<NoteId, (u64, u64)> {
+    fn backlink_times(&self, notes: &[NoteId]) -> NoteTimes {
         let key = IndexCacheKey::from_vault_key(self.session.cache_key());
         let mut cache = self.backlink_times.borrow_mut();
         if cache.0 != Some(key) {
@@ -271,6 +238,7 @@ impl WorkspaceView {
         }
         let root = self.session.vault_root();
         notes
+            .iter()
             .map(|note| {
                 let times = *cache.1.entry(note.clone()).or_insert_with(|| {
                     root.zip(self.session.note_path(note))
@@ -282,194 +250,58 @@ impl WorkspaceView {
             .collect()
     }
 
-    /// Sorts backlink or mention groups in the given order.
-    fn sort_backlink_groups(
-        &self,
-        groups: &mut [(NoteId, String, Vec<BacklinkListRow>)],
-        order: FileSortOrder,
-    ) {
-        let stamps = match order {
-            FileSortOrder::NameAsc | FileSortOrder::NameDesc => HashMap::new(),
-            _ => self.backlink_times(groups.iter().map(|(note, _, _)| note)),
-        };
-        groups.sort_by(|(left_note, left_title, _), (right_note, right_title, _)| {
-            let by_name = natural_cmp(left_title, right_title)
-                .then_with(|| natural_cmp(left_note.as_str(), right_note.as_str()));
-            let left_stamp = stamps.get(left_note).copied().unwrap_or((0, 0));
-            let right_stamp = stamps.get(right_note).copied().unwrap_or((0, 0));
-            match order {
-                FileSortOrder::NameAsc => by_name,
-                FileSortOrder::NameDesc => by_name.reverse(),
-                FileSortOrder::ModifiedNewest => right_stamp.0.cmp(&left_stamp.0).then(by_name),
-                FileSortOrder::ModifiedOldest => left_stamp.0.cmp(&right_stamp.0).then(by_name),
-                FileSortOrder::CreatedNewest => right_stamp.1.cmp(&left_stamp.1).then(by_name),
-                FileSortOrder::CreatedOldest => left_stamp.1.cmp(&right_stamp.1).then(by_name),
-            }
-        });
-    }
-
-    /// Builds the linked and unlinked groups from cached backlink data.
+    /// Builds the filtered and sorted groups from cached backlink data.
     #[allow(
         clippy::fn_params_excessive_bools,
         reason = "One flag selects the wider context without a wrapper type"
     )]
-    pub(super) fn build_backlink_group_lists(
+    pub(super) fn backlink_groups(
         &self,
         backlinks: &[Backlink],
         mentions: &MentionSection,
         extra: bool,
         query: &str,
         order: FileSortOrder,
-    ) -> (
-        Vec<(NoteId, String, Vec<BacklinkListRow>)>,
-        Vec<(NoteId, String, Vec<BacklinkListRow>)>,
-    ) {
-        let mut linked_groups: Vec<(NoteId, String, Vec<BacklinkListRow>)> = Vec::new();
-        let mut group_at: HashMap<NoteId, usize> = HashMap::new();
-        let mut source_texts: HashMap<NoteId, Option<String>> = HashMap::new();
-        let mut previous: Option<(&NoteId, u32)> = None;
-        for backlink in backlinks {
-            let place = (&backlink.source, backlink.line);
-            // Several links on one line share one excerpt.
-            if previous == Some(place) {
-                continue;
-            }
-            let group_index = match group_at.get(&backlink.source).copied() {
-                Some(index) => index,
-                None => {
-                    let title = self
-                        .session
-                        .note_title(&backlink.source)
-                        .unwrap_or_else(|| backlink.source_path.as_str())
-                        .to_owned();
-                    let index = linked_groups.len();
-                    linked_groups.push((backlink.source.clone(), title, Vec::new()));
-                    group_at.insert(backlink.source.clone(), index);
-                    index
+    ) -> BacklinkGroups {
+        let mut sources: HashMap<NoteId, Option<String>> = HashMap::new();
+        let mut groups = BacklinkGroups::new(
+            backlinks,
+            mentions,
+            |backlink| {
+                self.session
+                    .note_title(&backlink.source)
+                    .unwrap_or_else(|| backlink.source_path.as_str())
+                    .to_owned()
+            },
+            |backlink| {
+                if !extra {
+                    return backlink.snippet.clone();
                 }
-            };
-            previous = Some(place);
-            let text = if extra {
-                source_texts
+                sources
                     .entry(backlink.source.clone())
                     .or_insert_with(|| self.note_source_text(&backlink.source))
                     .as_deref()
                     .and_then(|text| line_context(text, backlink.line, true))
                     .unwrap_or_else(|| backlink.snippet.clone())
-            } else {
-                backlink.snippet.clone()
-            };
-            if let Some((_, _, snippets)) = linked_groups.get_mut(group_index) {
-                snippets.push(BacklinkListRow::Snippet {
-                    id: format!("backlink-{}:{}", backlink.source.as_str(), backlink.line),
-                    text,
-                    ranges: Vec::new(),
-                    note: backlink.source.clone(),
-                    line: Some(backlink.line),
-                    mention: None,
-                });
-            }
-        }
-        let unlinked_groups: Vec<(NoteId, String, Vec<BacklinkListRow>)> = mentions
-            .groups
-            .iter()
-            .map(|group| {
-                let snippets = group
-                    .matches
-                    .iter()
-                    .map(|mention| {
-                        let mentioned = mention
-                            .ranges
-                            .first()
-                            .and_then(|range| mention.text.get(range.clone()))
-                            .unwrap_or_default()
-                            .to_owned();
-                        let mention_link = mention
-                            .target
-                            .clone()
-                            .filter(|_| !mentioned.is_empty())
-                            .map(|target| MentionLink {
-                                target,
-                                source_range: mention.source_range.clone(),
-                                mentioned,
-                            });
-                        BacklinkListRow::Snippet {
-                            id: format!("mention-{}:{}", group.note.as_str(), mention.offset),
-                            text: mention.text.clone(),
-                            ranges: mention.ranges.clone(),
-                            note: group.note.clone(),
-                            line: None,
-                            mention: mention_link,
-                        }
-                    })
-                    .collect();
-                (group.note.clone(), group.label.clone(), snippets)
-            })
-            .collect();
-        let filter = |groups: Vec<(NoteId, String, Vec<BacklinkListRow>)>| {
-            let query = query.trim().to_lowercase();
-            if query.is_empty() {
-                return groups;
-            }
-            groups
-                .into_iter()
-                .filter(|(note, title, snippets)| {
-                    title.to_lowercase().contains(&query)
-                        || self
-                            .session
-                            .note_path(note)
-                            .is_some_and(|path| path.as_str().to_lowercase().contains(&query))
-                        || snippets.iter().any(|row| match row {
-                            BacklinkListRow::Snippet { text, .. } => {
-                                text.to_lowercase().contains(&query)
-                            }
-                            _ => false,
-                        })
-                })
-                .collect()
-        };
-        let mut linked_groups = filter(linked_groups);
-        let mut unlinked_groups = filter(unlinked_groups);
-        self.sort_backlink_groups(&mut linked_groups, order);
-        self.sort_backlink_groups(&mut unlinked_groups, order);
-        (linked_groups, unlinked_groups)
+            },
+        );
+        groups.filter(query, |note| {
+            self.session.note_path(note).map(NotePath::as_str)
+        });
+        groups.sort(order, |notes| self.backlink_times(notes));
+        groups
     }
 
-    /// Flattens the visible backlinks pane rows in render order.
+    /// Lists the visible backlinks pane rows in render order.
     fn backlink_list_rows(&self) -> Vec<BacklinkListRow> {
-        let (linked_groups, unlinked_groups) = self.build_backlink_group_lists(
+        self.backlink_groups(
             &self.sidebar_cache.backlinks.backlinks,
             &self.sidebar_cache.mentions.incoming,
             self.backlink_state.extra_context,
             &self.backlink_query(),
             self.backlink_state.sort,
-        );
-        let mut rows = vec![BacklinkListRow::Group(NotePaneGroup::Linked)];
-        if !self.collapsed_groups.contains(&NotePaneGroup::Linked) {
-            for (note, title, snippets) in linked_groups {
-                rows.push(BacklinkListRow::Note {
-                    id: format!("backlink-{}", note.as_str()),
-                    title,
-                    note,
-                });
-                rows.extend(snippets);
-            }
-        }
-        rows.push(BacklinkListRow::Group(NotePaneGroup::UnlinkedIncoming));
-        if !self
-            .collapsed_groups
-            .contains(&NotePaneGroup::UnlinkedIncoming)
-        {
-            for (note, title, snippets) in unlinked_groups {
-                rows.push(BacklinkListRow::Note {
-                    id: format!("mentions-{}", note.as_str()),
-                    title,
-                    note,
-                });
-                rows.extend(snippets);
-            }
-        }
-        rows
+        )
+        .into_rows(&self.collapsed_groups)
     }
 
     /// Returns a note's source text for building wider backlink context.
@@ -561,49 +393,6 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// The direct child index inside the backlinks scroll container for a
-    /// flattened row, accounting for placeholders and group spacers.
-    pub(super) fn backlink_child_index(
-        rows: &[BacklinkListRow],
-        collapsed_groups: &BTreeSet<NotePaneGroup>,
-        row_index: usize,
-    ) -> Option<usize> {
-        let mut child = 0usize;
-        let mut index = 0usize;
-        while let Some(row) = rows.get(index) {
-            let BacklinkListRow::Group(group) = row else {
-                if index == row_index {
-                    return Some(child);
-                }
-                child += 1;
-                index += 1;
-                continue;
-            };
-            if index == row_index {
-                return Some(child);
-            }
-            child += 1;
-            index += 1;
-            let rows_start = index;
-            while let Some(next) = rows.get(index)
-                && !matches!(next, BacklinkListRow::Group(_))
-            {
-                if index == row_index {
-                    return Some(child);
-                }
-                child += 1;
-                index += 1;
-            }
-            if rows_start == index && !collapsed_groups.contains(group) {
-                // The "None" placeholder takes a child slot.
-                child += 1;
-            }
-            // The group's bottom spacer takes a child slot.
-            child += 1;
-        }
-        None
-    }
-
     /// Opens a backlink target and, when known, moves the caret to its line.
     pub(super) fn open_backlink_note(
         &mut self,
@@ -631,8 +420,7 @@ impl WorkspaceView {
         let len = rows.len();
         self.backlink_selection = step_list_selection(self.backlink_selection, len, step);
         if let Some(row_index) = self.backlink_selection
-            && let Some(child_index) =
-                Self::backlink_child_index(&rows, &self.collapsed_groups, row_index)
+            && let Some(child_index) = scroll_child_index(&rows, &self.collapsed_groups, row_index)
         {
             self.backlink_scroll.scroll_to_item(child_index);
         }
@@ -682,8 +470,8 @@ impl WorkspaceView {
             BacklinkListRow::Note { note, .. } => {
                 self.open_backlink_note(note.clone(), None, cx);
             }
-            BacklinkListRow::Snippet { note, line, .. } => {
-                self.open_backlink_note(note.clone(), *line, cx);
+            BacklinkListRow::Snippet(snippet) => {
+                self.open_backlink_note(snippet.note.clone(), snippet.line, cx);
             }
         }
         cx.notify();

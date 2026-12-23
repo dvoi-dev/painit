@@ -1,7 +1,7 @@
 use super::{
-    AnyElement, Context, Element, EmbedResolver, FONT_UI_SMALL, FONT_UI_SMALLER, FluentBuilder,
-    IconName, InteractiveElement, IntoElement, ParentElement, RADIUS_M, RADIUS_S, SettingText,
-    SettingsTab, SharedString, StatefulInteractiveElement, Styled, WorkspaceView, div, icon, px,
+    AnyElement, Context, FONT_UI_SMALL, FONT_UI_SMALLER, FluentBuilder, IconName,
+    InteractiveElement, IntoElement, ParentElement, RADIUS_M, RADIUS_S, SettingText, SettingsTab,
+    SharedString, StatefulInteractiveElement, Styled, WorkspaceView, div, icon, px,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

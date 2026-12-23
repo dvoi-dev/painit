@@ -3,9 +3,9 @@
 use super::hotkeys::HotkeyRecordMode;
 use super::settings_widgets::{ControlTone, edge_for};
 use super::{
-    AnyElement, Context, Element, FONT_UI_SMALL, FONT_UI_SMALLER, FluentBuilder,
-    InteractiveElement, IntoElement, ParentElement, RADIUS_M, RADIUS_S, SharedString,
-    StatefulInteractiveElement, Styled, WorkspaceView, div, px,
+    AnyElement, Context, FONT_UI_SMALL, FONT_UI_SMALLER, FluentBuilder, InteractiveElement,
+    IntoElement, ParentElement, RADIUS_M, RADIUS_S, SharedString, StatefulInteractiveElement,
+    Styled, WorkspaceView, div, px,
 };
 
 impl WorkspaceView {

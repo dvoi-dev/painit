@@ -1,7 +1,7 @@
 //! Rows, cards and buttons shared by the settings pages.
 
 use super::{
-    AnyElement, App, AppChoice, AppToggle, ClickEvent, Context, DialogMode, Element, ElementId,
+    AnyElement, App, AppChoice, AppToggle, ClickEvent, Context, DialogMode, ElementId,
     FONT_UI_SMALL, FONT_UI_SMALLER, FluentBuilder, IconName, InteractiveElement, IntoElement,
     OnOff, Overlay, ParentElement, RADIUS_M, RADIUS_S, SettingText, SharedString,
     StatefulInteractiveElement, Styled, Window, WorkspaceView, div, icon, px,
