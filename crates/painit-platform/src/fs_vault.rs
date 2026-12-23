@@ -595,23 +595,28 @@ impl FsVault {
     /// # Errors
     ///
     /// Returns [`VaultError::NotFound`] when the vault root disappeared and
-    /// [`VaultError::Io`] when the root cannot be read.
+    /// [`VaultError::Io`] when any part of the vault cannot be read.
     pub fn scan_with_attachments(&self) -> Result<(Vec<NotePath>, Vec<String>), VaultError> {
         let report = self.scan_report()?;
-        check_scan_diagnostics(self.root(), &report)?;
+        check_scan_diagnostics(&report, |_| true)?;
         let (notes, attachments, _) = report.into_scan_parts();
         Ok((notes, attachments))
     }
 
     /// Scans the vault for Markdown notes with stat fingerprints and non-Markdown attachments.
     ///
+    /// One unreadable folder must not keep the rest of the vault closed, so
+    /// what could not be read is listed in [`FingerprintScan::unread`].
+    ///
     /// # Errors
     ///
     /// Returns [`VaultError::NotFound`] when the vault root disappeared and
-    /// [`VaultError::Io`] when the root cannot be read.
+    /// [`VaultError::Io`] when the root cannot be read or a link forms a loop.
     pub fn scan_with_fingerprints(&self) -> Result<FingerprintScan, VaultError> {
         let report = self.scan_report()?;
-        check_scan_diagnostics(self.root(), &report)?;
+        check_scan_diagnostics(&report, |diagnostic| {
+            diagnostic.kind() == FileDiagnosticKind::SymlinkLoop || diagnostic.path() == self.root()
+        })?;
         let unread = report
             .diagnostics
             .iter()
@@ -956,10 +961,12 @@ fn collect_file_entry(
     }
 }
 
-/// Logs every scan problem and fails when the vault root itself could not be
-/// read or a link forms a loop. One unreadable folder must not keep the rest of
-/// the vault closed.
-fn check_scan_diagnostics(root: &Path, report: &ScanReport) -> Result<(), VaultError> {
+/// Logs every scan problem and fails on the first unread part of the vault that
+/// `blocks` names.
+fn check_scan_diagnostics(
+    report: &ScanReport,
+    blocks: impl Fn(&FileDiagnostic) -> bool,
+) -> Result<(), VaultError> {
     let mut blocking = None;
     for diagnostic in report.diagnostics() {
         warn!(
@@ -969,13 +976,14 @@ fn check_scan_diagnostics(root: &Path, report: &ScanReport) -> Result<(), VaultE
             "vault scan diagnostic"
         );
         if blocking.is_none()
-            && match diagnostic.kind() {
-                FileDiagnosticKind::SymlinkLoop => true,
-                FileDiagnosticKind::PermissionDenied | FileDiagnosticKind::Io => {
-                    diagnostic.path() == root
-                }
-                _ => false,
-            }
+            && matches!(
+                diagnostic.kind(),
+                FileDiagnosticKind::PermissionDenied
+                    | FileDiagnosticKind::Io
+                    | FileDiagnosticKind::SymlinkLoop
+                    | FileDiagnosticKind::DepthLimit
+            )
+            && blocks(diagnostic)
         {
             blocking = Some((
                 diagnostic.path().to_path_buf(),
