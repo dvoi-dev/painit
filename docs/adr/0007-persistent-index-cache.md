@@ -44,11 +44,11 @@ Adopt **Option 1**: store one versioned, metadata-only binary snapshot per vault
 | --- | --- | --- | --- |
 | Magic | 8 bytes (`PNTIDX\0\0`) | Raw ASCII bytes | Rejects unrelated or uninitialized files immediately |
 | Format version | 4 bytes (`u32`, currently `2`) | Little-endian | Guards the outer framing and metadata-only `CachedNote` schema (`INDEX_CACHE_FORMAT_VERSION`) |
-| Parser version | 4 bytes (`u32`, currently `1`) | Little-endian | Invalidates cached `Document::parse` output whenever Markdown parsing rules change (`INDEX_CACHE_PARSER_VERSION`) |
+| Parser version | 4 bytes (`u32`) | Little-endian | Invalidates cached `Document::parse` output whenever Markdown parsing rules change (`INDEX_CACHE_PARSER_VERSION`) |
 | Payload checksum | 16 bytes (`xxh3_128`) | Big-endian `u128` | Detects truncation or silent bit-rot rapidly before deserialization (`xxhash-rust`) |
 | Payload length | 8 bytes (`u64`) | Little-endian | Bounds decoded memory up front (`MAX_CACHE_BYTES = 512 MiB`) |
 
-`decode_snapshot` validates `MAX_CACHE_BYTES`, header length, magic, format version (`2`), parser version (`1`), declared payload length (rejecting truncated inputs and trailing bytes), `xxh3_128` checksum, `postcard` decoding, and unique paths via `validate_unique_snapshot_paths` (using a single linear pass when sorted and falling back to an `FxHashSet` only if unsorted). `DesktopBackend::load_index_cache` logs any `IndexCacheError` as a warning and returns `None`, triggering an automatic rebuild and rewrite.
+`decode_snapshot` validates `MAX_CACHE_BYTES`, header length, magic, format version (`2`), parser version, declared payload length (rejecting truncated inputs and trailing bytes), `xxh3_128` checksum, `postcard` decoding, and unique paths via `validate_unique_snapshot_paths` (using a single linear pass when sorted and falling back to an `FxHashSet` only if unsorted). `DesktopBackend::load_index_cache` logs any `IndexCacheError` as a warning and returns `None`, triggering an automatic rebuild and rewrite.
 
 ### Cached Payload and Two-Stage Reconciliation
 
