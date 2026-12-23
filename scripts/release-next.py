@@ -459,6 +459,11 @@ def generated_highlights(commits: Sequence[Commit]) -> dict[str, list[str]]:
     return {heading: entries for heading, entries in groups.items() if entries}
 
 
+def strip_commit_suffix(entry: str) -> str:
+    """Drop a trailing `` (sha)`` so manual and generated entries compare equal."""
+    return re.sub(r" \([0-9a-f]{7,}\)$", "", entry.strip())
+
+
 def update_changelog(
     changelog: str,
     version: Version,
@@ -468,6 +473,12 @@ def update_changelog(
     """Add a release section and reset ``[Unreleased]``."""
     before, unreleased_body, after = split_unreleased(changelog)
     manual_sections, preamble = parse_manual_sections(unreleased_body)
+    manual_texts = {
+        strip_commit_suffix(line)
+        for _, lines in manual_sections
+        for line in lines
+        if line.strip()
+    }
     generated = generated_highlights(commits)
 
     order: list[str] = []
@@ -478,6 +489,13 @@ def update_changelog(
             content[heading] = []
         content[heading].extend(lines)
     for heading, entries in generated.items():
+        entries = [
+            entry
+            for entry in entries
+            if strip_commit_suffix(entry) not in manual_texts
+        ]
+        if not entries:
+            continue
         if heading not in content:
             order.append(heading)
             content[heading] = []

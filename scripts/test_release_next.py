@@ -233,6 +233,30 @@ class ChangelogTests(unittest.TestCase):
         unreleased = updated.split("## [Unreleased]", 1)[1].split("## [0.11.0]", 1)[0]
         self.assertEqual(unreleased.strip(), "")
 
+    def test_manual_entry_is_not_duplicated_by_its_commit(self) -> None:
+        changelog = """# Changelog
+
+## [Unreleased]
+
+### Changed
+
+- license: switch the project to MIT
+
+## [0.10.0] - 2026-12-20
+
+### Added
+
+- Previous release.
+"""
+        commits = [
+            commit("chore(license): switch the project to MIT", sha="76f3c8491e9d")
+        ]
+        updated = release_next.update_changelog(
+            changelog, Version(0, 11, 0), "2026-12-21", commits
+        )
+        self.assertEqual(updated.count("switch the project to MIT"), 1)
+        self.assertNotIn("76f3c84", updated)
+
     def test_empty_release_notes_are_refused(self) -> None:
         changelog = "# Changelog\n\n## [Unreleased]\n\n## [0.10.0] - 2026-12-20\n"
         with self.assertRaises(release_next.ReleaseError):
