@@ -256,6 +256,37 @@ pub fn plan_folder_move(index: &VaultIndex, from: &str, to: &str) -> Vec<NoteUpd
     relink(index, &moved, BareNames::Keep)
 }
 
+/// Lists the notes whose links [`plan_rename`] would rewrite, without needing
+/// their bodies. Callers load those bodies before they plan.
+#[must_use]
+pub fn notes_linking_to(index: &VaultIndex, from: &NoteId, to: &NotePath) -> Vec<NoteId> {
+    let moved = |path: &str| (path == from.as_str()).then(|| to.as_str().to_owned());
+    affected(index, &moved, BareNames::Rewrite)
+}
+
+/// Lists the notes whose links [`plan_folder_move`] would rewrite.
+#[must_use]
+pub fn notes_linking_into(index: &VaultIndex, from: &str, to: &str) -> Vec<NoteId> {
+    let moved = |path: &str| path.strip_prefix(from).map(|rest| format!("{to}{rest}"));
+    affected(index, &moved, BareNames::Keep)
+}
+
+fn affected(
+    index: &VaultIndex,
+    moved: &dyn Fn(&str) -> Option<String>,
+    bare: BareNames,
+) -> Vec<NoteId> {
+    index
+        .notes()
+        .filter(|note| {
+            let breaks = |path: &str| reach(index, path, note.path(), moved, bare).is_some();
+            note.links().iter().any(|link| breaks(&link.target))
+                || note.file_links().iter().any(|path| breaks(path))
+        })
+        .map(|note| note.id().clone())
+        .collect()
+}
+
 /// What happens to a link that names its target without a folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BareNames {
@@ -406,7 +437,7 @@ fn rewrite_note(
         });
     }
     let home = moved(note.path().as_str()).unwrap_or_else(|| note.path().as_str().to_owned());
-    if source.contains("](") || source.contains("]:") {
+    if !note.file_links().is_empty() {
         for link in markdown_links(source) {
             let Some(reach) = reach(index, &link.path, note.path(), moved, bare) else {
                 continue;

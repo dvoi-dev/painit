@@ -19,7 +19,8 @@ use painit_core::{
     NoteId, NotePath, NoteUpdate, PluginId, RenamePlan, ScannedNote, SearchDocument, SearchHit,
     SearchIndex, SearchQuery, SearchResult, SwitcherCandidate, SwitcherItem, Tab, TabId, UiEvent,
     UiPanel, Vault, VaultChange, VaultError, VaultId, VaultIndex, Workspace, WorkspaceError,
-    plan_folder_move, plan_rename, rank_switcher, reconcile_notes_par,
+    notes_linking_into, notes_linking_to, plan_folder_move, plan_rename, rank_switcher,
+    reconcile_notes_par,
 };
 use rayon::prelude::*;
 use thiserror::Error;

@@ -75,6 +75,7 @@ pub struct IndexedNote {
     content_len: u64,
     digest: ContentDigest,
     links: Vec<WikiLink>,
+    file_links: Vec<String>,
     resolved: Vec<Option<ResolvedTarget>>,
 }
 
@@ -143,6 +144,12 @@ impl IndexedNote {
         &self.links
     }
 
+    /// Returns the distinct paths its Markdown links name.
+    #[must_use]
+    pub fn file_links(&self) -> &[String] {
+        &self.file_links
+    }
+
     /// Converts this indexed entry into a metadata-only cache record.
     #[must_use]
     pub fn to_cached(&self, fingerprint: FileFingerprint) -> CachedNote {
@@ -156,6 +163,7 @@ impl IndexedNote {
             tags: self.tags.clone(),
             headings: self.headings.clone(),
             links: self.links.clone(),
+            file_links: self.file_links.clone(),
         }
     }
 
@@ -189,6 +197,7 @@ impl IndexedNote {
             content_len,
             digest: note.digest(),
             links: document.links.clone(),
+            file_links: document.file_links.clone(),
             resolved: Vec::with_capacity(document.links.len()),
         }
     }
@@ -219,6 +228,7 @@ impl IndexedNote {
             content_len: cached.content_len,
             digest: cached.digest,
             links: cached.links,
+            file_links: cached.file_links,
             resolved: Vec::new(),
         }
     }

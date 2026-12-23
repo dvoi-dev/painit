@@ -1,7 +1,7 @@
 use super::{
     BTreeSet, BackendError, ConflictError, Document, Draft, DraftRetention, Note, NoteContent,
-    NoteId, NotePath, NoteUpdate, Path, RenamePlan, Session, SessionError, TabId, plan_folder_move,
-    plan_rename,
+    NoteId, NotePath, NoteUpdate, Path, RenamePlan, Session, SessionError, TabId,
+    notes_linking_into, notes_linking_to, plan_folder_move, plan_rename,
 };
 
 impl Session {
@@ -203,7 +203,14 @@ impl Session {
             affected_notes.push((note_id, next_path, content));
         }
 
-        self.ensure_all_bodies_loaded();
+        let linking = self
+            .vault
+            .as_ref()
+            .map(|context| notes_linking_into(&context.index, &from_prefix, &to_prefix))
+            .unwrap_or_default();
+        for note in &linking {
+            let _content = self.ensure_note_loaded_with_error(note)?;
+        }
         let updates = {
             let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
             plan_folder_move(&context.index, &from_prefix, &to_prefix)
@@ -369,7 +376,7 @@ impl Session {
                 return Err(ConflictError::TargetExists(new_path.as_str().to_owned()).into());
             }
             let from_path = from_entry.path().clone();
-            let sources = context.index.backlink_sources(from)?;
+            let sources = notes_linking_to(&context.index, from, new_path);
             let mut seen = BTreeSet::new();
             let mut targets = Vec::with_capacity(sources.len().saturating_add(1));
             seen.insert(from.clone());
@@ -423,13 +430,10 @@ impl Session {
             }
         }
 
-        // Markdown links are not in the backlink index, so every body counts.
-        self.ensure_all_bodies_loaded();
         let plan = {
             let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
             plan_rename(&context.index, from, new_path)?
         };
-        self.check_updates_apply(&root, &plan.updates)?;
         Ok((root, from_path, plan))
     }
 

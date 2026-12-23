@@ -201,6 +201,7 @@ mod tests {
             tags: BTreeSet::from(["tag".to_owned()]),
             headings: vec!["Alpha".to_owned()],
             links: Vec::new(),
+            file_links: Vec::new(),
         }])
     }
 

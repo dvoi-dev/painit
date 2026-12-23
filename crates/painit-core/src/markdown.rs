@@ -483,6 +483,8 @@ pub struct Document {
     pub headings: Vec<Heading>,
     /// Wikilinks in document order.
     pub links: Vec<WikiLink>,
+    /// Paths that `[text](path)` links name, each once, in document order.
+    pub file_links: Vec<String>,
     /// Unique tags from frontmatter and body.
     pub tags: Vec<Tag>,
     /// `^block-id` markers in document order.
@@ -563,6 +565,7 @@ impl Document {
             frontmatter,
             headings,
             links,
+            file_links: file_links(source),
             tags,
             block_ids,
             callouts,
@@ -1222,6 +1225,19 @@ pub fn markdown_links(source: &str) -> Vec<MarkdownLink> {
     }
     links.sort_by_key(|link| (link.line, link.span.start));
     links
+}
+
+/// The distinct paths [`markdown_links`] finds.
+fn file_links(source: &str) -> Vec<String> {
+    if !source.contains("](") && !source.contains("]:") {
+        return Vec::new();
+    }
+    let mut seen = BTreeSet::new();
+    markdown_links(source)
+        .into_iter()
+        .map(|link| link.path)
+        .filter(|path| seen.insert(path.clone()))
+        .collect()
 }
 
 /// Finds the path of the link destination that begins at byte `start`.
