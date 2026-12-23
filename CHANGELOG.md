@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.2] - 2026-12-23
+
+### Added
+
+- ui: [MPR] redesign settings, polish ui, and add accent color (41a5301)
+- theme: switch default palette to monochrome dark (f6b7b30)
+
+### Fixed
+
+- bases: sort columns of mixed numbers and text without crashing (#185) (bed5fcd)
+- security: ask before a painit link changes an existing note (#187) (682d30d)
+- [MPR] survive damaged PDFs and name hotkey conflicts (#186) (92b2cf6)
+- keep slow work off the UI thread (#182) (8ff2b7a)
+- [MPR] show images on slides, current embeds, and matching graph notes (#181) (f636467)
+- make the settings that did nothing take effect (#180) (61bf223)
+- [MPR] follow links, toggle tasks, and format without surprises (#179) (61c6df4)
+- [MPR] keep vaults usable when parts of them are not (#178) (22ffa68)
+- [MPR] stop losing edits and file formats on save (#177) (6865b7a)
+- security: [MPR] keep vault content and repositories from reaching outside the vault (#176) (5763bdc)
+- [MPR] keep links working on rename and stop the formatter from changing content (#175) (9492a68)
+- [MPR] stop crashes and freezes from pasted text, slash commands, and hostile files (#174) (f42f12f)
+
+### Changed
+
+- assets: update painit logo and raster icons (bdb289e)
+- keep local reference material under .temp (0070b55)
+
 ## [0.16.1] - 2026-12-23
 
 ### Added
