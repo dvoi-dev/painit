@@ -163,12 +163,13 @@ pub fn indent_plan(
     let block: Vec<String> = (first..last)
         .map(|line| {
             let text_of_line = line_text(line);
-            match deltas.get(&line) {
-                Some(delta) if *delta > 0 => {
+            // Outdenting can make a line longer: a tab may become spaces.
+            match deltas.get(&line).map(|_| direction) {
+                Some(IndentDirection::Indent) => {
                     let at = lists::indent_point(text_of_line);
                     format!("{}{}{}", &text_of_line[..at], unit, &text_of_line[at..])
                 }
-                Some(_) => {
+                Some(IndentDirection::Outdent) => {
                     let (range, new) =
                         lists::outdent_edit(text_of_line, settings.style, settings.tab_size)
                             .unwrap_or((0..0, String::new()));
@@ -325,6 +326,21 @@ mod tests {
             IndentDirection::Indent,
         );
         assert_eq!(apply_many(text, edits), "1. a\n\t1. b\n\t2. c\n2. d\n");
+    }
+
+    /// Two tabs become four spaces here, so the outdented line gets longer.
+    #[test]
+    fn outdenting_a_tab_to_spaces_renumbers_the_right_digits() {
+        let text = "1. a\n    1. x\n\t\t5. b\n2. c\n";
+        let edits = indent_plan(
+            text,
+            &line_starts(text),
+            2..3,
+            "  ",
+            settings(IndentStyle::Spaces, 4, SmartLists::Enabled),
+            IndentDirection::Outdent,
+        );
+        assert_eq!(apply_many(text, edits), "1. a\n    1. x\n    2. b\n2. c\n");
     }
 
     #[test]

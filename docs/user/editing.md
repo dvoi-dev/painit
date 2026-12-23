@@ -286,6 +286,10 @@ ends the note with one newline. Text inside fenced code blocks is copied
 verbatim, a `#tag` is not turned into a heading, and malformed or
 unterminated frontmatter is left alone.
 
+Code, math, HTML comments, and horizontal rules stay as written. Frontmatter
+keeps its comments, quoting, and numbers such as `1.10`; a comment above a key
+moves with it.
+
 ## Vim mode
 
 Set `"vimMode": true` in `.painit/app.json`, or enable **Vim key bindings**

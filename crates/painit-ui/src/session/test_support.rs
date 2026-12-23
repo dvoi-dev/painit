@@ -269,6 +269,17 @@ impl UiBackend for MemoryBackend {
     }
 
     fn rename_folder(&self, _root: &Path, from: &str, to: &str) -> Result<(), BackendError> {
+        let mut notes = self.notes.lock().unwrap();
+        *notes = std::mem::take(&mut *notes)
+            .into_iter()
+            .map(
+                |(path, body)| match path.strip_prefix(&format!("{from}/")) {
+                    Some(rest) => (format!("{to}/{rest}"), body),
+                    None => (path, body),
+                },
+            )
+            .collect();
+        drop(notes);
         self.renamed_folders
             .lock()
             .unwrap()

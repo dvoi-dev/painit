@@ -239,6 +239,13 @@ impl NotePath {
     /// path is not valid.
     pub fn with_file_stem(&self, stem: &str) -> Result<Self, VaultError> {
         validate_file_name(stem)?;
+        let breaks_links = |name: &str| name.contains(['#', '^', '[', ']']);
+        if breaks_links(stem) && !breaks_links(self.file_stem()) {
+            return Err(VaultError::InvalidFileName {
+                name: stem.to_owned(),
+                reason: "name must not contain `#`, `^`, `[`, or `]`, because links could not reach it",
+            });
+        }
         let candidate = self.0.rsplit_once('/').map_or_else(
             || format!("{stem}.md"),
             |(parent, _)| format!("{parent}/{stem}.md"),
@@ -951,5 +958,15 @@ mod tests {
         assert!(validate_folder_path("Projects/Bad\\Name").is_err());
         assert!(validate_folder_path("Projects/Bad:Name").is_err());
         assert!(validate_folder_path("Projects/Trailing ").is_err());
+    }
+
+    #[test]
+    fn a_rename_cannot_add_characters_that_break_links() {
+        let path = NotePath::parse("notes/alpha.md").expect("path");
+        for name in ["C#", "a^b", "a[b", "a]b"] {
+            assert!(path.with_file_stem(name).is_err(), "{name}");
+        }
+        let existing = NotePath::parse("C#.md").expect("path");
+        assert!(existing.with_file_stem("C# 1").is_ok());
     }
 }

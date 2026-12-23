@@ -2142,16 +2142,29 @@ impl LinkPathResolver {
             let joined = join_relative(folder_of(source_path), &target)?;
             return self.with_extensions(&joined);
         }
-        let key = to_lowercase_cow(basename_no_ext(&target));
-        let bucket = self.by_basename.get(key.as_ref())?;
-        let raw_extension = target.rsplit_once('.').map(|(_, extension)| extension);
-        let known_extension = raw_extension
-            .filter(|extension| has_known_extension(extension))
-            .map(to_lowercase_cow);
+        // `Chapter 1.1` may be a whole name, or a name with an extension.
+        match target.rsplit_once('.') {
+            Some((stem, extension)) if !stem.is_empty() => {
+                let file = || self.by_name(stem, Some(extension), source_path);
+                let name = || self.by_name(&target, None, source_path);
+                if has_known_extension(extension) {
+                    file().or_else(name)
+                } else {
+                    name().or_else(file)
+                }
+            }
+            _ => self.by_name(&target, None, source_path),
+        }
+    }
 
+    /// Finds the best file called `name`, restricted to one extension when the
+    /// link gives it.
+    fn by_name(&self, name: &str, extension: Option<&str>, source_path: &str) -> Option<&str> {
+        let bucket = self.by_basename.get(to_lowercase_cow(name).as_ref())?;
+        let extension = extension.map(to_lowercase_cow);
         let candidates = match bucket {
             ResolverBucket::Single(only) => {
-                return match known_extension.as_deref() {
+                return match extension.as_deref() {
                     Some(extension) if !matches_dot_extension(&only.path_lower, extension) => None,
                     _ => Some(&*only.path),
                 };
@@ -2164,12 +2177,12 @@ impl LinkPathResolver {
         candidates
             .iter()
             .filter(|entry| {
-                known_extension
+                extension
                     .as_deref()
                     .is_none_or(|extension| matches_dot_extension(&entry.path_lower, extension))
             })
             .min_by_key(|entry| {
-                let markdown = u8::from(!(raw_extension.is_none() && entry.is_markdown));
+                let markdown = u8::from(!(extension.is_none() && entry.is_markdown));
                 let entry_folder = entry.folder_lower();
                 let root = u8::from(!entry_folder.is_empty());
                 let same_folder = u8::from(entry_folder != source_folder.as_ref());

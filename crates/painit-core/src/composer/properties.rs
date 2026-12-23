@@ -293,6 +293,23 @@ fn read_value(entry: &str, key: &str) -> Value {
         )
 }
 
+/// Splits a simple list entry into its items as written, without reading
+/// quotes or nesting. Only good for looking up plain items.
+fn written_items(entry: &str) -> Vec<&str> {
+    let flow = entry
+        .split_once('[')
+        .filter(|(key, _)| !key.contains('\n'))
+        .and_then(|(_, rest)| rest.rsplit_once(']'));
+    if let Some((items, _)) = flow {
+        return items.split(',').map(str::trim).collect();
+    }
+    entry
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("- "))
+        .map(|item| item.split(" #").next().unwrap_or(item).trim())
+        .collect()
+}
+
 fn from_yaml(value: &Yaml, entry: &str) -> Value {
     match value {
         Yaml::Null => Value::Empty,
@@ -303,10 +320,20 @@ fn from_yaml(value: &Yaml, entry: &str) -> Value {
         Yaml::String(text) => Value::Text(text.clone()),
         Yaml::Sequence(items) => {
             let mut out = Vec::with_capacity(items.len());
-            for item in items {
+            let written = written_items(entry);
+            for (index, item) in items.iter().enumerate() {
                 match item {
                     Yaml::String(text) => out.push(text.clone()),
-                    Yaml::Number(number) => out.push(number.to_string()),
+                    // The parsed number turns `1.10` into `1.1`.
+                    Yaml::Number(number) => out.push(
+                        written
+                            .get(index)
+                            .filter(|text| {
+                                written.len() == items.len()
+                                    && parse_yaml(text).ok() == Some(item.clone())
+                            })
+                            .map_or_else(|| number.to_string(), |text| (*text).to_owned()),
+                    ),
                     Yaml::Bool(checked) => out.push(checked.to_string()),
                     _ => return Value::Other(entry.to_owned()),
                 }
@@ -687,5 +714,19 @@ mod tests {
             render_entry("k", &Value::List(vec!["x".into(), "y".into()]), "\n"),
             "k:\n  - x\n  - y"
         );
+    }
+
+    #[test]
+    fn numbers_in_a_list_keep_their_text() {
+        for source in [
+            "---\nversions: [1.10, 2.0, x]\n---\n",
+            "---\nversions:\n  - 1.10 # old\n  - 2.0\n  - x\n---\n",
+        ] {
+            let parsed = note_properties(source).expect("properties");
+            assert_eq!(
+                parsed.get("versions").map(|entry| &entry.value),
+                Some(&Value::List(vec!["1.10".into(), "2.0".into(), "x".into()]))
+            );
+        }
     }
 }
