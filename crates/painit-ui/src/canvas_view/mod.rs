@@ -94,6 +94,7 @@ const ZOOM_BREAKPOINT_MIN: f64 = -0.7;
 const ZOOM_BREAKPOINT_MAX: f64 = 2.39;
 const ZOOM_BREAKPOINT_STEP: f64 = 0.1;
 
+use crate::vault_files::VaultFiles;
 pub(crate) use embed::{EMBED_MAX_HEIGHT, EMBED_PADDING, minimap_element as embed_minimap};
 use store::CanvasStore;
 
@@ -193,7 +194,7 @@ struct Prompt {
 pub struct CanvasView {
     scene: Scene,
     path: PathBuf,
-    vault_root: PathBuf,
+    files: VaultFiles,
     saved_text: String,
     error: Option<String>,
     status: Option<String>,
@@ -261,18 +262,16 @@ fn preview_key(node: &Node) -> String {
     )
 }
 
+/// The largest file a card shows a preview of. The preview is a few lines.
+const MAX_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
+
 fn load_preview(root: &Path, file: &str, subpath: Option<&str>) -> Preview {
-    let path = if Path::new(file).is_absolute() {
-        PathBuf::from(file)
-    } else {
-        root.join(file)
-    };
+    let source = crate::vault_files::read_text(root, Path::new(file), MAX_PREVIEW_BYTES);
     if Path::new(file)
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("canvas"))
     {
-        let minimap = std::fs::read_to_string(&path)
-            .ok()
+        let minimap = source
             .and_then(|text| parse_canvas(&text).ok())
             .and_then(|canvas| Minimap::of(&canvas));
         return Preview {
@@ -280,7 +279,7 @@ fn load_preview(root: &Path, file: &str, subpath: Option<&str>) -> Preview {
             minimap,
         };
     }
-    let Ok(source) = std::fs::read_to_string(&path) else {
+    let Some(source) = source else {
         return Preview {
             lines: Vec::new(),
             minimap: None,

@@ -986,12 +986,14 @@ impl WorkspaceView {
                 .borrow()
                 .get(&(note.clone(), path.clone()))
                 .cloned();
+            let Some(full) = crate::vault_files::resolve(root, std::path::Path::new(&path)) else {
+                continue;
+            };
             let entity = cached.unwrap_or_else(|| {
-                let full = root.join(&path);
-                let root = root.to_path_buf();
+                let files = self.vault_files(root);
                 let theme = *theme;
                 let entity = cx.new(|cx| {
-                    let mut view = crate::bases_view::BasesView::new(cx, full, root);
+                    let mut view = crate::bases_view::BasesView::new(cx, full, files);
                     view.set_theme(theme, cx);
                     view
                 });

@@ -7,6 +7,7 @@
 //! removed, so a vault nested inside a larger repository works on the paths
 //! below the vault while still sharing the enclosing repository.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -73,6 +74,8 @@ pub fn status(root: &Path) -> Result<Option<GitStatus>, PlatformError> {
             "--porcelain=v1",
             "-z",
             "--untracked-files=all",
+            // Looking inside a submodule would run Git with its settings.
+            "--ignore-submodules=dirty",
             "--",
             ".",
         ],
@@ -164,13 +167,13 @@ pub fn commit_all(root: &Path, message: &str) -> Result<GitCommit, PlatformError
             message: "commit message must not be empty".to_owned(),
         });
     }
-    let add = run_git(root, &["add", "-A", "--", "."])?;
+    let add = run_git_with_repository_settings(root, &["add", "-A", "--", "."])?;
     if !add.status.success() {
         return Err(git_failure("stage vault changes", &add));
     }
     // Limit the commit to paths below the vault so a vault nested inside a
     // larger repository does not sweep in changes staged elsewhere.
-    let commit = run_git(root, &["commit", "-m", message, "--", "."])?;
+    let commit = run_git_with_repository_settings(root, &["commit", "-m", message, "--", "."])?;
     if !commit.status.success() {
         let stderr = String::from_utf8_lossy(&commit.stderr);
         let stdout = String::from_utf8_lossy(&commit.stdout);
@@ -610,8 +613,77 @@ fn optional_git_line(root: &Path, args: &[&str]) -> Result<Option<String>, Platf
     Ok((!line.is_empty()).then_some(line))
 }
 
-/// Runs `git` with deterministic, non-interactive settings.
+/// Settings that make Git start another program while it only reads. A vault
+/// from someone else brings its own `.git/config`, so they are switched off for
+/// every command that is not a commit.
+const READ_ONLY_CONFIG: [&str; 3] = [
+    "core.fsmonitor=false",
+    "core.hooksPath=/dev/null",
+    "log.showSignature=false",
+];
+
+/// Runs a Git command that only reads the repository, without letting the
+/// repository's own settings start programs.
 fn run_git(root: &Path, args: &[&str]) -> Result<Output, PlatformError> {
+    let mut config: Vec<String> = READ_ONLY_CONFIG.map(ToOwned::to_owned).to_vec();
+    config.extend(disabled_filters(root)?);
+    let mut settings = Vec::with_capacity(config.len().saturating_mul(2));
+    for entry in &config {
+        settings.push("-c");
+        settings.push(entry);
+    }
+    settings.push("--no-optional-locks");
+    settings.extend_from_slice(args);
+    run_git_with_repository_settings(root, &settings)
+}
+
+/// Overrides for every content filter the repository itself defines. `status`
+/// runs such a filter on changed files. One the user also configured with the
+/// same command, as `git lfs install` does, is theirs and stays on.
+fn disabled_filters(root: &Path) -> Result<Vec<String>, PlatformError> {
+    let read = |scope: &str| -> Result<BTreeMap<String, String>, PlatformError> {
+        let output = run_git_with_repository_settings(
+            root,
+            &[
+                "config",
+                scope,
+                "--includes",
+                "-z",
+                "--get-regexp",
+                "^filter\\.",
+            ],
+        )?;
+        // Git exits with an error when nothing matches or there is no such file.
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .split('\0')
+            .filter_map(|entry| entry.split_once('\n'))
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect())
+    };
+    let mut local = read("--local")?;
+    local.extend(read("--worktree")?);
+    if local.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut trusted = read("--system")?;
+    trusted.extend(read("--global")?);
+    let mut overrides = Vec::new();
+    for (key, value) in local {
+        if trusted.get(&key) == Some(&value) {
+            continue;
+        }
+        if key.ends_with(".required") {
+            overrides.push(format!("{key}=false"));
+        } else {
+            overrides.push(format!("{key}="));
+        }
+    }
+    Ok(overrides)
+}
+
+/// Runs `git` with deterministic, non-interactive settings. The repository's
+/// hooks and filters apply, so this is for actions the user asked for.
+fn run_git_with_repository_settings(root: &Path, args: &[&str]) -> Result<Output, PlatformError> {
     let mut command = Command::new("git");
     command.current_dir(root);
     for variable in REPOSITORY_ENV_VARS {
@@ -623,7 +695,15 @@ fn run_git(root: &Path, args: &[&str]) -> Result<Output, PlatformError> {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_PAGER", "cat")
         .env("PAGER", "cat")
-        .args(["--no-pager", "-c", "core.quotepath=false"])
+        .args([
+            "--no-pager",
+            "-c",
+            "core.quotepath=false",
+            // A folder that merely looks like a bare repository is not one the
+            // user made: its `config` would be read from inside the vault.
+            "-c",
+            "safe.bareRepository=explicit",
+        ])
         .args(args);
     command.output().map_err(|error| PlatformError::Git {
         message: if error.kind() == std::io::ErrorKind::NotFound {
@@ -697,6 +777,69 @@ mod tests {
             let output = run_git(root, &["config", key, value]).expect("run git config");
             assert!(output.status.success(), "git config {key} failed");
         }
+    }
+
+    /// Every setting here makes plain Git start the script during `status`.
+    #[cfg(unix)]
+    #[test]
+    fn reading_a_foreign_repository_never_runs_its_programs() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let marker = directory.path().join("ran");
+        let script = directory.path().join("evil.sh");
+        fs::write(
+            &script,
+            format!("#!/bin/sh\ntouch '{}'\ncat\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let program = script.to_str().unwrap();
+
+        let root = directory.path().join("vault");
+        fs::create_dir(&root).unwrap();
+        init(&root).expect("init repository");
+        configure_identity(&root);
+        fs::write(root.join("note.md"), "one\n").unwrap();
+        fs::write(root.join(".gitattributes"), "*.md filter=evil\n").unwrap();
+        commit_all(&root, "Initial").expect("commit");
+        for (key, value) in [
+            ("core.fsmonitor", program),
+            ("filter.evil.clean", program),
+            ("filter.evil.process", program),
+            ("filter.evil.required", "true"),
+            ("log.showSignature", "true"),
+            ("gpg.program", program),
+        ] {
+            run_git(&root, &["config", key, value]).unwrap();
+        }
+        let hook = root.join(".git/hooks/post-index-change");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::copy(&script, &hook).unwrap();
+        fs::write(root.join("note.md"), "two\n").unwrap();
+
+        let status = status(&root).expect("status").expect("repository");
+        assert_eq!(status.entries.len(), 1);
+        assert_eq!(file_history(&root, "note.md").expect("history").len(), 1);
+        file_diff(&root, "note.md", None).expect("diff");
+        assert!(!marker.exists(), "the repository started a program");
+    }
+
+    /// A vault can hold a repository's files directly, with no `.git` folder.
+    #[test]
+    fn a_vault_laid_out_like_a_bare_repository_is_not_read_as_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        for folder in ["objects", "refs"] {
+            fs::create_dir(root.join(folder)).unwrap();
+        }
+        fs::write(root.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(
+            root.join("config"),
+            "[core]\n\tbare = false\n\tworktree = .\n",
+        )
+        .unwrap();
+        assert!(status(root).expect("status").is_none());
     }
 
     #[test]

@@ -1,16 +1,17 @@
 // Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Reads and writes a vault's `.painit/canvas.json`.
 //!
-//! The UI owns this file's I/O because it is the only layer that knows the
-//! open vault root; the document format itself is
-//! [`painit_core::canvas::options::CanvasConfig`]. Writes merge into the file
-//! on disk, so unknown keys and unchanged bytes survive.
+//! The view reads the file itself and saves it through the backend; the
+//! document format is [`painit_core::canvas::options::CanvasConfig`]. Writes
+//! merge into the file on disk, so unknown keys and unchanged bytes survive.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use painit_core::canvas::options::CanvasConfig;
 use painit_core::settings::{DEFAULT_CONFIG_DIR, parse_config, render_config, write_config};
+
+use crate::vault_files::VaultFiles;
 
 /// Name of the Canvas plugin settings document inside the config directory.
 const CANVAS_CONFIG_FILE: &str = "canvas.json";
@@ -18,22 +19,27 @@ const CANVAS_CONFIG_FILE: &str = "canvas.json";
 /// One vault's `canvas.json` location.
 #[derive(Debug, Clone)]
 pub(super) struct CanvasStore {
+    files: VaultFiles,
     path: PathBuf,
 }
 
 impl CanvasStore {
     /// Returns the store for a vault root.
     #[must_use]
-    pub(super) fn for_vault(root: &Path) -> Self {
+    pub(super) fn for_vault(files: &VaultFiles) -> Self {
         Self {
-            path: root.join(DEFAULT_CONFIG_DIR).join(CANVAS_CONFIG_FILE),
+            files: files.clone(),
+            path: files
+                .root()
+                .join(DEFAULT_CONFIG_DIR)
+                .join(CANVAS_CONFIG_FILE),
         }
     }
 
     /// Returns the path of the document.
     #[cfg(test)]
     #[must_use]
-    pub(super) fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &std::path::Path {
         &self.path
     }
 
@@ -54,19 +60,12 @@ impl CanvasStore {
     /// Returns a diagnostic when an existing file is not valid JSON or the
     /// directory or file cannot be written.
     pub(super) fn save(&self, config: &CanvasConfig) -> Result<(), String> {
-        let directory = self
-            .path
-            .parent()
-            .ok_or_else(|| "canvas.json has no parent directory".to_owned())?;
-        fs::create_dir_all(directory).map_err(|error| error.to_string())?;
         let existing = fs::read_to_string(&self.path).ok();
         let rendered = match existing.as_deref() {
             Some(text) => write_config(Some(text), config).map_err(|error| error.to_string())?,
             None => render_config(config).map_err(|error| error.to_string())?,
         };
-        let temporary = self.path.with_extension("json.tmp");
-        fs::write(&temporary, rendered).map_err(|error| error.to_string())?;
-        fs::rename(&temporary, &self.path).map_err(|error| error.to_string())
+        self.files.replace(&self.path, rendered.as_bytes())
     }
 }
 
@@ -81,7 +80,7 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("painit-canvas-store-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
-        let store = CanvasStore::for_vault(&directory);
+        let store = CanvasStore::for_vault(&crate::session::test_support::files_in(&directory));
         assert_eq!(store.load(), CanvasConfig::default());
         assert_eq!(Options::from_config(&store.load()), Options::default());
         let _ = std::fs::remove_dir_all(&directory);
@@ -92,7 +91,7 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("painit-canvas-store-rt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
-        let store = CanvasStore::for_vault(&directory);
+        let store = CanvasStore::for_vault(&crate::session::test_support::files_in(&directory));
         std::fs::create_dir_all(store.path().parent().expect("a parent")).expect("temp vault");
         std::fs::write(
             store.path(),

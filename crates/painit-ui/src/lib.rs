@@ -57,6 +57,7 @@ pub mod suggest_popover;
 pub mod text_area;
 pub mod theme;
 pub mod title_field;
+pub mod vault_files;
 pub mod workspace_view;
 pub mod workspace_window;
 pub(crate) mod zoom;

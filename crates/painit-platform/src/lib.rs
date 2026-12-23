@@ -52,8 +52,8 @@ pub use error::PlatformError;
 pub use fs_vault::{
     FileDiagnostic, FileDiagnosticKind, FsVault, ScanReport, VaultLayout, copy_attachment,
     create_folder, delete_folder, file_times, is_internal_directory_name, open_in_default_app,
-    read_attachment_text, rename_folder, show_in_file_manager, vault_entry_exists,
-    write_attachment,
+    read_attachment_text, rename_folder, replace_vault_file, show_in_file_manager,
+    vault_entry_exists, write_attachment,
 };
 pub use git::{
     commit_all as git_commit_all, file_at_revision as git_file_at_revision,

@@ -191,7 +191,7 @@ impl WorkspaceView {
         if missing.is_empty() {
             return;
         }
-        let root = self.session.vault_root().map(std::path::Path::to_path_buf);
+        let files = self.session.vault_root().map(|root| self.vault_files(root));
         let current = self.graph_current.clone().or_else(|| {
             self.session
                 .workspace()
@@ -212,7 +212,7 @@ impl WorkspaceView {
                 crate::graph_view::GraphView::new(
                     cx,
                     source.clone(),
-                    root.as_deref(),
+                    files.as_ref(),
                     current.clone(),
                     theme,
                 )

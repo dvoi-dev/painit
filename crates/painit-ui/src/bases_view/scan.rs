@@ -51,7 +51,7 @@ pub(crate) fn build_table(
 
 fn collect_files(root: &Path) -> Vec<Arc<FileData>> {
     let mut paths = Vec::new();
-    walk(root, 0, &mut paths);
+    walk(root, root, 0, &mut paths);
     paths.sort();
     let notes: Vec<ScannedNote> = paths
         .into_iter()
@@ -104,7 +104,7 @@ fn last_segment(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -118,8 +118,11 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         if name.starts_with('.') || name == "node_modules" || name == "target" {
             continue;
         }
+        if path.is_symlink() && crate::vault_files::resolve(root, &path).is_none() {
+            continue;
+        }
         if path.is_dir() {
-            walk(&path, depth + 1, out);
+            walk(root, &path, depth + 1, out);
         } else if path.extension().is_some_and(|extension| extension == "md") {
             out.push(path);
         }
@@ -129,7 +132,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 /// Lists every `.base` file under `root`, as sorted vault-relative paths.
 pub(crate) fn list_bases(root: &Path) -> Vec<String> {
     let mut paths = Vec::new();
-    walk_bases(root, 0, &mut paths);
+    walk_bases(root, root, 0, &mut paths);
     paths.sort();
     paths
         .into_iter()
@@ -138,7 +141,7 @@ pub(crate) fn list_bases(root: &Path) -> Vec<String> {
         .collect()
 }
 
-fn walk_bases(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+fn walk_bases(root: &Path, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -152,8 +155,11 @@ fn walk_bases(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         if name.starts_with('.') || name == "node_modules" || name == "target" {
             continue;
         }
+        if path.is_symlink() && crate::vault_files::resolve(root, &path).is_none() {
+            continue;
+        }
         if path.is_dir() {
-            walk_bases(&path, depth + 1, out);
+            walk_bases(root, &path, depth + 1, out);
         } else if path
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("base"))

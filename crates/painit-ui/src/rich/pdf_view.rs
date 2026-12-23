@@ -1041,8 +1041,9 @@ fn resolve_in_vault(root: &Path, name: &str) -> Option<PathBuf> {
     if name.is_empty() {
         return None;
     }
-    let direct = root.join(name);
-    if direct.is_file() {
+    if let Some(direct) = crate::vault_files::resolve(root, Path::new(name))
+        && direct.is_file()
+    {
         return Some(direct);
     }
     if name.contains('/') {
@@ -1061,6 +1062,9 @@ fn resolve_in_vault(root: &Path, name: &str) -> Option<PathBuf> {
             let file_name = entry.file_name();
             let file_name = file_name.to_string_lossy();
             if file_name.starts_with('.') {
+                continue;
+            }
+            if path.is_symlink() && crate::vault_files::resolve(root, &path).is_none() {
                 continue;
             }
             if path.is_dir() {

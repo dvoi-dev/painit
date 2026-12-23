@@ -405,15 +405,23 @@ impl EmbedResolver for PreviewEmbedResolver<'_> {
             .and_then(|source| NotePath::parse(source).ok())
             .and_then(|source| self.index.resolve_link_from(target, &source))
             .map(|resolved| resolved.path().to_owned())
-            .or_else(|| (self.root.join(target).is_file()).then(|| target.to_owned()))
+            .or_else(|| {
+                crate::vault_files::resolve(self.root, std::path::Path::new(target))
+                    .filter(|path| path.is_file())
+                    .map(|_| target.to_owned())
+            })
     }
 
     fn read(&self, path: &str) -> Option<String> {
-        std::fs::read_to_string(self.root.join(path)).ok()
+        crate::vault_files::read_text(
+            self.root,
+            std::path::Path::new(path),
+            crate::vault_files::MAX_EMBED_BYTES,
+        )
     }
 
     fn absolute(&self, path: &str) -> Option<PathBuf> {
-        Some(self.root.join(path))
+        crate::vault_files::resolve(self.root, std::path::Path::new(path))
     }
 
     fn render_pdf_embed(&self, target: &str, theme: &Theme) -> Option<AnyElement> {

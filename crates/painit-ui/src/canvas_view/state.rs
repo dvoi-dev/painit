@@ -20,14 +20,14 @@ fn load_canvas(path: &Path) -> (Canvas, Option<String>, String) {
 }
 
 impl CanvasView {
-    /// Opens the canvas at `path`, resolving a relative path against `vault_root`.
-    pub fn new(cx: &mut Context<Self>, path: PathBuf, vault_root: PathBuf) -> Self {
+    /// Opens the canvas at `path`, resolving a relative path against the vault.
+    pub fn new(cx: &mut Context<Self>, path: PathBuf, files: VaultFiles) -> Self {
         let theme = Theme::default();
-        let full = resolve_path(&path, &vault_root);
+        let full = resolve_path(&path, files.root());
         let (canvas, error, saved_text) = load_canvas(&full);
         let mut scene = Scene::new(canvas);
         scene.mark_saved();
-        let store = CanvasStore::for_vault(&vault_root);
+        let store = CanvasStore::for_vault(&files);
         let config = store.load();
         let editor = cx.new(|cx| {
             let mut colors = TextAreaColors::from_theme(&theme);
@@ -55,7 +55,7 @@ impl CanvasView {
         Self {
             scene,
             path: full,
-            vault_root,
+            files,
             saved_text,
             error,
             status: None,
@@ -188,20 +188,7 @@ impl CanvasView {
     }
 
     fn write(&mut self, text: String, cx: &mut Context<Self>) -> Result<(), String> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
-        }
-        let temp = self.path.with_extension("canvas.painit-tmp");
-        std::fs::write(&temp, &text)
-            .map_err(|error| format!("could not write {}: {error}", temp.display()))?;
-        if let Err(error) = std::fs::rename(&temp, &self.path) {
-            let _ = std::fs::remove_file(&temp);
-            return Err(format!(
-                "could not replace {}: {error}",
-                self.path.display()
-            ));
-        }
+        self.files.replace(&self.path, text.as_bytes())?;
         self.finish_save(text, cx);
         Ok(())
     }
