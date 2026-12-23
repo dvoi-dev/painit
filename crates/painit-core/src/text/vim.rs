@@ -35,8 +35,11 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::text::buffer::{EditKind, TextBuffer};
+use crate::text::buffer::{EditKind, TextBuffer, UndoMark};
 use crate::text::lists::IndentStyle;
+
+/// The most text one counted paste or insert may add.
+const MAX_REPEATED_BYTES: usize = 4 * 1024 * 1024;
 
 /// Whether a word motion treats punctuation as part of the word (a WORD).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,7 +272,7 @@ struct Change {
 #[derive(Debug)]
 struct Session {
     /// The undo depth when the command that entered insert mode began.
-    depth: usize,
+    depth: UndoMark,
     /// Where typing started, to read back what was typed.
     start: usize,
     /// `3ix<Esc>` types `x` three times.
@@ -310,7 +313,7 @@ pub struct Vim {
     search: Option<(String, bool)>,
     prompt: Option<Prompt>,
     keys: Vec<Key>,
-    depth: usize,
+    depth: UndoMark,
     from_visual: bool,
     changed: bool,
     edited: bool,
@@ -584,7 +587,7 @@ impl Vim {
             search: None,
             prompt: None,
             keys: Vec::new(),
-            depth: 0,
+            depth: UndoMark::default(),
             from_visual: false,
             changed: false,
             edited: false,
@@ -660,7 +663,7 @@ impl Vim {
     fn feed(&mut self, buf: &mut TextBuffer, key: Key, host: &mut dyn Host) -> bool {
         self.sync_from_buffer(buf);
         if self.keys.is_empty() {
-            self.depth = buf.undo_depth();
+            self.depth = buf.undo_mark();
             self.from_visual = self.mode != Mode::Normal;
         }
         self.keys.push(key);
@@ -1602,14 +1605,23 @@ impl Vim {
             }
             Mot::Search { reverse } => {
                 let (pattern, forward) = self.search.clone()?;
-                let mut p = from;
-                for _ in 0..n {
-                    let direction = if forward == reverse {
-                        Direction::Backward
-                    } else {
-                        Direction::Forward
-                    };
+                let direction = if forward == reverse {
+                    Direction::Backward
+                } else {
+                    Direction::Forward
+                };
+                let first = find_pattern(text, &pattern, from, direction)?;
+                let mut p = first;
+                let mut left = n - 1;
+                let mut lap = 0;
+                while left > 0 {
                     p = find_pattern(text, &pattern, p, direction)?;
+                    left -= 1;
+                    lap += 1;
+                    if p == first {
+                        // The search wrapped: whole laps end where they began.
+                        left %= lap;
+                    }
                 }
                 (p, Span::Exclusive)
             }
@@ -1857,7 +1869,7 @@ impl Vim {
         let range = buf.line_range(line);
         if reg.linewise {
             let body = reg.text.strip_suffix('\n').unwrap_or(&reg.text);
-            let block = format!("{body}\n").repeat(n);
+            let block = repeated(&format!("{body}\n"), n);
             let at = if side == Side::Before {
                 self.edit(buf, range.start..range.start, &block);
                 range.start
@@ -1872,7 +1884,7 @@ impl Vim {
             let p = clamp(buf, first_nonblank(buf, line_of(buf, at)));
             buf.set_cursor(p, None);
         } else {
-            let text = reg.text.repeat(n);
+            let text = repeated(&reg.text, n);
             let at = if side == Side::Before || range.is_empty() {
                 pos
             } else {
@@ -2042,12 +2054,14 @@ impl Vim {
         } else {
             String::new()
         };
-        if !inserted.is_empty() {
-            for _ in 1..session.repeat {
-                let at = buf.head;
-                buf.edit(at..at, &inserted, EditKind::Other);
-                self.edited = true;
-            }
+        if !inserted.is_empty() && session.repeat > 1 {
+            let at = buf.head;
+            buf.edit(
+                at..at,
+                &repeated(&inserted, session.repeat - 1),
+                EditKind::Other,
+            );
+            self.edited = true;
         }
         buf.merge_undo_from(session.depth);
         let start = buf.line_range(line_of(buf, buf.head)).start;
@@ -2073,7 +2087,7 @@ impl Vim {
         self.clear();
         self.keys.clear();
         self.replaying = true;
-        let depth = buf.undo_depth();
+        let depth = buf.undo_mark();
         for &key in &change.keys {
             self.feed(buf, key, host);
         }
@@ -2093,6 +2107,11 @@ impl Vim {
         self.keys.clear();
         self.changed = false;
     }
+}
+
+/// `text` as often as a count asks for, up to [`MAX_REPEATED_BYTES`].
+fn repeated(text: &str, count: usize) -> String {
+    text.repeat(count.min((MAX_REPEATED_BYTES / text.len().max(1)).max(1)))
 }
 
 fn find_pending(c: char) -> Pending {
@@ -2384,6 +2403,49 @@ mod tests {
         let mut buf = load(text);
         run_with(&mut vim, &mut buf, keys);
         show(&vim, &buf)
+    }
+
+    #[test]
+    fn huge_counts_finish() {
+        let line = "x".repeat(1000);
+        let mut vim = Vim::new();
+        let mut buf = load(&format!("|{line}\nend"));
+        run_with(&mut vim, &mut buf, "yy99999p");
+        assert!(buf.text().len() <= super::MAX_REPEATED_BYTES + 2 * line.len());
+        assert!(buf.text().ends_with("end"));
+
+        let text = run("|a", "99999ib<Esc>");
+        assert_eq!(text.len(), 99_999 + "|a".len());
+    }
+
+    #[test]
+    fn a_counted_search_wraps_around() {
+        let text = "a|. x1 . x2 . x3";
+        let once = run(text, "/x<CR>");
+        assert_eq!(once, "a. |x1 . x2 . x3");
+        assert_eq!(run(text, "/x<CR>99999n"), run(text, "/x<CR>"));
+        assert_eq!(run(text, "/x<CR>99998n"), run(text, "/x<CR>nn"));
+    }
+
+    #[test]
+    fn a_command_is_one_undo_step_on_a_full_history() {
+        let mut buf = load("|");
+        for _ in 0..crate::text::MAX_UNDO_STEPS + 3 {
+            let end = buf.len();
+            buf.edit(end..end, "z", EditKind::Other);
+        }
+        let before = buf.text().to_owned();
+        let mark = buf.undo_mark();
+        buf.edit(0..0, "one", EditKind::Other);
+        buf.edit(0..0, "two", EditKind::Other);
+        buf.merge_undo_from(mark);
+        assert!(buf.undo());
+        assert_eq!(buf.text(), before);
+
+        let mark = buf.undo_mark();
+        buf.edit(0..0, "one", EditKind::Other);
+        buf.discard_undo_above(mark);
+        assert_eq!(buf.undo_mark(), mark);
     }
 
     #[test]

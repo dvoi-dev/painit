@@ -470,7 +470,12 @@ fn grouped(
 
     for item in keyed {
         let value = item.group_key.filter(|v| !v.is_null());
-        let key = value.as_ref().map(crate::bases::cell::text_of);
+        // A cell draws a boolean as a checkbox without text; a group needs
+        // the name `groupOrder` gives it.
+        let key = value.as_ref().map(|value| match value {
+            Value::Bool(flag) => flag.to_string(),
+            other => crate::bases::cell::text_of(other),
+        });
         match keys.iter().position(|k| *k == key) {
             Some(ix) => buckets[ix].push(item.row),
             None => {

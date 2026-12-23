@@ -92,6 +92,8 @@ mod window_actions;
 mod window_commands;
 
 #[cfg(test)]
+mod edit_tests;
+#[cfg(test)]
 mod save_tests;
 #[cfg(test)]
 mod tests;
@@ -106,7 +108,7 @@ use helpers::{
     rank_command_entries, recovery_time, remap_folder_entry, remap_folder_note_id, remap_note_map,
     resolve_bookmark_target, resolve_file_selection, resolve_inline_folder_target,
     restore_workspace_node, search_field_label, stamp_from, status_statistics_labels,
-    step_list_selection, subpath_line, system_path, workspace_node_value,
+    step_list_selection, subpath_line, system_path, with_toggled_task, workspace_node_value,
 };
 
 #[cfg(test)]

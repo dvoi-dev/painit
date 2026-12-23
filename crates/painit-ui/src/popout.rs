@@ -432,7 +432,7 @@ impl PopoutView {
         let generation = self.editor_generation;
         let content = self.model.content().to_owned();
         self.editor.update(cx, |editor, cx| {
-            editor.load_content_with_generation(content, generation, cx);
+            editor.sync_content(&content, generation, cx);
         });
     }
 

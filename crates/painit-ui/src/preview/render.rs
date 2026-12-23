@@ -38,6 +38,7 @@ pub fn render_parsed_markdown_scaled(
         depth: 0,
         surface: SurfaceKind::Document,
         active_table: None,
+        embedded: None,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -64,6 +65,7 @@ pub fn render_parsed_markdown_with(
         depth: 0,
         surface: SurfaceKind::Document,
         active_table: None,
+        embedded: None,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -90,6 +92,7 @@ pub(crate) fn render_parsed_markdown_embedded(
         depth: 0,
         surface: SurfaceKind::Nested,
         active_table: None,
+        embedded: None,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -117,6 +120,7 @@ pub(crate) fn render_parsed_markdown_embedded_with(
         depth: 0,
         surface: SurfaceKind::Nested,
         active_table: None,
+        embedded: None,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -159,6 +163,7 @@ pub(crate) fn render_parsed_markdown_embedded_table_editing(
         depth: 0,
         surface: SurfaceKind::Nested,
         active_table: Some(editing),
+        embedded: None,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -193,6 +198,7 @@ pub fn render_hover_preview(
         depth: 0,
         surface: SurfaceKind::HoverCard,
         active_table: None,
+        embedded: None,
     };
     div()
         .flex()
@@ -301,6 +307,8 @@ struct RenderCtx<'a> {
     surface: SurfaceKind,
     /// The editable cell of a Live Preview table widget, when one is active.
     active_table: Option<&'a TableEditingRender>,
+    /// Vault path of the embedded note being rendered.
+    embedded: Option<&'a str>,
 }
 
 impl RenderCtx<'_> {
@@ -1177,6 +1185,7 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
             &blocks,
             &RenderCtx {
                 folds: &parsed.folded_callouts,
+                embedded: Some(&path),
                 ..ctx.deeper()
             },
         );
@@ -1561,7 +1570,10 @@ fn render_list_item(item: &ListItem, ctx: &RenderCtx<'_>) -> AnyElement {
     let marker = match item.task {
         Some(state) => {
             let handler = Rc::clone(ctx.on_link);
-            let target = format!("{TASK_TOGGLE_PREFIX}{}", item.line);
+            let target = ctx.embedded.map_or_else(
+                || format!("{TASK_TOGGLE_PREFIX}{}", item.line),
+                |path| format!("{TASK_TOGGLE_PREFIX}{}:{path}", item.line),
+            );
             let checkbox = div()
                 .id(ctx.ids.id("task"))
                 .w(px(16.0))

@@ -16,7 +16,10 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, StyledText, Subscription, WeakEntity,
     Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
-use painit_core::{NoteId, PaneId, SplitAxis, TabDirection, TabId, ViewMode, WindowGeometry};
+use painit_core::{
+    ContentDigest, CursorPosition, NoteId, PaneId, SplitAxis, TabDirection, TabId, ViewMode,
+    WindowGeometry,
+};
 
 use crate::popout::{PopoutEditorConfig, PopoutSaveOutcome};
 use crate::preview::{
@@ -341,7 +344,9 @@ pub struct WorkspaceWindowView {
     editor_generation: u64,
     loaded_note: Option<NoteId>,
     loaded_tab: Option<TabId>,
-    histories: HashMap<NoteId, TextAreaHistory>,
+    /// Undo history of the notes this window showed before, with the digest of
+    /// the text it belongs to.
+    histories: HashMap<NoteId, (ContentDigest, TextAreaHistory)>,
     picker_input: Entity<TextArea>,
     picker_open: bool,
     picker_selection: usize,
@@ -532,11 +537,14 @@ impl WorkspaceWindowView {
         let tab_changed = previous_tab != next_tab || previous_note != next_note;
         if tab_changed {
             if let Some(outgoing) = previous_note {
-                let history = self.editor.update(cx, |editor, _cx| editor.take_history());
+                let (digest, history) = self.editor.update(cx, |editor, _cx| {
+                    let digest = ContentDigest::of(editor.content().as_bytes());
+                    (digest, editor.take_history())
+                });
                 if history.is_empty() {
                     self.histories.remove(&outgoing);
                 } else {
-                    self.histories.insert(outgoing, history);
+                    self.histories.insert(outgoing, (digest, history));
                 }
             }
             self.loaded_tab = next_tab;
@@ -545,7 +553,9 @@ impl WorkspaceWindowView {
             let generation = self.editor_generation;
             let history = next_note
                 .as_ref()
-                .and_then(|note| self.histories.remove(note));
+                .and_then(|note| self.histories.remove(note))
+                .filter(|(digest, _)| *digest == ContentDigest::of(next_content.as_bytes()))
+                .map(|(_, history)| history);
             self.editor.update(cx, |editor, cx| {
                 editor.load_content_with_generation(next_content, generation, cx);
                 if let Some(history) = history {
@@ -556,7 +566,7 @@ impl WorkspaceWindowView {
             self.editor_generation = self.editor_generation.wrapping_add(1);
             let generation = self.editor_generation;
             self.editor.update(cx, |editor, cx| {
-                editor.load_content_with_generation(next_content, generation, cx);
+                editor.sync_content(&next_content, generation, cx);
             });
         }
         self.menu = None;
@@ -689,9 +699,14 @@ impl WorkspaceWindowView {
             .workspace
             .update(cx, |ws, cx| ws.window_open_link(key, target, cx));
         match result {
-            Ok(Ok(())) => {
+            Ok(Ok(line)) => {
                 self.refresh_from_workspace(cx);
                 self.focus_editor_pending = true;
+                if let Some(line) = line {
+                    self.editor.update(cx, |editor, cx| {
+                        editor.set_cursor_position(CursorPosition { line, column: 1 }, cx);
+                    });
+                }
             }
             Ok(Err(message)) => self.status = message,
             Err(_) => self.status = "The vault workspace is no longer available".to_owned(),
