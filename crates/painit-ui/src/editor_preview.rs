@@ -586,20 +586,20 @@ fn mark_code_block(
     let body_end = if closed { end } else { end.saturating_add(1) };
     let body = &lines[start.saturating_add(1).min(body_end)..body_end];
     let code = body.join("\n");
-    let spans = painit_core::highlight::highlight(&code, Some(info));
-    let mut offset = 0;
-    for (index, line) in body.iter().enumerate() {
-        let line_end = offset + line.len();
+    let spans = crate::code_highlight::spans(&code, Some(info));
+    let lengths: Vec<usize> = body.iter().map(|line| line.len()).collect();
+    for (index, spans) in crate::code_highlight::by_line(&spans, &lengths)
+        .into_iter()
+        .enumerate()
+    {
         let syntax: Vec<SyntaxSpan> = spans
-            .iter()
-            .filter(|span| span.start < line_end && span.end > offset)
+            .into_iter()
             .map(|span| SyntaxSpan {
-                range: span.start.saturating_sub(offset)..span.end.min(line_end) - offset,
+                range: span.start..span.end,
                 kind: span.kind,
             })
             .collect();
         contexts[start + 1 + index].syntax = syntax.into();
-        offset = line_end + 1;
     }
     for (index, context) in contexts.iter_mut().enumerate().take(end + 1).skip(start) {
         context.kind = if index == start {

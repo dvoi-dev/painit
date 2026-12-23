@@ -6,8 +6,8 @@ use rayon::prelude::*;
 
 use super::{
     BTreeSet, Backlink, FullTextQuery, NoteContent, NoteId, NotePath, PARALLEL_HYDRATE_THRESHOLD,
-    Path, Ref, SearchDocument, SearchHit, SearchIndex, SearchQuery, SearchResult, Session,
-    SwitcherCandidate, SwitcherItem, UiBackend, rank_switcher,
+    Path, Ref, SearchCache, SearchDocument, SearchHit, SearchIndex, SearchQuery, SearchResult,
+    Session, SwitcherCandidate, SwitcherItem, UiBackend, VaultContext, rank_switcher,
 };
 
 impl Session {
@@ -162,61 +162,89 @@ impl Session {
             cache.generation != generation
         };
         if stale {
-            let root = context.vault.root();
-            let unloaded: Vec<&NotePath> = context
-                .index
-                .notes()
-                .filter(|note| note.content().is_none())
-                .map(IndexedNote::path)
-                .collect();
-            let loaded_bodies = if unloaded.is_empty() {
-                HashMap::new()
-            } else {
-                read_note_bodies_borrowed(self.backend.as_ref(), root, unloaded)
-            };
-            let mut prepared = SearchIndex::new();
-            for note in context.index.notes() {
-                let body = note
-                    .content()
-                    .map(NoteContent::as_str)
-                    .or_else(|| loaded_bodies.get(note.path()).map(NoteContent::as_str))
-                    .unwrap_or_default();
-                prepared.upsert(SearchDocument::for_note(note, body));
-            }
-            for attachment in context.index.attachments() {
-                if !attachment.ends_with(".canvas") {
-                    continue;
-                }
-                let Ok(id) = NoteId::new(attachment.to_owned()) else {
-                    continue;
-                };
-                let cards = self
-                    .backend
-                    .read_attachment_text(root, attachment)
-                    .ok()
-                    .flatten()
-                    .and_then(|text| painit_core::Canvas::from_json(&text).ok())
-                    .map_or_else(Vec::new, |canvas| {
-                        canvas
-                            .nodes
-                            .into_iter()
-                            .filter(|node| node.kind == painit_core::NodeType::Text)
-                            .filter_map(|node| node.text)
-                            .collect()
-                    });
-                let title = attachment
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(attachment)
-                    .to_owned();
-                prepared.upsert(SearchDocument::new(id, title, attachment, "").with_cards(cards));
-            }
-            let mut cache = context.search.borrow_mut();
-            cache.index = prepared;
-            cache.generation = generation;
+            self.update_search_cache(context, &mut context.search.borrow_mut());
         }
         Some(Ref::map(context.search.borrow(), |cache| &cache.index))
     }
+
+    /// Brings the full-text index up to date. Only notes whose text changed
+    /// and canvases whose file changed are prepared again.
+    fn update_search_cache(&self, context: &VaultContext, cache: &mut SearchCache) {
+        let root = context.vault.root();
+        let changed: Vec<&IndexedNote> = context
+            .index
+            .notes()
+            .filter(|note| cache.notes.get(note.id()) != Some(&note.content_digest()))
+            .collect();
+        let unloaded: Vec<&NotePath> = changed
+            .iter()
+            .filter(|note| note.content().is_none())
+            .map(|note| note.path())
+            .collect();
+        let loaded_bodies = if unloaded.is_empty() {
+            HashMap::new()
+        } else {
+            read_note_bodies_borrowed(self.backend.as_ref(), root, unloaded)
+        };
+        for note in changed {
+            let body = note
+                .content()
+                .or_else(|| loaded_bodies.get(note.path()))
+                .map(NoteContent::as_str);
+            // A note that could not be read is tried again next time.
+            if body.is_some() {
+                cache.notes.insert(note.id().clone(), note.content_digest());
+            }
+            let document = SearchDocument::for_note(note, body.unwrap_or_default());
+            cache.index.upsert(document);
+        }
+        let mut canvases = HashMap::new();
+        for attachment in context.index.attachments() {
+            if !attachment.ends_with(".canvas") {
+                continue;
+            }
+            let Ok(id) = NoteId::new(attachment.to_owned()) else {
+                continue;
+            };
+            let times = self.backend.file_times(root, attachment);
+            let known = cache.canvases.get(&id).copied().flatten();
+            canvases.insert(id.clone(), times);
+            if known.is_some() && known == times {
+                continue;
+            }
+            let cards = self
+                .backend
+                .read_attachment_text(root, attachment)
+                .ok()
+                .flatten()
+                .and_then(|text| painit_core::Canvas::from_json(&text).ok())
+                .map_or_else(Vec::new, |canvas| {
+                    canvas
+                        .nodes
+                        .into_iter()
+                        .filter(|node| node.kind == painit_core::NodeType::Text)
+                        .filter_map(|node| node.text)
+                        .collect()
+                });
+            let title = attachment.rsplit('/').next().unwrap_or(attachment);
+            let document = SearchDocument::new(id, title, attachment, "").with_cards(cards);
+            cache.index.upsert(document);
+        }
+        cache.canvases = canvases;
+        let gone: Vec<NoteId> = cache
+            .index
+            .documents()
+            .map(|document| &document.id)
+            .filter(|id| context.index.note(id).is_none() && !cache.canvases.contains_key(*id))
+            .cloned()
+            .collect();
+        for id in gone {
+            cache.index.remove(&id);
+            cache.notes.remove(&id);
+        }
+        cache.generation = context.index.generation();
+    }
+
     /// Returns known tags and their note counts.
     #[must_use]
     pub fn tags(&self) -> Vec<(String, usize)> {

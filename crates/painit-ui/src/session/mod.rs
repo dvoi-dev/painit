@@ -5,7 +5,7 @@
 //! on the UI thread and is thoroughly testable in headless CI.
 
 use std::cell::{Ref, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -37,6 +37,7 @@ mod diagnostics;
 mod external;
 mod folders;
 mod git;
+pub use git::GitRepository;
 mod lifecycle;
 mod notes;
 mod plugins;
@@ -343,12 +344,17 @@ struct VaultContext {
 struct SearchCache {
     generation: u64,
     index: SearchIndex,
+    /// The text each prepared note had.
+    notes: HashMap<NoteId, ContentDigest>,
+    /// The file times each prepared canvas had, when known.
+    canvases: HashMap<NoteId, Option<(u64, u64)>>,
 }
 
 /// Presentation-facing application session.
 pub struct Session {
     backend: Arc<dyn UiBackend>,
     vault: Option<VaultContext>,
+    ready_feed: Option<(PathBuf, Arc<dyn ChangeFeed>)>,
     workspace: Workspace,
     plugins: PluginCatalog,
     commands: CommandRegistry,
@@ -392,6 +398,7 @@ impl Session {
             css_snippets: Vec::new(),
             status: "Ready".to_owned(),
             vault_epoch: 0,
+            ready_feed: None,
             plugin_generation: 1,
         }
     }

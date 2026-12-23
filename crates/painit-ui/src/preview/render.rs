@@ -1492,9 +1492,9 @@ fn render_code_block(lines: &[String], language: Option<&str>, ctx: &RenderCtx<'
         })
         .child(icon(IconName::Copy, 13.0, theme.muted));
     block = block.child(header.child(copy));
-    let spans = painit_core::highlight::highlight(&code, language);
+    let spans = crate::code_highlight::spans(&code, language);
     let styles: Vec<(std::ops::Range<usize>, HighlightStyle)> = spans
-        .into_iter()
+        .iter()
         .map(|span| {
             (
                 span.start..span.end,

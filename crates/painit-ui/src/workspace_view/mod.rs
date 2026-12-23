@@ -283,6 +283,16 @@ enum GitRepoView {
     Repository(GitStatus),
 }
 
+/// What Git is doing in the background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GitActivity {
+    Idle,
+    /// A newer request may replace this one.
+    Reading,
+    /// Other requests wait until this one is done.
+    Writing,
+}
+
 /// A collapsible group inside a right sidebar pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum NotePaneGroup {
@@ -1379,11 +1389,13 @@ struct TagsCache {
     tree: Vec<TagNode>,
 }
 
+/// File times by note, and the index state they were read for.
+type BacklinkTimes = (Option<IndexCacheKey>, HashMap<NoteId, (u64, u64)>);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MentionCacheKey {
     index: IndexCacheKey,
     note: NoteId,
-    revision: u64,
     extra_context: bool,
 }
 
@@ -1566,7 +1578,6 @@ struct PropertyEdit {
 struct DocBacklinkCacheKey {
     index: IndexCacheKey,
     note: NoteId,
-    revision: u64,
     extra_context: bool,
 }
 
@@ -1657,6 +1668,7 @@ pub struct WorkspaceView {
     palette_scroll: gpui::ScrollHandle,
     /// The index state the embeds in Live Preview were read for.
     live_embeds_key: Option<IndexCacheKey>,
+    backlink_times: RefCell<BacklinkTimes>,
     suggest_popover: SuggestPopover,
     slash_popover: SlashPopover,
     focus_mode: bool,
@@ -1774,6 +1786,9 @@ pub struct WorkspaceView {
     recovery_selection: usize,
     recovery_preview: String,
     git_repo: Option<GitRepoView>,
+    /// Counts Git requests, so that an answer to an older one is dropped.
+    git_request: u64,
+    git_activity: GitActivity,
     git_note: Option<NoteId>,
     git_history: Vec<GitCommit>,
     git_history_selection: Option<usize>,
@@ -2184,6 +2199,7 @@ impl WorkspaceView {
             palette_selection: 0,
             palette_scroll: gpui::ScrollHandle::new(),
             live_embeds_key: None,
+            backlink_times: RefCell::default(),
             suggest_popover: SuggestPopover::new(),
             slash_popover: SlashPopover::new(),
             focus_mode: false,
@@ -2278,6 +2294,8 @@ impl WorkspaceView {
             recovery_selection: 0,
             recovery_preview: String::new(),
             git_repo: None,
+            git_request: 0,
+            git_activity: GitActivity::Idle,
             git_note: None,
             git_history: Vec::new(),
             git_history_selection: None,

@@ -6,7 +6,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use painit_core::NoteId;
 
 use super::save_tests::{setup, wait_for_autosave};
-use super::{PaletteMode, WorkspaceView};
+use super::{GitActivity, GitRepoView, NotePane, PaletteMode, WorkspaceView};
 
 fn embed_source(view: &Entity<WorkspaceView>, cx: &mut TestAppContext) -> usize {
     view.update(cx, |view, cx| {
@@ -60,6 +60,42 @@ fn the_palette_scrolls_to_the_selected_row(cx: &mut TestAppContext) {
     });
     window.run_until_parked();
     assert!(offset(&window) < -100.0);
+}
+
+#[gpui::test]
+fn mentions_are_searched_only_while_a_pane_shows_them(cx: &mut TestAppContext) {
+    let (view, _) = setup(cx, &[("Topic.md", "x\n"), ("b.md", "about topic\n")]);
+    view.update(cx, |view, cx| {
+        view.right_visible = false;
+        view.note_pane = NotePane::Backlinks;
+        view.refresh_sidebar_cache();
+        assert!(view.sidebar_cache.mentions.key.is_none());
+
+        view.right_visible = true;
+        view.refresh_sidebar_cache();
+        assert_eq!(view.sidebar_cache.mentions.incoming.count, 1);
+        let key = view.sidebar_cache.mentions.key.clone();
+        view.editor
+            .clone()
+            .update(cx, |editor, cx| editor.insert_text("typing", cx));
+        view.refresh_sidebar_cache();
+        assert_eq!(view.sidebar_cache.mentions.key, key);
+    });
+}
+
+#[gpui::test]
+fn git_runs_in_the_background(cx: &mut TestAppContext) {
+    let (view, _) = setup(cx, &[("a.md", "a\n")]);
+    view.update(cx, |view, cx| {
+        view.open_git(cx);
+        assert_eq!(view.git_activity, GitActivity::Reading);
+        assert_eq!(view.git_repo, None);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.git_activity, GitActivity::Idle);
+        assert_eq!(view.git_repo, Some(GitRepoView::NotRepository));
+    });
 }
 
 /// A window that shows an existing workspace.

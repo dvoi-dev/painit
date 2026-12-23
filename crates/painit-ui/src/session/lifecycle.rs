@@ -1,9 +1,12 @@
+use std::sync::Arc;
+
 use super::{
     BTreeMap, BTreeSet, ConflictKind, ConflictNotice, ConflictTracker, ContentDigest, Document,
     Draft, ExternalUpdate, Note, NoteCacheMeta, NoteContent, NoteId, NotePath, Path, PathBuf,
     PluginCatalog, PluginId, PluginToggle, RefCell, SearchCache, Session, SessionError,
     ThemeDefinition, VaultContext, VaultSnapshot, Workspace,
 };
+use crate::backend::ChangeFeed;
 
 struct IncomingResyncNote {
     id: NoteId,
@@ -14,6 +17,13 @@ struct IncomingResyncNote {
 }
 
 impl Session {
+    /// Hands over a watcher that was started in the background for the vault at
+    /// `root`, for the next [`Session::apply_snapshot`]. Registering every
+    /// folder of a large vault takes too long for the UI thread.
+    pub fn set_ready_feed(&mut self, root: PathBuf, feed: Arc<dyn ChangeFeed>) {
+        self.ready_feed = Some((root, feed));
+    }
+
     /// Applies a fully loaded vault snapshot and resets the workspace.
     ///
     /// # Errors
@@ -22,12 +32,16 @@ impl Session {
     /// watching is unavailable and the vault still opens.
     pub fn apply_snapshot(&mut self, snapshot: VaultSnapshot) -> Result<(), SessionError> {
         let root = snapshot.vault.root().to_path_buf();
-        let feed = match self.backend.watch_vault(&root) {
-            Ok(feed) => Some(feed),
-            Err(error) => {
-                tracing::warn!(%error, "vault watcher unavailable");
-                None
-            }
+        let ready = self.ready_feed.take().filter(|(path, _)| *path == root);
+        let feed = match ready {
+            Some((_, feed)) => Some(feed),
+            None => match self.backend.watch_vault(&root) {
+                Ok(feed) => Some(feed),
+                Err(error) => {
+                    tracing::warn!(%error, "vault watcher unavailable");
+                    None
+                }
+            },
         };
         if let Some(feed) = &feed {
             // The watcher needs the known notes to report what a folder rename

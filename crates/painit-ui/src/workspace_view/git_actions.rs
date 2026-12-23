@@ -1,4 +1,5 @@
 use super::*;
+use crate::session::GitRepository;
 
 /// Where focus lands when the Git manager opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,52 +74,113 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        match self.session.git_init() {
-            Ok(_) => {
-                self.overlay = Overlay::Git;
-                self.refresh_git_state(cx);
-                self.pending_focus = Some(FocusTarget::Workspace);
-                self.status = "Initialized Git repository".to_owned();
-            }
-            Err(error) => self.status = error.to_string(),
+        self.overlay = Overlay::Git;
+        self.pending_focus = Some(FocusTarget::Workspace);
+        self.run_git(
+            GitActivity::Writing,
+            GitRepository::init,
+            |this, result, cx| {
+                this.refresh_git_state(cx);
+                this.status = match result {
+                    Ok(()) => "Initialized Git repository".to_owned(),
+                    Err(error) => error.to_string(),
+                };
+            },
+            cx,
+        );
+    }
+
+    /// Runs `work` in the background and hands its result to `done`, unless a
+    /// newer request or another vault made it stale.
+    fn run_git<T: Send + 'static>(
+        &mut self,
+        activity: GitActivity,
+        work: impl FnOnce(&GitRepository) -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.git_activity == GitActivity::Writing {
+            self.status = "Git is still working".to_owned();
+            cx.notify();
+            return;
         }
+        let git = match self.session.git() {
+            Ok(git) => git,
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        self.git_activity = activity;
+        self.git_request = self.git_request.wrapping_add(1);
+        let request = self.git_request;
+        let epoch = self.session.cache_key().vault_epoch;
+        let task = cx.background_spawn(async move { work(&git) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.git_request != request {
+                    return;
+                }
+                this.git_activity = GitActivity::Idle;
+                if this.session.cache_key().vault_epoch == epoch {
+                    done(this, result, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
     /// Re-reads repository status and the active note's history and diff.
     fn refresh_git_state(&mut self, cx: &mut Context<Self>) {
-        let active = self.session.active_note().cloned();
-        let repo = match self.session.git_status() {
-            Ok(Some(status)) => Some(GitRepoView::Repository(status)),
-            Ok(None) => Some(GitRepoView::NotRepository),
-            Err(error) => {
-                self.status = error.to_string();
-                None
-            }
-        };
-        let is_repo = matches!(repo, Some(GitRepoView::Repository(_)));
-        self.git_repo = repo;
-        self.git_note = active.clone();
-        self.git_history.clear();
-        self.git_history_selection = None;
-        self.git_diff = None;
-        if is_repo && let Some(note) = active {
-            match self.session.git_history(&note) {
-                Ok(history) => self.git_history = history,
-                Err(error) => self.status = error.to_string(),
-            }
-            match self.session.git_diff(&note, None) {
-                Ok(diff) => self.git_diff = Some(diff),
-                Err(error) => self.status = error.to_string(),
-            }
-        }
-        cx.notify();
+        let note = self.session.active_note().cloned();
+        let path = note
+            .as_ref()
+            .and_then(|note| self.session.git_note_path(note).ok());
+        self.run_git(
+            GitActivity::Reading,
+            move |git| {
+                let status = git.status();
+                let details = path
+                    .filter(|_| matches!(status, Ok(Some(_))))
+                    .map(|path| (git.history(&path), git.diff(&path, None)));
+                (status, details)
+            },
+            move |this, (status, details), _cx| {
+                this.git_repo = match status {
+                    Ok(Some(status)) => Some(GitRepoView::Repository(status)),
+                    Ok(None) => Some(GitRepoView::NotRepository),
+                    Err(error) => {
+                        this.status = error.to_string();
+                        None
+                    }
+                };
+                this.git_note = note;
+                this.git_history.clear();
+                this.git_history_selection = None;
+                this.git_diff = None;
+                let Some((history, diff)) = details else {
+                    return;
+                };
+                match history {
+                    Ok(history) => this.git_history = history,
+                    Err(error) => this.status = error.to_string(),
+                }
+                match diff {
+                    Ok(diff) => this.git_diff = Some(diff),
+                    Err(error) => this.status = error.to_string(),
+                }
+            },
+            cx,
+        );
     }
 
     fn refresh_git_clicked(&mut self, cx: &mut Context<Self>) {
+        self.status = "Reading Git status…".to_owned();
         self.refresh_git_state(cx);
-        self.status = "Git status refreshed".to_owned();
-        cx.notify();
     }
 
     fn select_git_history(&mut self, selection: Option<usize>, cx: &mut Context<Self>) {
@@ -134,15 +196,27 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        self.git_history_selection = selection;
-        match self.session.git_diff(&note, revision.as_deref()) {
-            Ok(diff) => self.git_diff = Some(diff),
+        let path = match self.session.git_note_path(&note) {
+            Ok(path) => path,
             Err(error) => {
-                self.git_diff = None;
                 self.status = error.to_string();
+                cx.notify();
+                return;
             }
-        }
-        cx.notify();
+        };
+        self.git_history_selection = selection;
+        self.run_git(
+            GitActivity::Reading,
+            move |git| git.diff(&path, revision.as_deref()),
+            |this, diff, _cx| match diff {
+                Ok(diff) => this.git_diff = Some(diff),
+                Err(error) => {
+                    this.git_diff = None;
+                    this.status = error.to_string();
+                }
+            },
+            cx,
+        );
     }
 
     /// Commits every vault change with the message in the commit field.
@@ -157,17 +231,28 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        match self.session.git_commit(&message) {
-            Ok(commit) => {
-                self.git_message_input
-                    .update(cx, |input, cx| input.load_content(String::new(), cx));
-                self.refresh_git_state(cx);
-                self.status = format!("Committed {}", commit.short_id());
-                self.pending_focus = Some(FocusTarget::GitCommit);
-            }
-            Err(error) => self.status = error.to_string(),
-        }
-        cx.notify();
+        let sent = message.clone();
+        self.run_git(
+            GitActivity::Writing,
+            move |git| git.commit(&message),
+            move |this, result, cx| match result {
+                Ok(commit) => {
+                    this.git_message_input.update(cx, |input, cx| {
+                        // Keep what was typed since.
+                        if input.content() == sent {
+                            input.load_content(String::new(), cx);
+                        }
+                    });
+                    this.refresh_git_state(cx);
+                    this.status = format!("Committed {}", commit.short_id());
+                    if matches!(this.overlay, Overlay::Git) {
+                        this.pending_focus = Some(FocusTarget::GitCommit);
+                    }
+                }
+                Err(error) => this.status = error.to_string(),
+            },
+            cx,
+        );
     }
 
     fn restore_git_version(&mut self, cx: &mut Context<Self>) {
@@ -184,25 +269,41 @@ impl WorkspaceView {
         let Some(commit) = self.git_history.get(index).cloned() else {
             return;
         };
-        match self.session.git_version_content(&note, &commit.id) {
-            Ok(Some(content)) => {
-                if let Err(error) = self.restore_note_text(&note, content, cx) {
-                    self.status = error.to_string();
-                    cx.notify();
+        let path = match self.session.git_note_path(&note) {
+            Ok(path) => path,
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        let revision = commit.id.clone();
+        let source = path.clone();
+        self.run_git(
+            GitActivity::Reading,
+            move |git| git.version(&source, &revision),
+            move |this, content, cx| {
+                if !matches!(this.overlay, Overlay::Git) {
+                    // Closing the manager cancels the restore.
                     return;
                 }
-                self.overlay = Overlay::None;
-                self.pending_focus = Some(self.note_focus_target());
-                let path = self
-                    .session
-                    .note_path(&note)
-                    .map_or_else(|| note.as_str().to_owned(), |path| path.as_str().to_owned());
-                self.status = format!("Restored {path} from {}", commit.short_id());
-            }
-            Ok(None) => self.status = "That version has no Markdown content".to_owned(),
-            Err(error) => self.status = error.to_string(),
-        }
-        cx.notify();
+                match content {
+                    Ok(Some(content)) => match this.restore_note_text(&note, content, cx) {
+                        Ok(()) => {
+                            this.overlay = Overlay::None;
+                            this.pending_focus = Some(this.note_focus_target());
+                            this.status = format!("Restored {path} from {}", commit.short_id());
+                        }
+                        Err(error) => this.status = error.to_string(),
+                    },
+                    Ok(None) => {
+                        "That version has no Markdown content".clone_into(&mut this.status);
+                    }
+                    Err(error) => this.status = error.to_string(),
+                }
+            },
+            cx,
+        );
     }
 
     fn open_git_status_file(&mut self, path: String, cx: &mut Context<Self>) {
@@ -269,6 +370,9 @@ impl WorkspaceView {
                 ),
             ),
             Some(GitRepoView::NotRepository) => ("Not a repository".to_owned(), String::new()),
+            None if self.git_activity != GitActivity::Idle => {
+                ("Reading…".to_owned(), String::new())
+            }
             None => ("Unavailable".to_owned(), String::new()),
         };
         div()
