@@ -5,7 +5,7 @@
 <component type="desktop-application">
   <id>dev.dvoi.painit</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>Apache-2.0</project_license>
+  <project_license>MIT</project_license>
   <name>painit</name>
   <summary>Local-first Markdown knowledge base</summary>
   <developer id="dev.dvoi">

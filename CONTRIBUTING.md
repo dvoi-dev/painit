@@ -8,6 +8,6 @@
 
 Issues are optional. Architecture changes need an [ADR](docs/adr/README.md) first.
 
-Contributions are licensed under the [Apache License 2.0](LICENSE).
+Contributions are licensed under the [MIT License](LICENSE).
 
 Report security problems privately as described in [SECURITY.md](SECURITY.md), never in a public issue.

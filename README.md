@@ -63,4 +63,4 @@ desktop-entry template, including the `painit://` scheme handler.
 
 ## License
 
-painit is licensed under the [Apache License 2.0](LICENSE). Adapted and bundled third-party work keeps its own license; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+painit is licensed under the [MIT License](LICENSE). Adapted and bundled third-party work keeps its own license; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -7,7 +7,7 @@ version = "0.16.2"
 edition = "2024"
 rust-version = "1.100"
 authors = ["painit contributors"]
-license = "Apache-2.0"
+license = "MIT"
 repository = "https://github.com/dvoi-dev/painit"
 
 [workspace.dependencies]
