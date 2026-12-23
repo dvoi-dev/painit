@@ -5,19 +5,8 @@ use std::path::{Path, PathBuf};
 use painit_core::{ContentDigest, FileFingerprint, NoteFileMetadata, NotePath, VaultError};
 use tempfile::Builder;
 
-use super::DirOpenMode;
+use super::{DirOpenMode, permission_denied, target_path};
 use crate::error::PlatformError;
-
-fn target_path(root: &Path, path: &NotePath) -> PathBuf {
-    root.join(path.to_path_buf())
-}
-
-fn permission_denied(path: &Path, reason: &str) -> VaultError {
-    VaultError::Io(io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        format!("path `{}` {reason}", path.display()),
-    ))
-}
 
 fn wrong_file_type(path: &Path) -> VaultError {
     VaultError::Io(io::Error::new(

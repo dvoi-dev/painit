@@ -11,24 +11,13 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
-use super::{DirOpenMode, ExistingFile};
+use super::{DirOpenMode, ExistingFile, permission_denied, target_path};
 use crate::error::PlatformError;
 
 const DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
-
-fn target_path(root: &Path, path: &NotePath) -> PathBuf {
-    root.join(path.to_path_buf())
-}
-
-fn permission_denied(path: &Path, reason: &str) -> VaultError {
-    VaultError::Io(io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        format!("path `{}` {reason}", path.display()),
-    ))
-}
 
 fn vault_error(path: &Path, error: Errno) -> VaultError {
     match error {

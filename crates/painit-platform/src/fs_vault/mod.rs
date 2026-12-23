@@ -39,6 +39,19 @@ pub(crate) const LOCAL_TRASH_DIRECTORY: &str = ".trash";
 
 const INTERNAL_DIRECTORIES: [&str; 3] = [".git", ".painit", LOCAL_TRASH_DIRECTORY];
 
+/// Full path of `path` under the vault `root`.
+fn target_path(root: &Path, path: &NotePath) -> PathBuf {
+    root.join(path.to_path_buf())
+}
+
+/// A permission error naming the path and the reason it was refused.
+fn permission_denied(path: &Path, reason: &str) -> VaultError {
+    VaultError::Io(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("path `{}` {reason}", path.display()),
+    ))
+}
+
 /// Returns whether `name` denotes an application-internal directory.
 ///
 /// The scanner, folder validation, and watcher all use this one predicate so
