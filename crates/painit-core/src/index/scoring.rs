@@ -58,11 +58,7 @@ pub(super) fn score_note(
 }
 
 /// Returns the score for a title match.
-pub(super) fn title_score(
-    note: &IndexedNote,
-    needle: &str,
-    sensitivity: CaseSensitivity,
-) -> Option<u32> {
+fn title_score(note: &IndexedNote, needle: &str, sensitivity: CaseSensitivity) -> Option<u32> {
     let title = match sensitivity {
         CaseSensitivity::Sensitive => note.title.as_str(),
         CaseSensitivity::Insensitive => note.title_lower.as_str(),
@@ -79,11 +75,7 @@ pub(super) fn title_score(
 }
 
 /// Returns the score for an alias match.
-pub(super) fn alias_score(
-    note: &IndexedNote,
-    needle: &str,
-    sensitivity: CaseSensitivity,
-) -> Option<u32> {
+fn alias_score(note: &IndexedNote, needle: &str, sensitivity: CaseSensitivity) -> Option<u32> {
     note.aliases
         .iter()
         .zip(note.aliases_lower.iter())
@@ -104,7 +96,7 @@ pub(super) fn alias_score(
 }
 
 /// Returns the score for a path match.
-pub(super) fn path_score(note: &IndexedNote, needle: &str, sensitivity: CaseSensitivity) -> u32 {
+fn path_score(note: &IndexedNote, needle: &str, sensitivity: CaseSensitivity) -> u32 {
     let matched = match sensitivity {
         CaseSensitivity::Sensitive => note.path.as_str().contains(needle),
         CaseSensitivity::Insensitive => note.path_lower.contains(needle),
@@ -112,7 +104,7 @@ pub(super) fn path_score(note: &IndexedNote, needle: &str, sensitivity: CaseSens
     if matched { 500 } else { 0 }
 }
 
-pub(super) fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
+fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
     let needle_bytes = needle.as_bytes();
     if needle_bytes.is_empty() {
         return Some(0);
@@ -124,7 +116,7 @@ pub(super) fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Optio
 }
 
 /// Finds the first content line matching `needle`.
-pub(super) fn content_match(
+fn content_match(
     note: &IndexedNote,
     needle: &str,
     sensitivity: CaseSensitivity,

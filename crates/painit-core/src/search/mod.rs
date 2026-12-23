@@ -7,6 +7,15 @@
 //! shell can share one implementation across the quick switcher, the command
 //! palette, and link autocomplete.
 //!
+//! Three layers are exposed:
+//!
+//! * [`fuzzy_match`] scores a subsequence query against one candidate and
+//!   returns the byte ranges to highlight.
+//! * [`rank_switcher`] turns fuzzy candidates into the ordered rows a quick
+//!   switcher shows, including recent files and downranked candidates.
+//! * [`SearchIndex`] stores documents and evaluates a [`FullTextQuery`] over
+//!   their titles, aliases, paths, tags, and content.
+//!
 //! The module is split by concern: fuzzy and literal matching, quick-switcher
 //! ranking, and full-text query parsing and evaluation.
 

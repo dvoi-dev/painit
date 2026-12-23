@@ -88,7 +88,7 @@ pub(super) struct BulkNoteOutcome {
     pending_keys: Vec<String>,
 }
 
-pub(super) fn resolve_single_link(
+fn resolve_single_link(
     lookup: &LinkLookup<'_>,
     entry: &IndexedNote,
     link: &WikiLink,
@@ -204,7 +204,7 @@ pub(super) enum IdBucket {
 }
 
 impl IdBucket {
-    pub(super) fn insert(&mut self, id: NoteId) {
+    fn insert(&mut self, id: NoteId) {
         match self {
             Self::Single(existing) => {
                 if *existing != id {
@@ -218,7 +218,7 @@ impl IdBucket {
         }
     }
 
-    pub(super) fn remove(&mut self, id: &NoteId) -> bool {
+    fn remove(&mut self, id: &NoteId) -> bool {
         match self {
             Self::Single(existing) => existing == id,
             Self::Multiple(ids) => {
@@ -237,7 +237,7 @@ impl IdBucket {
     }
 
     /// Chooses the shortest path, then the smallest identifier, from this bucket.
-    pub(super) fn pick_note(&self, notes: &BTreeMap<NoteId, IndexedNote>) -> Option<NoteId> {
+    fn pick_note(&self, notes: &BTreeMap<NoteId, IndexedNote>) -> Option<NoteId> {
         match self {
             Self::Single(id) => Some(id.clone()),
             Self::Multiple(ids) => ids
@@ -404,7 +404,7 @@ pub(super) fn insert_entry_tags(
 }
 
 /// Inserts `id` into a name index bucket, moving an owned `key` on miss.
-pub(super) fn insert_key_owned(index: &mut FxHashMap<String, IdBucket>, key: String, id: &NoteId) {
+fn insert_key_owned(index: &mut FxHashMap<String, IdBucket>, key: String, id: &NoteId) {
     if key.is_empty() {
         return;
     }
@@ -416,7 +416,7 @@ pub(super) fn insert_key_owned(index: &mut FxHashMap<String, IdBucket>, key: Str
 }
 
 /// Inserts `id` into a name index bucket, allocating `key` only on miss.
-pub(super) fn insert_key_str(index: &mut FxHashMap<String, IdBucket>, key: &str, id: &NoteId) {
+fn insert_key_str(index: &mut FxHashMap<String, IdBucket>, key: &str, id: &NoteId) {
     if key.is_empty() {
         return;
     }
@@ -525,13 +525,13 @@ pub(super) fn sync_alias_keys(
 }
 
 /// Extensions Obsidian tries when a wikilink omits one, in resolution order.
-pub(super) const LINK_RESOLUTION_EXTENSIONS: &[&str] = &[
+const LINK_RESOLUTION_EXTENSIONS: &[&str] = &[
     "md", "canvas", "base", "pdf", "bmp", "png", "jpg", "jpeg", "gif", "svg", "webp", "avif",
     "mp3", "wav", "m4a", "3gp", "flac", "ogg", "oga", "opus", "mp4", "webm", "ogv", "mov", "mkv",
 ];
 
 #[derive(Debug, Clone)]
-pub(super) struct ResolverEntry {
+struct ResolverEntry {
     path: Arc<str>,
     path_lower: Arc<str>,
     folder_len: usize,
@@ -539,19 +539,19 @@ pub(super) struct ResolverEntry {
 }
 
 impl ResolverEntry {
-    pub(super) fn folder_lower(&self) -> &str {
+    fn folder_lower(&self) -> &str {
         self.path_lower.get(..self.folder_len).unwrap_or("")
     }
 }
 
 #[derive(Debug, Clone)]
-pub(super) enum ResolverBucket {
+enum ResolverBucket {
     Single(ResolverEntry),
     Multiple(Vec<ResolverEntry>),
 }
 
 impl ResolverBucket {
-    pub(super) fn push(&mut self, entry: ResolverEntry) {
+    fn push(&mut self, entry: ResolverEntry) {
         match self {
             Self::Single(existing) => {
                 let first = existing.clone();
@@ -563,7 +563,7 @@ impl ResolverBucket {
         }
     }
 
-    pub(super) fn remove(&mut self, path: &str) -> bool {
+    fn remove(&mut self, path: &str) -> bool {
         match self {
             Self::Single(existing) => existing.path.as_ref() == path,
             Self::Multiple(entries) => {
@@ -600,7 +600,7 @@ pub(super) struct LinkPathResolver {
 }
 
 impl LinkPathResolver {
-    pub(super) fn reserve(&mut self, additional: usize) {
+    fn reserve(&mut self, additional: usize) {
         self.files.reserve(additional);
         self.by_lower.reserve(additional);
         self.by_basename.reserve(additional);
@@ -667,7 +667,7 @@ impl LinkPathResolver {
         self.by_lower.get(lowered.as_ref()).map(AsRef::as_ref)
     }
 
-    pub(super) fn with_extensions(&self, stem: &str) -> Option<&str> {
+    fn with_extensions(&self, stem: &str) -> Option<&str> {
         let stem = normalize_path_cow(stem);
         if has_known_extension(stem.as_ref())
             && let Some(found) = self.exact(stem.as_ref())
@@ -690,7 +690,7 @@ impl LinkPathResolver {
     }
 
     /// Resolves a link path written in `source_path`, without any subpath.
-    pub(super) fn resolve(&self, target: &str, source_path: &str) -> Option<&str> {
+    fn resolve(&self, target: &str, source_path: &str) -> Option<&str> {
         let trimmed = target.trim();
         let raw: Cow<'_, str> = if trimmed.contains('\\') {
             Cow::Owned(trimmed.replace('\\', "/"))
@@ -732,12 +732,7 @@ impl LinkPathResolver {
 
     /// Finds the best file called `name`, restricted to one extension when the
     /// link gives it.
-    pub(super) fn by_name(
-        &self,
-        name: &str,
-        extension: Option<&str>,
-        source_path: &str,
-    ) -> Option<&str> {
+    fn by_name(&self, name: &str, extension: Option<&str>, source_path: &str) -> Option<&str> {
         let bucket = self.by_basename.get(to_lowercase_cow(name).as_ref())?;
         let extension = extension.map(to_lowercase_cow);
         let candidates = match bucket {
@@ -780,7 +775,7 @@ pub(super) fn is_ascii_lowercase(text: &str) -> bool {
     text.is_ascii() && text.bytes().all(|byte| !byte.is_ascii_uppercase())
 }
 
-pub(super) fn to_lowercase_cow(text: &str) -> Cow<'_, str> {
+fn to_lowercase_cow(text: &str) -> Cow<'_, str> {
     if is_ascii_lowercase(text) {
         Cow::Borrowed(text)
     } else {
@@ -788,7 +783,7 @@ pub(super) fn to_lowercase_cow(text: &str) -> Cow<'_, str> {
     }
 }
 
-pub(super) fn normalize_path_cow(path: &str) -> Cow<'_, str> {
+fn normalize_path_cow(path: &str) -> Cow<'_, str> {
     if !path.contains('\\') && !path.starts_with('/') && !path.ends_with('/') {
         Cow::Borrowed(path)
     } else {
@@ -796,14 +791,14 @@ pub(super) fn normalize_path_cow(path: &str) -> Cow<'_, str> {
     }
 }
 
-pub(super) fn matches_dot_extension(path_lower: &str, ext_lower: &str) -> bool {
+fn matches_dot_extension(path_lower: &str, ext_lower: &str) -> bool {
     path_lower
         .strip_suffix(ext_lower)
         .is_some_and(|stem| stem.ends_with('.'))
 }
 
 /// Returns whether a path or extension is one Obsidian recognizes.
-pub(super) fn has_known_extension(path_or_extension: &str) -> bool {
+fn has_known_extension(path_or_extension: &str) -> bool {
     let extension = path_or_extension
         .rsplit_once('.')
         .map_or(path_or_extension, |(_, extension)| extension);
@@ -833,7 +828,7 @@ pub(super) fn is_safe_vault_path(path: &str) -> bool {
 }
 
 /// Returns the file name without folder or extension.
-pub(super) fn basename_no_ext(path: &str) -> &str {
+fn basename_no_ext(path: &str) -> &str {
     let name = path.rsplit('/').next().unwrap_or(path);
     match name.rsplit_once('.') {
         Some((stem, _)) if !stem.is_empty() => stem,
@@ -842,13 +837,13 @@ pub(super) fn basename_no_ext(path: &str) -> &str {
 }
 
 /// Returns the folder part of a vault path (`""` at the root).
-pub(super) fn folder_of(path: &str) -> &str {
+fn folder_of(path: &str) -> &str {
     path.rfind('/')
         .map_or("", |index| path.get(..index).unwrap_or(""))
 }
 
 /// Removes the final extension from a path, if it has one.
-pub(super) fn strip_final_extension(path: &str) -> Option<&str> {
+fn strip_final_extension(path: &str) -> Option<&str> {
     match path.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() && !extension.contains('/') => Some(stem),
         _ => None,
@@ -856,7 +851,7 @@ pub(super) fn strip_final_extension(path: &str) -> Option<&str> {
 }
 
 /// Joins `relative` onto `folder`, resolving `.` and `..`; `None` outside the vault.
-pub(super) fn join_relative(folder: &str, relative: &str) -> Option<String> {
+fn join_relative(folder: &str, relative: &str) -> Option<String> {
     let mut parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
     for segment in relative.split('/') {
         match segment {
@@ -912,7 +907,7 @@ pub(super) fn lookup_keys(target: &str, source_path: &str) -> BTreeSet<String> {
 /// Lowercasing follows Unicode simple case mapping, not full case folding:
 /// Greek final sigma (`ς`) and `σ` stay distinct, as do `ß` and `ss`. Targets
 /// that differ only by such a mapping are treated as different notes.
-pub(super) fn normalize_name_cow(raw: &str) -> Cow<'_, str> {
+fn normalize_name_cow(raw: &str) -> Cow<'_, str> {
     let trimmed = raw.trim().trim_start_matches("./").trim_start_matches('/');
     let trimmed = trimmed.strip_suffix(".md").unwrap_or(trimmed).trim();
     if !trimmed.contains('\\')

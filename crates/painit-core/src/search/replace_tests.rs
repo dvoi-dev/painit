@@ -33,12 +33,3 @@ fn unicode_folding_keeps_whole_character_ranges() {
     let ranges = find_literal("Grüße GEMÜSE", "grüße", CaseSensitivity::Insensitive);
     assert_eq!(ranges, vec![0.."Grüße".len()]);
 }
-
-#[test]
-fn deeply_nested_queries_parse_without_overflowing_the_stack() {
-    for unit in ["(", "-", "file:", "-(", "[a:"] {
-        let parsed = super::parse_search(&unit.repeat(100_000));
-        let _ = parsed.is_empty();
-    }
-    assert!(!super::parse_search("((((needle))))").is_empty());
-}

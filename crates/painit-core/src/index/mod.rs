@@ -29,6 +29,7 @@ use resolution::{
 };
 use scoring::{quick_switch_score, score_note};
 
+/// Maximum number of characters retained in a backlink snippet.
 pub const BACKLINK_SNIPPET_CHARS: usize = 160;
 
 /// Minimum batch size before bulk index phases fan out across `rayon`.
