@@ -17,6 +17,7 @@ Architecture Decision Records document significant architectural, tooling, and s
 | [0009](0009-automated-versioning-and-releases.md) | Automated Versioning and Releases | Accepted | 2026-12-20 |
 | [0010](0010-milestone-minor-versions.md) | MINOR Versions for Major Features Only | Accepted | 2026-12-23 |
 | [0011](0011-plugin-permission-per-user.md) | Plugin Permission Belongs to the User, Not the Vault | Accepted | 2026-12-23 |
+| [0012](0012-open-ai-workflow-and-slimmer-rules.md) | Open AI Workflow and Slimmer Rules | Accepted | 2026-12-24 |
 
 Number 0004 was never used.
 
@@ -32,13 +33,15 @@ Every ADR carries one of the following statuses:
 | **Superseded** | Replaced by a newer accepted ADR (update the old ADR header with `Superseded by: ADR-NNNN` and link to the replacement). |
 | **Deprecated** | No longer applicable because the underlying capability or subsystem was removed. |
 
-## When an ADR Is Required
+## When to Write an ADR
 
-Author an ADR before implementing changes that affect:
+Write an ADR to record a decision about:
 - Workspace crate boundaries or dependency direction ([architecture/overview.md](../architecture/overview.md))
 - Core technology or framework choices (e.g., GUI framework, async runtime, persistence engine)
 - Public or cross-crate contracts, security/trust boundaries, or distribution packaging formats
 - Repository-wide lints, CI gates, or engineering floor policies
+
+An ADR documents a decision; it is not a gate before implementation.
 
 ## How to Propose a New ADR
 
@@ -46,4 +49,4 @@ Author an ADR before implementing changes that affect:
 2. Copy [0000-template.md](0000-template.md) to `docs/adr/NNNN-short-kebab-title.md` using the next sequential 4-digit number.
 3. Set `Status: Proposed` and fill in Context, Decision Drivers, Considered Options, and Evaluation/Consequences honestly.
 4. Add a row to the **ADR Index** table above in the same PR.
-5. Follow [workflow-and-git.md](../rules/workflow-and-git.md) and [definition-of-done.md](../rules/definition-of-done.md) for review and merge.
+5. Follow [workflow-and-git.md](../rules/workflow-and-git.md) and run the [checks](../rules/engineering-standards.md#checks).

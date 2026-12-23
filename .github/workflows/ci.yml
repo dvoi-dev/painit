@@ -26,8 +26,8 @@ jobs:
   repo-hygiene:
     name: Repository Hygiene
     # Draft pull requests skip every job: the other jobs need this one, so they
-    # are skipped with it. Agents work in a draft and mark it ready for review
-    # when it should be checked (docs/rules/workflow-and-git.md).
+    # are skipped with it. Mark a draft ready for review when it should be
+    # checked.
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     outputs:

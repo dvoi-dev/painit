@@ -4,7 +4,7 @@
 - **Date:** 2026-12-10
 - **Deciders:** `@dvoi-dev`
 - **Amends:** [ADR-0001](0001-repository-structure-and-governance.md), decision 3 (Spec-first workflow)
-- **Amended by:** [ADR-0009](0009-automated-versioning-and-releases.md)
+- **Amended by:** [ADR-0009](0009-automated-versioning-and-releases.md), [ADR-0012](0012-open-ai-workflow-and-slimmer-rules.md)
 
 ## Context
 

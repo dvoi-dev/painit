@@ -26,7 +26,7 @@ permissions:
 jobs:
   arch:
     name: Arch Package
-    # Drafts skip this job like they skip CI (docs/rules/workflow-and-git.md).
+    # Drafts skip this job like they skip CI.
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     container: archlinux:base-devel

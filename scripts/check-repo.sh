@@ -58,8 +58,6 @@ required_files=(
   "deny.toml"
   "docs/rules/engineering-standards.md"
   "docs/rules/workflow-and-git.md"
-  "docs/rules/definition-of-done.md"
-  "docs/rules/agent-workflow.md"
   "docs/README.md"
   "docs/roadmap.md"
   "docs/architecture/overview.md"

@@ -6,12 +6,8 @@
 | [roadmap.md](roadmap.md) | Plain list of features still to come |
 | [architecture/overview.md](architecture/overview.md) | Crates, responsibilities, and allowed dependencies |
 | [adr/](adr/README.md) | Architecture decisions |
-| [rules/workflow-and-git.md](rules/workflow-and-git.md) | Branches, commits, PRs, versioning, releases |
-| [rules/engineering-standards.md](rules/engineering-standards.md) | Rust rules, tests, required checks |
-| [rules/definition-of-done.md](rules/definition-of-done.md) | Checklist for PRs |
-| [rules/agent-workflow.md](rules/agent-workflow.md) | How AI agents work here |
-
-Each fact or rule has one home; other documents link to it.
+| [rules/workflow-and-git.md](rules/workflow-and-git.md) | Commits, versioning, releases |
+| [rules/engineering-standards.md](rules/engineering-standards.md) | Rust rules, tests, checks |
 
 ## Scoria reference checkout
 

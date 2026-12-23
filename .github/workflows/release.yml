@@ -42,7 +42,7 @@ permissions:
 jobs:
   linux:
     name: Linux Release
-    # Drafts skip this job like they skip CI (docs/rules/workflow-and-git.md).
+    # Drafts skip this job like they skip CI.
     if: github.event.pull_request.draft != true
     # The oldest supported Ubuntu runner keeps the glibc requirement low, so
     # the binary runs on more distributions.

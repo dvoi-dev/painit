@@ -2,39 +2,44 @@
 
 `painit` (`dvoi-dev/painit`) is a local-first, plugin-based desktop Markdown note-taking app in pure Rust, built on GPUI. Linux (Wayland and X11) comes first; Windows and macOS are kept possible.
 
-This file is the entry point for agents and contributors. Each rule lives in exactly one document; link to it instead of copying it.
-
-## Read Before You Change Anything
-
-| Document | Covers |
-| --- | --- |
-| [docs/rules/agent-workflow.md](docs/rules/agent-workflow.md) | What agents may do alone, when to ask, multi-agent work, reporting |
-| [docs/rules/workflow-and-git.md](docs/rules/workflow-and-git.md) | Branches, commits, PRs, `MPR`, changelog, versioning, releases |
-| [docs/rules/engineering-standards.md](docs/rules/engineering-standards.md) | Rust rules, crate boundaries, errors, tests, required checks |
-| [docs/rules/definition-of-done.md](docs/rules/definition-of-done.md) | Checklist before a PR is done |
-| [docs/architecture/overview.md](docs/architecture/overview.md) | Crates and their responsibilities |
-| [docs/adr/README.md](docs/adr/README.md) | Accepted architecture decisions |
+This file is the entry point for agents and contributors. The rules left here are the ones with a real cost when ignored; everything else is your call.
 
 ## Hard Limits
 
-- **Never** force-push shared history or bypass CI. Pushing straight to `main` is allowed under the [direct-push rules](docs/rules/workflow-and-git.md#direct-pushes-to-main).
-- **Never** put agent or tool names into commits: no AI `Co-Authored-By` trailers and no agent as author ([commits](docs/rules/workflow-and-git.md#commits-and-pr-titles)).
-- **Never** merge a PR without explicit permission from the owner, except an agent's own PR under the [self-merge rules](docs/rules/workflow-and-git.md#merging).
-- **Never** raise the MAJOR version or make a breaking change on your own. Only the owner decides that; routine PATCH and MINOR releases follow [ADR-0009](docs/adr/0009-automated-versioning-and-releases.md).
-- **Never** put a second topic into a PR unless it is declared an [`MPR`](docs/rules/workflow-and-git.md#pull-requests).
-- **Never** change these rules without asking the owner first.
-- **Never** replace GPUI ([ADR-0002](docs/adr/0002-desktop-gui-framework-selection.md)), the plugin runtime ([ADR-0003](docs/adr/0003-plugin-architecture-and-runtime.md)), or the rich-content engines ([ADR-0005](docs/adr/0005-rich-content-rendering-dependencies.md)) without a new accepted ADR.
+- **Never** force-push shared history or bypass CI.
+- **Never** put agent or tool names into commits: no AI `Co-Authored-By` trailers and no agent as author.
+- **Never** raise the MAJOR version or make a breaking change without the owner; routine PATCH and MINOR releases follow [ADR-0009](docs/adr/0009-automated-versioning-and-releases.md).
 - **Never** report a check as passed unless you ran it after your final edit and saw it pass.
+- **Never** overwrite, revert, or reset changes you did not make. Stop and look first.
 - Everything in the repository is written in English.
 
-## Repository Layout
+## Before You Start
 
-| Path | Purpose |
+- Read the files around your change and run `git status --short`, so names and conventions match.
+- Work out which files the task needs and change only those.
+
+## What You May Do Alone
+
+- Commit and push straight to `main`, or use a branch and PR when a review helps. PRs are optional.
+- Decide how to implement a request, including architecture and file layout, and read an ambiguous request the most likely way, saying so.
+- Fix anything you notice is broken or out of date, anywhere, in its own commit.
+- Change these rules when the project needs it; name rule changes in the commit.
+- Add or update dependencies when `cargo deny check` passes.
+- Run a `PATCH` or `MINOR` release through `scripts/release-next.py` when `ci.yml` on `main` is green.
+- Put several topics in one commit or PR when they belong together.
+
+## Quality Anchors
+
+- Behavior changes count as done when a test or a real run exercises them. Cover the normal path, edge cases, and errors, and add a regression test for a bug fix. Measure before and after for a speedup claim.
+- Rust rules are in [engineering-standards.md](docs/rules/engineering-standards.md); crate boundaries are in [architecture/overview.md](docs/architecture/overview.md).
+- Run `./scripts/check-repo.sh` after your final edit. CI is the source of truth for fmt, clippy, tests, and `cargo deny`.
+- Commit messages follow [Conventional Commits](docs/rules/workflow-and-git.md#commits-and-pr-titles); releases derive their version from them.
+
+## Read More
+
+| Document | Covers |
 | --- | --- |
-| [`crates/`](crates/README.md) | Rust workspace crates |
-| [`tests/`](tests/README.md) | Cross-crate integration tests and fixtures |
-| [`assets/`](assets/README.md) | Icons, fonts, branding, Linux desktop entry |
-| [`docs/`](docs/README.md) | Rules, architecture, ADRs, user guide |
-| [`docs/roadmap.md`](docs/roadmap.md) | Plain list of features still to come |
-| [`scripts/`](scripts/README.md) | Repository checks |
-| `.github/` | CI, issue forms, PR template, CODEOWNERS, Dependabot |
+| [docs/rules/workflow-and-git.md](docs/rules/workflow-and-git.md) | Commits, versioning, releases |
+| [docs/rules/engineering-standards.md](docs/rules/engineering-standards.md) | Rust rules, tests, checks |
+| [docs/architecture/overview.md](docs/architecture/overview.md) | Crates and their responsibilities |
+| [docs/adr/README.md](docs/adr/README.md) | Architecture decisions |

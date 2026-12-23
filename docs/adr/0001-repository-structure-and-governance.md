@@ -1,6 +1,6 @@
 # ADR-0001: Repository Structure and Engineering Governance
 
-- **Status:** Accepted (decision 3 amended by [ADR-0006](0006-lean-governance.md))
+- **Status:** Accepted (decision 3 amended by [ADR-0006](0006-lean-governance.md), decisions 4 and 6 amended by [ADR-0012](0012-open-ai-workflow-and-slimmer-rules.md))
 - **Date:** 2026-12-06
 - **Deciders:** `@dvoi-dev`
 - **Related Issues / Specs:** Initial Phase 0 Repository & Governance Setup
@@ -40,7 +40,7 @@ We adopt **Option 2 (Governance-first layered workspace baseline)** with the fol
    - Product features require an approved specification in `docs/specs/` before implementation.
 4. **Strict Rust engineering floor:** Enforced via [rustfmt.toml](../../rustfmt.toml), [clippy.toml](../../clippy.toml), [deny.toml](../../deny.toml), and [docs/rules/engineering-standards.md](../rules/engineering-standards.md):
    - Zero production `.unwrap()`, `.expect()`, or `panic!` (tests exempted via `clippy.toml`).
-   - Zero boolean function parameters (`max-fn-params-bools = 0`); use descriptive enums.
+   - Zero boolean function parameters (`max-fn-params-bools = 0`); use descriptive enums (dropped by [ADR-0012](0012-open-ai-workflow-and-slimmer-rules.md)).
    - Mandatory `// SAFETY:` comment on every `unsafe` block.
    - Mandatory `reason = "..."` on every `#[allow(...)]` attribute.
    - No silent lossy numeric `as` casts.
@@ -51,14 +51,14 @@ We adopt **Option 2 (Governance-first layered workspace baseline)** with the fol
 5. **Trunk-based Git & Conventional Commits:**
    - Work targets `main` via short-lived branches named `<type>/<short-kebab-description>`.
    - Commits and PR titles use the 11 allowed Conventional Commit types: `feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `ci`, `build`, `perf`, `style`, `revert` (see [docs/rules/workflow-and-git.md](../rules/workflow-and-git.md)).
-6. **Honest verification:** Every change must satisfy [docs/rules/definition-of-done.md](../rules/definition-of-done.md) and report only actually executed, passing checks.
+6. **Honest verification:** Every change must satisfy [AGENTS.md](../../AGENTS.md) and report only actually executed, passing checks.
 
 ## Consequences
 
 ### Positive
 - Clean separation between domain logic and future GUI/platform crates from the first commit of code.
 - Tooling configs (`rustfmt.toml`, `clippy.toml`, `deny.toml`, CI workflows) are ready before workspace bootstrap.
-- Clear guardrails for both human contributors ([AGENTS.md](../../AGENTS.md)) and AI agents ([docs/rules/agent-workflow.md](../rules/agent-workflow.md)).
+- Clear guardrails for both human contributors and AI agents ([AGENTS.md](../../AGENTS.md)).
 
 ### Negative / Trade-offs
 - Slightly longer pre-code setup phase (Phase 0 and Phase 1) before running the first desktop window.
