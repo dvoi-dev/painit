@@ -357,6 +357,7 @@ impl WorkspaceView {
             Overlay::ConfirmDelete(note) => self.render_confirm_delete(&note, cx),
             Overlay::ConfirmDeleteFolder(folder) => self.render_confirm_delete_folder(&folder, cx),
             Overlay::ConfirmReplaceAll(request) => self.render_confirm_replace_all(request, cx),
+            Overlay::ConfirmLinkEdit(edit) => self.render_confirm_link_edit(edit, cx),
             Overlay::Recovery => self.render_recovery(cx),
             Overlay::Git => self.render_git(cx),
             Overlay::Help => self.render_help(cx),
@@ -2119,6 +2120,106 @@ impl WorkspaceView {
                         ButtonTone::Danger,
                         cx.listener(move |this, _event, _window, cx| {
                             this.apply_replace_all(&request, cx);
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_confirm_link_edit(
+        &self,
+        edit: crate::startup::LinkEdit,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let path = edit.note.as_str();
+        let (title, effect, action, tone) = match edit.mode {
+            crate::startup::LinkEditMode::Append => (
+                "Add text to this note?",
+                format!("A link wants to add text to the end of {path}."),
+                "Add text",
+                ButtonTone::Primary,
+            ),
+            crate::startup::LinkEditMode::Prepend => (
+                "Add text to this note?",
+                format!("A link wants to add text to the start of {path}."),
+                "Add text",
+                ButtonTone::Primary,
+            ),
+            crate::startup::LinkEditMode::Overwrite => (
+                "Replace this note?",
+                format!(
+                    "A link wants to replace everything in {path}. File recovery keeps the current text."
+                ),
+                "Replace",
+                ButtonTone::Danger,
+            ),
+        };
+        let mut preview: String = edit.content.chars().take(400).collect();
+        if preview.len() < edit.content.len() {
+            preview.push('…');
+        }
+        if preview.trim().is_empty() {
+            "(no text)".clone_into(&mut preview);
+        }
+        self.style_modal_card(div().id("confirm-link-edit-card"), 460.0)
+            .gap(px(12.0))
+            .p(px(22.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon(IconName::Pencil, 17.0, theme.accent))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(title),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child(effect),
+            )
+            .child(
+                div()
+                    .p(px(8.0))
+                    .rounded(px(RADIUS_M))
+                    .bg(theme.panel_alt)
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.foreground)
+                    .child(preview),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
+                    .child(self.styled_button(
+                        "confirm-link-edit-cancel",
+                        "Cancel",
+                        ButtonTone::Secondary,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.overlay = Overlay::None;
+                            this.pending_focus = Some(this.note_focus_target());
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.styled_button(
+                        "confirm-link-edit-yes",
+                        action,
+                        tone,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.apply_link_edit(&edit, cx);
                         }),
                     )),
             )

@@ -83,7 +83,7 @@ pub use crate::session::{
     ConflictKind, ConflictNotice, ConflictResolution, ExternalUpdate, SaveMode, SaveOutcome,
     Session, SessionError, VaultSnapshot,
 };
-pub use crate::startup::StartupRequest;
+pub use crate::startup::{LinkEdit, LinkEditMode, StartupRequest};
 pub use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
 pub use crate::theme::Theme;
 pub use crate::workspace_view::{AppOptions, WorkspaceView};

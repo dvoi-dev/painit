@@ -9,11 +9,55 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use painit_core::NotePath;
+
 /// Requests received from a second launch, waiting for the UI thread.
 pub type RequestQueue = Arc<Mutex<VecDeque<StartupRequest>>>;
 
 /// Called after the window finishes opening or switching to a vault.
 pub type VaultListener = Arc<dyn Fn(&Path) + Send + Sync>;
+
+/// How a link combines its text with a note that already exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkEditMode {
+    /// Add the text at the end.
+    Append,
+    /// Add the text at the start of the body, below any properties.
+    Prepend,
+    /// Replace everything.
+    Overwrite,
+}
+
+/// A change to an existing note that a `painit://` link asks for.
+///
+/// Any web page can open such a link, so the window shows it to the user
+/// instead of applying it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkEdit {
+    /// The note to change.
+    pub note: NotePath,
+    /// The text the link carries.
+    pub content: String,
+    /// What to do with the text.
+    pub mode: LinkEditMode,
+}
+
+impl LinkEdit {
+    /// The note's text after the change.
+    #[must_use]
+    pub fn applied_to(&self, current: &str) -> String {
+        match self.mode {
+            LinkEditMode::Append => format!("{current}{}", self.content),
+            LinkEditMode::Overwrite => self.content.clone(),
+            LinkEditMode::Prepend => {
+                let body = painit_core::split_document(current).body;
+                let start = current.len().saturating_sub(body.len());
+                let (properties, body) = current.split_at_checked(start).unwrap_or(("", current));
+                format!("{properties}{}{body}", self.content)
+            }
+        }
+    }
+}
 
 /// One startup action: a vault, a note inside it, and an optional search.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -24,6 +68,8 @@ pub struct StartupRequest {
     pub note: Option<String>,
     /// Search query to put in the Search pane.
     pub search: Option<String>,
+    /// A change to an existing note, applied only after the user agrees.
+    pub edit: Option<LinkEdit>,
 }
 
 impl StartupRequest {
@@ -34,13 +80,21 @@ impl StartupRequest {
             vault,
             note,
             search,
+            edit: None,
         }
+    }
+
+    /// Adds a change the user has to confirm.
+    #[must_use]
+    pub fn with_edit(mut self, edit: LinkEdit) -> Self {
+        self.edit = Some(edit);
+        self
     }
 
     /// Whether the request asks for nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.vault.is_none() && self.note.is_none() && self.search.is_none()
+        self.vault.is_none() && self.note.is_none() && self.search.is_none() && self.edit.is_none()
     }
 
     /// Fills in the vault this request should open, keeping an existing one.

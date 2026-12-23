@@ -1193,6 +1193,7 @@ pub(super) fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         | Overlay::ConfirmDelete(_)
         | Overlay::ConfirmDeleteFolder(_)
         | Overlay::ConfirmReplaceAll(_)
+        | Overlay::ConfirmLinkEdit(_)
         | Overlay::Recovery
         | Overlay::Git
         | Overlay::Help

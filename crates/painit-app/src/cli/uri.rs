@@ -24,7 +24,7 @@ use std::path::Path;
 use painit_core::ports::VaultStorage as _;
 use painit_core::{NoteContent, NotePath, VaultError};
 use painit_platform::{FsVault, is_internal_directory_name};
-use painit_ui::StartupRequest;
+use painit_ui::{LinkEdit, LinkEditMode, StartupRequest};
 
 /// One parsed URI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -299,7 +299,13 @@ pub fn apply(vault: &Path, vault_name: &str, raw: &str) -> Result<Option<Startup
                 .or_else(|| name.map(note_file_name))
                 .ok_or_else(|| "the new URI names no note".to_owned())?;
             let note = writable_note(&relative)?;
-            write_new_note(vault, &note, content.as_deref().unwrap_or(""), flags)?;
+            let content = content.unwrap_or_default();
+            if let Some(edit) = write_new_note(vault, &note, content, flags)? {
+                let open = (!flags.silent()).then(|| note.as_str().to_owned());
+                return Ok(Some(
+                    StartupRequest::new(Some(vault.to_path_buf()), open, None).with_edit(edit),
+                ));
+            }
             if flags.silent() {
                 return Ok(None);
             }
@@ -351,30 +357,42 @@ fn writable_note(path: &str) -> Result<NotePath, String> {
     Ok(note)
 }
 
-/// Writes the note through [`FsVault`], which replaces it atomically and
+/// Creates the note through [`FsVault`], which writes it atomically and
 /// refuses symlinks that would lead outside the vault.
+///
+/// A note that already exists is never changed here. The returned edit is for
+/// the window to confirm with the user, because the link may come from a web
+/// page.
 fn write_new_note(
     vault: &Path,
     note: &NotePath,
-    content: &str,
+    content: String,
     flags: NewFlags,
-) -> Result<(), String> {
+) -> Result<Option<LinkEdit>, String> {
     let storage = FsVault::new(vault).map_err(|error| error.to_string())?;
-    let text = if flags.overwrite() {
-        content.to_owned()
-    } else {
-        match storage.read(note) {
-            Ok(existing) if flags.prepend() => format!("{content}{}", existing.as_str()),
-            Ok(existing) if flags.append() => format!("{}{content}", existing.as_str()),
-            Ok(_existing) => return Ok(()),
-            Err(VaultError::NotFound { .. }) => content.to_owned(),
-            Err(error) => return Err(error.to_string()),
+    match storage.read(note) {
+        Ok(_existing) => {
+            let mode = if flags.overwrite() {
+                LinkEditMode::Overwrite
+            } else if flags.prepend() {
+                LinkEditMode::Prepend
+            } else if flags.append() {
+                LinkEditMode::Append
+            } else {
+                return Ok(None);
+            };
+            Ok(Some(LinkEdit {
+                note: note.clone(),
+                content,
+                mode,
+            }))
         }
-    };
-    storage
-        .write_atomically(note, &NoteContent::new(text))
-        .map(|_digest| ())
-        .map_err(|error| error.to_string())
+        Err(VaultError::NotFound { .. }) => storage
+            .write_atomically(note, &NoteContent::new(content))
+            .map(|_digest| None)
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 #[cfg(test)]

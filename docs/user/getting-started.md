@@ -54,7 +54,10 @@ painit://new?vault=Notes&file=Scratch&content=Hello
 ```
 
 `new` writes Markdown notes only: it refuses other file types, `.git`,
-`.painit`, `.trash`, and symlinks.
+`.painit`, `.trash`, and symlinks. Add `&append`, `&prepend`, or `&overwrite`
+to change a note that already exists. Any web page can open such a link, so
+painit shows the change and asks before it touches the note, and file recovery
+keeps the text from before the change.
 
 A second launch for a vault that is already open hands its arguments to the
 existing window. Pass `--new-window` to start an independent window instead.
