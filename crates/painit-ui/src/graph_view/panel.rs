@@ -16,6 +16,7 @@ use crate::theme::{RADIUS_M, RADIUS_S, Theme};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Flag {
     Tags,
+    Folders,
     Attachments,
     Unresolved,
     Orphans,
@@ -29,6 +30,7 @@ impl Flag {
     const fn label(self) -> &'static str {
         match self {
             Self::Tags => "Tags",
+            Self::Folders => "Folders",
             Self::Attachments => "Attachments",
             Self::Unresolved => "Unresolved links",
             Self::Orphans => "Orphans",
@@ -42,6 +44,7 @@ impl Flag {
     const fn id(self) -> &'static str {
         match self {
             Self::Tags => "graph-flag-tags",
+            Self::Folders => "graph-flag-folders",
             Self::Attachments => "graph-flag-attachments",
             Self::Unresolved => "graph-flag-unresolved",
             Self::Orphans => "graph-flag-orphans",
@@ -55,6 +58,7 @@ impl Flag {
     fn is_on(self, config: &GraphConfig, local: LocalOptions) -> bool {
         match self {
             Self::Tags => config.show_tags(),
+            Self::Folders => config.show_folders(),
             Self::Attachments => config.show_attachments(),
             Self::Unresolved => !config.hide_unresolved(),
             Self::Orphans => config.show_orphans(),
@@ -212,6 +216,7 @@ pub(super) fn render_panel(
         .child(section_label("Filters", theme));
     for flag in [
         Flag::Tags,
+        Flag::Folders,
         Flag::Attachments,
         Flag::Unresolved,
         Flag::Orphans,
@@ -421,6 +426,10 @@ impl GraphView {
             Flag::Tags => {
                 let on = self.config.show_tags();
                 self.config.show_tags = Some(!on);
+            }
+            Flag::Folders => {
+                let on = self.config.show_folders();
+                self.config.show_folders = Some(!on);
             }
             Flag::Attachments => {
                 let on = self.config.show_attachments();

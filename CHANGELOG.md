@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The graph view's Filters section has a **Folders** toggle (`showFolders` in `.painit/graph.json`) that adds folder nodes and connects every note to the folder it lives in ([user guide](docs/user/graph.md#filters)).
+
 ## [0.16.0] - 2026-12-23
 
 ### Added

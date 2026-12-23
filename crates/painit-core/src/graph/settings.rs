@@ -66,6 +66,15 @@ pub struct GraphConfig {
     /// Whether tags become nodes.
     #[serde(default, rename = "showTags", skip_serializing_if = "Option::is_none")]
     pub show_tags: Option<bool>,
+    /// Whether notes connect to folder nodes. A painit extension: folders are
+    /// not part of Obsidian's graph, so the key is unknown there and preserved
+    /// as-is.
+    #[serde(
+        default,
+        rename = "showFolders",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub show_folders: Option<bool>,
     /// Whether attachments become nodes.
     #[serde(
         default,
@@ -160,6 +169,12 @@ impl GraphConfig {
         self.show_tags.unwrap_or(false)
     }
 
+    /// Returns whether notes connect to folder nodes.
+    #[must_use]
+    pub fn show_folders(&self) -> bool {
+        self.show_folders.unwrap_or(false)
+    }
+
     /// Returns whether attachments become nodes.
     #[must_use]
     pub fn show_attachments(&self) -> bool {
@@ -194,6 +209,7 @@ impl GraphConfig {
             "collapse-filter": self.collapsed("collapse-filter"),
             "search": self.search.clone().unwrap_or_default(),
             "showTags": self.show_tags(),
+            "showFolders": self.show_folders(),
             "showAttachments": self.show_attachments(),
             "hideUnresolved": self.hide_unresolved(),
             "showOrphans": self.show_orphans(),
@@ -257,6 +273,7 @@ mod tests {
         .expect("valid graph.json");
         assert_eq!(config.search.as_deref(), Some("alpha"));
         assert!(config.show_tags());
+        assert!(!config.show_folders());
         assert!(!config.show_attachments());
         assert!(!config.hide_unresolved());
         assert!(!config.show_orphans());

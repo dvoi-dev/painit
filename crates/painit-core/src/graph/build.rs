@@ -26,6 +26,8 @@ pub enum NodeKind {
     Unresolved,
     /// A tag, shown as `#tag`.
     Tag,
+    /// A folder, shown by its vault-relative path.
+    Folder,
 }
 
 /// One graph node.
@@ -342,6 +344,22 @@ pub fn build_source(
                 }
             }
         }
+        if config.show_folders()
+            && let Some(folder) = folder_of(&note.path)
+        {
+            let id = format!("folder:{folder}");
+            let to = add_node(
+                &mut nodes,
+                &mut lookup,
+                id,
+                folder.to_owned(),
+                NodeKind::Folder,
+                None,
+            );
+            if from != to {
+                edge_set.insert((from, to));
+            }
+        }
     }
 
     let mut edges: Vec<(usize, usize)> = edge_set.into_iter().collect();
@@ -427,6 +445,13 @@ fn label_of(path: &str) -> String {
 fn is_markdown(path: &str) -> bool {
     path.rsplit_once('.')
         .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("md"))
+}
+
+/// Returns the vault-relative folder `path` lives in, or `None` at the root.
+fn folder_of(path: &str) -> Option<&str> {
+    path.rsplit_once('/')
+        .map(|(folder, _)| folder)
+        .filter(|folder| !folder.is_empty())
 }
 
 /// Returns the local graph's kept nodes and edges around `center`.
@@ -655,6 +680,43 @@ mod tests {
         let alpha = node_index(&graph, "Alpha.md").expect("Alpha");
         let tag = node_index(&graph, "tag:shared").expect("the tag");
         assert!(graph.edges.contains(&(alpha, tag)));
+    }
+
+    #[test]
+    fn folders_connect_the_notes_inside_them() {
+        let mut index = vault();
+        let path = NotePath::parse("Sub/Delta.md").expect("a valid fixture path");
+        let source = "# Delta\n\nNo links.\n";
+        let document = Document::parse(source, path.file_stem());
+        let note = Note::from_source(path, source);
+        index
+            .upsert_note(&note, &document)
+            .expect("an indexed note");
+
+        let off = build(
+            &index,
+            &GraphConfig::default(),
+            None,
+            LocalOptions::default(),
+        );
+        assert!(!node_labels(&off).contains(&"Sub"));
+        assert!(node_index(&off, "folder:Sub").is_none());
+
+        let config =
+            parse(r#"{"showFolders":true,"hideUnresolved":true}"#).expect("valid graph.json");
+        let graph = build(&index, &config, None, LocalOptions::default());
+        assert!(node_labels(&graph).contains(&"Sub"));
+        let folder = node_index(&graph, "folder:Sub").expect("the folder node");
+        let gamma = node_index(&graph, "Sub/Gamma.md").expect("Gamma");
+        let delta = node_index(&graph, "Sub/Delta.md").expect("Delta");
+        assert!(graph.edges.contains(&(gamma, folder)));
+        assert!(graph.edges.contains(&(delta, folder)));
+        assert_eq!(graph.nodes[folder].kind, super::NodeKind::Folder);
+        assert!(node_index(&graph, "folder:Sub/Deep").is_none());
+        assert!(
+            node_index(&graph, "folder:").is_none(),
+            "notes at the vault root have no folder node"
+        );
     }
 
     #[test]

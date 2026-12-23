@@ -36,6 +36,9 @@ workspace. `Esc` closes the tab.
 The settings popover's Filters section toggles what becomes a node or an edge:
 
 - **Tags** - show tag nodes in addition to notes.
+- **Folders** - add a node for each folder and connect every note to the folder
+  it lives in, so notes that share a folder cluster together. Notes at the vault
+  root have no folder node.
 - **Attachments** - include files that are not notes.
 - **Unresolved links** - include links whose target does not exist yet.
 - **Orphans** - notes with no links at all (on by default).
@@ -55,8 +58,9 @@ blank view.
 
 Notes use desaturated neutral nodes derived from the theme, the local centre
 and hovered node use the accent colour, attachments use the warning colour,
-tags use the success colour, and unresolved links are hollow rings. Edges are
-drawn softly behind the nodes and brighten along the hovered neighbourhood.
+tags use the success colour, folders use the info colour, and unresolved links
+are hollow rings. Edges are drawn softly behind the nodes and brighten along
+the hovered neighbourhood.
 
 ## Forces
 
@@ -70,7 +74,8 @@ The layout is a force simulation. The sliders control it:
 **Restore default settings** resets the sliders and filters. The settings are
 persisted in `.painit/graph.json` with Obsidian's key names (`showTags`,
 `showOrphans`, `colorGroups`, and so on), so a vault can be shared between the
-applications.
+applications. `showFolders` is a painit extension; Obsidian preserves it as an
+unknown key.
 
 ## Colours
 

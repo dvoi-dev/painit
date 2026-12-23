@@ -1075,6 +1075,7 @@ impl gpui::Render for GraphView {
                                         NodeKind::Attachment => theme.warning,
                                         NodeKind::Unresolved => theme.faint,
                                         NodeKind::Tag => theme.success,
+                                        NodeKind::Folder => theme.info,
                                     }
                                 };
                                 let color = if Some(index) == hovered {
