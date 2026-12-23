@@ -266,6 +266,7 @@ pub fn launch_app_with_startup(
 
 /// Builds the built-in editor and workspace key bindings.
 fn builtin_key_bindings() -> Vec<KeyBinding> {
+    use graph_view::CancelValueEdit;
     use text_area::{
         Backspace, Copy, Cut, Delete, DeleteWordLeft, DeleteWordRight, End, Home, InsertNewline,
         InsertTab, MoveDocumentEnd, MoveDocumentStart, MoveDown, MoveLeft, MovePageDown,
@@ -345,6 +346,7 @@ fn builtin_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-pageup", SelectPageUp, None),
         KeyBinding::new("shift-pagedown", SelectPageDown, None),
         KeyBinding::new("enter", InsertNewline, None),
+        KeyBinding::new("escape", CancelValueEdit, Some("GraphValue")),
         KeyBinding::new("ctrl-z", Undo, None),
         KeyBinding::new("cmd-z", Undo, None),
         KeyBinding::new("ctrl-shift-z", Redo, None),

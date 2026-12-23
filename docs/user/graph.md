@@ -50,6 +50,9 @@ blank view.
 
 ## Display
 
+- Drag a slider's bar to change its value, or click the number beside it, type
+  a value, and press `Enter`; `Esc` or a click elsewhere commits the value and
+  closes the field.
 - **Text fade** - how quickly labels disappear as you zoom out.
 - **Node size** - the radius of a note node.
 - **Link thickness** - the width of an edge.

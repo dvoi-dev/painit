@@ -4,7 +4,11 @@
 //! Every change rebuilds the graph, restarts the simulation, and schedules a
 //! debounced write to `.painit/graph.json`.
 
-use gpui::{AnyElement, Context, IntoElement, div, prelude::*, px, relative};
+use gpui::{
+    AnyElement, Bounds, Context, Corners, DispatchPhase, Focusable, HitboxBehavior, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Window,
+    canvas, div, fill, point, prelude::*, px, size,
+};
 
 use painit_core::graph::{GraphConfig, LocalOptions};
 
@@ -71,7 +75,7 @@ impl Flag {
 }
 
 /// A numeric setting row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Slider {
     Depth,
     TextFade,
@@ -144,6 +148,54 @@ impl Slider {
         };
         *slot = Some(value);
     }
+
+    /// Snaps `value` to the row's range and step.
+    fn snap(self, value: f32) -> f32 {
+        let (min, max, step) = self.range();
+        let value = value.clamp(min, max);
+        let steps = ((value - min) / step).round();
+        steps.mul_add(step, min).clamp(min, max)
+    }
+}
+
+/// Formats a slider value for the resting label.
+fn display_value(value: f32) -> String {
+    if (value - value.round()).abs() < f32::EPSILON {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.2}")
+    }
+}
+
+/// Formats a slider value for typing: no trailing zeros, so `0.50` opens as
+/// `0.5`.
+fn edit_value(value: f32) -> String {
+    let mut text = format!("{value:.2}");
+    while text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.pop();
+    }
+    text
+}
+
+/// Parses a typed number, accepting a decimal comma as well as a point.
+fn parse_number(text: &str) -> Option<f32> {
+    let normalized = text.trim().replace(',', ".");
+    normalized
+        .parse::<f32>()
+        .ok()
+        .filter(|value| value.is_finite())
+}
+
+/// Returns where `position.x` sits on the track, clamped to 0..1.
+fn track_fraction(bounds: Bounds<Pixels>, position: Point<Pixels>) -> f32 {
+    let width = f32::from(bounds.size.width);
+    if width <= 0.0 {
+        return 0.0;
+    }
+    ((f32::from(position.x) - f32::from(bounds.origin.x)) / width).clamp(0.0, 1.0)
 }
 
 /// Renders the settings panel on the graph's right edge.
@@ -359,11 +411,37 @@ impl GraphView {
 
     fn slider_row(&self, slider: Slider, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let value = slider.value(&self.config, self.local_options);
-        let shown = if (value - value.round()).abs() < f32::EPSILON {
-            format!("{value:.0}")
+        let value_field = if self.editing_slider == Some(slider) {
+            div()
+                .w(px(60.0))
+                .rounded(px(RADIUS_S))
+                .bg(theme.surface_lowest)
+                .border_1()
+                .border_color(theme.border_focus)
+                .on_mouse_down_out(cx.listener(|this, _event, _window, cx| {
+                    this.commit_value_edit(cx);
+                }))
+                .child(self.value_input.clone())
+                .into_any_element()
         } else {
-            format!("{value:.2}")
+            div()
+                .id(SharedString::from(format!(
+                    "graph-value-{}",
+                    slider.label()
+                )))
+                .px(px(4.0))
+                .py(px(1.0))
+                .rounded(px(RADIUS_S))
+                .cursor_pointer()
+                .text_color(theme.foreground)
+                .hover(|style| style.bg(theme.hover))
+                .on_click(cx.listener(move |this, _event, window, cx| {
+                    this.begin_value_edit(slider, window, cx);
+                }))
+                .child(display_value(value))
+                .into_any_element()
         };
+        let track = Self::slider_track(slider, theme, cx);
         div()
             .flex()
             .flex_col()
@@ -378,7 +456,7 @@ impl GraphView {
                     .text_size(px(12.0))
                     .text_color(theme.muted)
                     .child(slider.label())
-                    .child(div().text_color(theme.foreground).child(shown)),
+                    .child(value_field),
             )
             .child(
                 div()
@@ -394,21 +472,7 @@ impl GraphView {
                             this.nudge_slider(slider, -1.0, cx);
                         }),
                     ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .h(px(5.0))
-                            .overflow_hidden()
-                            .rounded_full()
-                            .bg(theme.surface_lowest)
-                            .child(
-                                div()
-                                    .h_full()
-                                    .rounded_full()
-                                    .bg(theme.accent)
-                                    .w(relative(fraction(slider, value))),
-                            ),
-                    )
+                    .child(track)
                     .child(nudge_button(
                         "+",
                         format!("graph-nudge-{}-plus", slider.label()).into(),
@@ -419,6 +483,79 @@ impl GraphView {
                     )),
             )
             .into_any_element()
+    }
+
+    /// Builds a slider's draggable track: a canvas that paints the filled
+    /// fraction and listens for presses, drags, and releases anywhere in the
+    /// window while a drag is active.
+    fn slider_track(slider: Slider, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *theme;
+        let entity = cx.entity();
+        let paint_entity = entity.clone();
+        let down_entity = entity.clone();
+        let move_entity = entity.clone();
+        let finish_entity = entity;
+        canvas(
+            |bounds, window, _cx| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |bounds, hitbox, window, cx| {
+                let fraction = {
+                    let view = paint_entity.read(cx);
+                    let value = slider.value(&view.config, view.local_options);
+                    fraction(slider, value)
+                };
+                let track_height = px(5.0);
+                let top = bounds.origin.y + (bounds.size.height - track_height) / 2.0;
+                let track = Bounds::new(
+                    point(bounds.origin.x, top),
+                    size(bounds.size.width, track_height),
+                );
+                let radius = px(2.5);
+                let mut background = fill(track, theme.surface_lowest);
+                background.corner_radii = Corners::all(radius);
+                window.paint_quad(background);
+                if fraction > 0.0 {
+                    let filled = Bounds::new(
+                        track.origin,
+                        size(track.size.width * fraction, track.size.height),
+                    );
+                    let mut quad = fill(filled, theme.accent);
+                    quad.corner_radii = Corners::all(radius);
+                    window.paint_quad(quad);
+                }
+                let target = hitbox.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble
+                        && event.button == MouseButton::Left
+                        && target.is_hovered(window)
+                    {
+                        let fraction = track_fraction(bounds, event.position);
+                        down_entity.update(cx, |view, cx| {
+                            view.begin_slider_drag(slider, fraction, cx);
+                        });
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    move_entity.update(cx, |view, cx| {
+                        if view.slider_drag == Some(slider) {
+                            let fraction = track_fraction(bounds, event.position);
+                            view.set_slider_fraction(slider, fraction, cx);
+                        }
+                    });
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
+                    if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                        finish_entity.update(cx, Self::end_slider_drag);
+                    }
+                });
+            },
+        )
+        .flex_1()
+        .h(px(16.0))
+        .cursor_pointer()
+        .into_any_element()
     }
 
     fn toggle_flag(&mut self, flag: Flag, cx: &mut Context<Self>) {
@@ -458,15 +595,94 @@ impl GraphView {
     }
 
     fn nudge_slider(&mut self, slider: Slider, direction: f32, cx: &mut Context<Self>) {
-        let (min, max, step) = slider.range();
+        let (_, _, step) = slider.range();
         let current = slider.value(&self.config, self.local_options);
-        let value = direction.mul_add(step, current).clamp(min, max);
-        slider.set(&mut self.config, &mut self.local_options, value);
-        self.rebuild(cx);
+        self.apply_slider_value(slider, direction.mul_add(step, current), cx);
         self.schedule_save(cx);
     }
 
+    /// Sets a slider to `value`, snapped to its step and rebuilt into the
+    /// graph. Saving is left to the caller.
+    fn apply_slider_value(&mut self, slider: Slider, value: f32, cx: &mut Context<Self>) {
+        let snapped = slider.snap(value);
+        let current = slider.value(&self.config, self.local_options);
+        if (current - snapped).abs() > f32::EPSILON {
+            slider.set(&mut self.config, &mut self.local_options, snapped);
+            self.rebuild(cx);
+        }
+    }
+
+    /// Opens the numeric field for `slider`, its current value selected.
+    fn begin_value_edit(&mut self, slider: Slider, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing_slider.is_some() {
+            self.commit_value_edit(cx);
+        }
+        self.pending_focus = false;
+        let text = edit_value(slider.value(&self.config, self.local_options));
+        self.editing_slider = Some(slider);
+        self.value_input.update(cx, |input, cx| {
+            input.load_content(text, cx);
+            input.select_all_text(cx);
+        });
+        let handle = self.value_input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// Commits the open numeric field, if any, and refocuses the graph.
+    pub(super) fn commit_value_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(slider) = self.editing_slider.take() else {
+            return;
+        };
+        let text = self.value_input.read(cx).content().to_owned();
+        if let Some(value) = parse_number(&text) {
+            self.apply_slider_value(slider, value, cx);
+            self.schedule_save(cx);
+        }
+        self.pending_focus = true;
+        cx.notify();
+    }
+
+    /// Closes the open numeric field without taking its text.
+    pub(super) fn cancel_value_edit(&mut self, cx: &mut Context<Self>) {
+        let was_editing = self.editing_slider.take().is_some();
+        let was_dragging = self.slider_drag.take().is_some();
+        if was_editing {
+            self.pending_focus = true;
+            cx.notify();
+        }
+        if was_dragging {
+            self.schedule_save(cx);
+        }
+    }
+
+    /// Starts dragging `slider` at `fraction` of its track.
+    fn begin_slider_drag(&mut self, slider: Slider, fraction: f32, cx: &mut Context<Self>) {
+        if self.editing_slider.is_some() {
+            self.commit_value_edit(cx);
+        }
+        self.slider_drag = Some(slider);
+        self.set_slider_fraction(slider, fraction, cx);
+    }
+
+    /// Moves a dragged slider to `fraction` of its track.
+    fn set_slider_fraction(&mut self, slider: Slider, fraction: f32, cx: &mut Context<Self>) {
+        let (min, max, _) = slider.range();
+        let value = fraction.mul_add(max - min, min);
+        self.apply_slider_value(slider, value, cx);
+    }
+
+    /// Ends a drag and schedules the write to `graph.json`.
+    fn end_slider_drag(&mut self, cx: &mut Context<Self>) {
+        if self.slider_drag.take().is_some() {
+            self.schedule_save(cx);
+        }
+    }
+
     fn reset_settings(&mut self, cx: &mut Context<Self>) {
+        self.editing_slider = None;
+        self.slider_drag = None;
+        self.pending_focus = true;
         self.config = GraphConfig::default();
         self.config.close = Some(!self.panel.is_open());
         self.local_options = LocalOptions::default();
@@ -507,4 +723,48 @@ fn nudge_button(
 fn fraction(slider: Slider, value: f32) -> f32 {
     let (min, max, _) = slider.range();
     ((value - min) / (max - min)).clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Slider, display_value, edit_value, fraction, parse_number, track_fraction};
+    use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn typed_numbers_accept_a_point_or_a_comma_and_reject_junk() {
+        assert!(parse_number("0.5").is_some_and(|value| (value - 0.5).abs() < 1e-6));
+        assert!(parse_number(" 0,5 ").is_some_and(|value| (value - 0.5).abs() < 1e-6));
+        assert!(parse_number("12").is_some_and(|value| (value - 12.0).abs() < 1e-6));
+        assert_eq!(parse_number("abc"), None);
+        assert_eq!(parse_number(""), None);
+        assert_eq!(parse_number("inf"), None);
+    }
+
+    #[test]
+    fn values_format_for_editing_and_for_the_label() {
+        assert_eq!(edit_value(0.5), "0.5");
+        assert_eq!(edit_value(10.0), "10");
+        assert_eq!(edit_value(-3.0), "-3");
+        assert_eq!(edit_value(0.25), "0.25");
+        assert_eq!(display_value(0.5), "0.50");
+        assert_eq!(display_value(10.0), "10");
+    }
+
+    #[test]
+    fn slider_values_snap_to_their_range_and_step() {
+        assert!((Slider::Center.snap(0.5123) - 0.51).abs() < 1e-6);
+        assert!((Slider::Depth.snap(3.4) - 3.0).abs() < 1e-6);
+        assert!((Slider::Depth.snap(3.6) - 4.0).abs() < 1e-6);
+        assert!((Slider::LinkDistance.snap(9999.0) - 500.0).abs() < 1e-6);
+        assert!((Slider::Repel.snap(-5.0) - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_track_fraction_maps_pixels_between_the_ends_and_clamps() {
+        let bounds = Bounds::new(point(px(100.0), px(0.0)), size(px(200.0), px(16.0)));
+        assert!((track_fraction(bounds, point(px(200.0), px(8.0))) - 0.5).abs() < 1e-6);
+        assert!(track_fraction(bounds, point(px(50.0), px(8.0))) < 1e-6);
+        assert!((track_fraction(bounds, point(px(500.0), px(8.0))) - 1.0).abs() < 1e-6);
+        assert!((fraction(Slider::Center, 0.25) - 0.25).abs() < 1e-6);
+    }
 }

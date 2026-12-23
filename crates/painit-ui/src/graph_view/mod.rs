@@ -11,6 +11,8 @@ mod store;
 
 pub use store::GraphStore;
 
+actions!(graph_value, [CancelValueEdit]);
+
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -20,7 +22,8 @@ use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Corners, DispatchPhase, Entity, EventEmitter,
     FocusHandle, Focusable, HitboxBehavior, Hsla, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, ScrollEvent,
-    SharedString, Task, TextAlign, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
+    SharedString, Task, TextAlign, Window, actions, canvas, div, fill, point, prelude::*, px, rgb,
+    size,
 };
 use painit_core::graph::{
     Forces, GraphColor, GraphConfig, GraphSource, Layout, LocalOptions, Node, NodeKind,
@@ -135,6 +138,14 @@ pub struct GraphView {
     /// The local graph's centre, or `None` for the global graph.
     local: Option<String>,
     search_input: Entity<TextArea>,
+    value_input: Entity<TextArea>,
+    /// The slider whose value the numeric field is editing, if any.
+    editing_slider: Option<panel::Slider>,
+    /// The slider being dragged, if any.
+    slider_drag: Option<panel::Slider>,
+    /// Focus the graph's own handle on the next frame, after an inline field
+    /// closes with Enter, Escape, or a click elsewhere.
+    pending_focus: bool,
     _subscriptions: Vec<gpui::Subscription>,
     panel: PanelState,
     #[allow(
@@ -201,19 +212,39 @@ impl GraphView {
             area.load_content(config.search.clone().unwrap_or_default(), cx);
             area
         });
-        let subscriptions = vec![cx.subscribe(
-            &search_input,
-            |this: &mut Self, input, event: &TextAreaEvent, cx| {
-                if let TextAreaEvent::Changed { .. } = event {
-                    let text = input.read(cx).content().to_owned();
-                    if this.config.search.as_deref().unwrap_or("") != text {
-                        this.config.search = Some(text);
-                        this.rebuild(cx);
-                        this.schedule_save(cx);
+        let value_input = cx.new(|cx| {
+            let mut area = TextArea::new(
+                cx,
+                InputMode::SingleLine,
+                "",
+                TextAreaColors::from_theme(&theme),
+            );
+            area.set_key_context("GraphValue");
+            area
+        });
+        let subscriptions = vec![
+            cx.subscribe(
+                &search_input,
+                |this: &mut Self, input, event: &TextAreaEvent, cx| {
+                    if let TextAreaEvent::Changed { .. } = event {
+                        let text = input.read(cx).content().to_owned();
+                        if this.config.search.as_deref().unwrap_or("") != text {
+                            this.config.search = Some(text);
+                            this.rebuild(cx);
+                            this.schedule_save(cx);
+                        }
                     }
-                }
-            },
-        )];
+                },
+            ),
+            cx.subscribe(
+                &value_input,
+                |this: &mut Self, _, event: &TextAreaEvent, cx| {
+                    if matches!(event, TextAreaEvent::Submitted { .. }) {
+                        this.commit_value_edit(cx);
+                    }
+                },
+            ),
+        ];
         let graph = build_source(&source, &config, None, LocalOptions::default());
         let panel = PanelState::from_config(&config);
         let mut view = Self {
@@ -226,6 +257,10 @@ impl GraphView {
             current,
             local: None,
             search_input,
+            value_input,
+            editing_slider: None,
+            slider_drag: None,
+            pending_focus: false,
             _subscriptions: subscriptions,
             panel,
             save_task: None,
@@ -256,6 +291,8 @@ impl GraphView {
         let colors = TextAreaColors::from_theme(&theme);
         self.search_input
             .update(cx, |input, cx| input.set_colors(colors, cx));
+        self.value_input
+            .update(cx, |input, cx| input.set_colors(colors, cx));
         cx.notify();
     }
 
@@ -284,6 +321,9 @@ impl GraphView {
     }
 
     fn set_panel(&mut self, state: PanelState, cx: &mut Context<Self>) {
+        if state == PanelState::Closed {
+            self.cancel_value_edit(cx);
+        }
         self.panel = state;
         self.config.close = Some(!state.is_open());
         self.schedule_save(cx);
@@ -297,6 +337,15 @@ impl GraphView {
             PanelState::Open
         };
         self.set_panel(next, cx);
+    }
+
+    fn cancel_value_edit_action(
+        &mut self,
+        _: &CancelValueEdit,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_value_edit(cx);
     }
 
     fn reindex(&mut self) {
@@ -585,7 +634,9 @@ impl GraphView {
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "escape" => {
-                if self.panel.is_open() {
+                if self.editing_slider.is_some() {
+                    self.cancel_value_edit(cx);
+                } else if self.panel.is_open() {
                     self.set_panel(PanelState::Closed, cx);
                 } else {
                     cx.emit(GraphEvent::Close);
@@ -848,7 +899,13 @@ impl gpui::Render for GraphView {
         reason = "one canvas pass draws edges, arrowheads, and labels with culling; splitting it \
                   would thread a large paint context through several helpers"
     )]
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_focus && self.editing_slider.is_none() {
+            self.pending_focus = false;
+            cx.on_next_frame(window, |view, window, cx| {
+                window.focus(&view.focus_handle, cx);
+            });
+        }
         let theme = self.theme;
         let entity = cx.entity();
         let paint_entity = entity.clone();
@@ -856,6 +913,7 @@ impl gpui::Render for GraphView {
             .key_context("GraphView")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::key_down))
+            .on_action(cx.listener(Self::cancel_value_edit_action))
             .relative()
             .size_full()
             .bg(theme.background)
