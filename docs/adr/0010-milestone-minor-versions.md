@@ -27,7 +27,7 @@ Under ADR-0009, one `feat` commit since the latest tag raised `MINOR`. Features 
 Option 1:
 
 - While `MAJOR` is `0`, every app-affecting release raises `PATCH` by default, including releases with `feat` commits.
-- `MINOR` is raised only for a major new feature. The owner decides that, and the commit then carries a `Release: minor` footer that `scripts/release-next.py` reads. An explicit `scripts/quick-release.sh --version vX.Y.0` does the same without a footer.
+- `MINOR` is raised only for a major new feature. The owner or the agent decides that, and the commit then carries a `Release: minor` footer that `scripts/release-next.py` reads. An explicit `scripts/quick-release.sh --version vX.Y.0` does the same without a footer.
 - From `1.0.0` on, any `feat` commit raises `MINOR` again, because Semantic Versioning requires it for new functionality in a stable release.
 - Existing tags stay as they are. Everything else in ADR-0009 still applies, including the refusal of breaking changes.
 

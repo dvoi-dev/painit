@@ -86,11 +86,11 @@ Versions are `MAJOR.MINOR.PATCH`.
 | Part | Raised when | Decided by |
 | --- | --- | --- |
 | `MAJOR` | The owner says so, including any breaking change | Owner only |
-| `MINOR` | A major new feature lands, such as a whole new area of the app; `PATCH` resets to `0` | Owner, through a `Release: minor` footer |
+| `MINOR` | A major new feature lands, such as a whole new area of the app; `PATCH` resets to `0` | Owner or agent, through a `Release: minor` footer |
 | `PATCH` | Any other app-affecting commit lands: fixes, small features, and small changes | Automated release |
 
 - Normal development commits and PRs must **never** edit `Cargo.toml` versions or workspace package versions in `Cargo.lock`. Only the release commit changes them.
-- For a major feature, put `Release: minor` on its own line at the end of the commit message, and keep it in the squash-merge message. Agents may suggest it but add it only when the owner agrees. Without the footer a `feat` raises `PATCH`.
+- For a major feature, put `Release: minor` on its own line at the end of the commit message, and keep it in the squash-merge message. The owner or the agent decides; no separate approval is needed. When in doubt, leave it out. Without the footer a `feat` raises `PATCH`.
 - From `1.0.0` on, any `feat` commit raises `MINOR`, as Semantic Versioning requires. See [ADR-0010](../adr/0010-milestone-minor-versions.md).
 - Accurate [Conventional Commit](#commits-and-pr-titles) types are mandatory because the periodic release run reads the commits since the latest `vX.Y.Z` tag.
 - Ask the owner before making a breaking change, meaning anything that stops working after the update: old settings, commands, shortcuts, or plugins. The owner decides whether it goes in and which version part it raises. A commit with `!` or a `BREAKING CHANGE:` footer refuses automated releases.
