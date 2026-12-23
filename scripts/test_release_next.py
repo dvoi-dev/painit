@@ -31,7 +31,7 @@ def commit(subject: str, body: str = "", sha: str = "abcdef1234567890") -> Commi
 
 
 class VersionCalculationTests(unittest.TestCase):
-    def test_feat_bumps_minor(self) -> None:
+    def test_feat_bumps_patch_before_1_0(self) -> None:
         latest = Version(0, 10, 4)
         decision = release_next.decide_release(
             latest,
@@ -39,8 +39,41 @@ class VersionCalculationTests(unittest.TestCase):
             ["crates/painit-ui/src/editor.rs"],
         )
         self.assertIsInstance(decision, release_next.ReleaseDecision)
-        self.assertEqual(decision.version, Version(0, 11, 0))
-        self.assertEqual(decision.bump, "minor")
+        self.assertEqual(decision.version, Version(0, 10, 5))
+        self.assertEqual(decision.bump, "patch")
+
+    def test_release_minor_footer_bumps_minor(self) -> None:
+        for body in ("Release: minor", "Adds a Git modal.\n\nRelease: Minor\nRefs: #1"):
+            with self.subTest(body=body):
+                self.assertEqual(
+                    release_next.derive_next_version(
+                        Version(0, 10, 4),
+                        [commit("fix: keep caret"), commit("feat(git): add Git manager", body)],
+                    ),
+                    (Version(0, 11, 0), "minor"),
+                )
+
+    def test_release_minor_in_prose_is_ignored(self) -> None:
+        for body in ("Explain the Release: minor footer.", "Release: minor fixes only"):
+            with self.subTest(body=body):
+                self.assertEqual(
+                    release_next.derive_next_version(
+                        Version(0, 10, 4), [commit("feat: add toggle", body)]
+                    ),
+                    (Version(0, 10, 5), "patch"),
+                )
+
+    def test_feat_bumps_minor_from_1_0(self) -> None:
+        self.assertEqual(
+            release_next.derive_next_version(Version(1, 2, 3), [commit("feat: add toggle")]),
+            (Version(1, 3, 0), "minor"),
+        )
+
+    def test_minor_footer_does_not_allow_a_breaking_change(self) -> None:
+        with self.assertRaises(release_next.BreakingChangeError):
+            release_next.derive_next_version(
+                Version(0, 10, 0), [commit("feat!: rewrite storage", "Release: minor")]
+            )
 
     def test_fix_bumps_patch(self) -> None:
         latest = Version(0, 10, 4)
@@ -319,12 +352,12 @@ class PublishIdentityTests(unittest.TestCase):
 
             self.assertEqual(code, 0, output.getvalue())
             self.assertEqual(
-                self.git("--git-dir", str(origin), "cat-file", "-t", "v0.11.0"),
+                self.git("--git-dir", str(origin), "cat-file", "-t", "v0.10.1"),
                 "tag",
             )
             self.assertEqual(
                 self.git("--git-dir", str(origin), "log", "-1", "--format=%s", "main"),
-                "chore(release): v0.11.0",
+                "chore(release): v0.10.1",
             )
             self.assertIn(
                 "owner@example.com",
@@ -333,11 +366,11 @@ class PublishIdentityTests(unittest.TestCase):
                     str(origin),
                     "for-each-ref",
                     "--format=%(taggeremail)",
-                    "refs/tags/v0.11.0",
+                    "refs/tags/v0.10.1",
                 ),
             )
             self.assertIn(
-                'version = "0.11.0"',
+                'version = "0.10.1"',
                 self.git("--git-dir", str(origin), "show", "main:Cargo.toml"),
             )
 

@@ -33,7 +33,7 @@ Commits and PR titles follow [Conventional Commits](https://www.conventionalcomm
 
 Mark a breaking change with `!` before the colon and describe it in the PR. [pr-hygiene.yml](../../.github/workflows/pr-hygiene.yml) enforces the types on PR titles.
 
-Commit types are not cosmetic: [scripts/release-next.py](../../scripts/release-next.py) derives `MINOR` from `feat` and `PATCH` from any other app-affecting commit. Use the type that matches the change, because a mislabeled commit produces the wrong release version.
+Commit types are not cosmetic: [scripts/release-next.py](../../scripts/release-next.py) builds the changelog from them and derives the next [version](#versioning) from the commits. Use the type that matches the change.
 
 ## Pull Requests
 
@@ -86,11 +86,13 @@ Versions are `MAJOR.MINOR.PATCH`.
 | Part | Raised when | Decided by |
 | --- | --- | --- |
 | `MAJOR` | The owner says so, including any breaking change | Owner only |
-| `MINOR` | A `feat` commit lands since the latest tag; `PATCH` resets to `0` | Automated release |
-| `PATCH` | Any other app-affecting commit lands since the latest tag | Automated release |
+| `MINOR` | A major new feature lands, such as a whole new area of the app; `PATCH` resets to `0` | Owner, through a `Release: minor` footer |
+| `PATCH` | Any other app-affecting commit lands: fixes, small features, and small changes | Automated release |
 
 - Normal development commits and PRs must **never** edit `Cargo.toml` versions or workspace package versions in `Cargo.lock`. Only the release commit changes them.
-- Accurate [Conventional Commit](#commits-and-pr-titles) types are mandatory because the periodic release run derives `MINOR` and `PATCH` from the commits since the latest `vX.Y.Z` tag.
+- For a major feature, put `Release: minor` on its own line at the end of the commit message, and keep it in the squash-merge message. Agents may suggest it but add it only when the owner agrees. Without the footer a `feat` raises `PATCH`.
+- From `1.0.0` on, any `feat` commit raises `MINOR`, as Semantic Versioning requires. See [ADR-0010](../adr/0010-milestone-minor-versions.md).
+- Accurate [Conventional Commit](#commits-and-pr-titles) types are mandatory because the periodic release run reads the commits since the latest `vX.Y.Z` tag.
 - Ask the owner before making a breaking change, meaning anything that stops working after the update: old settings, commands, shortcuts, or plugins. The owner decides whether it goes in and which version part it raises. A commit with `!` or a `BREAKING CHANGE:` footer refuses automated releases.
 - All crates share one version. The release tooling updates `[workspace.package].version` and the `painit-*` entries under `[workspace.dependencies]` in [Cargo.toml](../../Cargo.toml) together with `Cargo.lock`.
 - The plugin contract has its own `api_version` in `plugin.toml` and the [WIT file](../../crates/painit-plugin-host/wit/painit-plugin.wit). A breaking change to it needs an ADR and a new `api_version`. A `PATCH` version must never break a compatible plugin.
@@ -101,7 +103,7 @@ Releases are stateless and driven by Conventional Commits. There are no release 
 
 1. The script fetches `origin/main` and `refs/tags/v*` into an isolated bare mirror at `~/.painit/releases/source.git` (`PAINIT_RELEASE_HOME` overrides the directory) and creates a disposable `git worktree`. It never modifies or pushes from the developer's active checkout.
 2. It exits cleanly with a short status message (exit `0`) when there are no new commits since the latest `vX.Y.Z` tag, when every new commit is documentation, CI, or test-only, or when `ci.yml` on `origin/main` is still running or red. The CI check uses `gh` and falls back to the GitHub API.
-3. It derives the next version from Conventional Commits since the latest tag: any `!` or `BREAKING CHANGE:` refuses the release (exit non-zero), any `feat` bumps `MINOR`, and any other app-affecting commit bumps `PATCH`.
+3. It derives the next version from the commits since the latest tag under the [versioning rules](#versioning); any `!` or `BREAKING CHANGE:` refuses the release (exit non-zero).
 4. It updates `Cargo.toml`, `Cargo.lock` (asserting only workspace package versions changed), and `CHANGELOG.md` in the disposable worktree.
 5. It commits `chore(release): vX.Y.Z` under the owner's git identity, pushes the commit to `origin/main`, and creates and pushes the annotated tag `vX.Y.Z` with the message `painit X.Y.Z`.
 6. The [Release workflow](../../.github/workflows/release.yml) checks the tag against the workspace version and changelog, builds the Linux archive and AppImage, and publishes the GitHub release.

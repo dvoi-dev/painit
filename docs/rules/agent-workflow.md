@@ -12,7 +12,7 @@ How AI agents work in this repository.
 
 - Commit and push, either straight to `main` under the [direct-push rules](workflow-and-git.md#direct-pushes-to-main) or on a branch with a draft PR (see [Pull Requests](workflow-and-git.md#pull-requests)).
 - Implement what the owner asked for. A request in chat is enough; no issue is required.
-- Never edit `Cargo.toml` versions in normal work. Use accurate [Conventional Commit](workflow-and-git.md#commits-and-pr-titles) types; the periodic release run derives `PATCH` and `MINOR` from them.
+- Never edit `Cargo.toml` versions in normal work. Use accurate [Conventional Commit](workflow-and-git.md#commits-and-pr-titles) types; the periodic release run derives the next version from the commits.
 - Fix whatever you notice is broken or out of date, inside or outside your task: bugs, failing or missing tests, docs, broken links, and lint findings. Fix it right away instead of reporting it, in its own commit or PR. The hard limits in [AGENTS.md](../../AGENTS.md) still apply.
 - Merge your own PR under the [self-merge rules](workflow-and-git.md#merging).
 - Declare a PR an [`MPR`](workflow-and-git.md#pull-requests) when its topics belong together.
@@ -25,6 +25,7 @@ How AI agents work in this repository.
 - Before merging a PR that the [self-merge rules](workflow-and-git.md#merging) exclude.
 - Before changing any rule in `AGENTS.md` or `docs/rules/`. Propose the change and wait for approval.
 - Before making a [breaking change](workflow-and-git.md#versioning) or a `MAJOR` release. The owner also decides its version; automated releases refuse breaking commits.
+- Before adding a `Release: minor` footer ([Versioning](workflow-and-git.md#versioning)).
 - When an architecture decision has no accepted ADR.
 - When requirements contradict each other.
 - Before weakening a lint, a CI check, or [deny.toml](../../deny.toml).
