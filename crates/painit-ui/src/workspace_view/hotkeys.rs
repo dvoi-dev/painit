@@ -163,6 +163,26 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// The names of the other commands `hotkey` already runs.
+    fn commands_sharing(&self, command_id: &str, hotkey: &Hotkey) -> Vec<String> {
+        let Some(stroke) = painit_core::commands::keystroke(hotkey) else {
+            return Vec::new();
+        };
+        self.session
+            .commands()
+            .iter()
+            .filter(|command| {
+                command.id != command_id && crate::command_action(&command.id).is_some()
+            })
+            .filter(|command| {
+                command.hotkeys.iter().any(|other| {
+                    painit_core::commands::keystroke(other).as_deref() == Some(stroke.as_str())
+                })
+            })
+            .map(|command| command.name.clone())
+            .collect()
+    }
+
     fn stop_hotkey_recording(&mut self) {
         self.hotkey_recording = None;
         self.hotkey_interceptor = None;
@@ -236,6 +256,12 @@ impl WorkspaceView {
             HotkeyEdit::Unbind => "Hotkey unbound",
             HotkeyEdit::Reset => "Hotkey reset to default",
         };
+        let shared = match &edit {
+            HotkeyEdit::Replace(hotkey) | HotkeyEdit::Append(hotkey) => {
+                self.commands_sharing(command_id, hotkey)
+            }
+            HotkeyEdit::Unbind | HotkeyEdit::Reset => Vec::new(),
+        };
         match hotkey_after_edit(&current, &edit) {
             Some(bindings) => {
                 settings.hotkeys.insert(command_id.to_owned(), bindings);
@@ -253,6 +279,10 @@ impl WorkspaceView {
                     .get(command_id)
                     .map_or_else(|| command_id.to_owned(), |command| command.name.clone());
                 self.status = format!("{description}: {name}");
+                if !shared.is_empty() {
+                    self.status.push_str(". Also used by ");
+                    self.status.push_str(&shared.join(", "));
+                }
             }
             Err(error) => self.status = error.to_string(),
         }
@@ -510,6 +540,17 @@ mod tests {
         let (bindings, custom) = effective_bindings(&view, visual, COMMAND);
         assert_eq!(bindings, defaults);
         assert!(!custom);
+    }
+
+    #[gpui::test]
+    fn recording_names_the_commands_that_already_use_the_keys(cx: &mut TestAppContext) {
+        let (view, visual) = open_hotkey_settings(cx);
+        let status =
+            |visual: &VisualTestContext| view.read_with(visual, |view, _| view.status.clone());
+        record(&view, visual, COMMAND, HotkeyRecordMode::Append, "ctrl-g");
+        assert!(status(visual).ends_with(". Also used by Graph view: Open graph view"));
+        record(&view, visual, COMMAND, HotkeyRecordMode::Append, "alt-j");
+        assert!(!status(visual).contains("Also used by"));
     }
 
     #[gpui::test]

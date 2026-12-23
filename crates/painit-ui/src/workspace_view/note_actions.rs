@@ -1,9 +1,12 @@
+use super::autosave::SaveTrigger;
 use super::{
-    ClosedTabKind, ConflictKind, ConflictNotice, ConflictResolution, Context, EditorSyncMode,
-    FocusTarget, NoteId, NotePath, OpenTarget, Overlay, PaneId, SaveMode, SaveOutcome, Tab, TabId,
-    TextArea, UnsavedAction, ViewMode, WorkspaceView, is_graph_view_note, remap_folder_entry,
-    remap_folder_note_id, remap_note_map,
+    AppToggle, ClosedTabKind, ConflictKind, ConflictNotice, ConflictResolution, Context,
+    EditorSyncMode, FocusTarget, NoteId, NotePath, OpenTarget, Overlay, PaneId, SaveMode,
+    SaveOutcome, Tab, TabId, TextArea, UnsavedAction, ViewMode, WorkspaceView, is_graph_view_note,
+    remap_folder_entry, remap_folder_note_id, remap_note_map, with_toggled_task,
 };
+use crate::popout::PopoutSaveOutcome;
+use crate::text_area::UpdateScope;
 
 /// Local date as `YYYY-MM-DD`, used by the `updated` formatter rule.
 fn current_date() -> String {
@@ -23,6 +26,7 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
+        let behind = self.tab_to_return_to(target);
         let target = self.effective_open_target(target);
         self.commit_active_preedit(cx);
         let selection = note.clone();
@@ -33,6 +37,7 @@ impl WorkspaceView {
         match opened {
             Ok(tab) => {
                 self.apply_default_view(tab);
+                self.return_to_tab(behind, tab);
                 self.file_selection = Some(selection);
                 self.overlay = Overlay::None;
                 self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
@@ -46,6 +51,22 @@ impl WorkspaceView {
         }
         self.sync_popouts_from_session(cx);
         cx.notify();
+    }
+
+    /// The tab to show again after opening a new one in the background.
+    pub(super) fn tab_to_return_to(&self, target: OpenTarget) -> Option<TabId> {
+        if target != OpenTarget::NewTab || self.app_setting(AppToggle::FocusNewTab) {
+            return None;
+        }
+        self.session.workspace().focused_tab().map(Tab::id)
+    }
+
+    pub(super) fn return_to_tab(&mut self, previous: Option<TabId>, opened: TabId) {
+        if let Some(previous) = previous.filter(|tab| *tab != opened)
+            && let Err(error) = self.session.workspace_mut().activate_tab(previous)
+        {
+            self.status = error.to_string();
+        }
     }
 
     /// Pinned active tabs stay fixed, so a normal open falls back to a new tab.
@@ -150,9 +171,9 @@ impl WorkspaceView {
                 if self.canvas_views.contains_key(note) || self.bases_views.contains_key(note) {
                     self.save_external(note, cx)
                 } else if closed_kind == ClosedTabKind::Active {
-                    self.save_active_unlocked(cx)
+                    self.save_active_unlocked(SaveTrigger::Requested, cx)
                 } else {
-                    self.save_note_draft(note, cx)
+                    self.save_note_draft(note, SaveTrigger::Requested, cx)
                 };
             if !saved {
                 if self.conflict.is_none() {
@@ -230,7 +251,7 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        let saved = self.save_active_note(&note, cx);
+        let saved = self.save_active_note(&note, SaveTrigger::Requested, cx);
         if saved && !self.has_unsaved_changes() {
             self.cancel_autosave();
         }
@@ -241,16 +262,25 @@ impl WorkspaceView {
     ///
     /// Autosave, close, vault switch, and focus-loss flushes must not drop
     /// edits typed before an overlay opened.
-    pub(super) fn save_active_unlocked(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn save_active_unlocked(
+        &mut self,
+        trigger: SaveTrigger,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(note) = self.session.active_note().cloned() else {
             return true;
         };
-        let saved = self.save_active_note(&note, cx);
+        let saved = self.save_active_note(&note, trigger, cx);
         cx.notify();
         saved
     }
 
-    fn save_active_note(&mut self, note: &NoteId, cx: &mut Context<Self>) -> bool {
+    fn save_active_note(
+        &mut self,
+        note: &NoteId,
+        trigger: SaveTrigger,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.canvas_views.contains_key(note) || self.bases_views.contains_key(note) {
             return self.save_external(note, cx);
         }
@@ -261,7 +291,7 @@ impl WorkspaceView {
         let popout_open = self.has_open_popout(note) || self.note_open_in_windows(note);
         // Commit any open IME composition before the draft is written.
         self.editor.update(cx, TextArea::commit_preedit);
-        self.format_editor_for_save(cx);
+        self.format_editor_for_save(trigger, cx);
         self.sync_active_editor_draft(cx);
         let _snapshotted = self.session.save_recovery_snapshot(note);
         let saved = match self.session.save_note(note, SaveMode::CheckConflict) {
@@ -304,8 +334,18 @@ impl WorkspaceView {
     }
 
     /// Saves a note draft shown outside the active main editor.
-    pub(super) fn save_note_draft(&mut self, note: &NoteId, cx: &mut Context<Self>) -> bool {
-        self.format_note_for_save(note);
+    pub(super) fn save_note_draft(
+        &mut self,
+        note: &NoteId,
+        trigger: SaveTrigger,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // Another window's caret may be in a line that formatting changes.
+        let typing = trigger == SaveTrigger::Autosave
+            && (self.has_open_popout(note) || self.note_open_in_windows(note));
+        if !typing {
+            self.format_note_for_save(note);
+        }
         let _snapshotted = self.session.save_recovery_snapshot(note);
         let saved = match self.session.save_note(note, SaveMode::CheckConflict) {
             Ok(SaveOutcome::Saved(_)) => {
@@ -410,16 +450,12 @@ impl WorkspaceView {
         }
         self.editor.update(cx, TextArea::commit_preedit);
         let content = self.editor.read(cx).content().to_owned();
-        let cursor = self.editor.read(cx).cursor_offset();
         let options = painit_core::FormatOptions::with_today(current_date());
         let result = painit_core::format_markdown(&content, &options);
         if result.changed {
             let fixes = result.issues.len();
-            let len = result.text.len();
-            let cursor = cursor.min(len);
             self.editor.update(cx, |editor, cx| {
-                editor.set_content(result.text, cx);
-                editor.set_selection(cursor, cursor, cx);
+                editor.update_lines(&result.text, UpdateScope::Everything, cx);
             });
             self.status = format!("Formatted note ({fixes} fix(es))");
         } else {
@@ -429,7 +465,7 @@ impl WorkspaceView {
     }
 
     /// Formats the editor buffer when `formatOnSave` is enabled.
-    fn format_editor_for_save(&mut self, cx: &mut Context<Self>) {
+    fn format_editor_for_save(&mut self, trigger: SaveTrigger, cx: &mut Context<Self>) {
         let enabled = self
             .session
             .vault_settings()
@@ -439,15 +475,15 @@ impl WorkspaceView {
             return;
         }
         let content = self.editor.read(cx).content().to_owned();
-        let cursor = self.editor.read(cx).cursor_offset();
         let options = painit_core::FormatOptions::with_today(current_date());
         let result = painit_core::format_markdown(&content, &options);
         if result.changed {
-            let len = result.text.len();
-            let cursor = cursor.min(len);
+            let scope = match trigger {
+                SaveTrigger::Autosave => UpdateScope::ExceptCaretLine,
+                SaveTrigger::Requested => UpdateScope::Everything,
+            };
             self.editor.update(cx, |editor, cx| {
-                editor.set_content(result.text, cx);
-                editor.set_selection(cursor, cursor, cx);
+                editor.update_lines(&result.text, scope, cx);
             });
             self.sync_active_editor_draft(cx);
         }
@@ -658,6 +694,30 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Deletes a note, after asking when the vault wants that.
+    pub(super) fn request_delete_note(&mut self, note: &NoteId, cx: &mut Context<Self>) {
+        if self.app_setting(AppToggle::PromptDelete) {
+            self.overlay = Overlay::ConfirmDelete(note.clone());
+            self.pending_focus = Some(FocusTarget::Workspace);
+            cx.notify();
+        } else {
+            self.overlay = Overlay::None;
+            self.delete_note(note, cx);
+        }
+    }
+
+    /// Deletes a folder, after asking when the vault wants that.
+    pub(super) fn request_delete_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
+        if self.app_setting(AppToggle::PromptDelete) {
+            self.overlay = Overlay::ConfirmDeleteFolder(folder.to_owned());
+            self.pending_focus = Some(FocusTarget::Workspace);
+            cx.notify();
+        } else {
+            self.overlay = Overlay::None;
+            self.delete_folder(folder, cx);
+        }
+    }
+
     pub(super) fn delete_note(&mut self, note: &NoteId, cx: &mut Context<Self>) {
         self.commit_active_preedit(cx);
         match self.session.delete_note(note) {
@@ -791,50 +851,44 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        let Some(content) = self
+        let toggled = self
             .session
             .note_content(&note)
             .or_else(|| self.session.saved_content(&note))
-            .map(ToOwned::to_owned)
-        else {
-            return;
-        };
-        let Some(index) = line.checked_sub(1) else {
-            return;
-        };
-        let mut lines: Vec<String> = content
-            .split_inclusive('\n')
-            .map(ToOwned::to_owned)
-            .collect();
-        let Some(target) = lines.get_mut(index) else {
-            self.status = format!("No line {line} in the active note");
+            .and_then(|content| with_toggled_task(content, line));
+        let Some(updated) = toggled else {
+            self.status = format!("No task on line {line}");
             cx.notify();
             return;
         };
-        let box_at = target.char_indices().find_map(|(index, ch)| {
-            if ch != '[' {
-                return None;
-            }
-            let mut chars = target.get(index + 1..)?.chars();
-            let mark = chars.next()?;
-            if chars.next()? != ']' {
-                return None;
-            }
-            let after = index + 1 + mark.len_utf8() + 1;
-            let followed_by_space = target
-                .get(after..)
-                .and_then(|rest| rest.chars().next())
-                .is_none_or(|ch| matches!(ch, ' ' | '\n'));
-            followed_by_space.then_some((index, mark))
-        });
-        let Some((position, mark)) = box_at else {
-            return;
-        };
-        let next = if mark == ' ' { "x" } else { " " };
-        target.replace_range(position + 1..position + 1 + mark.len_utf8(), next);
-        let updated = lines.concat();
         let _modified = self.session.set_note_content(&note, updated);
         self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
         self.save_active(cx);
+    }
+
+    /// Flips a task shown through an embed, in the note that holds it.
+    pub(super) fn toggle_embedded_task(
+        &mut self,
+        path: &str,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let note = NoteId::new(path).map_err(|error| error.to_string())?;
+        self.session.ensure_draft(&note);
+        let updated = self
+            .session
+            .note_content(&note)
+            .and_then(|content| with_toggled_task(content, line))
+            .ok_or_else(|| format!("No task on line {line} of {path}"))?;
+        let _modified = self.session.set_note_content(&note, updated);
+        let saved = self.popout_save(&note, cx);
+        self.preview_cache.remove(&note);
+        self.sync_popouts_from_session(cx);
+        match saved {
+            PopoutSaveOutcome::Saved => Ok(()),
+            PopoutSaveOutcome::Conflict(message) | PopoutSaveOutcome::Error(message) => {
+                Err(message)
+            }
+        }
     }
 }

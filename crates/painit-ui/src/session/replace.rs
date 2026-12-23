@@ -121,6 +121,7 @@ impl Session {
         self.index().map_or_else(Vec::new, |index| {
             index
                 .notes()
+                .filter(|indexed| !self.is_excluded(indexed.path().as_str()))
                 .map(|indexed| (indexed.id().clone(), indexed.path().clone()))
                 .collect()
         })

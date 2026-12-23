@@ -51,9 +51,9 @@ use crate::slash_popover::SlashPopover;
 use crate::suggest_popover::SuggestPopover;
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent, TextAreaHistory};
 use crate::theme::{
-    CONTENT_MAX_WIDTH, FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, HEADER_HEIGHT,
-    LINE_HEIGHT_NORMAL, RADIUS_L, RADIUS_M, RADIUS_S, RAIL_WIDTH, ROW_GAP, ROW_HEIGHT,
-    SIDEBAR_WIDTH, SUBHEADER_HEIGHT, TAB_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TREE_INDENT, Theme,
+    FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, HEADER_HEIGHT, LINE_HEIGHT_NORMAL, RADIUS_L,
+    RADIUS_M, RADIUS_S, RAIL_WIDTH, ROW_GAP, ROW_HEIGHT, SIDEBAR_WIDTH, SUBHEADER_HEIGHT,
+    TAB_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TREE_INDENT, Theme,
 };
 use crate::zoom;
 
@@ -92,7 +92,13 @@ mod window_actions;
 mod window_commands;
 
 #[cfg(test)]
+mod edit_tests;
+#[cfg(test)]
+mod render_tests;
+#[cfg(test)]
 mod save_tests;
+#[cfg(test)]
+mod settings_tests;
 #[cfg(test)]
 mod tests;
 
@@ -106,7 +112,7 @@ use helpers::{
     rank_command_entries, recovery_time, remap_folder_entry, remap_folder_note_id, remap_note_map,
     resolve_bookmark_target, resolve_file_selection, resolve_inline_folder_target,
     restore_workspace_node, search_field_label, stamp_from, status_statistics_labels,
-    step_list_selection, subpath_line, system_path, workspace_node_value,
+    step_list_selection, subpath_line, system_path, with_toggled_task, workspace_node_value,
 };
 
 #[cfg(test)]
@@ -275,6 +281,16 @@ enum GitRepoView {
     NotRepository,
     /// The vault shares an initialized repository.
     Repository(GitStatus),
+}
+
+/// What Git is doing in the background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GitActivity {
+    Idle,
+    /// A newer request may replace this one.
+    Reading,
+    /// Other requests wait until this one is done.
+    Writing,
 }
 
 /// A collapsible group inside a right sidebar pane.
@@ -533,18 +549,18 @@ impl AppToggle {
             Self::AutoPairMarkdown => app.auto_pair_markdown.unwrap_or(true),
             Self::SmartIndentList => app.smart_indent_list.unwrap_or(true),
             Self::VimMode => app.vim_mode.unwrap_or(false),
-            Self::ShowInlineTitle => app.show_inline_title.unwrap_or(true),
+            Self::ShowInlineTitle => app.show_inline_title.unwrap_or(false),
             Self::ReadableLineLength => app.readable_line_length.unwrap_or(true),
-            Self::StrictLineBreaks => app.strict_line_breaks.unwrap_or(false),
+            Self::StrictLineBreaks => app.strict_line_breaks.unwrap_or(true),
             Self::FoldHeading => app.fold_heading.unwrap_or(true),
             Self::FoldIndent => app.fold_indent.unwrap_or(true),
             Self::ShowLineNumber => app.show_line_number.unwrap_or(false),
             Self::ShowIndentGuide => app.show_indent_guide.unwrap_or(true),
             Self::RightToLeft => app.right_to_left.unwrap_or(false),
             Self::LivePreview => app.live_preview.unwrap_or(true),
-            Self::FocusNewTab => app.focus_new_tab.unwrap_or(false),
+            Self::FocusNewTab => app.focus_new_tab.unwrap_or(true),
             Self::PromptDelete => app.prompt_delete.unwrap_or(true),
-            Self::AlwaysUpdateLinks => app.always_update_links.unwrap_or(true),
+            Self::AlwaysUpdateLinks => app.updates_links(),
             Self::UseMarkdownLinks => app.use_markdown_links.unwrap_or(false),
             Self::ShowUnsupportedFiles => app.show_unsupported_files.unwrap_or(false),
             Self::FormatOnSave => app.format_on_save.unwrap_or(false),
@@ -604,8 +620,8 @@ impl AppChoice {
         match self {
             Self::DefaultViewMode => &[("source", "Editing view"), ("preview", "Reading view")],
             Self::PropertiesInDocument => &[
-                ("visible", "Visible"),
                 ("hidden", "Hidden"),
+                ("visible", "Visible"),
                 ("source", "Source"),
             ],
             Self::NewFileLocation => &[
@@ -810,6 +826,8 @@ enum Overlay {
     ConfirmDelete(NoteId),
     ConfirmDeleteFolder(String),
     ConfirmReplaceAll(ReplaceAllRequest),
+    /// A link from outside the app wants to change an existing note.
+    ConfirmLinkEdit(crate::startup::LinkEdit),
     Recovery,
     Git,
     Slides,
@@ -1316,6 +1334,7 @@ struct FileTreeCacheKey {
     index: IndexCacheKey,
     collapsed_version: u64,
     sort: FileSortOrder,
+    unsupported: OnOff,
 }
 
 #[derive(Debug, Default)]
@@ -1355,6 +1374,7 @@ struct SearchCacheKey {
     tag_filter: Option<String>,
     folder_filter: Option<String>,
     sort: SearchSortOrder,
+    excluded: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -1371,11 +1391,13 @@ struct TagsCache {
     tree: Vec<TagNode>,
 }
 
+/// File times by note, and the index state they were read for.
+type BacklinkTimes = (Option<IndexCacheKey>, HashMap<NoteId, (u64, u64)>);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MentionCacheKey {
     index: IndexCacheKey,
     note: NoteId,
-    revision: u64,
     extra_context: bool,
 }
 
@@ -1558,7 +1580,6 @@ struct PropertyEdit {
 struct DocBacklinkCacheKey {
     index: IndexCacheKey,
     note: NoteId,
-    revision: u64,
     extra_context: bool,
 }
 
@@ -1581,6 +1602,7 @@ struct PaneDocument {
 #[derive(Debug, Clone)]
 struct CachedPreview {
     revision: u64,
+    options: crate::preview::ReadingOptions,
     parsed: ParsedMarkdown,
 }
 
@@ -1645,6 +1667,10 @@ pub struct WorkspaceView {
     search_copy_link: SearchLinkStyle,
     search_copy_prefix: SearchListPrefix,
     palette_selection: usize,
+    palette_scroll: gpui::ScrollHandle,
+    /// The index state the embeds in Live Preview were read for.
+    live_embeds_key: Option<IndexCacheKey>,
+    backlink_times: RefCell<BacklinkTimes>,
     suggest_popover: SuggestPopover,
     slash_popover: SlashPopover,
     focus_mode: bool,
@@ -1762,6 +1788,9 @@ pub struct WorkspaceView {
     recovery_selection: usize,
     recovery_preview: String,
     git_repo: Option<GitRepoView>,
+    /// Counts Git requests, so that an answer to an older one is dropped.
+    git_request: u64,
+    git_activity: GitActivity,
     git_note: Option<NoteId>,
     git_history: Vec<GitCommit>,
     git_history_selection: Option<usize>,
@@ -1854,6 +1883,7 @@ pub(crate) struct EditorOptions {
     pub(super) live_preview: bool,
     pub(super) folds: crate::editor_fold::FoldOptions,
     pub(super) auto_convert_html: bool,
+    pub(crate) reading: crate::preview::ReadingOptions,
 }
 
 impl Default for EditorOptions {
@@ -1866,6 +1896,7 @@ impl Default for EditorOptions {
             live_preview: false,
             folds: crate::editor_fold::FoldOptions::default(),
             auto_convert_html: true,
+            reading: crate::preview::ReadingOptions::default(),
         }
     }
 }
@@ -1885,6 +1916,7 @@ impl EditorOptions {
             live_preview: crate::editor_preview::EditorChrome::live_preview(app),
             folds: crate::editor_fold::FoldOptions::from_app(app),
             auto_convert_html: app.auto_convert_html.unwrap_or(true),
+            reading: crate::preview::ReadingOptions::from_app(app),
         }
     }
 
@@ -2167,6 +2199,9 @@ impl WorkspaceView {
             search_copy_link: SearchLinkStyle::default(),
             search_copy_prefix: SearchListPrefix::default(),
             palette_selection: 0,
+            palette_scroll: gpui::ScrollHandle::new(),
+            live_embeds_key: None,
+            backlink_times: RefCell::default(),
             suggest_popover: SuggestPopover::new(),
             slash_popover: SlashPopover::new(),
             focus_mode: false,
@@ -2261,6 +2296,8 @@ impl WorkspaceView {
             recovery_selection: 0,
             recovery_preview: String::new(),
             git_repo: None,
+            git_request: 0,
+            git_activity: GitActivity::Idle,
             git_note: None,
             git_history: Vec::new(),
             git_history_selection: None,
@@ -2518,6 +2555,7 @@ impl Render for WorkspaceView {
         self.ensure_graph_views(cx);
         self.flush_focus(window, cx);
         if self.session.vault().is_some() {
+            self.refresh_live_embeds(cx);
             self.refresh_sidebar_cache();
             self.refresh_preview_cache();
             self.refresh_status_statistics();

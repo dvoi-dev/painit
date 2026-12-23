@@ -221,9 +221,11 @@ impl Session {
             affected_notes.push((note_id, next_path, content));
         }
 
+        let updates_links = self.updates_links();
         let linking = self
             .vault
             .as_ref()
+            .filter(|_| updates_links)
             .map(|context| notes_linking_into(&context.index, &from_prefix, &to_prefix))
             .unwrap_or_default();
         for note in &linking {
@@ -231,7 +233,11 @@ impl Session {
         }
         let updates = {
             let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
-            plan_folder_move(&context.index, &from_prefix, &to_prefix)
+            if updates_links {
+                plan_folder_move(&context.index, &from_prefix, &to_prefix)
+            } else {
+                Vec::new()
+            }
         };
         self.check_updates_apply(&root, &updates)?;
 
@@ -378,6 +384,12 @@ impl Session {
         Ok(new_id)
     }
 
+    /// Whether the vault wants links rewritten when a file gets another path.
+    fn updates_links(&self) -> bool {
+        self.vault_settings()
+            .is_none_or(|settings| settings.app.updates_links())
+    }
+
     fn prepare_rename_plan(
         &mut self,
         from: &NoteId,
@@ -394,7 +406,11 @@ impl Session {
                 return Err(ConflictError::TargetExists(new_path.as_str().to_owned()).into());
             }
             let from_path = from_entry.path().clone();
-            let sources = notes_linking_to(&context.index, from, new_path);
+            let sources = if self.updates_links() {
+                notes_linking_to(&context.index, from, new_path)
+            } else {
+                Vec::new()
+            };
             let mut seen = BTreeSet::new();
             let mut targets = Vec::with_capacity(sources.len().saturating_add(1));
             seen.insert(from.clone());
@@ -450,7 +466,11 @@ impl Session {
 
         let plan = {
             let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
-            plan_rename(&context.index, from, new_path)?
+            let mut plan = plan_rename(&context.index, from, new_path)?;
+            if !self.updates_links() {
+                plan.updates.clear();
+            }
+            plan
         };
         Ok((root, from_path, plan))
     }

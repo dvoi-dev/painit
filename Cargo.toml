@@ -171,5 +171,5 @@ debug = false
 [profile.release]
 lto = "thin"
 codegen-units = 1
-panic = "abort"
+# Panics unwind: the PDF viewer turns a parser panic into an error message.
 strip = "debuginfo"

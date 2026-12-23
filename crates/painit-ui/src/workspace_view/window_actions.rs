@@ -5,6 +5,7 @@
 //! secondary window views use through a [`WeakEntity`], plus the sync, close,
 //! rename, and tab-move operations the main window drives.
 
+use super::tab_actions::{LinkDestination, is_web_link};
 use super::*;
 
 use crate::popout::PopoutSaveOutcome;
@@ -744,22 +745,52 @@ impl WorkspaceView {
         key: u64,
         target: String,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        if let Some(line) = crate::preview::task_toggle_line(target.trim()) {
-            return self.window_toggle_task_line(key, line, cx);
-        }
+    ) -> Result<Option<u32>, String> {
         let target = target.trim();
-        let target = target.split('#').next().unwrap_or_default();
-        if target.is_empty() {
-            return Ok(());
+        if let Some(task) = crate::preview::task_toggle(target) {
+            return match task.embedded {
+                Some(path) => self.toggle_embedded_task(path, task.line, cx),
+                None => self.window_toggle_task_line(key, task.line, cx),
+            }
+            .map(|()| None);
         }
-        let resolved = self
-            .session
-            .index()
-            .and_then(|index| index.resolve_link(target));
-        match resolved {
-            Some(note) => self.window_open_note(key, note, cx),
-            None => Err(format!("No note matches [[{target}]]")),
+        if is_web_link(target) {
+            cx.open_url(target);
+            return Ok(None);
+        }
+        let source = self
+            .workspace_windows
+            .iter()
+            .find(|window| window.key == key)
+            .and_then(|window| window.workspace.focused_tab())
+            .map(|tab| tab.note().clone());
+        match self.link_destination(target, source.as_ref()) {
+            LinkDestination::Nowhere => Ok(None),
+            LinkDestination::Note { note, subpath } => {
+                self.window_open_note(key, note.clone(), cx)?;
+                let Some(subpath) = subpath else {
+                    return Ok(None);
+                };
+                let line = self
+                    .session
+                    .note_content(&note)
+                    .and_then(|content| subpath_line(content, &subpath))
+                    .ok_or_else(|| format!("Subpath not found: {subpath}"))?;
+                if let Some(tab) = self
+                    .workspace_windows
+                    .iter_mut()
+                    .find(|window| window.key == key)
+                    .and_then(|window| {
+                        let tab = window.workspace.focused_tab()?.id();
+                        window.workspace.tab_mut(tab)
+                    })
+                {
+                    tab.set_view(ViewMode::Source);
+                }
+                Ok(Some(line))
+            }
+            LinkDestination::File(_) => Err("This view opens in the main window".to_owned()),
+            LinkDestination::Missing(name) => Err(format!("No note matches [[{name}]]")),
         }
     }
 
@@ -782,38 +813,8 @@ impl WorkspaceView {
             .or_else(|| self.session.saved_content(&note))
             .map(ToOwned::to_owned)
             .ok_or_else(|| "The note has no open draft".to_owned())?;
-        let index = line
-            .checked_sub(1)
-            .ok_or_else(|| format!("No line {line} in the note"))?;
-        let mut lines: Vec<String> = content
-            .split_inclusive('\n')
-            .map(ToOwned::to_owned)
-            .collect();
-        let target = lines
-            .get_mut(index)
-            .ok_or_else(|| format!("No line {line} in the note"))?;
-        let box_at = target.char_indices().find_map(|(index, ch)| {
-            if ch != '[' {
-                return None;
-            }
-            let mut chars = target.get(index + 1..)?.chars();
-            let mark = chars.next()?;
-            if chars.next()? != ']' {
-                return None;
-            }
-            let after = index + 1 + mark.len_utf8() + 1;
-            let followed_by_space = target
-                .get(after..)
-                .and_then(|rest| rest.chars().next())
-                .is_none_or(|ch| matches!(ch, ' ' | '\n'));
-            followed_by_space.then_some((index, mark))
-        });
-        let Some((position, mark)) = box_at else {
-            return Ok(());
-        };
-        let next = if mark == ' ' { "x" } else { " " };
-        target.replace_range(position + 1..position + 1 + mark.len_utf8(), next);
-        let updated = lines.concat();
+        let updated =
+            with_toggled_task(&content, line).ok_or_else(|| format!("No task on line {line}"))?;
         let modified = self.session.set_note_content(&note, updated);
         self.mark_window_tabs_dirty(&note, DirtyFlag::from(modified));
         if self.loaded_note.as_ref() == Some(&note)

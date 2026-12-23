@@ -356,6 +356,8 @@ pub(super) enum ExternalKind {
     Canvas,
     Bases,
     Pdf,
+    /// painit cannot show it, but the system may.
+    Unsupported,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1065,6 +1067,37 @@ pub(super) fn resolve_bookmark_target(bookmark: &painit_core::Bookmark) -> Bookm
 }
 
 /// One-based line a `#Heading` or `#^block` subpath points to.
+/// `content` with the task box on one-based `line` flipped, or `None` when the
+/// line holds no task.
+pub(super) fn with_toggled_task(content: &str, line: usize) -> Option<String> {
+    let index = line.checked_sub(1)?;
+    let start: usize = content
+        .split_inclusive('\n')
+        .take(index)
+        .map(str::len)
+        .sum();
+    let text = content.get(start..)?.split_inclusive('\n').next()?;
+    let (at, mark) = text.char_indices().find_map(|(at, ch)| {
+        if ch != '[' {
+            return None;
+        }
+        let mut chars = text.get(at + 1..)?.chars();
+        let mark = chars.next()?;
+        if chars.next()? != ']' {
+            return None;
+        }
+        chars
+            .next()
+            .is_none_or(|ch| matches!(ch, ' ' | '\n'))
+            .then_some((at, mark))
+    })?;
+    let mark_at = start + at + 1;
+    let next = if mark == ' ' { "x" } else { " " };
+    let mut updated = content.to_owned();
+    updated.replace_range(mark_at..mark_at + mark.len_utf8(), next);
+    Some(updated)
+}
+
 pub(super) fn subpath_line(content: &str, subpath: &str) -> Option<u32> {
     let trimmed = subpath.trim().trim_start_matches('#');
     if trimmed.is_empty() {
@@ -1160,6 +1193,7 @@ pub(super) fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         | Overlay::ConfirmDelete(_)
         | Overlay::ConfirmDeleteFolder(_)
         | Overlay::ConfirmReplaceAll(_)
+        | Overlay::ConfirmLinkEdit(_)
         | Overlay::Recovery
         | Overlay::Git
         | Overlay::Help

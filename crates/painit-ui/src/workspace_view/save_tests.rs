@@ -11,7 +11,7 @@ use crate::backend::{UiBackend, VaultSettings};
 use crate::session::test_support::session_with;
 use crate::workspace_view::{EditorSyncMode, Overlay, WorkspaceView};
 
-fn setup(
+pub(super) fn setup(
     cx: &mut TestAppContext,
     notes: &[(&str, &str)],
 ) -> (Entity<WorkspaceView>, Arc<dyn UiBackend>) {
@@ -32,14 +32,14 @@ fn setup(
     (view, backend)
 }
 
-fn on_disk(backend: &Arc<dyn UiBackend>, path: &str) -> String {
+pub(super) fn on_disk(backend: &Arc<dyn UiBackend>, path: &str) -> String {
     backend
         .read_note(Path::new("/mock-vault"), &NotePath::parse(path).unwrap())
         .unwrap()
         .into_string()
 }
 
-fn wait_for_autosave(cx: &TestAppContext) {
+pub(super) fn wait_for_autosave(cx: &TestAppContext) {
     cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_secs(5));
     cx.run_until_parked();

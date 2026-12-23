@@ -24,7 +24,7 @@ pub mod writing;
 
 pub use buffer::{
     Cursor, Cursors, EditKind, FileText, MAX_UNDO_BYTES, MAX_UNDO_STEPS, Sel, TextBuffer,
-    TextHistory, char_class, next_grapheme_boundary, prev_grapheme_boundary,
+    TextHistory, UndoMark, char_class, next_grapheme_boundary, prev_grapheme_boundary,
 };
 pub use find::{
     FindError, FindOptions, MAX_FIND_MATCHES, expand_replacement, find_matches, replace_edits,

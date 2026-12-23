@@ -2,8 +2,8 @@
 
 ## Finding a note quickly
 
-The quick switcher (`Mod+K`, and `Mod+O` when the default catalog binding is
-active) is a fuzzy file finder:
+The quick switcher (`Mod+K` outside the note editor, and `Mod+O` when the
+default catalog binding is active) is a fuzzy file finder:
 
 - Type part of a file name, a path segment, or an alias. Characters need not
   be contiguous.
@@ -57,7 +57,11 @@ adjacent terms. A field prefix applies to the next term, phrase, group, or
 regular expression. Unknown prefixes stay part of the search word. An invalid
 regular expression shows an error instead of results.
 
-Files excluded by the **Excluded files** setting are left out of the index.
+Files and folders listed under **Excluded files** (`userIgnoreFilters` in
+`app.json`) are left out of search, vault-wide replace, the graph, and unlinked
+mentions, and come last in the quick switcher. They stay in the file tree, and
+links to them work. Rules are paths from the vault root; regular expression
+rules (`/…/`) have no effect yet.
 Canvas files are searched card by card: only text cards are searched, and a
 phrase or scoped operator stays inside one card, while `file:` and `path:` read
 the canvas's own name and path. Group labels, edge labels, link cards, and

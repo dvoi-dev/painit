@@ -275,7 +275,8 @@ all).
 `.painit/app.json`). When it is on, saving a note formats the Markdown source
 before writing it; **Editor: Format current note** in the command palette
 formats the active note immediately, and **Editor: Toggle format on save**
-flips the setting.
+flips the setting. The caret keeps its place in the text. An autosave leaves the
+line you are typing in, and the lines next to it, for the next save.
 
 The formatter sorts top-level frontmatter keys, refreshes an existing
 `updated` field to today's date, normalizes ATX heading spacing and closing
@@ -317,9 +318,10 @@ Edits change only the affected YAML entry, keeping comments, ordering, and the
 rest of the block byte-for-byte. List items are separated by commas; quote an
 item that contains one (`"Doe, Jane", Bob`). Nested values can only be edited
 in the note's source. The **Properties in document** setting
-(`propertiesInDocument`: `visible`, `hidden`, or `source`) controls whether the
-block is shown in Reading view, and the **All properties** pane lists every
-property key across the vault with its type and note count.
+(`propertiesInDocument`) controls what Reading view shows above the note: a
+table (`visible`), the YAML (`source`), or nothing (`hidden`, the default). The
+**All properties** pane lists every property key across the vault with its type
+and note count.
 
 ## Saving and conflicts
 

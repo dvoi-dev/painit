@@ -515,10 +515,39 @@ mod tests {
         .expect("resolves")
         .expect("a request");
         assert_eq!(request.note.as_deref(), Some("Sub/New.md"));
+        let edit = request.edit.expect("a change to confirm");
+        assert_eq!(edit.note.as_str(), "Sub/New.md");
+        assert_eq!(edit.applied_to("hi"), "hi+more");
         assert_eq!(
-            std::fs::read_to_string(vault.join("Sub/New.md")).expect("written"),
-            "hi+more"
+            std::fs::read_to_string(vault.join("Sub/New.md")).expect("untouched"),
+            "hi"
         );
+    }
+
+    /// Any web page can open a `painit://` link.
+    #[test]
+    fn a_link_never_changes_an_existing_note_by_itself() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let vault = directory.path().join("Notes");
+        std::fs::create_dir_all(&vault).expect("a vault");
+        std::fs::write(vault.join("Diary.md"), "years of work").expect("a note");
+        for (flag, expected) in [
+            ("overwrite", "x"),
+            ("append", "years of workx"),
+            ("prepend", "xyears of work"),
+        ] {
+            let raw = format!("painit://new?path=Diary.md&content=x&{flag}&silent");
+            let request = uri::apply(&vault, "Notes", &raw)
+                .expect("resolves")
+                .expect("a request");
+            assert_eq!(request.note, None, "silent does not open the note");
+            let edit = request.edit.expect("a change to confirm");
+            assert_eq!(edit.applied_to("years of work"), expected);
+            assert_eq!(
+                std::fs::read_to_string(vault.join("Diary.md")).expect("untouched"),
+                "years of work"
+            );
+        }
     }
 
     #[test]

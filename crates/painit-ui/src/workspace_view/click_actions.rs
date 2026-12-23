@@ -1,3 +1,4 @@
+use super::autosave::SaveTrigger;
 use super::*;
 
 impl WorkspaceView {
@@ -235,7 +236,7 @@ impl WorkspaceView {
                     .into_bytes(),
             ),
             ExternalKind::Bases => ("Untitled", "base", Vec::new()),
-            ExternalKind::Pdf => return,
+            ExternalKind::Pdf | ExternalKind::Unsupported => return,
         };
         let name = painit_core::paste::unique_name(stem, extension, |candidate| {
             self.vault_path_is_taken(&join_folder_child(&parent, candidate))
@@ -596,7 +597,11 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    pub(super) fn save_all_dirty_notes(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn save_all_dirty_notes(
+        &mut self,
+        trigger: SaveTrigger,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let dirty_external: Vec<NoteId> = self
             .canvas_views
             .iter()
@@ -616,7 +621,7 @@ impl WorkspaceView {
             }
         }
         for note in self.session.dirty_notes() {
-            if !self.save_note_draft(&note, cx) {
+            if !self.save_note_draft(&note, trigger, cx) {
                 return false;
             }
         }

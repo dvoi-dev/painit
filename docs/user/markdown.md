@@ -21,8 +21,16 @@ Link settings in `.painit/app.json` decide how new links are written:
 `useMarkdownLinks`, `newLinkFormat` (`shortest`, `relative`, or `absolute`),
 and `alwaysUpdateLinks` (update links when a file is renamed).
 
+A line break inside a paragraph is shown as a space. With **Strict line
+breaks** off (`"strictLineBreaks": false`), Reading view starts a new line
+instead. Two spaces or a backslash at the end of a line always do.
+
 Bare `http://` and `https://` URLs and email addresses become links in
 rendered text without writing Markdown syntax around them.
+
+Following a link to a heading or block opens the note in editing view with the
+caret on that line. When several notes share a name, the one in the folder of
+the linking note is opened.
 
 ## Embeds
 
@@ -36,7 +44,7 @@ rendered text without writing Markdown syntax around them.
 | `![[image.png]]` | The image, capped at a readable height |
 | `![[image.png\|300]]` | The image at 300 px wide |
 | `![[image.png\|300x200]]` | The image at 300 × 200 px |
-| `![](https://example.com/image.png)` | A remote image |
+| `![](https://example.com/image.png)` | A link to the image; painit does not load images from the web |
 | `![[document.pdf]]` | The first page of a PDF |
 | `![[document.pdf#page=3]]` | A specific PDF page |
 | `![[sound.mp3]]`, `![[clip.mp4]]` | Clickable audio/video cards |

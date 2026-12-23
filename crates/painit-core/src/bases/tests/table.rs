@@ -641,6 +641,28 @@ fn groups_come_out_in_the_group_bys_direction() {
     assert_eq!(keys, [Some("beta"), Some("alpha"), None]);
 }
 
+#[test]
+fn checked_and_unchecked_rows_are_two_groups() {
+    let rows = vec![
+        note("A", &[("done", Value::Bool(true))], &[]),
+        note("B", &[("done", Value::Bool(false))], &[]),
+        note("C", &[], &[]),
+    ];
+    let yaml = |extra: &str| {
+        format!(
+            "views:\n  - type: kanban\n    name: V\n    order: [file.name]\n    groupBy:\n      property: done\n      direction: ASC\n{extra}"
+        )
+    };
+    let table = table::build(&base(&yaml("")), 0, &env(rows.clone()));
+    let mut keys: Vec<Option<&str>> = table.groups.iter().map(|g| g.key.as_deref()).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, [None, Some("false"), Some("true")]);
+
+    let table = table::build(&base(&yaml("    groupOrder: [true]\n")), 0, &env(rows));
+    let keys: Vec<Option<&str>> = table.groups.iter().map(|g| g.key.as_deref()).collect();
+    assert_eq!(keys, [Some("true")]);
+}
+
 /// A `groupOrder` entry may be a null, which is the "no value" group. A
 /// group it does not name is **hidden**: observed on s26 `hideColumn`
 /// (2026-11-01), where the kanban column menu's *Hide column* wrote

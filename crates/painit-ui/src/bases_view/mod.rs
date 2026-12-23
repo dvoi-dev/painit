@@ -89,7 +89,8 @@ struct CardStyle {
 /// A kanban card being dragged to another group.
 #[derive(Debug, Clone)]
 struct CardDrag {
-    row: usize,
+    /// The note, by path: the table may be rebuilt during the drag.
+    path: String,
     title: SharedString,
 }
 
@@ -130,6 +131,9 @@ pub struct BasesView {
     path: PathBuf,
     files: VaultFiles,
     table: Option<Table>,
+    /// Counts table builds, so that an older result is dropped.
+    scan: u64,
+    loading: bool,
     layout: Layout,
     view_ix: usize,
     error: Option<String>,
@@ -171,7 +175,6 @@ impl BasesView {
         let theme = Theme::default();
         let full = resolve_path(&path, files.root());
         let (base, error) = load_base(&full);
-        let table = build_table(&base, 0, &full, files.root());
         let layout = base.views.first().map_or_else(Layout::default, Layout::of);
         let editor = cx.new(|cx| {
             TextArea::new(
@@ -198,11 +201,13 @@ impl BasesView {
                 }
             },
         );
-        Self {
+        let mut view = Self {
             base,
             path: full,
             files,
-            table,
+            table: None,
+            scan: 0,
+            loading: false,
             layout,
             view_ix: 0,
             error,
@@ -212,7 +217,9 @@ impl BasesView {
             _editor_subscription: editor_subscription,
             editing: None,
             focus: cx.focus_handle(),
-        }
+        };
+        view.rebuild_table(cx);
+        view
     }
 
     /// Replaces the shell theme.
@@ -258,7 +265,7 @@ impl BasesView {
         if self.view_ix >= self.base.views.len() {
             self.view_ix = 0;
         }
-        self.table = build_table(&self.base, self.view_ix, &self.path, self.files.root());
+        self.rebuild_table(cx);
         self.layout = self
             .base
             .views
@@ -267,9 +274,53 @@ impl BasesView {
         cx.notify();
     }
 
+    /// Reads the vault again in the background. The current table stays until
+    /// the new one is ready.
+    fn rebuild_table(&mut self, cx: &mut Context<Self>) {
+        self.scan = self.scan.wrapping_add(1);
+        self.loading = true;
+        let scan = self.scan;
+        let base = self.base.clone();
+        let view_ix = self.view_ix;
+        let path = self.path.clone();
+        let root = self.files.root().to_path_buf();
+        let task = cx.background_spawn(async move { build_table(&base, view_ix, &path, &root) });
+        cx.spawn(async move |this, cx| {
+            let table = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.scan != scan {
+                    return;
+                }
+                this.table = table;
+                this.loading = false;
+                this.follow_edited_cell();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Finds the cell being edited in a new table, whose rows may have moved.
+    fn follow_edited_cell(&mut self) {
+        let Some(target) = self.editing.as_mut() else {
+            return;
+        };
+        let row = self.table.as_ref().and_then(|table| {
+            table
+                .rows
+                .iter()
+                .position(|row| row.file.path == target.note_path)
+        });
+        match row {
+            Some(row) => target.row = row,
+            None => self.editing = None,
+        }
+    }
+
     fn select_view(&mut self, index: usize, cx: &mut Context<Self>) {
         self.view_ix = index;
-        self.table = build_table(&self.base, index, &self.path, self.files.root());
+        self.table = None;
+        self.rebuild_table(cx);
         self.layout = self
             .base
             .views
@@ -348,7 +399,7 @@ impl BasesView {
         match result {
             Ok(()) => {
                 self.notice = None;
-                self.table = build_table(&self.base, self.view_ix, &self.path, self.files.root());
+                self.rebuild_table(cx);
             }
             Err(error) => self.notice = Some(error),
         }
@@ -561,32 +612,49 @@ impl BasesView {
         else {
             return;
         };
-        let Some(path) = self
-            .table
-            .as_ref()
-            .and_then(|table| table.rows.get(drag.row))
-            .map(|row| row.file.path.clone())
+        let ColumnSource::Property(property) = painit_core::bases::source_of(&group.property)
         else {
+            self.notice = Some(format!(
+                "Cards cannot move between these groups: {} is not a note property",
+                group.property
+            ));
+            cx.notify();
             return;
         };
-        let property = group
-            .property
-            .strip_prefix("note.")
-            .unwrap_or(&group.property)
-            .to_owned();
-        let note = self.files.root().join(path);
+        let kind = self.group_kind(target.as_deref(), &property);
+        let note = self.files.root().join(&drag.path);
         let value = target.unwrap_or_default();
-        let result = write_note_property(&self.files, &note, &property, CellKind::Text, &value);
+        let result = write_note_property(&self.files, &note, &property, kind, &value);
         match result {
             Ok(()) => {
                 self.notice = None;
-                self.table = build_table(&self.base, self.view_ix, &self.path, self.files.root());
+                self.rebuild_table(cx);
             }
             Err(error) => self.notice = Some(error),
         }
         self.editing = None;
         cx.emit(BasesEvent::Dirty(false));
         cx.notify();
+    }
+
+    /// How the notes already in group `key` store the grouped property.
+    fn group_kind(&self, key: Option<&str>, property: &str) -> CellKind {
+        let value = self
+            .table
+            .as_ref()
+            .and_then(|table| {
+                table
+                    .groups
+                    .iter()
+                    .find(|group| key.is_some() && group.key.as_deref() == key)
+            })
+            .and_then(|group| group.rows.first())
+            .and_then(|row| row.file.properties.get(property));
+        match value {
+            Some(Value::Bool(_)) => CellKind::Checkbox,
+            Some(Value::Number(_)) => CellKind::Number,
+            _ => CellKind::Text,
+        }
     }
 
     fn grouped(&self) -> bool {
@@ -718,7 +786,7 @@ impl BasesView {
         if matches!(style.drag, DragMode::Draggable) {
             card = card.on_drag(
                 CardDrag {
-                    row: row_ix,
+                    path: row.file.path.clone(),
                     title: title.into(),
                 },
                 move |drag, _, _, cx| {
@@ -1121,7 +1189,11 @@ impl Render for BasesView {
             None => div()
                 .p(px(16.0))
                 .text_color(theme.muted)
-                .child("This base has no view to render.")
+                .child(if self.loading {
+                    "Reading the vault…"
+                } else {
+                    "This base has no view to render."
+                })
                 .into_any_element(),
         };
         div()
@@ -1298,5 +1370,43 @@ mod tests {
             bases_value(&MetadataValue::String("done".to_owned())),
             painit_core::bases::Value::Str("done".to_owned())
         );
+    }
+
+    #[gpui::test]
+    fn a_dropped_card_takes_the_groups_kind_of_value(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let base = |property: &str| {
+            format!(
+                "views:\n  - type: kanban\n    name: V\n    order: [file.name]\n    groupBy:\n      property: {property}\n      direction: ASC\n"
+            )
+        };
+        std::fs::write(root.join("a.md"), "---\ndone: true\n---\n").unwrap();
+        std::fs::write(root.join("b.md"), "---\ndone: false\n---\n").unwrap();
+        std::fs::write(root.join("done.base"), base("note.done")).unwrap();
+        std::fs::write(root.join("folder.base"), base("file.folder")).unwrap();
+        let mut drop_first = |file: &str, group: &str| {
+            let files = crate::session::test_support::files_in(root);
+            let view = cx.new(|cx| super::BasesView::new(cx, file.into(), files));
+            assert!(view.read_with(cx, |view, _| view.table.is_none() && view.loading));
+            cx.run_until_parked();
+            view.update(cx, |view, cx| {
+                let mut rows = view.table.as_ref().unwrap().rows.iter();
+                assert!(rows.any(|row| row.file.path == "b.md"));
+                let drag = super::CardDrag {
+                    path: "b.md".to_owned(),
+                    title: "b".into(),
+                };
+                view.drop_card(&drag, Some(group.to_owned()), cx);
+                view.notice.clone()
+            })
+        };
+        assert_eq!(drop_first("done.base", "true"), None);
+        let moved = "---\ndone: true\n---\n";
+        assert_eq!(std::fs::read_to_string(root.join("b.md")).unwrap(), moved);
+        assert!(drop_first("folder.base", "other").is_some());
+        assert_eq!(std::fs::read_to_string(root.join("b.md")).unwrap(), moved);
     }
 }

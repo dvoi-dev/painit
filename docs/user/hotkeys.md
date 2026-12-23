@@ -54,7 +54,7 @@ Settings → Hotkeys or in `.painit/hotkeys.json`.
 | Key | Action |
 | --- | --- |
 | `Mod+P` | Command palette |
-| `Mod+K` | Quick switcher |
+| `Mod+K` | Quick switcher; inserts a link while the note editor is focused |
 | `Mod+O` | Quick switcher |
 | `Mod+N` | New note |
 | `Mod+S` | Save current file |
@@ -143,7 +143,7 @@ when the desktop shell registers the action:
 
 Formatting, paragraph, insertion, and pipe-table catalog commands are wired to
 the palette and bind in the `Editor` context with their Obsidian defaults
-(`Mod+B` bold, `Mod+I` italic, `Mod+/` comment, `Mod+L` checklist, and so on)
+(`Mod+B` bold, `Mod+I` italic, `Mod+K` link, `Mod+/` comment, `Mod+L` checklist, and so on)
 while the note editor is focused. The catalog still contains commands painit
 has not wired to the desktop shell yet, such as mobile, sync, and export
 actions. The palette lists only commands whose action exists.
@@ -171,6 +171,10 @@ cannot name is rejected with a status message and recording continues. A
 binding needs `Ctrl`, `Alt`, or `Meta` unless it is a function key such as
 `F2`; bare letters and `Shift`-only combinations are rejected so recording
 cannot shadow ordinary typing in the editor.
+
+Two commands can share a combination. When you record one that another command
+already uses, the status message names that command. While the note editor is
+focused, its own commands win; otherwise the one listed last does.
 
 The new binding is saved immediately to `.painit/hotkeys.json` and applied to
 open windows without restarting.

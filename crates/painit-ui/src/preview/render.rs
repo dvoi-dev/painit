@@ -38,6 +38,8 @@ pub fn render_parsed_markdown_scaled(
         depth: 0,
         surface: SurfaceKind::Document,
         active_table: None,
+        embedded: None,
+        options: parsed.options,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -64,6 +66,8 @@ pub fn render_parsed_markdown_with(
         depth: 0,
         surface: SurfaceKind::Document,
         active_table: None,
+        embedded: None,
+        options: parsed.options,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -90,6 +94,8 @@ pub(crate) fn render_parsed_markdown_embedded(
         depth: 0,
         surface: SurfaceKind::Nested,
         active_table: None,
+        embedded: None,
+        options: parsed.options,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -117,6 +123,8 @@ pub(crate) fn render_parsed_markdown_embedded_with(
         depth: 0,
         surface: SurfaceKind::Nested,
         active_table: None,
+        embedded: None,
+        options: parsed.options,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -159,6 +167,8 @@ pub(crate) fn render_parsed_markdown_embedded_table_editing(
         depth: 0,
         surface: SurfaceKind::Nested,
         active_table: Some(editing),
+        embedded: None,
+        options: parsed.options,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -193,6 +203,8 @@ pub fn render_hover_preview(
         depth: 0,
         surface: SurfaceKind::HoverCard,
         active_table: None,
+        embedded: None,
+        options: parsed.options,
     };
     div()
         .flex()
@@ -301,6 +313,9 @@ struct RenderCtx<'a> {
     surface: SurfaceKind,
     /// The editable cell of a Live Preview table widget, when one is active.
     active_table: Option<&'a TableEditingRender>,
+    /// Vault path of the embedded note being rendered.
+    embedded: Option<&'a str>,
+    options: ReadingOptions,
 }
 
 impl RenderCtx<'_> {
@@ -423,8 +438,9 @@ fn render_blocks(blocks: &[MarkdownBlock], ctx: &RenderCtx<'_>) -> AnyElement {
             .items_center()
             .bg(theme.background)
             .child(
-                body.w_full()
-                    .max_w(px(CONTENT_MAX_WIDTH))
+                ctx.options
+                    .width
+                    .limit(body.w_full())
                     .px(px(24.0))
                     .py(px(16.0))
                     .gap(px(6.0))
@@ -1127,7 +1143,7 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
     }
     if embed.image {
         if media::is_remote(target) {
-            return image_element(target.to_owned(), embed, body_size * 26.0);
+            return media_card("Image on the web", embed, ctx);
         }
         if let Some(resolver) = resolver {
             if let Some(path) = resolver
@@ -1162,7 +1178,13 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
         ))
     {
         let text = resolver.read(&path).unwrap_or_default();
-        let parsed = parse_markdown(&text);
+        let parsed = parse_note(
+            &text,
+            ReadingOptions {
+                properties: PropertyDisplay::Hidden,
+                ..ctx.options
+            },
+        );
         let mut blocks = parsed.blocks.clone();
         if let Some((_, subpath)) = embed.target.split_once('#') {
             let section = subpath.trim().strip_prefix('^').map_or_else(
@@ -1177,6 +1199,7 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
             &blocks,
             &RenderCtx {
                 folds: &parsed.folded_callouts,
+                embedded: Some(&path),
                 ..ctx.deeper()
             },
         );
@@ -1241,6 +1264,24 @@ fn image_element(
         .rounded(px(RADIUS_S))
         .overflow_hidden()
         .child(image)
+        .into_any_element()
+}
+
+/// Stands in for an image on the web. Nothing is loaded from the network just
+/// because a note is shown; a click opens the address in the browser.
+fn remote_image(url: &str, label: &str, ctx: &RenderCtx<'_>) -> AnyElement {
+    let handler = Rc::clone(ctx.on_link);
+    let target = url.to_owned();
+    let text = if label.is_empty() { url } else { label };
+    div()
+        .id(ctx.ids.id("remote-image"))
+        .px(px(4.0))
+        .rounded(px(RADIUS_S))
+        .bg(ctx.theme.panel_alt)
+        .text_color(ctx.theme.primary)
+        .cursor_pointer()
+        .on_click(move |_event, _window, cx| handler(target.clone(), cx))
+        .child(SharedString::from(text.to_owned()))
         .into_any_element()
 }
 
@@ -1451,9 +1492,9 @@ fn render_code_block(lines: &[String], language: Option<&str>, ctx: &RenderCtx<'
         })
         .child(icon(IconName::Copy, 13.0, theme.muted));
     block = block.child(header.child(copy));
-    let spans = painit_core::highlight::highlight(&code, language);
+    let spans = crate::code_highlight::spans(&code, language);
     let styles: Vec<(std::ops::Range<usize>, HighlightStyle)> = spans
-        .into_iter()
+        .iter()
         .map(|span| {
             (
                 span.start..span.end,
@@ -1561,7 +1602,10 @@ fn render_list_item(item: &ListItem, ctx: &RenderCtx<'_>) -> AnyElement {
     let marker = match item.task {
         Some(state) => {
             let handler = Rc::clone(ctx.on_link);
-            let target = format!("{TASK_TOGGLE_PREFIX}{}", item.line);
+            let target = ctx.embedded.map_or_else(
+                || format!("{TASK_TOGGLE_PREFIX}{}", item.line),
+                |path| format!("{TASK_TOGGLE_PREFIX}{}:{path}", item.line),
+            );
             let checkbox = div()
                 .id(ctx.ids.id("task"))
                 .w(px(16.0))
@@ -1788,11 +1832,8 @@ fn render_inlines(
                 if embed.image {
                     let target = embed.target.split('#').next().unwrap_or(&embed.target);
                     if media::is_remote(target) {
-                        tokens.push(InlineToken::atomic(image_element(
-                            target.to_owned(),
-                            embed,
-                            body_size * 8.0,
-                        )));
+                        let label = embed.label.as_deref().unwrap_or_default();
+                        tokens.push(InlineToken::atomic(remote_image(target, label, ctx)));
                         continue;
                     }
                     if let Some(resolver) = resolver
@@ -1868,9 +1909,11 @@ fn render_inlines(
             InlineSpan::Image { src, alt, title } => {
                 let _ = title;
                 let target = src.split('#').next().unwrap_or(src);
-                let resolved: Option<gpui::ImageSource> = if media::is_remote(target) {
-                    Some(gpui::ImageSource::from(target.to_owned()))
-                } else if let Some(resolver) = resolver {
+                if media::is_remote(target) {
+                    tokens.push(InlineToken::atomic(remote_image(target, alt, ctx)));
+                    continue;
+                }
+                let resolved: Option<gpui::ImageSource> = if let Some(resolver) = resolver {
                     resolver
                         .resolve(target)
                         .and_then(|path| resolver.absolute(&path))
@@ -1903,7 +1946,7 @@ fn render_inlines(
                     ));
                 }
             }
-            InlineSpan::LineBreak => tokens.push(InlineToken::atomic(
+            InlineSpan::LineBreak => tokens.push(InlineToken::separate(
                 div().w_full().h(px(0.0)).into_any_element(),
             )),
             InlineSpan::FootnoteRef { number, .. } => tokens.push(InlineToken::atomic(
@@ -1980,6 +2023,15 @@ impl<T> InlineToken<T> {
             item,
             start: SpaceEdge::None,
             end: SpaceEdge::None,
+        }
+    }
+
+    /// Never shares a cluster, so a line break can span the whole line.
+    pub(super) const fn separate(item: T) -> Self {
+        Self {
+            item,
+            start: SpaceEdge::Space,
+            end: SpaceEdge::Space,
         }
     }
 

@@ -1766,24 +1766,40 @@ impl WorkspaceView {
         (Some(backlinks.len()), content.into_any_element())
     }
 
+    /// The modification and creation times of `notes`, read from disk once per
+    /// index state. The panes ask on every frame.
+    fn backlink_times<'a>(
+        &self,
+        notes: impl Iterator<Item = &'a NoteId>,
+    ) -> HashMap<NoteId, (u64, u64)> {
+        let key = IndexCacheKey::from_vault_key(self.session.cache_key());
+        let mut cache = self.backlink_times.borrow_mut();
+        if cache.0 != Some(key) {
+            *cache = (Some(key), HashMap::new());
+        }
+        let root = self.session.vault_root();
+        notes
+            .map(|note| {
+                let times = *cache.1.entry(note.clone()).or_insert_with(|| {
+                    root.zip(self.session.note_path(note))
+                        .and_then(|(root, path)| self.backend.file_times(root, path.as_str()))
+                        .unwrap_or((0, 0))
+                });
+                (note.clone(), times)
+            })
+            .collect()
+    }
+
     /// Sorts backlink or mention groups in the given order.
     fn sort_backlink_groups(
         &self,
         groups: &mut [(NoteId, String, Vec<BacklinkListRow>)],
         order: FileSortOrder,
     ) {
-        let root = self.session.vault_root().map(std::path::Path::to_path_buf);
-        let stamps: HashMap<NoteId, (u64, u64)> = groups
-            .iter()
-            .map(|(note, _, _)| {
-                let stamp = root
-                    .as_deref()
-                    .and_then(|root| self.session.note_path(note).map(|path| (root, path)))
-                    .and_then(|(root, path)| self.backend.file_times(root, path.as_str()))
-                    .unwrap_or((0, 0));
-                (note.clone(), stamp)
-            })
-            .collect();
+        let stamps = match order {
+            FileSortOrder::NameAsc | FileSortOrder::NameDesc => HashMap::new(),
+            _ => self.backlink_times(groups.iter().map(|(note, _, _)| note)),
+        };
         groups.sort_by(|(left_note, left_title, _), (right_note, right_title, _)| {
             let by_name = natural_cmp(left_title, right_title)
                 .then_with(|| natural_cmp(left_note.as_str(), right_note.as_str()));
