@@ -37,7 +37,8 @@ pub mod window_state;
 pub mod workspace;
 
 pub use conflict::{
-    ConflictTracker, LinkReplacement, NoteUpdate, RenamePlan, plan_link_redirect, plan_rename,
+    ConflictTracker, LinkReplacement, NoteUpdate, RenamePlan, notes_linking_into, notes_linking_to,
+    plan_folder_move, plan_link_redirect, plan_rename,
 };
 pub use diagnostics::{
     DiagnosticKind, VaultDiagnostic, VaultHealth, diagnose_vault, diagnose_vault_with_attachments,

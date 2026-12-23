@@ -483,6 +483,8 @@ pub struct Document {
     pub headings: Vec<Heading>,
     /// Wikilinks in document order.
     pub links: Vec<WikiLink>,
+    /// Paths that `[text](path)` links name, each once, in document order.
+    pub file_links: Vec<String>,
     /// Unique tags from frontmatter and body.
     pub tags: Vec<Tag>,
     /// `^block-id` markers in document order.
@@ -563,6 +565,7 @@ impl Document {
             frontmatter,
             headings,
             links,
+            file_links: file_links(source),
             tags,
             block_ids,
             callouts,
@@ -1154,6 +1157,116 @@ fn trim_closing_hashes(text: &str) -> &str {
         return without_hashes.trim_end();
     }
     trimmed
+}
+
+/// The destination of a `[text](path)` link, an `![](path)` embed, or a
+/// `[label]: path` definition that names a file in the vault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkdownLink {
+    /// One-based line of the note.
+    pub line: u32,
+    /// Bytes of the path inside the line, without `<>` and without `#heading`.
+    pub span: LinkSpan,
+    /// The path with `%20` and the like decoded.
+    pub path: String,
+    /// Whether the destination is written inside `<` and `>`.
+    pub bracketed: bool,
+}
+
+/// Lists the Markdown links to vault files in `source`, skipping frontmatter,
+/// code, and web addresses.
+#[must_use]
+pub fn markdown_links(source: &str) -> Vec<MarkdownLink> {
+    let split = split_document(source);
+    let mut links = Vec::new();
+    let mut fence: Option<Fence> = None;
+    for (index, line) in source.split('\n').enumerate() {
+        let number = u32::try_from(index).map_or(u32::MAX, |index| index.saturating_add(1));
+        if number < split.body_first_line {
+            continue;
+        }
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if let Some(open) = fence {
+            if closes_fence(line, open) {
+                fence = None;
+            }
+            continue;
+        }
+        fence = fence_start(line);
+        if fence.is_some() || !line.contains(']') {
+            continue;
+        }
+        let masked = mask_inline_code(line);
+        let definition = masked
+            .trim_start()
+            .starts_with('[')
+            .then(|| masked.find("]:"))
+            .flatten();
+        let starts = masked
+            .match_indices("](")
+            .map(|(at, _)| at)
+            .chain(definition)
+            .map(|at| at.saturating_add(2));
+        for start in starts {
+            if let Some((span, bracketed)) = destination(&masked, start)
+                && let Some(raw) = line.get(span.start..span.end)
+                && !raw.is_empty()
+                && !raw.contains("://")
+                && !raw.starts_with("mailto:")
+            {
+                links.push(MarkdownLink {
+                    line: number,
+                    path: crate::attachments::percent_decode(raw),
+                    span,
+                    bracketed,
+                });
+            }
+        }
+    }
+    links.sort_by_key(|link| (link.line, link.span.start));
+    links
+}
+
+/// The distinct paths [`markdown_links`] finds.
+fn file_links(source: &str) -> Vec<String> {
+    if !source.contains("](") && !source.contains("]:") {
+        return Vec::new();
+    }
+    let mut seen = BTreeSet::new();
+    markdown_links(source)
+        .into_iter()
+        .map(|link| link.path)
+        .filter(|path| seen.insert(path.clone()))
+        .collect()
+}
+
+/// Finds the path of the link destination that begins at byte `start`.
+fn destination(line: &str, start: usize) -> Option<(LinkSpan, bool)> {
+    let rest = line.get(start..)?;
+    let start = start.saturating_add(rest.len().saturating_sub(rest.trim_start().len()));
+    let rest = rest.trim_start();
+    if let Some(inner) = rest.strip_prefix('<') {
+        let inner = inner.get(..inner.find('>')?)?;
+        let start = start.saturating_add(1);
+        let end = start.saturating_add(inner.find('#').unwrap_or(inner.len()));
+        return Some((LinkSpan { start, end }, true));
+    }
+    let mut depth = 0_usize;
+    let mut length = rest.len();
+    for (at, character) in rest.char_indices() {
+        match character {
+            '(' => depth = depth.saturating_add(1),
+            ')' if depth > 0 => depth = depth.saturating_sub(1),
+            ')' | ' ' | '\t' => {
+                length = at;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let raw = rest.get(..length)?;
+    let end = start.saturating_add(raw.find('#').unwrap_or(raw.len()));
+    Some((LinkSpan { start, end }, false))
 }
 
 /// Detects the opening line of a fenced code block.

@@ -1378,3 +1378,55 @@ fn accent_color_overrides_active_theme_and_resets_cleanly() {
     let nord_default = Theme::from_definition(session.theme());
     assert_eq!(nord_default.accent, parse_color("#88C0D0").unwrap());
 }
+
+#[test]
+fn renames_update_markdown_links_and_links_through_a_folder() {
+    let (memory, mut session) = super::test_support::session_with(
+        &[
+            ("Old/Note.md", "[[Old/Peer]]\n"),
+            ("Old/Peer.md", "# Peer\n"),
+            ("src.md", "[n](Old/Note.md) [[Old/Peer|p]] [[Peer]]\n"),
+        ],
+        VaultSettings::default(),
+    );
+    session.rename_folder("Old", "New").expect("folder rename");
+    assert_eq!(
+        memory.note("src.md").as_deref(),
+        Some("[n](New/Note.md) [[New/Peer|p]] [[Peer]]\n")
+    );
+    assert_eq!(
+        memory.note("New/Note.md").as_deref(),
+        Some("[[New/Peer]]\n")
+    );
+
+    let note = NoteId::new("New/Note.md").unwrap();
+    session
+        .rename_note(&note, NotePath::parse("New/Other.md").unwrap())
+        .expect("note rename");
+    assert_eq!(
+        memory.note("src.md").as_deref(),
+        Some("[n](New/Other.md) [[New/Peer|p]] [[Peer]]\n")
+    );
+    let source = NoteId::new("src.md").unwrap();
+    assert_eq!(
+        session.index().and_then(|index| index.content(&source)),
+        memory.note("src.md").as_deref()
+    );
+}
+
+/// The rename would overwrite text the user has not saved.
+#[test]
+fn a_folder_rename_stops_at_an_unsaved_note_that_links_into_it() {
+    let (memory, mut session) = super::test_support::session_with(
+        &[("Old/Note.md", ""), ("src.md", "[[Old/Note]]\n")],
+        VaultSettings::default(),
+    );
+    let source = NoteId::new("src.md").unwrap();
+    session.open_note(source.clone()).unwrap();
+    assert!(session.set_note_content(&source, "[[Old/Note]] draft".to_owned()));
+    assert!(matches!(
+        session.rename_folder("Old", "New"),
+        Err(SessionError::DirtyRename(ref note)) if *note == source
+    ));
+    assert_eq!(memory.renamed_folders(), []);
+}

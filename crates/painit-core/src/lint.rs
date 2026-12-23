@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 use serde_yaml_ng::Value;
 
+use crate::composer::properties;
 use crate::frontmatter::split_document;
 
 /// One formatting or lint rule.
@@ -156,6 +157,39 @@ struct PreparedLine {
     verbatim: bool,
 }
 
+impl PreparedLine {
+    fn verbatim(line: &str) -> Self {
+        Self {
+            text: line.to_owned(),
+            blank: false,
+            heading: false,
+            verbatim: true,
+        }
+    }
+}
+
+/// Text that ends the block `line` opens, when that block is not Markdown:
+/// display math, an HTML comment, or an element that keeps its whitespace.
+fn verbatim_block(line: &str) -> Option<&'static str> {
+    let outside_code: String = line.split('`').step_by(2).collect();
+    if outside_code.matches("$$").count() % 2 == 1 {
+        return Some("$$");
+    }
+    let lower = outside_code.to_ascii_lowercase();
+    [
+        ("<!--", "-->"),
+        ("<pre", "</pre"),
+        ("<script", "</script"),
+        ("<style", "</style"),
+        ("<textarea", "</textarea"),
+    ]
+    .into_iter()
+    .find_map(|(open, close)| {
+        let rest = lower.trim_start().strip_prefix(open)?;
+        (!rest.contains(close)).then_some(close)
+    })
+}
+
 /// Formats the Markdown body below any frontmatter.
 fn format_body(
     body: &str,
@@ -201,93 +235,58 @@ fn prepare_body(
     issues: &mut Vec<LintIssue>,
 ) -> Vec<PreparedLine> {
     let mut out = Vec::new();
-    let mut fence: Option<(u8, usize)> = None;
+    let mut fence: Option<Fence> = None;
+    let mut block: Option<&'static str> = None;
+    let mut place = Place::TopLevel;
     let mut indented_code = false;
     let mut previous_blank_or_start = true;
-    for (index, raw) in body.split('\n').enumerate() {
+    let mut lines = body.split('\n').enumerate().peekable();
+    while let Some((index, raw)) = lines.next() {
         let line_number = first_line.saturating_add(u32::try_from(index).unwrap_or(u32::MAX));
         let line = raw.strip_suffix('\r').unwrap_or(raw);
-        if let Some((marker, length)) = fence {
-            out.push(PreparedLine {
-                text: line.to_owned(),
-                blank: false,
-                heading: false,
-                verbatim: true,
-            });
-            if is_closing_fence(line, marker, length) {
+        if let Some(open) = fence {
+            out.push(PreparedLine::verbatim(line));
+            if open.closed_by(line) {
                 fence = None;
             }
             previous_blank_or_start = false;
             continue;
         }
-        if let Some((marker, length)) = opening_fence(line) {
-            fence = Some((marker, length));
-            out.push(PreparedLine {
-                text: line.to_owned(),
-                blank: false,
-                heading: false,
-                verbatim: true,
-            });
+        if let Some(end) = block {
+            out.push(PreparedLine::verbatim(line));
+            if line.to_ascii_lowercase().contains(end) {
+                block = None;
+            }
+            previous_blank_or_start = false;
+            continue;
+        }
+        if normalize_list_item(line).is_some() {
+            place = Place::List;
+        } else if previous_blank_or_start && !line.starts_with([' ', '\t']) && !line.is_empty() {
+            place = Place::TopLevel;
+        }
+        fence = Fence::opened_by(line, place);
+        block = verbatim_block(line);
+        if fence.is_some() || block.is_some() {
+            out.push(PreparedLine::verbatim(line));
             previous_blank_or_start = false;
             continue;
         }
         if indented_code {
             if line.trim().is_empty() || is_indented_code_line(line) {
-                out.push(PreparedLine {
-                    text: line.to_owned(),
-                    blank: false,
-                    heading: false,
-                    verbatim: true,
-                });
+                out.push(PreparedLine::verbatim(line));
                 continue;
             }
             indented_code = false;
         }
         if previous_blank_or_start && is_indented_code_line(line) {
             indented_code = true;
-            out.push(PreparedLine {
-                text: line.to_owned(),
-                blank: false,
-                heading: false,
-                verbatim: true,
-            });
+            out.push(PreparedLine::verbatim(line));
             previous_blank_or_start = false;
             continue;
         }
-        let mut text = line.to_owned();
-        if options.enabled(LintRule::TrailingWhitespace) {
-            let trimmed = trim_trailing(&text);
-            if trimmed != text {
-                issues.push(LintIssue {
-                    rule: LintRule::TrailingWhitespace,
-                    line: line_number,
-                    message: "removed trailing whitespace".to_owned(),
-                });
-                text = trimmed;
-            }
-        }
-        if options.enabled(LintRule::HeadingSpacing)
-            && let Some(normalized) = normalize_heading(&text)
-            && normalized != text
-        {
-            issues.push(LintIssue {
-                rule: LintRule::HeadingSpacing,
-                line: line_number,
-                message: "normalized heading spacing".to_owned(),
-            });
-            text = normalized;
-        }
-        if options.enabled(LintRule::ListMarker)
-            && let Some(normalized) = normalize_list_item(&text)
-            && normalized != text
-        {
-            issues.push(LintIssue {
-                rule: LintRule::ListMarker,
-                line: line_number,
-                message: "normalized list marker".to_owned(),
-            });
-            text = normalized;
-        }
+        let next = lines.peek().map(|(_, next)| *next);
+        let text = format_line(line, next, line_number, options, issues);
         out.push(PreparedLine {
             blank: text.trim().is_empty(),
             heading: heading_level(&text).is_some(),
@@ -297,6 +296,59 @@ fn prepare_body(
         previous_blank_or_start = out.last().is_some_and(|prepared| prepared.blank);
     }
     out
+}
+
+/// Applies the per-line rules to one line of prose. `next` is the line below.
+fn format_line(
+    line: &str,
+    next: Option<&str>,
+    line_number: u32,
+    options: &FormatOptions,
+    issues: &mut Vec<LintIssue>,
+) -> String {
+    let mut text = line.to_owned();
+    if options.enabled(LintRule::TrailingWhitespace) {
+        let trimmed = trim_trailing(&text);
+        if trimmed != text {
+            issues.push(LintIssue {
+                rule: LintRule::TrailingWhitespace,
+                line: line_number,
+                message: "removed trailing whitespace".to_owned(),
+            });
+            text = trimmed;
+        }
+    }
+    if options.enabled(LintRule::HeadingSpacing)
+        && let Some(normalized) = normalize_heading(&text)
+        && normalized != text
+    {
+        issues.push(LintIssue {
+            rule: LintRule::HeadingSpacing,
+            line: line_number,
+            message: "normalized heading spacing".to_owned(),
+        });
+        text = normalized;
+    }
+    if options.enabled(LintRule::ListMarker)
+        && let Some(mut normalized) = normalize_list_item(&text)
+        && {
+            // Two trailing spaces break the line only when text follows.
+            let continues = next
+                .is_some_and(|next| !next.trim().is_empty() && normalize_list_item(next).is_none());
+            if !continues {
+                normalized.truncate(normalized.trim_end().len());
+            }
+            normalized != text
+        }
+    {
+        issues.push(LintIssue {
+            rule: LintRule::ListMarker,
+            line: line_number,
+            message: "normalized list marker".to_owned(),
+        });
+        text = normalized;
+    }
+    text
 }
 
 /// Whether `line` begins an indented code block (four spaces or a tab).
@@ -462,6 +514,27 @@ fn strip_closing_hashes(text: &str) -> &str {
     text
 }
 
+/// Whether the text after a list marker is an indented code block.
+fn starts_with_code(after_marker: &str) -> bool {
+    after_marker.starts_with("     ") && !after_marker.trim().is_empty()
+}
+
+/// Whether a line is a horizontal rule such as `* * *`.
+fn is_thematic_break(line: &str) -> bool {
+    let mut marks = line.chars().filter(|character| !character.is_whitespace());
+    let Some(first @ ('-' | '*' | '_')) = marks.next() else {
+        return false;
+    };
+    let mut count = 1_usize;
+    for mark in marks {
+        if mark != first {
+            return false;
+        }
+        count = count.saturating_add(1);
+    }
+    count >= 3
+}
+
 /// Normalizes a bullet or ordered list marker when the line starts one.
 fn normalize_list_item(line: &str) -> Option<String> {
     let indent_len = line
@@ -469,7 +542,7 @@ fn normalize_list_item(line: &str) -> Option<String> {
         .saturating_sub(line.trim_start_matches([' ', '\t']).len());
     let indent = line.get(..indent_len)?;
     let trimmed = line.get(indent_len..)?;
-    if trimmed.starts_with('>') {
+    if trimmed.starts_with('>') || is_thematic_break(trimmed) {
         return None;
     }
     let first = trimmed.as_bytes().first().copied()?;
@@ -481,7 +554,10 @@ fn normalize_list_item(line: &str) -> Option<String> {
         if !rest.starts_with([' ', '\t']) {
             return None;
         }
-        let content = rest.trim();
+        if starts_with_code(rest) {
+            return None;
+        }
+        let content = rest.trim_start();
         return Some(if content.is_empty() {
             format!("{indent}-")
         } else {
@@ -497,10 +573,10 @@ fn normalize_list_item(line: &str) -> Option<String> {
         return None;
     }
     let rest = trimmed.get(digits.saturating_add(1)..)?;
-    if !rest.starts_with([' ', '\t']) {
+    if !rest.starts_with([' ', '\t']) || starts_with_code(rest) {
         return None;
     }
-    let content = rest.trim();
+    let content = rest.trim_start();
     let number = trimmed.get(..digits)?;
     Some(if content.is_empty() {
         format!("{indent}{number}.")
@@ -509,100 +585,159 @@ fn normalize_list_item(line: &str) -> Option<String> {
     })
 }
 
-/// Detects an opening fenced code block and returns its marker and length.
-fn opening_fence(line: &str) -> Option<(u8, usize)> {
-    let trimmed = strip_leading_spaces(line);
-    let bytes = trimmed.as_bytes();
-    let marker = *bytes.first()?;
-    if marker != b'`' && marker != b'~' {
-        return None;
-    }
-    let length = bytes.iter().take_while(|byte| **byte == marker).count();
-    if length < 3 {
-        return None;
-    }
-    let rest = trimmed.get(length..)?;
-    if marker == b'`' && rest.contains('`') {
-        return None;
-    }
-    Some((marker, length))
+/// An open fenced code block.
+#[derive(Debug, Clone, Copy)]
+struct Fence {
+    marker: u8,
+    length: usize,
+    place: Place,
 }
 
-/// Whether `line` closes a fence opened with `marker` repeated `length` times.
-fn is_closing_fence(line: &str, marker: u8, length: usize) -> bool {
-    let trimmed = strip_leading_spaces(line).trim_end();
-    let bytes = trimmed.as_bytes();
-    if bytes.first().copied() != Some(marker) {
-        return false;
+/// Where a line sits. Inside a list a fence may be indented as deep as its item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    TopLevel,
+    List,
+}
+
+impl Fence {
+    /// Returns the fence `line` opens, looking behind list markers too.
+    fn opened_by(line: &str, place: Place) -> Option<Self> {
+        let trimmed = if place == Place::List {
+            let mut rest = line.trim_start();
+            while let Some((marker, after)) = rest.split_once([' ', '\t'])
+                && is_list_marker(marker)
+            {
+                rest = after.trim_start();
+            }
+            rest
+        } else {
+            strip_leading_spaces(line)
+        };
+        let bytes = trimmed.as_bytes();
+        let marker = *bytes.first()?;
+        if marker != b'`' && marker != b'~' {
+            return None;
+        }
+        let length = bytes.iter().take_while(|byte| **byte == marker).count();
+        if length < 3 {
+            return None;
+        }
+        let rest = trimmed.get(length..)?;
+        if marker == b'`' && rest.contains('`') {
+            return None;
+        }
+        Some(Self {
+            marker,
+            length,
+            place,
+        })
     }
-    let run = bytes.iter().take_while(|byte| **byte == marker).count();
-    run >= length && run == bytes.len()
+
+    /// Whether `line` closes this fence.
+    fn closed_by(self, line: &str) -> bool {
+        let trimmed = if self.place == Place::List {
+            line.trim()
+        } else {
+            strip_leading_spaces(line).trim_end()
+        };
+        trimmed.len() >= self.length && trimmed.bytes().all(|byte| byte == self.marker)
+    }
+}
+
+/// Whether `text` is a bullet or a number that starts a list item.
+fn is_list_marker(text: &str) -> bool {
+    matches!(text, "-" | "*" | "+")
+        || text.strip_suffix(['.', ')']).is_some_and(|digits| {
+            !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+        })
 }
 
 /// Formats the YAML between the frontmatter delimiters.
+///
+/// Entries are moved and edited as text, so comments, quoting, and numbers
+/// such as `1.10` stay as the user wrote them.
 fn format_frontmatter(yaml: &str, options: &FormatOptions, issues: &mut Vec<LintIssue>) -> String {
-    let Ok(Value::Mapping(mapping)) = serde_yaml_ng::from_str::<Value>(yaml) else {
+    let Ok(before) = serde_yaml_ng::from_str::<Value>(yaml) else {
         return yaml.to_owned();
     };
-    let mut entries: Vec<(String, Value, Value)> = mapping
-        .into_iter()
-        .map(|(key, value)| (yaml_sort_key(&key), key, value))
-        .collect();
-    let mut changed = false;
-
-    if options.enabled(LintRule::FrontmatterOrder) {
-        let before: Vec<String> = entries.iter().map(|(key, _, _)| key.clone()).collect();
-        entries.sort_by(|left, right| left.0.cmp(&right.0));
-        let after: Vec<String> = entries.iter().map(|(key, _, _)| key.clone()).collect();
-        if before != after {
-            changed = true;
-            issues.push(LintIssue {
-                rule: LintRule::FrontmatterOrder,
-                line: 1,
-                message: "sorted frontmatter keys".to_owned(),
-            });
-        }
+    let sorted = options
+        .enabled(LintRule::FrontmatterOrder)
+        .then(|| sort_entries(yaml))
+        .flatten()
+        // Moving an entry can break what refers to it, such as an anchor.
+        .filter(|sorted| {
+            serde_yaml_ng::from_str::<Value>(sorted).is_ok_and(|after| after == before)
+        });
+    if sorted.is_some() {
+        issues.push(LintIssue {
+            rule: LintRule::FrontmatterOrder,
+            line: 1,
+            message: "sorted frontmatter keys".to_owned(),
+        });
     }
-
-    if options.enabled(LintRule::UpdatedTimestamp) && !options.today.is_empty() {
-        for (_, key, value) in &mut entries {
-            if key.as_str() == Some("updated") {
-                let target = Value::String(options.today.clone());
-                if *value != target {
-                    *value = target;
-                    changed = true;
-                    issues.push(LintIssue {
-                        rule: LintRule::UpdatedTimestamp,
-                        line: updated_line(yaml),
-                        message: format!("set updated to {}", options.today),
-                    });
-                }
-            }
-        }
+    let mut text = sorted.unwrap_or_else(|| yaml.to_owned());
+    if options.enabled(LintRule::UpdatedTimestamp)
+        && !options.today.is_empty()
+        && let Some(updated) = refresh_updated(&text, &options.today)
+    {
+        issues.push(LintIssue {
+            rule: LintRule::UpdatedTimestamp,
+            line: updated_line(yaml),
+            message: format!("set updated to {}", options.today),
+        });
+        text = updated;
     }
-
-    if !changed {
-        return yaml.to_owned();
-    }
-    let mut map = serde_yaml_ng::Mapping::new();
-    for (_, key, value) in entries {
-        map.insert(key, value);
-    }
-    serde_yaml_ng::to_string(&Value::Mapping(map)).map_or_else(
-        |_| yaml.to_owned(),
-        |mut rendered| {
-            if !rendered.ends_with('\n') {
-                rendered.push('\n');
-            }
-            rendered
-        },
-    )
+    text
 }
 
-/// Stable sort key for a frontmatter key value.
-fn yaml_sort_key(key: &Value) -> String {
-    key.as_str()
-        .map_or_else(|| format!("{key:?}"), ToOwned::to_owned)
+/// Sorts top-level entries by key. Comments and blank lines above an entry
+/// move with it. Returns `None` when the entries are already in order.
+fn sort_entries(yaml: &str) -> Option<String> {
+    let entries = properties::parse(yaml, 0..yaml.len(), 0..yaml.len()).entries;
+    if entries.is_sorted_by(|left, right| left.key <= right.key) {
+        return None;
+    }
+    let mut chunks = Vec::with_capacity(entries.len());
+    let mut start = 0;
+    for entry in &entries {
+        let rest = yaml.get(entry.span.end..)?;
+        let end = rest.find('\n').map_or(yaml.len(), |at| {
+            entry.span.end.saturating_add(at).saturating_add(1)
+        });
+        chunks.push((entry.key.as_str(), yaml.get(start..end)?));
+        start = end;
+    }
+    chunks.sort_by_key(|(key, _)| *key);
+    let mut out = String::with_capacity(yaml.len().saturating_add(1));
+    for (_, chunk) in chunks {
+        out.push_str(chunk);
+        if !chunk.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out.push_str(yaml.get(start..)?);
+    Some(out)
+}
+
+/// Writes `today` into an `updated` entry that holds a plain value. Returns
+/// `None` when there is none or it is already current.
+fn refresh_updated(yaml: &str, today: &str) -> Option<String> {
+    let parsed = properties::parse(yaml, 0..yaml.len(), 0..yaml.len());
+    let entry = parsed.get("updated")?;
+    match &entry.value {
+        properties::Value::Text(text) if text == today || text.contains('\n') => return None,
+        properties::Value::Text(_) | properties::Value::Empty | properties::Value::Number(_) => {}
+        _ => return None,
+    }
+    let written = yaml.get(entry.key_span.end..entry.span.end)?;
+    let comment = written.find(" #").and_then(|at| written.get(at..));
+    Some(format!(
+        "{}: {today}{}{}",
+        yaml.get(..entry.key_span.end)?,
+        comment.unwrap_or_default(),
+        yaml.get(entry.span.end..)?
+    ))
 }
 
 /// One-based note line an `updated:` key appears on.
@@ -747,5 +882,58 @@ mod tests {
         assert_eq!(first.text, second.text);
         assert!(!second.changed);
         assert!(second.issues.is_empty());
+    }
+
+    #[test]
+    fn text_that_is_not_markdown_stays_as_written() {
+        for source in [
+            "$$\na\n+ b\n#c\n$$\n",
+            "text $$x\n* y$$ end\n",
+            "a\n\n* * *\n\nb\n",
+            "- a\n\n  ```sh\n  * x\n  ```\n",
+            "1. a\n   - b\n\n     ```\n     * x\n     #   y\n     ```\n",
+            "- ```\n  * x\n  ```\n",
+            "-     code\n",
+            "<!--\n* x\n#  y\n-->\n",
+            "<pre>\n* x\n\n\n* y\n</pre>\n",
+            "- item  \n  next\n",
+        ] {
+            assert_eq!(format_markdown(source, &options("")).text, source);
+        }
+    }
+
+    /// Code spans and closed blocks must not switch the formatter off.
+    #[test]
+    fn formatting_continues_after_a_block_ends() {
+        for (source, formatted) in [
+            ("`$$`\n* a\n", "`$$`\n- a\n"),
+            ("$$x$$\n* a\n", "$$x$$\n- a\n"),
+            ("$$\n* x\n$$\n* a\n", "$$\n* x\n$$\n- a\n"),
+            ("<!-- c -->\n* a\n", "<!-- c -->\n- a\n"),
+            (
+                "- a\n  ```\n  * x\n  ```\n* b\n",
+                "- a\n  ```\n  * x\n  ```\n- b\n",
+            ),
+        ] {
+            assert_eq!(format_markdown(source, &options("")).text, formatted);
+        }
+    }
+
+    #[test]
+    fn frontmatter_keeps_comments_and_values_when_it_is_sorted() {
+        let source = "---\nversion: 1.10\n# about the title\ntitle: \"x\"\n\
+                      updated: 2025-01-01 # by painit\naliases: [a, 1.20]\n# end\n---\nb\n";
+        assert_eq!(
+            format_markdown(source, &options("2026-12-17")).text,
+            "---\naliases: [a, 1.20]\n# about the title\ntitle: \"x\"\n\
+             updated: 2026-12-17 # by painit\nversion: 1.10\n# end\n---\n\nb\n"
+        );
+    }
+
+    /// Sorting would put the alias before the anchor it needs.
+    #[test]
+    fn frontmatter_that_cannot_be_reordered_is_left_alone() {
+        let source = "---\nz: &x 1\na: *x\n---\n\nb\n";
+        assert_eq!(format_markdown(source, &options("")).text, source);
     }
 }

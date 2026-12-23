@@ -26,7 +26,7 @@ pub const INDEX_CACHE_MAGIC: [u8; 8] = *b"PNTIDX\0\0";
 pub const INDEX_CACHE_FORMAT_VERSION: u32 = 2;
 
 /// Parser and index schema version; bumped whenever note extraction changes.
-pub const INDEX_CACHE_PARSER_VERSION: u32 = 1;
+pub const INDEX_CACHE_PARSER_VERSION: u32 = 2;
 
 /// Hard upper bound on serialized cache size (512 MiB).
 pub const MAX_CACHE_BYTES: usize = 512 * 1024 * 1024;
@@ -150,6 +150,8 @@ pub struct CachedNote {
     pub headings: Vec<String>,
     /// Parsed outgoing links and embeds.
     pub links: Vec<WikiLink>,
+    /// Distinct paths named by Markdown links in the note.
+    pub file_links: Vec<String>,
 }
 
 impl CachedNote {
@@ -176,6 +178,7 @@ impl CachedNote {
                 .map(|heading| heading.text.clone())
                 .collect(),
             links: document.links.clone(),
+            file_links: document.file_links.clone(),
         }
     }
 }

@@ -395,7 +395,7 @@ fn names_attachment(url: &str) -> bool {
         .any(|allowed| extension.1.eq_ignore_ascii_case(allowed))
 }
 
-fn percent_decode(value: &str) -> String {
+pub(crate) fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0_usize;

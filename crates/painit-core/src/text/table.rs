@@ -418,9 +418,17 @@ pub fn table_at(text: &str, offset: usize) -> Option<TableAt> {
     let raw = raw_tables(text)
         .into_iter()
         .find(|table| table.span.start <= offset && offset <= table.span.end)?;
-    let columns = raw.alignments.len();
+    // A row may hold more cells than the header. The reading view hides them,
+    // but a table command must not delete them, so the table grows instead.
+    let columns = raw
+        .cells
+        .iter()
+        .map(Vec::len)
+        .fold(raw.alignments.len(), usize::max);
+    let mut alignments = raw.alignments;
+    alignments.resize(columns, Alignment::None);
     let mut table = Table {
-        alignments: raw.alignments,
+        alignments,
         rows: Vec::new(),
     };
     for cells in &raw.cells {
@@ -1139,5 +1147,12 @@ mod tests {
             cell_bounds(&at, 0, 0).map(|range| PADDED[range].to_owned()),
             Some("A".to_owned())
         );
+    }
+
+    #[test]
+    fn cells_beyond_the_header_are_kept() {
+        let source = "| a | b |\n| --- | --- |\n| 1 | 2 | done |\n";
+        let at = table_at(source, source.len() - 3).expect("a table");
+        assert!(at.table.render().contains("done"), "{}", at.table.render());
     }
 }

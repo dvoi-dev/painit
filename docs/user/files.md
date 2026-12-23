@@ -20,7 +20,13 @@ base files use the same `Untitled` numbering with `.canvas` and `.base`.
 Folder and file names follow Obsidian's rules: the characters
 `* " \ / < > : | ?` are rejected, as are control characters, names ending in
 a dot or space, and Windows reserved device names such as `CON` or `NUL`.
-Invalid names show an error instead of creating or renaming the file.
+Invalid names show an error instead of creating or renaming the file. A rename
+cannot add `#`, `^`, `[`, or `]`, because links could not reach such a note.
+
+Renaming or moving a note updates the wikilinks and Markdown links that lead to
+it, and its own relative links when it changes folder. Renaming a folder updates
+the links that name that folder. The rename stops before it changes anything
+when one of those notes has unsaved edits or changed on disk.
 
 ## Sorting and revealing
 
