@@ -63,9 +63,7 @@ impl Session {
         let path = self
             .note_path(note)
             .ok_or_else(|| SessionError::NoteNotFound(note.clone()))?;
-        let text = self
-            .note_content(note)
-            .unwrap_or_else(|| content.as_str());
+        let text = self.note_content(note).unwrap_or_else(|| content.as_str());
         self.snapshot_text(path, text)
     }
 

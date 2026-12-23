@@ -106,7 +106,7 @@ impl WorkspaceView {
                 let _modified = self.session.set_note_content(&note, text);
                 self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
                 self.sync_popouts_from_session(cx);
-                if self.save_all_dirty_notes(cx) {
+                if self.save_note_draft(&note, super::autosave::SaveTrigger::Requested, cx) {
                     self.status = format!("Changed {}", edit.note.as_str());
                 }
             }
