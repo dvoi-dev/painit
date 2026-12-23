@@ -67,14 +67,11 @@ pub fn depth_px(formula: &Formula, em: Pixels) -> Pixels {
     em_unit(em, formula.depth)
 }
 
-/// How many dashes fit into `total`. A formula sets its own width, so the
-/// count is bounded rather than drawing for as long as the note asks.
-fn dash_count(total: Pixels, step: Pixels) -> u16 {
-    const MAX_DASHES: f32 = 2_000.;
-    if step <= px(0.) {
-        return 0;
-    }
-    (total / step).ceil().clamp(0., MAX_DASHES) as u16
+/// Numbers the dashes that start within `total`. A formula sets its own width,
+/// so the count is bounded rather than drawing for as long as the note asks.
+fn dashes(total: Pixels, step: Pixels) -> impl Iterator<Item = u16> {
+    const MAX_DASHES: u16 = 2_000;
+    (0..MAX_DASHES).take_while(move |index| step > px(0.) && step * f32::from(*index) < total)
 }
 
 /// Paints `formula` with its baseline's left end at `baseline`, `em` pixels
@@ -138,7 +135,7 @@ pub fn paint(
                     let dash = em_unit(em, 0.12);
                     let gap = em_unit(em, 0.08);
                     let total = em_unit(em, *width);
-                    for index in 0..dash_count(total, dash + gap) {
+                    for index in dashes(total, dash + gap) {
                         let from = (dash + gap) * f32::from(index);
                         let to = (from + dash).min(total);
                         let mut p = at(*x, *y);
@@ -861,8 +858,8 @@ mod tests {
 
     #[test]
     fn a_dashed_line_draws_a_bounded_number_of_dashes() {
-        assert_eq!(dash_count(px(10.), px(2.)), 5);
-        assert_eq!(dash_count(px(1e12), px(2.)), 2_000);
-        assert_eq!(dash_count(px(10.), px(0.)), 0);
+        assert_eq!(dashes(px(10.), px(2.)).count(), 5);
+        assert_eq!(dashes(px(1e12), px(2.)).count(), 2_000);
+        assert_eq!(dashes(px(10.), px(0.)).count(), 0);
     }
 }

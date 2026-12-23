@@ -963,7 +963,7 @@ fn another_programs_clipboard_is_read_in_the_background(cx: &mut gpui::TestAppCo
     });
     cx.run_until_parked();
     editor.read_with(cx, |editor, _| {
-        assert_eq!(editor.content(), "start**bold**")
+        assert_eq!(editor.content(), "start**bold**");
     });
 
     // A paste that finishes after another note opened is dropped.

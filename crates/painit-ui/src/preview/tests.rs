@@ -811,13 +811,16 @@ fn hostile_nesting_is_cut_off_instead_of_overflowing_the_stack() {
     };
     let handler: LinkHandler = Rc::new(|_, _| {});
     let theme = Theme::default();
-    let tags: String = (0..2_000).map(|n| format!("<x{n}>")).collect();
-    let closers: String = (0..2_000).rev().map(|n| format!("</x{n}>")).collect();
+    let tags = (0..2_000).map(|n| format!("<x{n}>")).collect::<Vec<_>>();
+    let closers = (0..2_000)
+        .rev()
+        .map(|n| format!("</x{n}>"))
+        .collect::<Vec<_>>();
     for source in [
         nested("<div>", "</div>", 5_000),
         nested("<details>", "</details>", 5_000),
         nested("<b>", "</b>", 5_000),
-        format!("{tags}x{closers}"),
+        format!("{}x{}", tags.concat(), closers.concat()),
         format!("{} [!note] deep\n", ">".repeat(20_000)),
         "<table><tr><td colspan=\"1000000000000\" rowspan=\"1000000000000\">x</td></tr></table>"
             .to_owned(),

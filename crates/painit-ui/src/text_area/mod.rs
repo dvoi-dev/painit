@@ -2746,8 +2746,12 @@ impl TextArea {
     /// would stop the event loop that has to answer.
     pub fn paste_clipboard(&mut self, mode: PasteMode, cx: &mut Context<Self>) {
         let mut source = PasteSource::default();
-        let mut copied_here = false;
-        if let Some(item) = cx.read_from_clipboard() {
+        let item = cx.read_from_clipboard();
+        let copied_here = item
+            .as_ref()
+            .and_then(gpui::ClipboardItem::metadata)
+            .is_some_and(|metadata| metadata == OWN_CLIPBOARD_MARK);
+        if let Some(item) = item {
             for entry in item.entries() {
                 match entry {
                     gpui::ClipboardEntry::ExternalPaths(files) => {
@@ -2761,9 +2765,6 @@ impl TextArea {
                 }
             }
             source.text = item.text();
-            copied_here = item
-                .metadata()
-                .is_some_and(|metadata| metadata == OWN_CLIPBOARD_MARK);
         }
         let wants_native = self.buffer.mode == InputMode::MultiLine
             && !copied_here

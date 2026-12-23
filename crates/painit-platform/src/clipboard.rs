@@ -110,13 +110,13 @@ fn output_before(mut command: Command, deadline: Instant) -> Option<Vec<u8>> {
         let _ = sender.send(read);
     });
     let remaining = deadline.saturating_duration_since(Instant::now());
-    let bytes = match receiver.recv_timeout(remaining) {
-        Ok(Ok(bytes)) => Some(bytes),
-        Ok(Err(_)) | Err(_) => {
-            let _ = child.kill();
-            None
-        }
-    };
+    let bytes = receiver
+        .recv_timeout(remaining)
+        .ok()
+        .and_then(std::io::Result::ok);
+    if bytes.is_none() {
+        let _ = child.kill();
+    }
     // Reaps the tool either way, so no zombie is left behind.
     let status = child.wait().ok()?;
     bytes.filter(|bytes| status.success() && !bytes.is_empty())
