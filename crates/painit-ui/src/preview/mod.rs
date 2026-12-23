@@ -62,6 +62,12 @@ pub use parse::{parse_markdown, parse_note};
 pub(crate) fn split_table_row(line: &str) -> Vec<String> {
     parse::split_table_row(line)
 }
+
+/// Whether these two lines are the header and delimiter row of a pipe table.
+#[must_use]
+pub(crate) fn is_table_start(header: &str, delimiter: &str) -> bool {
+    parse::is_table_start(header, delimiter)
+}
 pub(crate) use render::{
     TableEditingRender, render_parsed_markdown_embedded,
     render_parsed_markdown_embedded_table_editing, render_parsed_markdown_embedded_with,

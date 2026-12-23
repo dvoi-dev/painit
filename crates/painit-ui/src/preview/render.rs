@@ -1143,7 +1143,7 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
     }
     if embed.image {
         if media::is_remote(target) {
-            return image_element(target.to_owned(), embed, body_size * 26.0);
+            return media_card("Image on the web", embed, ctx);
         }
         if let Some(resolver) = resolver {
             if let Some(path) = resolver
@@ -1264,6 +1264,24 @@ fn image_element(
         .rounded(px(RADIUS_S))
         .overflow_hidden()
         .child(image)
+        .into_any_element()
+}
+
+/// Stands in for an image on the web. Nothing is loaded from the network just
+/// because a note is shown; a click opens the address in the browser.
+fn remote_image(url: &str, label: &str, ctx: &RenderCtx<'_>) -> AnyElement {
+    let handler = Rc::clone(ctx.on_link);
+    let target = url.to_owned();
+    let text = if label.is_empty() { url } else { label };
+    div()
+        .id(ctx.ids.id("remote-image"))
+        .px(px(4.0))
+        .rounded(px(RADIUS_S))
+        .bg(ctx.theme.panel_alt)
+        .text_color(ctx.theme.primary)
+        .cursor_pointer()
+        .on_click(move |_event, _window, cx| handler(target.clone(), cx))
+        .child(SharedString::from(text.to_owned()))
         .into_any_element()
 }
 
@@ -1814,11 +1832,8 @@ fn render_inlines(
                 if embed.image {
                     let target = embed.target.split('#').next().unwrap_or(&embed.target);
                     if media::is_remote(target) {
-                        tokens.push(InlineToken::atomic(image_element(
-                            target.to_owned(),
-                            embed,
-                            body_size * 8.0,
-                        )));
+                        let label = embed.label.as_deref().unwrap_or_default();
+                        tokens.push(InlineToken::atomic(remote_image(target, label, ctx)));
                         continue;
                     }
                     if let Some(resolver) = resolver
@@ -1894,9 +1909,11 @@ fn render_inlines(
             InlineSpan::Image { src, alt, title } => {
                 let _ = title;
                 let target = src.split('#').next().unwrap_or(src);
-                let resolved: Option<gpui::ImageSource> = if media::is_remote(target) {
-                    Some(gpui::ImageSource::from(target.to_owned()))
-                } else if let Some(resolver) = resolver {
+                if media::is_remote(target) {
+                    tokens.push(InlineToken::atomic(remote_image(target, alt, ctx)));
+                    continue;
+                }
+                let resolved: Option<gpui::ImageSource> = if let Some(resolver) = resolver {
                     resolver
                         .resolve(target)
                         .and_then(|path| resolver.absolute(&path))

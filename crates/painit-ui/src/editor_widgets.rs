@@ -349,22 +349,13 @@ fn callout_end(lines: &[&str], start: usize) -> usize {
     end
 }
 
+/// Whether a table starts here, by the rule Reading view uses.
 fn is_table_start(lines: &[&str], index: usize) -> bool {
-    let header = lines.get(index).copied().unwrap_or_default();
-    let separator = lines.get(index.saturating_add(1)).copied();
-    header.contains('|')
-        && separator.is_some_and(|line| {
-            let cells: Vec<&str> = line.trim().trim_matches('|').split('|').collect();
-            !cells.is_empty()
-                && cells.iter().all(|cell| {
-                    let cell = cell.trim();
-                    !cell.is_empty()
-                        && cell
-                            .chars()
-                            .all(|ch| ch == '-' || ch == ':' || ch.is_whitespace())
-                        && cell.contains('-')
-                })
-        })
+    lines.get(index).is_some_and(|header| {
+        lines
+            .get(index.saturating_add(1))
+            .is_some_and(|delimiter| crate::preview::is_table_start(header, delimiter))
+    })
 }
 
 fn table_end(lines: &[&str], start: usize) -> usize {

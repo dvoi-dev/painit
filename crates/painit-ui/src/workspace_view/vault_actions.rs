@@ -454,6 +454,14 @@ impl WorkspaceView {
         )))
     }
 
+    /// Reads embedded notes and images again once a note or attachment changed.
+    pub(super) fn refresh_live_embeds(&mut self, cx: &mut Context<Self>) {
+        let key = super::IndexCacheKey::from_vault_key(self.session.cache_key());
+        if self.live_embeds_key.replace(key) != Some(key) {
+            self.refresh_embed_sources(cx);
+        }
+    }
+
     /// Rebuilds the vault embed resolver after vault files changed so new
     /// images and notes render in Live Preview and every open popout.
     pub(super) fn refresh_embed_sources(&mut self, cx: &mut Context<Self>) {

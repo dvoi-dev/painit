@@ -181,22 +181,7 @@ impl Session {
                     .map(NoteContent::as_str)
                     .or_else(|| loaded_bodies.get(note.path()).map(NoteContent::as_str))
                     .unwrap_or_default();
-                let frontmatter = painit_core::split_document(body)
-                    .frontmatter
-                    .map_or_else(painit_core::Frontmatter::default, |yaml| {
-                        painit_core::parse_yaml(yaml).unwrap_or_default()
-                    });
-                prepared.upsert(
-                    SearchDocument::new(
-                        note.id().clone(),
-                        note.title(),
-                        note.path().as_str(),
-                        body,
-                    )
-                    .with_aliases(note.aliases().to_vec())
-                    .with_tags(note.tags().iter().cloned())
-                    .with_frontmatter(frontmatter),
-                );
+                prepared.upsert(SearchDocument::for_note(note, body));
             }
             for attachment in context.index.attachments() {
                 if !attachment.ends_with(".canvas") {
