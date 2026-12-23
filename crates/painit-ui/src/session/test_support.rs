@@ -552,6 +552,12 @@ pub(crate) fn files_in(root: &Path) -> crate::vault_files::VaultFiles {
     crate::vault_files::VaultFiles::new(root.to_path_buf(), Arc::new(MemoryBackend::default()))
 }
 
+/// Lists `path` as an attachment of the open vault.
+pub(crate) fn add_attachment(session: &mut Session, path: &str) {
+    let context = session.vault.as_mut().unwrap();
+    assert!(context.index.insert_attachment(path));
+}
+
 /// Builds a session over `notes` with `settings`, indexing every note body.
 pub(crate) fn session_with(
     notes: &[(&str, &str)],

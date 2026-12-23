@@ -236,7 +236,7 @@ impl WorkspaceView {
                     .into_bytes(),
             ),
             ExternalKind::Bases => ("Untitled", "base", Vec::new()),
-            ExternalKind::Pdf => return,
+            ExternalKind::Pdf | ExternalKind::Unsupported => return,
         };
         let name = painit_core::paste::unique_name(stem, extension, |candidate| {
             self.vault_path_is_taken(&join_folder_child(&parent, candidate))

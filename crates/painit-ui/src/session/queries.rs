@@ -96,7 +96,9 @@ impl Session {
         let Some(context) = self.vault.as_ref() else {
             return Vec::new();
         };
-        let candidates: Vec<SwitcherCandidate> = context
+        // Excluded files come last, so they stay reachable without being in
+        // the way.
+        let (hidden, listed): (Vec<_>, Vec<_>) = context
             .index
             .notes()
             .flat_map(|note| {
@@ -110,7 +112,7 @@ impl Session {
                 );
                 rows
             })
-            .collect();
+            .partition(|candidate| self.is_excluded(&candidate.path));
         let mut seen = BTreeSet::new();
         let mut recent: Vec<String> = open
             .iter()
@@ -124,7 +126,11 @@ impl Session {
                 }
             }
         }
-        rank_switcher(&candidates, &recent, query, limit)
+        let mut rows = rank_switcher(&listed, &recent, query, limit);
+        if !hidden.is_empty() && rows.len() < limit {
+            rows.extend(rank_switcher(&hidden, &recent, query, limit - rows.len()));
+        }
+        rows
     }
 
     /// Runs a full-text query against the prepared [`SearchIndex`].
@@ -133,8 +139,18 @@ impl Session {
     /// keystrokes do not re-fold note bodies.
     #[must_use]
     pub fn search_full_text(&self, query: &FullTextQuery) -> Vec<SearchResult> {
-        self.full_text_index()
-            .map_or_else(Vec::new, |index| index.search(query))
+        let Some(index) = self.full_text_index() else {
+            return Vec::new();
+        };
+        if self.excluded_files().is_empty() {
+            return index.search(query);
+        }
+        let mut hits = index.search(&query.clone().with_limit(0));
+        hits.retain(|hit| !self.is_excluded(&hit.path));
+        if query.limit > 0 {
+            hits.truncate(query.limit);
+        }
+        hits
     }
 
     /// Returns the prepared full-text index, rebuilding it when stale.

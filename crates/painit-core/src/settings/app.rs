@@ -290,6 +290,25 @@ impl AppConfig {
         self.user_ignore_filters = Some((!filters.is_empty()).then_some(filters));
     }
 
+    /// Whether an Excluded files rule covers `path`: the file itself or a
+    /// folder above it. Regular expression rules (`/.../`) match nothing yet.
+    #[must_use]
+    pub fn excludes(&self, path: &str) -> bool {
+        self.ignore_filters().iter().any(|rule| {
+            let rule = rule.trim().trim_matches('/');
+            !rule.is_empty()
+                && path
+                    .strip_prefix(rule)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+    }
+
+    /// Whether renaming or moving a note rewrites the links to it.
+    #[must_use]
+    pub fn updates_links(&self) -> bool {
+        self.always_update_links.unwrap_or(true)
+    }
+
     /// What deleting a note or folder does, defaulting to the OS trash as
     /// Obsidian does when `trashOption` is missing or unknown.
     #[must_use]
@@ -388,6 +407,22 @@ mod tests {
         assert_eq!(none.trash(), TrashOption::None);
         let unknown: AppConfig = parse_config(r#"{"trashOption":"recycle"}"#).unwrap();
         assert_eq!(unknown.trash(), TrashOption::System);
+    }
+
+    #[test]
+    fn excluded_files_rules_cover_whole_folders_and_files() {
+        let mut config = AppConfig::default();
+        assert!(!config.excludes("a.md"));
+        config.set_ignore_filters(vec![
+            "Archive/".to_owned(),
+            "Notes/draft.md".to_owned(),
+            "/".to_owned(),
+        ]);
+        assert!(config.excludes("Archive/a.md"));
+        assert!(config.excludes("Archive/Old/a.md"));
+        assert!(config.excludes("Notes/draft.md"));
+        assert!(!config.excludes("Archives/a.md"));
+        assert!(!config.excludes("Notes/other.md"));
     }
 
     #[test]

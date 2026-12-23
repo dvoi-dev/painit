@@ -51,9 +51,9 @@ use crate::slash_popover::SlashPopover;
 use crate::suggest_popover::SuggestPopover;
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent, TextAreaHistory};
 use crate::theme::{
-    CONTENT_MAX_WIDTH, FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, HEADER_HEIGHT,
-    LINE_HEIGHT_NORMAL, RADIUS_L, RADIUS_M, RADIUS_S, RAIL_WIDTH, ROW_GAP, ROW_HEIGHT,
-    SIDEBAR_WIDTH, SUBHEADER_HEIGHT, TAB_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TREE_INDENT, Theme,
+    FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, HEADER_HEIGHT, LINE_HEIGHT_NORMAL, RADIUS_L,
+    RADIUS_M, RADIUS_S, RAIL_WIDTH, ROW_GAP, ROW_HEIGHT, SIDEBAR_WIDTH, SUBHEADER_HEIGHT,
+    TAB_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TREE_INDENT, Theme,
 };
 use crate::zoom;
 
@@ -95,6 +95,8 @@ mod window_commands;
 mod edit_tests;
 #[cfg(test)]
 mod save_tests;
+#[cfg(test)]
+mod settings_tests;
 #[cfg(test)]
 mod tests;
 
@@ -535,18 +537,18 @@ impl AppToggle {
             Self::AutoPairMarkdown => app.auto_pair_markdown.unwrap_or(true),
             Self::SmartIndentList => app.smart_indent_list.unwrap_or(true),
             Self::VimMode => app.vim_mode.unwrap_or(false),
-            Self::ShowInlineTitle => app.show_inline_title.unwrap_or(true),
+            Self::ShowInlineTitle => app.show_inline_title.unwrap_or(false),
             Self::ReadableLineLength => app.readable_line_length.unwrap_or(true),
-            Self::StrictLineBreaks => app.strict_line_breaks.unwrap_or(false),
+            Self::StrictLineBreaks => app.strict_line_breaks.unwrap_or(true),
             Self::FoldHeading => app.fold_heading.unwrap_or(true),
             Self::FoldIndent => app.fold_indent.unwrap_or(true),
             Self::ShowLineNumber => app.show_line_number.unwrap_or(false),
             Self::ShowIndentGuide => app.show_indent_guide.unwrap_or(true),
             Self::RightToLeft => app.right_to_left.unwrap_or(false),
             Self::LivePreview => app.live_preview.unwrap_or(true),
-            Self::FocusNewTab => app.focus_new_tab.unwrap_or(false),
+            Self::FocusNewTab => app.focus_new_tab.unwrap_or(true),
             Self::PromptDelete => app.prompt_delete.unwrap_or(true),
-            Self::AlwaysUpdateLinks => app.always_update_links.unwrap_or(true),
+            Self::AlwaysUpdateLinks => app.updates_links(),
             Self::UseMarkdownLinks => app.use_markdown_links.unwrap_or(false),
             Self::ShowUnsupportedFiles => app.show_unsupported_files.unwrap_or(false),
             Self::FormatOnSave => app.format_on_save.unwrap_or(false),
@@ -606,8 +608,8 @@ impl AppChoice {
         match self {
             Self::DefaultViewMode => &[("source", "Editing view"), ("preview", "Reading view")],
             Self::PropertiesInDocument => &[
-                ("visible", "Visible"),
                 ("hidden", "Hidden"),
+                ("visible", "Visible"),
                 ("source", "Source"),
             ],
             Self::NewFileLocation => &[
@@ -1318,6 +1320,7 @@ struct FileTreeCacheKey {
     index: IndexCacheKey,
     collapsed_version: u64,
     sort: FileSortOrder,
+    unsupported: OnOff,
 }
 
 #[derive(Debug, Default)]
@@ -1357,6 +1360,7 @@ struct SearchCacheKey {
     tag_filter: Option<String>,
     folder_filter: Option<String>,
     sort: SearchSortOrder,
+    excluded: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -1583,6 +1587,7 @@ struct PaneDocument {
 #[derive(Debug, Clone)]
 struct CachedPreview {
     revision: u64,
+    options: crate::preview::ReadingOptions,
     parsed: ParsedMarkdown,
 }
 
@@ -1856,6 +1861,7 @@ pub(crate) struct EditorOptions {
     pub(super) live_preview: bool,
     pub(super) folds: crate::editor_fold::FoldOptions,
     pub(super) auto_convert_html: bool,
+    pub(crate) reading: crate::preview::ReadingOptions,
 }
 
 impl Default for EditorOptions {
@@ -1868,6 +1874,7 @@ impl Default for EditorOptions {
             live_preview: false,
             folds: crate::editor_fold::FoldOptions::default(),
             auto_convert_html: true,
+            reading: crate::preview::ReadingOptions::default(),
         }
     }
 }
@@ -1887,6 +1894,7 @@ impl EditorOptions {
             live_preview: crate::editor_preview::EditorChrome::live_preview(app),
             folds: crate::editor_fold::FoldOptions::from_app(app),
             auto_convert_html: app.auto_convert_html.unwrap_or(true),
+            reading: crate::preview::ReadingOptions::from_app(app),
         }
     }
 

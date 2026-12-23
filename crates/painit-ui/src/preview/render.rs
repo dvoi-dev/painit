@@ -39,6 +39,7 @@ pub fn render_parsed_markdown_scaled(
         surface: SurfaceKind::Document,
         active_table: None,
         embedded: None,
+        options: parsed.options,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -66,6 +67,7 @@ pub fn render_parsed_markdown_with(
         surface: SurfaceKind::Document,
         active_table: None,
         embedded: None,
+        options: parsed.options,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -93,6 +95,7 @@ pub(crate) fn render_parsed_markdown_embedded(
         surface: SurfaceKind::Nested,
         active_table: None,
         embedded: None,
+        options: parsed.options,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -121,6 +124,7 @@ pub(crate) fn render_parsed_markdown_embedded_with(
         surface: SurfaceKind::Nested,
         active_table: None,
         embedded: None,
+        options: parsed.options,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -164,6 +168,7 @@ pub(crate) fn render_parsed_markdown_embedded_table_editing(
         surface: SurfaceKind::Nested,
         active_table: Some(editing),
         embedded: None,
+        options: parsed.options,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -199,6 +204,7 @@ pub fn render_hover_preview(
         surface: SurfaceKind::HoverCard,
         active_table: None,
         embedded: None,
+        options: parsed.options,
     };
     div()
         .flex()
@@ -309,6 +315,7 @@ struct RenderCtx<'a> {
     active_table: Option<&'a TableEditingRender>,
     /// Vault path of the embedded note being rendered.
     embedded: Option<&'a str>,
+    options: ReadingOptions,
 }
 
 impl RenderCtx<'_> {
@@ -431,8 +438,9 @@ fn render_blocks(blocks: &[MarkdownBlock], ctx: &RenderCtx<'_>) -> AnyElement {
             .items_center()
             .bg(theme.background)
             .child(
-                body.w_full()
-                    .max_w(px(CONTENT_MAX_WIDTH))
+                ctx.options
+                    .width
+                    .limit(body.w_full())
                     .px(px(24.0))
                     .py(px(16.0))
                     .gap(px(6.0))
@@ -1170,7 +1178,13 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
         ))
     {
         let text = resolver.read(&path).unwrap_or_default();
-        let parsed = parse_markdown(&text);
+        let parsed = parse_note(
+            &text,
+            ReadingOptions {
+                properties: PropertyDisplay::Hidden,
+                ..ctx.options
+            },
+        );
         let mut blocks = parsed.blocks.clone();
         if let Some((_, subpath)) = embed.target.split_once('#') {
             let section = subpath.trim().strip_prefix('^').map_or_else(
@@ -1915,7 +1929,7 @@ fn render_inlines(
                     ));
                 }
             }
-            InlineSpan::LineBreak => tokens.push(InlineToken::atomic(
+            InlineSpan::LineBreak => tokens.push(InlineToken::separate(
                 div().w_full().h(px(0.0)).into_any_element(),
             )),
             InlineSpan::FootnoteRef { number, .. } => tokens.push(InlineToken::atomic(
@@ -1992,6 +2006,15 @@ impl<T> InlineToken<T> {
             item,
             start: SpaceEdge::None,
             end: SpaceEdge::None,
+        }
+    }
+
+    /// Never shares a cluster, so a line break can span the whole line.
+    pub(super) const fn separate(item: T) -> Self {
+        Self {
+            item,
+            start: SpaceEdge::Space,
+            end: SpaceEdge::Space,
         }
     }
 

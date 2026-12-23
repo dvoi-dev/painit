@@ -21,6 +21,10 @@ Link settings in `.painit/app.json` decide how new links are written:
 `useMarkdownLinks`, `newLinkFormat` (`shortest`, `relative`, or `absolute`),
 and `alwaysUpdateLinks` (update links when a file is renamed).
 
+A line break inside a paragraph is shown as a space. With **Strict line
+breaks** off (`"strictLineBreaks": false`), Reading view starts a new line
+instead. Two spaces or a backslash at the end of a line always do.
+
 Bare `http://` and `https://` URLs and email addresses become links in
 rendered text without writing Markdown syntax around them.
 

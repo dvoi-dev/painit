@@ -273,6 +273,7 @@ fn cache_keys_invalidate_across_vault_index_plugin_and_filter_changes() {
             tag_filter: None,
             folder_filter: None,
             sort: super::search_actions::SearchSortOrder::FileNameAsc,
+            excluded: Vec::new(),
         },
         SearchCacheKey {
             index: IndexCacheKey::from_vault_key(base),
@@ -280,6 +281,7 @@ fn cache_keys_invalidate_across_vault_index_plugin_and_filter_changes() {
             tag_filter: Some("tag".to_owned()),
             folder_filter: None,
             sort: super::search_actions::SearchSortOrder::FileNameAsc,
+            excluded: Vec::new(),
         }
     );
 }
@@ -679,6 +681,7 @@ fn hierarchical_file_tree_builds_nested_folders_sorted_folders_first_and_respect
         },
         collapsed_version: 0,
         sort: super::helpers::FileSortOrder::NameAsc,
+        unsupported: super::OnOff::Off,
     };
     let key_b = FileTreeCacheKey {
         collapsed_version: 1,

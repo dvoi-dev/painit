@@ -3,6 +3,12 @@ use super::*;
 /// Parses a Markdown source string into a cacheable [`ParsedMarkdown`] AST.
 #[must_use]
 pub fn parse_markdown(source: &str) -> ParsedMarkdown {
+    parse_note(source, ReadingOptions::default())
+}
+
+/// Parses a note the way `options` asks for.
+#[must_use]
+pub fn parse_note(source: &str, options: ReadingOptions) -> ParsedMarkdown {
     let split = painit_core::split_document(source);
     let body = split.body;
     let line_base = usize::try_from(split.body_first_line)
@@ -13,14 +19,121 @@ pub fn parse_markdown(source: &str) -> ParsedMarkdown {
         .map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned())
         .collect();
     let lines = mask_comments(&raw);
-    let mut footnotes = Footnotes::default();
+    let mut footnotes = Footnotes {
+        line_breaks: options.line_breaks,
+        ..Footnotes::default()
+    };
     let blocks = parse_blocks(&lines, &mut footnotes, line_base);
     let mut blocks = blocks;
     append_footnotes(&mut blocks, footnotes, line_base);
+    if let Some(block) = property_block(source, split.frontmatter, options.properties) {
+        blocks.insert(0, block);
+    }
     ParsedMarkdown {
         blocks,
         folded_callouts: Arc::new(Mutex::new(HashSet::new())),
+        options,
     }
+}
+
+/// The frontmatter as a block above the note.
+fn property_block(
+    source: &str,
+    yaml: Option<&str>,
+    display: PropertyDisplay,
+) -> Option<MarkdownBlock> {
+    let yaml = yaml?;
+    match display {
+        PropertyDisplay::Hidden => None,
+        PropertyDisplay::Source => Some(MarkdownBlock::CodeBlock {
+            language: Some("yaml".to_owned()),
+            lines: yaml.lines().map(ToOwned::to_owned).collect(),
+        }),
+        PropertyDisplay::Table => {
+            let document = painit_core::Document::parse(source, "");
+            let cell = |text: &str| vec![InlineSpan::Text(text.to_owned())];
+            let rows: Vec<_> = crate::panes::property_rows(&document.frontmatter)
+                .into_iter()
+                .map(|row| {
+                    vec![
+                        cell(&row.key),
+                        parse_inlines_ctx(&row.value, &mut Footnotes::default()),
+                    ]
+                })
+                .collect();
+            (!rows.is_empty()).then(|| MarkdownBlock::Table {
+                header: vec![cell("Property"), cell("Value")],
+                alignments: vec![TableAlignment::None; 2],
+                rows,
+            })
+        }
+    }
+}
+
+/// Stands for a line break that is shown, in the joined text of a paragraph.
+const SHOWN_BREAK: char = '\u{2028}';
+
+/// Joins the lines of a paragraph. A line that ends in two spaces or a
+/// backslash always breaks.
+fn join_lines(lines: &[&str], breaks: LineBreaks) -> String {
+    let mut joined = String::new();
+    let last = lines.len().saturating_sub(1);
+    for (index, line) in lines.iter().enumerate() {
+        let text = line.trim();
+        if index == last {
+            joined.push_str(text);
+            break;
+        }
+        let slash = text.strip_suffix('\\').filter(|rest| !rest.ends_with('\\'));
+        joined.push_str(slash.unwrap_or(text));
+        let shown = breaks == LineBreaks::Keep || slash.is_some() || line.ends_with("  ");
+        joined.push(if shown { SHOWN_BREAK } else { ' ' });
+    }
+    joined
+}
+
+/// Turns the breaks inside styled text into spans of their own, and those
+/// inside anything else, such as a link, into spaces.
+fn resolve_breaks(spans: Vec<InlineSpan>) -> Vec<InlineSpan> {
+    fn split(out: &mut Vec<InlineSpan>, text: &str, span: impl Fn(String) -> InlineSpan) {
+        for (index, line) in text.split(SHOWN_BREAK).enumerate() {
+            if index > 0 {
+                out.push(InlineSpan::LineBreak);
+            }
+            if !line.is_empty() {
+                out.push(span(line.to_owned()));
+            }
+        }
+    }
+    let spaced = |text: String| text.replace(SHOWN_BREAK, " ");
+    let mut out = Vec::with_capacity(spans.len());
+    for span in spans {
+        match span {
+            InlineSpan::Bold(text) => split(&mut out, &text, InlineSpan::Bold),
+            InlineSpan::Italic(text) => split(&mut out, &text, InlineSpan::Italic),
+            InlineSpan::Strike(text) => split(&mut out, &text, InlineSpan::Strike),
+            InlineSpan::Highlight { text, color } => {
+                split(&mut out, &text, |text| InlineSpan::Highlight {
+                    text,
+                    color,
+                });
+            }
+            InlineSpan::Math { tex, display } => out.push(InlineSpan::Math {
+                tex: spaced(tex),
+                display,
+            }),
+            InlineSpan::Link { text, url } => out.push(InlineSpan::Link {
+                text: spaced(text),
+                url: spaced(url),
+            }),
+            InlineSpan::WikiLink { target, label } => out.push(InlineSpan::WikiLink {
+                target: spaced(target),
+                label: spaced(label),
+            }),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// Renders a pre-parsed [`ParsedMarkdown`] AST into a GPUI element.
@@ -36,6 +149,7 @@ struct Footnotes {
     callouts: usize,
     /// Containers around the text being parsed; see [`MAX_NESTING`].
     nesting: usize,
+    line_breaks: LineBreaks,
 }
 
 /// How deep HTML and callouts may nest. Parsing and rendering both recurse
@@ -782,11 +896,11 @@ fn parse_blocks(
                     index,
                 });
             } else {
-                let joined = quote_lines
+                let quoted: Vec<&str> = quote_lines
                     .iter()
-                    .map(|line| strip_quote_prefix(line).trim())
-                    .collect::<Vec<_>>()
-                    .join(" ");
+                    .map(|line| strip_quote_prefix(line))
+                    .collect();
+                let joined = join_lines(&quoted, footnotes.line_breaks);
                 blocks.push(MarkdownBlock::Blockquote {
                     inlines: parse_inlines_ctx(&joined, footnotes),
                 });
@@ -824,8 +938,8 @@ fn parse_blocks(
         }
 
         let mut paragraph_lines = Vec::new();
-        while let Some(next) = lines.get(index).map(String::as_str) {
-            let next = next.trim();
+        while let Some(line) = lines.get(index).map(String::as_str) {
+            let next = line.trim();
             if next.is_empty()
                 || fence_start(next).is_some()
                 || math_block(lines, index).is_some()
@@ -839,10 +953,10 @@ fn parse_blocks(
             {
                 break;
             }
-            paragraph_lines.push(next.to_owned());
+            paragraph_lines.push(line);
             index = index.saturating_add(1);
         }
-        let joined = paragraph_lines.join(" ");
+        let joined = join_lines(&paragraph_lines, footnotes.line_breaks);
         let (text, block_ref) = split_block_ref(&joined);
         let mut inlines = parse_inlines_ctx(&text, footnotes);
         if let Some(id) = block_ref {
@@ -1204,6 +1318,12 @@ fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
             continue;
         }
 
+        if rest.starts_with(SHOWN_BREAK) {
+            spans.push(InlineSpan::LineBreak);
+            cursor = cursor.saturating_add(SHOWN_BREAK.len_utf8());
+            continue;
+        }
+
         if rest.starts_with('<')
             && let Some((parsed, consumed)) = parse_html_inline(rest, footnotes)
         {
@@ -1432,14 +1552,14 @@ fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
         push_plain_span(&mut spans, rest.get(..literal_len).unwrap_or_default());
         cursor = cursor.saturating_add(literal_len);
     }
-    spans
+    resolve_breaks(spans)
 }
 
 fn next_special(text: &str) -> Option<usize> {
     let mut best = None;
     for needle in [
         "`", "![[", "[[", "**", "__", "~~", "==", "[^", "![", "[", "((", "#", "*", "_", "$", "<",
-        "\\",
+        "\\", "\u{2028}",
     ] {
         let mut from = 0;
         while let Some(found) = text.get(from..).and_then(|rest| rest.find(needle)) {
@@ -1729,7 +1849,7 @@ fn find_code_close(text: &str, run: usize) -> Option<usize> {
 }
 
 fn normalize_code_span(raw: &str) -> String {
-    let mut code = raw.replace('\n', " ");
+    let mut code = raw.replace(['\n', SHOWN_BREAK], " ");
     if code.starts_with(' ')
         && code.ends_with(' ')
         && code.len() >= 2

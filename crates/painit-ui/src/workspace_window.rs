@@ -23,13 +23,13 @@ use painit_core::{
 
 use crate::popout::{PopoutEditorConfig, PopoutSaveOutcome};
 use crate::preview::{
-    EmbedResolver, LinkHandler, ParsedMarkdown, parse_markdown, render_parsed_markdown_scaled,
+    EmbedResolver, LinkHandler, ParsedMarkdown, parse_note, render_parsed_markdown_scaled,
     render_parsed_markdown_with,
 };
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent, TextAreaHistory};
 use crate::theme::{
-    CONTENT_MAX_WIDTH, FONT_UI_SMALL, FONT_UI_SMALLER, HEADER_HEIGHT, LINE_HEIGHT_NORMAL, RADIUS_L,
-    RADIUS_M, RADIUS_S, TAB_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, Theme,
+    FONT_UI_SMALL, FONT_UI_SMALLER, HEADER_HEIGHT, LINE_HEIGHT_NORMAL, RADIUS_L, RADIUS_M,
+    RADIUS_S, TAB_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, Theme,
 };
 use crate::workspace_view::{
     ActualSize, CloseOverlay, CloseTab, CloseWorkspaceWindow, EditorOptions, NextTab, PaletteDown,
@@ -1560,7 +1560,8 @@ impl WorkspaceWindowView {
                     cached_note != note || cached_content != content
                 });
             if stale {
-                *cache = Some((note.clone(), content.to_owned(), parse_markdown(content)));
+                let parsed = parse_note(content, self.options.reading);
+                *cache = Some((note.clone(), content.to_owned(), parsed));
             }
         }
         let cache = self.preview_cache.borrow();
@@ -1892,9 +1893,10 @@ impl WorkspaceWindowView {
             .bg(theme.background)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_editor_click))
             .child(
-                div()
-                    .w_full()
-                    .max_w(px(CONTENT_MAX_WIDTH))
+                self.options
+                    .reading
+                    .width
+                    .limit(div().w_full())
                     .mx_auto()
                     .px(px(32.0))
                     .py(px(24.0))
@@ -1925,9 +1927,10 @@ impl WorkspaceWindowView {
             .overflow_y_scroll()
             .bg(theme.background)
             .child(
-                div()
-                    .w_full()
-                    .max_w(px(CONTENT_MAX_WIDTH))
+                self.options
+                    .reading
+                    .width
+                    .limit(div().w_full())
                     .mx_auto()
                     .px(px(32.0))
                     .py(px(24.0))
@@ -1950,9 +1953,10 @@ impl WorkspaceWindowView {
             .overflow_y_scroll()
             .bg(theme.background)
             .child(
-                div()
-                    .w_full()
-                    .max_w(px(CONTENT_MAX_WIDTH))
+                self.options
+                    .reading
+                    .width
+                    .limit(div().w_full())
                     .mx_auto()
                     .px(px(32.0))
                     .py(px(24.0))

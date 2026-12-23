@@ -55,7 +55,7 @@ pub mod render;
 #[cfg(test)]
 mod tests;
 
-pub use parse::parse_markdown;
+pub use parse::{parse_markdown, parse_note};
 
 /// Splits one pipe-table row into its cell texts, keeping escaped pipes.
 #[must_use]
@@ -147,6 +147,81 @@ pub trait EmbedResolver {
     }
 }
 
+/// How a single line break inside a paragraph is shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LineBreaks {
+    /// As a space, as standard Markdown does.
+    #[default]
+    Join,
+    /// As a new line.
+    Keep,
+}
+
+/// How the frontmatter appears at the top of a note in Reading view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PropertyDisplay {
+    /// Not at all.
+    #[default]
+    Hidden,
+    /// As a table of names and values.
+    Table,
+    /// As YAML.
+    Source,
+}
+
+/// How wide the text of a note may get.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PageWidth {
+    /// Limited to a comfortable line length.
+    #[default]
+    Readable,
+    /// As wide as the pane.
+    Full,
+}
+
+impl PageWidth {
+    /// Limits the width of `element`.
+    pub fn limit<E: Styled>(self, element: E) -> E {
+        match self {
+            Self::Readable => element.max_w(px(CONTENT_MAX_WIDTH)),
+            Self::Full => element,
+        }
+    }
+}
+
+/// The settings Reading view follows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReadingOptions {
+    /// Single line breaks.
+    pub line_breaks: LineBreaks,
+    /// Frontmatter.
+    pub properties: PropertyDisplay,
+    /// Text width.
+    pub width: PageWidth,
+}
+
+impl ReadingOptions {
+    /// Reads the options from `app.json`.
+    #[must_use]
+    pub fn from_app(app: &painit_core::settings::AppConfig) -> Self {
+        Self {
+            line_breaks: match app.strict_line_breaks {
+                Some(false) => LineBreaks::Keep,
+                Some(true) | None => LineBreaks::Join,
+            },
+            properties: match app.properties_in_document.as_deref() {
+                Some("visible") => PropertyDisplay::Table,
+                Some("source") => PropertyDisplay::Source,
+                _ => PropertyDisplay::Hidden,
+            },
+            width: match app.readable_line_length {
+                Some(false) => PageWidth::Full,
+                Some(true) | None => PageWidth::Readable,
+            },
+        }
+    }
+}
+
 /// UI-independent Markdown AST produced by [`parse_markdown`].
 #[derive(Debug, Clone, Default)]
 pub struct ParsedMarkdown {
@@ -156,6 +231,7 @@ pub struct ParsedMarkdown {
     /// Interior mutability keeps the state with the cached parse, so a fold
     /// survives a repaint but is discarded when the note is re-parsed.
     folded_callouts: Arc<Mutex<HashSet<usize>>>,
+    options: ReadingOptions,
 }
 
 impl ParsedMarkdown {

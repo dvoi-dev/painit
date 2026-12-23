@@ -318,9 +318,10 @@ Edits change only the affected YAML entry, keeping comments, ordering, and the
 rest of the block byte-for-byte. List items are separated by commas; quote an
 item that contains one (`"Doe, Jane", Bob`). Nested values can only be edited
 in the note's source. The **Properties in document** setting
-(`propertiesInDocument`: `visible`, `hidden`, or `source`) controls whether the
-block is shown in Reading view, and the **All properties** pane lists every
-property key across the vault with its type and note count.
+(`propertiesInDocument`) controls what Reading view shows above the note: a
+table (`visible`), the YAML (`source`), or nothing (`hidden`, the default). The
+**All properties** pane lists every property key across the vault with its type
+and note count.
 
 ## Saving and conflicts
 
