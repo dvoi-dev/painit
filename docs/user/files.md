@@ -26,7 +26,11 @@ cannot add `#`, `^`, `[`, or `]`, because links could not reach such a note.
 Renaming or moving a note updates the wikilinks and Markdown links that lead to
 it, and its own relative links when it changes folder. Renaming a folder updates
 the links that name that folder. The rename stops before it changes anything
-when one of those notes has unsaved edits or changed on disk.
+when one of those notes has unsaved edits or changed on disk. With **Always
+update links** off, a rename changes no links.
+
+**Show unsupported files** adds files painit cannot display to the file tree. A
+click opens them in the system's default app.
 
 ## Sorting and revealing
 

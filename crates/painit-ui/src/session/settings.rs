@@ -12,6 +12,20 @@ impl Session {
         self.vault.as_ref().map(|context| &context.settings)
     }
 
+    /// The Excluded files rules of the open vault.
+    #[must_use]
+    pub fn excluded_files(&self) -> &[String] {
+        self.vault_settings()
+            .map_or(&[], |settings| settings.app.ignore_filters())
+    }
+
+    /// Whether search, the graph, and unlinked mentions leave `path` out.
+    #[must_use]
+    pub fn is_excluded(&self, path: &str) -> bool {
+        self.vault_settings()
+            .is_some_and(|settings| settings.app.excludes(path))
+    }
+
     /// Returns the command registry built from the active vault's
     /// `.painit/hotkeys.json` and `core-plugins.json`.
     #[must_use]

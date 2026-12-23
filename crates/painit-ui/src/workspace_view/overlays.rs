@@ -1428,9 +1428,7 @@ impl WorkspaceView {
                 "Delete",
                 MenuItemTone::Danger,
                 cx.listener(move |this, _event, _window, cx| {
-                    this.overlay = Overlay::ConfirmDelete(delete.clone());
-                    this.pending_focus = Some(FocusTarget::Workspace);
-                    cx.notify();
+                    this.request_delete_note(&delete, cx);
                 }),
             ))
             .into_any_element()
@@ -1716,9 +1714,7 @@ impl WorkspaceView {
                     "Delete folder",
                     MenuItemTone::Danger,
                     cx.listener(move |this, _event, _window, cx| {
-                        this.overlay = Overlay::ConfirmDeleteFolder(delete_dir.clone());
-                        this.pending_focus = Some(FocusTarget::Workspace);
-                        cx.notify();
+                        this.request_delete_folder(&delete_dir, cx);
                     }),
                 ));
         } else {

@@ -1602,3 +1602,28 @@ fn composing_and_creating_never_overwrite_unseen_changes() {
     );
     assert_eq!(backend.note("new.md").as_deref(), Some("not indexed yet\n"));
 }
+
+#[test]
+fn renames_leave_links_alone_when_the_vault_says_so() {
+    let settings = VaultSettings {
+        app: painit_core::settings::AppConfig {
+            always_update_links: Some(false),
+            ..Default::default()
+        },
+        ..VaultSettings::default()
+    };
+    let (memory, mut session) = super::test_support::session_with(
+        &[
+            ("Old/Note.md", "# Note\n"),
+            ("src.md", "[n](Old/Note.md)\n"),
+        ],
+        settings,
+    );
+    session.rename_folder("Old", "New").expect("folder rename");
+    let note = NoteId::new("New/Note.md").unwrap();
+    session
+        .rename_note(&note, NotePath::parse("New/Other.md").unwrap())
+        .expect("note rename");
+    assert!(memory.note("New/Other.md").is_some());
+    assert_eq!(memory.note("src.md").as_deref(), Some("[n](Old/Note.md)\n"));
+}

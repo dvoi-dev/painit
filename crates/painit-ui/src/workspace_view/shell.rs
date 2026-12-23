@@ -785,12 +785,13 @@ impl WorkspaceView {
                         }),
                     )
                     .child(
-                        div()
-                            .w_full()
-                            .max_w(px(CONTENT_MAX_WIDTH))
+                        self.reading_options()
+                            .width
+                            .limit(div().w_full())
                             .mx_auto()
                             .px(px(32.0))
                             .py(px(24.0))
+                            .children(self.render_inline_title(&note, px(0.0), cx))
                             .child(self.editor.clone())
                             .child(self.render_document_backlinks(&note, cx)),
                     )
@@ -830,12 +831,13 @@ impl WorkspaceView {
                         }),
                     )
                     .child(
-                        div()
-                            .w_full()
-                            .max_w(px(CONTENT_MAX_WIDTH))
+                        self.reading_options()
+                            .width
+                            .limit(div().w_full())
                             .mx_auto()
                             .px(px(32.0))
                             .py(px(24.0))
+                            .children(self.render_inline_title(&note, px(24.0), cx))
                             .child(
                                 self.render_preview_markdown(parsed, &note, &theme, &on_link, cx),
                             )
@@ -944,16 +946,56 @@ impl WorkspaceView {
             .overflow_y_scroll()
             .bg(theme.background)
             .child(
-                div()
-                    .w_full()
-                    .max_w(px(CONTENT_MAX_WIDTH))
+                self.reading_options()
+                    .width
+                    .limit(div().w_full())
                     .mx_auto()
                     .px(px(24.0))
                     .py(px(16.0))
+                    .children(self.render_inline_title(tab.note(), px(24.0), cx))
                     .child(self.render_preview_markdown(parsed, tab.note(), &theme, &on_link, cx))
                     .child(self.render_document_backlinks(tab.note(), cx)),
             )
             .into_any_element()
+    }
+
+    /// The file name above the text, `inset` as far as the text is. A click
+    /// renames the note.
+    fn render_inline_title(
+        &self,
+        note: &NoteId,
+        inset: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.app_setting(AppToggle::ShowInlineTitle) {
+            return None;
+        }
+        let title = self.session.note_path(note)?.file_stem().to_owned();
+        let target = note.clone();
+        let (size, weight, _) = crate::theme::heading_style_scaled(1, self.text_scale);
+        Some(
+            div()
+                .id(SharedString::from(format!(
+                    "inline-title-{}",
+                    note.as_str()
+                )))
+                .w_full()
+                .px(inset)
+                .pb(px(12.0))
+                .cursor_pointer()
+                .text_size(px(size))
+                .font_weight(weight)
+                .text_color(self.theme.foreground)
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.start_inline_rename_note(
+                        target.clone(),
+                        InlineRenameLocation::PaneHeader,
+                        cx,
+                    );
+                }))
+                .child(title)
+                .into_any_element(),
+        )
     }
 
     pub(super) fn render_preview_markdown(

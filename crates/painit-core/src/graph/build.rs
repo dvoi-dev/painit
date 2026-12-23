@@ -145,6 +145,15 @@ pub struct GraphSource {
 }
 
 impl GraphSource {
+    /// Drops every file `excluded` names, and the links to it.
+    pub fn exclude(&mut self, excluded: impl Fn(&str) -> bool) {
+        self.notes.retain(|note| !excluded(&note.path));
+        self.attachments.retain(|path| !excluded(path));
+        for note in &mut self.notes {
+            note.links.retain(|path| !excluded(path));
+        }
+    }
+
     /// Captures the graph-relevant parts of `index`.
     #[must_use]
     pub fn capture(index: &VaultIndex) -> Self {
@@ -635,6 +644,22 @@ mod tests {
 
     fn node_labels(graph: &Graph) -> Vec<&str> {
         graph.nodes.iter().map(|node| node.label.as_str()).collect()
+    }
+
+    #[test]
+    fn excluded_files_and_links_to_them_are_left_out() {
+        let mut source = super::GraphSource::capture(&vault());
+        source.exclude(|path| path == "Alpha.md" || path == "pic.png");
+        let graph = super::build_source(
+            &source,
+            &GraphConfig::default(),
+            None,
+            LocalOptions::default(),
+        );
+        let labels = node_labels(&graph);
+        assert!(!labels.contains(&"Alpha") && !labels.contains(&"pic.png"));
+        assert!(labels.contains(&"Beta") && labels.contains(&"Gamma"));
+        assert_eq!(graph.edges.len(), 0);
     }
 
     #[test]

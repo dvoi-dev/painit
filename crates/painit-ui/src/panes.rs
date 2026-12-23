@@ -277,6 +277,23 @@ pub struct MentionSection {
     pub capped: bool,
 }
 
+impl MentionSection {
+    /// Drops the mentions in notes `excluded` names.
+    #[must_use]
+    pub fn without(mut self, excluded: impl Fn(&NoteId) -> bool) -> Self {
+        let mut dropped = 0;
+        self.groups.retain(|group| {
+            let keep = !excluded(&group.note);
+            if !keep {
+                dropped += group.matches.len();
+            }
+            keep
+        });
+        self.count = self.count.saturating_sub(dropped);
+        self
+    }
+}
+
 /// Finds unlinked mentions of `target` in every other note.
 #[must_use]
 pub fn unlinked_incoming(index: &VaultIndex, target: &NoteId) -> MentionSection {

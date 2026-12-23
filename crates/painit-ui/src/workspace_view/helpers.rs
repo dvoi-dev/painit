@@ -356,6 +356,8 @@ pub(super) enum ExternalKind {
     Canvas,
     Bases,
     Pdf,
+    /// painit cannot show it, but the system may.
+    Unsupported,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

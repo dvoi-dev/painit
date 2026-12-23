@@ -348,6 +348,7 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
+        let behind = self.tab_to_return_to(target);
         let target = self.effective_open_target(target);
         let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf) else {
             self.status = "Open a vault first".to_owned();
@@ -482,14 +483,17 @@ impl WorkspaceView {
                     view.update(cx, |view, cx| view.goto_page(page, cx));
                 }
             }
+            ExternalKind::Unsupported => {}
         }
+        self.return_to_tab(behind, tab);
         self.file_selection = Some(note.clone());
         self.overlay = Overlay::None;
-        self.pending_focus = Some(FocusTarget::External);
+        self.pending_focus = Some(self.note_focus_target());
         self.status = match kind {
             ExternalKind::Canvas => "Canvas opened".to_owned(),
             ExternalKind::Bases => "Base opened".to_owned(),
             ExternalKind::Pdf => "PDF opened".to_owned(),
+            ExternalKind::Unsupported => String::new(),
         };
         cx.notify();
     }

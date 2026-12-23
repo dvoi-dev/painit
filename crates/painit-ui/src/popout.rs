@@ -19,8 +19,7 @@ use painit_core::NoteId;
 use crate::preview::EmbedResolver;
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
 use crate::theme::{
-    CONTENT_MAX_WIDTH, FONT_UI_SMALL, FONT_UI_SMALLER, LINE_HEIGHT_NORMAL, RADIUS_L, RADIUS_S,
-    TAB_HEIGHT, Theme,
+    FONT_UI_SMALL, FONT_UI_SMALLER, LINE_HEIGHT_NORMAL, RADIUS_L, RADIUS_S, TAB_HEIGHT, Theme,
 };
 use crate::workspace_view::{
     ActualSize, CloseTab, EditorCommandAction, EditorOptions, SaveNote, ToggleAlwaysOnTop,
@@ -288,6 +287,7 @@ pub struct PopoutView {
     editor: Entity<TextArea>,
     model: PopoutModel,
     theme: Theme,
+    width: crate::preview::PageWidth,
     editor_generation: u64,
     window_title: String,
     _subscription: Subscription,
@@ -334,6 +334,7 @@ impl PopoutView {
         let theme = config.theme;
         let base = config.base_font_size;
         let options = config.options.clone();
+        let width = options.reading.width;
         let embed_source = config.embed_source.clone();
         let clipboard = config.clipboard.clone();
         let initial_content = content.clone();
@@ -360,6 +361,7 @@ impl PopoutView {
             editor,
             model: PopoutModel::new(note, title, content, PopoutDirty::from(dirty)),
             theme,
+            width,
             editor_generation: 1,
             window_title: String::new(),
             _subscription: subscription,
@@ -391,6 +393,7 @@ impl PopoutView {
         let embed_source = config.embed_source;
         let clipboard = config.clipboard;
         self.theme = theme;
+        self.width = options.reading.width;
         self.editor.update(cx, |area, cx| {
             area.set_colors(colors, cx);
             area.set_theme(theme, cx);
@@ -1086,9 +1089,8 @@ impl gpui::Render for PopoutView {
                     .track_scroll(&scroll)
                     .bg(theme.background)
                     .child(
-                        div()
-                            .w_full()
-                            .max_w(px(CONTENT_MAX_WIDTH))
+                        self.width
+                            .limit(div().w_full())
                             .mx_auto()
                             .px(px(32.0))
                             .py(px(24.0))

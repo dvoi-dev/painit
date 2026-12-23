@@ -1,9 +1,9 @@
 use super::autosave::SaveTrigger;
 use super::{
-    ClosedTabKind, ConflictKind, ConflictNotice, ConflictResolution, Context, EditorSyncMode,
-    FocusTarget, NoteId, NotePath, OpenTarget, Overlay, PaneId, SaveMode, SaveOutcome, Tab, TabId,
-    TextArea, UnsavedAction, ViewMode, WorkspaceView, is_graph_view_note, remap_folder_entry,
-    remap_folder_note_id, remap_note_map, with_toggled_task,
+    AppToggle, ClosedTabKind, ConflictKind, ConflictNotice, ConflictResolution, Context,
+    EditorSyncMode, FocusTarget, NoteId, NotePath, OpenTarget, Overlay, PaneId, SaveMode,
+    SaveOutcome, Tab, TabId, TextArea, UnsavedAction, ViewMode, WorkspaceView, is_graph_view_note,
+    remap_folder_entry, remap_folder_note_id, remap_note_map, with_toggled_task,
 };
 use crate::popout::PopoutSaveOutcome;
 use crate::text_area::UpdateScope;
@@ -26,6 +26,7 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
+        let behind = self.tab_to_return_to(target);
         let target = self.effective_open_target(target);
         self.commit_active_preedit(cx);
         let selection = note.clone();
@@ -36,6 +37,7 @@ impl WorkspaceView {
         match opened {
             Ok(tab) => {
                 self.apply_default_view(tab);
+                self.return_to_tab(behind, tab);
                 self.file_selection = Some(selection);
                 self.overlay = Overlay::None;
                 self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
@@ -49,6 +51,22 @@ impl WorkspaceView {
         }
         self.sync_popouts_from_session(cx);
         cx.notify();
+    }
+
+    /// The tab to show again after opening a new one in the background.
+    pub(super) fn tab_to_return_to(&self, target: OpenTarget) -> Option<TabId> {
+        if target != OpenTarget::NewTab || self.app_setting(AppToggle::FocusNewTab) {
+            return None;
+        }
+        self.session.workspace().focused_tab().map(Tab::id)
+    }
+
+    pub(super) fn return_to_tab(&mut self, previous: Option<TabId>, opened: TabId) {
+        if let Some(previous) = previous.filter(|tab| *tab != opened)
+            && let Err(error) = self.session.workspace_mut().activate_tab(previous)
+        {
+            self.status = error.to_string();
+        }
     }
 
     /// Pinned active tabs stay fixed, so a normal open falls back to a new tab.
@@ -674,6 +692,30 @@ impl WorkspaceView {
             Err(error) => self.status = error.to_string(),
         }
         cx.notify();
+    }
+
+    /// Deletes a note, after asking when the vault wants that.
+    pub(super) fn request_delete_note(&mut self, note: &NoteId, cx: &mut Context<Self>) {
+        if self.app_setting(AppToggle::PromptDelete) {
+            self.overlay = Overlay::ConfirmDelete(note.clone());
+            self.pending_focus = Some(FocusTarget::Workspace);
+            cx.notify();
+        } else {
+            self.overlay = Overlay::None;
+            self.delete_note(note, cx);
+        }
+    }
+
+    /// Deletes a folder, after asking when the vault wants that.
+    pub(super) fn request_delete_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
+        if self.app_setting(AppToggle::PromptDelete) {
+            self.overlay = Overlay::ConfirmDeleteFolder(folder.to_owned());
+            self.pending_focus = Some(FocusTarget::Workspace);
+            cx.notify();
+        } else {
+            self.overlay = Overlay::None;
+            self.delete_folder(folder, cx);
+        }
     }
 
     pub(super) fn delete_note(&mut self, note: &NoteId, cx: &mut Context<Self>) {
