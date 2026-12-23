@@ -2,11 +2,12 @@
 
 ## Supported Versions
 
-`painit` has no release yet. Only the latest state of the `main` branch is actively maintained for security fixes.
+`painit` is pre-1.0 and has no long-term support branches. Security fixes land on `main` and ship in the next release; only the latest tagged release and the latest state of `main` are supported.
 
 | Version / Branch | Supported |
 | --- | --- |
-| `main` (pre-release) | Yes |
+| `main` | Yes |
+| Latest tagged release | Yes |
 | Older commits / tags | No |
 
 ## Reporting a Vulnerability
@@ -35,4 +36,4 @@ We aim to handle security reports on a best-effort basis with the following targ
 
 ## Supply Chain
 
-CI runs `cargo-deny` with [deny.toml](deny.toml) and a RustSec audit of `Cargo.lock` on every PR. The rules for dependencies and `unsafe` code are in the [Engineering Standards](docs/rules/engineering-standards.md).
+CI runs `cargo-deny` with [deny.toml](deny.toml) and a RustSec audit of `Cargo.lock` on every ready pull request. The rules for dependencies and `unsafe` code are in the [Engineering Standards](docs/rules/engineering-standards.md).

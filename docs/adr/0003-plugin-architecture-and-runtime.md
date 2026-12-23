@@ -19,7 +19,7 @@ Because plugin boundaries affect `painit-core` trait ports, `painit-ui` declarat
 2. **Fault isolation & security:** A misbehaving or panicking plugin must never crash `painit` or access files/network outside user-approved capabilities.
 3. **Cross-platform portability & ABI stability:** Plugins installed in a vault (`.painit/plugins/`) or user directory should work cleanly across Linux (Wayland/X11), Windows, and macOS without breaking on every Rust compiler or `painit` patch release.
 4. **GUI-framework independence:** Plugins must not link directly against the internal widget types of whichever framework is selected in [ADR-0002](0002-desktop-gui-framework-selection.md); instead, plugins emit host-controlled declarative UI primitives and handle typed UI events.
-5. **Ergonomics & future first-party validation:** Must support non-trivial post-MVP extensions (such as first-party Graph View and Canvas plugins) cleanly while keeping `painit-core` testable headless.
+5. **Ergonomics & future first-party validation:** Must support non-trivial post-MVP extensions cleanly while keeping `painit-core` testable headless. Graph View, Canvas, and Bases are native `painit-ui` views, not plugins ([docs/architecture/overview.md](../architecture/overview.md)).
 6. **Engineering floor & license compliance:** Any runtime dependency must pass [deny.toml](../../deny.toml) and obey [docs/rules/engineering-standards.md](../rules/engineering-standards.md).
 
 ## Runtime-Independent Host Extension Contract
@@ -43,7 +43,7 @@ Regardless of the execution runtime chosen below, `painit-core` will define a st
 **Accepted: Option D — Hybrid Plugin Architecture**, isolated in **`crates/painit-plugin-host`**:
 
 1. **Tier 1 — Declarative Extensions (`TOML`/`JSON` manifests):** Zero-code customization for themes, color palettes, keymaps, and text snippets—loaded without compiling or running a Wasm VM.
-2. **Tier 2 — Sandboxed Executable Plugins (WebAssembly Component Model via `wasmtime` + WIT):** Stateful and computational extensions (Command Palette actions, vault/Markdown hooks, declarative host UI panels, and future first-party plugins such as Graph View and Canvas) compile to `.wasm` components and execute inside capability-gated `wasmtime` sandboxes (`Apache-2.0 WITH LLVM-exception`, permitted by [deny.toml](../../deny.toml)).
+2. **Tier 2 — Sandboxed Executable Plugins (WebAssembly Component Model via `wasmtime` + WIT):** Stateful and computational extensions (Command Palette actions, vault/Markdown hooks, declarative host UI panels, and future first-party plugins) compile to `.wasm` components and execute inside capability-gated `wasmtime` sandboxes (`Apache-2.0 WITH LLVM-exception`, permitted by [deny.toml](../../deny.toml)).
 3. **Crate Boundary Isolation:** All `wasmtime`, WIT host bindings, and declarative extension loaders live in `crates/painit-plugin-host` (which depends only on `painit-core`). `painit-core` remains 100% free of `wasmtime` and `gpui`, keeping domain tests fast and runtime-agnostic.
 
 ### Rationale

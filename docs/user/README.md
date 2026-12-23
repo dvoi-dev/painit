@@ -6,7 +6,7 @@ directly, and never requires an account or a network connection. The
 application is written in pure Rust. Linux (Wayland and X11) comes first;
 Windows and macOS are kept possible.
 
-This guide describes what the current **Desktop MVP** can do and where its
+This guide describes what painit can do and where its
 settings live. For build instructions and project governance, start at the
 [repository README](../../README.md); for the architecture and accepted
 decisions, see the [documentation hub](../README.md) and [ADR-0005](../adr/0005-rich-content-rendering-dependencies.md).
@@ -47,5 +47,5 @@ decisions, see the [documentation hub](../README.md) and [ADR-0005](../adr/0005-
 
 ## Status
 
-painit has no packaged release yet, so defaults and command coverage can still
-change. The [roadmap](../roadmap.md) lists what is still to come.
+painit is still pre-1.0, so defaults and command coverage can still change.
+The [roadmap](../roadmap.md) lists what is still to come.

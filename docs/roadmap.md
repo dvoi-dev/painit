@@ -2,15 +2,12 @@
 
 Features and work still to come, grouped by area. Remove an entry in the PR that finishes it.
 
-## Reading View & Markdown
-
 ## PDF
 
 - PDF text selection and copy
 - Copy as quote and Copy link to selection
 - `#page=N&selection=...` PDF links
 - Two-page spreads
-- Adapt to theme
 - Password prompt
 - PDF find bar
 - PDF page sidebar
@@ -44,7 +41,7 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 - Bases copy and paste ranges as TSV (Ctrl+C/V)
 - Bases Delete clears a range
 - Bases undo/redo for cell edits, restoring exact note bytes
-- Canvas search indexing and canvas backlinks
+- Canvas backlinks
 
 ## Settings & Obsidian Compatibility
 

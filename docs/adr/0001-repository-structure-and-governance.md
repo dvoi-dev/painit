@@ -28,11 +28,13 @@ Before writing application code or creating `Cargo.toml`, the project needs an a
 We adopt **Option 2 (Governance-first layered workspace baseline)** with the following binding rules:
 
 1. **English-only repository:** All documentation, comments, identifiers, commit messages, PRs, and issues must be written in clear English.
-2. **Layered workspace structure (active in Phase 2):** Application code under [`crates/`](../../crates/README.md) is organized into four crates with strict inward dependency direction (see [docs/architecture/overview.md](../architecture/overview.md)):
+2. **Layered workspace structure (active in Phase 2):** Application code under [`crates/`](../../crates/README.md) is organized into workspace crates with strict inward dependency direction (see [docs/architecture/overview.md](../architecture/overview.md)):
    - `painit-core` — pure domain logic with **zero** UI or OS-GUI dependencies
    - `painit-platform` — OS and desktop environment adapters depending on `painit-core`
-   - `painit-ui` — pure-Rust GUI views and presentation logic depending on `painit-core`
-   - `painit-app` — thin binary composition root wiring `painit-core`, `painit-platform`, and `painit-ui`
+   - `painit-plugin-host` — plugin runtime depending on `painit-core`
+   - `painit-rich` — rich-content engines with no workspace dependencies
+   - `painit-ui` — pure-Rust GUI views and presentation logic depending on `painit-core` and `painit-rich`
+   - `painit-app` — thin binary composition root wiring `painit-core`, `painit-platform`, `painit-plugin-host`, and `painit-ui`
 3. **ADR-first & Spec-first workflow:**
    - Significant architectural decisions require an ADR in [docs/adr/](README.md). No `Cargo.toml` or GUI framework selection may occur until [ADR-0002](0002-desktop-gui-framework-selection.md) is accepted.
    - Product features require an approved specification in `docs/specs/` before implementation.

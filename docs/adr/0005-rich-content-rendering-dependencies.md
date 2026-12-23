@@ -36,14 +36,14 @@ The question is **which crates to adopt, where the boundary sits, and what must 
 
 ## Decision
 
-**Accepted: Option A.** Create a single `painit-rich` workspace crate (no `gpui`) with feature-gated `math`, `mermaid`, and `pdf` modules, and adopt the following crates at the pinned versions Scoria verified:
+**Accepted: Option A.** Create a single `painit-rich` workspace crate (no `gpui`) with feature-gated `math`, `mermaid`, and `pdf` modules, and adopt the following crates at these pinned versions:
 
 | Concern | Crate | Version policy | Purpose |
 | --- | --- | --- | --- |
 | Math | `ratex-parser`, `ratex-layout`, `ratex-types`, `ratex-font` | `=0.1.16`, all four pinned together | KaTeX-compatible parse and layout to a display list in em units |
-| Math fonts | `ratex-katex-fonts` | `=0.1.15` | Embeds the KaTeX faces (SIL OFL); no system font lookup |
+| Math fonts | `ratex-katex-fonts` | `=0.1.16` | Embeds the KaTeX faces (SIL OFL); no system font lookup |
 | Glyph raster | `ab_glyph` | `0.2` | Rasterizes KaTeX glyphs at device size and subpixel offset |
-| Mermaid | `limu` | `=0.2.1` (exact) | Pele-compatible diagram scenes: shapes, paths, text runs |
+| Mermaid | `limu` | `=0.2.2` (exact) | Pele-compatible diagram scenes: shapes, paths, text runs |
 | Text measurement | `harfrust` | `0.12` | HarfBuzz-compatible shaping for diagram labels |
 | PDF | `hayro` | `0.10` | Pure-Rust PDF parsing and rasterization with embedded standard fonts and CMaps |
 
@@ -94,8 +94,8 @@ Acceptance criteria, checked against the shipped `painit-rich`:
 
 ### Negative / Trade-offs
 
-- **License exception required:** the `ratex-katex-fonts` crate embeds the KaTeX font files, which are **SIL OFL 1.1**, not on the current [deny.toml](../../deny.toml) allowlist. The proposal is a scoped exception for that crate plus an OFL notice and license text in `assets/` and the third-party notices. OFL permits embedding and redistribution but requires the license and copyright notice to travel with the fonts; the fonts must not be sold on their own.
-- **0.x churn:** limu is pinned exactly (`=0.2.1`); RaTeX's four crates must move together; hayro's API is still evolving. Each upgrade needs the probe corpus rerun.
+- **License exception required:** the `ratex-katex-fonts` crate embeds the KaTeX font files, which are **SIL OFL 1.1**, not on the current [deny.toml](../../deny.toml) allowlist. [deny.toml](../../deny.toml) grants a scoped exception for that crate, with the OFL notice and license text in `assets/` and the third-party notices. OFL permits embedding and redistribution but requires the license and copyright notice to travel with the fonts; the fonts must not be sold on their own.
+- **0.x churn:** limu is pinned exactly (`=0.2.2`); RaTeX's four crates must move together; hayro's API is still evolving. Each upgrade needs the probe corpus rerun.
 - **Binary size and compile time** grow with the embedded fonts and the PDF/Mermaid engines; the feature gates and size budget must be enforced.
 - **Coverage gaps remain:** MathJax extensions (`\require`, `\newcommand` across formulas) and Mermaid syntax outside Pele's subset will fail to parse and must degrade to source text or an error card.
 

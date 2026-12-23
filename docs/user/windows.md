@@ -7,7 +7,7 @@ note drafts, saving, conflicts, and external reloads.
 ## Opening and arranging
 
 - **New window** (`workspace:new-window`) opens an empty workspace window. Use
-  its `+` button or `Ctrl+O`/`Ctrl+K`/`Ctrl+T` to open a note in it through the
+  its `+` button or `Mod+O`/`Mod+K`/`Mod+T` to open a note in it through the
   note picker.
 - **Open current tab in new window** (`workspace:open-in-new-window`) opens the
   active Markdown note in a new workspace window with its own tabs and split
@@ -36,7 +36,7 @@ popout:
 - edits appear in every other tab or window showing the note;
 - pending edits autosave two seconds after typing stops, and also flush when
   the window loses focus or closes and when the vault switches;
-- `Ctrl+S` saves the active note through the normal conflict check, and a
+- `Mod+S` saves the active note through the normal conflict check, and a
   conflict raised from a workspace window opens the conflict prompt in the main
   window;
 - external reloads, conflict resolutions, renames, and deletes update the open
@@ -47,13 +47,13 @@ popout:
 
 | Key | Action |
 | --- | --- |
-| `Ctrl+O`, `Ctrl+K`, `Ctrl+T` | Open the note picker for this window |
-| `Ctrl+S` | Save the active note |
-| `Ctrl+E` | Toggle source and reading view |
+| `Mod+O`, `Mod+K`, `Mod+T` | Open the note picker for this window |
+| `Mod+S` | Save the active note |
+| `Mod+E` | Toggle source and reading view |
 | `Ctrl+\`, `Ctrl+Shift+\` | Split right or split down |
 | `Ctrl+Tab`, `Ctrl+Shift+Tab` | Next or previous tab |
-| `Ctrl+W` | Close the active tab |
-| `Ctrl+Shift+W` | Close the window |
+| `Mod+W` | Close the active tab |
+| `Mod+Shift+W` | Close the window |
 | `Esc` | Close the picker, menu, or unsaved prompt |
 
 ## Closing

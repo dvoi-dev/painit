@@ -23,7 +23,7 @@
 
 ## Evaluation Criteria Matrix
 
-Each candidate selected for prototyping in Phase 1 is scored against the criteria below before moving this ADR to **Accepted**:
+Candidates selected for prototyping in Phase 1 were scored against the criteria below before this ADR moved to **Accepted**:
 
 | Criterion | Weight | Requirement / Measurement Method |
 | --- | --- | --- |
@@ -41,7 +41,7 @@ Each candidate selected for prototyping in Phase 1 is scored against the criteri
 
 ## Candidate Evaluation Matrix (Phase 1 Assessment)
 
-No candidate is selected or locked in yet. The matrix below summarizes the current architectural trade-offs for **painit** (SPEC-0001):
+The matrix below summarizes the architectural trade-offs assessed in Phase 1:
 
 | Candidate | Architecture Model | Pure-Rust & Packaging | License Check (`deny.toml`) | Linux (Wayland/X11) & Win/macOS | Text Editing, Markdown & Plugin UI Fit | Key Risks / Trade-Offs |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -65,8 +65,7 @@ No candidate is selected or locked in yet. The matrix below summarizes the curre
 
 ### Packaging Guardrail
 
-The Phase 2 bootstrap resolved this guardrail with the crates.io release, and
-Phase 3 now tracks the latest Zed GPUI:
+The workspace now pins the latest Zed GPUI:
 - The workspace pins `gpui` and `gpui_platform` to the same revision of
   `https://github.com/zed-industries/gpui`, Zed's split GPUI repository. The
   revision is bumped deliberately; no `gpui-component` or third-party fork is
@@ -76,9 +75,9 @@ Phase 3 now tracks the latest Zed GPUI:
   explicitly. The full transitive tree is verified with `cargo deny check`,
   and Linux Wayland and X11 window creation are smoke-tested (open, close,
   exit `0`). Fractional HiDPI, IME input, and Windows/macOS parity remain
-  Phase 3 checks.
+  open checks.
 
-### License Exception (Phase 2)
+### License Exception
 
 GPUI pulls three unmodified `MPL-2.0` crates that cannot be replaced without abandoning the accepted GUI stack: `option-ext` (path helper used by `directories`), `dwrote` (Windows font backend), and `cbindgen` (build-only code generator). [deny.toml](../../deny.toml) grants scoped `[[licenses.exceptions]]` for exactly these crates instead of allowing `MPL-2.0` globally. `CC0-1.0` and `NCSA` crates in the same tree are permissive/public-domain and are globally allowed. This is the explicit ADR exception required by the license-compliance criterion above.
 
@@ -94,7 +93,7 @@ GPUI pulls three unmodified `MPL-2.0` crates that cannot be replaced without aba
 
 ### Positive
 - Aligns `painit-ui` with a pure-Rust, GPU-accelerated UI engine proven in high-throughput text editing on Linux Wayland/X11, macOS, and Windows.
-- Unblocks **Phase 2 (Rust Workspace Bootstrap)** in [docs/roadmap.md](../roadmap.md).
+- Unblocked the Rust workspace bootstrap.
 
 ### Negative / Trade-offs
 - Requires Vulkan drivers/headers on Linux build and runtime environments and careful attention to Windows DirectX edge cases and standalone crate version upgrades.
@@ -103,6 +102,6 @@ GPUI pulls three unmodified `MPL-2.0` crates that cannot be replaced without aba
 ### Follow-Up Actions
 - [x] Review and approve SPEC-0001.
 - [x] Align this decision with [ADR-0003](0003-plugin-architecture-and-runtime.md) (declarative plugin UI primitive rendering).
-- [x] Bootstrap `crates/painit-ui` and `crates/painit-app` with `gpui` in Phase 2, select single GPUI crate line (`gpui` vs. `gpui-component`), and verify `cargo deny check` against [deny.toml](../../deny.toml).
-- [x] Run Linux Wayland and X11 launch smoke checks during Phase 2 (window opens, closes, exit `0`).
-- [ ] Verify fractional HiDPI, IME input, and Windows/macOS parity during Phase 3.
+- [x] Bootstrap `crates/painit-ui` and `crates/painit-app` with `gpui`, select single GPUI crate line (`gpui` vs. `gpui-component`), and verify `cargo deny check` against [deny.toml](../../deny.toml).
+- [x] Run Linux Wayland and X11 launch smoke checks (window opens, closes, exit `0`).
+- [ ] Verify fractional HiDPI, IME input, and Windows/macOS parity.
