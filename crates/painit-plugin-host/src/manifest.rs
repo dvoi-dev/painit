@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use painit_core::{CapabilitySet, PluginId, PluginManifest};
+use painit_core::{CapabilitySet, ContentDigest, PluginId, PluginManifest};
 use serde::{Deserialize, Serialize};
 
 use crate::error::PluginHostError;
@@ -69,6 +69,7 @@ pub struct PluginDescriptor {
     declarative_kind: Option<DeclarativeKind>,
     directory: PathBuf,
     entry_point: Option<PathBuf>,
+    manifest_digest: ContentDigest,
 }
 
 impl PluginDescriptor {
@@ -100,6 +101,12 @@ impl PluginDescriptor {
     #[must_use]
     pub fn entry_point(&self) -> Option<&Path> {
         self.entry_point.as_deref()
+    }
+
+    /// Returns the digest of the manifest file as it was read.
+    #[must_use]
+    pub const fn manifest_digest(&self) -> ContentDigest {
+        self.manifest_digest
     }
 
     /// Returns the plugin identifier.
@@ -387,6 +394,7 @@ pub fn load_descriptor(manifest_path: &Path) -> Result<PluginDescriptor, PluginH
         declarative_kind: raw.kind,
         directory: canonical_directory,
         entry_point: entry,
+        manifest_digest: ContentDigest::of(text.as_bytes()),
     })
 }
 

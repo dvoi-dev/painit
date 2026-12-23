@@ -20,11 +20,12 @@ use painit_core::{
     VaultWindowState,
 };
 use painit_platform::{
-    FsVault, IndexCacheStore, PlatformError, VaultLayout, VaultWatcher, WatcherOptions,
+    FsVault, IndexCacheStore, PlatformError, PluginPermission, PluginPermissions, VaultLayout,
+    VaultWatcher, WatcherOptions,
 };
 use painit_plugin_host::{
-    DeclarativeExtension, DeclarativeKind, PluginDescriptor, PluginHost, PluginLimits,
-    PluginTier as HostTier, WasmPlugin,
+    DeclarativeExtension, DeclarativeKind, PluginDescriptor, PluginHost, PluginHostError,
+    PluginLimits, PluginTier as HostTier, WasmPackage, WasmPlugin,
 };
 use painit_ui::backend::{
     AppUpdateInfo, AppUpdateInstalled, BackendError, ChangeFeed, DownloadedFile, PluginCatalog,
@@ -39,6 +40,9 @@ pub(crate) struct DesktopBackend {
     plugin_host: PluginHost,
     global_plugin_root: PathBuf,
     config_dir: Option<PathBuf>,
+    /// Where the user's plugin permissions are kept. No Wasm plugin runs
+    /// without it.
+    data_dir: Option<PathBuf>,
     index_cache: Option<IndexCacheStore>,
     runtime: Mutex<PluginRuntime>,
     vaults: Mutex<BTreeMap<PathBuf, FsVault>>,
@@ -92,6 +96,7 @@ impl DesktopBackend {
             plugin_host,
             global_plugin_root,
             config_dir: None,
+            data_dir: None,
             index_cache: None,
             runtime: Mutex::new(PluginRuntime::default()),
             vaults: Mutex::new(BTreeMap::new()),
@@ -111,6 +116,36 @@ impl DesktopBackend {
     pub(crate) fn with_config_dir(mut self, config_dir: PathBuf) -> Self {
         self.config_dir = Some(config_dir);
         self
+    }
+
+    /// Configures the application data directory, which holds the user's plugin
+    /// permissions.
+    #[must_use]
+    pub(crate) fn with_data_dir(mut self, data_dir: PathBuf) -> Self {
+        self.data_dir = Some(data_dir);
+        self
+    }
+
+    fn plugin_permissions(&self) -> Result<PluginPermissions, PlatformError> {
+        self.data_dir.as_deref().map_or_else(
+            || Ok(PluginPermissions::default()),
+            painit_platform::load_plugin_permissions,
+        )
+    }
+
+    /// Starts a plugin from files that were already read and checked.
+    fn start_wasm(
+        &self,
+        package: &WasmPackage,
+        permission: &PluginPermission,
+    ) -> Result<WasmPlugin, PluginHostError> {
+        let grant =
+            CapabilityGrant::new(permission.plugin.clone(), permission.capabilities.clone());
+        let mut plugin = self
+            .plugin_host
+            .load_package(package, grant, PluginLimits::default())?;
+        plugin.init()?;
+        Ok(plugin)
     }
 
     fn encryption_config_dir(&self) -> Result<PathBuf, BackendError> {
@@ -658,18 +693,32 @@ impl UiBackend for DesktopBackend {
                     .collect()
             })
         };
+        let permissions = if wasm_restore.is_empty() {
+            PluginPermissions::default()
+        } else {
+            self.plugin_permissions().unwrap_or_else(|error| {
+                extra_diagnostics.push(format!("plugin permissions: {error}"));
+                PluginPermissions::default()
+            })
+        };
+        let mut waiting = BTreeSet::new();
         let mut restored_wasm = Vec::new();
         for descriptor in wasm_restore {
             let id = descriptor.id().clone();
-            let grant =
-                CapabilityGrant::new(id.clone(), descriptor.manifest().capabilities.clone());
-            match self
-                .plugin_host
-                .load_wasm(&descriptor, grant, PluginLimits::default())
-                .and_then(|mut plugin| {
-                    plugin.init()?;
-                    Ok(plugin)
-                }) {
+            // The vault only lists what it wants. The user decides (ADR-0011).
+            let package = match WasmPackage::read(&descriptor) {
+                Ok(package) => package,
+                Err(error) => {
+                    failures.push((id, error.to_string()));
+                    continue;
+                }
+            };
+            let permission = permission_for(&descriptor, &package);
+            if !permissions.allow(&permission) {
+                waiting.insert(id);
+                continue;
+            }
+            match self.start_wasm(&package, &permission) {
                 Ok(plugin) => restored_wasm.push((id, plugin)),
                 Err(error) => failures.push((id, error.to_string())),
             }
@@ -783,6 +832,7 @@ impl UiBackend for DesktopBackend {
                 description: manifest.description.clone(),
                 capabilities: manifest.capabilities.clone(),
                 enabled,
+                needs_permission: waiting.contains(id),
                 commands,
                 details,
                 diagnostics,
@@ -850,22 +900,22 @@ impl UiBackend for DesktopBackend {
                     };
                     if needs_load {
                         // Explicit user enable is the consent step: grant exactly the
-                        // manifest-requested capabilities, never a broader set.
-                        let grant = CapabilityGrant::new(
-                            id.clone(),
-                            descriptor.manifest().capabilities.clone(),
-                        );
-                        let mut plugin = self
-                            .plugin_host
-                            .load_wasm(&descriptor, grant, PluginLimits::default())
-                            .map_err(|error| BackendError::Plugin {
-                                plugin: id.clone(),
-                                message: error.to_string(),
-                            })?;
-                        plugin.init().map_err(|error| BackendError::Plugin {
+                        // capabilities of the manifest the user saw, for exactly
+                        // the files that are started here.
+                        let plugin_error = |message: String| BackendError::Plugin {
                             plugin: id.clone(),
-                            message: error.to_string(),
-                        })?;
+                            message,
+                        };
+                        let package = WasmPackage::read(&descriptor)
+                            .map_err(|error| plugin_error(error.to_string()))?;
+                        let permission = permission_for(&descriptor, &package);
+                        let plugin = self
+                            .start_wasm(&package, &permission)
+                            .map_err(|error| plugin_error(error.to_string()))?;
+                        if let Some(data_dir) = self.data_dir.as_deref() {
+                            painit_platform::save_plugin_permission(data_dir, permission)
+                                .map_err(platform_error)?;
+                        }
                         let mut runtime = self.runtime();
                         runtime
                             .wasm
@@ -1129,6 +1179,15 @@ fn declarative_details(extension: &DeclarativeExtension) -> Vec<String> {
     }
 }
 
+/// What the user has to allow before the plugin may run.
+fn permission_for(descriptor: &PluginDescriptor, package: &WasmPackage) -> PluginPermission {
+    PluginPermission {
+        plugin: descriptor.id().clone(),
+        digest: package.digest(),
+        capabilities: descriptor.manifest().capabilities.clone(),
+    }
+}
+
 /// Resolves the user-global plugin directory, falling back to the data directory.
 #[must_use]
 pub(crate) fn global_plugin_root(data_dir: &Path) -> PathBuf {
@@ -1248,6 +1307,99 @@ mod tests {
         let details = format!("{:?}", catalog.plugins);
         assert!(details.contains("#222222"), "{details}");
         assert!(!details.contains("#111111"), "{details}");
+    }
+
+    /// Puts the Wasm fixture into the plugin folder of `root`, which lists it
+    /// as enabled the way a downloaded vault can.
+    fn write_wasm_plugin(root: &Path) -> std::path::PathBuf {
+        painit_platform::VaultLayout::create(root).expect("create vault");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/wasm/sample");
+        let directory = root.join(".painit/plugins/sample");
+        std::fs::create_dir_all(&directory).expect("plugin directory");
+        std::fs::copy(fixture.join("plugin.toml"), directory.join("plugin.toml"))
+            .expect("copy manifest");
+        let source = std::fs::read(fixture.join("component.wat")).expect("sample source");
+        let component = wat::parse_bytes(&source).expect("sample component");
+        std::fs::write(directory.join("component.wasm"), component).expect("write component");
+        std::fs::write(
+            root.join(".painit/community-plugins.json"),
+            r#"["com.example.sample"]"#,
+        )
+        .expect("enable in the vault");
+        directory
+    }
+
+    /// Whether the sample plugin runs, and whether it waits for the user.
+    fn sample_state(backend: &DesktopBackend, root: &Path) -> (bool, bool) {
+        let catalog = backend.discover_plugins(Some(root), &backend.plugin_roots(Some(root)));
+        let id = PluginId::new("com.example.sample").expect("plugin id");
+        let plugin = catalog.plugin(&id).expect("plugin discovered");
+        assert_eq!(plugin.enabled, !plugin.commands.is_empty());
+        (plugin.enabled, plugin.needs_permission)
+    }
+
+    #[test]
+    fn a_vault_cannot_start_its_own_plugin() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let data = workspace.path().join("data");
+        let root = workspace.path().join("vault");
+        let directory = write_wasm_plugin(&root);
+        let start = || plugin_backend(workspace.path()).with_data_dir(data.clone());
+        let id = PluginId::new("com.example.sample").expect("plugin id");
+
+        let backend = start();
+        assert_eq!(sample_state(&backend, &root), (false, true));
+        backend
+            .set_plugin_enabled(Some(&root), &id, PluginToggle::Enable)
+            .expect("allow");
+        assert_eq!(sample_state(&backend, &root), (true, false));
+        assert_eq!(sample_state(&start(), &root), (true, false));
+
+        // The same files in another vault are already allowed.
+        let copy = workspace.path().join("copy");
+        write_wasm_plugin(&copy);
+        assert_eq!(sample_state(&start(), &copy), (true, false));
+
+        // A changed manifest or program needs a new permission.
+        let manifest = directory.join("plugin.toml");
+        let text = std::fs::read_to_string(&manifest).expect("manifest");
+        std::fs::write(&manifest, format!("{text}\n# changed\n")).expect("change manifest");
+        assert_eq!(sample_state(&start(), &root), (false, true));
+        std::fs::write(&manifest, text).expect("restore manifest");
+        assert_eq!(sample_state(&start(), &root), (true, false));
+        let program = directory.join("component.wasm");
+        let mut bytes = std::fs::read(&program).expect("program");
+        // An empty custom section: still valid, but not the same file.
+        bytes.extend_from_slice(&[0, 2, 1, b'x']);
+        std::fs::write(&program, bytes).expect("change program");
+        let backend = start();
+        assert_eq!(sample_state(&backend, &root), (false, true));
+
+        // Turning a waiting plugin off takes it from the vault's list.
+        backend
+            .set_plugin_enabled(Some(&root), &id, PluginToggle::Disable)
+            .expect("turn off");
+        assert_eq!(sample_state(&backend, &root), (false, false));
+    }
+
+    #[test]
+    fn unreadable_permissions_allow_nothing() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let data = workspace.path().join("data");
+        let root = workspace.path().join("vault");
+        write_wasm_plugin(&root);
+        std::fs::create_dir_all(&data).expect("data directory");
+        std::fs::write(data.join(painit_platform::PLUGIN_PERMISSIONS_FILE), "{").expect("damage");
+        let backend = plugin_backend(workspace.path()).with_data_dir(data);
+        assert_eq!(sample_state(&backend, &root), (false, true));
+        let catalog = backend.discover_plugins(Some(&root), &backend.plugin_roots(Some(&root)));
+        assert!(
+            catalog
+                .diagnostics
+                .iter()
+                .any(|message| message.contains(painit_platform::PLUGIN_PERMISSIONS_FILE))
+        );
     }
 
     #[test]

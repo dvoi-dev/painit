@@ -327,6 +327,8 @@ pub struct PluginSummary {
     pub capabilities: CapabilitySet,
     /// Whether the plugin is currently loaded.
     pub enabled: bool,
+    /// Whether the vault enables the plugin but the user has not allowed it.
+    pub needs_permission: bool,
     /// Commands registered by an enabled plugin.
     pub commands: Vec<PluginCommand>,
     /// Human-readable details such as theme tokens or snippet triggers.
@@ -369,6 +371,15 @@ impl PluginCatalog {
     #[must_use]
     pub fn plugin(&self, id: &PluginId) -> Option<&PluginSummary> {
         self.plugins.iter().find(|plugin| &plugin.id == id)
+    }
+
+    /// Counts the plugins that wait for the user's permission.
+    #[must_use]
+    pub fn waiting(&self) -> usize {
+        self.plugins
+            .iter()
+            .filter(|plugin| plugin.needs_permission)
+            .count()
     }
 
     /// Returns the first enabled declarative theme.

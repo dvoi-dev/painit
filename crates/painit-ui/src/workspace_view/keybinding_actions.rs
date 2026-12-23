@@ -402,6 +402,10 @@ impl WorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Enter starts code. It must not do so while the plugin is out of sight.
+        if self.settings_tab != SettingsTab::CommunityPlugins {
+            return;
+        }
         let Some(plugin) = self.session.plugins().plugins.get(self.plugin_selection) else {
             self.status = "No plugin is selected".to_owned();
             cx.notify();
@@ -621,6 +625,7 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
+        self.settings_tab = SettingsTab::CommunityPlugins;
         self.open_settings(cx);
     }
 

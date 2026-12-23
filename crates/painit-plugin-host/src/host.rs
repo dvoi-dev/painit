@@ -77,6 +77,74 @@ impl Drop for WatchdogThread {
     }
 }
 
+/// The files of a Wasm plugin as they were at one moment.
+#[derive(Debug, Clone)]
+pub struct WasmPackage {
+    descriptor: PluginDescriptor,
+    component: Vec<u8>,
+}
+
+impl WasmPackage {
+    /// Reads the entry file of a discovered Wasm plugin.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] when the descriptor is not a Wasm plugin or
+    /// the file is missing, too large, or outside the plugin directory.
+    pub fn read(descriptor: &PluginDescriptor) -> Result<Self, PluginHostError> {
+        if descriptor.tier() != PluginTier::Wasm {
+            return Err(PluginHostError::InvalidManifest {
+                plugin: descriptor.id().to_string(),
+                field: "tier",
+                reason: "expected the `wasm` tier".to_owned(),
+            });
+        }
+        let plugin = descriptor.id();
+        let entry =
+            descriptor
+                .entry_point()
+                .ok_or_else(|| PluginHostError::MissingManifestField {
+                    plugin: plugin.to_string(),
+                    field: "entry_point",
+                    tier: "wasm",
+                })?;
+        // Validation confined the entry point, but the path is re-resolved here
+        // because a symlink can be swapped between discovery and load.
+        let canonical = std::fs::canonicalize(entry).map_err(|source| {
+            if source.kind() == std::io::ErrorKind::NotFound {
+                PluginHostError::EntryPointMissing {
+                    plugin: plugin.to_string(),
+                    entry: entry.to_string_lossy().into_owned(),
+                }
+            } else {
+                PluginHostError::Io {
+                    path: entry.to_path_buf(),
+                    source,
+                }
+            }
+        })?;
+        if !canonical.starts_with(descriptor.directory()) {
+            return Err(PluginHostError::EntryPointEscape {
+                plugin: plugin.to_string(),
+                entry: entry.to_string_lossy().into_owned(),
+            });
+        }
+        let component = crate::io::read_bounded_bytes(&canonical, crate::io::WASM_MAX_BYTES)?;
+        Ok(Self {
+            descriptor: descriptor.clone(),
+            component,
+        })
+    }
+
+    /// Returns the digest of the manifest and the entry file together.
+    #[must_use]
+    pub fn digest(&self) -> ContentDigest {
+        let manifest = self.descriptor.manifest_digest();
+        let component = ContentDigest::of(&self.component);
+        ContentDigest::of(&[*manifest.as_bytes(), *component.as_bytes()].concat())
+    }
+}
+
 /// Owns the `wasmtime` engine and plugin discovery policy.
 pub struct PluginHost {
     engine: Engine,
@@ -183,61 +251,41 @@ impl PluginHost {
         grant: CapabilityGrant,
         limits: PluginLimits,
     ) -> Result<WasmPlugin, PluginHostError> {
-        if descriptor.tier() != PluginTier::Wasm {
-            return Err(PluginHostError::InvalidManifest {
-                plugin: descriptor.id().to_string(),
-                field: "tier",
-                reason: "expected the `wasm` tier".to_owned(),
-            });
-        }
-        let component = self.component_for(descriptor)?;
+        self.load_package(&WasmPackage::read(descriptor)?, grant, limits)
+    }
+
+    /// Instantiates a plugin from bytes that were already read, so that they
+    /// are the ones the caller checked.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] when the grant does not belong to the plugin,
+    /// or the component cannot be compiled or instantiated.
+    pub fn load_package(
+        &self,
+        package: &WasmPackage,
+        grant: CapabilityGrant,
+        limits: PluginLimits,
+    ) -> Result<WasmPlugin, PluginHostError> {
+        let component = self.compile(package)?;
         WasmPlugin::instantiate(
             &self.engine,
             &self.linker,
-            descriptor,
+            &package.descriptor,
             component,
             grant,
             limits,
         )
     }
 
-    /// Resolves a descriptor's entry point into a compiled component.
-    fn component_for(&self, descriptor: &PluginDescriptor) -> Result<Component, PluginHostError> {
-        let plugin = descriptor.id();
-        let entry =
-            descriptor
-                .entry_point()
-                .ok_or_else(|| PluginHostError::MissingManifestField {
-                    plugin: plugin.to_string(),
-                    field: "entry_point",
-                    tier: "wasm",
-                })?;
-        // Validation confined the entry point, but the path is re-resolved here
-        // because a symlink can be swapped between discovery and load.
-        let canonical = std::fs::canonicalize(entry).map_err(|source| {
-            if source.kind() == std::io::ErrorKind::NotFound {
-                PluginHostError::EntryPointMissing {
-                    plugin: plugin.to_string(),
-                    entry: entry.to_string_lossy().into_owned(),
-                }
-            } else {
-                PluginHostError::Io {
-                    path: entry.to_path_buf(),
-                    source,
-                }
-            }
-        })?;
-        if !canonical.starts_with(descriptor.directory()) {
-            return Err(PluginHostError::EntryPointEscape {
-                plugin: plugin.to_string(),
-                entry: entry.to_string_lossy().into_owned(),
-            });
-        }
-        let bytes = crate::io::read_bounded_bytes(&canonical, crate::io::WASM_MAX_BYTES)?;
-        let digest = ContentDigest::of(&bytes);
+    /// Compiles a component, or takes it from the cache.
+    fn compile(&self, package: &WasmPackage) -> Result<Component, PluginHostError> {
+        let plugin = package.descriptor.id();
+        let bytes = &package.component;
+        let digest = ContentDigest::of(bytes);
 
         let Some(cache) = &self.component_cache else {
-            return Component::new(&self.engine, &bytes).map_err(|source| PluginHostError::Wasm {
+            return Component::new(&self.engine, bytes).map_err(|source| PluginHostError::Wasm {
                 plugin: plugin.clone(),
                 stage: "compile",
                 source,
@@ -248,7 +296,7 @@ impl PluginHost {
         }
         let artifact =
             self.engine
-                .precompile_component(&bytes)
+                .precompile_component(bytes)
                 .map_err(|source| PluginHostError::Wasm {
                     plugin: plugin.clone(),
                     stage: "compile",

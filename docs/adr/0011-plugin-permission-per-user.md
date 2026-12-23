@@ -1,6 +1,6 @@
 # ADR-0011: Plugin Permission Belongs to the User, Not the Vault
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-23
 - **Deciders:** `@dvoi-dev`
 - **Related:** [ADR-0003](0003-plugin-architecture-and-runtime.md)
@@ -9,7 +9,7 @@
 
 [ADR-0003](0003-plugin-architecture-and-runtime.md) requires that a plugin gets only capabilities the user approved. The [user guide](../user/plugins.md#the-manifest) says that a Wasm plugin's capabilities are granted "only when you enable it".
 
-The code does not hold to that. A vault can carry its own plugins in `.painit/plugins/` and its own list of enabled plugins in `.painit/community-plugins.json`. When a vault opens, `DesktopBackend` loads and starts every Wasm plugin on that list and grants the capabilities its own manifest asks for. Someone who opens a vault from a download, a shared folder, or a cloned repository therefore runs its plugins without being asked.
+The code did not hold to that. A vault can carry its own plugins in `.painit/plugins/` and its own list of enabled plugins in `.painit/community-plugins.json`. When a vault opened, `DesktopBackend` loaded and started every Wasm plugin on that list and granted the capabilities its own manifest asked for. Someone who opened a vault from a download, a shared folder, or a cloned repository therefore ran its plugins without being asked.
 
 The damage is limited today: plugins run in the `wasmtime` sandbox, and their vault calls reach an in-memory map instead of the real notes. This decision should be made before those calls reach real files.
 
@@ -28,17 +28,15 @@ The damage is limited today: plugins run in the `wasmtime` sandbox, and their va
 
 ## Decision
 
-Proposed: **Option C**.
+**Option C**, accepted by the owner.
 
 - painit keeps the permissions in the user's data directory, never in a vault.
 - A permission names the plugin id, a SHA-256 digest of its manifest and entry file, and the granted capabilities.
 - A Wasm plugin starts only when the vault's list enables it **and** a permission matches. If the files or the requested capabilities changed, it no longer matches.
 - Enabling a plugin in **Settings → Community plugins** shows its capabilities and records the permission.
-- When a vault opens with enabled plugins that have no permission, they stay off. The settings page marks them as waiting for permission, and the status bar says how many there are. No dialog opens by itself.
+- When a vault opens with enabled plugins that have no permission, they stay off. The settings page offers to allow them or turn them off, and the status bar says how many there are. No dialog opens by itself.
 - `community-plugins.json` keeps its format and meaning: what this vault wants, not what this computer allows.
 - Declarative plugins run no code and are not affected.
-
-Until this is accepted, nothing changes in the code.
 
 ## Rationale
 
@@ -63,10 +61,10 @@ Until this is accepted, nothing changes in the code.
 - The user guide becomes true.
 
 ### Negative / Trade-offs
-- After the update, Wasm plugins that are enabled today stay off until each is allowed once. This changes existing behavior, so the owner decides whether it counts as [breaking](../rules/workflow-and-git.md#versioning).
+- After the update, Wasm plugins that were enabled before stay off until each is allowed once.
 
 ### Follow-Up Actions
-- [ ] Implement the permission store in `painit-platform` and the check in `painit-app`.
-- [ ] Show capabilities and the waiting state in the plugin settings.
-- [ ] Test that a vault's own list cannot start a plugin, and that a changed plugin needs a new permission.
-- [ ] Update [docs/user/plugins.md](../user/plugins.md).
+- [x] Implement the permission store in `painit-platform` and the check in `painit-app`.
+- [x] Show capabilities and the waiting state in the plugin settings.
+- [x] Test that a vault's own list cannot start a plugin, and that a changed plugin needs a new permission.
+- [x] Update [docs/user/plugins.md](../user/plugins.md).

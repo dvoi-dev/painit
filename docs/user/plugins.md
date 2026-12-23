@@ -47,7 +47,8 @@ capabilities = []
 | `entry_point` | The theme, keymap, snippets, or `.wasm` file inside the plugin folder |
 
 Capabilities are opt-in: a plugin receives nothing it does not declare, and
-a Wasm plugin's requested capabilities are granted only when you enable it.
+a Wasm plugin's requested capabilities are granted only when you enable it
+([Your permission](#your-permission)).
 
 | Capability | Grants |
 | --- | --- |
@@ -99,9 +100,27 @@ Each plugin runs with fuel, memory, and epoch limits. A trap or fuel
 exhaustion is quarantined and shown as a diagnostic instead of taking down
 the window.
 
+### Your permission
+
+A vault can come with plugins and list them as enabled, but it cannot start
+them. A Wasm plugin runs only after you allowed it on this computer:
+
+- Such a plugin stays off when the vault opens. The status bar tells you how
+  many plugins wait.
+- **Settings → Community plugins** shows what each one may do. **Allow** starts
+  it, and **Turn off** takes it from the vault's list.
+- A permission covers exactly the plugin's files. When its manifest or its
+  `.wasm` file changes, for example through an update, painit asks again.
+- The same plugin in another vault does not need a second permission.
+
+painit keeps the permissions outside your vaults, in `plugin-permissions.json`
+in its data directory (usually `~/.local/share/painit` on Linux). Delete the
+file to take all of them back.
+
 ## Plugin settings
 
-Open Settings with `Mod+,` or `Mod+Shift+P` and use:
+Open Settings with `Mod+,`, or go straight to the community plugins with
+`Mod+Shift+P`, and use:
 
 - **Core plugins** – enable or disable painit's built-in plugins, written to
   `.painit/core-plugins.json`. Disabled core plugins drop their commands from
@@ -110,6 +129,6 @@ Open Settings with `Mod+,` or `Mod+Shift+P` and use:
   badge, identifier, description, requested capabilities, and any details or
   diagnostics. Use **Enable** / **Disable** on each row to change its state.
   The enabled plugin IDs are saved to `.painit/community-plugins.json` for the
-  active vault and restored when it reopens, including reloading enabled Wasm
-  plugins. Plugins are rediscovered when a vault opens and each time Settings
+  active vault and restored when it reopens, including Wasm plugins you
+  [allowed](#your-permission). Plugins are rediscovered when a vault opens and each time Settings
   opens.

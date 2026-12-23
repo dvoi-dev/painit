@@ -24,6 +24,7 @@ pub mod git;
 pub mod http;
 pub mod index_cache;
 pub mod paths;
+pub mod plugin_permissions;
 pub mod recent_vaults;
 pub mod recovery;
 pub mod themes;
@@ -62,6 +63,10 @@ pub use git::{
 };
 pub use index_cache::IndexCacheStore;
 pub use paths::PlatformPaths;
+pub use plugin_permissions::{
+    PLUGIN_PERMISSIONS_FILE, PluginPermission, PluginPermissions, load_plugin_permissions,
+    save_plugin_permission,
+};
 pub use recent_vaults::{
     MAX_RECENT_VAULTS, RECENT_VAULTS_FILE, RecentVaults, load_recent_vaults, open_default_vault,
     record_recent_vault,

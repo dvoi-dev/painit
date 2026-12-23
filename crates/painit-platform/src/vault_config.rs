@@ -486,7 +486,7 @@ fn config_error(error: &ConfigError) -> PlatformError {
 
 /// Replaces `path` with `contents` through a temporary file in the same
 /// directory so a crash cannot leave a half-written document.
-fn write_atomic(path: &Path, contents: &str) -> Result<(), PlatformError> {
+pub(crate) fn write_atomic(path: &Path, contents: &str) -> Result<(), PlatformError> {
     let Some(directory) = path.parent() else {
         return Err(PlatformError::Config {
             message: format!("configuration path `{}` has no parent", path.display()),
