@@ -1,0 +1,343 @@
+//! Changes made on the settings pages.
+
+use super::*;
+
+impl WorkspaceView {
+    pub(super) fn set_backlinks_in_document(&mut self, state: OnOff, cx: &mut Context<Self>) {
+        let mut config = self
+            .session
+            .vault_settings()
+            .map(crate::backend::VaultSettings::backlink)
+            .unwrap_or_default();
+        config.backlink_in_document = Some(state.is_on());
+        match self.session.update_backlink_config(config) {
+            Ok(()) => {
+                self.status = if state.is_on() {
+                    "Backlinks in document enabled".to_owned()
+                } else {
+                    "Backlinks in document disabled".to_owned()
+                };
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_app_toggle(&mut self, toggle: AppToggle, cx: &mut Context<Self>) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut app = settings.app.clone();
+        let enabled = !toggle.value(&app);
+        toggle.set(&mut app, OnOff::from(enabled));
+        match self.session.update_app(app.clone()) {
+            Ok(()) => {
+                self.apply_app_settings(&app, cx);
+                self.status = "Settings saved".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_app_choice(
+        &mut self,
+        choice: AppChoice,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut app = settings.app.clone();
+        choice.set(&mut app, value);
+        match self.session.update_app(app.clone()) {
+            Ok(()) => {
+                self.apply_app_settings(&app, cx);
+                self.status = "Settings saved".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn adjust_recovery(
+        &mut self,
+        interval_delta: f64,
+        days_delta: i32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut config = settings.file_recovery();
+        if interval_delta.abs() > f64::EPSILON {
+            let next = (config.interval_minutes() + interval_delta).clamp(1.0, 120.0);
+            config.interval_minutes = serde_json::Number::from_f64(next);
+        }
+        if days_delta != 0 {
+            let next = if days_delta < 0 {
+                config.keep_days().saturating_sub(days_delta.unsigned_abs())
+            } else {
+                config.keep_days().saturating_add(days_delta.unsigned_abs())
+            }
+            .clamp(1, 365);
+            config.keep_days = Some(serde_json::Number::from(next));
+        }
+        settings.file_recovery = Some(config);
+        match self.session.update_vault_settings(settings) {
+            Ok(()) => self.status = "Settings saved".to_owned(),
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn adjust_tab_size(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let current = settings.app.tab_size.map_or(4, |size| size.clamp(1, 8));
+        let step = u8::try_from(delta.unsigned_abs().min(u32::from(u8::MAX))).unwrap_or(u8::MAX);
+        let next = if delta < 0 {
+            current.saturating_sub(step)
+        } else {
+            current.saturating_add(step)
+        }
+        .clamp(1, 8);
+        if next == current {
+            return;
+        }
+        let mut app = settings.app.clone();
+        app.tab_size = Some(next);
+        match self.session.update_app(app.clone()) {
+            Ok(()) => self.apply_app_settings(&app, cx),
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn apply_app_settings(
+        &mut self,
+        app: &painit_core::settings::AppConfig,
+        cx: &mut Context<Self>,
+    ) {
+        let options = super::EditorOptions::from_app(Some(app));
+        self.editor.update(cx, |area, cx| options.apply(area, cx));
+        self.apply_editor_config_to_popouts(cx);
+    }
+
+    pub(super) fn set_core_plugin(&mut self, id: &str, state: OnOff, cx: &mut Context<Self>) {
+        let Some(mut settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut map = match settings.core_plugins.take() {
+            Some(painit_core::settings::CorePlugins::Map(map)) => map,
+            Some(painit_core::settings::CorePlugins::List(list)) => {
+                painit_core::settings::CORE_PLUGINS
+                    .iter()
+                    .map(|plugin| {
+                        (
+                            plugin.id.to_owned(),
+                            list.iter().any(|enabled| enabled == plugin.id),
+                        )
+                    })
+                    .collect()
+            }
+            None => painit_core::settings::CORE_PLUGINS
+                .iter()
+                .map(|plugin| (plugin.id.to_owned(), plugin.default_on))
+                .collect(),
+        };
+        map.insert(id.to_owned(), state.is_on());
+        settings.core_plugins = Some(painit_core::settings::CorePlugins::Map(map));
+        match self.session.update_vault_settings(settings) {
+            Ok(()) => self.status = format!("Core plugin {id} updated"),
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    /// Sets a custom accent colour override (`None` restores the theme default).
+    pub(super) fn set_accent_color(&mut self, value: Option<&str>, cx: &mut Context<Self>) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change accent color".to_owned();
+            cx.notify();
+            return;
+        };
+        let normalized = match value.map(str::trim).filter(|raw| !raw.is_empty()) {
+            None => String::new(),
+            Some(raw) => match crate::theme::normalize_hex_color(raw) {
+                Some(hex) => hex,
+                None => {
+                    self.status = "Accent color must be a hex color like #3B82F6".to_owned();
+                    cx.notify();
+                    return;
+                }
+            },
+        };
+        let current = settings
+            .appearance
+            .accent_color
+            .as_deref()
+            .and_then(crate::theme::normalize_hex_color)
+            .unwrap_or_default();
+        if current == normalized {
+            return;
+        }
+        let appearance = painit_core::AppearanceConfig {
+            accent_color: Some(normalized.clone()),
+            ..settings.appearance.clone()
+        };
+        match self.session.update_appearance(appearance) {
+            Ok(()) => {
+                self.theme = Theme::from_definition(self.session.theme());
+                self.apply_theme_to_inputs(cx);
+                self.status = if normalized.is_empty() {
+                    "Using the theme's default accent color".to_owned()
+                } else {
+                    format!("Accent color set to {normalized}")
+                };
+            }
+            Err(error) => self.status = format!("Could not save appearance: {error}"),
+        }
+        cx.notify();
+    }
+
+    /// Selects a vault CSS theme, or the painit default for `None`.
+    pub(super) fn select_theme(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change themes".to_owned();
+            cx.notify();
+            return;
+        };
+        let selected = id.unwrap_or("").trim().to_owned();
+        let current = settings
+            .appearance
+            .css_theme
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("");
+        if current == selected {
+            return;
+        }
+        let appearance = painit_core::AppearanceConfig {
+            css_theme: Some(selected.clone()),
+            ..settings.appearance.clone()
+        };
+        match self.session.update_appearance(appearance) {
+            Ok(()) => {
+                self.theme = Theme::from_definition(self.session.theme());
+                self.apply_theme_to_inputs(cx);
+                self.status = if selected.is_empty() {
+                    "Using the default painit theme".to_owned()
+                } else {
+                    format!("Theme set to {selected}")
+                };
+            }
+            Err(error) => self.status = format!("Could not save appearance: {error}"),
+        }
+        cx.notify();
+    }
+
+    /// Enables or disables one CSS snippet from `.painit/snippets/`.
+    pub(super) fn set_css_snippet(&mut self, name: &str, state: OnOff, cx: &mut Context<Self>) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change CSS snippets".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut enabled = settings
+            .appearance
+            .enabled_css_snippets
+            .clone()
+            .unwrap_or_default();
+        if state.is_on() {
+            if !enabled.iter().any(|entry| entry == name) {
+                enabled.push(name.to_owned());
+            }
+        } else {
+            enabled.retain(|entry| entry != name);
+        }
+        enabled.sort_by_key(|entry| entry.to_lowercase());
+        let appearance = painit_core::AppearanceConfig {
+            enabled_css_snippets: Some(enabled),
+            ..settings.appearance.clone()
+        };
+        match self.session.update_appearance(appearance) {
+            Ok(()) => {
+                self.theme = Theme::from_definition(self.session.theme());
+                self.apply_theme_to_inputs(cx);
+                self.status = if state.is_on() {
+                    format!("Enabled CSS snippet {name}")
+                } else {
+                    format!("Disabled CSS snippet {name}")
+                };
+            }
+            Err(error) => self.status = format!("Could not save appearance: {error}"),
+        }
+        cx.notify();
+    }
+
+    /// Rescans `.painit/themes/` and `.painit/snippets/` and applies changes.
+    pub(super) fn rescan_themes(&mut self, cx: &mut Context<Self>) {
+        self.session.refresh_vault_themes();
+        self.theme = Theme::from_definition(self.session.theme());
+        self.apply_theme_to_inputs(cx);
+        let themes = self.session.vault_themes().len();
+        let snippets = self.session.css_snippets().len();
+        self.status = format!("Found {themes} themes and {snippets} CSS snippets");
+        cx.notify();
+    }
+
+    /// Changes the vault base font size and writes `appearance.json`.
+    pub(super) fn adjust_base_font_size(&mut self, delta: i32, cx: &mut Context<Self>) {
+        const DEFAULT_BASE_FONT_SIZE: u32 = 16;
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change appearance settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let current = settings
+            .appearance
+            .base_font_size
+            .unwrap_or(DEFAULT_BASE_FONT_SIZE);
+        let magnitude = delta.unsigned_abs();
+        let next = if delta < 0 {
+            current.saturating_sub(magnitude)
+        } else {
+            current.saturating_add(magnitude)
+        }
+        .clamp(10, 32);
+        if next == current {
+            return;
+        }
+        let appearance = painit_core::AppearanceConfig {
+            base_font_size: Some(next),
+            ..settings.appearance.clone()
+        };
+        match self.session.update_appearance(appearance) {
+            Ok(()) => {
+                let base = f32::from(u16::try_from(next).unwrap_or(16));
+                self.text_scale = base / FONT_TEXT;
+                let editor = self.editor.clone();
+                editor.update(cx, |area, cx| {
+                    area.set_font_metrics(px(base), px(base * LINE_HEIGHT_NORMAL), cx);
+                });
+                self.apply_editor_config_to_popouts(cx);
+                self.status = format!("Base font size set to {next}px");
+            }
+            Err(error) => self.status = format!("Could not save appearance: {error}"),
+        }
+        cx.notify();
+    }
+}

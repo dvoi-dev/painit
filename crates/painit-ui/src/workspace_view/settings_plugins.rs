@@ -1,0 +1,397 @@
+//! The Core plugins and Community plugins pages.
+
+use super::settings_widgets::{RowEdge, edge_for};
+use super::*;
+use crate::backend::PluginSummary;
+use painit_core::Capability;
+
+/// What the user agrees to by starting a plugin that runs code.
+fn plugin_consent(plugin: &PluginSummary) -> String {
+    let mut text = if plugin.needs_permission {
+        "This vault wants to run this plugin. It is new or changed, and it stays off until you allow it."
+    } else {
+        "This plugin runs code."
+    }
+    .to_owned();
+    let rights: Vec<&str> = plugin
+        .capabilities
+        .iter()
+        .map(|capability| match capability {
+            Capability::VaultRead => "read notes",
+            Capability::VaultWrite => "change notes",
+            Capability::IndexQuery => "search notes",
+            Capability::CommandsRegister => "add commands",
+            Capability::UiPanel => "show a panel",
+            Capability::MarkdownTransform => "change how Markdown is shown",
+            Capability::KeymapOverride => "change shortcuts",
+        })
+        .collect();
+    if !rights.is_empty() {
+        text.push_str(" It may ");
+        text.push_str(&rights.join(", "));
+        text.push('.');
+    }
+    text
+}
+
+impl WorkspaceView {
+    pub(super) fn render_core_plugin_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let settings = self
+            .session
+            .vault_settings()
+            .and_then(|settings| settings.core_plugins.as_ref());
+        let backlink_in_document = self
+            .session
+            .vault_settings()
+            .is_some_and(|settings| settings.backlink().backlinks_in_document());
+        let plugins = painit_core::settings::CORE_PLUGINS;
+        let mut rows = Vec::with_capacity(plugins.len().saturating_add(1));
+        for (index, plugin) in plugins.iter().enumerate() {
+            let enabled =
+                painit_core::settings::CorePlugins::is_enabled_or_default(settings, plugin);
+            let id = plugin.id;
+            let show_backlink_sub = id == "backlink" && enabled;
+            let row_edge = if show_backlink_sub {
+                RowEdge::Middle
+            } else {
+                edge_for(index, plugins.len())
+            };
+            rows.push(
+                div()
+                    .id(SharedString::from(format!("core-plugin-{id}")))
+                    .w_full()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.0))
+                    .py(px(11.0))
+                    .px(px(14.0))
+                    .hover(|style| style.bg(theme.hover))
+                    .when(row_edge.has_divider(), |row| {
+                        row.border_b_1().border_color(theme.divider)
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .min_w(px(0.0))
+                                    .text_size(px(FONT_UI_SMALL))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .child(plugin.name),
+                            )
+                            .child(
+                                div()
+                                    .min_w(px(0.0))
+                                    .text_size(px(FONT_UI_SMALLER))
+                                    .text_color(theme.muted)
+                                    .child(plugin.description),
+                            ),
+                    )
+                    .child(self.render_toggle_switch(
+                        SharedString::from(format!("core-plugin-toggle-{id}")),
+                        OnOff::from(enabled),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.set_core_plugin(id, OnOff::from(!enabled), cx);
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+            if show_backlink_sub {
+                let sub_edge = edge_for(index, plugins.len());
+                rows.push(
+                    div()
+                        .id("core-plugin-backlink-in-document")
+                        .w_full()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(16.0))
+                        .py(px(9.0))
+                        .pl(px(28.0))
+                        .pr(px(14.0))
+                        .bg(theme.panel)
+                        .hover(|style| style.bg(theme.hover))
+                        .when(sub_edge.has_divider(), |row| {
+                            row.border_b_1().border_color(theme.divider)
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(10.0))
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(
+                                    div()
+                                        .w(px(2.0))
+                                        .h(px(26.0))
+                                        .flex_shrink_0()
+                                        .rounded(px(1.0))
+                                        .bg(theme.border),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(FONT_UI_SMALLER))
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(theme.foreground)
+                                                .child("Backlinks in document"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(FONT_UI_SMALLER))
+                                                .text_color(theme.muted)
+                                                .child("Show backlinks at the bottom of notes."),
+                                        ),
+                                ),
+                        )
+                        .child(self.render_toggle_switch(
+                            "core-plugin-backlink-in-document-toggle",
+                            OnOff::from(backlink_in_document),
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.set_backlinks_in_document(
+                                    OnOff::from(!backlink_in_document),
+                                    cx,
+                                );
+                            }),
+                        ))
+                        .into_any_element(),
+                );
+            }
+        }
+        self.settings_card(
+            Some((
+                "Built-in plugins",
+                Some("Enable or disable core workspace features"),
+                None,
+            )),
+            rows,
+        )
+    }
+
+    pub(super) fn render_community_plugins(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let mut list = div()
+            .id("plugin-list")
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0));
+        if self.session.plugins().plugins.is_empty() {
+            list = list.child(self.settings_empty_state(
+                IconName::Puzzle,
+                "No plugins discovered in the vault or user plugin directory.",
+            ));
+        }
+        for (index, plugin) in self.session.plugins().plugins.iter().enumerate() {
+            let id = plugin.id.clone();
+            let enabled = plugin.enabled;
+            let selected = index == self.plugin_selection;
+            let toggle = if enabled {
+                PluginToggle::Disable
+            } else {
+                PluginToggle::Enable
+            };
+            let mut row = div()
+                .w_full()
+                .min_w(px(0.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .p(px(12.0))
+                .rounded(px(RADIUS_M))
+                .bg(if selected {
+                    theme.secondary_container
+                } else {
+                    theme.panel_alt
+                })
+                .border_1()
+                .border_color(if selected {
+                    theme.outline
+                } else {
+                    theme.border
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .size(px(26.0))
+                                .flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(RADIUS_S))
+                                .bg(theme.surface_lowest)
+                                .border_1()
+                                .border_color(theme.border)
+                                .child(icon(
+                                    IconName::Puzzle,
+                                    13.0,
+                                    if enabled {
+                                        theme.primary
+                                    } else {
+                                        theme.outline
+                                    },
+                                )),
+                        )
+                        .child(
+                            div()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(FONT_UI_SMALL))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child(plugin.name.clone()),
+                        )
+                        .child(self.settings_chip(format!("v{}", plugin.version), theme.muted))
+                        .child(self.settings_chip(plugin.tier.label().to_owned(), theme.foreground))
+                        .child(div().flex_1())
+                        .when(plugin.needs_permission, |header| {
+                            let id = id.clone();
+                            header.child(div().flex_shrink_0().child(self.styled_button(
+                                SharedString::from(format!("plugin-off-{}", id.as_str())),
+                                "Turn off",
+                                ButtonTone::Secondary,
+                                cx.listener(move |this, _event, _window, cx| {
+                                    this.toggle_plugin(id.clone(), PluginToggle::Disable, cx);
+                                }),
+                            )))
+                        })
+                        .child(div().flex_shrink_0().child(self.styled_button(
+                            SharedString::from(format!("plugin-toggle-{}", id.as_str())),
+                            match (enabled, plugin.needs_permission) {
+                                (true, _) => "Disable",
+                                (false, true) => "Allow",
+                                (false, false) => "Enable",
+                            },
+                            if enabled {
+                                ButtonTone::Active
+                            } else {
+                                ButtonTone::Secondary
+                            },
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.toggle_plugin(id.clone(), toggle, cx);
+                            }),
+                        ))),
+                )
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .text_size(px(11.0))
+                        .text_color(theme.faint)
+                        .child(plugin.id.as_str().to_owned()),
+                );
+            if let Some(description) = &plugin.description {
+                row = row.child(
+                    div()
+                        .min_w(px(0.0))
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.muted)
+                        .child(description.clone()),
+                );
+            }
+            if plugin.tier == PluginTier::Wasm && !enabled {
+                row = row.child(
+                    div()
+                        .min_w(px(0.0))
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.foreground)
+                        .child(plugin_consent(plugin)),
+                );
+            }
+            if !plugin.capabilities.is_empty() {
+                let mut cap_row = div()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.0))
+                    .pt(px(2.0));
+                for capability in plugin.capabilities.iter() {
+                    cap_row = cap_row
+                        .child(self.settings_chip(capability.as_str().to_owned(), theme.muted));
+                }
+                row = row.child(cap_row);
+            }
+            for detail in &plugin.details {
+                row = row.child(
+                    div()
+                        .min_w(px(0.0))
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.muted)
+                        .child(detail.clone()),
+                );
+            }
+            for diagnostic in &plugin.diagnostics {
+                row = row.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap(px(6.0))
+                        .min_w(px(0.0))
+                        .pt(px(2.0))
+                        .child(div().pt(px(2.0)).flex_shrink_0().child(icon(
+                            IconName::AlertCircle,
+                            12.0,
+                            theme.danger,
+                        )))
+                        .child(
+                            div()
+                                .min_w(px(0.0))
+                                .text_size(px(FONT_UI_SMALLER))
+                                .text_color(theme.danger)
+                                .child(diagnostic.clone()),
+                        ),
+                );
+            }
+            list = list.child(row);
+        }
+
+        let mut diagnostics = Vec::new();
+        diagnostics.extend(self.session.plugins().diagnostics.iter().cloned());
+        diagnostics.extend(self.plugin_diagnostics.iter().cloned());
+        diagnostics.extend(self.watcher_diagnostics.iter().map(ToString::to_string));
+
+        let mut pane = div()
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(list);
+        if !diagnostics.is_empty() {
+            pane = pane.child(self.settings_diagnostics_card("Plugin diagnostics", diagnostics));
+        }
+        pane.into_any_element()
+    }
+}

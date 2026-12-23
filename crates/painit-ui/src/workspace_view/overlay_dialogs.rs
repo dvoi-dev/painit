@@ -1,0 +1,524 @@
+//! Confirmation and name dialogs.
+
+use super::{
+    AnyElement, ButtonTone, Context, DialogMode, Element, FONT_UI_SMALL, FocusTarget, IconName,
+    InteractiveElement, IntoElement, NoteId, Overlay, ParentElement, RADIUS_M, ReplaceAllRequest,
+    SettingText, Styled, UiBackend, UnsavedAction, WorkspaceView, div, icon, px,
+};
+
+impl WorkspaceView {
+    pub(super) fn render_confirm_delete(
+        &self,
+        note: &NoteId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let path = self
+            .session
+            .note_path(note)
+            .map_or_else(|| note.as_str().to_owned(), |path| path.as_str().to_owned());
+        let target = note.clone();
+        self.style_modal_card(div().id("confirm-delete-card"), 460.0)
+            .gap(px(12.0))
+            .p(px(22.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon(IconName::Trash2, 17.0, theme.danger))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child("Delete note?"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child(format!("{path} will be removed from the vault.")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
+                    .child(self.styled_button(
+                        "confirm-delete-cancel",
+                        "Cancel",
+                        ButtonTone::Secondary,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.overlay = Overlay::None;
+                            this.pending_focus = Some(this.note_focus_target());
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.styled_button(
+                        "confirm-delete-yes",
+                        "Delete",
+                        ButtonTone::Danger,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.delete_note(&target, cx);
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_confirm_replace_all(
+        &self,
+        request: ReplaceAllRequest,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let crate::session::VaultReplaceScope { files, occurrences } = request.scope;
+        let places = if occurrences == 1 { "place" } else { "places" };
+        let notes = if files == 1 { "note" } else { "notes" };
+        let change = if request.replacement.is_empty() {
+            format!(
+                "\u{201c}{}\u{201d} is deleted in {occurrences} {places} in {files} {notes}.",
+                request.needle
+            )
+        } else {
+            format!(
+                "\u{201c}{}\u{201d} becomes \u{201c}{}\u{201d} in {occurrences} {places} in {files} {notes}.",
+                request.needle, request.replacement
+            )
+        };
+        self.style_modal_card(div().id("confirm-replace-all-card"), 460.0)
+            .gap(px(12.0))
+            .p(px(22.0))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child("Replace in the whole vault?"),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.foreground)
+                    .child(change),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child(
+                        "Unsaved edits in these notes are saved too. File recovery keeps the current text of each note.",
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
+                    .child(self.styled_button(
+                        "confirm-replace-all-cancel",
+                        "Cancel",
+                        ButtonTone::Secondary,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.overlay = Overlay::None;
+                            this.pending_focus = Some(FocusTarget::Search);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.styled_button(
+                        "confirm-replace-all-yes",
+                        "Replace all",
+                        ButtonTone::Danger,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.apply_replace_all(&request, cx);
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_confirm_link_edit(
+        &self,
+        edit: crate::startup::LinkEdit,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let path = edit.note.as_str();
+        let (title, effect, action, tone) = match edit.mode {
+            crate::startup::LinkEditMode::Append => (
+                "Add text to this note?",
+                format!("A link wants to add text to the end of {path}."),
+                "Add text",
+                ButtonTone::Primary,
+            ),
+            crate::startup::LinkEditMode::Prepend => (
+                "Add text to this note?",
+                format!("A link wants to add text to the start of {path}."),
+                "Add text",
+                ButtonTone::Primary,
+            ),
+            crate::startup::LinkEditMode::Overwrite => (
+                "Replace this note?",
+                format!(
+                    "A link wants to replace everything in {path}. File recovery keeps the current text."
+                ),
+                "Replace",
+                ButtonTone::Danger,
+            ),
+        };
+        let mut preview: String = edit.content.chars().take(400).collect();
+        if preview.len() < edit.content.len() {
+            preview.push('…');
+        }
+        if preview.trim().is_empty() {
+            "(no text)".clone_into(&mut preview);
+        }
+        self.style_modal_card(div().id("confirm-link-edit-card"), 460.0)
+            .gap(px(12.0))
+            .p(px(22.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon(IconName::Pencil, 17.0, theme.accent))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(title),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child(effect),
+            )
+            .child(
+                div()
+                    .p(px(8.0))
+                    .rounded(px(RADIUS_M))
+                    .bg(theme.panel_alt)
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.foreground)
+                    .child(preview),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
+                    .child(self.styled_button(
+                        "confirm-link-edit-cancel",
+                        "Cancel",
+                        ButtonTone::Secondary,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.overlay = Overlay::None;
+                            this.pending_focus = Some(this.note_focus_target());
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.styled_button(
+                        "confirm-link-edit-yes",
+                        action,
+                        tone,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.apply_link_edit(&edit, cx);
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_confirm_delete_folder(
+        &self,
+        folder: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let prefix = format!("{folder}/");
+        let count = self.session.index().map_or(0, |index| {
+            index
+                .notes()
+                .filter(|indexed| indexed.path().as_str().starts_with(&prefix))
+                .count()
+        });
+        let message = if count > 0 {
+            let noun = if count == 1 { "note" } else { "notes" };
+            format!("Delete folder '{folder}' and {count} {noun} inside it? This cannot be undone.")
+        } else {
+            format!("Delete folder '{folder}'? This cannot be undone.")
+        };
+        let target = folder.to_owned();
+        self.style_modal_card(div().id("confirm-delete-folder-card"), 460.0)
+            .gap(px(12.0))
+            .p(px(22.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon(IconName::Trash2, 17.0, theme.danger))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child("Delete folder?"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child(message),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
+                    .child(self.styled_button(
+                        "cancel-delete-folder",
+                        "Cancel",
+                        ButtonTone::Secondary,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.overlay = Overlay::None;
+                            this.pending_focus = Some(this.note_focus_target());
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.styled_button(
+                        "confirm-delete-folder",
+                        "Delete folder",
+                        ButtonTone::Danger,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.delete_folder(&target, cx);
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_confirm_unsaved(
+        &self,
+        action: &UnsavedAction,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let description = match action {
+            UnsavedAction::CloseTab { note, .. } => format!(
+                "{} has unsaved changes. Save before closing this tab?",
+                self.session
+                    .note_title(note)
+                    .unwrap_or_else(|| note.as_str())
+            ),
+            UnsavedAction::CloseWindow => {
+                "The window has unsaved notes. Save them before closing?".to_owned()
+            }
+            UnsavedAction::OpenVault(_) => {
+                "The vault has unsaved notes. Save them before switching vaults?".to_owned()
+            }
+        };
+        self.style_modal_card(div().id("confirm-unsaved-card"), 520.0)
+            .gap(px(12.0))
+            .p(px(22.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon(IconName::AlertCircle, 17.0, theme.warning))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child("Unsaved changes"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child(description),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
+                    .child(self.styled_button(
+                        "unsaved-cancel",
+                        "Cancel",
+                        ButtonTone::Secondary,
+                        cx.listener(Self::confirm_unsaved_cancel),
+                    ))
+                    .child(self.styled_button(
+                        "unsaved-discard",
+                        "Discard",
+                        ButtonTone::Danger,
+                        cx.listener(Self::confirm_unsaved_discard),
+                    ))
+                    .child(self.styled_button(
+                        "unsaved-save",
+                        "Save",
+                        ButtonTone::Primary,
+                        cx.listener(Self::confirm_unsaved_save),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_dialog(&self, mode: &DialogMode, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let (title, prompt) = match mode {
+            DialogMode::NewNote | DialogMode::NewNoteIn(_) => (
+                "New note",
+                "Path relative to the vault (for example notes/idea.md)",
+            ),
+            DialogMode::Move(_) => ("Move note", "New vault-relative path for the note"),
+            DialogMode::Duplicate(_) => ("Duplicate note", "Vault-relative path for the copy"),
+            DialogMode::EncryptFolder => (
+                "Encrypt folder",
+                "Folder path relative to the vault; leave empty for the whole vault",
+            ),
+            DialogMode::SettingText(SettingText::AccentColor) => (
+                SettingText::AccentColor.label(),
+                "Hex color like #3B82F6; leave empty for the theme default",
+            ),
+            DialogMode::SettingText(field) => (field.label(), "Leave empty to use the default"),
+        };
+        self.style_modal_card(div().id("dialog-card"), 480.0)
+            .gap(px(12.0))
+            .p(px(22.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALL))
+                            .text_color(theme.muted)
+                            .child(prompt),
+                    ),
+            )
+            .child(self.recessed_input_well(self.dialog_input.clone()))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
+                    .child(self.styled_button(
+                        "dialog-cancel",
+                        "Cancel",
+                        ButtonTone::Secondary,
+                        cx.listener(Self::cancel_dialog_clicked),
+                    ))
+                    .child(self.styled_button(
+                        "dialog-confirm",
+                        match mode {
+                            DialogMode::NewNote | DialogMode::NewNoteIn(_) => "Create",
+                            DialogMode::Move(_) => "Move",
+                            DialogMode::Duplicate(_) => "Duplicate",
+                            DialogMode::EncryptFolder => "Encrypt",
+                            DialogMode::SettingText(_) => "Save",
+                        },
+                        ButtonTone::Primary,
+                        cx.listener(Self::confirm_dialog_clicked),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_create_link(&self, target: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        self.style_modal_card(div().id("create-link-card"), 480.0)
+            .gap(px(12.0))
+            .p(px(22.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon(IconName::Link, 16.0, theme.muted))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child("Create missing note?"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child(format!("No note matches [[{target}]]. Create it now?")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
+                    .child(self.styled_button(
+                        "create-link-cancel",
+                        "Cancel",
+                        ButtonTone::Secondary,
+                        cx.listener(Self::cancel_dialog_clicked),
+                    ))
+                    .child(self.styled_button(
+                        "create-link-confirm",
+                        "Create note",
+                        ButtonTone::Primary,
+                        cx.listener(Self::confirm_create_link_clicked),
+                    )),
+            )
+            .into_any_element()
+    }
+}

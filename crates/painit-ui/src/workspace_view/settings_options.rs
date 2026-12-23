@@ -1,0 +1,340 @@
+//! The settings the Settings window offers, with their labels and stored values.
+
+use super::*;
+
+/// Settings navigation tabs that map to `.painit` configuration painit models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SettingsTab {
+    General,
+    Appearance,
+    Editor,
+    Files,
+    Hotkeys,
+    CorePlugins,
+    CommunityPlugins,
+    DailyNotes,
+    UniqueNotes,
+    FileRecovery,
+    About,
+}
+
+impl SettingsTab {
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Appearance => "Appearance",
+            Self::Editor => "Editor",
+            Self::Files => "Files and links",
+            Self::Hotkeys => "Hotkeys",
+            Self::CorePlugins => "Core plugins",
+            Self::CommunityPlugins => "Community plugins",
+            Self::DailyNotes => "Daily notes",
+            Self::UniqueNotes => "Unique note creator",
+            Self::FileRecovery => "File recovery",
+            Self::About => "About",
+        }
+    }
+
+    pub(super) const fn description(self) -> &'static str {
+        match self {
+            Self::General => "Vault information and diagnostics",
+            Self::Appearance => "Reading and editor appearance",
+            Self::Editor => "Editing, Live Preview, and Vim",
+            Self::Files => "Files, links, and attachments",
+            Self::Hotkeys => "Record, reset, or remove command shortcuts",
+            Self::CorePlugins => "Built-in features you can turn on or off",
+            Self::CommunityPlugins => "Plugins discovered in this vault and user plugin folder",
+            Self::DailyNotes => "Where daily notes live and how they are named",
+            Self::UniqueNotes => "Unique note prefixes and folders",
+            Self::FileRecovery => "Local snapshot interval and history",
+            Self::About => "Version and application updates",
+        }
+    }
+}
+
+/// Boolean `app.json` settings rendered by the Editor and Files tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AppToggle {
+    AutoPairBrackets,
+    AutoPairMarkdown,
+    SmartIndentList,
+    VimMode,
+    ShowInlineTitle,
+    ReadableLineLength,
+    StrictLineBreaks,
+    FoldHeading,
+    FoldIndent,
+    ShowLineNumber,
+    ShowIndentGuide,
+    RightToLeft,
+    LivePreview,
+    FocusNewTab,
+    PromptDelete,
+    AlwaysUpdateLinks,
+    UseMarkdownLinks,
+    ShowUnsupportedFiles,
+    FormatOnSave,
+    CliAccess,
+}
+
+impl AppToggle {
+    pub(super) const GENERAL: [Self; 1] = [Self::CliAccess];
+
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::AutoPairBrackets => "Auto pair brackets",
+            Self::AutoPairMarkdown => "Auto pair Markdown syntax",
+            Self::SmartIndentList => "Smart indent lists",
+            Self::VimMode => "Vim key bindings",
+            Self::ShowInlineTitle => "Show inline title",
+            Self::ReadableLineLength => "Readable line length",
+            Self::StrictLineBreaks => "Strict line breaks",
+            Self::FoldHeading => "Fold headings",
+            Self::FoldIndent => "Fold indented lines",
+            Self::ShowLineNumber => "Show line numbers",
+            Self::ShowIndentGuide => "Show indentation guides",
+            Self::RightToLeft => "Right-to-left text direction",
+            Self::LivePreview => "Live Preview",
+            Self::FocusNewTab => "Focus new tabs",
+            Self::PromptDelete => "Confirm before deleting",
+            Self::AlwaysUpdateLinks => "Update links on rename",
+            Self::UseMarkdownLinks => "Use Markdown links",
+            Self::ShowUnsupportedFiles => "Show unsupported files",
+            Self::FormatOnSave => "Format on save",
+            Self::CliAccess => "Local CLI and MCP access",
+        }
+    }
+
+    pub(super) fn value(self, app: &painit_core::settings::AppConfig) -> bool {
+        match self {
+            Self::AutoPairBrackets => app.auto_pair_brackets.unwrap_or(true),
+            Self::AutoPairMarkdown => app.auto_pair_markdown.unwrap_or(true),
+            Self::SmartIndentList => app.smart_indent_list.unwrap_or(true),
+            Self::VimMode => app.vim_mode.unwrap_or(false),
+            Self::ShowInlineTitle => app.show_inline_title.unwrap_or(false),
+            Self::ReadableLineLength => app.readable_line_length.unwrap_or(true),
+            Self::StrictLineBreaks => app.strict_line_breaks.unwrap_or(true),
+            Self::FoldHeading => app.fold_heading.unwrap_or(true),
+            Self::FoldIndent => app.fold_indent.unwrap_or(true),
+            Self::ShowLineNumber => app.show_line_number.unwrap_or(false),
+            Self::ShowIndentGuide => app.show_indent_guide.unwrap_or(true),
+            Self::RightToLeft => app.right_to_left.unwrap_or(false),
+            Self::LivePreview => app.live_preview.unwrap_or(true),
+            Self::FocusNewTab => app.focus_new_tab.unwrap_or(true),
+            Self::PromptDelete => app.prompt_delete.unwrap_or(true),
+            Self::AlwaysUpdateLinks => app.updates_links(),
+            Self::UseMarkdownLinks => app.use_markdown_links.unwrap_or(false),
+            Self::ShowUnsupportedFiles => app.show_unsupported_files.unwrap_or(false),
+            Self::FormatOnSave => app.format_on_save.unwrap_or(false),
+            Self::CliAccess => app.cli_access_enabled(),
+        }
+    }
+
+    pub(super) fn set(self, app: &mut painit_core::settings::AppConfig, state: OnOff) {
+        let enabled = state.is_on();
+        match self {
+            Self::AutoPairBrackets => app.auto_pair_brackets = Some(enabled),
+            Self::AutoPairMarkdown => app.auto_pair_markdown = Some(enabled),
+            Self::SmartIndentList => app.smart_indent_list = Some(enabled),
+            Self::VimMode => app.vim_mode = Some(enabled),
+            Self::ShowInlineTitle => app.show_inline_title = Some(enabled),
+            Self::ReadableLineLength => app.readable_line_length = Some(enabled),
+            Self::StrictLineBreaks => app.strict_line_breaks = Some(enabled),
+            Self::FoldHeading => app.fold_heading = Some(enabled),
+            Self::FoldIndent => app.fold_indent = Some(enabled),
+            Self::ShowLineNumber => app.show_line_number = Some(enabled),
+            Self::ShowIndentGuide => app.show_indent_guide = Some(enabled),
+            Self::RightToLeft => app.right_to_left = Some(enabled),
+            Self::LivePreview => app.live_preview = Some(enabled),
+            Self::FocusNewTab => app.focus_new_tab = Some(enabled),
+            Self::PromptDelete => app.prompt_delete = Some(enabled),
+            Self::AlwaysUpdateLinks => app.always_update_links = Some(enabled),
+            Self::UseMarkdownLinks => app.use_markdown_links = Some(enabled),
+            Self::ShowUnsupportedFiles => app.show_unsupported_files = Some(enabled),
+            Self::FormatOnSave => app.format_on_save = Some(enabled),
+            Self::CliAccess => app.cli_enabled = Some(enabled),
+        }
+    }
+}
+
+/// String-valued `app.json` settings rendered as radio choices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AppChoice {
+    DefaultViewMode,
+    PropertiesInDocument,
+    NewFileLocation,
+    TrashOption,
+    NewLinkFormat,
+}
+
+impl AppChoice {
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::DefaultViewMode => "Default view",
+            Self::PropertiesInDocument => "Properties in document",
+            Self::NewFileLocation => "Default location for new notes",
+            Self::TrashOption => "Deleted files",
+            Self::NewLinkFormat => "New link format",
+        }
+    }
+
+    pub(super) const fn options(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::DefaultViewMode => &[("source", "Editing view"), ("preview", "Reading view")],
+            Self::PropertiesInDocument => &[
+                ("hidden", "Hidden"),
+                ("visible", "Visible"),
+                ("source", "Source"),
+            ],
+            Self::NewFileLocation => &[
+                ("root", "Vault root"),
+                ("current", "Same folder as current file"),
+                ("folder", "In the folder specified below"),
+            ],
+            Self::TrashOption => &[
+                ("system", "Move to system trash"),
+                ("local", "Move to vault trash"),
+                ("none", "Permanently delete"),
+            ],
+            Self::NewLinkFormat => &[
+                ("shortest", "Shortest path when possible"),
+                ("relative", "Relative path to file"),
+                ("absolute", "Absolute path in vault"),
+            ],
+        }
+    }
+
+    pub(super) fn value(self, app: &painit_core::settings::AppConfig) -> &'static str {
+        let configured = match self {
+            Self::DefaultViewMode => app.default_view_mode.as_deref(),
+            Self::PropertiesInDocument => app.properties_in_document.as_deref(),
+            Self::NewFileLocation => app.new_file_location.as_deref(),
+            Self::TrashOption => app.trash_option.as_deref(),
+            Self::NewLinkFormat => app.new_link_format.as_deref(),
+        };
+        configured
+            .and_then(|value| {
+                self.options()
+                    .iter()
+                    .find(|(key, _)| *key == value)
+                    .map(|(key, _)| *key)
+            })
+            .or_else(|| self.options().first().map(|(key, _)| *key))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set(self, app: &mut painit_core::settings::AppConfig, value: &str) {
+        match self {
+            Self::DefaultViewMode => app.default_view_mode = Some(value.to_owned()),
+            Self::PropertiesInDocument => app.properties_in_document = Some(value.to_owned()),
+            Self::NewFileLocation => app.new_file_location = Some(value.to_owned()),
+            Self::TrashOption => app.trash_option = Some(value.to_owned()),
+            Self::NewLinkFormat => app.new_link_format = Some(value.to_owned()),
+        }
+    }
+}
+
+/// A text-valued plugin setting edited through the shared dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SettingText {
+    DailyFormat,
+    DailyFolder,
+    DailyTemplate,
+    UniqueFormat,
+    UniqueFolder,
+    UniqueTemplate,
+    NewNoteFolder,
+    AttachmentFolder,
+    AccentColor,
+}
+
+impl SettingText {
+    pub(super) const DAILY: [Self; 3] = [Self::DailyFormat, Self::DailyFolder, Self::DailyTemplate];
+    pub(super) const UNIQUE: [Self; 3] =
+        [Self::UniqueFormat, Self::UniqueFolder, Self::UniqueTemplate];
+    pub(super) const FILES: [Self; 2] = [Self::NewNoteFolder, Self::AttachmentFolder];
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::DailyFormat => "Date format",
+            Self::DailyFolder | Self::UniqueFolder => "New file location",
+            Self::UniqueFormat => "Unique prefix format",
+            Self::DailyTemplate | Self::UniqueTemplate => "Template file location",
+            Self::NewNoteFolder => "New note folder",
+            Self::AttachmentFolder => "Attachment folder",
+            Self::AccentColor => "Accent color",
+        }
+    }
+
+    pub(super) fn value(self, settings: &crate::backend::VaultSettings) -> String {
+        match self {
+            Self::DailyFormat => settings.daily_notes().format().to_owned(),
+            Self::DailyFolder => settings.daily_notes().folder().to_owned(),
+            Self::DailyTemplate => settings.daily_notes().template().to_owned(),
+            Self::UniqueFormat => settings.zk_prefixer().format().to_owned(),
+            Self::UniqueFolder => settings.zk_prefixer().folder().to_owned(),
+            Self::UniqueTemplate => settings.zk_prefixer().template().to_owned(),
+            Self::NewNoteFolder => settings
+                .app
+                .new_file_folder_path
+                .clone()
+                .unwrap_or_default(),
+            Self::AttachmentFolder => settings
+                .app
+                .attachment_folder_path
+                .clone()
+                .unwrap_or_default(),
+            Self::AccentColor => settings.appearance.accent_color.clone().unwrap_or_default(),
+        }
+    }
+
+    pub(super) fn apply(self, settings: &mut crate::backend::VaultSettings, value: String) {
+        match self {
+            Self::DailyFormat => {
+                let mut config = settings.daily_notes();
+                config.format = Some(value);
+                settings.daily_notes = Some(config);
+            }
+            Self::DailyFolder => {
+                let mut config = settings.daily_notes();
+                config.folder = Some(value);
+                settings.daily_notes = Some(config);
+            }
+            Self::DailyTemplate => {
+                let mut config = settings.daily_notes();
+                config.template = Some(value);
+                settings.daily_notes = Some(config);
+            }
+            Self::UniqueFormat => {
+                let mut config = settings.zk_prefixer();
+                config.format = Some(value);
+                settings.zk_prefixer = Some(config);
+            }
+            Self::UniqueFolder => {
+                let mut config = settings.zk_prefixer();
+                config.folder = Some(value);
+                settings.zk_prefixer = Some(config);
+            }
+            Self::UniqueTemplate => {
+                let mut config = settings.zk_prefixer();
+                config.template = Some(value);
+                settings.zk_prefixer = Some(config);
+            }
+            Self::NewNoteFolder => {
+                settings.app.new_file_folder_path = (!value.trim().is_empty()).then_some(value);
+            }
+            Self::AttachmentFolder => {
+                settings.app.attachment_folder_path = (!value.trim().is_empty()).then_some(value);
+            }
+            Self::AccentColor => {
+                let normalized = value
+                    .trim()
+                    .is_empty()
+                    .then_some(String::new())
+                    .or_else(|| crate::theme::normalize_hex_color(&value));
+                if let Some(color) = normalized {
+                    settings.appearance.accent_color = Some(color);
+                }
+            }
+        }
+    }
+}

@@ -6,10 +6,11 @@ use super::editor_menu::{
     EditorMenuContext, LinkActionContext, TableContext, clamp_submenu_position,
     estimate_editor_menu_height, link_action_context,
 };
+use super::file_tree::{FileSortOrder, build_file_tree_rows_sorted, natural_cmp};
 use super::helpers::{
-    ActiveTabPin, BookmarkTarget, FileSortOrder, build_file_tree_rows_sorted, encode_uri_component,
-    fuzzy_score, looks_like_date, natural_cmp, obsidian_open_url, resolve_bookmark_target,
-    resolve_open_target, safe_web_url, subpath_line, system_path,
+    ActiveTabPin, BookmarkTarget, encode_uri_component, fuzzy_score, looks_like_date,
+    obsidian_open_url, resolve_bookmark_target, resolve_open_target, safe_web_url, subpath_line,
+    system_path,
 };
 use super::keybinding_actions::{SuggestionStep, editor_fallback_action, editor_vertical_action};
 
@@ -680,7 +681,7 @@ fn hierarchical_file_tree_builds_nested_folders_sorted_folders_first_and_respect
             index_generation: 1,
         },
         collapsed_version: 0,
-        sort: super::helpers::FileSortOrder::NameAsc,
+        sort: super::file_tree::FileSortOrder::NameAsc,
         unsupported: super::OnOff::Off,
     };
     let key_b = FileTreeCacheKey {
