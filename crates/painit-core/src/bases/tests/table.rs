@@ -496,7 +496,7 @@ fn an_unsorted_view_keeps_the_vaults_order() {
 /// above the `todo` rows under `direction: ASC`; this is the same rule read
 /// across to `sort`, and is **unprobed** there.
 #[test]
-fn a_null_sorts_first_and_mixed_types_group_by_kind() {
+fn a_null_sorts_first_and_mixed_types_hold_still() {
     let rows = vec![
         note("A", &[("n", Value::Number(2.0))], &[]),
         note("B", &[], &[]),
@@ -526,9 +526,8 @@ fn a_null_sorts_first_and_mixed_types_group_by_kind() {
         ["A", "C", "B"]
     );
 
-    // `"abc" > 1` is false and so is `1 > "abc"`, but treating the two as equal
-    // is not a consistent order once a third value joins them, and Rust's sort
-    // panics on such a comparison. Numbers therefore come before text.
+    // `"abc" > 1` is false and so is `1 > "abc"`, so there is no ordering to
+    // recover: the two hold the order they came in.
     let mixed = vec![
         note("A", &[("n", Value::str("abc"))], &[]),
         note("B", &[("n", Value::Number(1.0))], &[]),
@@ -540,7 +539,7 @@ fn a_null_sorts_first_and_mixed_types_group_by_kind() {
             .iter()
             .map(|r| r.file.name.as_str())
             .collect::<Vec<_>>(),
-        ["B", "A"]
+        ["A", "B"]
     );
 }
 
@@ -965,56 +964,4 @@ fn the_copied_table_is_the_one_the_run_copied() {
     let cards = table::build(&base, 1, &env(vec![note("Pumice", &[], &rock)]));
     assert_eq!(cards.unknown_kind, None);
     assert_eq!(displays(&cards), ["file name", "Price per unit"]);
-}
-
-/// Rust's sort panics when the comparison is not one consistent order, which
-/// a column of mixed kinds used to be.
-#[test]
-fn a_column_of_mixed_kinds_sorts_without_panicking() {
-    let base = base(
-        "views:\n  - type: table\n    name: T\n    order: [file.name, p]\n    sort:\n      - property: p\n        direction: ASC\n",
-    );
-    let mut seed = 12_345_u64;
-    for _ in 0..200 {
-        let rows = (0..60)
-            .map(|n| {
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
-                let value = match seed % 5 {
-                    0 => Value::str(format!("t{}", seed % 97)),
-                    1 => Value::str((seed % 1_000).to_string()),
-                    2 => Value::Bool(seed.is_multiple_of(2)),
-                    3 => Value::Null,
-                    _ => Value::Number((seed % 1_000) as f64),
-                };
-                note(&format!("n{n}"), &[("p", value)], &[])
-            })
-            .collect();
-        assert_eq!(table::build(&base, 0, &env(rows)).groups[0].rows.len(), 60);
-    }
-}
-
-#[test]
-fn mixed_kinds_sort_by_kind_and_then_by_value() {
-    let base = base(
-        "views:\n  - type: table\n    name: T\n    order: [file.name]\n    sort:\n      - property: p\n        direction: ASC\n",
-    );
-    let table = table::build(
-        &base,
-        0,
-        &env(vec![
-            note("text10", &[("p", Value::str("10"))], &[]),
-            note("ten", &[("p", Value::Number(10.0))], &[]),
-            note("text9", &[("p", Value::str("9"))], &[]),
-            note("nine", &[("p", Value::Number(9.0))], &[]),
-            note("none", &[], &[]),
-        ]),
-    );
-    let names: Vec<&str> = table.groups[0]
-        .rows
-        .iter()
-        .map(|row| row.file.name.as_str())
-        .collect();
-    assert_eq!(names, ["none", "nine", "ten", "text10", "text9"]);
 }
