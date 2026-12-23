@@ -1430,3 +1430,174 @@ fn a_folder_rename_stops_at_an_unsaved_note_that_links_into_it() {
     ));
     assert_eq!(memory.renamed_folders(), []);
 }
+
+#[test]
+fn saving_an_edit_keeps_line_endings_and_the_byte_order_mark() {
+    use super::test_support::session_with;
+
+    let (backend, mut session) = session_with(
+        &[("a.md", "\u{feff}one\r\ntwo\r\n")],
+        VaultSettings::default(),
+    );
+    let note = NoteId::new("a.md").unwrap();
+    session.open_note(note.clone()).unwrap();
+    assert_eq!(session.note_content(&note), Some("one\ntwo\n"));
+    assert!(!session.is_dirty(&note));
+
+    session.set_note_content(&note, "one!\ntwo\n".to_owned());
+    session
+        .save_note(&note, super::SaveMode::CheckConflict)
+        .unwrap();
+    assert_eq!(
+        backend.note("a.md").as_deref(),
+        Some("\u{feff}one!\r\ntwo\r\n")
+    );
+    assert!(!session.is_dirty(&note));
+
+    session.set_note_content(&note, "one\ntwo\n".to_owned());
+    session
+        .save_note(&note, super::SaveMode::CheckConflict)
+        .unwrap();
+    assert_eq!(
+        backend.note("a.md").as_deref(),
+        Some("\u{feff}one\r\ntwo\r\n")
+    );
+}
+
+#[test]
+fn extracting_from_a_windows_file_moves_the_selected_text() {
+    use super::test_support::session_with;
+    use painit_core::composer::{Placement, Replacement};
+
+    let (backend, mut session) = session_with(
+        &[("a.md", "one\r\ntwo\r\nthree\r\n")],
+        VaultSettings::default(),
+    );
+    let note = NoteId::new("a.md").unwrap();
+    session.open_note(note.clone()).unwrap();
+    let text = session.note_content(&note).unwrap();
+    let start = text.find("three").unwrap();
+    session
+        .extract_from_note(
+            &note,
+            start..start + "three".len(),
+            &NotePath::parse("b.md").unwrap(),
+            Placement::Append,
+            Replacement::None,
+        )
+        .unwrap();
+    assert_eq!(
+        backend.note("b.md").as_deref().map(str::trim),
+        Some("three")
+    );
+    let rest = backend.note("a.md").unwrap();
+    assert!(rest.starts_with("one\r\ntwo\r\n"), "{rest:?}");
+    assert!(!rest.contains("three"));
+}
+
+#[test]
+fn history_keeps_the_text_a_save_overwrites() {
+    use super::test_support::session_with;
+
+    let (backend, mut session) = session_with(&[("a.md", "original\n")], VaultSettings::default());
+    let note = NoteId::new("a.md").unwrap();
+    session.open_note(note.clone()).unwrap();
+    assert!(!session.save_recovery_snapshot(&note).unwrap());
+
+    session.set_note_content(&note, "gone\n".to_owned());
+    assert!(session.save_recovery_snapshot(&note).unwrap());
+    assert_eq!(backend.recovery_texts("a.md"), vec!["original\n"]);
+}
+
+#[test]
+fn replace_in_vault_keeps_history_and_respects_the_disk() {
+    use super::test_support::session_with;
+    use painit_core::CaseSensitivity::Insensitive;
+
+    let (backend, mut session) = session_with(
+        &[
+            ("a.md", "needle a\r\n"),
+            ("b.md", "needle b\n"),
+            ("c.md", "needle c\n"),
+        ],
+        VaultSettings::default(),
+    );
+    let (a, b, c) = (
+        NoteId::new("a.md").unwrap(),
+        NoteId::new("b.md").unwrap(),
+        NoteId::new("c.md").unwrap(),
+    );
+    session.open_note(b.clone()).unwrap();
+    session.open_note(c.clone()).unwrap();
+    // Another program changes both open notes; only `c` has unsaved edits.
+    backend.set_note("b.md", "needle b, changed elsewhere\n");
+    session.set_note_content(&c, "needle c, my edit\n".to_owned());
+    backend.set_note("c.md", "needle c, changed elsewhere\n");
+
+    let scope = session.count_in_vault("needle", Insensitive).unwrap();
+    assert_eq!((scope.files, scope.occurrences), (2, 2));
+    let report = session
+        .replace_in_vault("needle", "pin", Insensitive)
+        .unwrap();
+
+    assert_eq!(report.changed, vec![a.clone(), b]);
+    assert_eq!(report.failures.len(), 1);
+    assert_eq!(backend.note("a.md").as_deref(), Some("pin a\r\n"));
+    assert_eq!(
+        backend.note("b.md").as_deref(),
+        Some("pin b, changed elsewhere\n")
+    );
+    assert_eq!(
+        backend.note("c.md").as_deref(),
+        Some("needle c, changed elsewhere\n")
+    );
+    assert_eq!(session.note_content(&c), Some("needle c, my edit\n"));
+    assert_eq!(backend.recovery_texts("a.md"), vec!["needle a\r\n"]);
+    assert_eq!(backend.recovery_texts("c.md"), Vec::<String>::new());
+}
+
+#[test]
+fn composing_and_creating_never_overwrite_unseen_changes() {
+    use super::test_support::session_with;
+    use painit_core::composer::{Placement, Replacement};
+
+    let (backend, mut session) = session_with(
+        &[("a.md", "pick me\n"), ("b.md", "target\n")],
+        VaultSettings::default(),
+    );
+    let (a, b) = (
+        NotePath::parse("a.md").unwrap(),
+        NotePath::parse("b.md").unwrap(),
+    );
+    let note = NoteId::from_path(&a);
+    session.open_note(note.clone()).unwrap();
+    backend.set_note("b.md", "target, changed elsewhere\n");
+    backend.set_note("new.md", "not indexed yet\n");
+    let new = NotePath::parse("new.md").unwrap();
+
+    assert!(matches!(
+        session.merge_note(&note, &b, Placement::Append),
+        Err(SessionError::Conflict(_))
+    ));
+    for target in [&b, &new] {
+        assert!(
+            session
+                .extract_from_note(&note, 0..4, target, Placement::Append, Replacement::None)
+                .is_err()
+        );
+    }
+    assert!(matches!(
+        session.create_note_with_content(new.clone(), String::new()),
+        Err(SessionError::NoteExists(_))
+    ));
+    assert!(matches!(
+        session.duplicate_note(&note, new),
+        Err(SessionError::NoteExists(_))
+    ));
+    assert_eq!(backend.note("a.md").as_deref(), Some("pick me\n"));
+    assert_eq!(
+        backend.note("b.md").as_deref(),
+        Some("target, changed elsewhere\n")
+    );
+    assert_eq!(backend.note("new.md").as_deref(), Some("not indexed yet\n"));
+}

@@ -787,6 +787,7 @@ impl WorkspaceView {
             | Overlay::PreviewMenu { .. }
             | Overlay::ConfirmDelete(_)
             | Overlay::ConfirmDeleteFolder(_)
+ | Overlay::ConfirmReplaceAll(_)
             | Overlay::Recovery
             | Overlay::Git
             | Overlay::Slides

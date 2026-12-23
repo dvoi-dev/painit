@@ -15,6 +15,16 @@ use crate::workspace_window::{
     WorkspaceWindowPlacement, WorkspaceWindowState,
 };
 
+/// Whether `handle` still names an open window.
+///
+/// Updating a window also fails while that window handles an event of its own,
+/// so a failed update alone does not mean it was closed.
+pub(super) fn window_is_open(handle: gpui::AnyWindowHandle, cx: &gpui::App) -> bool {
+    cx.windows()
+        .iter()
+        .any(|open| open.window_id() == handle.window_id())
+}
+
 impl WorkspaceView {
     fn note_open_in_main(&self, note: &NoteId) -> bool {
         self.session
@@ -1348,7 +1358,12 @@ impl WorkspaceView {
             .map(|window| window.key)
             .filter(|key| Some(*key) != excluded)
             .collect();
+        self.push_states_to_windows(keys, cx);
+    }
+
+    fn push_states_to_windows(&mut self, keys: Vec<u64>, cx: &mut Context<Self>) {
         let mut dead = Vec::new();
+        let mut busy = Vec::new();
         for key in keys {
             let Some(state) = self.window_state(key) else {
                 continue;
@@ -1366,13 +1381,26 @@ impl WorkspaceView {
                     view.apply_state(state, cx);
                 })
                 .is_ok();
-            if !alive {
+            if alive {
+                continue;
+            }
+            if window_is_open(handle.into(), cx) {
+                busy.push(key);
+            } else {
                 dead.push(key);
             }
         }
         if !dead.is_empty() {
             self.workspace_windows
                 .retain(|window| !dead.contains(&window.key));
+        }
+        if !busy.is_empty() {
+            // These windows are handling an event right now, for example the
+            // focus loss that led here. They take the state once it is done.
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |this, cx| this.push_states_to_windows(busy, cx));
+            });
         }
     }
 
@@ -1394,7 +1422,7 @@ impl WorkspaceView {
                     view.apply_editor_config(config.clone(), cx);
                 })
                 .is_ok();
-            if !alive {
+            if !alive && !window_is_open(handle.into(), cx) {
                 dead.push(key);
             }
         }

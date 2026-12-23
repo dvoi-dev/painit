@@ -243,12 +243,17 @@ impl FileText {
         let breaks = body.matches('\n').count();
         let crlf_breaks = body.matches("\r\n").count();
         let crlf = crlf_breaks * 2 > breaks;
-        let mixed = crlf_breaks != 0 && crlf_breaks != breaks;
-        let text = if crlf_breaks > 0 {
+        let mut mixed = crlf_breaks != 0 && crlf_breaks != breaks;
+        let mut text = if crlf_breaks > 0 {
             body.replace("\r\n", "\n")
         } else {
             body.to_string()
         };
+        // The editor shows a lone `\r` as a line break as well.
+        if text.contains('\r') {
+            text = text.replace('\r', "\n");
+            mixed = true;
+        }
         Self {
             bom,
             crlf,
@@ -260,16 +265,32 @@ impl FileText {
     /// The bytes the body and its recorded BOM and line endings stand for.
     #[must_use]
     pub fn to_bytes(&self) -> String {
-        let mut out = String::with_capacity(self.text.len() + 3);
+        self.encode(&self.text)
+    }
+
+    /// The bytes for another `\n`-separated body in this file's format.
+    #[must_use]
+    pub fn encode(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len() + 3);
         if self.bom {
             out.push('\u{feff}');
         }
         if self.crlf {
-            out.push_str(&self.text.replace('\n', "\r\n"));
+            out.push_str(&text.replace('\n', "\r\n"));
         } else {
-            out.push_str(&self.text);
+            out.push_str(text);
         }
         out
+    }
+
+    /// Where the byte `offset` of the file `raw` lies in its normalized body.
+    #[must_use]
+    pub fn offset_in_text(raw: &str, offset: usize) -> usize {
+        let before = raw.get(..offset).unwrap_or(raw);
+        let bom = if before.starts_with('\u{feff}') { 3 } else { 0 };
+        offset
+            .saturating_sub(bom)
+            .saturating_sub(before.matches("\r\n").count())
     }
 
     /// Whether the file started with a byte order mark.

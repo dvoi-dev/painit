@@ -20,8 +20,8 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// Returns [`SessionError::NoteExists`] when the path is already indexed and
-    /// [`SessionError::Backend`] when the write fails.
+    /// Returns [`SessionError::NoteExists`] when a note or an unindexed file is
+    /// already there and [`SessionError::Backend`] when the write fails.
     pub fn create_note_with_content(
         &mut self,
         path: NotePath,
@@ -41,6 +41,7 @@ impl Session {
         {
             return Err(SessionError::NoteExists(path.as_str().to_owned()));
         }
+        self.refuse_existing_file(&root, &path)?;
         let content = NoteContent::new(source);
         self.backend
             .write_note(&root, &path, &content)
@@ -61,6 +62,23 @@ impl Session {
             .open_note(note_id.clone(), document.title.clone())?;
         self.status = format!("Created {}", path.as_str());
         Ok(note_id)
+    }
+
+    /// Fails when a file is at `path`. The index can lag the disk, so a path it
+    /// does not know may still be taken.
+    pub(super) fn refuse_existing_file(
+        &self,
+        root: &Path,
+        path: &NotePath,
+    ) -> Result<(), SessionError> {
+        let on_disk = self
+            .backend
+            .note_metadata(root, path)
+            .map_err(SessionError::Backend)?;
+        if on_disk.is_some() {
+            return Err(SessionError::NoteExists(path.as_str().to_owned()));
+        }
+        Ok(())
     }
 
     /// Creates a folder inside the open vault.
@@ -585,12 +603,13 @@ impl Session {
         {
             return Err(SessionError::NoteExists(path.as_str().to_owned()));
         }
-        let content = match self
-            .note_content(note)
-            .or_else(|| self.saved_content(note))
-            .map(ToOwned::to_owned)
-        {
-            Some(text) => NoteContent::new(text),
+        let draft = self
+            .vault
+            .as_ref()
+            .and_then(|context| context.drafts.get(note))
+            .map(Draft::file_contents);
+        let content = match draft {
+            Some(content) => content,
             None => self.ensure_note_loaded_with_error(note)?,
         };
         let root = self
@@ -600,6 +619,7 @@ impl Session {
             .vault
             .root()
             .to_path_buf();
+        self.refuse_existing_file(&root, &path)?;
         self.backend
             .write_note(&root, &path, &content)
             .map_err(SessionError::Backend)?;

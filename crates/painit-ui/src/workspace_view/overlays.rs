@@ -356,6 +356,7 @@ impl WorkspaceView {
             | Overlay::PreviewMenu { .. } => div().into_any_element(),
             Overlay::ConfirmDelete(note) => self.render_confirm_delete(&note, cx),
             Overlay::ConfirmDeleteFolder(folder) => self.render_confirm_delete_folder(&folder, cx),
+            Overlay::ConfirmReplaceAll(request) => self.render_confirm_replace_all(request, cx),
             Overlay::Recovery => self.render_recovery(cx),
             Overlay::Git => self.render_git(cx),
             Overlay::Help => self.render_help(cx),
@@ -2046,6 +2047,81 @@ impl WorkspaceView {
                         ButtonTone::Danger,
                         cx.listener(move |this, _event, _window, cx| {
                             this.delete_note(&target, cx);
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_confirm_replace_all(
+        &self,
+        request: ReplaceAllRequest,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let crate::session::VaultReplaceScope { files, occurrences } = request.scope;
+        let places = if occurrences == 1 { "place" } else { "places" };
+        let notes = if files == 1 { "note" } else { "notes" };
+        let change = if request.replacement.is_empty() {
+            format!(
+                "\u{201c}{}\u{201d} is deleted in {occurrences} {places} in {files} {notes}.",
+                request.needle
+            )
+        } else {
+            format!(
+                "\u{201c}{}\u{201d} becomes \u{201c}{}\u{201d} in {occurrences} {places} in {files} {notes}.",
+                request.needle, request.replacement
+            )
+        };
+        self.style_modal_card(div().id("confirm-replace-all-card"), 460.0)
+            .gap(px(12.0))
+            .p(px(22.0))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child("Replace in the whole vault?"),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.foreground)
+                    .child(change),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child(
+                        "Unsaved edits in these notes are saved too. File recovery keeps the current text of each note.",
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
+                    .child(self.styled_button(
+                        "confirm-replace-all-cancel",
+                        "Cancel",
+                        ButtonTone::Secondary,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.overlay = Overlay::None;
+                            this.pending_focus = Some(FocusTarget::Search);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.styled_button(
+                        "confirm-replace-all-yes",
+                        "Replace all",
+                        ButtonTone::Danger,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.apply_replace_all(&request, cx);
                         }),
                     )),
             )

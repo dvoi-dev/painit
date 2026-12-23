@@ -1,0 +1,170 @@
+//! Regression tests for text that used to be lost between editor and disk.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use painit_core::{NoteId, NotePath};
+
+use crate::backend::{UiBackend, VaultSettings};
+use crate::session::test_support::session_with;
+use crate::workspace_view::{EditorSyncMode, Overlay, WorkspaceView};
+
+fn setup(
+    cx: &mut TestAppContext,
+    notes: &[(&str, &str)],
+) -> (Entity<WorkspaceView>, Arc<dyn UiBackend>) {
+    let (memory, session) = session_with(notes, VaultSettings::default());
+    memory.disable_watcher();
+    let backend: Arc<dyn UiBackend> = memory;
+    let first = NoteId::new(notes.first().unwrap().0).unwrap();
+    let view_backend = Arc::clone(&backend);
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, view_backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view.session.open_note(first).unwrap();
+        view.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+        view
+    });
+    (view, backend)
+}
+
+fn on_disk(backend: &Arc<dyn UiBackend>, path: &str) -> String {
+    backend
+        .read_note(Path::new("/mock-vault"), &NotePath::parse(path).unwrap())
+        .unwrap()
+        .into_string()
+}
+
+fn wait_for_autosave(cx: &TestAppContext) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn typing_keeps_line_endings_and_the_byte_order_mark(cx: &mut TestAppContext) {
+    let (view, backend) = setup(cx, &[("a.md", "\u{feff}one\r\ntwo\r\n")]);
+    view.update(cx, |view, cx| {
+        view.editor
+            .clone()
+            .update(cx, |editor, cx| editor.insert_text("X", cx));
+    });
+    wait_for_autosave(cx);
+    assert_eq!(on_disk(&backend, "a.md"), "\u{feff}Xone\r\ntwo\r\n");
+}
+
+#[gpui::test]
+fn a_second_window_still_saves_after_losing_focus(cx: &mut TestAppContext) {
+    let (view, backend) = setup(cx, &[("a.md", "body\n")]);
+    view.update(cx, WorkspaceView::move_active_tab_to_new_window);
+    cx.run_until_parked();
+    let handle = view
+        .read_with(cx, |view, _| {
+            view.workspace_windows
+                .first()
+                .and_then(|window| window.handle)
+        })
+        .expect("window opened");
+    let mut window = VisualTestContext::from_window(handle.into(), cx);
+    window.update(|window, _| window.activate_window());
+    window.run_until_parked();
+    window.deactivate_window();
+    window.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |view, _| view.workspace_windows.len()),
+        1
+    );
+
+    window.update(|window, _| window.activate_window());
+    window.run_until_parked();
+    handle
+        .update(cx, |window, _, cx| {
+            window
+                .editor
+                .clone()
+                .update(cx, |editor, cx| editor.insert_text("NEW ", cx));
+        })
+        .unwrap();
+    wait_for_autosave(cx);
+    assert_eq!(on_disk(&backend, "a.md"), "NEW body\n");
+}
+
+#[gpui::test]
+fn opening_another_vault_drops_the_old_vaults_views(cx: &mut TestAppContext) {
+    let (view, backend) = setup(cx, &[("a.md", "body\n")]);
+    let snapshot = crate::session::load_vault(backend.as_ref(), "/mock-vault-2".into()).unwrap();
+    view.update(cx, |view, cx| {
+        view.open_external("Board.canvas".into(), cx);
+        assert_eq!(view.canvas_views.len(), 1);
+        view.finish_open_vault(Ok(snapshot), painit_core::VaultWindowState::default(), cx);
+        assert_eq!(view.canvas_views.len(), 0);
+        assert!(view.dirty_externals.is_empty());
+    });
+}
+
+#[gpui::test]
+fn replace_all_waits_for_agreement(cx: &mut TestAppContext) {
+    let (view, backend) = setup(cx, &[("a.md", "one word\n"), ("b.md", "a word\n")]);
+    view.update(cx, |view, cx| {
+        view.search_input
+            .clone()
+            .update(cx, |input, cx| input.load_content("word", cx));
+        view.vault_replace_input
+            .clone()
+            .update(cx, |input, cx| input.load_content("term", cx));
+        view.vault_replace_all(cx);
+    });
+    assert_eq!(on_disk(&backend, "b.md"), "a word\n");
+
+    view.update(cx, |view, cx| {
+        let request = match view.overlay.clone() {
+            Overlay::ConfirmReplaceAll(request) => Some(request),
+            _ => None,
+        }
+        .expect("a confirmation");
+        assert_eq!((request.scope.files, request.scope.occurrences), (2, 2));
+        view.apply_replace_all(&request, cx);
+        assert_eq!(view.editor.read(cx).content(), "one term\n");
+    });
+    assert_eq!(on_disk(&backend, "b.md"), "a term\n");
+}
+
+#[gpui::test]
+fn restoring_a_version_can_be_undone(cx: &mut TestAppContext) {
+    let (view, _backend) = setup(cx, &[("a.md", "body\n")]);
+    view.update(cx, |view, cx| {
+        view.editor
+            .clone()
+            .update(cx, |editor, cx| editor.insert_text("unsaved ", cx));
+        let note = NoteId::new("a.md").unwrap();
+        view.restore_note_text(&note, "older\r\n".to_owned(), cx)
+            .unwrap();
+        assert_eq!(view.editor.read(cx).content(), "older\n");
+        assert_eq!(view.session.note_content(&note), Some("older\n"));
+    });
+    let editor = view.read_with(cx, |view, _| view.editor.clone());
+    let window = cx.add_empty_window();
+    window.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.undo(&crate::text_area::Undo, window, cx);
+        });
+        assert_eq!(editor.read(cx).content(), "unsaved body\n");
+    });
+}
+
+#[gpui::test]
+fn text_typed_while_a_vault_loads_is_saved(cx: &mut TestAppContext) {
+    let (view, backend) = setup(cx, &[("a.md", "body\n")]);
+    let snapshot = crate::session::load_vault(backend.as_ref(), "/mock-vault-2".into()).unwrap();
+    view.update(cx, |view, cx| {
+        let note = NoteId::new("a.md").unwrap();
+        view.session.set_note_content(&note, "typed\n".to_owned());
+        view.loaded_note = None;
+        view.finish_open_vault(Ok(snapshot), painit_core::VaultWindowState::default(), cx);
+    });
+    assert_eq!(on_disk(&backend, "a.md"), "typed\n");
+}

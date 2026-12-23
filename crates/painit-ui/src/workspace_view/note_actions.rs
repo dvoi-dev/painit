@@ -356,6 +356,40 @@ impl WorkspaceView {
         let _modified = self.session.set_note_content(&note, content);
     }
 
+    /// Puts another version of a note into the editor as one undoable edit.
+    /// Unsaved edits it replaces go to local history first.
+    pub(super) fn restore_note_text(
+        &mut self,
+        note: &NoteId,
+        content: String,
+        cx: &mut Context<Self>,
+    ) -> Result<(), crate::session::SessionError> {
+        let in_editor =
+            self.loaded_note.as_ref() == Some(note) && self.session.active_note() == Some(note);
+        if in_editor {
+            self.commit_active_preedit(cx);
+            self.sync_active_editor_draft(cx);
+        }
+        self.session.snapshot_unsaved(note)?;
+        let modified = self.session.set_note_content(note, content);
+        if in_editor {
+            let text = self
+                .session
+                .note_content(note)
+                .unwrap_or_default()
+                .to_owned();
+            self.editor
+                .update(cx, |editor, cx| editor.set_content(text, cx));
+        } else {
+            self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+        }
+        if modified {
+            self.schedule_autosave(cx);
+        }
+        self.sync_popouts_from_session(cx);
+        Ok(())
+    }
+
     /// Formats the active note in place with the Markdown linter rules.
     pub(super) fn format_active_note(&mut self, cx: &mut Context<Self>) {
         if self.block_for_overlay(cx) {

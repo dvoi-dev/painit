@@ -1,7 +1,6 @@
 use super::{
     BackendError, ConflictError, ConflictKind, ConflictResolution, ContentDigest, Document, Draft,
-    Note, NoteContent, NoteId, SaveMode, SaveOutcome, Session, SessionError, SystemTime, Tab,
-    TabId, UNIX_EPOCH,
+    Note, NoteId, SaveMode, SaveOutcome, Session, SessionError, SystemTime, Tab, TabId, UNIX_EPOCH,
 };
 
 impl Session {
@@ -150,11 +149,7 @@ impl Session {
                 .index
                 .note(note)
                 .ok_or_else(|| SessionError::NoteNotFound(note.clone()))?;
-            (
-                indexed.path().clone(),
-                NoteContent::new(draft.content.clone()),
-                draft.digest,
-            )
+            (indexed.path().clone(), draft.file_contents(), draft.digest)
         };
 
         if mode == SaveMode::CheckConflict {
@@ -207,8 +202,7 @@ impl Session {
             context.cache_meta.remove(note);
             context.conflicts.acknowledge_save(note, new_digest);
             if let Some(draft) = context.drafts.get_mut(note) {
-                draft.saved = content;
-                draft.digest = new_digest;
+                draft.mark_saved(content, new_digest);
             }
         }
         self.retitle_tabs(note, &document.title);
@@ -352,10 +346,7 @@ impl Session {
                 .index
                 .note(note)
                 .ok_or_else(|| SessionError::NoteNotFound(note.clone()))?;
-            (
-                indexed.path().clone(),
-                NoteContent::new(draft.content.clone()),
-            )
+            (indexed.path().clone(), draft.file_contents())
         };
 
         let seconds = SystemTime::now()

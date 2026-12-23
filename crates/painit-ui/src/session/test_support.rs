@@ -43,6 +43,7 @@ pub(crate) struct MemoryBackend {
     pub(super) reseeded: Arc<Mutex<Vec<NotePath>>>,
     pub(super) vault_themes: Mutex<BTreeMap<String, (String, String)>>,
     pub(super) css_snippets: Mutex<BTreeMap<String, String>>,
+    pub(super) recovery: Mutex<Vec<(String, String)>>,
 }
 
 impl MemoryBackend {
@@ -63,6 +64,17 @@ impl MemoryBackend {
 
     /// Stops the instant no-op watcher from spinning `run_until_parked` loops
     /// in tests that open a vault.
+    /// Texts kept in file recovery for `path`, oldest first.
+    pub(crate) fn recovery_texts(&self, path: &str) -> Vec<String> {
+        self.recovery
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(note, _)| note == path)
+            .map(|(_, text)| text.clone())
+            .collect()
+    }
+
     pub(crate) fn disable_watcher(&self) {
         self.watcher_disabled.store(true, Ordering::Relaxed);
     }
@@ -375,6 +387,20 @@ impl UiBackend for MemoryBackend {
             .lock()
             .unwrap()
             .insert(path.to_owned(), bytes.to_vec());
+        Ok(())
+    }
+
+    fn save_recovery_snapshot(
+        &self,
+        _root: &Path,
+        path: &str,
+        content: &str,
+        _keep_days: u32,
+    ) -> Result<(), BackendError> {
+        self.recovery
+            .lock()
+            .unwrap()
+            .push((path.to_owned(), content.to_owned()));
         Ok(())
     }
 

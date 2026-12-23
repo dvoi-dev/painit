@@ -119,6 +119,9 @@ struct EditTarget {
     note_path: String,
     property: String,
     kind: CellKind,
+    /// The cell's text when editing began. Submitting it unchanged writes
+    /// nothing, because the text does not say what type the value had.
+    shown: String,
 }
 
 /// The GPUI Bases tab.
@@ -187,6 +190,10 @@ impl BasesView {
                     };
                     let content = content.clone();
                     let _ = entity;
+                    if content == target.shown {
+                        cx.notify();
+                        return;
+                    }
                     this.write_property(&target, &content, cx);
                 }
             },
@@ -294,6 +301,7 @@ impl BasesView {
             note_path: data.file.path.clone(),
             property: property.clone(),
             kind: cell.kind,
+            shown: cell.text.clone(),
         };
         let text = cell.text.clone();
         self.editing = Some(target);
@@ -328,6 +336,7 @@ impl BasesView {
             note_path: data.file.path.clone(),
             property: property.clone(),
             kind: CellKind::Checkbox,
+            shown: cell.text.clone(),
         };
         let value = if checked { "false" } else { "true" };
         self.write_property(&target, value, cx);
@@ -1142,7 +1151,9 @@ impl Render for BasesView {
 mod tests {
     use super::scan::{bases_value, parent_folder, relative};
     use super::table::{row_body_cells, row_title};
-    use super::yaml::{property_value, replace_nested_block};
+    use super::yaml::{
+        edited_value, nested_value, property_value, replace_nested_block, with_new_block,
+    };
     use painit_core::bases::{CellKind, Row};
     use painit_core::composer::properties::Value;
     use painit_core::frontmatter::MetadataValue;
@@ -1170,6 +1181,36 @@ mod tests {
         assert_eq!(
             property_value(CellKind::Text, "tags", "todo, doing"),
             Value::List(vec!["todo".to_owned(), "doing".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_list_stays_a_list() {
+        let list = Value::List(vec!["Ann".to_owned(), "Bo".to_owned()]);
+        assert_eq!(
+            edited_value(Some(&list), CellKind::Text, "people", "Ann, Cy"),
+            Ok(Value::List(vec!["Ann".to_owned(), "Cy".to_owned()]))
+        );
+        assert_eq!(
+            edited_value(None, CellKind::Text, "people", "Ann, Cy"),
+            Ok(Value::Text("Ann, Cy".to_owned()))
+        );
+        let commas = Value::List(vec!["Lee, Ann".to_owned()]);
+        assert!(edited_value(Some(&commas), CellKind::Text, "people", "x").is_err());
+        assert_eq!(
+            nested_value(
+                "meta:\n  people: [Ann, Bo]\n",
+                &["meta".to_owned(), "people".to_owned()]
+            ),
+            Some(list)
+        );
+    }
+
+    #[test]
+    fn a_new_block_follows_the_files_format() {
+        assert_eq!(
+            with_new_block("\u{feff}body\r\n", "a: 1\r\n"),
+            "\u{feff}---\r\na: 1\r\n---\r\nbody\r\n"
         );
     }
 

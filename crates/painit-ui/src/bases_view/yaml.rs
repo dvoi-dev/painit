@@ -12,8 +12,13 @@ pub(super) fn write_note_property(
     }
     let source = std::fs::read_to_string(note)
         .map_err(|error| format!("could not read {}: {error}", note.display()))?;
-    let value = property_value(kind, property, text);
-    let updated = match note_properties(&source) {
+    let existing = note_properties(&source);
+    let current = existing
+        .as_ref()
+        .and_then(|properties| properties.get(property))
+        .map(|entry| &entry.value);
+    let value = edited_value(current, kind, property, text)?;
+    let updated = match existing {
         Some(existing) => {
             let changes = [Change::Set {
                 key: property.to_owned(),
@@ -25,8 +30,9 @@ pub(super) fn write_note_property(
             }
         }
         None => {
-            let entry = properties::render_entry(property, &value, "\n");
-            format!("---\n{entry}\n---\n{source}")
+            let newline = newline_of(&source);
+            let entry = properties::render_entry(property, &value, newline);
+            with_new_block(&source, &format!("{entry}{newline}"))
         }
     };
     if updated == source {
@@ -304,10 +310,11 @@ fn write_nested_property(
     if segments.is_empty() {
         return Err(format!("{property} is not a property path"));
     }
-    let scalar = nested_scalar(&property_value(kind, property, text));
     let updated = match note_properties(&source) {
         Some(existing) => {
             let yaml = &source[existing.yaml.clone()];
+            let current = nested_value(yaml, &segments);
+            let scalar = nested_scalar(&edited_value(current.as_ref(), kind, property, text)?);
             let yaml = replace_nested_block(yaml, &segments, &scalar)?;
             let mut out = String::with_capacity(source.len() + yaml.len());
             out.push_str(&source[..existing.yaml.start]);
@@ -316,14 +323,67 @@ fn write_nested_property(
             out
         }
         None => {
-            let block = nested_block(&segments, &scalar, 0);
-            format!("---\n{block}---\n{source}")
+            let scalar = nested_scalar(&edited_value(None, kind, property, text)?);
+            let block = nested_block(&segments, &scalar, 0).replace('\n', newline_of(&source));
+            with_new_block(&source, &block)
         }
     };
     if updated == source {
         return Ok(());
     }
     files.replace(note, updated.as_bytes())
+}
+
+fn newline_of(source: &str) -> &'static str {
+    if source.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    }
+}
+
+/// `source` with a properties block holding `entries` in front of its body,
+/// behind the byte order mark when the file has one.
+pub(super) fn with_new_block(source: &str, entries: &str) -> String {
+    let newline = newline_of(source);
+    let (bom, body) = source
+        .strip_prefix('\u{feff}')
+        .map_or(("", source), |body| ("\u{feff}", body));
+    format!("{bom}---{newline}{entries}---{newline}{body}")
+}
+
+/// The value the nested property `segments` has now.
+pub(super) fn nested_value(yaml: &str, segments: &[String]) -> Option<PropertyValue> {
+    let lines = yaml_lines(yaml);
+    let line = lines.iter().find(|line| line.path == segments)?;
+    let raw = yaml.get(line.value_start..line.value_end)?;
+    note_properties(&format!("---\nvalue: {raw}\n---\n"))?
+        .get("value")
+        .map(|entry| entry.value.clone())
+}
+
+/// The value `text` stands for, given what the property holds now. A list
+/// stays a list.
+pub(super) fn edited_value(
+    current: Option<&PropertyValue>,
+    kind: CellKind,
+    property: &str,
+    text: &str,
+) -> Result<PropertyValue, String> {
+    let Some(PropertyValue::List(items)) = current else {
+        return Ok(property_value(kind, property, text));
+    };
+    if items.iter().any(|item| item.contains(',')) {
+        return Err(format!(
+            "An entry in {property} contains a comma. Edit this list in the note."
+        ));
+    }
+    Ok(PropertyValue::List(
+        text.split(',')
+            .map(|item| item.trim().to_owned())
+            .filter(|item| !item.is_empty())
+            .collect(),
+    ))
 }
 
 pub(super) fn property_value(kind: CellKind, property: &str, text: &str) -> PropertyValue {
