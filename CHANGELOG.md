@@ -7,10 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-23
+
 ### Added
 
 - The Outline pane's **Filter** chip shows a search field that narrows the heading list to titles containing the query (case-insensitive); the field's open state and query are saved per vault in `.painit/workspace.json` ([user guide](docs/user/search-and-commands.md#sidebar-panes)).
 - Settings → Appearance manages vault CSS themes in `.painit/themes/` and CSS snippets in `.painit/snippets/`: selecting a theme writes `cssTheme`, snippet toggles write `enabledCssSnippets`, and **Rescan** re-reads both directories. Themes override Obsidian custom properties through the token cascade, falling back to painit's Molten Ember palette ([user guide](docs/user/themes.md)).
+- theme: add vault theme and CSS snippet management (4ed4177)
+- ui: add Outline pane search filter (a402a9d)
 
 ## [0.15.0] - 2026-12-22
 
