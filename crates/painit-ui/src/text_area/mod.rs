@@ -2900,7 +2900,7 @@ impl TextArea {
         self.cut_selection(cx);
     }
 
-    fn undo(&mut self, _: &Undo, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn undo(&mut self, _: &Undo, _window: &mut Window, cx: &mut Context<Self>) {
         if self.buffer.undo() == EditOutcome::Changed {
             self.emit_changed(cx);
             cx.notify();

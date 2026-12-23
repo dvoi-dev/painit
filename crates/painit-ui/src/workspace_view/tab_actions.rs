@@ -452,12 +452,13 @@ impl WorkspaceView {
         let Some(entry) = self.recovery_entries.get(self.recovery_selection) else {
             return;
         };
-        match self.session.read_recovery_snapshot(&note, &entry.id) {
-            Ok(content) => {
-                let _modified = self.session.set_note_content(&note, content);
+        let restored = self
+            .session
+            .read_recovery_snapshot(&note, &entry.id)
+            .and_then(|content| self.restore_note_text(&note, content, cx));
+        match restored {
+            Ok(()) => {
                 self.overlay = Overlay::None;
-                self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
-                self.sync_popouts_from_session(cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = "Restored local history into the editor".to_owned();
             }

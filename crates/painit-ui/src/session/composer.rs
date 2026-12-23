@@ -8,9 +8,12 @@ use std::ops::Range;
 
 use painit_core::composer::{self, ExtractOptions, Placement, Replacement, Rewrite};
 use painit_core::suggest::{LinkFormat, Options as LinkOptions};
-use painit_core::{Document, Note, NoteContent, NoteId, NotePath, plan_link_redirect};
+use painit_core::text::FileText;
+use painit_core::{
+    ConflictError, Document, IndexedNote, Note, NoteContent, NoteId, NotePath, plan_link_redirect,
+};
 
-use super::{Draft, Session, SessionError};
+use super::{Draft, Session, SessionError, editor_text};
 
 /// Result of extracting text or a heading into another note.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,16 +41,68 @@ impl Session {
         }
     }
 
+    /// A note's current text in the editor's form, which is what selections
+    /// and carets count in.
     fn current_note_text(&mut self, note: &NoteId) -> Result<String, SessionError> {
-        if let Some(text) = self
-            .note_content(note)
-            .or_else(|| self.saved_content(note))
-            .map(ToOwned::to_owned)
-        {
-            return Ok(text);
+        if let Some(text) = self.note_content(note) {
+            return Ok(text.to_owned());
         }
         self.ensure_note_loaded_with_error(note)
-            .map(NoteContent::into_string)
+            .map(|content| editor_text(content.into_string()))
+    }
+
+    /// Fails when `note` changed on disk since it was read, so that a rewrite
+    /// never drops another program's changes.
+    fn check_unchanged_on_disk(&self, note: &NoteId, path: &NotePath) -> Result<(), SessionError> {
+        let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+        let expected = context
+            .drafts
+            .get(note)
+            .map(|draft| draft.digest)
+            .or_else(|| context.index.note(note).map(IndexedNote::content_digest))
+            .ok_or_else(|| SessionError::NoteNotFound(note.clone()))?;
+        let observed = self
+            .backend
+            .note_metadata(context.vault.root(), path)
+            .map_err(SessionError::Backend)?
+            .ok_or_else(|| SessionError::NoteNotFound(note.clone()))?
+            .digest;
+        if observed != expected {
+            return Err(SessionError::Conflict(
+                ConflictError::ExternalModification {
+                    note: note.clone(),
+                    expected,
+                    observed,
+                },
+            ));
+        }
+        Ok(())
+    }
+
+    /// Checks a composer target: an existing note must be unchanged on disk,
+    /// and a new one must not land on a file the index does not know.
+    fn check_target(&self, note: &NoteId, path: &NotePath) -> Result<(), SessionError> {
+        let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+        if context.index.contains_path(path) {
+            self.check_unchanged_on_disk(note, path)
+        } else {
+            self.refuse_existing_file(context.vault.root(), path)
+        }
+    }
+
+    /// `text` as `note` stores it: with the file's own line endings and byte
+    /// order mark. A note that does not exist yet gets neither.
+    fn in_file_format(&mut self, note: &NoteId, text: String) -> NoteContent {
+        let draft = self
+            .vault
+            .as_ref()
+            .and_then(|context| context.drafts.get(note))
+            .map(|draft| draft.file.clone());
+        let file = draft.unwrap_or_else(|| {
+            let raw = self.ensure_note_loaded_with_error(note).unwrap_or_default();
+            FileText::parse(raw.as_str())
+        });
+        NoteContent::new(file.encode(&editor_text(text)))
     }
 
     /// Replaces the byte `range` of `note` with `replacement`, provided the
@@ -89,6 +144,7 @@ impl Session {
             .ok_or_else(|| SessionError::NoteNotFound(note.clone()))?
             .path()
             .clone();
+        self.check_unchanged_on_disk(note, &path)?;
         let text = self.current_note_text(note)?;
         if text.get(range.clone()) != Some(expected) {
             return Err(SessionError::InvalidRequest(format!(
@@ -98,17 +154,18 @@ impl Session {
         }
         let mut updated = text;
         updated.replace_range(range, replacement);
+        let updated = self.in_file_format(note, updated);
         let _title = self.write_composed_note(note, &path, updated)?;
         Ok(())
     }
 
-    /// Writes `text` to `note` at `path`, updates the index, draft, conflict
+    /// Writes `content` to `note` at `path`, updates the index, draft, conflict
     /// baseline, and tab title, and marks the note clean.
     fn write_composed_note(
         &mut self,
         note: &NoteId,
         path: &NotePath,
-        text: String,
+        content: NoteContent,
     ) -> Result<String, SessionError> {
         let root = self
             .vault
@@ -117,7 +174,6 @@ impl Session {
             .vault
             .root()
             .to_path_buf();
-        let content = NoteContent::new(text);
         let digest = self
             .backend
             .write_note(&root, path, &content)
@@ -184,6 +240,8 @@ impl Session {
             .index
             .contains_path(target_path);
 
+        self.check_unchanged_on_disk(source, &source_path)?;
+        self.check_target(&target_id, target_path)?;
         self.ensure_all_bodies_loaded();
         let mut source_text = self.current_note_text(source)?;
         let target_text = if target_exists {
@@ -207,7 +265,7 @@ impl Session {
             .iter()
             .find(|update| update.note == *source)
         {
-            source_text = update.rewritten.as_str().to_owned();
+            source_text = editor_text(update.rewritten.as_str().to_owned());
         }
         let mut rewrites = Vec::with_capacity(redirect.updates.len());
         for update in &redirect.updates {
@@ -225,6 +283,13 @@ impl Session {
             if update.note != *source && update.note != target_id && self.is_dirty(&update.note) {
                 return Err(SessionError::DirtyRename(update.note.clone()));
             }
+            if update.note != target_id {
+                let rewritten = context
+                    .index
+                    .note(&update.note)
+                    .ok_or_else(|| SessionError::NoteNotFound(update.note.clone()))?;
+                self.check_unchanged_on_disk(&update.note, rewritten.path())?;
+            }
             rewrites.push(Rewrite {
                 old_path: path,
                 text: update.rewritten.as_str().to_owned(),
@@ -241,14 +306,16 @@ impl Session {
             None,
             &rewrites,
         );
-        let title = self.write_composed_note(&target_id, target_path, plan.target)?;
+        let merged = self.in_file_format(&target_id, plan.target);
+        let title = self.write_composed_note(&target_id, target_path, merged)?;
 
         for rewrite in &plan.others {
             let Ok(path) = NotePath::parse(&rewrite.old_path) else {
                 continue;
             };
             let note = NoteId::from_path(&path);
-            let _title = self.write_composed_note(&note, &path, rewrite.text.clone())?;
+            let _title =
+                self.write_composed_note(&note, &path, NoteContent::new(rewrite.text.clone()))?;
         }
 
         let root = self
@@ -353,6 +420,8 @@ impl Session {
             .ok_or(SessionError::NoVault)?
             .index
             .contains_path(target_path);
+        self.check_unchanged_on_disk(source, &source_path)?;
+        self.check_target(&target_id, target_path)?;
         let target_text = if target_exists {
             Some(self.current_note_text(&target_id)?)
         } else {
@@ -384,18 +453,19 @@ impl Session {
                 &options,
             )
         };
-        let target_title =
-            match self.write_composed_note(&target_id, target_path, plan.target_text.clone()) {
-                Ok(title) => title,
-                Err(error) => {
-                    if !target_exists && let Some(context) = self.vault.as_mut() {
-                        let _ = context.index.remove_note(&target_id);
-                    }
-                    return Err(error);
+        let extracted = self.in_file_format(&target_id, plan.target_text.clone());
+        let target_title = match self.write_composed_note(&target_id, target_path, extracted) {
+            Ok(title) => title,
+            Err(error) => {
+                if !target_exists && let Some(context) = self.vault.as_mut() {
+                    let _ = context.index.remove_note(&target_id);
                 }
-            };
+                return Err(error);
+            }
+        };
         let source_after = plan.applied(&source_text);
-        let _source_title = self.write_composed_note(source, &source_path, source_after.clone())?;
+        let remaining = self.in_file_format(source, source_after.clone());
+        let _source_title = self.write_composed_note(source, &source_path, remaining)?;
         let _opened = self.workspace.open_note(target_id.clone(), target_title)?;
         self.status = format!("Extracted into {}", target_path.as_str());
         Ok(Extraction {

@@ -1,3 +1,4 @@
+use super::window_actions::window_is_open;
 use super::{
     ConflictKind, ConflictNotice, Context, EditorOptions, FONT_TEXT, NoteId, PopoutWindow,
     SaveMode, SaveOutcome, Tab, ViewMode, Workspace, WorkspaceView, remap_folder_note_id,
@@ -339,6 +340,7 @@ impl WorkspaceView {
         }
         let popouts = std::mem::take(&mut self.popouts);
         let mut kept = Vec::with_capacity(popouts.len());
+        let mut busy = false;
         for popout in popouts {
             let Some(state) = self.popout_state(&popout.note) else {
                 let _ = popout
@@ -354,9 +356,19 @@ impl WorkspaceView {
                 .is_ok();
             if alive {
                 kept.push(popout);
+            } else if window_is_open(popout.handle.into(), cx) {
+                busy = true;
+                kept.push(popout);
             }
         }
         self.popouts = kept;
+        if busy {
+            // A popout handling its own event takes the state once it is done.
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, Self::sync_popouts_only);
+            });
+        }
     }
 
     /// Pushes theme and editor settings to every open popout.

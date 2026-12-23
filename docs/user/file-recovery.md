@@ -7,7 +7,9 @@ the vault under `.painit/recovery/`.
 ## When snapshots are taken
 
 painit snapshots a note before saving it, before closing a tab with unsaved
-changes, and when a window flush saves dirty notes. A snapshot is written only
+changes, and when a window flush saves dirty notes. The snapshot holds the text
+the save is about to overwrite; the new text is in the note itself. **Replace
+all** snapshots every note it changes. Otherwise a snapshot is written only
 when the configured interval has elapsed since the latest snapshot of that
 note. Snapshots older than the configured history length are pruned
 automatically.

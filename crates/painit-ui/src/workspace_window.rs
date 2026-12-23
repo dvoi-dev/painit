@@ -337,7 +337,7 @@ pub struct WorkspaceWindowView {
     key: u64,
     workspace: WeakEntity<WorkspaceView>,
     focus_handle: FocusHandle,
-    editor: Entity<TextArea>,
+    pub(crate) editor: Entity<TextArea>,
     editor_generation: u64,
     loaded_note: Option<NoteId>,
     loaded_tab: Option<TabId>,

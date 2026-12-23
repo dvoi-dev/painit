@@ -96,6 +96,14 @@ impl WorkspaceView {
         let UpdateState::Installed { version, .. } = self.update_state.clone() else {
             return;
         };
+        if !self.flush_pending_edits(cx) {
+            "Some changes could not be saved. Save or discard them, then restart."
+                .clone_into(&mut self.status);
+            cx.notify();
+            return;
+        }
+        self.flush_window_state_now(cx);
+        self.flush_index_cache_now();
         match self.backend.restart_app() {
             Ok(()) => {
                 self.status = format!("Restarting painit {version}");

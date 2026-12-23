@@ -25,7 +25,7 @@ impl WorkspaceView {
         }
     }
 
-    /// Replaces the current search text across every note in the vault.
+    /// Asks before replacing the current search text across the vault.
     pub(super) fn vault_replace_all(&mut self, cx: &mut Context<Self>) {
         if self.block_for_overlay(cx) {
             return;
@@ -37,10 +37,42 @@ impl WorkspaceView {
             return;
         }
         let replacement = self.vault_replace_input.read(cx).content().to_owned();
+        // Text still in an open composition belongs to the note as well.
+        self.commit_active_preedit(cx);
+        self.sync_active_editor_draft(cx);
         match self
             .session
-            .replace_in_vault(&query, &replacement, CaseSensitivity::Insensitive)
+            .count_in_vault(&query, CaseSensitivity::Insensitive)
         {
+            Ok(scope) if scope.occurrences == 0 => {
+                self.status = format!("No note contains \u{201c}{query}\u{201d}");
+            }
+            Ok(scope) => {
+                self.overlay = Overlay::ConfirmReplaceAll(ReplaceAllRequest {
+                    needle: query,
+                    replacement,
+                    scope,
+                });
+                self.pending_focus = Some(FocusTarget::Workspace);
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    /// Runs a replacement the user agreed to.
+    pub(super) fn apply_replace_all(
+        &mut self,
+        request: &ReplaceAllRequest,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlay = Overlay::None;
+        self.pending_focus = Some(FocusTarget::Search);
+        match self.session.replace_in_vault(
+            &request.needle,
+            &request.replacement,
+            CaseSensitivity::Insensitive,
+        ) {
             Ok(report) => {
                 if !report.changed.is_empty() {
                     self.sidebar_cache.search.key = None;
@@ -59,9 +91,9 @@ impl WorkspaceView {
                     self.session.status().to_owned()
                 } else {
                     format!(
-                        "{} ({} file(s) failed)",
+                        "{}. Left alone: {}",
                         self.session.status(),
-                        report.failures.len()
+                        report.failures.join("; ")
                     )
                 };
             }

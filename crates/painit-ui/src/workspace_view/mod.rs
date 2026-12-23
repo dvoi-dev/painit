@@ -92,6 +92,8 @@ mod window_actions;
 mod window_commands;
 
 #[cfg(test)]
+mod save_tests;
+#[cfg(test)]
 mod tests;
 
 use helpers::{
@@ -807,6 +809,7 @@ enum Overlay {
     },
     ConfirmDelete(NoteId),
     ConfirmDeleteFolder(String),
+    ConfirmReplaceAll(ReplaceAllRequest),
     Recovery,
     Git,
     Slides,
@@ -815,6 +818,14 @@ enum Overlay {
     EncryptedFiles,
     Composer(ComposerPrompt),
     CopySearchResults,
+}
+
+/// A vault-wide replacement waiting for the user's agreement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReplaceAllRequest {
+    needle: String,
+    replacement: String,
+    scope: crate::session::VaultReplaceScope,
 }
 
 /// Cascading submenu opened from a file or folder context menu.

@@ -180,6 +180,28 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.loading = false;
+        // Other windows stay editable while a vault loads. What was typed there
+        // belongs to the vault that is still open. Reloading the app is the
+        // exception: it discards unsaved edits by design.
+        if self.pending_reload.is_none() && self.has_unsaved_changes() {
+            let next = result
+                .as_ref()
+                .ok()
+                .map(|snapshot| snapshot.vault.root().to_path_buf());
+            if !self.flush_pending_edits(cx) {
+                "Changes made while loading could not be saved. The vault was not switched."
+                    .clone_into(&mut self.status);
+                cx.notify();
+                return;
+            }
+            if let Some(root) = next
+                && self.session.vault_root() == Some(root.as_path())
+            {
+                // The same vault again: the loaded copy predates the save above.
+                self.start_open_vault(root, cx);
+                return;
+            }
+        }
         self.watcher_diagnostics.clear();
         match result {
             Ok(snapshot) => {
@@ -201,6 +223,12 @@ impl WorkspaceView {
                     }
                     self.refresh_recent_vaults();
                 }
+                self.canvas_views.clear();
+                self.bases_views.clear();
+                self.pdf_views.clear();
+                self.base_embeds.borrow_mut().clear();
+                self.external_subscriptions.clear();
+                self.dirty_externals.clear();
                 self.note_histories.clear();
                 self.preview_cache.clear();
                 self.palette_cache = PaletteCache::default();

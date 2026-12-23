@@ -87,8 +87,11 @@ The Search pane toolbar has:
 
 Below the search field, the **Replace in vault** input and **Replace all**
 button replace the literal query, ignoring case, in every note in the vault.
-Open drafts are included and written too, each rewritten note is re-indexed,
-and the active tab reloads. The field is also focused by the **Search:
+painit first says how many places in how many notes would change and asks
+before it writes. Unsaved edits are included and saved too. Each note's
+previous text is kept in its [local history](file-recovery.md), and a note
+whose unsaved edits conflict with a change on disk is left alone and named in
+the status bar. The field is also focused by the **Search:
 Replace in vault** command (`global-search:open-replace`); **Search: Search
 in all files** (`global-search:open`) opens the Search pane itself.
 

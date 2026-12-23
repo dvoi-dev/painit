@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use painit_core::CorePlugins;
 use painit_core::commands::CommandRegistry;
 use painit_core::settings::CORE_PLUGINS;
+use painit_core::text::FileText;
 use painit_core::{
     AppearanceConfig, Backlink, CacheLoadStats, ConflictError, ConflictTracker, ContentDigest,
     Document, FileFingerprint, FullTextQuery, IndexCacheSnapshot, IndexError, Note, NoteContent,
@@ -52,7 +53,7 @@ mod tests;
 
 pub use composer::Extraction;
 pub use diagnostics::compute_vault_diagnostics;
-pub use replace::VaultReplaceReport;
+pub use replace::{VaultReplaceReport, VaultReplaceScope};
 
 /// Errors raised by session operations.
 #[derive(Debug, Error)]
@@ -246,7 +247,12 @@ impl std::fmt::Debug for VaultSnapshot {
 /// In-memory draft for a note.
 #[derive(Debug, Clone)]
 struct Draft {
+    /// The file's exact text.
     saved: NoteContent,
+    /// `saved` as the editor shows it, with its line endings and byte order
+    /// mark set aside so a save can put them back.
+    file: FileText,
+    /// The current text, in the editor's form.
     content: String,
     digest: ContentDigest,
     revision: u64,
@@ -255,19 +261,31 @@ struct Draft {
 impl Draft {
     fn new(content: NoteContent) -> Self {
         let digest = content.digest();
+        let file = FileText::parse(content.as_str());
         Self {
-            saved: content.clone(),
-            content: content.into_string(),
+            content: file.text().to_owned(),
+            file,
+            saved: content,
             digest,
             revision: 1,
         }
     }
 
     fn is_modified(&self) -> bool {
-        self.content.as_str() != self.saved.as_str()
+        self.content.as_str() != self.file.text()
+    }
+
+    /// The text to write to disk, in the file's own format.
+    fn file_contents(&self) -> NoteContent {
+        if self.is_modified() {
+            NoteContent::new(self.file.encode(&self.content))
+        } else {
+            self.saved.clone()
+        }
     }
 
     fn set_content(&mut self, content: String) {
+        let content = editor_text(content);
         if self.content != content {
             self.content = content;
             self.revision = next_revision(self.revision);
@@ -275,12 +293,30 @@ impl Draft {
     }
 
     fn reload(&mut self, content: NoteContent) {
-        if self.content != content.as_str() {
+        let file = FileText::parse(content.as_str());
+        if self.content != file.text() {
             self.revision = next_revision(self.revision);
         }
         self.digest = content.digest();
-        self.content = content.as_str().to_owned();
+        file.text().clone_into(&mut self.content);
+        self.file = file;
         self.saved = content;
+    }
+
+    /// Records that `content`, the current text, is what the file now holds.
+    fn mark_saved(&mut self, content: NoteContent, digest: ContentDigest) {
+        self.file = FileText::parse(content.as_str());
+        self.saved = content;
+        self.digest = digest;
+    }
+}
+
+/// `text` in the editor's form: `\n` line endings and no byte order mark.
+fn editor_text(text: String) -> String {
+    if text.contains('\r') || text.starts_with('\u{feff}') {
+        FileText::parse(&text).text().to_owned()
+    } else {
+        text
     }
 }
 
@@ -506,13 +542,13 @@ impl Session {
             .map(|draft| draft.content.as_str())
     }
 
-    /// Returns the saved content for a note.
+    /// Returns the saved content for a note, in the editor's form.
     #[must_use]
     pub fn saved_content(&self, note: &NoteId) -> Option<&str> {
         self.vault
             .as_ref()
             .and_then(|context| context.drafts.get(note))
-            .map(|draft| draft.saved.as_str())
+            .map(|draft| draft.file.text())
     }
 
     /// Returns whether a note has unsaved edits.

@@ -1159,6 +1159,7 @@ pub(super) fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         | Overlay::PreviewMenu { .. }
         | Overlay::ConfirmDelete(_)
         | Overlay::ConfirmDeleteFolder(_)
+        | Overlay::ConfirmReplaceAll(_)
         | Overlay::Recovery
         | Overlay::Git
         | Overlay::Help

@@ -186,10 +186,12 @@ impl WorkspaceView {
         };
         match self.session.git_version_content(&note, &commit.id) {
             Ok(Some(content)) => {
-                let _modified = self.session.set_note_content(&note, content);
+                if let Err(error) = self.restore_note_text(&note, content, cx) {
+                    self.status = error.to_string();
+                    cx.notify();
+                    return;
+                }
                 self.overlay = Overlay::None;
-                self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
-                self.sync_popouts_from_session(cx);
                 self.pending_focus = Some(self.note_focus_target());
                 let path = self
                     .session

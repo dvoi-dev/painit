@@ -2007,6 +2007,19 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
+        // The mention was found in the file's bytes; the edit happens in the
+        // editor's form of the text.
+        let range = self
+            .session
+            .index()
+            .and_then(|index| index.content(&source))
+            .map_or_else(
+                || range.clone(),
+                |raw| {
+                    painit_core::text::FileText::offset_in_text(raw, range.start)
+                        ..painit_core::text::FileText::offset_in_text(raw, range.end)
+                },
+            );
         let active_loaded = self.session.active_note() == Some(&source)
             && self.loaded_note.as_ref() == Some(&source);
         if active_loaded {
