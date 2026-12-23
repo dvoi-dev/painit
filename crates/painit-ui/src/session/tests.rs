@@ -462,6 +462,7 @@ impl UiBackend for MemoryVaultBackend {
         Ok(crate::backend::VaultFingerprintScan {
             notes,
             attachments: self.attachments.lock().unwrap().keys().cloned().collect(),
+            unread: Vec::new(),
         })
     }
 

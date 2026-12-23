@@ -41,7 +41,9 @@ and closes the manager.
 Type a message in **Commit all changes** and click **Commit changes** or
 press `Enter`. painit stages every change below the vault (`git add -A`),
 commits it, and refreshes the status and history. Unsaved editor drafts are
-not committed until you save them. If Git says there is nothing to commit or
+not committed until you save them. While a note still has a merge
+conflict, painit names it and does not commit; edit the conflict markers out
+first. Once every conflict is resolved, the commit finishes the merge. If Git says there is nothing to commit or
 your identity is missing, the message appears in the status bar.
 
 ## Per-note version history and diffs

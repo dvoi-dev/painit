@@ -40,6 +40,10 @@ pub fn socket_dir() -> Option<PathBuf> {
     if let Some(directory) = std::env::var_os("PAINIT_INSTANCE_DIR") {
         return Some(PathBuf::from(directory));
     }
+    if cfg!(test) {
+        // Tests must not depend on the login session or reach a real window.
+        return Some(std::env::temp_dir().join(format!("painit-test-{}", std::process::id())));
+    }
     if cfg!(windows) {
         Some(std::env::temp_dir().join("painit"))
     } else if cfg!(target_os = "macos") {
@@ -250,7 +254,6 @@ pub fn forward(uri: &str, vault: Option<&Path>) -> Result<Forward, String> {
 /// A listening instance for one vault.
 #[derive(Debug)]
 pub struct InstanceServer {
-    vault: PathBuf,
     socket: PathBuf,
     name_file: PathBuf,
     stop: Arc<AtomicBool>,
@@ -287,8 +290,7 @@ impl InstanceServer {
         let worker_requests = Arc::clone(requests);
         let worker_agents = Arc::clone(agents);
         let worker_stop = Arc::clone(&stop);
-        let vault = vault.to_path_buf();
-        let worker_vault = vault.clone();
+        let worker_vault = vault.to_path_buf();
         let fallback_name = vault
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
@@ -316,17 +318,10 @@ impl InstanceServer {
                 }
             })?;
         Ok(Some(Self {
-            vault,
             socket,
             name_file,
             stop,
         }))
-    }
-
-    /// The vault this server listens for.
-    #[must_use]
-    pub fn vault(&self) -> &Path {
-        &self.vault
     }
 }
 
@@ -384,9 +379,11 @@ impl InstanceSupervisor {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
+        // Compare sockets, not paths: the same vault opened through a link has
+        // the same socket, and rebinding would remove the one in use.
         if current
             .as_ref()
-            .is_some_and(|server| server.vault() == vault)
+            .is_some_and(|server| Some(&server.socket) == socket_for(vault).as_ref())
         {
             return Ok(());
         }
@@ -596,9 +593,9 @@ mod tests {
         let directory = tempfile::tempdir().expect("a temp dir");
         let vault = directory.path().join("Probe Vault");
         std::fs::create_dir_all(&vault).expect("a vault");
-        let Some(socket) = prepare(&vault).expect("prepare the socket folder") else {
-            return;
-        };
+        let socket = prepare(&vault)
+            .expect("prepare the socket folder")
+            .expect("a socket folder");
         assert!(socket.to_string_lossy().ends_with(".sock"));
         std::fs::write(&socket, b"probe").expect("socket placeholder");
         let name = socket.with_extension("name");
@@ -618,11 +615,9 @@ mod tests {
         std::fs::create_dir_all(&vault).expect("a vault");
         let queue = RequestQueue::default();
         let agents = agents();
-        let Some(_server) = super::InstanceServer::start_with_requests(&vault, &queue, &agents)
+        let _server = super::InstanceServer::start_with_requests(&vault, &queue, &agents)
             .expect("the socket binds")
-        else {
-            return;
-        };
+            .expect("a server");
         let forwarded = super::forward("painit://open?file=Daily", Some(&vault)).expect("sends");
         assert_eq!(forwarded, super::Forward::Handled);
         let queued = startup::drain(&queue);
@@ -638,9 +633,9 @@ mod tests {
         let directory = tempfile::tempdir().expect("a temp dir");
         let vault = directory.path().join("Notes");
         std::fs::create_dir_all(&vault).expect("a vault");
-        let Some(socket) = prepare(&vault).expect("prepare the socket folder") else {
-            return;
-        };
+        let socket = prepare(&vault)
+            .expect("prepare the socket folder")
+            .expect("a socket folder");
         let _ = std::fs::remove_file(&socket);
         {
             // A bound listener that is dropped without unlinking its path
@@ -667,11 +662,9 @@ mod tests {
         std::fs::create_dir_all(&vault).expect("a vault");
         let queue = RequestQueue::default();
         let agents = agents();
-        let Some(_first) = super::InstanceServer::start_with_requests(&vault, &queue, &agents)
+        let _first = super::InstanceServer::start_with_requests(&vault, &queue, &agents)
             .expect("the socket binds")
-        else {
-            return;
-        };
+            .expect("a server");
         let second = super::InstanceServer::start_with_requests(&vault, &queue, &agents)
             .expect("binding is attempted");
         assert!(second.is_none());
@@ -714,17 +707,30 @@ mod tests {
     }
 
     #[test]
+    fn opening_the_same_vault_through_a_link_keeps_the_listener() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let vault = directory.path().join("Notes");
+        let alias = directory.path().join("Alias");
+        std::fs::create_dir_all(&vault).expect("a vault");
+        std::os::unix::fs::symlink(&vault, &alias).expect("a link");
+        let queue = RequestQueue::default();
+        let supervisor = super::InstanceSupervisor::new(Arc::clone(&queue), agents());
+        supervisor.set_vault(&vault).expect("binds the vault");
+        supervisor.set_vault(&alias).expect("same vault");
+        let forwarded = super::forward("painit://open?file=Daily", Some(&vault)).expect("sends");
+        assert_eq!(forwarded, super::Forward::Handled);
+    }
+
+    #[test]
     fn agent_queries_are_answered_over_the_socket() {
         let directory = tempfile::tempdir().expect("a temp dir");
         let vault = directory.path().join("Notes");
         std::fs::create_dir_all(&vault).expect("a vault");
         let queue = RequestQueue::default();
         let agents = agents();
-        let Some(_server) = super::InstanceServer::start_with_requests(&vault, &queue, &agents)
+        let _server = super::InstanceServer::start_with_requests(&vault, &queue, &agents)
             .expect("the socket binds")
-        else {
-            return;
-        };
+            .expect("a server");
         let worker_agents = Arc::clone(&agents);
         let worker = std::thread::spawn(move || {
             for _ in 0..200 {

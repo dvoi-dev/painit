@@ -1171,8 +1171,12 @@ impl UiBackend for CountingCacheBackend {
 
     fn scan_vault_fingerprints(&self, root: &Path) -> Result<VaultFingerprintScan, BackendError> {
         let vault = FsVault::new(root).map_err(|error| platform_error(&error))?;
-        let (notes, attachments) = vault.scan_with_fingerprints().map_err(BackendError::from)?;
-        Ok(VaultFingerprintScan { notes, attachments })
+        let scan = vault.scan_with_fingerprints().map_err(BackendError::from)?;
+        Ok(VaultFingerprintScan {
+            notes: scan.notes,
+            attachments: scan.attachments,
+            unread: scan.unread,
+        })
     }
 
     fn load_index_cache(&self, root: &Path) -> Option<IndexCacheSnapshot> {

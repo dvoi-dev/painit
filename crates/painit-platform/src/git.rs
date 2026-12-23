@@ -167,13 +167,20 @@ pub fn commit_all(root: &Path, message: &str) -> Result<GitCommit, PlatformError
             message: "commit message must not be empty".to_owned(),
         });
     }
+    refuse_unresolved_conflicts(root)?;
     let add = run_git_with_repository_settings(root, &["add", "-A", "--", "."])?;
     if !add.status.success() {
         return Err(git_failure("stage vault changes", &add));
     }
     // Limit the commit to paths below the vault so a vault nested inside a
     // larger repository does not sweep in changes staged elsewhere.
-    let commit = run_git_with_repository_settings(root, &["commit", "-m", message, "--", "."])?;
+    // Git only commits a merge as a whole, though.
+    let merging = optional_git_line(root, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])?;
+    let mut arguments = vec!["commit", "-m", message];
+    if merging.is_none() {
+        arguments.extend(["--", "."]);
+    }
+    let commit = run_git_with_repository_settings(root, &arguments)?;
     if !commit.status.success() {
         let stderr = String::from_utf8_lossy(&commit.stderr);
         let stdout = String::from_utf8_lossy(&commit.stdout);
@@ -188,6 +195,45 @@ pub fn commit_all(root: &Path, message: &str) -> Result<GitCommit, PlatformError
         return Err(git_failure("commit changes", &commit));
     }
     head_commit(root)
+}
+
+/// Fails while a merge or rebase left conflicts below `root` unresolved.
+/// Staging such a file would mark its conflict as solved, markers and all.
+fn refuse_unresolved_conflicts(root: &Path) -> Result<(), PlatformError> {
+    let listed = run_git(root, &["ls-files", "-u", "-z", "--", "."])?;
+    if !listed.status.success() {
+        return Err(git_failure("list conflicts", &listed));
+    }
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    let mut stages: std::collections::BTreeMap<&str, Vec<&str>> = std::collections::BTreeMap::new();
+    for entry in listed.split('\0').filter(|entry| !entry.is_empty()) {
+        // "<mode> <object> <stage>\t<path>"
+        if let Some((details, path)) = entry.split_once('\t') {
+            let stage = details.rsplit(' ').next().unwrap_or_default();
+            stages.entry(path).or_default().push(stage);
+        }
+    }
+    for (path, stages) in stages {
+        // Both sides still have the file, and its markers are gone: resolved.
+        let both_sides = stages.contains(&"2") && stages.contains(&"3");
+        let resolved = both_sides
+            && std::fs::read(root.join(path)).is_ok_and(|bytes| !has_conflict_markers(&bytes));
+        if !resolved {
+            return Err(PlatformError::Git {
+                message: format!("`{path}` still has a merge conflict; resolve it first"),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn has_conflict_markers(bytes: &[u8]) -> bool {
+    let starts = |marker: &[u8]| {
+        bytes
+            .split(|byte| *byte == b'\n')
+            .any(|line| line.starts_with(marker))
+    };
+    starts(b"<<<<<<< ") || starts(b">>>>>>> ")
 }
 
 /// Lists commits that changed `path`, newest first.

@@ -174,6 +174,60 @@ pub fn clear_snapshots(root: &Path, path: &str) -> Result<(), PlatformError> {
     }
 }
 
+/// Moves the snapshots of a renamed note along with it, so that its history
+/// stays reachable and is cleared when the note is encrypted.
+///
+/// # Errors
+///
+/// Returns an error when a path is not vault-relative or the history cannot be
+/// moved.
+pub fn move_snapshots(root: &Path, from: &str, to: &str) -> Result<(), PlatformError> {
+    let source = note_directory(root, from)?;
+    let target = note_directory(root, to)?;
+    if source == target {
+        return Ok(());
+    }
+    let entries = match fs::read_dir(&source) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(PlatformError::io("read recovery directory", &error)),
+    };
+    fs::create_dir_all(&target)
+        .map_err(|error| PlatformError::io("create recovery directory", &error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| PlatformError::io("read recovery entry", &error))?;
+        fs::rename(entry.path(), target.join(entry.file_name()))
+            .map_err(|error| PlatformError::io("move recovery snapshot", &error))?;
+    }
+    fs::remove_dir(&source).map_err(|error| PlatformError::io("clear recovery directory", &error))
+}
+
+/// Moves the snapshots of every note below the renamed folder `to`. History is
+/// secondary to the rename that already happened, so problems are only logged.
+pub(crate) fn move_folder_snapshots(root: &Path, from: &str, to: &str) {
+    let mut pending = vec![(root.join(to), to.to_owned(), from.to_owned())];
+    while let Some((directory, new_prefix, old_prefix)) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let (Ok(file_type), Ok(name)) = (entry.file_type(), entry.file_name().into_string())
+            else {
+                continue;
+            };
+            let new = format!("{new_prefix}/{name}");
+            let old = format!("{old_prefix}/{name}");
+            if file_type.is_dir() {
+                pending.push((entry.path(), new, old));
+            } else if file_type.is_file()
+                && let Err(error) = move_snapshots(root, &old, &new)
+            {
+                tracing::warn!(%error, note = new, "could not move local history");
+            }
+        }
+    }
+}
+
 /// Resolves the per-note recovery directory, validating the relative path.
 fn note_directory(root: &Path, path: &str) -> Result<PathBuf, PlatformError> {
     let candidate = Path::new(path);

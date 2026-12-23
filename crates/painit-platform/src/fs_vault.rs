@@ -595,24 +595,57 @@ impl FsVault {
     /// # Errors
     ///
     /// Returns [`VaultError::NotFound`] when the vault root disappeared and
-    /// [`VaultError::Io`] when the root or a subdirectory cannot be read.
+    /// [`VaultError::Io`] when any part of the vault cannot be read.
     pub fn scan_with_attachments(&self) -> Result<(Vec<NotePath>, Vec<String>), VaultError> {
         let report = self.scan_report()?;
-        check_scan_diagnostics(&report)?;
+        check_scan_diagnostics(&report, |_| true)?;
         let (notes, attachments, _) = report.into_scan_parts();
         Ok((notes, attachments))
     }
 
     /// Scans the vault for Markdown notes with stat fingerprints and non-Markdown attachments.
     ///
+    /// One unreadable folder must not keep the rest of the vault closed, so
+    /// what could not be read is listed in [`FingerprintScan::unread`].
+    ///
     /// # Errors
     ///
     /// Returns [`VaultError::NotFound`] when the vault root disappeared and
-    /// [`VaultError::Io`] when the root or a subdirectory cannot be read.
-    pub fn scan_with_fingerprints(&self) -> Result<(Vec<ScannedNote>, Vec<String>), VaultError> {
+    /// [`VaultError::Io`] when the root cannot be read or a link forms a loop.
+    pub fn scan_with_fingerprints(&self) -> Result<FingerprintScan, VaultError> {
         let report = self.scan_report()?;
-        check_scan_diagnostics(&report)?;
-        Ok((report.scanned_notes, report.attachments))
+        check_scan_diagnostics(&report, |diagnostic| {
+            diagnostic.kind() == FileDiagnosticKind::SymlinkLoop || diagnostic.path() == self.root()
+        })?;
+        let unread = report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| {
+                matches!(
+                    diagnostic.kind(),
+                    FileDiagnosticKind::PermissionDenied
+                        | FileDiagnosticKind::Io
+                        | FileDiagnosticKind::DepthLimit
+                )
+            })
+            .map(|diagnostic| {
+                let path = diagnostic
+                    .path()
+                    .strip_prefix(self.root())
+                    .unwrap_or_else(|_| diagnostic.path());
+                format!(
+                    "{}: {} ({})",
+                    path.display(),
+                    diagnostic.message(),
+                    diagnostic.kind().label()
+                )
+            })
+            .collect();
+        Ok(FingerprintScan {
+            notes: report.scanned_notes,
+            attachments: report.attachments,
+            unread,
+        })
     }
 
     /// Reads only `(len, modified)` metadata for `path` without hashing file bytes.
@@ -624,6 +657,17 @@ impl FsVault {
     pub fn note_fingerprint(&self, path: &NotePath) -> Result<FileFingerprint, VaultError> {
         storage_fingerprint(self.root(), path)
     }
+}
+
+/// What [`FsVault::scan_with_fingerprints`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FingerprintScan {
+    /// Markdown notes with their stat fingerprints.
+    pub notes: Vec<ScannedNote>,
+    /// Every other file, vault-relative with `/`.
+    pub attachments: Vec<String>,
+    /// Folders and files that could not be read, with the reason.
+    pub unread: Vec<String>,
 }
 
 fn scan_subtree(
@@ -917,7 +961,12 @@ fn collect_file_entry(
     }
 }
 
-fn check_scan_diagnostics(report: &ScanReport) -> Result<(), VaultError> {
+/// Logs every scan problem and fails on the first unread part of the vault that
+/// `blocks` names.
+fn check_scan_diagnostics(
+    report: &ScanReport,
+    blocks: impl Fn(&FileDiagnostic) -> bool,
+) -> Result<(), VaultError> {
     let mut blocking = None;
     for diagnostic in report.diagnostics() {
         warn!(
@@ -934,6 +983,7 @@ fn check_scan_diagnostics(report: &ScanReport) -> Result<(), VaultError> {
                     | FileDiagnosticKind::SymlinkLoop
                     | FileDiagnosticKind::DepthLimit
             )
+            && blocks(diagnostic)
         {
             blocking = Some((
                 diagnostic.path().to_path_buf(),
@@ -1088,14 +1138,21 @@ mod unix_fs {
         Ok((current, file_name.to_owned()))
     }
 
-    fn create_temporary(parent: &OwnedFd) -> Result<(OwnedFd, String), VaultError> {
+    /// Creates a temporary file next to its target. A file that replaces an
+    /// existing one stays private until it takes over that file's `replaced`
+    /// permissions; a new one gets the user's default permissions.
+    fn create_temporary(
+        parent: &OwnedFd,
+        replaced: Option<Mode>,
+    ) -> Result<(OwnedFd, String), VaultError> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let mode = Mode::from_bits_truncate(if replaced.is_some() { 0o600 } else { 0o666 });
         for _ in 0..16_u32 {
             let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
             let name = format!(".painit-tmp-{}-{counter}.tmp", std::process::id());
             let flags =
                 OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            match openat(parent, &name, flags, Mode::from_bits_truncate(0o600)) {
+            match openat(parent, &name, flags, mode) {
                 Ok(file) => return Ok((file, name)),
                 Err(Errno::EXIST) => {}
                 Err(error) => {
@@ -1172,7 +1229,7 @@ mod unix_fs {
             Err(error) => return Err(vault_error(&target, error)),
         };
 
-        let (temporary_descriptor, temporary_name) = create_temporary(&parent)?;
+        let (temporary_descriptor, temporary_name) = create_temporary(&parent, existing_mode)?;
         let mut guard = TempFileGuard {
             parent: &parent,
             name: temporary_name,
@@ -1274,8 +1331,8 @@ mod unix_fs {
         }
         let target = walked.join(file_name);
         let replaced_mode = replaceable_mode(&current, file_name, &target, existing)?;
-        let (temporary_descriptor, temporary_name) =
-            create_temporary(&current).map_err(|error| PlatformError::Io {
+        let (temporary_descriptor, temporary_name) = create_temporary(&current, replaced_mode)
+            .map_err(|error| PlatformError::Io {
                 context: "create attachment temporary file",
                 message: error.to_string(),
             })?;
@@ -2200,7 +2257,10 @@ pub fn rename_folder(root: &Path, from: &str, to: &str) -> Result<(), PlatformEr
         fs::create_dir_all(parent)
             .map_err(|error| PlatformError::io("rename vault folder", &error))?;
     }
-    fs::rename(&source, &target).map_err(|error| PlatformError::io("rename vault folder", &error))
+    fs::rename(&source, &target)
+        .map_err(|error| PlatformError::io("rename vault folder", &error))?;
+    crate::recovery::move_folder_snapshots(layout.root(), from, to);
+    Ok(())
 }
 
 /// Opens a vault file or folder in the operating system's default app.
@@ -2346,9 +2406,9 @@ mod tests {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     use super::xdg_reveal_target;
     use super::{
-        FsVault, VaultLayout, copy_attachment, create_folder, default_open_command, delete_folder,
-        open_in_default_app, read_attachment_text, rename_folder, reveal_command,
-        show_in_file_manager, vault_entry_exists, write_attachment,
+        FingerprintScan, FsVault, VaultLayout, copy_attachment, create_folder,
+        default_open_command, delete_folder, open_in_default_app, read_attachment_text,
+        rename_folder, reveal_command, show_in_file_manager, vault_entry_exists, write_attachment,
     };
     use crate::error::PlatformError;
 
@@ -2661,7 +2721,11 @@ mod tests {
         }
 
         let vault = FsVault::new(root).expect("open vault");
-        let (scanned, attachments) = vault
+        let FingerprintScan {
+            notes: scanned,
+            attachments,
+            ..
+        } = vault
             .scan_with_fingerprints()
             .expect("scan with fingerprints");
         assert_eq!(attachments, vec!["pic.png".to_owned()]);

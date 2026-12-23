@@ -33,6 +33,8 @@ pub const THEME_MANIFEST_FILE: &str = "manifest.json";
 pub const MAX_THEME_CSS_BYTES: usize = 512 * 1024;
 /// Maximum accepted size of one CSS snippet.
 pub const MAX_SNIPPET_CSS_BYTES: usize = 512 * 1024;
+/// Largest `manifest.json` read for a theme's name and author.
+const MAX_THEME_MANIFEST_BYTES: usize = 64 * 1024;
 
 /// One theme installed in `<vault>/.painit/themes/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,7 +247,7 @@ fn metadata_subdirectory(root: &Path, name: &str) -> Result<(VaultLayout, PathBu
 
 /// Reads a manifest, returning defaults when it is absent or malformed.
 fn read_manifest(path: &Path) -> ThemeManifest {
-    let Ok(text) = fs::read_to_string(path) else {
+    let Ok(Some(text)) = read_bounded(path, MAX_THEME_MANIFEST_BYTES) else {
         return ThemeManifest::default();
     };
     serde_json::from_str(&text).unwrap_or_default()
