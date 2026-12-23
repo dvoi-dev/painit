@@ -4,6 +4,7 @@
 - **Date:** 2026-12-20
 - **Deciders:** `@dvoi-dev`
 - **Amends:** [ADR-0006](0006-lean-governance.md)
+- **Amended by:** [ADR-0010](0010-milestone-minor-versions.md) (when `MINOR` and `PATCH` are raised)
 - **Related:** [workflow-and-git.md](../rules/workflow-and-git.md), [agent-workflow.md](../rules/agent-workflow.md)
 
 ## Context

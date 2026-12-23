@@ -12,9 +12,10 @@ How AI agents work in this repository.
 
 - Commit and push, either straight to `main` under the [direct-push rules](workflow-and-git.md#direct-pushes-to-main) or on a branch with a draft PR (see [Pull Requests](workflow-and-git.md#pull-requests)).
 - Implement what the owner asked for. A request in chat is enough; no issue is required.
-- Never edit `Cargo.toml` versions in normal work. Use accurate [Conventional Commit](workflow-and-git.md#commits-and-pr-titles) types; the periodic release run derives `PATCH` and `MINOR` from them.
+- Never edit `Cargo.toml` versions in normal work. Use accurate [Conventional Commit](workflow-and-git.md#commits-and-pr-titles) types; the periodic release run derives the next version from the commits.
 - Fix whatever you notice is broken or out of date, inside or outside your task: bugs, failing or missing tests, docs, broken links, and lint findings. Fix it right away instead of reporting it, in its own commit or PR. The hard limits in [AGENTS.md](../../AGENTS.md) still apply.
 - Merge your own PR under the [self-merge rules](workflow-and-git.md#merging).
+- Mark a major new feature with a `Release: minor` footer ([Versioning](workflow-and-git.md#versioning)).
 - Declare a PR an [`MPR`](workflow-and-git.md#pull-requests) when its topics belong together.
 - Add or update dependencies under the [dependency rules](#dependencies).
 - Periodic release runs may publish `PATCH` and `MINOR` releases, including the push and tag, through `scripts/release-next.py` once `ci.yml` on `main` is green ([Releases](workflow-and-git.md#releases)).

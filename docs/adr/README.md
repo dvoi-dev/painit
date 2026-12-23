@@ -15,6 +15,7 @@ Architecture Decision Records document significant architectural, tooling, and s
 | [0007](0007-persistent-index-cache.md) | Persistent Index Cache | Accepted | 2026-12-14 |
 | [0008](0008-client-side-note-encryption.md) | Client-Side Note Encryption | Accepted | 2026-12-17 |
 | [0009](0009-automated-versioning-and-releases.md) | Automated Versioning and Releases | Accepted | 2026-12-20 |
+| [0010](0010-milestone-minor-versions.md) | MINOR Versions for Major Features Only | Accepted | 2026-12-23 |
 
 Number 0004 was never used.
 

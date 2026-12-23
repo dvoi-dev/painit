@@ -8,6 +8,9 @@ version, ``Cargo.lock``, and ``CHANGELOG.md``, commits and pushes the release
 commit, and pushes the annotated release tag. The Release workflow then builds
 and publishes the GitHub release.
 
+Releases raise PATCH by default. A ``Release: minor`` commit footer raises MINOR
+for a major feature; from 1.0.0 on, any ``feat`` commit does too.
+
 Breaking changes (``!`` or ``BREAKING CHANGE:``) and MAJOR bumps are refused
 unless the owner passes an explicit MAJOR version with ``--allow-major``.
 """
@@ -54,6 +57,7 @@ CONVENTIONAL_COMMIT_RE = re.compile(
     r"^(?P<kind>[A-Za-z]+)(?:\((?P<scope>[^)]*)\))?(?P<breaking>!)?:\s*(?P<description>.+)$"
 )
 BREAKING_BODY_RE = re.compile(r"^BREAKING[ -]CHANGE:\s*\S", re.MULTILINE)
+MINOR_FOOTER_RE = re.compile(r"^Release:[ \t]*minor[ \t]*\r?$", re.MULTILINE | re.IGNORECASE)
 
 
 class ReleaseError(Exception):
@@ -151,6 +155,13 @@ def is_breaking(commit: Commit) -> bool:
     return BREAKING_BODY_RE.search(commit.body) is not None
 
 
+def requests_minor(latest: Version, commit: Commit) -> bool:
+    """Whether a commit raises MINOR instead of the default PATCH."""
+    if MINOR_FOOTER_RE.search(commit.body):
+        return True
+    return latest.major >= 1 and commit.kind == "feat"
+
+
 def derive_next_version(latest: Version, commits: Sequence[Commit]) -> tuple[Version, str]:
     """Compute the next MINOR or PATCH version, refusing breaking changes."""
     if not commits:
@@ -161,7 +172,7 @@ def derive_next_version(latest: Version, commits: Sequence[Commit]) -> tuple[Ver
         raise BreakingChangeError(
             f"breaking change requires an explicit owner-approved MAJOR release: {subjects}"
         )
-    if any(commit.kind == "feat" for commit in commits):
+    if any(requests_minor(latest, commit) for commit in commits):
         return Version(latest.major, latest.minor + 1, 0), "minor"
     return Version(latest.major, latest.minor, latest.patch + 1), "patch"
 
