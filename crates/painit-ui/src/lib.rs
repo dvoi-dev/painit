@@ -34,6 +34,7 @@ pub mod agent;
 pub mod backend;
 pub mod bases_view;
 pub mod canvas_view;
+pub mod code_highlight;
 pub mod declarative;
 pub mod editor_fold;
 pub mod editor_line;

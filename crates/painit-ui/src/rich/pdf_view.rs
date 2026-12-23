@@ -28,6 +28,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Context, FocusHandle, Focusable, ImageSource, IntoElement, KeyDownEvent,
@@ -54,6 +55,9 @@ const EMBED_MAX_HEIGHT: f32 = 420.0;
 /// Rendered embed pages kept for reuse. A long note with many embeds must not
 /// grow the cache without limit; a page still painting is never evicted.
 const MAX_EMBED_CACHE: usize = 24;
+
+/// How long ago a page may have been drawn and still count as on screen.
+const EMBED_IN_USE: Duration = Duration::from_secs(10);
 /// Above this lightness the page keeps its white ground and is not recoloured.
 const DARK_THEME_THRESHOLD: f32 = 0.5;
 
@@ -82,6 +86,8 @@ pub fn embed_key(path: &Path, target: &str) -> String {
 /// One embedded page cached across repaints, so every frame does not reparse
 /// the file and a second embed of the same page is free.
 struct CachedEmbed {
+    /// When a view last asked for the page.
+    used: Instant,
     page: usize,
     size: Option<PageSize>,
     image: Option<Arc<RenderImage>>,
@@ -115,6 +121,25 @@ impl EmbedSource {
             Self::Vault { root, name } => resolve_in_vault(root, name)
                 .ok_or_else(|| format!("could not find {name} in the vault")),
         }
+    }
+}
+
+/// Makes room for one more page by dropping the one unused for longest. Pages
+/// on screen stay even past the limit: dropping one would render it again on
+/// the next frame, forever.
+fn evict_embed(cache: &mut HashMap<String, CachedEmbed>, now: Instant) {
+    if cache.len() < MAX_EMBED_CACHE {
+        return;
+    }
+    let oldest = cache
+        .iter()
+        .filter(|(_, entry)| {
+            !entry.loading && now.saturating_duration_since(entry.used) > EMBED_IN_USE
+        })
+        .min_by_key(|(_, entry)| entry.used)
+        .map(|(key, _)| key.clone());
+    if let Some(oldest) = oldest {
+        cache.remove(&oldest);
     }
 }
 
@@ -158,8 +183,9 @@ fn embed_view(key: String, source: EmbedSource, target: &str, theme: Theme) -> A
         .height
         .unwrap_or(EMBED_MAX_HEIGHT)
         .min(EMBED_MAX_HEIGHT);
-    let snapshot = embed_cache().lock().ok().and_then(|cache| {
-        cache.get(&key).map(|entry| {
+    let snapshot = embed_cache().lock().ok().and_then(|mut cache| {
+        cache.get_mut(&key).map(|entry| {
+            entry.used = Instant::now();
             (
                 entry.page,
                 entry.size,
@@ -191,15 +217,9 @@ fn embed_view(key: String, source: EmbedSource, target: &str, theme: Theme) -> A
             return Some(Ok(image));
         }
         let start = embed_cache().lock().is_ok_and(|mut cache| {
-            if cache.len() >= MAX_EMBED_CACHE
-                && let Some(evicted) = cache
-                    .iter()
-                    .find(|(_, entry)| !entry.loading)
-                    .map(|(entry_key, _)| entry_key.clone())
-            {
-                cache.remove(&evicted);
-            }
+            evict_embed(&mut cache, Instant::now());
             let entry = cache.entry(key.clone()).or_insert_with(|| CachedEmbed {
+                used: Instant::now(),
                 page,
                 size: None,
                 image: None,
@@ -1198,6 +1218,34 @@ mod tests {
     use crate::preview::parse_markdown;
     use crate::theme::Theme;
     use std::path::Path;
+
+    #[test]
+    fn a_page_on_screen_is_never_dropped_for_another() {
+        use std::collections::HashMap;
+        use std::time::{Duration, Instant};
+
+        let entry = |used: Instant| super::CachedEmbed {
+            used,
+            page: 0,
+            size: None,
+            image: None,
+            error: None,
+            loading: false,
+        };
+        let start = Instant::now();
+        let later = start + Duration::from_mins(1);
+        let mut cache: HashMap<String, super::CachedEmbed> = (0..super::MAX_EMBED_CACHE)
+            .map(|index| (index.to_string(), entry(later)))
+            .collect();
+        super::evict_embed(&mut cache, later);
+        assert_eq!(cache.len(), super::MAX_EMBED_CACHE);
+
+        cache.insert("old".to_owned(), entry(start));
+        cache.insert("older".to_owned(), entry(start));
+        super::evict_embed(&mut cache, later);
+        assert_eq!(cache.len(), super::MAX_EMBED_CACHE + 1);
+        assert_eq!(cache.keys().filter(|key| key.starts_with("old")).count(), 1);
+    }
 
     #[test]
     fn pdf_extensions_are_case_insensitive() {

@@ -171,10 +171,13 @@ impl WorkspaceView {
                 let mention_key = MentionCacheKey {
                     index: index_key,
                     note: note.clone(),
-                    revision,
                     extra_context: extra,
                 };
-                if self.sidebar_cache.mentions.key.as_ref() != Some(&mention_key) {
+                // Reading every note is worth it only while the result shows.
+                let mentions_shown = self.right_visible
+                    && matches!(self.note_pane, NotePane::Backlinks | NotePane::Outgoing);
+                if mentions_shown && self.sidebar_cache.mentions.key.as_ref() != Some(&mention_key)
+                {
                     if let Some(index) = self.session.index() {
                         let excluded = |note: &NoteId| self.session.is_excluded(note.as_str());
                         self.sidebar_cache.mentions.incoming =
@@ -247,8 +250,7 @@ impl WorkspaceView {
         notes.sort();
         notes.dedup();
         for note in &notes {
-            let revision = self.session.note_revision(note);
-            if revision == 0 {
+            if self.session.note_revision(note) == 0 || !self.doc_backlinks_shown(note) {
                 continue;
             }
             let extra = self
@@ -258,7 +260,6 @@ impl WorkspaceView {
             let key = DocBacklinkCacheKey {
                 index: index_key,
                 note: note.clone(),
-                revision,
                 extra_context: extra,
             };
             let stale = self

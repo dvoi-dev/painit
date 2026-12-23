@@ -161,11 +161,19 @@ impl WorkspaceView {
             }
             let window_state = backend.load_window_state(&state_root);
             let result = load_vault(backend.as_ref(), path);
-            (result, window_state)
+            let feed = result.as_ref().ok().and_then(|snapshot| {
+                let root = snapshot.vault.root().to_path_buf();
+                let feed = backend.watch_vault(&root).ok()?;
+                Some((root, feed))
+            });
+            (result, window_state, feed)
         });
         cx.spawn(async move |this, cx| {
-            let (result, window_state) = task.await;
+            let (result, window_state, feed) = task.await;
             let _ = this.update(cx, |this, cx| {
+                if let Some((root, feed)) = feed {
+                    this.session.set_ready_feed(root, feed);
+                }
                 this.finish_open_vault(result, window_state, cx);
             });
         })
