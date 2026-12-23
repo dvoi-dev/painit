@@ -864,6 +864,20 @@ impl SearchDocument {
         }
     }
 
+    /// Creates the document for an indexed note whose text is `body`.
+    #[must_use]
+    pub fn for_note(note: &crate::index::IndexedNote, body: &str) -> Self {
+        let frontmatter = crate::frontmatter::split_document(body)
+            .frontmatter
+            .map_or_else(Frontmatter::default, |yaml| {
+                crate::frontmatter::parse_yaml(yaml).unwrap_or_default()
+            });
+        Self::new(note.id().clone(), note.title(), note.path().as_str(), body)
+            .with_aliases(note.aliases().to_vec())
+            .with_tags(note.tags().iter().cloned())
+            .with_frontmatter(frontmatter)
+    }
+
     /// Adds aliases to the document.
     #[must_use]
     pub fn with_aliases(mut self, aliases: impl IntoIterator<Item = String>) -> Self {
@@ -1757,6 +1771,47 @@ struct PreparedCard {
     text: String,
     tags: Vec<String>,
     structure: Structure,
+}
+
+/// A note prepared for repeated [`NoteQuery`] checks.
+#[derive(Debug)]
+pub struct SearchableNote(PreparedDocument);
+
+impl SearchableNote {
+    /// Prepares `document`.
+    #[must_use]
+    pub fn new(document: SearchDocument) -> Self {
+        Self(PreparedDocument::new(document))
+    }
+}
+
+impl PartialEq for SearchableNote {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.document == other.0.document
+    }
+}
+
+/// A search query that answers yes or no for one note at a time.
+#[derive(Debug)]
+pub struct NoteQuery(Option<SearchProgram>);
+
+impl NoteQuery {
+    /// Compiles `query`. One with an invalid regular expression matches
+    /// nothing, as in search.
+    #[must_use]
+    pub fn new(query: &str) -> Self {
+        Self(SearchProgram::new(query).ok())
+    }
+
+    /// Whether `note` matches.
+    #[must_use]
+    pub fn matches(&self, note: &SearchableNote) -> bool {
+        self.0.as_ref().is_some_and(|program| {
+            note.0
+                .evaluate(program, &[], CaseMode::Insensitive)
+                .is_some()
+        })
+    }
 }
 
 /// A document with pre-parsed structure ready for matching.

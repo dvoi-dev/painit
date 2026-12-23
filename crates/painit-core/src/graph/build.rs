@@ -8,9 +8,11 @@
 //! [`Graph::nodes`].
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use crate::index::VaultIndex;
 use crate::note::NoteContent;
+use crate::search::{NoteQuery, SearchDocument, SearchableNote};
 
 use crate::graph::layout::{Forces, Layout};
 use crate::graph::settings::{GraphColor, GraphConfig};
@@ -115,8 +117,8 @@ impl Default for LocalOptions {
 /// the filters would omit it from the global graph, because otherwise the walk
 /// would start outside the node list and the graph would come back empty.
 /// A note as the graph builder sees it: its resolved and unresolved links,
-/// tags, and the lowercased text a graph query matches.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// tags, and the text a graph query matches.
+#[derive(Debug, Clone, PartialEq)]
 pub struct SourceNote {
     /// Vault-relative path.
     pub path: String,
@@ -128,15 +130,15 @@ pub struct SourceNote {
     pub unresolved: Vec<String>,
     /// Tags declared by the note.
     pub tags: Vec<String>,
-    /// Lowercased path, title, aliases, tags, and content for graph queries.
-    pub search: String,
+    /// The note as search sees it, for graph queries.
+    pub search: Arc<SearchableNote>,
 }
 
 /// An immutable snapshot of the vault data the graph builder needs.
 ///
 /// Capturing it once lets the UI rebuild the graph for a changed `graph.json`
 /// without borrowing the live [`VaultIndex`] or the GPUI view that owns it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct GraphSource {
     /// Every indexed note, in index order.
     pub notes: Vec<SourceNote>,
@@ -181,15 +183,8 @@ impl GraphSource {
                 }
             }
             let tags: Vec<String> = note.tags().iter().cloned().collect();
-            let search = format!(
-                "{}\n{}\n{}\n{}\n{}",
-                path,
-                note.title(),
-                note.aliases().join("\n"),
-                tags.join("\n"),
-                note.content().map_or("", NoteContent::as_str)
-            )
-            .to_lowercase();
+            let body = note.content().map_or("", NoteContent::as_str);
+            let search = Arc::new(SearchableNote::new(SearchDocument::for_note(note, body)));
             let label = label_of(&path);
             notes.push(SourceNote {
                 path,
@@ -205,23 +200,18 @@ impl GraphSource {
             attachments: index.attachments().map(str::to_owned).collect(),
         }
     }
+}
 
-    /// Returns whether `note` matches a graph query: `#tag` (or `tag:#tag`)
-    /// selects a tag, anything else is a case-insensitive substring match over
-    /// the note's path, title, aliases, tags, and content.
-    fn matches(note: &SourceNote, query: &str) -> bool {
-        let query = query.trim();
-        if let Some(tag) = query
-            .strip_prefix('#')
-            .or_else(|| query.strip_prefix("tag:"))
-        {
-            let tag = tag.trim_start_matches('#');
-            return note
-                .tags
-                .iter()
-                .any(|name| name.trim_start_matches('#').eq_ignore_ascii_case(tag));
-        }
-        note.search.contains(&query.to_lowercase())
+/// A graph query in the search syntax. A lone `#tag` means `tag:#tag`.
+/// `None` for an empty query.
+fn graph_query(query: &str) -> Option<NoteQuery> {
+    let query = query.trim();
+    if query.is_empty() {
+        None
+    } else if query.starts_with('#') && !query.contains(char::is_whitespace) {
+        Some(NoteQuery::new(&format!("tag:{query}")))
+    } else {
+        Some(NoteQuery::new(query))
     }
 }
 
@@ -248,27 +238,26 @@ pub fn build_source(
     local: Option<&str>,
     local_options: LocalOptions,
 ) -> Graph {
-    let search = config
-        .search
-        .as_deref()
-        .filter(|query| !query.trim().is_empty());
-    let groups: Vec<(&str, GraphColor)> = config
+    let search = config.search.as_deref().and_then(graph_query);
+    let groups: Vec<(NoteQuery, GraphColor)> = config
         .color_groups
         .iter()
-        .filter(|group| !group.query.trim().is_empty())
-        .map(|group| (group.query.as_str(), group.color))
+        .filter_map(|group| Some((graph_query(&group.query)?, group.color)))
         .collect();
 
     let mut nodes = Vec::new();
     let mut lookup: HashMap<String, usize> = HashMap::new();
 
     for note in &source.notes {
-        if search.is_some_and(|query| !GraphSource::matches(note, query)) {
+        if search
+            .as_ref()
+            .is_some_and(|query| !query.matches(&note.search))
+        {
             continue;
         }
         let color = groups
             .iter()
-            .find(|(query, _)| GraphSource::matches(note, query))
+            .find(|(query, _)| query.matches(&note.search))
             .map(|(_, color)| *color);
         add_node(
             &mut nodes,
@@ -644,6 +633,29 @@ mod tests {
 
     fn node_labels(graph: &Graph) -> Vec<&str> {
         graph.nodes.iter().map(|node| node.label.as_str()).collect()
+    }
+
+    #[test]
+    fn the_filter_understands_the_search_syntax() {
+        let index = vault();
+        let shown = |query: &str| {
+            let config = GraphConfig {
+                search: Some(query.to_owned()),
+                ..GraphConfig::default()
+            };
+            let graph = build(&index, &config, None, LocalOptions::default());
+            graph
+                .nodes
+                .iter()
+                .filter(|node| node.kind == super::NodeKind::Note)
+                .map(|node| node.label.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown("path:Sub"), ["Gamma"]);
+        assert_eq!(shown("orphan OR leaf -shared"), ["Leaf", "Orphan"]);
+        assert_eq!(shown("tag:#shared -file:beta"), ["Alpha"]);
+        assert_eq!(shown("#shared"), ["Alpha", "Beta"]);
+        assert_eq!(shown("\"no outgoing\""), ["Leaf"]);
     }
 
     #[test]

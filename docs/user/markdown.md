@@ -44,7 +44,7 @@ the linking note is opened.
 | `![[image.png]]` | The image, capped at a readable height |
 | `![[image.png\|300]]` | The image at 300 px wide |
 | `![[image.png\|300x200]]` | The image at 300 × 200 px |
-| `![](https://example.com/image.png)` | A remote image |
+| `![](https://example.com/image.png)` | A link to the image; painit does not load images from the web |
 | `![[document.pdf]]` | The first page of a PDF |
 | `![[document.pdf#page=3]]` | A specific PDF page |
 | `![[sound.mp3]]`, `![[clip.mp4]]` | Clickable audio/video cards |

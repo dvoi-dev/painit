@@ -434,10 +434,6 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        let path = self
-            .session
-            .note_path(&note)
-            .map_or_else(|| note.as_str().to_owned(), |path| path.as_str().to_owned());
         let source = self
             .session
             .note_content(&note)
@@ -452,7 +448,8 @@ impl WorkspaceView {
         self.slides_view = None;
         self.slides_subscription = None;
         let theme = self.theme;
-        let view = cx.new(|cx| crate::slides_view::SlidesView::new(&source, path, theme, cx));
+        let embeds = self.live_embed_resolver();
+        let view = cx.new(|cx| crate::slides_view::SlidesView::new(&source, embeds, theme, cx));
         let subscription = cx.subscribe(
             &view,
             |this: &mut Self,

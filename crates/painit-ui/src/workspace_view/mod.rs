@@ -94,6 +94,8 @@ mod window_commands;
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]
+mod render_tests;
+#[cfg(test)]
 mod save_tests;
 #[cfg(test)]
 mod settings_tests;
@@ -1652,6 +1654,9 @@ pub struct WorkspaceView {
     search_copy_link: SearchLinkStyle,
     search_copy_prefix: SearchListPrefix,
     palette_selection: usize,
+    palette_scroll: gpui::ScrollHandle,
+    /// The index state the embeds in Live Preview were read for.
+    live_embeds_key: Option<IndexCacheKey>,
     suggest_popover: SuggestPopover,
     slash_popover: SlashPopover,
     focus_mode: bool,
@@ -2177,6 +2182,8 @@ impl WorkspaceView {
             search_copy_link: SearchLinkStyle::default(),
             search_copy_prefix: SearchListPrefix::default(),
             palette_selection: 0,
+            palette_scroll: gpui::ScrollHandle::new(),
+            live_embeds_key: None,
             suggest_popover: SuggestPopover::new(),
             slash_popover: SlashPopover::new(),
             focus_mode: false,
@@ -2528,6 +2535,7 @@ impl Render for WorkspaceView {
         self.ensure_graph_views(cx);
         self.flush_focus(window, cx);
         if self.session.vault().is_some() {
+            self.refresh_live_embeds(cx);
             self.refresh_sidebar_cache();
             self.refresh_preview_cache();
             self.refresh_status_statistics();

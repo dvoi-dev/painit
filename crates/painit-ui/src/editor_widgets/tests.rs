@@ -54,6 +54,12 @@ fn callouts_tables_and_media_are_widgets() {
 }
 
 #[test]
+fn a_rule_below_text_with_a_pipe_is_no_table() {
+    assert_eq!(kinds("Foo | Bar\n---\ntext", 99), Vec::new());
+    assert_eq!(kinds("| a | b |\n| --- |\ntext", 99), Vec::new());
+}
+
+#[test]
 fn a_table_stays_a_widget_on_the_caret_line() {
     let source = "| a | b |\n| --- | --- |\n| 1 | 2 |";
     assert_eq!(kinds(source, 1), vec![(WidgetKind::Table, 0, 2)]);

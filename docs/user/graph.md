@@ -44,7 +44,9 @@ The settings popover's Filters section toggles what becomes a node or an edge:
 - **Orphans** - notes with no links at all (on by default).
 - **Arrows** - draw an arrowhead on directed links.
 
-The search box at the top of the popover narrows the graph to matching notes.
+The search box at the top of the popover narrows the graph to matching notes. It
+and the queries of colour groups use the [search syntax](search-and-commands.md),
+so `path:Projects -tag:#done` works.
 When no node matches, the canvas shows an empty-state message instead of a
 blank view.
 

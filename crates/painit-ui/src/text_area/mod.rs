@@ -761,6 +761,12 @@ impl TextArea {
         }
     }
 
+    /// Where embeds are read from.
+    #[cfg(test)]
+    pub(crate) fn embed_source(&self) -> Option<Rc<dyn EmbedResolver>> {
+        self.embed_source.clone()
+    }
+
     /// Hands Live Preview the vault resolver for image and note widgets.
     pub fn set_embed_source(
         &mut self,

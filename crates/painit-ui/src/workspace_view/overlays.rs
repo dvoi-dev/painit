@@ -652,6 +652,7 @@ impl WorkspaceView {
             .flex_col()
             .max_h(px(360.0))
             .overflow_y_scroll()
+            .track_scroll(&self.palette_scroll)
             .px(px(6.0))
             .py(px(6.0))
             .gap(px(2.0));

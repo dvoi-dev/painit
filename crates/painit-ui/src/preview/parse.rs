@@ -1169,12 +1169,15 @@ fn parse_table(
 }
 
 fn table_starts(lines: &[String], index: usize) -> bool {
-    let Some(header) = lines.get(index).map(|line| line.trim()) else {
-        return false;
-    };
-    let Some(delimiter) = lines.get(index.saturating_add(1)).map(|line| line.trim()) else {
-        return false;
-    };
+    lines.get(index).is_some_and(|header| {
+        lines
+            .get(index.saturating_add(1))
+            .is_some_and(|delimiter| is_table_start(header, delimiter))
+    })
+}
+
+pub(super) fn is_table_start(header: &str, delimiter: &str) -> bool {
+    let (header, delimiter) = (header.trim(), delimiter.trim());
     header.contains('|')
         && delimiter.contains('|')
         && parse_table_delimiter(delimiter).is_some()
