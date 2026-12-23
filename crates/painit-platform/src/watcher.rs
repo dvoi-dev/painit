@@ -107,6 +107,9 @@ struct WatcherBuffer {
     changed: Condvar,
 }
 
+/// Shortest wait for the target of a rename while nothing else happens.
+const MIN_RENAME_WINDOW: Duration = Duration::from_millis(50);
+
 /// Maximum number of retained watcher diagnostics per batch.
 const MAX_BUFFERED_ERRORS: usize = 16;
 
@@ -267,6 +270,10 @@ impl BatchAccumulator {
                 for path in &event.paths {
                     if let Some(note) = note_path_from_event(root, path) {
                         self.mark(known, note, PendingChange::Created);
+                    } else if is_directory(path) {
+                        // Files written into the folder before its own watch
+                        // started have no events.
+                        self.import_directory(root, known, path);
                     }
                 }
             }
@@ -580,6 +587,11 @@ impl BatchAccumulator {
         }
     }
 
+    /// Whether a rename source still waits for its target.
+    fn has_pending_renames(&self) -> bool {
+        !self.queued_rename_from.is_empty() || !self.tracked_rename_from.is_empty()
+    }
+
     fn flush_window(&mut self, root: &Path, known: &mut HashSet<NotePath>) -> Vec<VaultChange> {
         // Unmatched rename sources survive a few windows so a split
         // `From`/`To` pair is never lost at a debounce boundary. Expired
@@ -605,6 +617,10 @@ impl BatchAccumulator {
             }
         }
         for PendingRenameFrom { path, note, .. } in expired {
+            if fs::symlink_metadata(&path).is_ok() {
+                // Moved away and back again, for example by undoing a deletion.
+                continue;
+            }
             if let Some(note) = note {
                 self.mark(known, note, PendingChange::Removed);
             } else {
@@ -732,14 +748,34 @@ fn spawn_watcher_worker(
         .name("painit-vault-watcher".to_owned())
         .spawn(move || {
             let mut accumulator = BatchAccumulator::new(options.rename_window_ttl());
-            while let Ok(first) = receiver.recv() {
+            loop {
+                // A note moved out of the vault only sends its rename source.
+                // Keep the windows running until that source has expired, or
+                // the removal would wait for the next unrelated event.
+                let first = if accumulator.has_pending_renames() {
+                    match receiver.recv_timeout(options.debounce().max(MIN_RENAME_WINDOW)) {
+                        Ok(message) => Some(message),
+                        Err(RecvTimeoutError::Timeout) => None,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                } else {
+                    match receiver.recv() {
+                        Ok(message) => Some(message),
+                        Err(_) => break,
+                    }
+                };
                 let mut batch = Vec::new();
                 let mut disconnected = false;
                 match first {
-                    RawMessage::Event(event) => batch.push(event),
-                    RawMessage::Error(message) => {
+                    Some(RawMessage::Event(event)) => batch.push(event),
+                    Some(RawMessage::Error(message)) => {
                         buffer.record_error(message);
                         buffer.mark_resync_required();
+                    }
+                    None => {
+                        let changes = accumulator.flush_window(&root, &mut known);
+                        buffer.push_changes(changes, options.max_buffered_changes());
+                        continue;
                     }
                 }
 
@@ -850,6 +886,11 @@ impl VaultWatcher {
         let handler_buffer = Arc::clone(&buffer);
         let handler = move |result: notify::Result<Event>| {
             let message = match result {
+                Ok(event) if event.need_rescan() => {
+                    // The kernel queue overflowed and events are missing.
+                    handler_buffer.mark_resync_required();
+                    return;
+                }
                 Ok(event) => {
                     if !should_forward_event(&handler_root, &event) {
                         return;
@@ -864,7 +905,10 @@ impl VaultWatcher {
             }
         };
 
-        let mut watcher = notify::recommended_watcher(handler).map_err(|error| {
+        // A link inside the vault can point anywhere, such as `/`. Its target is
+        // either in the vault, and watched there, or none of painit's business.
+        let config = notify::Config::default().with_follow_symlinks(false);
+        let mut watcher = RecommendedWatcher::new(handler, config).map_err(|error| {
             PlatformError::WatcherUnavailable {
                 message: error.to_string(),
             }

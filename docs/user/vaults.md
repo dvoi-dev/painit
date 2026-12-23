@@ -65,6 +65,8 @@ committed to Git safely.
 Only ciphertext stays in the vault. Locked notes are not indexed, so they are
 ignored by search, backlinks, the file tree, and diagnostics. Encrypting a note
 also clears that note's local recovery snapshots under `.painit/recovery/`.
+If you renamed the note outside painit earlier, snapshots under its old name
+stay in plain text until their history length has passed.
 Folder and whole-vault encryption also encrypts plaintext Markdown notes kept
 under `<vault>/.trash` (for `trashOption: local`), scoped to the selected
 folder, so deleted notes do not leak through Git sync as plaintext. **Decrypt

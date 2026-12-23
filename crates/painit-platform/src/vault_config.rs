@@ -21,9 +21,9 @@ use painit_core::settings::{
     APP_CONFIG_FILE, APPEARANCE_CONFIG_FILE, AppConfig, AppearanceConfig, BACKLINK_FILE,
     BOOKMARKS_FILE, BacklinkConfig, Bookmarks, COMMUNITY_PLUGINS_FILE, CORE_PLUGINS_FILE,
     ConfigError, CorePlugins, DAILY_NOTES_FILE, DailyNotesConfig, FILE_RECOVERY_FILE,
-    FileRecoveryConfig, HOTKEYS_FILE, Hotkeys, TEMPLATES_FILE, TemplatesConfig, WORKSPACE_FILE,
-    WORKSPACES_FILE, WorkspaceConfig, Workspaces, ZK_PREFIXER_FILE, ZkPrefixerConfig, parse_config,
-    parse_config_or_default, replace_config, write_config,
+    FileRecoveryConfig, HOTKEYS_FILE, Hotkey, Hotkeys, TEMPLATES_FILE, TemplatesConfig,
+    WORKSPACE_FILE, WORKSPACES_FILE, WorkspaceConfig, Workspaces, ZK_PREFIXER_FILE,
+    ZkPrefixerConfig, parse_config, parse_config_or_default, replace_config, write_config,
 };
 
 use crate::error::PlatformError;
@@ -76,8 +76,7 @@ pub fn load_vault_config(root: &Path) -> Result<VaultConfig, PlatformError> {
     let appearance =
         load_document::<AppearanceConfig>(&directory, APPEARANCE_CONFIG_FILE, &mut diagnostics)
             .unwrap_or_default();
-    let hotkeys =
-        load_document::<Hotkeys>(&directory, HOTKEYS_FILE, &mut diagnostics).unwrap_or_default();
+    let hotkeys = load_hotkeys(&directory, &mut diagnostics);
     let core_plugins =
         load_optional_document::<CorePlugins>(&directory, CORE_PLUGINS_FILE, &mut diagnostics);
     let bookmarks = load_document::<Bookmarks>(&directory, BOOKMARKS_FILE, &mut diagnostics)
@@ -195,9 +194,48 @@ pub fn write_appearance_config(
 pub fn write_hotkeys_config(root: &Path, hotkeys: &Hotkeys) -> Result<(), PlatformError> {
     let path = writable_config_path(root, HOTKEYS_FILE)?;
     let existing = read_optional_text(&path)?;
+    // Entries that could not be read are not in `hotkeys`, so their absence
+    // does not mean the user removed them.
+    let mut document = match existing.as_deref().map(parse_config::<HotkeyEntries>) {
+        Some(Ok(entries)) => entries,
+        Some(Err(error)) => return Err(config_error(&error)),
+        None => HotkeyEntries::new(),
+    };
+    document
+        .retain(|command, value| hotkeys.contains_key(command) || read_bindings(value).is_err());
+    for (command, bindings) in hotkeys {
+        let value = serde_json::to_value(bindings).map_err(|error| PlatformError::Config {
+            message: error.to_string(),
+        })?;
+        document.insert(command.clone(), value);
+    }
     let rendered =
-        replace_config(existing.as_deref(), hotkeys).map_err(|error| config_error(&error))?;
+        replace_config(existing.as_deref(), &document).map_err(|error| config_error(&error))?;
     write_atomic(&path, &rendered)
+}
+
+/// `hotkeys.json` as written, before its entries are checked.
+type HotkeyEntries = serde_json::Map<String, serde_json::Value>;
+
+fn read_bindings(value: &serde_json::Value) -> Result<Vec<Hotkey>, serde_json::Error> {
+    serde_json::from_value(value.clone())
+}
+
+/// Reads `hotkeys.json` entry by entry, so that one invalid entry does not cost
+/// the others.
+fn load_hotkeys(directory: &Path, diagnostics: &mut Vec<String>) -> Hotkeys {
+    let entries =
+        load_document::<HotkeyEntries>(directory, HOTKEYS_FILE, diagnostics).unwrap_or_default();
+    let mut hotkeys = Hotkeys::default();
+    for (command, value) in entries {
+        match read_bindings(&value) {
+            Ok(bindings) => {
+                hotkeys.insert(command, bindings);
+            }
+            Err(error) => diagnostics.push(format!("{HOTKEYS_FILE}: {command}: {error}")),
+        }
+    }
+    hotkeys
 }
 
 /// Writes `core-plugins.json`, merging into the document already on disk.

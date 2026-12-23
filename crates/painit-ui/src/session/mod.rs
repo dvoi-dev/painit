@@ -797,11 +797,13 @@ pub fn load_vault(backend: &dyn UiBackend, root: PathBuf) -> Result<VaultSnapsho
     let reconciled =
         reconcile_notes_par(&scan.notes, cached, |path| backend.read_note(&root, path));
 
-    let mut diagnostics: Vec<String> = reconciled
-        .read_errors
-        .into_iter()
-        .map(|(path, error)| format!("{}: {error}", path.as_str()))
-        .collect();
+    let mut diagnostics = scan.unread;
+    diagnostics.extend(
+        reconciled
+            .read_errors
+            .into_iter()
+            .map(|(path, error)| format!("{}: {error}", path.as_str())),
+    );
 
     let mut cache_meta = BTreeMap::new();
     for entry in &reconciled.entries {

@@ -186,6 +186,10 @@ mod bindings {
     });
 }
 
+/// Tables one plugin may create. A component built from Rust has one for its
+/// own functions and one more for each adapter module linked into it.
+const MAX_TABLES: usize = 8;
+
 /// Resource limits applied to one plugin instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PluginLimits {
@@ -645,7 +649,7 @@ impl WasmPlugin {
             .memory_size(limits.max_memory_bytes)
             .instances(limits.max_instances)
             .memories(1)
-            .tables(1)
+            .tables(MAX_TABLES)
             .table_elements(limits.max_table_elements)
             .build();
         let mut state = PluginState::new(plugin_id.clone(), grant.granted, limiter);

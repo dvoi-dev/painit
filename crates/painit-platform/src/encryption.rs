@@ -40,7 +40,15 @@ pub fn encrypted_path_for(relative: &str) -> String {
 /// Returns whether a vault-relative path names an encrypted note.
 #[must_use]
 pub fn is_encrypted_path(relative: &str) -> bool {
-    relative.ends_with(".md.age")
+    has_suffix(relative, ".md.age")
+}
+
+/// Whether `name` ends in `suffix`, which is ASCII, in any letter case.
+fn has_suffix(name: &str, suffix: &str) -> bool {
+    name.len()
+        .checked_sub(suffix.len())
+        .and_then(|start| name.get(start..))
+        .is_some_and(|end| end.eq_ignore_ascii_case(suffix))
 }
 
 /// Returns the configuration-directory path of the key for `vault_root`.
@@ -319,7 +327,12 @@ fn decrypt_note_with_identity(
     identity: &Identity,
     relative: &str,
 ) -> Result<String, PlatformError> {
-    let Some(plain_relative) = relative.strip_suffix(ENCRYPTED_SUFFIX) else {
+    let plain = relative
+        .len()
+        .checked_sub(ENCRYPTED_SUFFIX.len())
+        .filter(|_| has_suffix(relative, ENCRYPTED_SUFFIX))
+        .and_then(|end| relative.get(..end));
+    let Some(plain_relative) = plain else {
         return Err(PlatformError::Encryption {
             message: format!("`{relative}` is not an encrypted note"),
         });
@@ -512,7 +525,7 @@ fn collect_files_into(
             collect_files_into(root, &path, suffix, out)?;
             continue;
         }
-        if !file_type.is_file() || !name.ends_with(suffix) {
+        if !file_type.is_file() || !has_suffix(&name, suffix) {
             continue;
         }
         let Ok(relative) = path.strip_prefix(root) else {

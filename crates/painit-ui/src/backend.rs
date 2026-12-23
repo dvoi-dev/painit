@@ -351,6 +351,8 @@ pub struct VaultFingerprintScan {
     pub notes: Vec<ScannedNote>,
     /// Discovered non-Markdown vault-relative attachment paths (using `/`).
     pub attachments: Vec<String>,
+    /// Folders and files that could not be read, with the reason.
+    pub unread: Vec<String>,
 }
 
 /// Complete plugin discovery result.
@@ -919,6 +921,7 @@ pub trait UiBackend: Send + Sync + 'static {
                 })
                 .collect(),
             attachments: scan.attachments,
+            unread: Vec::new(),
         })
     }
 

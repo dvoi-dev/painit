@@ -50,10 +50,10 @@ pub use encryption::{
 };
 pub use error::PlatformError;
 pub use fs_vault::{
-    FileDiagnostic, FileDiagnosticKind, FsVault, ScanReport, VaultLayout, copy_attachment,
-    create_folder, delete_folder, file_times, is_internal_directory_name, open_in_default_app,
-    read_attachment_text, rename_folder, replace_vault_file, show_in_file_manager,
-    vault_entry_exists, write_attachment,
+    FileDiagnostic, FileDiagnosticKind, FingerprintScan, FsVault, ScanReport, VaultLayout,
+    copy_attachment, create_folder, delete_folder, file_times, is_internal_directory_name,
+    open_in_default_app, read_attachment_text, rename_folder, replace_vault_file,
+    show_in_file_manager, vault_entry_exists, write_attachment,
 };
 pub use git::{
     commit_all as git_commit_all, file_at_revision as git_file_at_revision,
@@ -67,8 +67,8 @@ pub use recent_vaults::{
     record_recent_vault,
 };
 pub use recovery::{
-    RecoverySnapshot, clear_snapshots, delete_snapshot, list_snapshots, read_snapshot,
-    save_snapshot,
+    RecoverySnapshot, clear_snapshots, delete_snapshot, list_snapshots, move_snapshots,
+    read_snapshot, save_snapshot,
 };
 pub use themes::{
     MAX_SNIPPET_CSS_BYTES, MAX_THEME_CSS_BYTES, SNIPPETS_DIRECTORY, THEME_CSS_FILE,

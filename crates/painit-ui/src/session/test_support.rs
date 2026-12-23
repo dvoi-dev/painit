@@ -342,6 +342,7 @@ impl UiBackend for MemoryBackend {
         Ok(VaultFingerprintScan {
             notes,
             attachments: self.attachments.lock().unwrap().keys().cloned().collect(),
+            unread: Vec::new(),
         })
     }
 

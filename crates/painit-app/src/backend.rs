@@ -465,8 +465,12 @@ impl UiBackend for DesktopBackend {
 
     fn scan_vault_fingerprints(&self, root: &Path) -> Result<VaultFingerprintScan, BackendError> {
         let vault = self.vault(root)?;
-        let (notes, attachments) = vault.scan_with_fingerprints().map_err(BackendError::from)?;
-        Ok(VaultFingerprintScan { notes, attachments })
+        let scan = vault.scan_with_fingerprints().map_err(BackendError::from)?;
+        Ok(VaultFingerprintScan {
+            notes: scan.notes,
+            attachments: scan.attachments,
+            unread: scan.unread,
+        })
     }
 
     fn load_index_cache(&self, root: &Path) -> Option<IndexCacheSnapshot> {
@@ -542,7 +546,11 @@ impl UiBackend for DesktopBackend {
     fn rename_note(&self, root: &Path, from: &NotePath, to: &NotePath) -> Result<(), BackendError> {
         self.vault(root)?
             .rename(from, to)
-            .map_err(BackendError::from)
+            .map_err(BackendError::from)?;
+        if let Err(error) = painit_platform::move_snapshots(root, from.as_str(), to.as_str()) {
+            tracing::warn!(%error, note = to.as_str(), "could not move local history");
+        }
+        Ok(())
     }
 
     fn remove_note(&self, root: &Path, path: &NotePath) -> Result<(), BackendError> {
@@ -594,6 +602,23 @@ impl UiBackend for DesktopBackend {
                     None
                 }
             });
+
+        // A plugin with the same id can come from another vault or another
+        // version. Its loaded code must not outlive its descriptor.
+        {
+            let mut runtime = self.runtime();
+            let stale: Vec<PluginId> = runtime
+                .descriptors
+                .iter()
+                .filter(|(id, loaded)| descriptors.get(*id) != Some(*loaded))
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in stale {
+                runtime.wasm.remove(&id);
+                runtime.declarative.remove(&id);
+                runtime.diagnostics.remove(&id);
+            }
+        }
 
         // Load declarative packs outside the runtime lock: this performs disk
         // I/O and JSON/TOML parsing.
@@ -851,10 +876,20 @@ impl UiBackend for DesktopBackend {
             },
         }
         if let Some(root) = vault_root {
-            let enabled: Vec<PluginId> = {
-                let runtime = self.runtime();
-                runtime.enabled.iter().cloned().collect()
-            };
+            // The file can also name plugins that are not installed here or
+            // failed to load. Those stay as they are.
+            let persisted =
+                painit_platform::load_community_plugins(root).map_err(platform_error)?;
+            let enabled: Vec<PluginId> = persisted.map_or_else(
+                || self.runtime().enabled.iter().cloned().collect(),
+                |mut ids| {
+                    ids.retain(|existing| existing != id);
+                    if matches!(toggle, PluginToggle::Enable) {
+                        ids.push(id.clone());
+                    }
+                    ids
+                },
+            );
             painit_platform::write_community_plugins(root, &enabled).map_err(platform_error)?;
         }
         Ok(())
@@ -1157,6 +1192,62 @@ mod tests {
             backend.list_encrypted_notes(&root).expect("list encrypted"),
             Vec::<String>::new()
         );
+    }
+
+    /// Puts the theme fixture into `root` with `color` as its background.
+    fn write_theme_pack(root: &Path, color: &str) {
+        painit_platform::VaultLayout::create(root).expect("create vault");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins/theme");
+        let directory = root.join(".painit/plugins/nord");
+        std::fs::create_dir_all(&directory).expect("plugin directory");
+        std::fs::copy(fixture.join("plugin.toml"), directory.join("plugin.toml"))
+            .expect("copy manifest");
+        std::fs::write(
+            directory.join("theme.toml"),
+            format!("name = \"Nord\"\n[colors]\nbackground = {color:?}\n"),
+        )
+        .expect("write theme");
+    }
+
+    #[test]
+    fn toggling_a_plugin_keeps_entries_that_are_not_installed_here() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let root = workspace.path().join("vault");
+        write_theme_pack(&root, "#111111");
+        std::fs::write(
+            root.join(".painit/community-plugins.json"),
+            r#"["com.example.elsewhere"]"#,
+        )
+        .expect("persisted plugins");
+        let backend = plugin_backend(workspace.path());
+        let id = PluginId::new("com.example.nord").expect("plugin id");
+        backend.discover_plugins(Some(&root), &backend.plugin_roots(Some(&root)));
+        backend
+            .set_plugin_enabled(Some(&root), &id, PluginToggle::Enable)
+            .expect("enable");
+        let ids = painit_platform::load_community_plugins(&root)
+            .expect("readable")
+            .expect("present");
+        assert_eq!(
+            ids.iter().map(PluginId::as_str).collect::<Vec<_>>(),
+            ["com.example.elsewhere", "com.example.nord"]
+        );
+    }
+
+    #[test]
+    fn a_plugin_with_the_same_id_is_reloaded_for_another_vault() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let first = workspace.path().join("first");
+        let second = workspace.path().join("second");
+        write_theme_pack(&first, "#111111");
+        write_theme_pack(&second, "#222222");
+        let backend = plugin_backend(workspace.path());
+        backend.discover_plugins(Some(&first), &backend.plugin_roots(Some(&first)));
+        let catalog = backend.discover_plugins(Some(&second), &backend.plugin_roots(Some(&second)));
+        let details = format!("{:?}", catalog.plugins);
+        assert!(details.contains("#222222"), "{details}");
+        assert!(!details.contains("#111111"), "{details}");
     }
 
     #[test]
