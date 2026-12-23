@@ -324,6 +324,13 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    pub(super) fn vault_files(&self, root: &std::path::Path) -> crate::vault_files::VaultFiles {
+        crate::vault_files::VaultFiles::new(
+            root.to_path_buf(),
+            std::sync::Arc::clone(&self.backend),
+        )
+    }
+
     pub(super) fn open_external(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.open_external_with_target(path, OpenTarget::ActiveTab, cx);
     }
@@ -348,11 +355,18 @@ impl WorkspaceView {
             return;
         };
         let raw = path.to_string_lossy();
-        let file = raw.split_once('#').map_or_else(
-            || raw.as_ref().to_owned(),
-            |(file, _fragment)| file.to_owned(),
-        );
+        // `#` starts a page or heading, unless it is part of the file name.
+        let file = raw
+            .split_once('#')
+            .filter(|_| !root.join(&path).is_file())
+            .map_or_else(|| raw.as_ref().to_owned(), |(file, _)| file.to_owned());
         let file_path = PathBuf::from(&file);
+        if crate::vault_files::resolve(&root, &file_path).is_none() {
+            self.status = format!("{file} is outside the vault");
+            cx.notify();
+            return;
+        }
+        let files = self.vault_files(&root);
         let Some(kind) = external_kind(&file_path) else {
             self.status = "Unsupported file type".to_owned();
             cx.notify();
@@ -390,7 +404,7 @@ impl WorkspaceView {
                 if !self.canvas_views.contains_key(&note) {
                     let event_note = note.clone();
                     let entity = cx.new(|cx| {
-                        crate::canvas_view::CanvasView::new(cx, file_path.clone(), root.clone())
+                        crate::canvas_view::CanvasView::new(cx, file_path.clone(), files.clone())
                     });
                     let subscription = cx.subscribe(
                         &entity,
@@ -424,7 +438,7 @@ impl WorkspaceView {
                 if !self.bases_views.contains_key(&note) {
                     let event_note = note.clone();
                     let entity = cx.new(|cx| {
-                        crate::bases_view::BasesView::new(cx, file_path.clone(), root.clone())
+                        crate::bases_view::BasesView::new(cx, file_path.clone(), files.clone())
                     });
                     let subscription = cx.subscribe(
                         &entity,

@@ -978,6 +978,19 @@ pub trait UiBackend: Send + Sync + 'static {
         Ok(())
     }
 
+    /// Writes a canvas, base, picture, or `.painit` JSON document, replacing
+    /// the file that is there without following a symlink out of the vault.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the path leaves the vault or the write
+    /// fails. The default refuses, so a backend cannot lose a save silently.
+    fn replace_file(&self, _root: &Path, path: &str, _bytes: &[u8]) -> Result<(), BackendError> {
+        Err(BackendError::InvalidRequest {
+            message: format!("this backend cannot save {path}"),
+        })
+    }
+
     /// Copies a local file into the open vault as an attachment without
     /// overwriting an existing file.
     ///

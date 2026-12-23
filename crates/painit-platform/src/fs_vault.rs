@@ -71,6 +71,15 @@ enum DirOpenMode {
     CreateIfMissing,
 }
 
+/// What an attachment write does when the target already exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExistingFile {
+    /// Fail and leave the file alone.
+    Refuse,
+    /// Replace the regular file, keeping its permissions.
+    Replace,
+}
+
 /// Validated layout of a vault directory.
 ///
 /// The root is canonicalized at construction so later containment checks cannot
@@ -1008,7 +1017,7 @@ mod unix_fs {
     };
     use rustix::io::Errno;
 
-    use super::DirOpenMode;
+    use super::{DirOpenMode, ExistingFile};
     use crate::error::PlatformError;
 
     const DIR_FLAGS: OFlags = OFlags::RDONLY
@@ -1185,10 +1194,44 @@ mod unix_fs {
         Ok(())
     }
 
+    /// Checks that `file_name` may be written. Returns the permissions of the
+    /// file it replaces, or `None` when there is no such file yet.
+    fn replaceable_mode(
+        parent: &OwnedFd,
+        file_name: &str,
+        target: &Path,
+        existing: ExistingFile,
+    ) -> Result<Option<Mode>, PlatformError> {
+        let stat = match statat(parent, file_name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(error) => {
+                return Err(PlatformError::io(
+                    "read vault attachment metadata",
+                    &io::Error::from(error),
+                ));
+            }
+        };
+        let file_type = FileType::from_raw_mode(stat.st_mode);
+        if file_type.is_symlink() {
+            return Err(PlatformError::VaultPathEscape {
+                path: target.to_path_buf(),
+            });
+        }
+        if existing == ExistingFile::Refuse || !file_type.is_file() {
+            return Err(PlatformError::Io {
+                context: "write vault attachment",
+                message: format!("path `{}` already exists", target.display()),
+            });
+        }
+        Ok(Some(Mode::from_raw_mode(stat.st_mode)))
+    }
+
     pub(super) fn storage_write_attachment(
         root: &Path,
         relative: &Path,
         bytes: &[u8],
+        existing: ExistingFile,
     ) -> Result<(), PlatformError> {
         let Some(relative) = relative.to_str() else {
             return Err(PlatformError::VaultPathEscape {
@@ -1230,24 +1273,7 @@ mod unix_fs {
             };
         }
         let target = walked.join(file_name);
-        match statat(&current, file_name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) if FileType::from_raw_mode(stat.st_mode).is_symlink() => {
-                return Err(PlatformError::VaultPathEscape { path: target });
-            }
-            Ok(_) => {
-                return Err(PlatformError::Io {
-                    context: "write vault attachment",
-                    message: format!("path `{}` already exists", target.display()),
-                });
-            }
-            Err(Errno::NOENT) => {}
-            Err(error) => {
-                return Err(PlatformError::io(
-                    "read vault attachment metadata",
-                    &io::Error::from(error),
-                ));
-            }
-        }
+        let replaced_mode = replaceable_mode(&current, file_name, &target, existing)?;
         let (temporary_descriptor, temporary_name) =
             create_temporary(&current).map_err(|error| PlatformError::Io {
                 context: "create attachment temporary file",
@@ -1259,6 +1285,11 @@ mod unix_fs {
             armed: true,
         };
         let mut temporary = File::from(temporary_descriptor);
+        if let Some(mode) = replaced_mode {
+            fchmod(&temporary, mode).map_err(|error| {
+                PlatformError::io("set vault file permissions", &io::Error::from(error))
+            })?;
+        }
         temporary
             .write_all(bytes)
             .map_err(|error| PlatformError::io("write vault attachment", &error))?;
@@ -1269,7 +1300,13 @@ mod unix_fs {
             .sync_all()
             .map_err(|error| PlatformError::io("sync vault attachment", &error))?;
         drop(temporary);
-        match rename_no_replace_at(&current, guard.name.as_str(), &current, file_name) {
+        let persisted = match existing {
+            ExistingFile::Refuse => {
+                rename_no_replace_at(&current, guard.name.as_str(), &current, file_name)
+            }
+            ExistingFile::Replace => renameat(&current, guard.name.as_str(), &current, file_name),
+        };
+        match persisted {
             Ok(()) => guard.disarm(),
             Err(Errno::EXIST) => {
                 return Err(PlatformError::Io {
@@ -1833,31 +1870,66 @@ pub fn create_folder(root: &Path, relative: &str) -> Result<(), PlatformError> {
 /// and [`PlatformError::Io`] when the file already exists or cannot be
 /// written.
 pub fn write_attachment(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), PlatformError> {
-    let layout = VaultLayout::new(root)?;
     let candidate = validate_attachment_relative(relative)?;
-    let target = layout.root().join(&candidate);
+    write_vault_file(root, &candidate, bytes, ExistingFile::Refuse)
+}
+
+/// Writes a vault file the app owns the content of, replacing an existing one.
+///
+/// This is how canvases, exported pictures, bases and the JSON documents next
+/// to `app.json` in `.painit` are saved. It is as crash-safe as
+/// [`write_attachment`] and never follows a symlink out of the vault.
+///
+/// # Errors
+///
+/// Returns [`PlatformError::VaultPathEscape`] when `relative` leaves the
+/// vault, is a symlink, or names an internal file other than a `.painit` JSON
+/// document, and [`PlatformError::Io`] when the write fails.
+pub fn replace_vault_file(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), PlatformError> {
+    let config_document = relative.strip_prefix(".painit/").is_some_and(|name| {
+        !name.contains(['/', '\\']) && Path::new(name).extension().is_some_and(|end| end == "json")
+    });
+    let candidate = if config_document {
+        PathBuf::from(relative)
+    } else {
+        validate_attachment_relative(relative)?
+    };
+    write_vault_file(root, &candidate, bytes, ExistingFile::Replace)
+}
+
+fn write_vault_file(
+    root: &Path,
+    candidate: &Path,
+    bytes: &[u8],
+    existing: ExistingFile,
+) -> Result<(), PlatformError> {
+    let layout = VaultLayout::new(root)?;
+    let target = layout.root().join(candidate);
     layout.ensure_inside(&target)?;
     #[cfg(unix)]
     {
-        unix_fs::storage_write_attachment(layout.root(), &candidate, bytes)
+        unix_fs::storage_write_attachment(layout.root(), candidate, bytes, existing)
     }
     #[cfg(not(unix))]
     {
         if let Some(parent) = candidate.parent()
             && !parent.as_os_str().is_empty()
         {
-            let parent = parent.to_string_lossy().replace('\\', "/");
-            create_folder(root, &parent)?;
+            fs::create_dir_all(layout.root().join(parent))
+                .map_err(|error| PlatformError::io("create vault folder", &error))?;
+            layout.ensure_inside(&target)?;
         }
         match fs::symlink_metadata(&target) {
             Ok(metadata) => {
                 if metadata.file_type().is_symlink() {
                     return Err(PlatformError::VaultPathEscape { path: target });
                 }
-                return Err(PlatformError::Io {
-                    context: "write vault attachment",
-                    message: format!("path `{}` already exists", target.display()),
-                });
+                if existing == ExistingFile::Refuse || !metadata.is_file() {
+                    return Err(PlatformError::Io {
+                        context: "write vault attachment",
+                        message: format!("path `{}` already exists", target.display()),
+                    });
+                }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
@@ -1882,9 +1954,11 @@ pub fn write_attachment(root: &Path, relative: &str, bytes: &[u8]) -> Result<(),
             .as_file()
             .sync_all()
             .map_err(|error| PlatformError::io("sync vault attachment", &error))?;
-        temporary
-            .persist_noclobber(&target)
-            .map_err(|error| PlatformError::io("persist vault attachment", &error.error))?;
+        let persisted = match existing {
+            ExistingFile::Refuse => temporary.persist_noclobber(&target),
+            ExistingFile::Replace => temporary.persist(&target),
+        };
+        persisted.map_err(|error| PlatformError::io("persist vault attachment", &error.error))?;
         Ok(())
     }
 }
@@ -2777,6 +2851,48 @@ mod tests {
             fs::read(root.join("Assets/photo 1.png")).expect("copied attachment"),
             b"photo"
         );
+    }
+
+    #[test]
+    fn replacing_a_vault_file_keeps_its_mode_and_never_follows_symlinks() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let root = directory.path().join("vault");
+        let outside = directory.path().join("outside.txt");
+        fs::create_dir_all(&root).expect("a vault");
+        fs::write(&outside, "untouched").expect("an outside file");
+
+        super::replace_vault_file(&root, "Boards/Plan.canvas", b"one").expect("created");
+        super::replace_vault_file(&root, "Boards/Plan.canvas", b"two").expect("replaced");
+        assert_eq!(fs::read(root.join("Boards/Plan.canvas")).unwrap(), b"two");
+        super::replace_vault_file(&root, ".painit/canvas.json", b"{}").expect("a document");
+        for refused in [
+            "../outside.txt",
+            ".git/config",
+            ".painit/a/b.json",
+            ".painit/run.sh",
+            "",
+        ] {
+            assert!(
+                super::replace_vault_file(&root, refused, b"x").is_err(),
+                "{refused}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let file = root.join("Boards/Plan.canvas");
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+            super::replace_vault_file(&root, "Boards/Plan.canvas", b"three").expect("replaced");
+            assert_eq!(
+                fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                0o640
+            );
+
+            std::os::unix::fs::symlink(&outside, root.join("Link.canvas")).unwrap();
+            assert!(super::replace_vault_file(&root, "Link.canvas", b"x").is_err());
+        }
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "untouched");
     }
 
     #[test]

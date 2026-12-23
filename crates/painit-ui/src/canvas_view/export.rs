@@ -149,19 +149,8 @@ impl CanvasView {
         }
         let target = self.path.with_extension("png");
         let result = (|| {
-            let bytes = export_png(&self.scene.canvas, self.theme, &self.vault_root)?;
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
-            }
-            let temporary = target.with_extension("png.tmp");
-            std::fs::write(&temporary, bytes)
-                .map_err(|error| format!("could not write {}: {error}", temporary.display()))?;
-            if let Err(error) = std::fs::rename(&temporary, &target) {
-                let _ = std::fs::remove_file(&temporary);
-                return Err(format!("could not replace {}: {error}", target.display()));
-            }
-            Ok(())
+            let bytes = export_png(&self.scene.canvas, self.theme, self.files.root())?;
+            self.files.replace(&target, &bytes)
         })();
         match result {
             Ok(()) => {

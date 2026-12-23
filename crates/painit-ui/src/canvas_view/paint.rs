@@ -44,7 +44,7 @@ impl CanvasView {
             }
             self.previews.insert(
                 key,
-                load_preview(&self.vault_root, &file, subpath.as_deref()),
+                load_preview(self.files.root(), &file, subpath.as_deref()),
             );
         }
     }

@@ -2272,7 +2272,13 @@ fn a_canvas_conflict_asks_before_overwriting(cx: &mut gpui::TestAppContext) {
         ConflictResolution::KeepLocal,
     ] {
         std::fs::write(&file, r#"{"nodes":[],"edges":[]}"#).expect("canvas file");
-        let canvas = cx.new(|cx| CanvasView::new(cx, file.clone(), dir.path().to_path_buf()));
+        let canvas = cx.new(|cx| {
+            CanvasView::new(
+                cx,
+                file.clone(),
+                crate::session::test_support::files_in(dir.path()),
+            )
+        });
         canvas.update(cx, |canvas, cx| {
             let _id = canvas.add_text_at(Point::new(0.0, 0.0), "local", cx);
         });
@@ -2300,4 +2306,17 @@ fn a_canvas_conflict_asks_before_overwriting(cx: &mut gpui::TestAppContext) {
     assert!(copy.starts_with("Board.conflict-"), "{copies:?}");
     let copy = memory.attachment(copy).expect("copy");
     assert!(String::from_utf8_lossy(&copy).contains("local"));
+}
+
+/// A canvas or link names any path it likes.
+#[gpui::test]
+fn files_outside_the_vault_are_not_opened(cx: &mut gpui::TestAppContext) {
+    let (_memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n")]);
+    for path in ["/etc/Board.canvas", "../Board.canvas", "a/../../b.base"] {
+        view.update(cx, |view, cx| {
+            view.open_external(std::path::PathBuf::from(path), cx);
+            assert!(view.canvas_views.is_empty() && view.bases_views.is_empty());
+            assert!(view.status.contains("outside the vault"), "{}", view.status);
+        });
+    }
 }

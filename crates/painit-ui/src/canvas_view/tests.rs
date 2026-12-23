@@ -81,7 +81,13 @@ fn canvas_settings_persist_and_read_only_blocks_edits(cx: &mut gpui::TestAppCont
         r#"{"nodes":[{"id":"a","type":"text","x":0,"y":0,"width":200,"height":100,"text":"A"}],"edges":[]}"#,
     )
     .expect("canvas file");
-    let view = cx.new(|cx| super::CanvasView::new(cx, path.clone(), dir.path().to_path_buf()));
+    let view = cx.new(|cx| {
+        super::CanvasView::new(
+            cx,
+            path.clone(),
+            crate::session::test_support::files_in(dir.path()),
+        )
+    });
     view.update(cx, |view, cx| {
         view.set_wheel_behavior(WheelBehavior::Zoom, cx);
         view.toggle_snap(SnapTarget::Grid, cx);
@@ -97,7 +103,13 @@ fn canvas_settings_persist_and_read_only_blocks_edits(cx: &mut gpui::TestAppCont
     assert!(config.contains("\"snapToObjects\": true"), "{config}");
     assert!(config.contains("\"zoomBreakpoint\": 0.1"), "{config}");
 
-    let reopened = cx.new(|cx| super::CanvasView::new(cx, path.clone(), dir.path().to_path_buf()));
+    let reopened = cx.new(|cx| {
+        super::CanvasView::new(
+            cx,
+            path.clone(),
+            crate::session::test_support::files_in(dir.path()),
+        )
+    });
     reopened.read_with(cx, |view, _| {
         let options = view.options();
         assert_eq!(options.wheel, WheelBehavior::Zoom);
@@ -140,7 +152,13 @@ fn exporting_a_canvas_writes_a_png_beside_it(cx: &mut gpui::TestAppContext) {
         r#"{"nodes":[{"id":"a","type":"text","x":0,"y":0,"width":200,"height":100,"text":"Hello"}],"edges":[]}"#,
     )
     .expect("canvas file");
-    let view = cx.new(|cx| super::CanvasView::new(cx, path.clone(), dir.path().to_path_buf()));
+    let view = cx.new(|cx| {
+        super::CanvasView::new(
+            cx,
+            path.clone(),
+            crate::session::test_support::files_in(dir.path()),
+        )
+    });
     view.update(cx, |view, cx| {
         view.export_image(cx).expect("exported image");
     });
@@ -172,7 +190,13 @@ fn saving_reports_a_canvas_another_program_changed(cx: &mut gpui::TestAppContext
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("Board.canvas");
     std::fs::write(&path, card("mine")).expect("canvas file");
-    let view = cx.new(|cx| CanvasView::new(cx, path.clone(), dir.path().to_path_buf()));
+    let view = cx.new(|cx| {
+        CanvasView::new(
+            cx,
+            path.clone(),
+            crate::session::test_support::files_in(dir.path()),
+        )
+    });
     view.update(cx, |view, cx| {
         let _id = view.add_text_at(Point::new(400.0, 0.0), "local", cx);
         assert_eq!(view.save(cx), Ok(()), "an untouched file saves");

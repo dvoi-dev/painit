@@ -378,6 +378,16 @@ impl UiBackend for MemoryBackend {
         Ok(())
     }
 
+    /// Views read their files from disk, so their tests use a real folder.
+    fn replace_file(&self, root: &Path, path: &str, bytes: &[u8]) -> Result<(), BackendError> {
+        let target = root.join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, bytes).map_err(|error| BackendError::Io {
+            context: "write file",
+            message: error.to_string(),
+        })
+    }
+
     fn copy_attachment(&self, root: &Path, source: &Path, path: &str) -> Result<(), BackendError> {
         let bytes = std::fs::read(source).map_err(|error| BackendError::Io {
             context: "read attachment",
@@ -508,6 +518,11 @@ impl UiBackend for MemoryBackend {
     fn read_css_snippet(&self, _root: &Path, name: &str) -> Result<Option<String>, BackendError> {
         Ok(self.css_snippets.lock().unwrap().get(name).cloned())
     }
+}
+
+/// The files of a vault folder on disk.
+pub(crate) fn files_in(root: &Path) -> crate::vault_files::VaultFiles {
+    crate::vault_files::VaultFiles::new(root.to_path_buf(), Arc::new(MemoryBackend::default()))
 }
 
 /// Builds a session over `notes` with `settings`, indexing every note body.

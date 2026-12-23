@@ -1,8 +1,8 @@
 // Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Reads and writes a vault's `.painit/graph.json`.
 //!
-//! The UI owns this file's I/O because it is the only layer that knows the
-//! open vault root; the document format itself is
+//! The view reads the file itself and saves it through the backend; the
+//! document format is
 //! [`painit_core::graph::GraphConfig`]. Writes merge into the file on disk, so
 //! unknown keys and unchanged bytes survive.
 
@@ -12,18 +12,22 @@ use std::path::{Path, PathBuf};
 use painit_core::graph::{GRAPH_FILE, GraphConfig, parse_graph_config};
 use painit_core::settings::{DEFAULT_CONFIG_DIR, render_config, write_config};
 
+use crate::vault_files::VaultFiles;
+
 /// One vault's `graph.json` location.
 #[derive(Debug, Clone)]
 pub struct GraphStore {
+    files: VaultFiles,
     path: PathBuf,
 }
 
 impl GraphStore {
     /// Returns the store for a vault root.
     #[must_use]
-    pub fn for_vault(root: &Path) -> Self {
+    pub fn for_vault(files: &VaultFiles) -> Self {
         Self {
-            path: root.join(DEFAULT_CONFIG_DIR).join(GRAPH_FILE),
+            files: files.clone(),
+            path: files.root().join(DEFAULT_CONFIG_DIR).join(GRAPH_FILE),
         }
     }
 
@@ -49,19 +53,12 @@ impl GraphStore {
     ///
     /// Returns a diagnostic when the directory or file cannot be written.
     pub fn save(&self, config: &GraphConfig) -> Result<(), String> {
-        let directory = self
-            .path
-            .parent()
-            .ok_or_else(|| "graph.json has no parent directory".to_owned())?;
-        fs::create_dir_all(directory).map_err(|error| error.to_string())?;
         let existing = fs::read_to_string(&self.path).ok();
         let rendered = match existing.as_deref() {
             Some(text) => write_config(Some(text), config).map_err(|error| error.to_string())?,
             None => render_config(&config.full_document()).map_err(|error| error.to_string())?,
         };
-        let temporary = self.path.with_extension("json.tmp");
-        fs::write(&temporary, rendered).map_err(|error| error.to_string())?;
-        fs::rename(&temporary, &self.path).map_err(|error| error.to_string())
+        self.files.replace(&self.path, rendered.as_bytes())
     }
 }
 
@@ -74,7 +71,7 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("painit-graph-store-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
-        let store = GraphStore::for_vault(&directory);
+        let store = GraphStore::for_vault(&crate::session::test_support::files_in(&directory));
         assert_eq!(store.load(), painit_core::graph::GraphConfig::default());
 
         std::fs::create_dir_all(store.path().parent().expect("a parent")).expect("temp vault");

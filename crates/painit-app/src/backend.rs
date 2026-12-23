@@ -531,6 +531,10 @@ impl UiBackend for DesktopBackend {
         painit_platform::write_attachment(root, path, bytes).map_err(platform_error)
     }
 
+    fn replace_file(&self, root: &Path, path: &str, bytes: &[u8]) -> Result<(), BackendError> {
+        painit_platform::replace_vault_file(root, path, bytes).map_err(platform_error)
+    }
+
     fn copy_attachment(&self, root: &Path, source: &Path, path: &str) -> Result<(), BackendError> {
         painit_platform::copy_attachment(root, source, path).map_err(platform_error)
     }

@@ -1015,7 +1015,11 @@ impl EmbedResolver for LiveEmbedResolver {
         {
             return text.clone();
         }
-        let text = std::fs::read_to_string(self.root.join(path)).ok();
+        let text = crate::vault_files::read_text(
+            &self.root,
+            std::path::Path::new(path),
+            crate::vault_files::MAX_EMBED_BYTES,
+        );
         self.texts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1024,6 +1028,6 @@ impl EmbedResolver for LiveEmbedResolver {
     }
 
     fn absolute(&self, path: &str) -> Option<PathBuf> {
-        Some(self.root.join(path))
+        crate::vault_files::resolve(&self.root, std::path::Path::new(path))
     }
 }

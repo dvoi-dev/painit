@@ -44,6 +44,7 @@ pub(crate) mod scan;
 mod table;
 mod yaml;
 
+use crate::vault_files::VaultFiles;
 use scan::{build_table, load_base, resolve_path};
 use table::{cell_display, column_editable, global_row, list_marker, row_body_cells, row_title};
 use yaml::write_note_property;
@@ -124,7 +125,7 @@ struct EditTarget {
 pub struct BasesView {
     base: Base,
     path: PathBuf,
-    vault_root: PathBuf,
+    files: VaultFiles,
     table: Option<Table>,
     layout: Layout,
     view_ix: usize,
@@ -162,12 +163,12 @@ pub fn handles(path: &Path) -> bool {
 }
 
 impl BasesView {
-    /// Opens the base at `path`, resolving a relative path against `vault_root`.
-    pub fn new(cx: &mut Context<Self>, path: PathBuf, vault_root: PathBuf) -> Self {
+    /// Opens the base at `path`, resolving a relative path against the vault.
+    pub fn new(cx: &mut Context<Self>, path: PathBuf, files: VaultFiles) -> Self {
         let theme = Theme::default();
-        let full = resolve_path(&path, &vault_root);
+        let full = resolve_path(&path, files.root());
         let (base, error) = load_base(&full);
-        let table = build_table(&base, 0, &full, &vault_root);
+        let table = build_table(&base, 0, &full, files.root());
         let layout = base.views.first().map_or_else(Layout::default, Layout::of);
         let editor = cx.new(|cx| {
             TextArea::new(
@@ -193,7 +194,7 @@ impl BasesView {
         Self {
             base,
             path: full,
-            vault_root,
+            files,
             table,
             layout,
             view_ix: 0,
@@ -250,7 +251,7 @@ impl BasesView {
         if self.view_ix >= self.base.views.len() {
             self.view_ix = 0;
         }
-        self.table = build_table(&self.base, self.view_ix, &self.path, &self.vault_root);
+        self.table = build_table(&self.base, self.view_ix, &self.path, self.files.root());
         self.layout = self
             .base
             .views
@@ -261,7 +262,7 @@ impl BasesView {
 
     fn select_view(&mut self, index: usize, cx: &mut Context<Self>) {
         self.view_ix = index;
-        self.table = build_table(&self.base, index, &self.path, &self.vault_root);
+        self.table = build_table(&self.base, index, &self.path, self.files.root());
         self.layout = self
             .base
             .views
@@ -333,12 +334,12 @@ impl BasesView {
     }
 
     fn write_property(&mut self, target: &EditTarget, text: &str, cx: &mut Context<Self>) {
-        let note = self.vault_root.join(&target.note_path);
-        let result = write_note_property(&note, &target.property, target.kind, text);
+        let note = self.files.root().join(&target.note_path);
+        let result = write_note_property(&self.files, &note, &target.property, target.kind, text);
         match result {
             Ok(()) => {
                 self.notice = None;
-                self.table = build_table(&self.base, self.view_ix, &self.path, &self.vault_root);
+                self.table = build_table(&self.base, self.view_ix, &self.path, self.files.root());
             }
             Err(error) => self.notice = Some(error),
         }
@@ -564,13 +565,13 @@ impl BasesView {
             .strip_prefix("note.")
             .unwrap_or(&group.property)
             .to_owned();
-        let note = self.vault_root.join(path);
+        let note = self.files.root().join(path);
         let value = target.unwrap_or_default();
-        let result = write_note_property(&note, &property, CellKind::Text, &value);
+        let result = write_note_property(&self.files, &note, &property, CellKind::Text, &value);
         match result {
             Ok(()) => {
                 self.notice = None;
-                self.table = build_table(&self.base, self.view_ix, &self.path, &self.vault_root);
+                self.table = build_table(&self.base, self.view_ix, &self.path, self.files.root());
             }
             Err(error) => self.notice = Some(error),
         }
@@ -611,10 +612,8 @@ impl BasesView {
         };
         if path.trim().is_empty() {
             None
-        } else if Path::new(&path).is_absolute() {
-            Some(PathBuf::from(path))
         } else {
-            Some(self.vault_root.join(path))
+            crate::vault_files::resolve(self.files.root(), Path::new(&path))
         }
     }
 

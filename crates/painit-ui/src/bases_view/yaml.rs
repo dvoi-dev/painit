@@ -1,13 +1,14 @@
 use super::*;
 
 pub(super) fn write_note_property(
+    files: &VaultFiles,
     note: &Path,
     property: &str,
     kind: CellKind,
     text: &str,
 ) -> Result<(), String> {
     if property.contains('.') {
-        return write_nested_property(note, property, kind, text);
+        return write_nested_property(files, note, property, kind, text);
     }
     let source = std::fs::read_to_string(note)
         .map_err(|error| format!("could not read {}: {error}", note.display()))?;
@@ -31,8 +32,7 @@ pub(super) fn write_note_property(
     if updated == source {
         return Ok(());
     }
-    std::fs::write(note, updated)
-        .map_err(|error| format!("could not write {}: {error}", note.display()))
+    files.replace(note, updated.as_bytes())
 }
 
 /// One parsed key line of a YAML mapping block.
@@ -288,6 +288,7 @@ fn nested_scalar(value: &PropertyValue) -> String {
 /// and the note body stay byte-for-byte identical. Missing keys are inserted
 /// with two-space indentation at the end of the deepest existing parent.
 fn write_nested_property(
+    files: &VaultFiles,
     note: &Path,
     property: &str,
     kind: CellKind,
@@ -322,8 +323,7 @@ fn write_nested_property(
     if updated == source {
         return Ok(());
     }
-    std::fs::write(note, updated)
-        .map_err(|error| format!("could not write {}: {error}", note.display()))
+    files.replace(note, updated.as_bytes())
 }
 
 pub(super) fn property_value(kind: CellKind, property: &str, text: &str) -> PropertyValue {

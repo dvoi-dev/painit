@@ -9,12 +9,12 @@
 mod panel;
 mod store;
 
+use crate::vault_files::VaultFiles;
 pub use store::GraphStore;
 
 actions!(graph_value, [CancelValueEdit]);
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -193,11 +193,11 @@ impl GraphView {
     pub fn new(
         cx: &mut Context<Self>,
         source: GraphSource,
-        root: Option<&Path>,
+        files: Option<&VaultFiles>,
         current: Option<String>,
         theme: Theme,
     ) -> Self {
-        let store = root.map(GraphStore::for_vault);
+        let store = files.map(GraphStore::for_vault);
         let config = store
             .as_ref()
             .map_or_else(GraphConfig::default, GraphStore::load);
