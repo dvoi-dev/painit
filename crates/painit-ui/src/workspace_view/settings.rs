@@ -1,7 +1,9 @@
 use gpui::Hsla;
+use painit_core::Capability;
 
 use super::hotkeys::HotkeyRecordMode;
 use super::*;
+use crate::backend::PluginSummary;
 use crate::theme::FONT_UI_MEDIUM;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1618,9 +1620,24 @@ impl WorkspaceView {
                         .child(self.settings_chip(format!("v{}", plugin.version), theme.muted))
                         .child(self.settings_chip(plugin.tier.label().to_owned(), theme.foreground))
                         .child(div().flex_1())
+                        .when(plugin.needs_permission, |header| {
+                            let id = id.clone();
+                            header.child(div().flex_shrink_0().child(self.styled_button(
+                                SharedString::from(format!("plugin-off-{}", id.as_str())),
+                                "Turn off",
+                                ButtonTone::Secondary,
+                                cx.listener(move |this, _event, _window, cx| {
+                                    this.toggle_plugin(id.clone(), PluginToggle::Disable, cx);
+                                }),
+                            )))
+                        })
                         .child(div().flex_shrink_0().child(self.styled_button(
                             SharedString::from(format!("plugin-toggle-{}", id.as_str())),
-                            if enabled { "Disable" } else { "Enable" },
+                            match (enabled, plugin.needs_permission) {
+                                (true, _) => "Disable",
+                                (false, true) => "Allow",
+                                (false, false) => "Enable",
+                            },
                             if enabled {
                                 ButtonTone::Active
                             } else {
@@ -1645,6 +1662,15 @@ impl WorkspaceView {
                         .text_size(px(FONT_UI_SMALLER))
                         .text_color(theme.muted)
                         .child(description.clone()),
+                );
+            }
+            if plugin.tier == PluginTier::Wasm && !enabled {
+                row = row.child(
+                    div()
+                        .min_w(px(0.0))
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.foreground)
+                        .child(plugin_consent(plugin)),
                 );
             }
             if !plugin.capabilities.is_empty() {
@@ -3078,4 +3104,33 @@ impl WorkspaceView {
         }
         cx.notify();
     }
+}
+
+/// What the user agrees to by starting a plugin that runs code.
+fn plugin_consent(plugin: &PluginSummary) -> String {
+    let mut text = if plugin.needs_permission {
+        "This vault wants to run this plugin. It is new or changed, and it stays off until you allow it."
+    } else {
+        "This plugin runs code."
+    }
+    .to_owned();
+    let rights: Vec<&str> = plugin
+        .capabilities
+        .iter()
+        .map(|capability| match capability {
+            Capability::VaultRead => "read notes",
+            Capability::VaultWrite => "change notes",
+            Capability::IndexQuery => "search notes",
+            Capability::CommandsRegister => "add commands",
+            Capability::UiPanel => "show a panel",
+            Capability::MarkdownTransform => "change how Markdown is shown",
+            Capability::KeymapOverride => "change shortcuts",
+        })
+        .collect();
+    if !rights.is_empty() {
+        text.push_str(" It may ");
+        text.push_str(&rights.join(", "));
+        text.push('.');
+    }
+    text
 }

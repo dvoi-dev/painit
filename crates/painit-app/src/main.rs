@@ -242,9 +242,14 @@ fn build_backend() -> anyhow::Result<(PathBuf, Arc<dyn UiBackend>)> {
             None
         }
     };
+    let data_dir = platform_paths.data_dir();
     let global_plugins = plugin_root(platform_paths, &config_dir);
     let mut desktop =
         DesktopBackend::new(plugin_host, global_plugins).with_config_dir(config_dir.clone());
+    match data_dir {
+        Ok(data_dir) => desktop = desktop.with_data_dir(data_dir),
+        Err(error) => tracing::warn!(%error, "plugin permissions unavailable"),
+    }
     if let Some(store) = index_cache {
         desktop = desktop.with_index_cache(store);
     }

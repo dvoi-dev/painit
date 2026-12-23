@@ -64,7 +64,7 @@ Settings → Hotkeys or in `.painit/hotkeys.json`.
 | `Mod+,` | Open Settings |
 | `Mod+W` | Close current tab |
 | `Mod+Shift+O` | Open another vault |
-| `Mod+Shift+P` | Toggle the plugin manager |
+| `Mod+Shift+P` | Open the plugin manager |
 | `Ctrl+Alt+F` | Toggle focus mode |
 | `Ctrl+Alt+T` | Toggle typewriter mode |
 | `Mod+B` | Toggle left sidebar |
@@ -103,7 +103,7 @@ These keys act inside a secondary workspace window. See
 | Backlinks pane | `Up`, `Down` | Move between groups, notes, and mentions |
 | Backlinks pane | `Enter` | Open the selected note, or fold the selected group |
 | Settings | `Up`, `Down` | Move between settings |
-| Settings | `Enter` | Toggle the selected plugin |
+| Settings | `Enter` | On the **Community plugins** page, toggle the selected plugin |
 | Palette | `Up`, `Down` | Move between rows |
 | Conflict notice | `Mod+1` | Reload the file from disk |
 | Conflict notice | `Mod+2` | Keep the local version |

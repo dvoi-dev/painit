@@ -1660,3 +1660,45 @@ fn search_follows_changed_removed_and_renamed_notes() {
     assert_eq!(found(&session, "first"), ["d.md"]);
     assert_eq!(found(&session, "second"), ["a.md"]);
 }
+
+#[test]
+fn opening_a_vault_names_plugins_that_wait_for_permission() {
+    use crate::backend::{PluginCatalog, PluginSummary, PluginTier};
+
+    let (backend, mut session) =
+        super::test_support::session_with(&[("a.md", "a\n")], VaultSettings::default());
+    let root = session.vault_root().unwrap().to_path_buf();
+    let plugin = PluginSummary {
+        id: PluginId::new("com.example.a").unwrap(),
+        name: "A".to_owned(),
+        version: "1.0.0".to_owned(),
+        tier: PluginTier::Wasm,
+        kind: None,
+        description: None,
+        capabilities: painit_core::CapabilitySet::default(),
+        enabled: false,
+        needs_permission: true,
+        commands: Vec::new(),
+        details: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    for (count, expected) in [
+        (0, "Opened vault with 1 notes"),
+        (
+            1,
+            "Opened vault with 1 notes. 1 plugin waits for your permission in Settings → Community plugins",
+        ),
+        (
+            2,
+            "Opened vault with 1 notes. 2 plugins wait for your permission in Settings → Community plugins",
+        ),
+    ] {
+        let mut snapshot = super::load_vault(backend.as_ref(), root.clone()).unwrap();
+        snapshot.plugins = PluginCatalog {
+            plugins: vec![plugin.clone(); count],
+            diagnostics: Vec::new(),
+        };
+        session.apply_snapshot(snapshot).unwrap();
+        assert_eq!(session.status(), expected);
+    }
+}

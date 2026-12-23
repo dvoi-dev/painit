@@ -845,6 +845,7 @@ impl CountingPluginBackend {
                 description: None,
                 capabilities: CapabilitySet::default(),
                 enabled: self.theme_enabled.load(Ordering::SeqCst),
+                needs_permission: false,
                 commands: Vec::new(),
                 details: Vec::new(),
                 diagnostics: Vec::new(),

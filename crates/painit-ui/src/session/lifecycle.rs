@@ -76,6 +76,18 @@ impl Session {
         self.rebuild_commands();
         let note_count = self.vault.as_ref().map_or(0, |context| context.index.len());
         self.status = format!("Opened vault with {note_count} notes");
+        let waiting = self.plugins.waiting();
+        if waiting > 0 {
+            let plugins = if waiting == 1 {
+                "1 plugin waits".to_owned()
+            } else {
+                format!("{waiting} plugins wait")
+            };
+            self.status.push_str(". ");
+            self.status.push_str(&plugins);
+            self.status
+                .push_str(" for your permission in Settings → Community plugins");
+        }
         Ok(())
     }
 

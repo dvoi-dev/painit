@@ -27,7 +27,7 @@ pub use declarative::{
     DeclarativeExtension, KeyBinding, Keymap, Snippet, SnippetPack, ThemeTokens,
 };
 pub use error::PluginHostError;
-pub use host::{EpochWatchdog, PluginHost};
+pub use host::{EpochWatchdog, PluginHost, WasmPackage};
 pub use manifest::{
     DeclarativeKind, DiscoveryReport, PluginDescriptor, PluginDiagnostic, PluginTier, discover,
     load_descriptor,

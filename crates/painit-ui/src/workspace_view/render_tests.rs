@@ -6,7 +6,10 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use painit_core::NoteId;
 
 use super::save_tests::{setup, wait_for_autosave};
-use super::{GitActivity, GitRepoView, NotePane, PaletteMode, WorkspaceView};
+use super::{
+    GitActivity, GitRepoView, NotePane, PaletteMode, SettingsTab, TogglePlugins,
+    ToggleSelectedPlugin, WorkspaceView,
+};
 
 fn embed_source(view: &Entity<WorkspaceView>, cx: &mut TestAppContext) -> usize {
     view.update(cx, |view, cx| {
@@ -96,6 +99,29 @@ fn git_runs_in_the_background(cx: &mut TestAppContext) {
         assert_eq!(view.git_activity, GitActivity::Idle);
         assert_eq!(view.git_repo, Some(GitRepoView::NotRepository));
     });
+}
+
+/// Starting a plugin runs its code, so the user has to see which one it is.
+#[gpui::test]
+fn enter_toggles_a_plugin_only_on_the_plugin_page(cx: &mut TestAppContext) {
+    let (view, _) = setup(cx, &[("a.md", "a\n")]);
+    let shown = view.clone();
+    let (_, cx) = cx.add_window_view(|_, _| Shown(shown));
+    let press_enter = |cx: &mut VisualTestContext| {
+        view.update_in(cx, |view, window, cx| {
+            view.status.clear();
+            view.toggle_selected_plugin(&ToggleSelectedPlugin, window, cx);
+            view.status.clone()
+        })
+    };
+    view.update(cx, WorkspaceView::open_settings);
+    assert_eq!(press_enter(cx), "");
+    view.update_in(cx, |view, window, cx| {
+        view.overlay = super::Overlay::None;
+        view.toggle_plugins(&TogglePlugins, window, cx);
+        assert_eq!(view.settings_tab, SettingsTab::CommunityPlugins);
+    });
+    assert_eq!(press_enter(cx), "No plugin is selected");
 }
 
 /// A window that shows an existing workspace.
