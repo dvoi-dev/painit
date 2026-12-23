@@ -11,7 +11,7 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
-use super::{DirOpenMode, ExistingFile, permission_denied, target_path};
+use super::{DirOpenMode, ExistingFile, permission_denied, target_path, wrong_file_type};
 use crate::error::PlatformError;
 
 const DIR_FLAGS: OFlags = OFlags::RDONLY
@@ -472,13 +472,6 @@ pub(super) fn ensure_layout_directories(root: &Path) -> Result<(), PlatformError
         };
     }
     Ok(())
-}
-
-fn wrong_file_type(path: &Path) -> VaultError {
-    VaultError::Io(io::Error::new(
-        io::ErrorKind::InvalidInput,
-        format!("path `{}` is not a regular file", path.display()),
-    ))
 }
 
 #[cfg(any(

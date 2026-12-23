@@ -576,11 +576,12 @@ fn match_lines_carry_one_line_of_context_each_side() {
     assert_eq!(lines[0].before, None);
     assert_eq!(lines[0].after, None);
 }
+
 #[test]
 fn deeply_nested_queries_parse_without_overflowing_the_stack() {
     for unit in ["(", "-", "file:", "-(", "[a:"] {
-        let parsed = super::parse_search(&unit.repeat(100_000));
+        let parsed = parse_search(&unit.repeat(100_000));
         let _ = parsed.is_empty();
     }
-    assert!(!super::parse_search("((((needle))))").is_empty());
+    assert!(!parse_search("((((needle))))").is_empty());
 }

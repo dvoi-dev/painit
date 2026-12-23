@@ -52,6 +52,14 @@ fn permission_denied(path: &Path, reason: &str) -> VaultError {
     ))
 }
 
+/// An invalid-input error for a path that is not a regular file.
+fn wrong_file_type(path: &Path) -> VaultError {
+    VaultError::Io(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("path `{}` is not a regular file", path.display()),
+    ))
+}
+
 /// Returns whether `name` denotes an application-internal directory.
 ///
 /// The scanner, folder validation, and watcher all use this one predicate so

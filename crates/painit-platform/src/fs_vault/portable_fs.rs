@@ -1,19 +1,12 @@
 use std::fs;
 use std::io::{self, Read as _, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use painit_core::{ContentDigest, FileFingerprint, NoteFileMetadata, NotePath, VaultError};
 use tempfile::Builder;
 
-use super::{DirOpenMode, permission_denied, target_path};
+use super::{DirOpenMode, permission_denied, target_path, wrong_file_type};
 use crate::error::PlatformError;
-
-fn wrong_file_type(path: &Path) -> VaultError {
-    VaultError::Io(io::Error::new(
-        io::ErrorKind::InvalidInput,
-        format!("path `{}` is not a regular file", path.display()),
-    ))
-}
 
 fn verify_inside(root: &Path, target: &Path, mode: DirOpenMode) -> Result<(), VaultError> {
     let relative = target
