@@ -16,6 +16,7 @@ Architecture Decision Records document significant architectural, tooling, and s
 | [0008](0008-client-side-note-encryption.md) | Client-Side Note Encryption | Accepted | 2026-12-17 |
 | [0009](0009-automated-versioning-and-releases.md) | Automated Versioning and Releases | Accepted | 2026-12-20 |
 | [0010](0010-milestone-minor-versions.md) | MINOR Versions for Major Features Only | Accepted | 2026-12-23 |
+| [0011](0011-plugin-permission-per-user.md) | Plugin Permission Belongs to the User, Not the Vault | Proposed | 2026-12-23 |
 
 Number 0004 was never used.
 
