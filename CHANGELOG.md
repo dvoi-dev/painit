@@ -7,14 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-23
+
 ### Added
 
 - The graph view's Filters section has a **Folders** toggle (`showFolders` in `.painit/graph.json`) that adds folder nodes and connects every note to the folder it lives in ([user guide](docs/user/graph.md#filters)).
 - Graph settings sliders can be dragged along their track, and their displayed number can be clicked to type a value ([user guide](docs/user/graph.md#display)).
+- graph: make settings sliders draggable and editable (a677424)
+- graph: connect notes to folder nodes (247816c)
 
 ### Changed
 
 - Version numbers: fixes and small features now raise `PATCH`, and `MINOR` marks major new features ([ADR-0010](docs/adr/0010-milestone-minor-versions.md)).
+- scripts: raise MINOR only for major features (#173) (550c8d9)
 
 ## [0.16.0] - 2026-12-23
 
