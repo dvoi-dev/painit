@@ -35,7 +35,7 @@ use jiff::civil::DateTime;
 use crate::bases::cell::Cell;
 use crate::bases::context::Context;
 use crate::bases::eval::{EvalError, Evaluator, matches_filter};
-use crate::bases::value::{Cmp, FileData, Value};
+use crate::bases::value::{FileData, Value};
 
 /// The view types Obsidian registers, read straight off
 /// `plugin.getRegistrations()` in the raw run: `table` (Table,
@@ -345,28 +345,20 @@ fn descending(direction: Option<&str>) -> bool {
 
 /// How two values order inside a sort or a group list.
 ///
-/// The comparison itself is [`crate::bases::value::compare`], which is Obsidian's own
-/// `<`/`>` — strings lexicographically, dates by instant, everything else
-/// numerically with a coercion. Two things it leaves open are decided here:
+/// Values of one kind order the way Obsidian's own `<`/`>` orders them: strings
+/// lexicographically, dates by instant, numbers numerically. Two things that
+/// comparison leaves open are decided by [`crate::bases::value::sort_order`]:
 ///
 /// - **A null sorts first**, and a `DESC` sort therefore puts it last. The
 ///   one observation is a grouped view: `groupBy: {property: status,
 ///   direction: ASC}` put the two rows with no `status` above the two `todo`
 ///   rows in the copied TSV. **Unprobed** for a `sort` rather than a group,
 ///   and unprobed for `DESC`.
-/// - **Two values that do not order are equal**, so a stable sort leaves them
-///   in the order the vault handed them over. `"abc" > 1` is false and
-///   `1 > "abc"` is false too, so there is no ordering to recover.
+/// - **Mixed kinds group by kind.** `"abc" > 1` and `1 > "abc"` are both
+///   false, and calling such pairs equal is not a consistent order: Rust's
+///   sort panics on one.
 fn order_values(a: &Value, b: &Value) -> Ordering {
-    match (a.is_null(), b.is_null()) {
-        (true, true) => Ordering::Equal,
-        (true, false) => Ordering::Less,
-        (false, true) => Ordering::Greater,
-        (false, false) => match crate::bases::value::compare(a, b) {
-            Cmp::Ordered(ord) => ord,
-            Cmp::Null | Cmp::Unordered => Ordering::Equal,
-        },
-    }
+    crate::bases::value::sort_order(a, b)
 }
 
 /// One row, with the values its sort and group keys evaluated to.

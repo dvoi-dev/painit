@@ -490,6 +490,52 @@ pub fn compare(a: &Value, b: &Value) -> Cmp {
     }
 }
 
+/// A total order over every value, for sorting.
+///
+/// [`compare`] answers JavaScript's `<`, which is not transitive once a column
+/// mixes types: `"10" < "9"` as text while `9 < 10` as numbers. A sort needs
+/// one consistent order, so values are ranked by kind first — nothing, then
+/// numbers and booleans, dates, durations, and text — and compared within
+/// their kind. `NaN` sorts after every other number.
+pub fn sort_order(a: &Value, b: &Value) -> Ordering {
+    fn rank(value: &Value) -> u8 {
+        match value {
+            Value::Null => 0,
+            Value::Bool(_) | Value::Number(_) => 1,
+            Value::Date(_) => 2,
+            Value::Duration(_) => 3,
+            _ => 4,
+        }
+    }
+    fn number(value: &Value) -> f64 {
+        // Adding zero folds `-0` into `0`, which are the same number.
+        numeric(value).map_or(f64::NAN, |number| {
+            if number.is_nan() {
+                f64::NAN
+            } else {
+                number + 0.0
+            }
+        })
+    }
+    rank(a).cmp(&rank(b)).then_with(|| match (a, b) {
+        (Value::Null, _) => Ordering::Equal,
+        (Value::Bool(_) | Value::Number(_), _) => number(a).total_cmp(&number(b)),
+        (Value::Date(x), Value::Date(y)) => x.at.cmp(&y.at),
+        (Value::Duration(x), Value::Duration(y)) => crate::bases::funcs::time::total_millis(x)
+            .total_cmp(&crate::bases::funcs::time::total_millis(y)),
+        (Value::Str(x), Value::Str(y)) => x.cmp(y),
+        _ => sort_text(a).cmp(&sort_text(b)),
+    })
+}
+
+/// The text a value without a natural order sorts by.
+fn sort_text(value: &Value) -> String {
+    match value {
+        Value::Link(link) => link.text().to_string(),
+        other => other.to_string(),
+    }
+}
+
 /// JavaScript's `ToNumber`, for the comparison operators only. Arithmetic does
 /// not coerce: `1 + true` is an error, not 2.
 pub fn numeric(v: &Value) -> Option<f64> {
