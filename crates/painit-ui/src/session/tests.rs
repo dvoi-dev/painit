@@ -1064,23 +1064,24 @@ fn graph_tab_is_not_an_active_note_and_closes_cleanly() {
 fn git_session_methods_validate_inputs_and_use_the_backend() {
     use super::test_support::session_with;
 
-    let (backend, mut session) =
-        session_with(&[("alpha.md", "# Alpha\n")], VaultSettings::default());
+    let (backend, session) = session_with(&[("alpha.md", "# Alpha\n")], VaultSettings::default());
     let alpha = NoteId::new("alpha.md").unwrap();
-    assert_eq!(session.git_status().unwrap(), None);
-    assert_eq!(session.git_history(&alpha).unwrap().len(), 0);
+    let git = session.git().unwrap();
+    assert_eq!(git.status().unwrap(), None);
+    let path = session.git_note_path(&alpha).unwrap();
+    assert_eq!(git.history(&path).unwrap().len(), 0);
     assert!(matches!(
-        session.git_commit("   "),
+        git.commit("   "),
         Err(SessionError::InvalidRequest(_))
     ));
-    assert!(matches!(session.git_init(), Err(SessionError::Backend(_))));
-
-    let mut empty = Session::new(backend);
-    assert!(matches!(empty.git_status(), Err(SessionError::NoVault)));
+    assert!(matches!(git.init(), Err(SessionError::Backend(_))));
     assert!(matches!(
-        empty.git_commit("Message"),
-        Err(SessionError::NoVault)
+        session.git_note_path(&NoteId::new("missing.md").unwrap()),
+        Err(SessionError::NoteNotFound(_))
     ));
+
+    let empty = Session::new(backend);
+    assert!(matches!(empty.git(), Err(SessionError::NoVault)));
 }
 
 #[test]
@@ -1601,4 +1602,61 @@ fn composing_and_creating_never_overwrite_unseen_changes() {
         Some("target, changed elsewhere\n")
     );
     assert_eq!(backend.note("new.md").as_deref(), Some("not indexed yet\n"));
+}
+
+#[test]
+fn renames_leave_links_alone_when_the_vault_says_so() {
+    let settings = VaultSettings {
+        app: painit_core::settings::AppConfig {
+            always_update_links: Some(false),
+            ..Default::default()
+        },
+        ..VaultSettings::default()
+    };
+    let (memory, mut session) = super::test_support::session_with(
+        &[
+            ("Old/Note.md", "# Note\n"),
+            ("src.md", "[n](Old/Note.md)\n"),
+        ],
+        settings,
+    );
+    session.rename_folder("Old", "New").expect("folder rename");
+    let note = NoteId::new("New/Note.md").unwrap();
+    session
+        .rename_note(&note, NotePath::parse("New/Other.md").unwrap())
+        .expect("note rename");
+    assert!(memory.note("New/Other.md").is_some());
+    assert_eq!(memory.note("src.md").as_deref(), Some("[n](Old/Note.md)\n"));
+}
+
+#[test]
+fn search_follows_changed_removed_and_renamed_notes() {
+    let (_, mut session) = super::test_support::session_with(
+        &[
+            ("a.md", "first\n"),
+            ("b.md", "first\n"),
+            ("c.md", "first\n"),
+        ],
+        VaultSettings::default(),
+    );
+    let found = |session: &Session, text: &str| {
+        session
+            .search_full_text(&painit_core::FullTextQuery::new(text))
+            .into_iter()
+            .map(|hit| hit.path)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(found(&session, "first"), ["a.md", "b.md", "c.md"]);
+    let id = |path: &str| NoteId::new(path).unwrap();
+    session.open_note(id("a.md")).unwrap();
+    session.set_note_content(&id("a.md"), "second\n".to_owned());
+    session
+        .save_note(&id("a.md"), super::SaveMode::CheckConflict)
+        .unwrap();
+    session.delete_note(&id("b.md")).unwrap();
+    session
+        .rename_note(&id("c.md"), NotePath::parse("d.md").unwrap())
+        .unwrap();
+    assert_eq!(found(&session, "first"), ["d.md"]);
+    assert_eq!(found(&session, "second"), ["a.md"]);
 }

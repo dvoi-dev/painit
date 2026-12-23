@@ -124,6 +124,7 @@ fn run() -> anyhow::Result<()> {
         if let Some(uri_request) = uri::apply(&vault, &name, raw).map_err(anyhow::Error::msg)? {
             request.note = uri_request.note.or(request.note);
             request.search = uri_request.search.or(request.search);
+            request.edit = uri_request.edit;
         }
     }
 

@@ -573,7 +573,7 @@ impl WorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.palette_selection = self.palette_selection.saturating_sub(1);
+        self.select_palette_row(self.palette_selection.saturating_sub(1));
         cx.notify();
     }
 
@@ -585,10 +585,11 @@ impl WorkspaceView {
     ) {
         let count = self.ensure_palette_entries(cx).len();
         if count > 0 {
-            self.palette_selection = self
-                .palette_selection
-                .saturating_add(1)
-                .min(count.saturating_sub(1));
+            self.select_palette_row(
+                self.palette_selection
+                    .saturating_add(1)
+                    .min(count.saturating_sub(1)),
+            );
         }
         cx.notify();
     }

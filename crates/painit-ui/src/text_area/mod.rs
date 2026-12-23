@@ -452,6 +452,15 @@ enum EditOutcome {
     Unchanged,
 }
 
+/// Which lines [`TextArea::update_lines`] may rewrite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateScope {
+    /// Every line.
+    Everything,
+    /// Every line but the caret's, which the user may still be typing.
+    ExceptCaretLine,
+}
+
 impl From<bool> for EditOutcome {
     fn from(changed: bool) -> Self {
         if changed {
@@ -690,6 +699,31 @@ impl TextArea {
         cx.notify();
     }
 
+    /// Loads a newer version of the same text, as another window or a save
+    /// writes it, and leaves the caret where it was in the text.
+    pub fn sync_content(&mut self, content: &str, generation: u64, cx: &mut Context<Self>) {
+        self.generation = generation;
+        if content != self.buffer.content() {
+            self.loads = self.loads.wrapping_add(1);
+            self.buffer.sync_content(content);
+        }
+        self.refresh_folds();
+        cx.notify();
+    }
+
+    /// Rewrites the lines that differ from `content` as one undo step and
+    /// leaves the caret where it was in the text.
+    pub fn update_lines(&mut self, content: &str, scope: UpdateScope, cx: &mut Context<Self>) {
+        let kept = match scope {
+            UpdateScope::Everything => None,
+            UpdateScope::ExceptCaretLine => Some(self.buffer.line_column(self.buffer.cursor()).0),
+        };
+        if self.buffer.update_lines(content, kept) == EditOutcome::Changed {
+            self.emit_changed(cx);
+        }
+        cx.notify();
+    }
+
     /// Replaces the content programmatically and emits a change event.
     pub fn set_content(&mut self, content: impl Into<String>, cx: &mut Context<Self>) {
         let text = content.into();
@@ -725,6 +759,12 @@ impl TextArea {
             self.rows = editor_widgets::Rows::default();
             cx.notify();
         }
+    }
+
+    /// Where embeds are read from.
+    #[cfg(test)]
+    pub(crate) fn embed_source(&self) -> Option<Rc<dyn EmbedResolver>> {
+        self.embed_source.clone()
     }
 
     /// Hands Live Preview the vault resolver for image and note widgets.
@@ -1070,10 +1110,11 @@ impl TextArea {
                         } else {
                             cell.end
                         };
-                        let global = start.saturating_add(relative);
-                        let had_selection = !self.selection_range().is_empty();
-                        self.buffer.set_cursor_offset(global);
-                        if !had_selection {
+                        // Moving the end of a selection would change what the
+                        // next edit replaces.
+                        if self.selection_range().is_empty() {
+                            let global = start.saturating_add(relative);
+                            self.buffer.set_cursor_offset(global);
                             self.buffer.set_anchor_offset(global);
                         }
                     }

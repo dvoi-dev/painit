@@ -9,8 +9,9 @@ use super::parse::{
 };
 use super::render::block_section;
 use super::{
-    EmbedResolver, InlineSpan, LinkHandler, ListItem, ListMarker, MarkdownBlock, TableAlignment,
-    TaskState, parse_markdown, render_markdown, render_parsed_markdown_with,
+    EmbedResolver, InlineSpan, LineBreaks, LinkHandler, ListItem, ListMarker, MarkdownBlock,
+    PropertyDisplay, ReadingOptions, TableAlignment, TaskState, parse_markdown, parse_note,
+    render_markdown, render_parsed_markdown_with,
 };
 
 struct FixtureResolver;
@@ -246,8 +247,9 @@ fn task_items_carry_their_source_line_and_toggle_target() {
     };
     assert_eq!(item.line, 4);
     let target = format!("{}{}", super::TASK_TOGGLE_PREFIX, item.line);
-    assert_eq!(super::task_toggle_line(&target), Some(4));
-    assert_eq!(super::task_toggle_line("Note.md"), None);
+    let line_of = |target: &str| super::task_toggle(target).map(|task| task.line);
+    assert_eq!(line_of(&target), Some(4));
+    assert_eq!(line_of("Note.md"), None);
 }
 
 #[test]
@@ -635,6 +637,10 @@ fn contiguous_non_space_inline_tokens_cluster_with_adjacent_punctuation() {
     let clusters = group_inline_clusters(vec![token("See "), token("Alpha"), token(".")]);
     assert_eq!(clusters, vec![vec!["See "], vec!["Alpha", "."]]);
 
+    let broken =
+        group_inline_clusters(vec![token("a"), InlineToken::separate("break"), token("b")]);
+    assert_eq!(broken, vec![vec!["a"], vec!["break"], vec!["b"]]);
+
     let wrapped = group_inline_clusters(vec![
         token("("),
         token("Alpha"),
@@ -877,4 +883,74 @@ fn embeds_that_include_each_other_stop() {
     let parsed = parse_markdown(&"![[a]]\n\n".repeat(50));
     let _element = render_parsed_markdown_with(&parsed, &theme, 16.0, &handler, &vault);
     assert_eq!(vault.reads.get(), 200);
+}
+
+fn paragraph(source: &str, line_breaks: LineBreaks) -> Vec<InlineSpan> {
+    let options = ReadingOptions {
+        line_breaks,
+        ..ReadingOptions::default()
+    };
+    match parse_note(source, options).blocks().first() {
+        Some(MarkdownBlock::Paragraph { inlines } | MarkdownBlock::Blockquote { inlines }) => {
+            inlines.clone()
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn line_breaks_follow_the_setting() {
+    let text = |text: &str| InlineSpan::Text(text.to_owned());
+    let broken = [text("one"), InlineSpan::LineBreak, text("two")];
+    assert_eq!(paragraph("one\ntwo", LineBreaks::Join), [text("one two")]);
+    assert_eq!(paragraph("one\ntwo", LineBreaks::Keep), broken);
+    assert_eq!(paragraph("> one\n> two", LineBreaks::Keep), broken);
+    for hard in ["one  \ntwo", "one\\\ntwo"] {
+        assert_eq!(paragraph(hard, LineBreaks::Join), broken);
+    }
+    assert_eq!(paragraph("one\\", LineBreaks::Join), [text("one\\")]);
+    assert_eq!(
+        paragraph("**a\nb** [c\nd](e)", LineBreaks::Keep),
+        [
+            InlineSpan::Bold("a".to_owned()),
+            InlineSpan::LineBreak,
+            InlineSpan::Bold("b".to_owned()),
+            text(" "),
+            InlineSpan::Link {
+                text: "c d".to_owned(),
+                url: "e".to_owned(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn properties_show_the_way_the_setting_says() {
+    let first = |properties| {
+        let options = ReadingOptions {
+            properties,
+            ..ReadingOptions::default()
+        };
+        parse_note("---\nstatus: open\n---\nbody", options)
+            .blocks()
+            .first()
+            .cloned()
+            .unwrap()
+    };
+    let cell = |text: &str| vec![InlineSpan::Text(text.to_owned())];
+    assert!(matches!(
+        first(PropertyDisplay::Hidden),
+        MarkdownBlock::Paragraph { .. }
+    ));
+    assert_eq!(
+        first(PropertyDisplay::Source),
+        MarkdownBlock::CodeBlock {
+            language: Some("yaml".to_owned()),
+            lines: vec!["status: open".to_owned()],
+        }
+    );
+    assert!(matches!(
+        first(PropertyDisplay::Table),
+        MarkdownBlock::Table { rows, .. } if rows == [vec![cell("status"), cell("open")]]
+    ));
 }

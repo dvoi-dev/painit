@@ -55,12 +55,18 @@ pub mod render;
 #[cfg(test)]
 mod tests;
 
-pub use parse::parse_markdown;
+pub use parse::{parse_markdown, parse_note};
 
 /// Splits one pipe-table row into its cell texts, keeping escaped pipes.
 #[must_use]
 pub(crate) fn split_table_row(line: &str) -> Vec<String> {
     parse::split_table_row(line)
+}
+
+/// Whether these two lines are the header and delimiter row of a pipe table.
+#[must_use]
+pub(crate) fn is_table_start(header: &str, delimiter: &str) -> bool {
+    parse::is_table_start(header, delimiter)
 }
 pub(crate) use render::{
     TableEditingRender, render_parsed_markdown_embedded,
@@ -84,17 +90,31 @@ const MAX_EMBED_DEPTH: usize = 4;
 /// Callback invoked when a rendered wikilink or embed placeholder is clicked.
 pub type LinkHandler = Rc<dyn Fn(String, &mut gpui::App)>;
 
-/// `on_link` target prefix for a task checkbox click, ending in the note's
-/// one-based source line.
+/// `on_link` target prefix for a task checkbox click. The note's one-based
+/// source line follows, then `:` and the note's path when it is embedded.
 pub const TASK_TOGGLE_PREFIX: &str = "painit:task-toggle:";
 
-/// Returns the line encoded in a [`TASK_TOGGLE_PREFIX`] target.
+/// A clicked task checkbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskToggle<'a> {
+    /// One-based line in the note that holds the task.
+    pub line: usize,
+    /// Vault path of that note when it is embedded in the open one.
+    pub embedded: Option<&'a str>,
+}
+
+/// Reads a [`TASK_TOGGLE_PREFIX`] target.
 #[must_use]
-pub fn task_toggle_line(target: &str) -> Option<usize> {
-    target
-        .strip_prefix(TASK_TOGGLE_PREFIX)?
-        .parse::<usize>()
-        .ok()
+pub fn task_toggle(target: &str) -> Option<TaskToggle<'_>> {
+    let task = target.strip_prefix(TASK_TOGGLE_PREFIX)?;
+    let (line, embedded) = match task.split_once(':') {
+        Some((line, path)) => (line, Some(path)),
+        None => (task, None),
+    };
+    Some(TaskToggle {
+        line: line.parse().ok()?,
+        embedded,
+    })
 }
 
 /// What the reading view needs from the vault to inline embeds.
@@ -133,6 +153,81 @@ pub trait EmbedResolver {
     }
 }
 
+/// How a single line break inside a paragraph is shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LineBreaks {
+    /// As a space, as standard Markdown does.
+    #[default]
+    Join,
+    /// As a new line.
+    Keep,
+}
+
+/// How the frontmatter appears at the top of a note in Reading view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PropertyDisplay {
+    /// Not at all.
+    #[default]
+    Hidden,
+    /// As a table of names and values.
+    Table,
+    /// As YAML.
+    Source,
+}
+
+/// How wide the text of a note may get.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PageWidth {
+    /// Limited to a comfortable line length.
+    #[default]
+    Readable,
+    /// As wide as the pane.
+    Full,
+}
+
+impl PageWidth {
+    /// Limits the width of `element`.
+    pub fn limit<E: Styled>(self, element: E) -> E {
+        match self {
+            Self::Readable => element.max_w(px(CONTENT_MAX_WIDTH)),
+            Self::Full => element,
+        }
+    }
+}
+
+/// The settings Reading view follows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReadingOptions {
+    /// Single line breaks.
+    pub line_breaks: LineBreaks,
+    /// Frontmatter.
+    pub properties: PropertyDisplay,
+    /// Text width.
+    pub width: PageWidth,
+}
+
+impl ReadingOptions {
+    /// Reads the options from `app.json`.
+    #[must_use]
+    pub fn from_app(app: &painit_core::settings::AppConfig) -> Self {
+        Self {
+            line_breaks: match app.strict_line_breaks {
+                Some(false) => LineBreaks::Keep,
+                Some(true) | None => LineBreaks::Join,
+            },
+            properties: match app.properties_in_document.as_deref() {
+                Some("visible") => PropertyDisplay::Table,
+                Some("source") => PropertyDisplay::Source,
+                _ => PropertyDisplay::Hidden,
+            },
+            width: match app.readable_line_length {
+                Some(false) => PageWidth::Full,
+                Some(true) | None => PageWidth::Readable,
+            },
+        }
+    }
+}
+
 /// UI-independent Markdown AST produced by [`parse_markdown`].
 #[derive(Debug, Clone, Default)]
 pub struct ParsedMarkdown {
@@ -142,6 +237,7 @@ pub struct ParsedMarkdown {
     /// Interior mutability keeps the state with the cached parse, so a fold
     /// survives a repaint but is discarded when the note is re-parsed.
     folded_callouts: Arc<Mutex<HashSet<usize>>>,
+    options: ReadingOptions,
 }
 
 impl ParsedMarkdown {

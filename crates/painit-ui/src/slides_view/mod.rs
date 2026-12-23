@@ -14,7 +14,10 @@ use gpui::{
 };
 use painit_core::split_document;
 
-use crate::preview::{LinkHandler, parse_markdown, render_parsed_markdown_scaled};
+use crate::preview::{
+    EmbedResolver, LinkHandler, parse_markdown, render_parsed_markdown_scaled,
+    render_parsed_markdown_with,
+};
 use crate::theme::{RADIUS_S, Theme};
 
 /// The stage every slide is laid out on before it is scaled.
@@ -233,6 +236,8 @@ fn starts_block(line: &str) -> bool {
 
 /// The presentation, drawn over the whole window while it is up.
 pub struct SlidesView {
+    /// Finds the images and notes a slide embeds.
+    embeds: Option<Rc<dyn EmbedResolver>>,
     focus_handle: FocusHandle,
     deck: Deck,
     theme: Theme,
@@ -259,8 +264,14 @@ impl Focusable for SlidesView {
 impl SlidesView {
     /// Creates a presentation over `source`; `path` names the note in the
     /// title and diagnostics.
-    pub fn new(source: &str, _path: String, theme: Theme, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        source: &str,
+        embeds: Option<Rc<dyn EmbedResolver>>,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
+            embeds,
             focus_handle: cx.focus_handle(),
             deck: Deck::new(cut(source)),
             theme,
@@ -271,6 +282,12 @@ impl SlidesView {
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
         cx.notify();
+    }
+
+    /// Whether slides can show embedded images and notes.
+    #[cfg(test)]
+    pub(crate) const fn has_embeds(&self) -> bool {
+        self.embeds.is_some()
     }
 
     /// The deck, for tests and a future control surface.
@@ -333,6 +350,12 @@ impl gpui::Render for SlidesView {
         let body_size = MAIN_FONT_SIZE * scale;
         let slide = self.deck.current().map(|source| {
             let parsed = parse_markdown(source);
+            let content = match self.embeds.as_deref() {
+                Some(embeds) => {
+                    render_parsed_markdown_with(&parsed, &slide_theme, body_size, &on_link, embeds)
+                }
+                None => render_parsed_markdown_scaled(&parsed, &slide_theme, body_size, &on_link),
+            };
             div()
                 .w(px(STAGE_WIDTH * scale))
                 .h(px(STAGE_HEIGHT * scale))
@@ -343,14 +366,14 @@ impl gpui::Render for SlidesView {
                 .text_size(px(body_size))
                 .line_height(relative(1.3))
                 .text_color(text)
-                .child(div().w_full().flex().flex_row().justify_center().child(
-                    div().max_w_full().child(render_parsed_markdown_scaled(
-                        &parsed,
-                        &slide_theme,
-                        body_size,
-                        &on_link,
-                    )),
-                ))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .justify_center()
+                        .child(div().max_w_full().child(content)),
+                )
                 .into_any_element()
         });
         let progress = self.deck.progress();

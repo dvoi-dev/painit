@@ -15,7 +15,7 @@ A note with only frontmatter renders as one blank slide. A presentation holds
 at most 2,000 slides.
 
 Each slide is rendered with the Reading view's renderer on a 960 × 700 stage
-scaled to fit 96% of the window. The presentation uses the current theme and
+scaled to fit 96% of the window, with the vault's images and embedded notes. The presentation uses the current theme and
 shows a progress bar, previous/next arrow buttons, and a close button.
 
 ## Controls

@@ -1,4 +1,29 @@
+use painit_core::index::ResolvedTarget;
+
 use super::*;
+
+/// Where a followed link leads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum LinkDestination {
+    /// The link names nothing.
+    Nowhere,
+    /// A note, and the heading or block in it.
+    Note {
+        note: NoteId,
+        subpath: Option<String>,
+    },
+    /// A vault file such as a canvas or PDF, with its `#page` part.
+    File(String),
+    /// No file has this name.
+    Missing(String),
+}
+
+/// Whether a link opens outside painit.
+pub(super) fn is_web_link(target: &str) -> bool {
+    ["https://", "http://", "mailto:"]
+        .iter()
+        .any(|scheme| target.starts_with(scheme))
+}
 
 impl WorkspaceView {
     pub(super) fn move_note_to_directory(
@@ -34,45 +59,94 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
-        if let Some(line) = crate::preview::task_toggle_line(target.trim()) {
-            self.toggle_task_line(line, cx);
+        let target = target.trim();
+        if let Some(task) = crate::preview::task_toggle(target) {
+            if let Some(path) = task.embedded {
+                if let Err(message) = self.toggle_embedded_task(path, task.line, cx) {
+                    self.status = message;
+                }
+                cx.notify();
+            } else {
+                self.toggle_task_line(task.line, cx);
+            }
             return;
         }
-        let full = target.trim();
-        if ["https://", "http://", "mailto:"]
-            .iter()
-            .any(|scheme| full.starts_with(scheme))
-        {
-            cx.open_url(full);
+        if is_web_link(target) {
+            cx.open_url(target);
             return;
         }
-        let target = full.split('#').next().unwrap_or_default();
-        if target.is_empty() {
-            return;
-        }
-        if crate::rich::pdf_view::handles(std::path::Path::new(target)) {
-            self.open_external(PathBuf::from(full), cx);
-            return;
-        }
-        if crate::canvas_view::handles(std::path::Path::new(target))
-            || crate::bases_view::handles(std::path::Path::new(target))
-        {
-            self.open_external(PathBuf::from(full), cx);
-            return;
-        }
-        let resolved = self
-            .session
-            .index()
-            .and_then(|index| index.resolve_link(target));
-        match resolved {
-            Some(note) => self.open_note(note, cx),
-            None => {
-                self.overlay = Overlay::CreateLink(target.to_owned());
+        let source = self.session.active_note().cloned();
+        match self.link_destination(target, source.as_ref()) {
+            LinkDestination::Nowhere => {}
+            LinkDestination::Note { note, subpath } => {
+                self.open_note(note.clone(), cx);
+                self.jump_in_note(&note, subpath.as_deref(), cx);
+            }
+            LinkDestination::File(path) => self.open_external(PathBuf::from(path), cx),
+            LinkDestination::Missing(name) => {
+                self.status = format!("No note matches [[{name}]]");
+                self.overlay = Overlay::CreateLink(name);
                 self.pending_focus = Some(FocusTarget::Workspace);
-                self.status = format!("No note matches [[{target}]]");
                 cx.notify();
             }
         }
+    }
+
+    /// Where a link written in `source` leads. The folder of `source` decides
+    /// between files of the same name and anchors relative paths.
+    pub(super) fn link_destination(
+        &self,
+        target: &str,
+        source: Option<&NoteId>,
+    ) -> LinkDestination {
+        let (name, subpath) = match target.split_once('#') {
+            Some((name, subpath)) => (name, Some(subpath).filter(|sub| !sub.is_empty())),
+            None => (target, None),
+        };
+        if name.is_empty() && subpath.is_none() {
+            return LinkDestination::Nowhere;
+        }
+        let resolved = self.session.index().and_then(|index| {
+            source
+                .and_then(|note| NotePath::parse(note.as_str()).ok())
+                .map_or_else(
+                    || index.resolve_link(name).map(ResolvedTarget::Note),
+                    |source| index.resolve_link_from(name, &source),
+                )
+        });
+        match resolved {
+            Some(ResolvedTarget::Note(note)) => LinkDestination::Note {
+                note,
+                subpath: subpath.map(ToOwned::to_owned),
+            },
+            Some(ResolvedTarget::Attachment(path)) => LinkDestination::File(
+                subpath.map_or_else(|| path.clone(), |subpath| format!("{path}#{subpath}")),
+            ),
+            None if external_kind(std::path::Path::new(name)).is_some() => {
+                LinkDestination::File(target.to_owned())
+            }
+            None if name.is_empty() => LinkDestination::Nowhere,
+            None => LinkDestination::Missing(name.to_owned()),
+        }
+    }
+
+    /// Moves to the heading or block a followed link names.
+    fn jump_in_note(&mut self, note: &NoteId, subpath: Option<&str>, cx: &mut Context<Self>) {
+        let Some(subpath) = subpath else {
+            return;
+        };
+        if self.session.active_note() != Some(note) {
+            return;
+        }
+        let line = self
+            .session
+            .note_content(note)
+            .and_then(|content| subpath_line(content, subpath));
+        match line {
+            Some(line) => self.jump_to_heading(line, cx),
+            None => self.status = format!("Subpath not found: {subpath}"),
+        }
+        cx.notify();
     }
 
     /// Opens an internal link target in a horizontal split to the right.
@@ -80,17 +154,14 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
-        let target = target.trim();
-        let target = target.split('#').next().unwrap_or_default();
-        if target.is_empty() {
-            return;
-        }
-        let resolved = self
-            .session
-            .index()
-            .and_then(|index| index.resolve_link(target));
-        match resolved {
-            Some(note) => {
+        let source = self.session.active_note().cloned();
+        match self.link_destination(target.trim(), source.as_ref()) {
+            LinkDestination::Nowhere => return,
+            LinkDestination::File(path) => {
+                self.open_external(PathBuf::from(path), cx);
+                return;
+            }
+            LinkDestination::Note { note, subpath } => {
                 let title = self.session.note_title(&note).map(ToOwned::to_owned);
                 self.commit_active_preedit(cx);
                 match self.session.workspace_mut().split(
@@ -107,19 +178,21 @@ impl WorkspaceView {
                             self.apply_default_view(tab_id);
                         }
                         self.session.ensure_draft(&note);
+                        let opened = note.clone();
                         self.file_selection = Some(note);
                         self.overlay = Overlay::None;
                         self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                         self.pending_focus = Some(self.note_focus_target());
                         self.status = "Opened link in a split".to_owned();
+                        self.jump_in_note(&opened, subpath.as_deref(), cx);
                     }
                     Err(error) => self.status = error.to_string(),
                 }
             }
-            None => {
-                self.overlay = Overlay::CreateLink(target.to_owned());
+            LinkDestination::Missing(name) => {
+                self.status = format!("No note matches [[{name}]]");
+                self.overlay = Overlay::CreateLink(name);
                 self.pending_focus = Some(FocusTarget::Workspace);
-                self.status = format!("No note matches [[{target}]]");
             }
         }
         cx.notify();
@@ -361,10 +434,6 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        let path = self
-            .session
-            .note_path(&note)
-            .map_or_else(|| note.as_str().to_owned(), |path| path.as_str().to_owned());
         let source = self
             .session
             .note_content(&note)
@@ -379,7 +448,8 @@ impl WorkspaceView {
         self.slides_view = None;
         self.slides_subscription = None;
         let theme = self.theme;
-        let view = cx.new(|cx| crate::slides_view::SlidesView::new(&source, path, theme, cx));
+        let embeds = self.live_embed_resolver();
+        let view = cx.new(|cx| crate::slides_view::SlidesView::new(&source, embeds, theme, cx));
         let subscription = cx.subscribe(
             &view,
             |this: &mut Self,

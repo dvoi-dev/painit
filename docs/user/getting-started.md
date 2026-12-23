@@ -54,7 +54,10 @@ painit://new?vault=Notes&file=Scratch&content=Hello
 ```
 
 `new` writes Markdown notes only: it refuses other file types, `.git`,
-`.painit`, `.trash`, and symlinks.
+`.painit`, `.trash`, and symlinks. Add `&append`, `&prepend`, or `&overwrite`
+to change a note that already exists. Any web page can open such a link, so
+painit shows the change and asks before it touches the note, and file recovery
+keeps the text from before the change.
 
 A second launch for a vault that is already open hands its arguments to the
 existing window. Pass `--new-window` to start an independent window instead.
@@ -85,7 +88,7 @@ Useful first moves:
 | Action | How |
 | --- | --- |
 | New note | `Mod+N` |
-| Quick switcher | `Mod+K` |
+| Quick switcher | `Mod+O` |
 | Command palette | `Mod+P` |
 | Save | `Mod+S` |
 | Toggle Reading view | `Mod+E` |
@@ -128,8 +131,17 @@ Common `app.json` keys include `vimMode`, `livePreview`,
 `showIndentGuide`, `foldHeading`, `foldIndent`, `readableLineLength`,
 `strictLineBreaks`, `tabSize`, `useTab`, `autoPairBrackets`,
 `autoPairMarkdown`, `smartIndentList`, `autoConvertHtml`, `promptDelete`,
-`trashOption`, `alwaysUpdateLinks`, `newFileLocation`, `newLinkFormat`, and
-`attachmentFolderPath`.
+`trashOption`, `alwaysUpdateLinks`, `newFileLocation`, `newLinkFormat`,
+`attachmentFolderPath`, `showInlineTitle`, `focusNewTab`,
+`showUnsupportedFiles`, and `userIgnoreFilters`.
+
+Some of these change what a note looks like or how it opens:
+
+- `readableLineLength` off uses the full width of the pane.
+- `showInlineTitle` shows the file name above the text; a click renames the
+  note. It is off unless you turn it on.
+- `focusNewTab` off opens new tabs in the background.
+- `promptDelete` off deletes notes and folders without asking.
 
 `trashOption` decides what deleting a note or folder does: `system` moves it to
 the operating system's trash, `local` moves it to the hidden `.trash` folder in

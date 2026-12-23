@@ -1,9 +1,12 @@
+use std::sync::Arc;
+
 use super::{
     BTreeMap, BTreeSet, ConflictKind, ConflictNotice, ConflictTracker, ContentDigest, Document,
     Draft, ExternalUpdate, Note, NoteCacheMeta, NoteContent, NoteId, NotePath, Path, PathBuf,
     PluginCatalog, PluginId, PluginToggle, RefCell, SearchCache, Session, SessionError,
     ThemeDefinition, VaultContext, VaultSnapshot, Workspace,
 };
+use crate::backend::ChangeFeed;
 
 struct IncomingResyncNote {
     id: NoteId,
@@ -14,6 +17,13 @@ struct IncomingResyncNote {
 }
 
 impl Session {
+    /// Hands over a watcher that was started in the background for the vault at
+    /// `root`, for the next [`Session::apply_snapshot`]. Registering every
+    /// folder of a large vault takes too long for the UI thread.
+    pub fn set_ready_feed(&mut self, root: PathBuf, feed: Arc<dyn ChangeFeed>) {
+        self.ready_feed = Some((root, feed));
+    }
+
     /// Applies a fully loaded vault snapshot and resets the workspace.
     ///
     /// # Errors
@@ -22,12 +32,16 @@ impl Session {
     /// watching is unavailable and the vault still opens.
     pub fn apply_snapshot(&mut self, snapshot: VaultSnapshot) -> Result<(), SessionError> {
         let root = snapshot.vault.root().to_path_buf();
-        let feed = match self.backend.watch_vault(&root) {
-            Ok(feed) => Some(feed),
-            Err(error) => {
-                tracing::warn!(%error, "vault watcher unavailable");
-                None
-            }
+        let ready = self.ready_feed.take().filter(|(path, _)| *path == root);
+        let feed = match ready {
+            Some((_, feed)) => Some(feed),
+            None => match self.backend.watch_vault(&root) {
+                Ok(feed) => Some(feed),
+                Err(error) => {
+                    tracing::warn!(%error, "vault watcher unavailable");
+                    None
+                }
+            },
         };
         if let Some(feed) = &feed {
             // The watcher needs the known notes to report what a folder rename
@@ -125,6 +139,10 @@ impl Session {
         }
 
         for (path, _id) in removed {
+            // Created while the scan ran.
+            if matches!(self.backend.note_metadata(&root, &path), Ok(Some(_))) {
+                continue;
+            }
             self.apply_removed(&path, &mut update);
         }
 
@@ -180,9 +198,9 @@ impl Session {
         let IncomingResyncNote {
             id,
             path,
-            digest,
+            mut digest,
             incoming_content,
-            meta,
+            mut meta,
         } = item;
         let (old_matches, preserved_content, needs_draft_reload) = {
             let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
@@ -199,10 +217,10 @@ impl Session {
             (old_matches, preserved, clean_draft)
         };
 
-        let (needs_upsert, resolved_content) = if let Some(content) = incoming_content {
-            (true, Some(content))
-        } else if old_matches {
-            let content = if preserved_content.is_some() {
+        let (needs_upsert, resolved_content) = if old_matches {
+            let content = if incoming_content.is_some() {
+                incoming_content
+            } else if preserved_content.is_some() {
                 preserved_content
             } else if needs_draft_reload {
                 self.backend.read_note(root, &path).ok()
@@ -211,8 +229,16 @@ impl Session {
             };
             (false, content)
         } else {
+            // The scan ran in the background, and the note may have been saved
+            // since: what is on disk now counts.
             match self.backend.read_note(root, &path) {
-                Ok(content) => (true, Some(content)),
+                Ok(content) => {
+                    if content.digest() != digest {
+                        digest = content.digest();
+                        meta = None;
+                    }
+                    (true, Some(content))
+                }
                 Err(error) => {
                     update
                         .diagnostics

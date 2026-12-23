@@ -273,6 +273,7 @@ fn cache_keys_invalidate_across_vault_index_plugin_and_filter_changes() {
             tag_filter: None,
             folder_filter: None,
             sort: super::search_actions::SearchSortOrder::FileNameAsc,
+            excluded: Vec::new(),
         },
         SearchCacheKey {
             index: IndexCacheKey::from_vault_key(base),
@@ -280,6 +281,7 @@ fn cache_keys_invalidate_across_vault_index_plugin_and_filter_changes() {
             tag_filter: Some("tag".to_owned()),
             folder_filter: None,
             sort: super::search_actions::SearchSortOrder::FileNameAsc,
+            excluded: Vec::new(),
         }
     );
 }
@@ -679,6 +681,7 @@ fn hierarchical_file_tree_builds_nested_folders_sorted_folders_first_and_respect
         },
         collapsed_version: 0,
         sort: super::helpers::FileSortOrder::NameAsc,
+        unsupported: super::OnOff::Off,
     };
     let key_b = FileTreeCacheKey {
         collapsed_version: 1,
@@ -2306,6 +2309,48 @@ fn a_canvas_conflict_asks_before_overwriting(cx: &mut gpui::TestAppContext) {
     assert!(copy.starts_with("Board.conflict-"), "{copies:?}");
     let copy = memory.attachment(copy).expect("copy");
     assert!(String::from_utf8_lossy(&copy).contains("local"));
+}
+
+/// A `painit://` link can come from any web page, so it only proposes a change.
+#[gpui::test]
+fn a_link_changes_a_note_only_after_the_user_agrees(cx: &mut gpui::TestAppContext) {
+    use crate::startup::{LinkEdit, LinkEditMode, StartupRequest};
+
+    let old = "---\ntags: [a]\n---\nmy text\n";
+    let (memory, view) = workspace_with(cx, &[("alpha.md", old), ("beta.md", "# Beta\n")]);
+    let edit = LinkEdit {
+        note: painit_core::NotePath::parse("alpha.md").expect("path"),
+        content: "added\n".to_owned(),
+        mode: LinkEditMode::Prepend,
+    };
+    let request = StartupRequest::new(None, None, None).with_edit(edit.clone());
+    let alpha = NoteId::new("alpha.md").expect("note id");
+
+    view.update(cx, |view, cx| view.apply_startup_request(request, cx));
+    view.update(cx, |view, _| {
+        assert_eq!(view.overlay, Overlay::ConfirmLinkEdit(edit.clone()));
+    });
+    assert_eq!(memory.note("alpha.md").as_deref(), Some(old));
+
+    view.update(cx, |view, cx| {
+        view.apply_link_edit(&edit, cx);
+        assert_eq!(view.overlay, Overlay::None);
+        assert_eq!(
+            view.session.note_content(&alpha),
+            Some("---\ntags: [a]\n---\nadded\nmy text\n")
+        );
+    });
+    assert_eq!(
+        memory.note("alpha.md").as_deref(),
+        Some("---\ntags: [a]\n---\nadded\nmy text\n")
+    );
+    assert_eq!(
+        memory
+            .recovery_texts("alpha.md")
+            .first()
+            .map(String::as_str),
+        Some(old)
+    );
 }
 
 /// A canvas or link names any path it likes.

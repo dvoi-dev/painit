@@ -41,18 +41,7 @@ impl WorkspaceView {
                 title,
                 kind,
                 depth,
-            } => self.render_external_row(
-                path,
-                note,
-                title,
-                match kind {
-                    ExternalKind::Canvas => IconName::LayoutGrid,
-                    ExternalKind::Bases => IconName::Table,
-                    ExternalKind::Pdf => IconName::FileText,
-                },
-                *depth,
-                cx,
-            ),
+            } => self.render_external_row(path, note, title, *kind, *depth, cx),
         }
     }
 
@@ -337,10 +326,15 @@ impl WorkspaceView {
         path: &str,
         note: &NoteId,
         title: &str,
-        icon_name: IconName,
+        kind: ExternalKind,
         depth: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let icon_name = match kind {
+            ExternalKind::Canvas => IconName::LayoutGrid,
+            ExternalKind::Bases => IconName::Table,
+            ExternalKind::Pdf | ExternalKind::Unsupported => IconName::FileText,
+        };
         let theme = self.theme;
         let depth_f32 = f32::from(u16::try_from(depth).unwrap_or(u16::MAX));
         let target = note.clone();
@@ -389,7 +383,11 @@ impl WorkspaceView {
             .on_click(cx.listener(move |this, _event, window, cx| {
                 this.file_selection = Some(target.clone());
                 window.focus(&this.file_tree_focus, cx);
-                this.open_external(file.clone(), cx);
+                if kind == ExternalKind::Unsupported {
+                    this.open_path_in_default_app(&file.to_string_lossy(), cx);
+                } else {
+                    this.open_external(file.clone(), cx);
+                }
             }))
             .on_aux_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {

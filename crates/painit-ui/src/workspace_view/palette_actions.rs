@@ -5,7 +5,7 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
-        self.palette_selection = 0;
+        self.select_palette_row(0);
         self.palette_cache.key = None;
         self.palette_input
             .update(cx, |input, cx| input.load_content(String::new(), cx));
@@ -14,10 +14,16 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Selects a palette row and scrolls it into view.
+    pub(super) fn select_palette_row(&mut self, index: usize) {
+        self.palette_selection = index;
+        self.palette_scroll.scroll_to_item(index);
+    }
+
     pub(super) fn on_palette_event(&mut self, event: &TextAreaEvent, cx: &mut Context<Self>) {
         match event {
             TextAreaEvent::Changed { .. } => {
-                self.palette_selection = 0;
+                self.select_palette_row(0);
                 cx.notify();
             }
             TextAreaEvent::Submitted { .. } => self.execute_palette_selection(cx),

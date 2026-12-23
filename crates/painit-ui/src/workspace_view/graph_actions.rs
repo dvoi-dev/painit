@@ -164,7 +164,8 @@ impl WorkspaceView {
         let Some(index) = self.session.index() else {
             return;
         };
-        let source = GraphSource::capture(index);
+        let mut source = GraphSource::capture(index);
+        source.exclude(|path| self.session.is_excluded(path));
         let stale_current = self.graph_current.as_deref().is_some_and(|current| {
             !source.notes.iter().any(|note| note.path == current)
                 && !source.attachments.iter().any(|path| path == current)

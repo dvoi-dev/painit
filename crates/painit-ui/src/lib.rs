@@ -34,6 +34,7 @@ pub mod agent;
 pub mod backend;
 pub mod bases_view;
 pub mod canvas_view;
+pub mod code_highlight;
 pub mod declarative;
 pub mod editor_fold;
 pub mod editor_line;
@@ -82,7 +83,7 @@ pub use crate::session::{
     ConflictKind, ConflictNotice, ConflictResolution, ExternalUpdate, SaveMode, SaveOutcome,
     Session, SessionError, VaultSnapshot,
 };
-pub use crate::startup::StartupRequest;
+pub use crate::startup::{LinkEdit, LinkEditMode, StartupRequest};
 pub use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
 pub use crate::theme::Theme;
 pub use crate::workspace_view::{AppOptions, WorkspaceView};

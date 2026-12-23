@@ -233,7 +233,7 @@ impl WorkspaceView {
         self.editor_generation = self.editor_generation.wrapping_add(1);
         let generation = self.editor_generation;
         self.editor.update(cx, |editor, cx| {
-            editor.load_content_with_generation(content, generation, cx);
+            editor.sync_content(content, generation, cx);
         });
     }
 

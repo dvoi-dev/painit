@@ -1,4 +1,8 @@
 use super::*;
+use crate::preview::{ReadingOptions, parse_note};
+
+/// Rows the Search pane lists.
+const MAX_SEARCH_ROWS: usize = 50;
 
 impl WorkspaceView {
     pub(super) fn schedule_search_debounce(&mut self, query: String, cx: &mut Context<Self>) {
@@ -121,6 +125,7 @@ impl WorkspaceView {
                         tag_filter: self.tag_filter.clone(),
                         folder_filter: self.search_folder.clone(),
                         sort: self.search_sort,
+                        excluded: self.session.excluded_files().to_vec(),
                     };
                     if self.sidebar_cache.search.key.as_ref() != Some(&search_key) {
                         self.refresh_search_cache(&search_key);
@@ -166,15 +171,20 @@ impl WorkspaceView {
                 let mention_key = MentionCacheKey {
                     index: index_key,
                     note: note.clone(),
-                    revision,
                     extra_context: extra,
                 };
-                if self.sidebar_cache.mentions.key.as_ref() != Some(&mention_key) {
+                // Reading every note is worth it only while the result shows.
+                let mentions_shown = self.right_visible
+                    && matches!(self.note_pane, NotePane::Backlinks | NotePane::Outgoing);
+                if mentions_shown && self.sidebar_cache.mentions.key.as_ref() != Some(&mention_key)
+                {
                     if let Some(index) = self.session.index() {
+                        let excluded = |note: &NoteId| self.session.is_excluded(note.as_str());
                         self.sidebar_cache.mentions.incoming =
-                            unlinked_incoming_with_context(index, note, extra);
-                        self.sidebar_cache.mentions.outgoing =
-                            unlinked_outgoing_with_context(index, note, extra);
+                            unlinked_incoming_with_context(index, note, extra).without(excluded);
+                        let mut outgoing = unlinked_outgoing_with_context(index, note, extra);
+                        outgoing.retain(|mention| !mention.target.as_ref().is_some_and(excluded));
+                        self.sidebar_cache.mentions.outgoing = outgoing;
                     }
                     self.sidebar_cache.mentions.key = Some(mention_key);
                 }
@@ -240,8 +250,7 @@ impl WorkspaceView {
         notes.sort();
         notes.dedup();
         for note in &notes {
-            let revision = self.session.note_revision(note);
-            if revision == 0 {
+            if self.session.note_revision(note) == 0 || !self.doc_backlinks_shown(note) {
                 continue;
             }
             let extra = self
@@ -251,7 +260,6 @@ impl WorkspaceView {
             let key = DocBacklinkCacheKey {
                 index: index_key,
                 note: note.clone(),
-                revision,
                 extra_context: extra,
             };
             let stale = self
@@ -268,6 +276,7 @@ impl WorkspaceView {
                 .index()
                 .map_or_else(MentionSection::default, |index| {
                     unlinked_incoming_with_context(index, note, extra)
+                        .without(|note| self.session.is_excluded(note.as_str()))
                 });
             self.sidebar_cache.doc_backlinks.insert(
                 note.clone(),
@@ -291,6 +300,7 @@ impl WorkspaceView {
             index: index_key,
             collapsed_version: self.folder_state_version,
             sort: self.file_sort,
+            unsupported: OnOff::from(self.app_setting(AppToggle::ShowUnsupportedFiles)),
         };
         if self.sidebar_cache.file_tree.key != Some(tree_key) {
             let notes = self
@@ -314,13 +324,19 @@ impl WorkspaceView {
             if let Some(index) = self.session.index() {
                 for attachment in index.attachments() {
                     let path = std::path::Path::new(attachment);
-                    let Some(kind) = external_kind(path) else {
-                        continue;
+                    let kind = match external_kind(path) {
+                        Some(kind) => kind,
+                        None if tree_key.unsupported.is_on() => ExternalKind::Unsupported,
+                        None => continue,
                     };
                     let Ok(note) = NoteId::new(attachment.to_owned()) else {
                         continue;
                     };
-                    let title = path.file_stem().map_or_else(
+                    let name = match kind {
+                        ExternalKind::Unsupported => path.file_name(),
+                        _ => path.file_stem(),
+                    };
+                    let title = name.map_or_else(
                         || attachment.to_owned(),
                         |stem| stem.to_string_lossy().into_owned(),
                     );
@@ -398,7 +414,7 @@ impl WorkspaceView {
             self.sidebar_cache.search.error = error;
             return;
         }
-        let mut query = FullTextQuery::new(key.query.clone()).with_limit(50);
+        let mut query = FullTextQuery::new(key.query.clone()).with_limit(0);
         if let Some(tag) = &key.tag_filter {
             query = query.with_tag(tag);
         }
@@ -417,6 +433,7 @@ impl WorkspaceView {
             }
         }
         sort_search_results(&mut hits, key.sort, &times);
+        hits.truncate(MAX_SEARCH_ROWS);
         self.sidebar_cache.search.hits = hits;
         self.sidebar_cache.search.error = None;
     }
@@ -451,6 +468,7 @@ impl WorkspaceView {
             .retain(|note, _| self.session.note_revision(note) != 0);
         let mut visible_notes = Vec::new();
         collect_preview_notes(self.session.workspace(), &mut visible_notes);
+        let options = self.reading_options();
         for note in visible_notes {
             let revision = self.session.note_revision(&note);
             if revision == 0 {
@@ -459,12 +477,36 @@ impl WorkspaceView {
             let needs_parse = self
                 .preview_cache
                 .get(&note)
-                .is_none_or(|cached| cached.revision != revision);
+                .is_none_or(|cached| cached.revision != revision || cached.options != options);
             if needs_parse && let Some(content) = self.session.note_content(&note) {
-                let parsed = parse_markdown(content);
-                self.preview_cache
-                    .insert(note, CachedPreview { revision, parsed });
+                let parsed = parse_note(content, options);
+                self.preview_cache.insert(
+                    note,
+                    CachedPreview {
+                        revision,
+                        options,
+                        parsed,
+                    },
+                );
             }
         }
+    }
+
+    /// The value of a switch in Settings.
+    pub(super) fn app_setting(&self, toggle: AppToggle) -> bool {
+        toggle.value(
+            &self
+                .session
+                .vault_settings()
+                .map(|settings| settings.app.clone())
+                .unwrap_or_default(),
+        )
+    }
+
+    pub(super) fn reading_options(&self) -> ReadingOptions {
+        self.session
+            .vault_settings()
+            .map(|settings| ReadingOptions::from_app(&settings.app))
+            .unwrap_or_default()
     }
 }

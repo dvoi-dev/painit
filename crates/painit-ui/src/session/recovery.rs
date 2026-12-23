@@ -50,6 +50,23 @@ impl Session {
         Ok(true)
     }
 
+    /// Keeps the note's current text in local history right before something
+    /// other than typing replaces it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`], [`SessionError::NoteNotFound`], or
+    /// [`SessionError::Backend`] when the snapshot cannot be written. The
+    /// caller must then leave the note alone.
+    pub fn snapshot_before_replacing(&mut self, note: &NoteId) -> Result<(), SessionError> {
+        let content = self.ensure_note_loaded_with_error(note)?;
+        let path = self
+            .note_path(note)
+            .ok_or_else(|| SessionError::NoteNotFound(note.clone()))?;
+        let text = self.note_content(note).unwrap_or_else(|| content.as_str());
+        self.snapshot_text(path, text)
+    }
+
     /// Keeps a note's unsaved edits in local history before another version
     /// takes their place. Does nothing for a note without unsaved edits.
     ///
