@@ -1,6 +1,6 @@
 # Themes and CSS snippets
 
-painit's default look is its own **Molten Ember** dark palette. Vault themes
+painit's default look is its own **monochrome** dark palette. Vault themes
 and CSS snippets live in the vault's `.painit/` directory, never in
 `.obsidian/`, and are managed from **Settings → Appearance**.
 
@@ -47,7 +47,7 @@ therefore overrides tokens on the dark class:
 
 Values resolve through `var()` chains against painit's defaults, so overriding
 `--color-base-00` also moves every token that derives from it. A token the
-sheet does not mention, or one with a malformed value, keeps the Molten Ember
+sheet does not mention, or one with a malformed value, keeps the monochrome
 default.
 
 ## Managing themes in Settings

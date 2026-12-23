@@ -143,7 +143,7 @@ It also stores `cssTheme`, the id of the selected theme in
 `.painit/themes/`, and `enabledCssSnippets`, the enabled names from
 `.painit/snippets/`. The **Appearance** tab in Settings manages themes and
 CSS snippets and adjusts the vault's base font size; without a selected
-theme painit uses its own Molten Ember palette ([Themes and CSS
+theme painit uses its own monochrome dark palette ([Themes and CSS
 snippets](themes.md)).
 
 ## Settings

@@ -14,7 +14,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, HighlightStyle,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, StyledText, Subscription, WeakEntity,
-    Window, WindowBounds, WindowOptions, div, prelude::*, px, rgba, size,
+    Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use painit_core::{NoteId, PaneId, SplitAxis, TabDirection, TabId, ViewMode, WindowGeometry};
 
@@ -2011,7 +2011,7 @@ impl WorkspaceWindowView {
             .justify_center()
             .items_start()
             .pt(px(70.0))
-            .bg(rgba(0x180B_08B8))
+            .bg(theme.surface_lowest.opacity(0.72))
             .child(
                 div()
                     .id("workspace-window-confirm-card")
@@ -2162,7 +2162,7 @@ impl WorkspaceWindowView {
             .justify_center()
             .items_start()
             .pt(px(70.0))
-            .bg(rgba(0x180B_08B8))
+            .bg(theme.surface_lowest.opacity(0.72))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::close_picker_click))
             .child(
                 div()

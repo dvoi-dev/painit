@@ -12,7 +12,7 @@ use std::sync::Arc;
 use gpui::{
     App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, Subscription, WeakEntity, Window, WindowBounds, WindowOptions,
-    div, prelude::*, px, rgba, size,
+    div, prelude::*, px, size,
 };
 use painit_core::NoteId;
 
@@ -836,7 +836,7 @@ impl PopoutView {
             .justify_center()
             .items_start()
             .pt(px(70.0))
-            .bg(rgba(0x180B_08B8))
+            .bg(theme.surface_lowest.opacity(0.72))
             .child(
                 div()
                     .id("popout-confirm-card")

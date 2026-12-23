@@ -1479,7 +1479,7 @@ impl WorkspaceView {
         theme_rows = theme_rows.child(self.render_theme_row(
             "appearance-theme-default",
             "Default",
-            "painit's Molten Ember palette",
+            "painit's monochrome dark palette",
             OnOff::from(active_theme.is_empty()),
             cx.listener(|this, _event, _window, cx| {
                 this.select_theme(None, cx);

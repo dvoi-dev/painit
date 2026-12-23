@@ -503,7 +503,7 @@ impl CanvasView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(gpui::rgba(0x180B_08A0))
+                .bg(self.theme.surface_lowest.opacity(0.63))
                 .child(
                     div()
                         .w(px(400.0))

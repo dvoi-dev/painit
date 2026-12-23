@@ -1333,5 +1333,5 @@ fn vault_theme_and_snippets_resolve_into_the_active_theme() {
     session.update_appearance(appearance).unwrap();
     assert_eq!(session.theme().sheets.len(), 0);
     let theme = Theme::from_definition(session.theme());
-    assert_eq!(theme.background, parse_color("#1E100D").unwrap());
+    assert_eq!(theme.background, parse_color("#141414").unwrap());
 }

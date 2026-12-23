@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui::{
     AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable,
     HighlightStyle, IntoElement, ParentElement, SharedString, Styled, StyledText, Subscription,
-    Task, Window, actions, div, prelude::*, px, rgba, uniform_list,
+    Task, Window, actions, div, prelude::*, px, uniform_list,
 };
 use painit_core::composer::Placement;
 use painit_core::git::{
@@ -2649,7 +2649,7 @@ impl Render for WorkspaceView {
                     .flex()
                     .justify_center()
                     .items_center()
-                    .bg(rgba(0x180B_08B8))
+                    .bg(theme.surface_lowest.opacity(0.72))
                     .child(
                         div()
                             .px(px(16.0))

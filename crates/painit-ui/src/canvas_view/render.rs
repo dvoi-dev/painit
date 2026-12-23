@@ -60,7 +60,7 @@ impl Render for CanvasView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(gpui::rgba(0x180B_08A0))
+                    .bg(theme.surface_lowest.opacity(0.63))
                     .child(
                         div()
                             .p(px(16.0))

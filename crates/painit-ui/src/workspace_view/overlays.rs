@@ -341,7 +341,7 @@ impl WorkspaceView {
             .justify_center()
             .items_start()
             .pt(px(70.0))
-            .bg(rgba(0x180B_08B8));
+            .bg(self.theme.surface_lowest.opacity(0.72));
         if dismiss_on_backdrop {
             layer = layer
                 .on_mouse_down(

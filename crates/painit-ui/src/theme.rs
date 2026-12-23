@@ -6,13 +6,14 @@
 //! <https://github.com/ragtux/scoria>.
 //!
 //! Values follow Obsidian 1.14's default dark theme as resolved by Scoria's
-//! token registry, with the painit Molten Ember dark palette on top: warm
-//! espresso surfaces (`#1E100D` / `#271815` / `#2B1C19`), a Molten Ember
-//! accent (`#FE5711`, hover `#FF6E30`), the shared hover wash
-//! `rgba(249, 220, 215, 0.08)`, and the shell metrics (40 px headers, 34 px
-//! tabs, 25 px tree rows, 13 px UI text). A declarative theme may still
-//! override any colour token by name; missing or malformed tokens fall back to
-//! the values below.
+//! token registry, with the painit monochrome dark palette on top: neutral
+//! charcoal surfaces (`#141414` / `#1B1B1B` / `#202020`), a neutral light
+//! accent (`#E0E0E0`, hover `#FFFFFF`), the shared hover wash
+//! `rgba(255, 255, 255, 0.08)`, and the shell metrics (40 px headers, 34 px
+//! tabs, 25 px tree rows, 13 px UI text). Semantic status colours remain
+//! tinted so errors, warnings, diffs, and callouts stay distinguishable. A
+//! declarative theme may still override any colour token by name; missing or
+//! malformed tokens fall back to the values below.
 
 use std::sync::OnceLock;
 
@@ -227,10 +228,10 @@ impl Theme {
     }
 }
 
-/// The brand accent, `(h, s%, l%)`: painit's Molten Ember, `#FE5711`.
-const ACCENT: (f32, f32, f32) = (17.7, 99.2, 53.1);
+/// The default neutral accent, `(h, s%, l%)`: monochrome `#E0E0E0`.
+const ACCENT: (f32, f32, f32) = (0.0, 0.0, 87.8);
 
-/// Obsidian's own declarations, parsed once, with the Molten Ember dark
+/// Obsidian's own declarations, parsed once, with the monochrome dark
 /// palette declared on `.theme-dark` after them.
 fn base_cascade() -> &'static Cascade {
     static CASCADE: OnceLock<Cascade> = OnceLock::new();
@@ -243,29 +244,29 @@ fn base_cascade() -> &'static Cascade {
         cascade.declare("body", "--accent-h", &format!("{h}"));
         cascade.declare("body", "--accent-s", &format!("{s}%"));
         cascade.declare("body", "--accent-l", &format!("{l}%"));
-        // Molten Ember tonal surfaces, text, outlines, and accents.
+        // Monochrome tonal surfaces, text, outlines, and accents.
         for (name, value) in [
-            ("--color-base-00", "#1E100D"),
-            ("--color-base-05", "#180B08"),
-            ("--color-base-10", "#2B1C19"),
-            ("--color-base-20", "#271815"),
-            ("--color-base-25", "#372623"),
-            ("--color-base-30", "#42312D"),
-            ("--color-base-35", "#5B403B"),
-            ("--color-base-40", "#AA8983"),
-            ("--color-base-50", "#AA8983"),
-            ("--color-base-70", "#E3BEB7"),
-            ("--color-base-100", "#F9DCD7"),
-            ("--background-modifier-border", "#5B403B"),
-            ("--tab-divider-color", "#5B403B"),
-            ("--background-modifier-border-focus", "#AA8983"),
-            ("--code-background", "#180B08"),
-            ("--interactive-accent", "#FE5711"),
-            ("--interactive-accent-hover", "#FF6E30"),
-            ("--text-accent", "#FFB4A6"),
-            ("--text-selection", "rgba(254, 87, 17, 0.28)"),
-            ("--nav-item-background-selected", "#812E20"),
-            ("--background-modifier-hover", "rgba(249, 220, 215, 0.08)"),
+            ("--color-base-00", "#141414"),
+            ("--color-base-05", "#0F0F0F"),
+            ("--color-base-10", "#202020"),
+            ("--color-base-20", "#1B1B1B"),
+            ("--color-base-25", "#262626"),
+            ("--color-base-30", "#303030"),
+            ("--color-base-35", "#404040"),
+            ("--color-base-40", "#8C8C8C"),
+            ("--color-base-50", "#8C8C8C"),
+            ("--color-base-70", "#B0B0B0"),
+            ("--color-base-100", "#E6E6E6"),
+            ("--background-modifier-border", "#404040"),
+            ("--tab-divider-color", "#404040"),
+            ("--background-modifier-border-focus", "#8C8C8C"),
+            ("--code-background", "#0F0F0F"),
+            ("--interactive-accent", "#E0E0E0"),
+            ("--interactive-accent-hover", "#FFFFFF"),
+            ("--text-accent", "#FFFFFF"),
+            ("--text-selection", "rgba(255, 255, 255, 0.2)"),
+            ("--nav-item-background-selected", "#363636"),
+            ("--background-modifier-hover", "rgba(255, 255, 255, 0.08)"),
             ("--color-red", "#FFB4AB"),
             ("--color-green", "#7DD99A"),
             ("--color-orange", "#FFB86C"),
@@ -315,9 +316,9 @@ impl Theme {
             faint: tokens.text_faint,
             outline: tokens.background_modifier_border_focus,
             primary: tokens.text_accent,
-            on_primary: rgb(0x66_06_00).into(),
-            primary_container: rgb(0xb7_24_10).into(),
-            on_primary_container: rgb(0xff_ce_c5).into(),
+            on_primary: rgb(0x11_11_11).into(),
+            primary_container: rgb(0x40_40_40).into(),
+            on_primary_container: rgb(0xf5_f5_f5).into(),
             secondary: tokens.text_accent,
             secondary_container: tokens.nav_item_background_selected,
             accent: tokens.interactive_accent,
@@ -346,46 +347,46 @@ impl Theme {
     /// resolve, so the shell still paints.
     fn fallback() -> Self {
         Self {
-            background: rgb(0x1e_10_0d).into(),
-            surface_lowest: rgb(0x18_0b_08).into(),
-            surface_high: rgb(0x37_26_23).into(),
-            surface_highest: rgb(0x42_31_2d).into(),
-            foreground: rgb(0xf9_dc_d7).into(),
-            muted: rgb(0xe3_be_b7).into(),
-            faint: rgb(0xaa_89_83).into(),
-            outline: rgb(0xaa_89_83).into(),
-            primary: rgb(0xff_b4_a6).into(),
-            on_primary: rgb(0x66_06_00).into(),
-            primary_container: rgb(0xb7_24_10).into(),
-            on_primary_container: rgb(0xff_ce_c5).into(),
-            secondary: rgb(0xff_b4_a6).into(),
-            secondary_container: rgb(0x81_2e_20).into(),
-            accent: rgb(0xfe_57_11).into(),
-            accent_hover: rgb(0xff_6e_30).into(),
-            panel: rgb(0x27_18_15).into(),
-            panel_alt: rgb(0x2b_1c_19).into(),
-            border: rgb(0x5b_40_3b).into(),
-            divider: rgb(0x5b_40_3b).into(),
-            border_focus: rgb(0xaa_89_83).into(),
+            background: rgb(0x14_14_14).into(),
+            surface_lowest: rgb(0x0f_0f_0f).into(),
+            surface_high: rgb(0x26_26_26).into(),
+            surface_highest: rgb(0x30_30_30).into(),
+            foreground: rgb(0xe6_e6_e6).into(),
+            muted: rgb(0xb0_b0_b0).into(),
+            faint: rgb(0x8c_8c_8c).into(),
+            outline: rgb(0x8c_8c_8c).into(),
+            primary: rgb(0xff_ff_ff).into(),
+            on_primary: rgb(0x11_11_11).into(),
+            primary_container: rgb(0x40_40_40).into(),
+            on_primary_container: rgb(0xf5_f5_f5).into(),
+            secondary: rgb(0xff_ff_ff).into(),
+            secondary_container: rgb(0x36_36_36).into(),
+            accent: rgb(0xe0_e0_e0).into(),
+            accent_hover: rgb(0xff_ff_ff).into(),
+            panel: rgb(0x1b_1b_1b).into(),
+            panel_alt: rgb(0x20_20_20).into(),
+            border: rgb(0x40_40_40).into(),
+            divider: rgb(0x40_40_40).into(),
+            border_focus: rgb(0x8c_8c_8c).into(),
             selection: Rgba {
-                r: 254. / 255.,
-                g: 87. / 255.,
-                b: 17. / 255.,
-                a: 0.28,
+                r: 1.,
+                g: 1.,
+                b: 1.,
+                a: 0.2,
             }
             .into(),
-            selected: rgb(0x81_2e_20).into(),
+            selected: rgb(0x36_36_36).into(),
             hover: Rgba {
-                r: 249. / 255.,
-                g: 220. / 255.,
-                b: 215. / 255.,
+                r: 1.,
+                g: 1.,
+                b: 1.,
                 a: 0.08,
             }
             .into(),
-            heading: rgb(0xf9_dc_d7).into(),
-            code: rgb(0xf9_dc_d7).into(),
-            code_background: rgb(0x18_0b_08).into(),
-            link: rgb(0xff_b4_a6).into(),
+            heading: rgb(0xe6_e6_e6).into(),
+            code: rgb(0xe6_e6_e6).into(),
+            code_background: rgb(0x0f_0f_0f).into(),
+            link: rgb(0xff_ff_ff).into(),
             danger: rgb(0xff_b4_ab).into(),
             on_danger: rgb(0x69_00_05).into(),
             success: rgb(0x7d_d9_9a).into(),
@@ -552,7 +553,7 @@ mod tests {
         assert_eq!(theme.background, hex("#2E3440"));
         assert_eq!(theme.accent, hex("#88C0D0"));
         assert_eq!(theme.foreground, hex("#ECEFF4"));
-        // A token no sheet mentioned keeps the Molten Ember default.
+        // A token no sheet mentioned keeps the monochrome default.
         assert_eq!(theme.danger, hex("#FFB4AB"));
     }
 
@@ -563,43 +564,43 @@ mod tests {
             vec![".theme-dark { --color-base-00: not-a-colour; }".to_owned()],
         );
         let theme = Theme::from_definition(&definition);
-        assert_eq!(theme.background, hex("#1E100D"));
+        assert_eq!(theme.background, hex("#141414"));
     }
 
     #[test]
-    fn defaults_are_the_molten_ember_palette() {
+    fn defaults_are_the_monochrome_palette() {
         let theme = Theme::default();
         let opaque_checks = [
-            ("background", theme.background, "#1E100D"),
-            ("surface_lowest", theme.surface_lowest, "#180B08"),
-            ("panel", theme.panel, "#271815"),
-            ("panel_alt", theme.panel_alt, "#2B1C19"),
-            ("surface_high", theme.surface_high, "#372623"),
-            ("surface_highest", theme.surface_highest, "#42312D"),
-            ("foreground", theme.foreground, "#F9DCD7"),
-            ("heading", theme.heading, "#F9DCD7"),
-            ("code", theme.code, "#F9DCD7"),
-            ("code_background", theme.code_background, "#180B08"),
-            ("muted", theme.muted, "#E3BEB7"),
-            ("border", theme.border, "#5B403B"),
-            ("divider", theme.divider, "#5B403B"),
-            ("outline", theme.outline, "#AA8983"),
-            ("faint", theme.faint, "#AA8983"),
-            ("border_focus", theme.border_focus, "#AA8983"),
-            ("primary", theme.primary, "#FFB4A6"),
-            ("link", theme.link, "#FFB4A6"),
-            ("on_primary", theme.on_primary, "#660600"),
-            ("primary_container", theme.primary_container, "#B72410"),
+            ("background", theme.background, "#141414"),
+            ("surface_lowest", theme.surface_lowest, "#0F0F0F"),
+            ("panel", theme.panel, "#1B1B1B"),
+            ("panel_alt", theme.panel_alt, "#202020"),
+            ("surface_high", theme.surface_high, "#262626"),
+            ("surface_highest", theme.surface_highest, "#303030"),
+            ("foreground", theme.foreground, "#E6E6E6"),
+            ("heading", theme.heading, "#E6E6E6"),
+            ("code", theme.code, "#E6E6E6"),
+            ("code_background", theme.code_background, "#0F0F0F"),
+            ("muted", theme.muted, "#B0B0B0"),
+            ("border", theme.border, "#404040"),
+            ("divider", theme.divider, "#404040"),
+            ("outline", theme.outline, "#8C8C8C"),
+            ("faint", theme.faint, "#8C8C8C"),
+            ("border_focus", theme.border_focus, "#8C8C8C"),
+            ("primary", theme.primary, "#FFFFFF"),
+            ("link", theme.link, "#FFFFFF"),
+            ("on_primary", theme.on_primary, "#111111"),
+            ("primary_container", theme.primary_container, "#404040"),
             (
                 "on_primary_container",
                 theme.on_primary_container,
-                "#FFCEC5",
+                "#F5F5F5",
             ),
-            ("secondary", theme.secondary, "#FFB4A6"),
-            ("secondary_container", theme.secondary_container, "#812E20"),
-            ("selected", theme.selected, "#812E20"),
-            ("accent", theme.accent, "#FE5711"),
-            ("accent_hover", theme.accent_hover, "#FF6E30"),
+            ("secondary", theme.secondary, "#FFFFFF"),
+            ("secondary_container", theme.secondary_container, "#363636"),
+            ("selected", theme.selected, "#363636"),
+            ("accent", theme.accent, "#E0E0E0"),
+            ("accent_hover", theme.accent_hover, "#FFFFFF"),
             ("danger", theme.danger, "#FFB4AB"),
             ("on_danger", theme.on_danger, "#690005"),
             ("success", theme.success, "#7DD99A"),
@@ -612,19 +613,19 @@ mod tests {
         assert_eq!(
             theme.selection,
             Rgba {
-                r: 254. / 255.,
-                g: 87. / 255.,
-                b: 17. / 255.,
-                a: 0.28,
+                r: 1.,
+                g: 1.,
+                b: 1.,
+                a: 0.2,
             }
             .into()
         );
         assert_eq!(
             theme.hover,
             Rgba {
-                r: 249. / 255.,
-                g: 220. / 255.,
-                b: 215. / 255.,
+                r: 1.,
+                g: 1.,
+                b: 1.,
                 a: 0.08,
             }
             .into()
@@ -637,16 +638,16 @@ mod tests {
     }
 
     #[test]
-    fn default_theme_definition_resolves_to_molten_ember() {
+    fn default_theme_definition_resolves_to_monochrome() {
         let theme = Theme::from_definition(&ThemeDefinition::default());
-        assert_eq!(theme.background, hex("#1E100D"));
-        assert_eq!(theme.surface_lowest, hex("#180B08"));
-        assert_eq!(theme.panel, hex("#271815"));
-        assert_eq!(theme.panel_alt, hex("#2B1C19"));
-        assert_eq!(theme.surface_high, hex("#372623"));
-        assert_eq!(theme.surface_highest, hex("#42312D"));
-        assert_eq!(theme.selection, hex("#FE571147"));
-        assert_eq!(theme.hover, hex("#F9DCD714"));
+        assert_eq!(theme.background, hex("#141414"));
+        assert_eq!(theme.surface_lowest, hex("#0F0F0F"));
+        assert_eq!(theme.panel, hex("#1B1B1B"));
+        assert_eq!(theme.panel_alt, hex("#202020"));
+        assert_eq!(theme.surface_high, hex("#262626"));
+        assert_eq!(theme.surface_highest, hex("#303030"));
+        assert_eq!(theme.selection, hex("#FFFFFF33"));
+        assert_eq!(theme.hover, hex("#FFFFFF14"));
         assert_eq!(theme.on_danger, hex("#690005"));
     }
 
