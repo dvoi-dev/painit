@@ -193,10 +193,21 @@ pub fn parse_node(source: &str) -> Expr {
 
 // ---------------------------------------------------------------------------
 
+/// How deep parentheses, brackets, arguments and unary operators may nest.
+/// Parsing recurses once per level, so this is what keeps a hostile base from
+/// overflowing the stack.
+const MAX_NESTING: usize = 64;
+
+/// How many operators and accesses one expression may chain. A chain is a
+/// tree as deep as it is long, and evaluating it recurses down that tree.
+const MAX_CHAIN: usize = 500;
+
 struct Parser<'a> {
     bytes: &'a [u8],
     src: &'a str,
     pos: usize,
+    nesting: usize,
+    chain: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -205,7 +216,32 @@ impl<'a> Parser<'a> {
             bytes: src.as_bytes(),
             src,
             pos: 0,
+            nesting: 0,
+            chain: 0,
         }
+    }
+
+    /// Runs `parse` one nesting level down, refusing past [`MAX_NESTING`].
+    fn nested(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<Expr, ParseError>,
+    ) -> Result<Expr, ParseError> {
+        if self.nesting >= MAX_NESTING {
+            return Err(ParseError::new("Expression is nested too deeply", self.pos));
+        }
+        self.nesting += 1;
+        let parsed = parse(self);
+        self.nesting -= 1;
+        parsed
+    }
+
+    /// Counts one more chained operator or access.
+    fn link(&mut self) -> Result<(), ParseError> {
+        self.chain += 1;
+        if self.chain > MAX_CHAIN {
+            return Err(ParseError::new("Expression is too long", self.pos));
+        }
+        Ok(())
     }
 
     fn skip_space(&mut self) {
@@ -229,7 +265,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr(&mut self) -> Result<Expr, ParseError> {
-        self.parse_binary(0)
+        self.nested(|parser| parser.parse_binary(0))
     }
 
     /// One precedence level, left-associative, climbing to the next.
@@ -269,6 +305,7 @@ impl<'a> Parser<'a> {
             // `/` opens a regexp only where a value may start, which is never
             // here: a division's left side has just been read.
             self.pos += text.len();
+            self.link()?;
             self.skip_space();
             let right = self.parse_binary(level + 1)?;
             left = Expr::Binary {
@@ -289,7 +326,7 @@ impl<'a> Parser<'a> {
                 return Err(ParseError::unparseable(start));
             }
             self.skip_space();
-            return Ok(Expr::Not(Box::new(self.parse_unary()?)));
+            return Ok(Expr::Not(Box::new(self.nested(Self::parse_unary)?)));
         }
         if self.eat("-") {
             self.skip_space();
@@ -299,7 +336,7 @@ impl<'a> Parser<'a> {
                 let n = self.parse_number()?;
                 return self.parse_postfix(Expr::Primitive(Literal::Number(-n)));
             }
-            return Ok(Expr::Negate(Box::new(self.parse_unary()?)));
+            return Ok(Expr::Negate(Box::new(self.nested(Self::parse_unary)?)));
         }
         self.parse_postfix_from_primary()
     }
@@ -313,6 +350,7 @@ impl<'a> Parser<'a> {
         loop {
             self.skip_space();
             if self.eat(".") {
+                self.link()?;
                 self.skip_space();
                 let start = self.pos;
                 let name = self.parse_name();
@@ -337,6 +375,7 @@ impl<'a> Parser<'a> {
             }
             if self.peek() == Some(b'[') {
                 self.pos += 1;
+                self.link()?;
                 self.skip_space();
                 let index = self.parse_expr()?;
                 self.skip_space();
@@ -880,5 +919,22 @@ mod tests {
         ] {
             assert!(parse(src).is_ok(), "{src:?} did not parse");
         }
+    }
+
+    #[test]
+    fn hostile_nesting_and_chains_are_refused_instead_of_overflowing() {
+        for source in [
+            "(".repeat(100_000),
+            "!".repeat(100_000),
+            "-".repeat(100_000),
+            "[".repeat(100_000),
+            "f(".repeat(100_000),
+            format!("1{}", "+1".repeat(100_000)),
+            format!("a{}", ".b".repeat(100_000)),
+        ] {
+            assert!(parse(&source).is_err());
+        }
+        assert!(parse(&format!("{}1{}", "(".repeat(40), ")".repeat(40))).is_ok());
+        assert!(parse(&format!("1{}", "+1".repeat(400))).is_ok());
     }
 }

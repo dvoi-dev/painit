@@ -26,6 +26,7 @@ pub fn render_parsed_markdown_scaled(
     on_link: &LinkHandler,
 ) -> AnyElement {
     let ids = RenderIds::default();
+    let embeds = EmbedTrail::default();
     let ctx = RenderCtx {
         theme,
         body_size,
@@ -33,6 +34,7 @@ pub fn render_parsed_markdown_scaled(
         folds: &parsed.folded_callouts,
         resolver: None,
         ids: &ids,
+        embeds: &embeds,
         depth: 0,
         surface: SurfaceKind::Document,
         active_table: None,
@@ -50,6 +52,7 @@ pub fn render_parsed_markdown_with(
     resolver: &dyn EmbedResolver,
 ) -> AnyElement {
     let ids = RenderIds::default();
+    let embeds = EmbedTrail::default();
     let ctx = RenderCtx {
         theme,
         body_size,
@@ -57,6 +60,7 @@ pub fn render_parsed_markdown_with(
         folds: &parsed.folded_callouts,
         resolver: Some(resolver),
         ids: &ids,
+        embeds: &embeds,
         depth: 0,
         surface: SurfaceKind::Document,
         active_table: None,
@@ -74,6 +78,7 @@ pub(crate) fn render_parsed_markdown_embedded(
     on_link: &LinkHandler,
 ) -> AnyElement {
     let ids = RenderIds::default();
+    let embeds = EmbedTrail::default();
     let ctx = RenderCtx {
         theme,
         body_size,
@@ -81,6 +86,7 @@ pub(crate) fn render_parsed_markdown_embedded(
         folds: &parsed.folded_callouts,
         resolver: None,
         ids: &ids,
+        embeds: &embeds,
         depth: 0,
         surface: SurfaceKind::Nested,
         active_table: None,
@@ -99,6 +105,7 @@ pub(crate) fn render_parsed_markdown_embedded_with(
     resolver: &dyn EmbedResolver,
 ) -> AnyElement {
     let ids = RenderIds::default();
+    let embeds = EmbedTrail::default();
     let ctx = RenderCtx {
         theme,
         body_size,
@@ -106,6 +113,7 @@ pub(crate) fn render_parsed_markdown_embedded_with(
         folds: &parsed.folded_callouts,
         resolver: Some(resolver),
         ids: &ids,
+        embeds: &embeds,
         depth: 0,
         surface: SurfaceKind::Nested,
         active_table: None,
@@ -139,6 +147,7 @@ pub(crate) fn render_parsed_markdown_embedded_table_editing(
     editing: &TableEditingRender,
 ) -> AnyElement {
     let ids = RenderIds::default();
+    let embeds = EmbedTrail::default();
     let ctx = RenderCtx {
         theme,
         body_size,
@@ -146,6 +155,7 @@ pub(crate) fn render_parsed_markdown_embedded_table_editing(
         folds: &parsed.folded_callouts,
         resolver,
         ids: &ids,
+        embeds: &embeds,
         depth: 0,
         surface: SurfaceKind::Nested,
         active_table: Some(editing),
@@ -171,6 +181,7 @@ pub fn render_hover_preview(
 ) -> AnyElement {
     let parsed = parse_markdown(source);
     let ids = RenderIds::default();
+    let embeds = EmbedTrail::default();
     let ctx = RenderCtx {
         theme,
         body_size,
@@ -178,6 +189,7 @@ pub fn render_hover_preview(
         folds: &parsed.folded_callouts,
         resolver: None,
         ids: &ids,
+        embeds: &embeds,
         depth: 0,
         surface: SurfaceKind::HoverCard,
         active_table: None,
@@ -233,6 +245,37 @@ impl RenderIds {
     }
 }
 
+/// Notes one render may inline. Every embed is read and parsed again on each
+/// frame, and nested embeds multiply.
+const MAX_INLINED_NOTES: usize = 200;
+
+/// The embeds one render has inlined so far.
+#[derive(Debug, Default)]
+struct EmbedTrail {
+    /// Targets being rendered right now, outermost first.
+    open: RefCell<Vec<String>>,
+    inlined: Cell<usize>,
+}
+
+impl EmbedTrail {
+    /// Starts inlining `target`, unless it is already inside itself or the
+    /// render has inlined as many notes as it may.
+    fn enter(&self, target: &str) -> bool {
+        let mut open = self.open.borrow_mut();
+        let inlined = self.inlined.get();
+        if inlined >= MAX_INLINED_NOTES || open.iter().any(|note| note == target) {
+            return false;
+        }
+        self.inlined.set(inlined.saturating_add(1));
+        open.push(target.to_owned());
+        true
+    }
+
+    fn leave(&self) {
+        self.open.borrow_mut().pop();
+    }
+}
+
 /// Where [`render_blocks`] is mounted, controlling outer margins and width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SurfaceKind {
@@ -253,6 +296,7 @@ struct RenderCtx<'a> {
     folds: &'a Arc<Mutex<HashSet<usize>>>,
     resolver: Option<&'a dyn EmbedResolver>,
     ids: &'a RenderIds,
+    embeds: &'a EmbedTrail,
     depth: usize,
     surface: SurfaceKind,
     /// The editable cell of a Live Preview table widget, when one is active.
@@ -832,15 +876,17 @@ fn render_html_table(
     ctx: &RenderCtx<'_>,
 ) -> AnyElement {
     let theme = ctx.theme;
-    let mut columns = 0_usize;
-    for row in rows {
-        columns = columns.max(row.cells.iter().map(|cell| cell.colspan).sum::<usize>());
-    }
-    columns = columns.max(1);
-    let occupied: Vec<Vec<bool>> = rows
+    let columns = rows
         .iter()
-        .map(|row| vec![false; columns.max(row.cells.iter().map(|cell| cell.colspan).sum())])
-        .collect();
+        .map(|row| {
+            row.cells
+                .iter()
+                .fold(0_usize, |sum, cell| sum.saturating_add(cell.colspan))
+        })
+        .max()
+        .unwrap_or_default()
+        .clamp(1, super::parse::MAX_TABLE_SPAN);
+    let occupied = vec![vec![false; columns]; rows.len()];
     let mut placed: Vec<(usize, usize, usize, usize, &crate::preview::HtmlTableCell)> = Vec::new();
     let mut taken = occupied;
     for (row_index, row) in rows.iter().enumerate() {
@@ -859,7 +905,10 @@ fn render_html_table(
                 break;
             }
             let colspan = cell.colspan.min(columns.saturating_sub(col)).max(1);
-            let rowspan = cell.rowspan.max(1);
+            let rowspan = cell
+                .rowspan
+                .min(rows.len().saturating_sub(row_index))
+                .max(1);
             for r in row_index..row_index.saturating_add(rowspan) {
                 if let Some(row_taken) = taken.get_mut(r) {
                     if row_taken.len() < columns {
@@ -1104,8 +1153,15 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
         && let Some(resolver) = resolver
         && depth < MAX_EMBED_DEPTH
         && let Some(path) = resolver.resolve(target)
-        && let Some(text) = resolver.read(&path)
+        && ctx.embeds.enter(&format!(
+            "{path}#{}",
+            embed
+                .target
+                .split_once('#')
+                .map_or("", |(_, subpath)| subpath)
+        ))
     {
+        let text = resolver.read(&path).unwrap_or_default();
         let parsed = parse_markdown(&text);
         let mut blocks = parsed.blocks.clone();
         if let Some((_, subpath)) = embed.target.split_once('#') {
@@ -1117,6 +1173,14 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
                 blocks = section;
             }
         }
+        let content = render_blocks(
+            &blocks,
+            &RenderCtx {
+                folds: &parsed.folded_callouts,
+                ..ctx.deeper()
+            },
+        );
+        ctx.embeds.leave();
         return div()
             .w_full()
             .my(px(6.0))
@@ -1126,13 +1190,7 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
             .border_l(px(3.0))
             .border_color(theme.accent)
             .bg(theme.panel)
-            .child(render_blocks(
-                &blocks,
-                &RenderCtx {
-                    folds: &parsed.folded_callouts,
-                    ..ctx.deeper()
-                },
-            ))
+            .child(content)
             .into_any_element();
     }
 

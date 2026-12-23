@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -8,12 +9,13 @@ use super::parse::{
 };
 use super::render::block_section;
 use super::{
-    InlineSpan, ListItem, ListMarker, MarkdownBlock, TableAlignment, TaskState, parse_markdown,
+    EmbedResolver, InlineSpan, LinkHandler, ListItem, ListMarker, MarkdownBlock, TableAlignment,
+    TaskState, parse_markdown, render_markdown, render_parsed_markdown_with,
 };
 
 struct FixtureResolver;
 
-impl super::EmbedResolver for FixtureResolver {
+impl EmbedResolver for FixtureResolver {
     fn resolve(&self, _target: &str) -> Option<String> {
         Some("Note.md".to_owned())
     }
@@ -800,4 +802,76 @@ fn emphasis_and_backtick_edges_parse() {
         parse_inlines("\\*not italic\\*"),
         vec![InlineSpan::Text("*not italic*".to_owned())]
     );
+}
+
+#[test]
+fn hostile_nesting_is_cut_off_instead_of_overflowing_the_stack() {
+    let nested = |open: &str, close: &str, count: usize| {
+        format!("{}x{}\n", open.repeat(count), close.repeat(count))
+    };
+    let handler: LinkHandler = Rc::new(|_, _| {});
+    let theme = Theme::default();
+    let tags: String = (0..2_000).map(|n| format!("<x{n}>")).collect();
+    let closers: String = (0..2_000).rev().map(|n| format!("</x{n}>")).collect();
+    for source in [
+        nested("<div>", "</div>", 5_000),
+        nested("<details>", "</details>", 5_000),
+        nested("<b>", "</b>", 5_000),
+        format!("{tags}x{closers}"),
+        format!("{} [!note] deep\n", ">".repeat(20_000)),
+        "<table><tr><td colspan=\"1000000000000\" rowspan=\"1000000000000\">x</td></tr></table>"
+            .to_owned(),
+    ] {
+        let _element = render_markdown(&source, &theme, &handler);
+    }
+}
+
+#[test]
+fn indented_html_blocks_keep_their_text() {
+    for source in ["  <p>hello</p>", "   <div>hello</div>"] {
+        let parsed = parse_markdown(source);
+        assert!(
+            parsed.blocks().iter().any(|block| matches!(
+                block,
+                MarkdownBlock::HtmlBlock { blocks }
+                    if blocks.iter().any(|block| matches!(
+                        block,
+                        MarkdownBlock::Paragraph { inlines }
+                            if inlines == &[InlineSpan::Text("hello".to_owned())]
+                    ))
+            )),
+            "{source}: {parsed:?}"
+        );
+    }
+}
+
+/// Every note embeds itself and its neighbours many times.
+#[derive(Default)]
+struct TangledVault {
+    reads: Cell<usize>,
+}
+
+impl EmbedResolver for TangledVault {
+    fn resolve(&self, target: &str) -> Option<String> {
+        Some(target.to_owned())
+    }
+
+    fn read(&self, _path: &str) -> Option<String> {
+        self.reads.set(self.reads.get() + 1);
+        Some("![[a]]\n\n![[b]]\n\n![[c]]\n\n![[d]]\n\n".repeat(20))
+    }
+
+    fn absolute(&self, _path: &str) -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
+#[test]
+fn embeds_that_include_each_other_stop() {
+    let handler: LinkHandler = Rc::new(|_, _| {});
+    let theme = Theme::default();
+    let vault = TangledVault::default();
+    let parsed = parse_markdown(&"![[a]]\n\n".repeat(50));
+    let _element = render_parsed_markdown_with(&parsed, &theme, 16.0, &handler, &vault);
+    assert_eq!(vault.reads.get(), 200);
 }

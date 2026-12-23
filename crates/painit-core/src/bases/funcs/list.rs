@@ -44,7 +44,7 @@ use std::cmp::Ordering;
 
 use indexmap::IndexMap;
 
-use crate::bases::eval::{EvalResult, Evaluator, Scope};
+use crate::bases::eval::{EvalError, EvalResult, Evaluator, Scope};
 use crate::bases::expr::Expr;
 use crate::bases::value::{DateValue, Type, Value, loose_eq};
 
@@ -140,6 +140,9 @@ pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) 
                 return Err(too_many(name));
             }
             let parts: Vec<String> = items.iter().map(|v| v.to_string()).collect();
+            if parts.len().saturating_mul(sep.len()) > super::text::MAX_REPEAT_BYTES {
+                return Err(EvalError::new("The joined text is too long"));
+            }
             Ok(Value::Str(parts.join(&sep)))
         }
         // `map(value: Any)` answers one element per element, in order.
@@ -247,14 +250,13 @@ pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) 
         }
         // `sort()` — "Sorts list elements from smallest to largest."
         // `[3,1,2].sort()` is `1,2,3`. What a mixed list orders by is
-        // **unprobed**: two numbers compare as numbers here and anything else
-        // compares as its rendered text, which is the only total order the
-        // observations leave room for. The sort is stable; whether Obsidian's
+        // **unprobed**: values group by kind and compare within it, the same
+        // order a view's `sort` uses. The sort is stable; whether Obsidian's
         // is, is unprobed.
         "sort" => {
             arity(name, args, 0, 0)?;
             let mut out = items;
-            out.sort_by(sort_order);
+            out.sort_by(crate::bases::value::sort_order);
             Ok(Value::List(out))
         }
         // The population standard deviation, not the sample one:
@@ -438,15 +440,6 @@ fn flatten(items: &[Value], out: &mut Vec<Value>) {
             Some(inner) => flatten(&inner, out),
             None => out.push(item.clone()),
         }
-    }
-}
-
-/// `sort()`'s comparator: numbers as numbers, everything else as its rendered
-/// text. See the note on `sort` — the mixed case is unprobed.
-fn sort_order(a: &Value, b: &Value) -> Ordering {
-    match (a, b) {
-        (Value::Number(x), Value::Number(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
-        _ => a.to_string().cmp(&b.to_string()),
     }
 }
 

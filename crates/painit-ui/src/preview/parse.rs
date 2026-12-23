@@ -34,7 +34,18 @@ struct Footnotes {
     definitions: Vec<(String, Vec<String>, usize)>,
     numbers: Vec<(String, usize)>,
     callouts: usize,
+    /// Containers around the text being parsed; see [`MAX_NESTING`].
+    nesting: usize,
 }
+
+/// How deep HTML and callouts may nest. Parsing and rendering both recurse
+/// once per level, so markup past this depth stays as literal text instead of
+/// overflowing the stack.
+const MAX_NESTING: usize = 32;
+
+/// The largest `colspan` or `rowspan` a cell may ask for, which is the limit
+/// HTML itself sets on `colspan`.
+pub(super) const MAX_TABLE_SPAN: usize = 1_000;
 
 impl Footnotes {
     fn number_for(&mut self, label: &str) -> usize {
@@ -44,6 +55,10 @@ impl Footnotes {
         let number = self.numbers.len().saturating_add(1);
         self.numbers.push((label.to_owned(), number));
         number
+    }
+
+    const fn at_nesting_limit(&self) -> bool {
+        self.nesting >= MAX_NESTING
     }
 
     const fn next_callout(&mut self) -> usize {
@@ -328,6 +343,9 @@ fn parse_html_inline(text: &str, footnotes: &mut Footnotes) -> Option<(Vec<Inlin
     if self_closing {
         return Some((Vec::new(), len));
     }
+    if footnotes.at_nesting_limit() {
+        return None;
+    }
     let rest = text.get(len..)?;
     let lower = rest.to_ascii_lowercase();
     let closer = format!("</{name}");
@@ -336,7 +354,9 @@ fn parse_html_inline(text: &str, footnotes: &mut Footnotes) -> Option<(Vec<Inlin
     let close_end = close_tail.find('>')?;
     let close_len = closer.len() + close_end + 1;
     let inner = rest.get(..close_at)?;
+    footnotes.nesting = footnotes.nesting.saturating_add(1);
     let children = parse_inlines_ctx(inner, footnotes);
+    footnotes.nesting = footnotes.nesting.saturating_sub(1);
     let style = html_tag_style(&name, &attrs);
     let total = len + close_at + close_len;
     if style.is_empty() {
@@ -390,16 +410,25 @@ fn parse_html_blocks(
     footnotes: &mut Footnotes,
     line_base: usize,
 ) -> Option<(Vec<MarkdownBlock>, usize)> {
-    let line = lines.get(index)?.trim_start();
+    if footnotes.at_nesting_limit() {
+        return None;
+    }
+    let raw = lines.get(index)?;
+    let line = raw.trim_start();
     if !line.starts_with('<') {
         return None;
     }
-    let (name, closing, _self_closing, attrs, len) = parse_html_tag(line)?;
+    let (name, closing, _self_closing, attrs, tag_len) = parse_html_tag(line)?;
     if closing {
         return None;
     }
+    // The collected block starts with the untrimmed line.
+    let len = tag_len.saturating_add(raw.len().saturating_sub(line.len()));
     match name.as_str() {
-        "hr" if line.get(len..).is_some_and(|rest| rest.trim().is_empty()) => {
+        "hr" if line
+            .get(tag_len..)
+            .is_some_and(|rest| rest.trim().is_empty()) =>
+        {
             Some((vec![MarkdownBlock::HorizontalRule], 1))
         }
         "details" => {
@@ -425,7 +454,8 @@ fn parse_html_blocks(
                 (Vec::new(), inner.to_owned())
             };
             let body_lines: Vec<String> = body.split('\n').map(ToOwned::to_owned).collect();
-            let blocks = parse_blocks(&body_lines, footnotes, line_base.saturating_add(index));
+            let blocks =
+                parse_nested_blocks(&body_lines, footnotes, line_base.saturating_add(index));
             Some((
                 vec![MarkdownBlock::Details {
                     open,
@@ -473,7 +503,8 @@ fn parse_html_blocks(
             let (html, consumed) = collect_html_block(lines, index, &closing_tag)?;
             let inner = html_inner_after_open(&html, len, &closing_tag)?;
             let body_lines: Vec<String> = inner.split('\n').map(ToOwned::to_owned).collect();
-            let blocks = parse_blocks(&body_lines, footnotes, line_base.saturating_add(index));
+            let blocks =
+                parse_nested_blocks(&body_lines, footnotes, line_base.saturating_add(index));
             Some((vec![MarkdownBlock::HtmlBlock { blocks }], consumed))
         }
         name if name.len() == 2
@@ -584,7 +615,7 @@ fn html_span(attrs: &str, name: &str) -> usize {
     html_attr(attrs, name)
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(1)
-        .max(1)
+        .clamp(1, MAX_TABLE_SPAN)
 }
 
 fn html_cell_alignment(attrs: &str) -> TableAlignment {
@@ -610,6 +641,17 @@ fn html_cell_alignment(attrs: &str) -> TableAlignment {
     } else {
         TableAlignment::None
     }
+}
+
+fn parse_nested_blocks(
+    lines: &[String],
+    footnotes: &mut Footnotes,
+    line_base: usize,
+) -> Vec<MarkdownBlock> {
+    footnotes.nesting = footnotes.nesting.saturating_add(1);
+    let blocks = parse_blocks(lines, footnotes, line_base);
+    footnotes.nesting = footnotes.nesting.saturating_sub(1);
+    blocks
 }
 
 #[allow(
@@ -715,9 +757,10 @@ fn parse_blocks(
                 quote_lines.push(next);
                 index = index.saturating_add(1);
             }
-            if let Some((type_name, fold, title)) = quote_lines
-                .first()
-                .and_then(|line| parse_callout_header(line.trim_start().trim_start_matches('>')))
+            if !footnotes.at_nesting_limit()
+                && let Some((type_name, fold, title)) = quote_lines.first().and_then(|line| {
+                    parse_callout_header(line.trim_start().trim_start_matches('>'))
+                })
             {
                 let body: Vec<String> = quote_lines
                     .iter()
@@ -725,7 +768,7 @@ fn parse_blocks(
                     .map(|line| strip_quote_prefix(line).to_owned())
                     .collect();
                 let index = footnotes.next_callout();
-                let children = parse_blocks(
+                let children = parse_nested_blocks(
                     &body,
                     footnotes,
                     line_base.saturating_add(quote_start).saturating_add(1),

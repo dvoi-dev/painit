@@ -392,6 +392,23 @@ pub fn should_move_caret_on_context_click(selection: Range<usize>, click_offset:
     selection.is_empty() || !(selection.start..=selection.end).contains(&click_offset)
 }
 
+/// Marks clipboard text painit wrote itself. Only painit's own process can read
+/// it back, which tells a paste that there are no other formats to look for.
+const OWN_CLIPBOARD_MARK: &str = "painit";
+
+fn own_clipboard_item(text: String) -> gpui::ClipboardItem {
+    gpui::ClipboardItem::new_string_with_metadata(text, OWN_CLIPBOARD_MARK.to_owned())
+}
+
+/// What GPUI itself returned for a paste.
+#[derive(Debug, Default)]
+struct PasteSource {
+    paths: Vec<std::path::PathBuf>,
+    /// Extension and bytes of a copied picture.
+    image: Option<(String, Vec<u8>)>,
+    text: Option<String>,
+}
+
 /// The text a paste should insert.
 ///
 /// In multi-line Smart mode a single-line `http://` or `https://` URL pasted
@@ -485,6 +502,9 @@ pub struct TextArea {
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
     generation: u64,
+    /// Counts loads that replaced the text, so a finished background read can
+    /// tell whether it still belongs to the note on screen.
+    loads: u64,
     scroll_handle: gpui::ScrollHandle,
     vim: Option<painit_core::text::Vim>,
     chrome: EditorChrome,
@@ -556,6 +576,7 @@ impl TextArea {
             last_bounds: None,
             is_selecting: false,
             generation: 0,
+            loads: 0,
             scroll_handle: gpui::ScrollHandle::new(),
             vim: None,
             chrome: EditorChrome {
@@ -658,6 +679,9 @@ impl TextArea {
     ) {
         self.generation = generation;
         let text = content.into();
+        if text != self.buffer.content() {
+            self.loads = self.loads.wrapping_add(1);
+        }
         self.buffer.load_content(&text);
         if let Some(vim) = &mut self.vim {
             vim.reset();
@@ -1765,7 +1789,7 @@ impl TextArea {
         };
         let outcome = vim.key(&mut self.buffer.core, key, &mut host);
         if let Some(text) = host.write {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            cx.write_to_clipboard(own_clipboard_item(text));
         }
         if outcome.handled {
             if let Some(view) = outcome.view {
@@ -2681,12 +2705,12 @@ impl TextArea {
                     joined.push_str(selected);
                 }
             }
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(joined));
+            cx.write_to_clipboard(own_clipboard_item(joined));
             return;
         }
         let range = self.selection_range();
         if let Some(selected) = self.buffer.content().get(range) {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected.to_owned()));
+            cx.write_to_clipboard(own_clipboard_item(selected.to_owned()));
         }
     }
 
@@ -2709,44 +2733,74 @@ impl TextArea {
             .get(range.clone())
             .map(ToOwned::to_owned)
         {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected));
+            cx.write_to_clipboard(own_clipboard_item(selected));
             self.replace_range(range, "", cx);
         }
     }
 
     /// Inserts clipboard text according to `mode`.
+    ///
+    /// Formats GPUI does not expose come from a desktop tool, which asks the
+    /// program that owns the clipboard for them. That program can be slow, or
+    /// painit itself, so the read runs in the background: waiting for it here
+    /// would stop the event loop that has to answer.
     pub fn paste_clipboard(&mut self, mode: PasteMode, cx: &mut Context<Self>) {
-        let mut paths = Vec::new();
-        let mut image = None;
-        let toolkit_text = if let Some(item) = cx.read_from_clipboard() {
+        let mut source = PasteSource::default();
+        let mut copied_here = false;
+        if let Some(item) = cx.read_from_clipboard() {
             for entry in item.entries() {
                 match entry {
                     gpui::ClipboardEntry::ExternalPaths(files) => {
-                        paths.extend(files.paths().iter().cloned());
+                        source.paths.extend(files.paths().iter().cloned());
                     }
-                    gpui::ClipboardEntry::Image(file) if image.is_none() => {
-                        image = Some((file.format.extension().to_owned(), file.bytes.clone()));
+                    gpui::ClipboardEntry::Image(file) if source.image.is_none() => {
+                        source.image =
+                            Some((file.format.extension().to_owned(), file.bytes.clone()));
                     }
                     gpui::ClipboardEntry::String(_) | gpui::ClipboardEntry::Image(_) => {}
                 }
             }
-            item.text()
-        } else {
-            None
-        };
-        let multi_line = self.buffer.mode == InputMode::MultiLine;
-        let wants_native = multi_line
-            && (paths.is_empty()
-                || toolkit_text.is_none()
+            source.text = item.text();
+            copied_here = item
+                .metadata()
+                .is_some_and(|metadata| metadata == OWN_CLIPBOARD_MARK);
+        }
+        let wants_native = self.buffer.mode == InputMode::MultiLine
+            && !copied_here
+            && (source.paths.is_empty()
+                || source.text.is_none()
                 || (mode == PasteMode::Smart && self.auto_convert_html));
-        let native = if wants_native {
-            self.clipboard_reader
-                .as_ref()
-                .map(|reader| reader())
-                .unwrap_or_default()
-        } else {
-            crate::backend::NativeClipboard::default()
+        let Some(reader) = self.clipboard_reader.clone().filter(|_| wants_native) else {
+            self.finish_paste(mode, source, crate::backend::NativeClipboard::default(), cx);
+            return;
         };
+        let loads = self.loads;
+        let read = cx.background_executor().spawn(async move { reader() });
+        cx.spawn(async move |this, cx| {
+            let native = read.await;
+            let _ = this.update(cx, |this, cx| {
+                // Another note opened in the meantime: this is not its paste.
+                if this.loads == loads {
+                    this.finish_paste(mode, source, native, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn finish_paste(
+        &mut self,
+        mode: PasteMode,
+        source: PasteSource,
+        native: crate::backend::NativeClipboard,
+        cx: &mut Context<Self>,
+    ) {
+        let PasteSource {
+            mut paths,
+            image,
+            text: toolkit_text,
+        } = source;
+        let multi_line = self.buffer.mode == InputMode::MultiLine;
         if paths.is_empty() {
             paths = native.files;
         }

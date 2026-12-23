@@ -12,6 +12,7 @@
 //! - **Comparison against null is three-valued.** `nosuchprop > 1` is null,
 //!   not false, while `nosuchprop == null` is true.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use crate::bases::context::Context;
@@ -48,6 +49,18 @@ pub type EvalResult = Result<Value, EvalError>;
 /// calls it a cycle. Obsidian's own behaviour here is unprobed.
 const MAX_FORMULA_DEPTH: usize = 32;
 
+/// How much work one row's statement may do before it is refused, in rough
+/// units of one byte produced. Formulas that each use another one twice, or
+/// text that keeps doubling, would otherwise never finish.
+const MAX_WORK: usize = 64 * 1024 * 1024;
+
+/// How deep the tree walk may recurse, across every formula a statement
+/// refers to. This bounds the stack, which the formula limit alone does not.
+const MAX_EVAL_DEPTH: usize = 100;
+
+/// What evaluating one node costs on top of the size of its value.
+const NODE_WORK: usize = 64;
+
 /// One frame of the magic idents `filter`, `map`, `reduce` and a summary bind.
 /// There is no lambda in the language: the argument is an ordinary expression
 /// evaluated once per element with these names in scope.
@@ -68,6 +81,10 @@ pub struct Evaluator<'a> {
     pub(crate) ctx: &'a dyn Context,
     scopes: Vec<Scope>,
     depth: usize,
+    level: usize,
+    work: usize,
+    /// Formulas already evaluated for this row outside any `map` or `filter`.
+    formulas: HashMap<String, Value>,
 }
 
 impl fmt::Debug for Evaluator<'_> {
@@ -106,6 +123,9 @@ impl<'a> Evaluator<'a> {
             ctx,
             scopes: Vec::new(),
             depth: 0,
+            level: 0,
+            work: 0,
+            formulas: HashMap::new(),
         }
     }
 
@@ -114,6 +134,32 @@ impl<'a> Evaluator<'a> {
     }
 
     pub fn eval(&mut self, expr: &Expr) -> EvalResult {
+        if self.level >= MAX_EVAL_DEPTH {
+            return Err(EvalError::new("This formula is nested too deeply"));
+        }
+        self.level += 1;
+        let value = self.eval_node(expr);
+        self.level -= 1;
+        let value = value?;
+        self.charge(&value)?;
+        Ok(value)
+    }
+
+    /// Adds a produced value to the row's [`MAX_WORK`].
+    fn charge(&mut self, value: &Value) -> Result<(), EvalError> {
+        let size = match value {
+            Value::Str(text) => text.len(),
+            Value::List(items) => items.len().saturating_mul(NODE_WORK),
+            _ => 0,
+        };
+        self.work = self.work.saturating_add(size).saturating_add(NODE_WORK);
+        if self.work > MAX_WORK {
+            return Err(EvalError::new("This formula takes too long to evaluate"));
+        }
+        Ok(())
+    }
+
+    fn eval_node(&mut self, expr: &Expr) -> EvalResult {
         match expr {
             Expr::Primitive(lit) => Ok(match lit {
                 Literal::Number(n) => Value::Number(*n),
@@ -136,7 +182,7 @@ impl<'a> Evaluator<'a> {
                 }))
             }
             Expr::Paren(inner) => self.eval(inner),
-            Expr::Binary { op, left, right } => self.binary(*op, left, right),
+            Expr::Binary { .. } => self.binary_chain(expr),
             Expr::Negate(inner) => match self.eval(inner)? {
                 Value::Null => Ok(Value::Null),
                 Value::Number(n) => Ok(Value::Number(-n)),
@@ -249,24 +295,49 @@ impl<'a> Evaluator<'a> {
                 "Cannot find \"{name}\" on type Formulas"
             )));
         }
+        // Inside `map` and friends a formula can see `value`, so only a
+        // result from outside every scope is the same each time.
+        let reusable = self.scopes.is_empty();
+        let key = name.to_ascii_lowercase();
+        if reusable && let Some(known) = self.formulas.get(&key) {
+            return Ok(known.clone());
+        }
         self.depth += 1;
         let out = self.eval(&crate::bases::expr::parse_node(&source));
         self.depth -= 1;
+        if reusable && let Ok(value) = &out {
+            self.formulas.insert(key, value.clone());
+        }
         out
     }
 
-    fn binary(&mut self, op: BinaryOp, left: &Expr, right: &Expr) -> EvalResult {
+    /// Evaluates `a + b + c`, a tree that leans left, without recursing once
+    /// per operator.
+    fn binary_chain(&mut self, expr: &Expr) -> EvalResult {
+        let mut pending = Vec::new();
+        let mut first = expr;
+        while let Expr::Binary { op, left, right } = first {
+            pending.push((*op, right.as_ref()));
+            first = left;
+        }
+        let mut result = self.eval(first)?;
+        while let Some((op, right)) = pending.pop() {
+            result = self.binary(op, result, right)?;
+            self.charge(&result)?;
+        }
+        Ok(result)
+    }
+
+    fn binary(&mut self, op: BinaryOp, l: Value, right: &Expr) -> EvalResult {
         // `&&` and `||` coerce through truthiness and answer a Boolean.
         match op {
             BinaryOp::And => {
-                let l = self.eval(left)?;
                 if !l.is_truthy() {
                     return Ok(Value::Bool(false));
                 }
                 return Ok(Value::Bool(self.eval(right)?.is_truthy()));
             }
             BinaryOp::Or => {
-                let l = self.eval(left)?;
                 if l.is_truthy() {
                     return Ok(Value::Bool(true));
                 }
@@ -274,7 +345,6 @@ impl<'a> Evaluator<'a> {
             }
             _ => {}
         }
-        let l = self.eval(left)?;
         let r = self.eval(right)?;
         match op {
             BinaryOp::Eq => Ok(Value::Bool(loose_eq(&l, &r))),
