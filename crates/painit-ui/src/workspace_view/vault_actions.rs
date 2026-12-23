@@ -64,6 +64,55 @@ impl WorkspaceView {
             self.pending_focus = Some(FocusTarget::Search);
             cx.notify();
         }
+        if let Some(edit) = request.edit {
+            if self.block_for_overlay(cx) {
+                self.status = format!(
+                    "A link asked to change {}; close this dialog and open it again",
+                    edit.note.as_str()
+                );
+                return;
+            }
+            self.pending_focus = Some(FocusTarget::Workspace);
+            self.overlay = Overlay::ConfirmLinkEdit(edit);
+            cx.notify();
+        }
+    }
+
+    /// Applies a link's change after the user agreed to it. The old text goes
+    /// into file recovery first.
+    pub(super) fn apply_link_edit(
+        &mut self,
+        edit: &crate::startup::LinkEdit,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlay = Overlay::None;
+        self.pending_focus = Some(self.note_focus_target());
+        let note = NoteId::from_path(&edit.note);
+        self.editor.update(cx, TextArea::commit_preedit);
+        self.sync_active_editor_draft(cx);
+        self.session.ensure_draft(&note);
+        let replaced = self
+            .session
+            .snapshot_before_replacing(&note)
+            .map_err(|error| error.to_string())
+            .and_then(|()| {
+                self.session
+                    .note_content(&note)
+                    .map(|current| edit.applied_to(current))
+                    .ok_or_else(|| format!("{} could not be read", edit.note.as_str()))
+            });
+        match replaced {
+            Ok(text) => {
+                let _modified = self.session.set_note_content(&note, text);
+                self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+                self.sync_popouts_from_session(cx);
+                if self.save_note_draft(&note, super::autosave::SaveTrigger::Requested, cx) {
+                    self.status = format!("Changed {}", edit.note.as_str());
+                }
+            }
+            Err(error) => self.status = format!("Could not change the note: {error}"),
+        }
+        cx.notify();
     }
 
     /// Opens a vault-relative note path, or a note name the index resolves.

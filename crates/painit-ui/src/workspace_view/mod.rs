@@ -826,6 +826,8 @@ enum Overlay {
     ConfirmDelete(NoteId),
     ConfirmDeleteFolder(String),
     ConfirmReplaceAll(ReplaceAllRequest),
+    /// A link from outside the app wants to change an existing note.
+    ConfirmLinkEdit(crate::startup::LinkEdit),
     Recovery,
     Git,
     Slides,
