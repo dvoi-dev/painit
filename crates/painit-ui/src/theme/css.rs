@@ -105,10 +105,11 @@ fn classify_compound(part: &str) -> Option<(Scope, Themes, (u8, u8, u8))> {
     let mut elements = 0u8;
     let mut rest = part;
     while !rest.is_empty() {
-        let end = rest[1..]
-            .find(['.', ':'])
-            .map(|i| i + 1)
-            .unwrap_or(rest.len());
+        let end = rest
+            .char_indices()
+            .skip(1)
+            .find(|(_, c)| matches!(c, '.' | ':'))
+            .map_or(rest.len(), |(i, _)| i);
         let token = &rest[..end];
         rest = &rest[end..];
         match token {
@@ -216,7 +217,8 @@ enum Block {
 /// Every custom-property declaration under a selector the loader reads,
 /// numbered from `first_order`.
 pub fn scan(css: &str, first_order: usize) -> Vec<Declaration> {
-    let css = strip_comments(css);
+    // A byte-order mark is not part of the first selector.
+    let css = strip_comments(css.strip_prefix('\u{feff}').unwrap_or(css));
     let mut out = Vec::new();
     let mut stack: Vec<Block> = Vec::new();
     let mut buf = String::new();
@@ -610,5 +612,15 @@ mod tests {
         // app declares it on `body` too, and the theme's comes later.
         assert_eq!(color(&t, "--nav-item-color"), "#ff8800");
         assert_eq!(color(&t, "--mine"), "#ff8800");
+    }
+
+    #[test]
+    fn a_byte_order_mark_and_unicode_selectors_are_read() {
+        let mut c = Cascade::new();
+        assert_eq!(c.add_css("\u{feff}body { --a: 1px }"), 1);
+        assert_eq!(
+            c.add_css("é { --a: 2px } .é.ü { --a: 3px } \u{feff}{ --b: 1 }"),
+            0
+        );
     }
 }

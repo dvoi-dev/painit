@@ -27,7 +27,7 @@
 //! renders unresolved embeds as labelled placeholders, so callers that have
 //! no vault still get a stable reading view.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;

@@ -45,7 +45,7 @@ use super::{not_enough, too_many, type_error, unknown_function, want_number, wan
 
 /// The longest string `repeat()` will build. A memory guard with no counterpart
 /// in Obsidian, which builds the string until V8 refuses; `unprobed`.
-const MAX_REPEAT_BYTES: usize = 1 << 20;
+pub(super) const MAX_REPEAT_BYTES: usize = 1 << 20;
 
 pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) -> EvalResult {
     let lower = name.to_ascii_lowercase();
@@ -144,12 +144,24 @@ pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) 
             let pattern = want_pattern(name, "pattern", &vals[0])?;
             let replacement = want_string(name, "replacement", &vals[1])?;
             at_most(name, args, 2)?;
+            let fits = |matches: usize| {
+                matches
+                    .checked_mul(replacement.len())
+                    .is_some_and(|added| added <= MAX_REPEAT_BYTES)
+            };
+            let too_long = || EvalError::new("The replaced text is too long");
             Ok(Value::Str(match pattern {
                 Pattern::Regexp(re) => match compile(re) {
-                    Some(r) => r.replace_all(text, NoExpand(&replacement)).into_owned(),
+                    Some(r) if fits(r.find_iter(text).count()) => {
+                        r.replace_all(text, NoExpand(&replacement)).into_owned()
+                    }
+                    Some(_) => return Err(too_long()),
                     None => text.to_string(),
                 },
-                Pattern::Text(p) => text.replace(p.as_str(), &replacement),
+                Pattern::Text(p) if fits(text.matches(p.as_str()).count()) => {
+                    text.replace(p.as_str(), &replacement)
+                }
+                Pattern::Text(_) => return Err(too_long()),
             }))
         }
 

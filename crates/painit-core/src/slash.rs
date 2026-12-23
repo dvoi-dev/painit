@@ -320,20 +320,57 @@ pub fn apply(
             block_plan(&removed, &line_starts, caret_removed, BlockInsert::Footnote)
         }
     };
-    let shift = end.saturating_sub(start);
-    let map = |position: usize| {
-        if position < start {
-            position
-        } else {
-            position.saturating_add(shift)
-        }
-    };
-    let mut edits: Vec<(Range<usize>, String)> = plan_edits
+    let edits = replacement_edit(text, &apply_plan(&removed, plan_edits))
         .into_iter()
-        .map(|(range, replacement)| (map(range.start)..map(range.end), replacement))
         .collect();
-    edits.push((start..end, String::new()));
     Applied { edits, selection }
+}
+
+/// The text `plan` leaves behind. `plan` is in `text` coordinates and its
+/// ranges do not overlap.
+fn apply_plan(text: &str, mut plan: Vec<(Range<usize>, String)>) -> String {
+    plan.sort_by_key(|(range, _)| (range.start, range.end));
+    let mut result = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for (range, replacement) in plan {
+        result.push_str(text.get(cursor..range.start).unwrap_or_default());
+        result.push_str(&replacement);
+        cursor = range.end.max(cursor);
+    }
+    result.push_str(text.get(cursor..).unwrap_or_default());
+    result
+}
+
+/// The one edit that turns `before` into `after`, or `None` when they match.
+///
+/// Removing the typed command and inserting its block can touch the same
+/// bytes, so they are written as a single replacement rather than as edits
+/// that would overlap.
+fn replacement_edit(before: &str, after: &str) -> Option<(Range<usize>, String)> {
+    if before == after {
+        return None;
+    }
+    let prefix: usize = before
+        .chars()
+        .zip(after.chars())
+        .take_while(|(left, right)| left == right)
+        .map(|(shared, _)| shared.len_utf8())
+        .sum();
+    let old = before.get(prefix..).unwrap_or_default();
+    let new = after.get(prefix..).unwrap_or_default();
+    let suffix: usize = old
+        .chars()
+        .rev()
+        .zip(new.chars().rev())
+        .take_while(|(left, right)| left == right)
+        .map(|(shared, _)| shared.len_utf8())
+        .sum();
+    let old_end = before.len().saturating_sub(suffix);
+    let new_end = new.len().saturating_sub(suffix);
+    Some((
+        prefix..old_end,
+        new.get(..new_end).unwrap_or_default().to_owned(),
+    ))
 }
 
 fn block_plan(
@@ -577,5 +614,23 @@ mod tests {
         assert_eq!(buffer.text(), "2026-12-17");
         assert!(buffer.undo());
         assert_eq!(buffer.text(), "/date");
+    }
+
+    #[test]
+    fn block_commands_after_text_keep_the_line_and_the_next_one() {
+        for command in Command::ALL {
+            let source = "say /x\nnext line\n";
+            let (text, _) = run(source, 6, command, "payload");
+            assert!(text.contains("say"), "{command:?}: {text:?}");
+            assert!(text.contains("next line"), "{command:?}: {text:?}");
+            assert!(!text.contains("/x"), "{command:?}: {text:?}");
+
+            let (text, _) = run("- /x\nnext line\n", 4, command, "payload");
+            assert!(text.contains("next line"), "{command:?}: {text:?}");
+        }
+        // The last line of a note, where there is no text to run into.
+        let (text, _) = run("héllo /code", 12, Command::CodeBlock, "");
+        assert!(text.contains("héllo"), "{text:?}");
+        assert!(text.contains("```"), "{text:?}");
     }
 }

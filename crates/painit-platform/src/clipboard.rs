@@ -7,8 +7,11 @@
 //! work. A missing tool or an unavailable selection format is simply `None`,
 //! never an error the paste path has to handle.
 
+use std::io::Read as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use painit_core::paste::{decode_text, uri_list_paths};
 
@@ -79,20 +82,44 @@ fn command(tool: Tool, format: ClipboardFormat) -> Command {
     }
 }
 
+/// How long the clipboard owner may take to hand over one format. A tool waits
+/// for that program forever, and a frozen one must not hold up a paste.
+const READ_TIMEOUT: Duration = Duration::from_secs(2);
+
 fn read_bytes(format: ClipboardFormat) -> Option<Vec<u8>> {
-    for tool in preferred_tools() {
-        let Ok(output) = command(tool, format)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-        else {
-            continue;
-        };
-        if output.status.success() && !output.stdout.is_empty() {
-            return Some(output.stdout);
-        }
+    let deadline = Instant::now() + READ_TIMEOUT;
+    preferred_tools()
+        .into_iter()
+        .find_map(|tool| output_before(command(tool, format), deadline))
+}
+
+/// Runs `command` and returns what it wrote, or `None` when it cannot start,
+/// fails, or is still running at `deadline`. A late command is killed.
+fn output_before(mut command: Command, deadline: Instant) -> Option<Vec<u8>> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = stdout.read_to_end(&mut bytes).map(|_| bytes);
+        let _ = sender.send(read);
+    });
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let bytes = receiver
+        .recv_timeout(remaining)
+        .ok()
+        .and_then(std::io::Result::ok);
+    if bytes.is_none() {
+        let _ = child.kill();
     }
-    None
+    // Reaps the tool either way, so no zombie is left behind.
+    let status = child.wait().ok()?;
+    bytes.filter(|bytes| status.success() && !bytes.is_empty())
 }
 
 /// Reads rich HTML from the system clipboard, decoded from the bytes the
@@ -145,7 +172,30 @@ fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClipboardFormat, parse_uri_list};
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    use super::{ClipboardFormat, output_before, parse_uri_list};
+
+    #[cfg(unix)]
+    #[test]
+    fn a_clipboard_owner_that_never_answers_does_not_block_the_read() {
+        let mut stuck = Command::new("sleep");
+        stuck.arg("30");
+        let started = Instant::now();
+        assert_eq!(
+            output_before(stuck, started + Duration::from_millis(100)),
+            None
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        let mut quick = Command::new("echo");
+        quick.arg("text");
+        assert_eq!(
+            output_before(quick, Instant::now() + Duration::from_secs(10)).as_deref(),
+            Some(b"text\n".as_slice())
+        );
+    }
 
     #[test]
     fn formats_request_the_mime_types_desktops_use() {

@@ -253,3 +253,32 @@ fn rendering() {
     shows("true", "true");
     shows("null", "null");
 }
+
+/// Hostile bases must fail to evaluate, quickly and without using up memory or
+/// the stack.
+#[test]
+fn formulas_that_grow_without_bound_are_refused() {
+    let mut ctx = crate::bases::context::SimpleContext::default();
+    for n in 0..30 {
+        ctx.formulas.insert(
+            format!("sum{n}"),
+            format!("formula.sum{} + formula.sum{}", n + 1, n + 1),
+        );
+        ctx.formulas.insert(
+            format!("deep{n}"),
+            format!("{}formula.deep{}{}", "(".repeat(30), n + 1, ")".repeat(30)),
+        );
+    }
+    ctx.formulas.insert("sum30".into(), "\"0123456789\"".into());
+    ctx.formulas.insert("deep30".into(), "1".into());
+    assert!(crate::bases::eval_str("formula.sum0", &ctx).is_err());
+    assert!(crate::bases::eval_str("formula.deep0", &ctx).is_err());
+    let chain = format!("1{}", " + 1".repeat(400));
+    assert_eq!(
+        crate::bases::eval_str(&chain, &ctx).unwrap(),
+        crate::bases::Value::Number(401.0)
+    );
+    assert!(crate::bases::eval_str("formula.sum28", &ctx).is_ok());
+    let replace = "\"a\".repeat(1000000).replace(\"a\", \"a\".repeat(1000000))";
+    assert!(crate::bases::eval_str(replace, &ctx).is_err());
+}

@@ -1126,6 +1126,7 @@ pub fn parse_search(input: &str) -> SearchExpr {
     let mut parser = QueryParser {
         chars: input.chars().collect(),
         pos: 0,
+        nesting: 0,
     };
     let first = parser.or(None);
     parser.skip_ws();
@@ -1191,9 +1192,14 @@ fn simplify_expr(expr: SearchExpr) -> SearchExpr {
     }
 }
 
+/// How deep groups, negations and scopes may nest in a query. Parsing and
+/// matching both recurse once per level.
+const MAX_QUERY_NESTING: usize = 64;
+
 struct QueryParser {
     chars: Vec<char>,
     pos: usize,
+    nesting: usize,
 }
 
 impl QueryParser {
@@ -1294,6 +1300,18 @@ impl QueryParser {
     }
 
     fn unary(&mut self, close: Option<char>) -> Option<SearchExpr> {
+        if self.nesting >= MAX_QUERY_NESTING {
+            // Nothing past this depth can be meant: drop the rest of the query.
+            self.pos = self.chars.len();
+            return None;
+        }
+        self.nesting = self.nesting.saturating_add(1);
+        let term = self.unary_term(close);
+        self.nesting = self.nesting.saturating_sub(1);
+        term
+    }
+
+    fn unary_term(&mut self, close: Option<char>) -> Option<SearchExpr> {
         if self.peek() == Some('-') {
             if self.nothing_follows(1, close) {
                 self.pos = self.pos.saturating_add(1);
@@ -3585,5 +3603,14 @@ mod replace_tests {
     fn unicode_folding_keeps_whole_character_ranges() {
         let ranges = find_literal("Grüße GEMÜSE", "grüße", CaseSensitivity::Insensitive);
         assert_eq!(ranges, vec![0.."Grüße".len()]);
+    }
+
+    #[test]
+    fn deeply_nested_queries_parse_without_overflowing_the_stack() {
+        for unit in ["(", "-", "file:", "-(", "[a:"] {
+            let parsed = super::parse_search(&unit.repeat(100_000));
+            let _ = parsed.is_empty();
+        }
+        assert!(!super::parse_search("((((needle))))").is_empty());
     }
 }

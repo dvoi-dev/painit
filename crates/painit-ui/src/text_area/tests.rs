@@ -908,3 +908,69 @@ fn a_rendered_table_keeps_editing_state_for_its_active_cell(cx: &mut gpui::TestA
         assert!(editor.rows.rows.iter().any(|row| row.widget.is_some()));
     });
 }
+
+fn paste_editor(
+    cx: &mut gpui::TestAppContext,
+    native: crate::backend::NativeClipboard,
+) -> (
+    gpui::Entity<TextArea>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use gpui::AppContext as _;
+
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = std::sync::Arc::clone(&reads);
+    let editor = cx.new(|cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content("start", cx);
+        editor.set_auto_convert_html(super::Toggle::On, cx);
+        editor.set_clipboard_reader(std::sync::Arc::new(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            native.clone()
+        }));
+        editor
+    });
+    (editor, reads)
+}
+
+/// Asking the desktop for painit's own copy would wait for painit to answer.
+#[gpui::test]
+fn pasting_painits_own_copy_never_asks_the_desktop(cx: &mut gpui::TestAppContext) {
+    let (editor, reads) = paste_editor(cx, crate::backend::NativeClipboard::default());
+    editor.update(cx, |editor, cx| {
+        editor.set_selection(0, 5, cx);
+        editor.copy_selection(cx);
+        editor.set_selection(5, 5, cx);
+        editor.paste_clipboard(PasteMode::Smart, cx);
+        assert_eq!(editor.content(), "startstart");
+    });
+    cx.run_until_parked();
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[gpui::test]
+fn another_programs_clipboard_is_read_in_the_background(cx: &mut gpui::TestAppContext) {
+    let html = crate::backend::NativeClipboard {
+        html: Some("<b>bold</b>".to_owned()),
+        ..Default::default()
+    };
+    let (editor, _reads) = paste_editor(cx, html);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("bold".to_owned()));
+    editor.update(cx, |editor, cx| {
+        editor.set_selection(5, 5, cx);
+        editor.paste_clipboard(PasteMode::Smart, cx);
+        assert_eq!(editor.content(), "start", "the event loop is not blocked");
+    });
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.content(), "start**bold**");
+    });
+
+    // A paste that finishes after another note opened is dropped.
+    editor.update(cx, |editor, cx| {
+        editor.paste_clipboard(PasteMode::Smart, cx);
+        editor.load_content("another note", cx);
+    });
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| assert_eq!(editor.content(), "another note"));
+}

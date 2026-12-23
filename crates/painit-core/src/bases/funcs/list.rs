@@ -44,7 +44,7 @@ use std::cmp::Ordering;
 
 use indexmap::IndexMap;
 
-use crate::bases::eval::{EvalResult, Evaluator, Scope};
+use crate::bases::eval::{EvalError, EvalResult, Evaluator, Scope};
 use crate::bases::expr::Expr;
 use crate::bases::value::{DateValue, Type, Value, loose_eq};
 
@@ -140,6 +140,9 @@ pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) 
                 return Err(too_many(name));
             }
             let parts: Vec<String> = items.iter().map(|v| v.to_string()).collect();
+            if parts.len().saturating_mul(sep.len()) > super::text::MAX_REPEAT_BYTES {
+                return Err(EvalError::new("The joined text is too long"));
+            }
             Ok(Value::Str(parts.join(&sep)))
         }
         // `map(value: Any)` answers one element per element, in order.

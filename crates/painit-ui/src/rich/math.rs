@@ -67,6 +67,13 @@ pub fn depth_px(formula: &Formula, em: Pixels) -> Pixels {
     em_unit(em, formula.depth)
 }
 
+/// Numbers the dashes that start within `total`. A formula sets its own width,
+/// so the count is bounded rather than drawing for as long as the note asks.
+fn dashes(total: Pixels, step: Pixels) -> impl Iterator<Item = u16> {
+    const MAX_DASHES: u16 = 2_000;
+    (0..MAX_DASHES).take_while(move |index| step > px(0.) && step * f32::from(*index) < total)
+}
+
 /// Paints `formula` with its baseline's left end at `baseline`, `em` pixels
 /// per em, in `color` where the formula names none.
 #[allow(
@@ -127,9 +134,9 @@ pub fn paint(
                 if *dashed {
                     let dash = em_unit(em, 0.12);
                     let gap = em_unit(em, 0.08);
-                    let mut from = px(0.);
                     let total = em_unit(em, *width);
-                    while from < total {
+                    for index in dashes(total, dash + gap) {
+                        let from = (dash + gap) * f32::from(index);
                         let to = (from + dash).min(total);
                         let mut p = at(*x, *y);
                         p.x += from;
@@ -137,7 +144,6 @@ pub fn paint(
                             Bounds::new(p, size(to - from, thickness)),
                             line_colour,
                         ));
-                        from = to + gap;
                     }
                 } else {
                     window.paint_quad(fill(
@@ -848,5 +854,12 @@ mod tests {
         assert_eq!(inline_overflow(&f, px(16.), px(15.), px(4.)), px(0.));
         let tall = typeset(r"\frac{a}{b}", FormulaStyle::Inline).unwrap();
         assert!(inline_overflow(&tall, px(16.), px(15.), px(4.)) > px(0.));
+    }
+
+    #[test]
+    fn a_dashed_line_draws_a_bounded_number_of_dashes() {
+        assert_eq!(dashes(px(10.), px(2.)).count(), 5);
+        assert_eq!(dashes(px(1e12), px(2.)).count(), 2_000);
+        assert_eq!(dashes(px(10.), px(0.)).count(), 0);
     }
 }

@@ -94,13 +94,38 @@ pub fn parse(src: &str) -> Expr {
     let mut p = Parser {
         s: src.as_bytes(),
         i: 0,
+        nesting: 0,
+        chain: 0,
     };
-    p.list()
+    let expr = p.list();
+    if p.nesting > MAX_NESTING || p.chain > MAX_CHAIN {
+        return Expr::Var(String::new(), None);
+    }
+    expr
 }
+
+/// How deep functions and parentheses may nest in one value. Parsing and
+/// resolving both recurse once per level.
+const MAX_NESTING: usize = 64;
+
+/// How many arithmetic operators one value may use: `a + b + c` is a tree as
+/// deep as it is long.
+const MAX_CHAIN: usize = 250;
+
+/// How long a chain of properties that each refer to the next may be.
+const MAX_REFERENCES: usize = 64;
+
+/// How many parts a resolved value may have. Properties that each use another
+/// one twice would otherwise double in size at every step.
+const MAX_PARTS: usize = 256;
 
 struct Parser<'a> {
     s: &'a [u8],
     i: usize,
+    /// Current depth. Going past [`MAX_NESTING`] ends the parse and leaves
+    /// this above the limit, which is how [`parse`] tells.
+    nesting: usize,
+    chain: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -153,6 +178,31 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Enters one nesting level. Past the limit the rest of the value is
+    /// skipped, so every open level returns at once.
+    fn descend(&mut self) -> bool {
+        self.nesting += 1;
+        if self.nesting > MAX_NESTING {
+            self.i = self.s.len();
+            return false;
+        }
+        true
+    }
+
+    fn ascend(&mut self) {
+        if self.nesting <= MAX_NESTING {
+            self.nesting -= 1;
+        }
+    }
+
+    /// Counts an arithmetic operator, giving up on the value past the limit.
+    fn link(&mut self) {
+        self.chain += 1;
+        if self.chain > MAX_CHAIN {
+            self.i = self.s.len();
+        }
+    }
+
     fn term(&mut self) -> Option<Expr> {
         self.ws();
         let c = self.peek()?;
@@ -191,7 +241,11 @@ impl<'a> Parser<'a> {
                 .to_string();
             if self.peek() == Some(b'(') {
                 self.i += 1;
+                if !self.descend() {
+                    return None;
+                }
                 let args = self.args(&name);
+                self.ascend();
                 self.ws();
                 if self.peek() == Some(b')') {
                     self.i += 1;
@@ -259,6 +313,7 @@ impl<'a> Parser<'a> {
                     // A sign glued to a number is the number's, not an operator,
                     // unless whitespace precedes it: `calc(258 - 3)` vs `-3`.
                     self.i += 1;
+                    self.link();
                     let rhs = self.product();
                     lhs = Expr::Func((op as char).to_string(), vec![lhs, rhs]);
                 }
@@ -274,6 +329,7 @@ impl<'a> Parser<'a> {
             match self.peek() {
                 Some(op @ (b'*' | b'/')) => {
                     self.i += 1;
+                    self.link();
                     let rhs = self.atom();
                     lhs = Expr::Func((op as char).to_string(), vec![lhs, rhs]);
                 }
@@ -286,7 +342,11 @@ impl<'a> Parser<'a> {
         self.ws();
         if self.peek() == Some(b'(') {
             self.i += 1;
+            if !self.descend() {
+                return Expr::Ident(String::new());
+            }
             let e = self.infix();
+            self.ascend();
             self.ws();
             if self.peek() == Some(b')') {
                 self.i += 1;
@@ -586,6 +646,14 @@ impl Table {
     }
 }
 
+fn part_count(value: &Value) -> usize {
+    match value {
+        Value::Seq(parts) => 1 + parts.iter().map(part_count).sum::<usize>(),
+        Value::Shadow(layers) => layers.len(),
+        _ => 1,
+    }
+}
+
 fn canonical(name: &str) -> String {
     if name.starts_with("--") {
         name.to_string()
@@ -617,7 +685,7 @@ impl<'a> Resolver<'a> {
         if let Some(v) = self.memo.get(name) {
             return v.clone();
         }
-        if self.stack.iter().any(|n| n == name) {
+        if self.stack.len() >= MAX_REFERENCES || self.stack.iter().any(|n| n == name) {
             return Value::Invalid;
         }
         let Some(expr) = self.table.decls.get(name) else {
@@ -648,14 +716,18 @@ impl<'a> Resolver<'a> {
             Expr::Ident(i) => Value::Keyword(i.to_ascii_lowercase()),
             Expr::Func(name, args) => self.func(name, args),
             Expr::Seq(terms) => {
-                let vals: Vec<Value> = terms.iter().map(|t| self.eval(t)).collect();
+                let Some(vals) = self.eval_parts(terms) else {
+                    return Value::Invalid;
+                };
                 match shadow_layer(&vals) {
                     Some(layer) => Value::Shadow(vec![layer]),
                     None => Value::Seq(vals),
                 }
             }
             Expr::List(items) => {
-                let vals: Vec<Value> = items.iter().map(|t| self.eval(t)).collect();
+                let Some(vals) = self.eval_parts(items) else {
+                    return Value::Invalid;
+                };
                 // A list of shadow layers is one shadow.
                 if !vals.is_empty() && vals.iter().all(|v| matches!(v, Value::Shadow(_))) {
                     let mut layers = Vec::new();
@@ -669,6 +741,21 @@ impl<'a> Resolver<'a> {
                 Value::Seq(vals)
             }
         }
+    }
+
+    /// Resolves the parts of a sequence, or `None` past [`MAX_PARTS`].
+    fn eval_parts(&mut self, parts: &[Expr]) -> Option<Vec<Value>> {
+        let mut total = 0;
+        let mut values = Vec::new();
+        for part in parts {
+            let value = self.eval(part);
+            total += part_count(&value);
+            if total > MAX_PARTS {
+                return None;
+            }
+            values.push(value);
+        }
+        Some(values)
     }
 
     fn func(&mut self, name: &str, args: &[Expr]) -> Value {
@@ -1323,5 +1410,33 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(r.get("--n"), Some(&Value::Keyword("none".into())));
+    }
+
+    #[test]
+    fn hostile_values_resolve_to_invalid_instead_of_exhausting_memory() {
+        let mut table = Table::new();
+        for n in 0..40 {
+            table.set_str(
+                &format!("--a{n}"),
+                &format!("var(--a{0}) var(--a{0})", n + 1),
+            );
+        }
+        table.set_str("--a40", "x");
+        for n in 0..50_000 {
+            table.set_str(&format!("--c{n}"), &format!("var(--c{})", n + 1));
+        }
+        table.set_str("--ok", "calc((1 + 2) * 3)");
+        table.set_str(
+            "--nest",
+            &format!("calc({}1{})", "(".repeat(200_000), ")".repeat(200_000)),
+        );
+        table.set_str("--funcs", &"min(".repeat(100_000));
+        table.set_str("--chain", &format!("calc(1{})", " + 1".repeat(100_000)));
+        let resolved = table.resolve_all();
+        for name in ["--a0", "--nest", "--funcs", "--chain"] {
+            assert_eq!(resolved.get(name), Some(&Value::Invalid), "{name}");
+        }
+        assert_eq!(resolved.get("--ok"), Some(&Value::Number(9.0)));
+        assert!(matches!(resolved.get("--a38"), Some(Value::Seq(_))));
     }
 }
