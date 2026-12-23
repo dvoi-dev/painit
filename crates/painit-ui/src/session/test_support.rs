@@ -41,6 +41,8 @@ pub(crate) struct MemoryBackend {
     pub(super) window_state: Mutex<VaultWindowState>,
     pub(super) watcher_disabled: AtomicBool,
     pub(super) reseeded: Arc<Mutex<Vec<NotePath>>>,
+    /// A note that is written the moment the vault is watched.
+    pub(crate) note_on_watch: Mutex<Option<String>>,
     pub(super) vault_themes: Mutex<BTreeMap<String, (String, String)>>,
     pub(super) css_snippets: Mutex<BTreeMap<String, String>>,
     pub(super) recovery: Mutex<Vec<(String, String)>>,
@@ -471,6 +473,10 @@ impl UiBackend for MemoryBackend {
     }
 
     fn watch_vault(&self, _root: &Path) -> Result<Arc<dyn ChangeFeed>, BackendError> {
+        let written = self.note_on_watch.lock().unwrap().take();
+        if let Some(path) = written {
+            self.set_note(&path, "");
+        }
         if self.watcher_disabled.load(Ordering::Relaxed) {
             return Err(BackendError::Unsupported {
                 feature: "vault watcher",

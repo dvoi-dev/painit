@@ -209,12 +209,14 @@ impl WorkspaceView {
                 tracing::warn!(%error, root = %prev_root.display(), "failed to save index cache");
             }
             let window_state = backend.load_window_state(&state_root);
+            // Watch first: what changes while the vault is read is reported.
+            let feed = backend.watch_vault(&path).ok();
             let result = load_vault(backend.as_ref(), path);
-            let feed = result.as_ref().ok().and_then(|snapshot| {
-                let root = snapshot.vault.root().to_path_buf();
-                let feed = backend.watch_vault(&root).ok()?;
-                Some((root, feed))
-            });
+            let feed = result
+                .as_ref()
+                .ok()
+                .map(|snapshot| snapshot.vault.root().to_path_buf())
+                .zip(feed);
             (result, window_state, feed)
         });
         cx.spawn(async move |this, cx| {

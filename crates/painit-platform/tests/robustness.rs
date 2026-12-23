@@ -236,3 +236,149 @@ fn new_notes_get_the_default_permissions_and_old_ones_keep_theirs() {
         .unwrap();
     assert_eq!(mode("new.md"), 0o600);
 }
+
+#[test]
+fn links_to_folders_of_the_vault_do_not_keep_it_closed() {
+    use std::os::unix::fs::symlink;
+
+    let directory = TempDir::new().unwrap();
+    let root = directory.path();
+    fs::create_dir_all(root.join("real/deep")).unwrap();
+    fs::write(root.join("real/deep/a.md"), "a").unwrap();
+    symlink(root, root.join("real/up")).unwrap();
+    symlink("self", root.join("self")).unwrap();
+    // Several links, so that the directory order lists one before `real`.
+    for index in 0..8 {
+        symlink(root.join("real/deep"), root.join(format!("link{index}"))).unwrap();
+    }
+
+    let vault = FsVault::new(root).unwrap();
+    let scan = vault.scan_with_fingerprints().unwrap();
+
+    let paths: Vec<_> = scan.notes.iter().map(|scanned| &scanned.path).collect();
+    assert_eq!(paths, [&note("real/deep/a.md")]);
+    assert_eq!(scan.unread, Vec::<String>::new());
+    assert_eq!(
+        vault.scan_with_attachments().unwrap().0,
+        [note("real/deep/a.md")]
+    );
+}
+
+/// The system watcher registers new folders one after another. While it is busy
+/// with a repository, the next is already announced but not watched yet.
+#[test]
+fn notes_written_before_a_new_folder_is_watched_are_reported() {
+    let directory = TempDir::new().unwrap();
+    let outside = TempDir::new_in(directory.path().parent().unwrap()).unwrap();
+    for index in 0..2000 {
+        fs::create_dir_all(outside.path().join(format!("first/.git/{index}"))).unwrap();
+        fs::create_dir_all(outside.path().join(format!("second/.git/{index}"))).unwrap();
+    }
+    let watcher = VaultWatcher::new(
+        directory.path(),
+        WatcherOptions::new(Duration::from_millis(1)),
+    )
+    .unwrap();
+    let new = |index: usize| directory.path().join(format!("new{index}"));
+
+    for repository in ["first", "second"] {
+        fs::rename(
+            outside.path().join(repository),
+            directory.path().join(repository),
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for index in 0..40 {
+        fs::create_dir(new(index)).unwrap();
+    }
+    let mut expected = Vec::new();
+    for index in 0..40 {
+        std::thread::sleep(Duration::from_millis(15));
+        fs::write(new(index).join("a.md"), "a").unwrap();
+        expected.push(VaultChange::Created {
+            path: note(&format!("new{index}/a.md")),
+        });
+    }
+
+    let changes = collect(&watcher, |changes| {
+        expected.iter().all(|change| changes.contains(change))
+    });
+    let missing: Vec<_> = expected
+        .iter()
+        .filter(|change| !changes.contains(change))
+        .collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[test]
+fn a_new_folder_that_is_named_like_a_note_is_searched() {
+    let directory = TempDir::new().unwrap();
+    let outside = TempDir::new_in(directory.path().parent().unwrap()).unwrap();
+    fs::create_dir(outside.path().join("b.md")).unwrap();
+    fs::write(outside.path().join("b.md/a.md"), "a").unwrap();
+    let watcher = watch(directory.path(), &[]);
+    assert!(
+        Command::new("cp")
+            .arg("-r")
+            .arg(outside.path().join("b.md"))
+            .arg(directory.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let expected = VaultChange::Created {
+        path: note("b.md/a.md"),
+    };
+    let changes = collect(&watcher, |changes| changes.contains(&expected));
+    assert_eq!(changes, [expected]);
+}
+
+/// A folder that is swapped for another one of the same name.
+#[test]
+fn a_replaced_folder_reports_what_changed_in_it() {
+    let directory = TempDir::new().unwrap();
+    let outside = TempDir::new_in(directory.path().parent().unwrap()).unwrap();
+    let folder = directory.path().join("b");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("gone.md"), "old").unwrap();
+    fs::write(folder.join("kept.md"), "old").unwrap();
+    fs::create_dir(outside.path().join("next")).unwrap();
+    fs::write(outside.path().join("next/kept.md"), "new").unwrap();
+    let watcher = watch(directory.path(), &["b/gone.md", "b/kept.md"]);
+
+    fs::rename(&folder, outside.path().join("previous")).unwrap();
+    fs::rename(outside.path().join("next"), &folder).unwrap();
+
+    let expected = [
+        VaultChange::Modified {
+            path: note("b/kept.md"),
+        },
+        VaultChange::Removed {
+            path: note("b/gone.md"),
+        },
+    ];
+    let changes = collect(&watcher, |changes| {
+        expected.iter().all(|change| changes.contains(change))
+    });
+    assert!(
+        expected.iter().all(|change| changes.contains(change)),
+        "{changes:?}"
+    );
+}
+
+/// `ln -s /` in a vault must not make painit read the whole disk.
+#[test]
+fn a_new_link_to_a_folder_is_not_searched() {
+    let directory = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    fs::write(outside.path().join("secret.md"), "s").unwrap();
+    let watcher = watch(directory.path(), &[]);
+    std::os::unix::fs::symlink(outside.path(), directory.path().join("link")).unwrap();
+    let own = VaultChange::Created {
+        path: note("own.md"),
+    };
+    fs::write(directory.path().join("own.md"), "o").unwrap();
+    let changes = collect(&watcher, |changes| changes.contains(&own));
+    assert_eq!(changes, [own]);
+}

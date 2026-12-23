@@ -5,7 +5,7 @@
 //! render callback and never inside an `async fn`.
 //!
 //! Writes follow the same-directory temporary file, `sync_all`, atomic rename
-//! sequence. Scans skip `.git` and `.painit`, guard against symlink cycles, and
+//! sequence. Scans skip `.git` and `.painit`, follow no symlinked folder, and
 //! report permission, non-UTF-8, and escaped-symlink problems as non-fatal
 //! diagnostics. Storage operations additionally refuse symlinked parents and
 //! symlinked targets, so a vault entry can never read, write, rename, or delete
@@ -16,13 +16,11 @@
 //! [`VaultError::Io`] when an entry could not be read, so trait-only callers
 //! cannot mistake unreadable notes for deletions.
 
-use std::collections::HashSet;
 use std::fs;
 use std::io;
 #[cfg(not(unix))]
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
 
 use painit_core::settings::TrashOption;
@@ -54,11 +52,11 @@ pub fn is_internal_directory_name(name: &str) -> bool {
 
 /// Maximum directory nesting depth accepted by the scanner.
 ///
-/// The limit is defence in depth against pathological trees; symlink cycles are
-/// detected independently through canonical directory tracking.
+/// The limit is defence in depth against pathological trees. Symlinked folders
+/// are never followed, so they cannot form a cycle.
 const MAX_SCAN_DEPTH: usize = 64;
 
-/// Minimum number of plain, non-hidden top-level subdirectories before scanning
+/// Minimum number of top-level subdirectories before scanning
 /// fans out across `rayon` worker threads.
 const PARALLEL_SCAN_THRESHOLD: usize = 4;
 
@@ -270,7 +268,7 @@ pub enum FileDiagnosticKind {
     NonUtf8Path,
     /// A `.md` file did not satisfy [`NotePath`] invariants.
     InvalidNotePath,
-    /// A symlink cycle or already-visited directory was encountered.
+    /// A symlink leads to a directory of the same vault, possibly in a loop.
     SymlinkLoop,
     /// A symlink resolved outside the vault root.
     EscapedSymlink,
@@ -429,32 +427,11 @@ enum EntryLinkKind {
     Symlink,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DiscoveredDirKind {
-    PlainVisible,
-    SymlinkOrHidden,
-}
-
+/// A folder that still has to be scanned, and how deep it is nested.
 #[derive(Debug)]
-struct DiscoveredDir {
+struct PendingDir {
     path: PathBuf,
-    canonical: PathBuf,
     depth: usize,
-    kind: DiscoveredDirKind,
-}
-
-struct ScanContext<'a> {
-    root: &'a Path,
-    visited: &'a Mutex<HashSet<PathBuf>>,
-}
-
-impl ScanContext<'_> {
-    fn mark_visited(&self, canonical: PathBuf) -> bool {
-        self.visited
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(canonical)
-    }
 }
 
 /// Filesystem-backed vault implementing the storage and scanner ports.
@@ -508,22 +485,6 @@ impl FsVault {
         }
 
         let mut report = ScanReport::default();
-        let root_canonical = match fs::canonicalize(root) {
-            Ok(canonical) => canonical,
-            Err(error) => {
-                report
-                    .diagnostics
-                    .push(FileDiagnostic::from_io(root.to_path_buf(), &error));
-                return Ok(report);
-            }
-        };
-
-        let visited = Mutex::new(HashSet::from([root_canonical.clone()]));
-        let ctx = ScanContext {
-            root,
-            visited: &visited,
-        };
-
         let entries = match fs::read_dir(root) {
             Ok(entries) => entries,
             Err(error) => {
@@ -535,50 +496,26 @@ impl FsVault {
         };
 
         let mut root_buffer = ScanBuffer::default();
-        let mut root_pending = Vec::new();
-        let mut top_level_subdirs = Vec::new();
-
+        let mut folders = Vec::new();
         for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    root_buffer
-                        .diagnostics
-                        .push(FileDiagnostic::from_io(root.to_path_buf(), &error));
-                    continue;
-                }
-            };
-            if let Some(dir) = collect_entry(&ctx, &entry, &root_canonical, 0, &mut root_buffer) {
-                match dir.kind {
-                    DiscoveredDirKind::PlainVisible => {
-                        top_level_subdirs.push((dir.path, dir.canonical, dir.depth));
-                    }
-                    DiscoveredDirKind::SymlinkOrHidden => {
-                        root_pending.push((dir.path, dir.canonical, dir.depth));
-                    }
-                }
+            match entry {
+                Ok(entry) => folders.extend(collect_entry(root, &entry, 0, &mut root_buffer)),
+                Err(error) => root_buffer
+                    .diagnostics
+                    .push(FileDiagnostic::from_io(root.to_path_buf(), &error)),
             }
-        }
-
-        if !root_pending.is_empty() {
-            scan_pending(&ctx, root_pending, &mut root_buffer);
         }
         report.merge(root_buffer);
 
-        let subdir_buffers: Vec<ScanBuffer> = if top_level_subdirs.len() >= PARALLEL_SCAN_THRESHOLD
-        {
-            top_level_subdirs
-                .par_iter()
-                .map(|(directory, canonical, depth)| {
-                    scan_subtree(&ctx, directory, canonical, *depth)
-                })
+        let subdir_buffers: Vec<ScanBuffer> = if folders.len() >= PARALLEL_SCAN_THRESHOLD {
+            folders
+                .into_par_iter()
+                .map(|folder| scan_subtree(root, folder))
                 .collect()
         } else {
-            top_level_subdirs
-                .iter()
-                .map(|(directory, canonical, depth)| {
-                    scan_subtree(&ctx, directory, canonical, *depth)
-                })
+            folders
+                .into_iter()
+                .map(|folder| scan_subtree(root, folder))
                 .collect()
         };
 
@@ -611,12 +548,10 @@ impl FsVault {
     /// # Errors
     ///
     /// Returns [`VaultError::NotFound`] when the vault root disappeared and
-    /// [`VaultError::Io`] when the root cannot be read or a link forms a loop.
+    /// [`VaultError::Io`] when the root cannot be read.
     pub fn scan_with_fingerprints(&self) -> Result<FingerprintScan, VaultError> {
         let report = self.scan_report()?;
-        check_scan_diagnostics(&report, |diagnostic| {
-            diagnostic.kind() == FileDiagnosticKind::SymlinkLoop || diagnostic.path() == self.root()
-        })?;
+        check_scan_diagnostics(&report, |diagnostic| diagnostic.path() == self.root())?;
         let unread = report
             .diagnostics
             .iter()
@@ -670,67 +605,48 @@ pub struct FingerprintScan {
     pub unread: Vec<String>,
 }
 
-fn scan_subtree(
-    ctx: &ScanContext<'_>,
-    directory: &Path,
-    canonical: &Path,
-    depth: usize,
-) -> ScanBuffer {
+fn scan_subtree(root: &Path, folder: PendingDir) -> ScanBuffer {
     let mut buffer = ScanBuffer::default();
-    let pending = vec![(directory.to_path_buf(), canonical.to_path_buf(), depth)];
-    scan_pending(ctx, pending, &mut buffer);
-    buffer
-}
-
-fn scan_pending(
-    ctx: &ScanContext<'_>,
-    mut pending: Vec<(PathBuf, PathBuf, usize)>,
-    buffer: &mut ScanBuffer,
-) {
-    while let Some((directory, canonical_parent, depth)) = pending.pop() {
+    let mut pending = vec![folder];
+    while let Some(PendingDir { path, depth }) = pending.pop() {
         if depth > MAX_SCAN_DEPTH {
             buffer.diagnostics.push(FileDiagnostic::new(
-                directory,
+                path,
                 FileDiagnosticKind::DepthLimit,
                 format!("directory nesting exceeds {MAX_SCAN_DEPTH} levels"),
             ));
             continue;
         }
 
-        let entries = match fs::read_dir(&directory) {
+        let entries = match fs::read_dir(&path) {
             Ok(entries) => entries,
             Err(error) => {
                 buffer
                     .diagnostics
-                    .push(FileDiagnostic::from_io(directory, &error));
+                    .push(FileDiagnostic::from_io(path, &error));
                 continue;
             }
         };
 
         for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    buffer
-                        .diagnostics
-                        .push(FileDiagnostic::from_io(directory.clone(), &error));
-                    continue;
-                }
-            };
-            if let Some(dir) = collect_entry(ctx, &entry, &canonical_parent, depth, buffer) {
-                pending.push((dir.path, dir.canonical, dir.depth));
+            match entry {
+                Ok(entry) => pending.extend(collect_entry(root, &entry, depth, &mut buffer)),
+                Err(error) => buffer
+                    .diagnostics
+                    .push(FileDiagnostic::from_io(path.clone(), &error)),
             }
         }
     }
+    buffer
 }
 
+/// Records a file in `buffer` and returns a folder that has to be scanned.
 fn collect_entry(
-    ctx: &ScanContext<'_>,
+    root: &Path,
     entry: &fs::DirEntry,
-    canonical_parent: &Path,
     depth: usize,
     buffer: &mut ScanBuffer,
-) -> Option<DiscoveredDir> {
+) -> Option<PendingDir> {
     let path = entry.path();
     let file_name = entry.file_name();
     let Some(name) = file_name.to_str() else {
@@ -771,10 +687,19 @@ fn collect_entry(
                 ));
                 return None;
             }
-            Err(error) => {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                 buffer
                     .diagnostics
                     .push(FileDiagnostic::from_io(path, &error));
+                return None;
+            }
+            Err(error) => {
+                // A link to itself, or several that lead to each other.
+                buffer.diagnostics.push(FileDiagnostic::new(
+                    path,
+                    FileDiagnosticKind::SymlinkLoop,
+                    error.to_string(),
+                ));
                 return None;
             }
         },
@@ -782,99 +707,45 @@ fn collect_entry(
     };
 
     if is_dir {
-        let (path, canonical, kind) =
-            collect_directory_entry(ctx, path, name, link_kind, canonical_parent, buffer)?;
-        return Some(DiscoveredDir {
+        if is_internal_directory_name(name) {
+            return None;
+        }
+        if link_kind == EntryLinkKind::Symlink {
+            buffer.diagnostics.push(linked_folder(root, path));
+            return None;
+        }
+        return Some(PendingDir {
             path,
-            canonical,
             depth: depth.saturating_add(1),
-            kind,
         });
     }
 
-    collect_file_entry(ctx, entry, path, name, link_kind, buffer);
+    collect_file_entry(root, entry, path, name, link_kind, buffer);
     None
 }
 
-#[cfg_attr(
-    not(unix),
-    allow(
-        unused_variables,
-        reason = "Windows re-canonicalizes each directory instead of deriving the child path"
-    )
-)]
-fn collect_directory_entry(
-    ctx: &ScanContext<'_>,
-    path: PathBuf,
-    name: &str,
-    link_kind: EntryLinkKind,
-    canonical_parent: &Path,
-    buffer: &mut ScanBuffer,
-) -> Option<(PathBuf, PathBuf, DiscoveredDirKind)> {
-    if is_internal_directory_name(name) {
-        return None;
-    }
-
-    // Only symlinked directories can alias another subtree, so a plain
-    // directory's canonical path can be derived from its parent without
-    // a `canonicalize` syscall.
-    let canonical = match link_kind {
-        EntryLinkKind::Symlink => match fs::canonicalize(&path) {
-            Ok(canonical) => canonical,
-            Err(error) => {
-                buffer
-                    .diagnostics
-                    .push(FileDiagnostic::from_io(path, &error));
-                return None;
-            }
-        },
-        EntryLinkKind::Regular => {
-            #[cfg(unix)]
-            {
-                canonical_parent.join(name)
-            }
-            #[cfg(not(unix))]
-            {
-                match fs::canonicalize(&path) {
-                    Ok(canonical) => canonical,
-                    Err(error) => {
-                        buffer
-                            .diagnostics
-                            .push(FileDiagnostic::from_io(path, &error));
-                        return None;
-                    }
-                }
-            }
-        }
-    };
-
-    if !canonical.starts_with(ctx.root) {
-        buffer.diagnostics.push(FileDiagnostic::new(
+/// Explains why the scan does not follow the link at `path`.
+///
+/// A folder of the vault is scanned where it really is, and notes cannot be
+/// opened through a link. Following none also means that no loop can occur.
+fn linked_folder(root: &Path, path: PathBuf) -> FileDiagnostic {
+    match fs::canonicalize(&path) {
+        Ok(target) if target.starts_with(root) => FileDiagnostic::new(
+            path,
+            FileDiagnosticKind::SymlinkLoop,
+            "the link leads to a folder that the vault already contains",
+        ),
+        Ok(_) => FileDiagnostic::new(
             path,
             FileDiagnosticKind::EscapedSymlink,
             "symlink target resolves outside the vault root",
-        ));
-        return None;
+        ),
+        Err(error) => FileDiagnostic::from_io(path, &error),
     }
-    if !ctx.mark_visited(canonical.clone()) {
-        buffer.diagnostics.push(FileDiagnostic::new(
-            path,
-            FileDiagnosticKind::SymlinkLoop,
-            "directory was already visited through another path",
-        ));
-        return None;
-    }
-
-    let kind = if matches!(link_kind, EntryLinkKind::Regular) && !name.starts_with('.') {
-        DiscoveredDirKind::PlainVisible
-    } else {
-        DiscoveredDirKind::SymlinkOrHidden
-    };
-    Some((path, canonical, kind))
 }
 
 fn collect_file_entry(
-    ctx: &ScanContext<'_>,
+    root: &Path,
     entry: &fs::DirEntry,
     path: PathBuf,
     name: &str,
@@ -888,7 +759,7 @@ fn collect_file_entry(
 
     if matches!(link_kind, EntryLinkKind::Symlink) {
         match fs::canonicalize(&path) {
-            Ok(canonical) if !canonical.starts_with(ctx.root) => {
+            Ok(canonical) if !canonical.starts_with(root) => {
                 buffer.diagnostics.push(FileDiagnostic::new(
                     path,
                     FileDiagnosticKind::EscapedSymlink,
@@ -906,7 +777,7 @@ fn collect_file_entry(
         }
     }
 
-    let Ok(relative) = path.strip_prefix(ctx.root) else {
+    let Ok(relative) = path.strip_prefix(root) else {
         buffer.diagnostics.push(FileDiagnostic::new(
             path,
             FileDiagnosticKind::InvalidNotePath,
@@ -980,7 +851,6 @@ fn check_scan_diagnostics(
                 diagnostic.kind(),
                 FileDiagnosticKind::PermissionDenied
                     | FileDiagnosticKind::Io
-                    | FileDiagnosticKind::SymlinkLoop
                     | FileDiagnosticKind::DepthLimit
             )
             && blocks(diagnostic)
@@ -2849,14 +2719,14 @@ mod tests {
                     canonical_root.join("epsilon/cross-loop"),
                 ]
             );
-            assert!(matches!(
-                vault.scan_with_fingerprints(),
-                Err(painit_core::VaultError::Io(_))
-            ));
-            assert!(matches!(
-                vault.scan_with_attachments(),
-                Err(painit_core::VaultError::Io(_))
-            ));
+            // Nothing is missing without the links, so they block nothing.
+            let scan = vault.scan_with_fingerprints().expect("scan with links");
+            assert_eq!(scan.notes, first.scanned_notes());
+            assert_eq!(scan.unread, Vec::<String>::new());
+            assert_eq!(
+                vault.scan_with_attachments().expect("strict scan"),
+                (expected_notes, first.attachments().to_vec())
+            );
         }
 
         #[cfg(not(unix))]

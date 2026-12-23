@@ -2095,6 +2095,21 @@ fn undo_history_survives_the_watcher_echo_of_a_save(cx: &mut gpui::TestAppContex
     });
 }
 
+/// What changes before the watcher runs is only found by reading the vault, so
+/// the vault has to be read afterwards.
+#[gpui::test]
+fn a_vault_is_watched_before_it_is_read(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace_with(cx, &[("a.md", "")]);
+    *memory.note_on_watch.lock().expect("lock") = Some("b.md".to_owned());
+    view.update(cx, |view, cx| {
+        view.start_open_vault("/mock-vault".into(), cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.session.index().expect("index").len(), 2);
+    });
+}
+
 #[gpui::test]
 fn a_resync_of_the_previous_vault_is_dropped(cx: &mut gpui::TestAppContext) {
     use crate::backend::{VaultSettings, VaultWindowState};

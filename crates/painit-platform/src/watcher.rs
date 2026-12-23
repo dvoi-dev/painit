@@ -15,19 +15,19 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use notify::event::{EventKind, ModifyKind, RenameMode};
-use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use painit_core::{
     NotePath, ResyncRequirement, VaultChange, VaultChangeBatch, VaultChangeSource, VaultError,
 };
 use tracing::warn;
 
 use crate::error::PlatformError;
-use crate::fs_vault::is_internal_directory_name;
+use crate::fs_vault::{ScanReport, is_internal_directory_name};
 
 /// Configuration for [`VaultWatcher`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +118,7 @@ struct BufferState {
     changes: VecDeque<VaultChange>,
     errors: VecDeque<String>,
     resync: ResyncRequirement,
+    events_lost: bool,
 }
 
 impl WatcherBuffer {
@@ -160,6 +161,15 @@ impl WatcherBuffer {
         state.resync = ResyncRequirement::Required;
         drop(state);
         self.changed.notify_all();
+    }
+
+    /// Remembers that events are missing until the worker has caught up.
+    fn mark_events_lost(&self) {
+        self.lock().events_lost = true;
+    }
+
+    fn take_events_lost(&self) -> bool {
+        std::mem::take(&mut self.lock().events_lost)
     }
 
     fn take_batch(state: &mut BufferState) -> VaultChangeBatch {
@@ -206,6 +216,30 @@ impl WatcherBuffer {
 enum RawMessage {
     Event(Event),
     Error(String),
+    /// Wakes the worker after [`WatcherBuffer::mark_events_lost`].
+    EventsLost,
+}
+
+/// The system watcher, shared with the worker until [`VaultWatcher`] is dropped.
+type SharedWatcher = Arc<Mutex<Option<RecommendedWatcher>>>;
+
+/// Waits until every folder announced so far is watched.
+///
+/// The backend announces a new folder first and starts watching it afterwards.
+/// It answers requests between two rounds, so an answer means the round is over.
+fn wait_until_watched(watcher: &SharedWatcher) {
+    let slot = watcher.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(Err(error)) = slot.as_ref().map(Watcher::watched_paths) {
+        warn!(%error, "vault watcher did not confirm its folders");
+    }
+}
+
+/// Watches every folder whose creation was among the lost events.
+fn watch_again(watcher: &SharedWatcher, root: &Path) -> Result<(), notify::Error> {
+    let mut slot = watcher.lock().unwrap_or_else(PoisonError::into_inner);
+    slot.as_mut().map_or(Ok(()), |watcher| {
+        watcher.watch(root, RecursiveMode::Recursive)
+    })
 }
 
 /// Pending state for one note inside a debounce batch.
@@ -223,6 +257,9 @@ struct BatchAccumulator {
     tracked_rename_from: BTreeMap<usize, PendingRenameFrom>,
     renames: BTreeSet<(NotePath, NotePath)>,
     states: BTreeMap<NotePath, PendingChange>,
+    /// Folders whose notes have to be read from disk, because files that were
+    /// there before the folder was watched have no events.
+    new_folders: BTreeSet<PathBuf>,
     rename_window_ttl: u8,
 }
 
@@ -261,6 +298,7 @@ impl BatchAccumulator {
             tracked_rename_from: BTreeMap::new(),
             renames: BTreeSet::new(),
             states: BTreeMap::new(),
+            new_folders: BTreeSet::new(),
             rename_window_ttl: rename_window_ttl.max(1),
         }
     }
@@ -268,12 +306,10 @@ impl BatchAccumulator {
         match event.kind {
             EventKind::Create(_) => {
                 for path in &event.paths {
-                    if let Some(note) = note_path_from_event(root, path) {
+                    if is_directory(path) {
+                        self.new_folders.insert(path.clone());
+                    } else if let Some(note) = note_path_from_event(root, path) {
                         self.mark(known, note, PendingChange::Created);
-                    } else if is_directory(path) {
-                        // Files written into the folder before its own watch
-                        // started have no events.
-                        self.import_directory(root, known, path);
                     }
                 }
             }
@@ -315,7 +351,7 @@ impl BatchAccumulator {
                     self.clear_pending_from(tracker, from);
                     if is_directory(to) {
                         self.rename_directory(root, known, from, to);
-                        self.import_directory(root, known, to);
+                        self.new_folders.insert(to.clone());
                     } else if let Some(to_note) = note_path_from_event(root, to) {
                         if let Some(from_note) = note_path_from_event(root, from) {
                             self.record_rename(known, from_note, to_note);
@@ -368,7 +404,7 @@ impl BatchAccumulator {
                 if let Some(pending) = self.take_pending_from(tracker, target_kind) {
                     if is_directory(to_path) {
                         self.rename_directory(root, known, &pending.path, to_path);
-                        self.import_directory(root, known, to_path);
+                        self.new_folders.insert(to_path.clone());
                     } else if let Some(from_note) = pending.note {
                         if let Some(to_note) = to_note {
                             self.record_rename(known, from_note, to_note);
@@ -389,7 +425,7 @@ impl BatchAccumulator {
                     // The matching From event may have landed in a previous
                     // debounce window. Importing the directory's notes keeps
                     // split directory moves from disappearing.
-                    self.import_directory(root, known, to_path);
+                    self.new_folders.insert(to_path.clone());
                 } else if let Some(to_note) = to_note {
                     // Atomic saves replace the target through a temporary file,
                     // which backends report as a standalone rename target.
@@ -479,16 +515,51 @@ impl BatchAccumulator {
     }
 
     fn remove_directory(&mut self, root: &Path, known: &mut HashSet<NotePath>, directory: &Path) {
+        self.remove_matching(root, known, directory, |_| true);
+    }
+
+    /// Removes the notes of `directory` that are no longer on disk.
+    fn remove_missing(&mut self, root: &Path, known: &mut HashSet<NotePath>, directory: &Path) {
+        self.remove_matching(root, known, directory, |note| {
+            fs::symlink_metadata(root.join(note.as_str())).is_err()
+        });
+    }
+
+    fn remove_matching(
+        &mut self,
+        root: &Path,
+        known: &mut HashSet<NotePath>,
+        directory: &Path,
+        gone: impl Fn(&NotePath) -> bool,
+    ) {
         let Some(prefix) = directory_prefix(root, directory) else {
             return;
         };
         let removed: Vec<NotePath> = known
             .iter()
-            .filter(|note| note.as_str().starts_with(&prefix))
+            .filter(|note| note.as_str().starts_with(&prefix) && gone(note))
             .cloned()
             .collect();
         for note in removed {
             self.mark(known, note, PendingChange::Removed);
+        }
+    }
+
+    /// Reads the notes of the folders that appeared in this window.
+    fn import_new_folders(&mut self, root: &Path, known: &mut HashSet<NotePath>) {
+        let mut previous: Option<PathBuf> = None;
+        for folder in std::mem::take(&mut self.new_folders) {
+            // Sorted, so a folder follows the one that contains it.
+            if previous
+                .as_ref()
+                .is_some_and(|done| folder.starts_with(done))
+            {
+                continue;
+            }
+            if is_directory(&folder) {
+                self.import_directory(root, known, &folder);
+            }
+            previous = Some(folder);
         }
     }
 
@@ -518,26 +589,19 @@ impl BatchAccumulator {
                 return;
             }
         };
-        for diagnostic in report.diagnostics() {
-            warn!(
-                path = %diagnostic.path().display(),
-                kind = diagnostic.kind().label(),
-                message = diagnostic.message(),
-                "vault watcher directory import diagnostic"
-            );
-        }
+        log_import_problems(&report);
 
-        let imported: Vec<NotePath> = report
-            .notes()
-            .iter()
-            .filter_map(|note| {
-                let candidate = format!("{prefix}{}", note.as_str());
-                NotePath::parse(&candidate).ok()
-            })
-            .filter(|note| !known.contains(note))
-            .collect();
-        for note in imported {
-            self.mark(known, note, PendingChange::Created);
+        let renamed: HashSet<NotePath> = self.renames.iter().map(|(_, to)| to.clone()).collect();
+        for note in report.notes() {
+            let Ok(note) = NotePath::parse(&format!("{prefix}{}", note.as_str())) else {
+                continue;
+            };
+            if !known.contains(&note) {
+                self.mark(known, note, PendingChange::Created);
+            } else if !renamed.contains(&note) {
+                // The folder replaced one of the same name.
+                self.mark(known, note, PendingChange::Modified);
+            }
         }
     }
 
@@ -593,6 +657,8 @@ impl BatchAccumulator {
     }
 
     fn flush_window(&mut self, root: &Path, known: &mut HashSet<NotePath>) -> Vec<VaultChange> {
+        self.import_new_folders(root, known);
+
         // Unmatched rename sources survive a few windows so a split
         // `From`/`To` pair is never lost at a debounce boundary. Expired
         // sources fall back to a regular removal.
@@ -617,8 +683,13 @@ impl BatchAccumulator {
             }
         }
         for PendingRenameFrom { path, note, .. } in expired {
+            if is_directory(&path) {
+                // Moved away and back again, for example by undoing a deletion,
+                // or replaced by a folder that lacks some of the notes.
+                self.remove_missing(root, known, &path);
+                continue;
+            }
             if fs::symlink_metadata(&path).is_ok() {
-                // Moved away and back again, for example by undoing a deletion.
                 continue;
             }
             if let Some(note) = note {
@@ -691,8 +762,21 @@ fn directory_prefix(root: &Path, path: &Path) -> Option<String> {
     }
 }
 
+fn log_import_problems(report: &ScanReport) {
+    for diagnostic in report.diagnostics() {
+        warn!(
+            path = %diagnostic.path().display(),
+            kind = diagnostic.kind().label(),
+            message = diagnostic.message(),
+            "vault watcher directory import diagnostic"
+        );
+    }
+}
+
+/// Whether `path` is a folder itself. A link to one is not: its target is either
+/// part of the vault already, or none of painit's business.
 fn is_directory(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
 }
 
 /// Returns whether a raw event can affect Markdown notes or directories.
@@ -739,6 +823,7 @@ fn event_path_relevant(root: &Path, path: &Path) -> bool {
 fn spawn_watcher_worker(
     root: PathBuf,
     receiver: Receiver<RawMessage>,
+    watcher: SharedWatcher,
     buffer: Arc<WatcherBuffer>,
     options: WatcherOptions,
     mut known: HashSet<NotePath>,
@@ -772,6 +857,7 @@ fn spawn_watcher_worker(
                         buffer.record_error(message);
                         buffer.mark_resync_required();
                     }
+                    Some(RawMessage::EventsLost) => {}
                     None => {
                         let changes = accumulator.flush_window(&root, &mut known);
                         buffer.push_changes(changes, options.max_buffered_changes());
@@ -798,6 +884,7 @@ fn spawn_watcher_worker(
                             buffer.record_error(message);
                             buffer.mark_resync_required();
                         }
+                        Ok(RawMessage::EventsLost) => {}
                         Err(RecvTimeoutError::Timeout) => break,
                         Err(RecvTimeoutError::Disconnected) => {
                             disconnected = true;
@@ -815,8 +902,19 @@ fn spawn_watcher_worker(
                     for event in batch {
                         accumulator.apply_event(&root, &mut known, &event);
                     }
+                    if !accumulator.new_folders.is_empty() {
+                        wait_until_watched(&watcher);
+                    }
                     let changes = accumulator.flush_window(&root, &mut known);
                     buffer.push_changes(changes, options.max_buffered_changes());
+                }
+                if buffer.take_events_lost() {
+                    // First watch everything, then read everything: the other
+                    // way round, a change in between would be lost as well.
+                    if let Err(error) = watch_again(&watcher, &root) {
+                        buffer.record_error(error.to_string());
+                    }
+                    buffer.mark_resync_required();
                 }
                 if disconnected {
                     break;
@@ -828,7 +926,7 @@ fn spawn_watcher_worker(
 
 /// Debounced recursive watcher for a vault directory.
 pub struct VaultWatcher {
-    watcher: Option<RecommendedWatcher>,
+    watcher: SharedWatcher,
     worker: Option<JoinHandle<()>>,
     buffer: Arc<WatcherBuffer>,
     root: PathBuf,
@@ -888,8 +986,8 @@ impl VaultWatcher {
             let message = match result {
                 Ok(event) if event.need_rescan() => {
                     // The kernel queue overflowed and events are missing.
-                    handler_buffer.mark_resync_required();
-                    return;
+                    handler_buffer.mark_events_lost();
+                    RawMessage::EventsLost
                 }
                 Ok(event) => {
                     if !should_forward_event(&handler_root, &event) {
@@ -901,13 +999,25 @@ impl VaultWatcher {
             };
             match sender.try_send(message) {
                 Ok(()) | Err(TrySendError::Disconnected(_)) => {}
-                Err(TrySendError::Full(_)) => handler_buffer.mark_resync_required(),
+                Err(TrySendError::Full(_)) => {
+                    handler_buffer.mark_events_lost();
+                    // Only needed if the worker emptied the channel just now.
+                    let _ = sender.try_send(RawMessage::EventsLost);
+                }
             }
         };
 
         // A link inside the vault can point anywhere, such as `/`. Its target is
         // either in the vault, and watched there, or none of painit's business.
-        let config = notify::Config::default().with_follow_symlinks(false);
+        // Reading a note is no change, and such events only fill the queue.
+        let config = notify::Config::default()
+            .with_follow_symlinks(false)
+            .with_event_kinds(
+                EventKindMask::CREATE
+                    | EventKindMask::REMOVE
+                    | EventKindMask::MODIFY_DATA
+                    | EventKindMask::MODIFY_NAME,
+            );
         let mut watcher = RecommendedWatcher::new(handler, config).map_err(|error| {
             PlatformError::WatcherUnavailable {
                 message: error.to_string(),
@@ -919,9 +1029,11 @@ impl VaultWatcher {
                 message: error.to_string(),
             })?;
 
+        let watcher = Arc::new(Mutex::new(Some(watcher)));
         let worker = spawn_watcher_worker(
             root.clone(),
             receiver,
+            Arc::clone(&watcher),
             Arc::clone(&buffer),
             options,
             known_notes.into_iter().collect(),
@@ -929,7 +1041,7 @@ impl VaultWatcher {
         )?;
 
         Ok(Self {
-            watcher: Some(watcher),
+            watcher,
             worker: Some(worker),
             buffer,
             root,
@@ -996,7 +1108,12 @@ impl Drop for VaultWatcher {
     fn drop(&mut self) {
         // Dropping the backend stops event delivery, which disconnects the
         // channel and lets the worker finish without a separate stop flag.
-        self.watcher.take();
+        let watcher = self
+            .watcher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop(watcher);
         if let Some(worker) = self.worker.take()
             && worker.join().is_err()
         {
@@ -1017,6 +1134,40 @@ mod tests {
 
     fn note(path: &str) -> NotePath {
         NotePath::parse(path).expect("test note path should parse")
+    }
+
+    /// A folder that could not be watched stands in for one whose creation was
+    /// among the lost events.
+    #[cfg(unix)]
+    #[test]
+    fn lost_events_make_the_worker_watch_every_folder_again() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::time::Duration;
+
+        let directory = TempDir::new().expect("temporary vault");
+        let missed = directory.path().join("missed");
+        fs::create_dir(&missed).expect("folder");
+        fs::set_permissions(&missed, fs::Permissions::from_mode(0o000)).expect("lock folder");
+        let watcher = VaultWatcher::new(
+            directory.path(),
+            WatcherOptions::new(Duration::from_millis(20)),
+        )
+        .expect("watcher");
+        fs::set_permissions(&missed, fs::Permissions::from_mode(0o700)).expect("unlock folder");
+
+        watcher.buffer.mark_events_lost();
+        fs::write(directory.path().join("wake.md"), "w").expect("note");
+        // The worker catches up at some point, and later notes are reported.
+        let reported = (0..100).any(|index| {
+            fs::write(missed.join(format!("{index}.md")), "a").expect("note");
+            let batch = watcher
+                .wait_for_change(Duration::from_millis(100))
+                .expect("batch");
+            batch.changes.iter().any(|change| {
+                matches!(change, VaultChange::Created { path } if path.as_str().starts_with("missed/"))
+            })
+        });
+        assert!(reported);
     }
 
     #[test]

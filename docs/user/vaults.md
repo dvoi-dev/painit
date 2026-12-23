@@ -25,6 +25,12 @@ configuration directory (`~/.config/painit/` on Linux), never inside a vault,
 so opening vaults does not add local-state files to Git. Missing folders are
 dropped automatically.
 
+## Links to other folders
+
+painit does not follow symbolic links to folders. A folder inside the vault is
+listed where it really is, and a link to a folder outside the vault is left out,
+so files elsewhere on your computer are never read or changed by accident.
+
 ## Vault diagnostics
 
 Run **Vault: Run diagnostics** (`painit:vault-diagnostics`) from the Command
