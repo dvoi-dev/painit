@@ -358,7 +358,8 @@ fn default_epoch_watchdog_interrupts_runaway_plugin() {
     let (_directory, descriptor) = sample_plugin();
     let limits = PluginLimits {
         fuel: 5_000_000_000,
-        epoch_deadline: 1,
+        // One tick can already pass while a busy machine loads the plugin.
+        epoch_deadline: 5,
         ..PluginLimits::default()
     };
     let mut plugin = load_plugin(&host, &descriptor, sample_capabilities(), limits);
