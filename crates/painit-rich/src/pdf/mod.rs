@@ -46,6 +46,10 @@ mod themed;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+// The guards around the parser do nothing when a panic aborts the process.
+#[cfg(not(panic = "unwind"))]
+compile_error!("painit-rich needs panics that unwind, so that a damaged PDF cannot end the app");
+
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};

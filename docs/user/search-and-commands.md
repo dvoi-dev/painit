@@ -2,8 +2,8 @@
 
 ## Finding a note quickly
 
-The quick switcher (`Mod+K`, and `Mod+O` when the default catalog binding is
-active) is a fuzzy file finder:
+The quick switcher (`Mod+K` outside the note editor, and `Mod+O` when the
+default catalog binding is active) is a fuzzy file finder:
 
 - Type part of a file name, a path segment, or an alias. Characters need not
   be contiguous.

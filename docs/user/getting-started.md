@@ -85,7 +85,7 @@ Useful first moves:
 | Action | How |
 | --- | --- |
 | New note | `Mod+N` |
-| Quick switcher | `Mod+K` |
+| Quick switcher | `Mod+O` |
 | Command palette | `Mod+P` |
 | Save | `Mod+S` |
 | Toggle Reading view | `Mod+E` |
