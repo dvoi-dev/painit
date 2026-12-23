@@ -246,8 +246,9 @@ fn task_items_carry_their_source_line_and_toggle_target() {
     };
     assert_eq!(item.line, 4);
     let target = format!("{}{}", super::TASK_TOGGLE_PREFIX, item.line);
-    assert_eq!(super::task_toggle_line(&target), Some(4));
-    assert_eq!(super::task_toggle_line("Note.md"), None);
+    let line_of = |target: &str| super::task_toggle(target).map(|task| task.line);
+    assert_eq!(line_of(&target), Some(4));
+    assert_eq!(line_of("Note.md"), None);
 }
 
 #[test]

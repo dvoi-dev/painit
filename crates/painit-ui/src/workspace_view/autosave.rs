@@ -1,5 +1,14 @@
 use super::{Context, Duration, TextArea, Window, WorkspaceView};
 
+/// What started a save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SaveTrigger {
+    /// The timer, while the user may still be typing.
+    Autosave,
+    /// A command, or leaving the note, window, or vault.
+    Requested,
+}
+
 /// Delay after typing stops before an automatic save, matching Obsidian.
 pub(super) const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -29,7 +38,7 @@ impl WorkspaceView {
         if !self.has_unsaved_changes() {
             return;
         }
-        let clean = self.flush_pending_edits(cx);
+        let clean = self.flush_edits(SaveTrigger::Autosave, cx);
         if !clean && self.conflict.is_none() && self.has_unsaved_changes() {
             self.schedule_autosave(cx);
         }
@@ -41,6 +50,10 @@ impl WorkspaceView {
     /// Returns whether all pending edits were saved without a conflict or
     /// write error.
     pub(crate) fn flush_pending_edits(&mut self, cx: &mut Context<Self>) -> bool {
+        self.flush_edits(SaveTrigger::Requested, cx)
+    }
+
+    fn flush_edits(&mut self, trigger: SaveTrigger, cx: &mut Context<Self>) -> bool {
         if self.conflict.is_some() {
             return false;
         }
@@ -54,11 +67,11 @@ impl WorkspaceView {
             && !self.canvas_views.contains_key(&active)
             && !self.bases_views.contains_key(&active)
             && !self.pdf_views.contains_key(&active)
-            && !self.save_active_unlocked(cx)
+            && !self.save_active_unlocked(trigger, cx)
         {
             return false;
         }
-        self.save_all_dirty_notes(cx)
+        self.save_all_dirty_notes(trigger, cx)
     }
 
     /// Flushes pending edits when the app or window loses focus.

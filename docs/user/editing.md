@@ -275,7 +275,8 @@ all).
 `.painit/app.json`). When it is on, saving a note formats the Markdown source
 before writing it; **Editor: Format current note** in the command palette
 formats the active note immediately, and **Editor: Toggle format on save**
-flips the setting.
+flips the setting. The caret keeps its place in the text. An autosave leaves the
+line you are typing in, and the lines next to it, for the next save.
 
 The formatter sorts top-level frontmatter keys, refreshes an existing
 `updated` field to today's date, normalizes ATX heading spacing and closing

@@ -909,6 +909,29 @@ fn a_rendered_table_keeps_editing_state_for_its_active_cell(cx: &mut gpui::TestA
     });
 }
 
+#[gpui::test]
+fn a_found_match_in_a_rendered_table_stays_selected(cx: &mut gpui::TestAppContext) {
+    let source = "| A | B |\n| --- | --- |\n| x | y |";
+    let (editor, visual) = cx.add_window_view(|_window, cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content(source, cx);
+        editor
+    });
+    let options = painit_core::text::FindOptions::literal();
+    visual.update(|_window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.select_next_match_with("y |", options, cx).unwrap();
+        });
+    });
+    visual.run_until_parked();
+    visual.update(|_window, cx| {
+        editor.update(cx, |editor, cx| {
+            assert!(editor.replace_current_match("y |", "z |", options, cx));
+            assert_eq!(editor.content(), source.replace('y', "z"));
+        });
+    });
+}
+
 fn paste_editor(
     cx: &mut gpui::TestAppContext,
     native: crate::backend::NativeClipboard,

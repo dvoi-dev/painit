@@ -108,7 +108,8 @@ views:
   list views, click a title or any property value to edit that same cell.
 - In a kanban view, drag a card to another column. painit writes the target
   column's value to the view's `groupBy` property, so the card moves on the
-  next read and in Obsidian too.
+  next read and in Obsidian too. Boards grouped by a file property or a
+  formula show their groups, but cards cannot be moved between them.
 - Dotted property ids such as `note.meta.status` read and write the nested
   `meta: { status: ... }` mapping. Nested edits replace only the leaf value;
   comments, key order, and quoting elsewhere in the note are left alone.

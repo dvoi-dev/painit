@@ -30,6 +30,10 @@ const UNDO_GROUP: Duration = Duration::from_millis(500);
 /// Most undo steps one buffer keeps.
 pub const MAX_UNDO_STEPS: usize = 256;
 
+/// How long lining up two versions of a note may take before the rest counts
+/// as one change.
+const MAX_LINE_DIFF_TIME: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Most bytes the undo and redo stacks keep each.
 pub const MAX_UNDO_BYTES: usize = 8 * 1024 * 1024;
 
@@ -142,7 +146,27 @@ struct Group {
 struct History {
     undo: Vec<Group>,
     redo: Vec<Group>,
+    /// Steps evicted from the front of `undo`, so an [`UndoMark`] stays valid
+    /// once the stack is full.
+    evicted: usize,
 }
+
+impl History {
+    fn trim_undo(&mut self) {
+        let before = self.undo.len();
+        trim_stack(&mut self.undo);
+        self.evicted += before - self.undo.len();
+    }
+
+    /// Where `mark` is on the stack now.
+    const fn position(&self, mark: UndoMark) -> usize {
+        mark.0.saturating_sub(self.evicted)
+    }
+}
+
+/// A place in the undo history, taken with [`TextBuffer::undo_mark`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UndoMark(usize);
 
 /// An exported undo/redo history, for callers that keep one per note while
 /// a single editor widget is shared.
@@ -197,6 +221,102 @@ impl Group {
             .map(|edit| edit.old.len().saturating_add(edit.new.len()))
             .fold(0, usize::saturating_add)
     }
+}
+
+/// The whole-line replacements, in order, that turn `old` into `new`.
+fn changed_lines(old: &str, new: &str) -> Vec<(Range<usize>, String)> {
+    let offsets = |text: &str| -> Vec<usize> {
+        std::iter::once(0)
+            .chain(text.split_inclusive('\n').scan(0, |at, line| {
+                *at += line.len();
+                Some(*at)
+            }))
+            .collect()
+    };
+    let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
+    let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
+    let diff = similar::TextDiff::configure()
+        .timeout(MAX_LINE_DIFF_TIME)
+        .diff_slices(&old_lines, &new_lines);
+    let at = |offsets: &[usize], line: usize| offsets.get(line).copied().unwrap_or_default();
+    let old_at = offsets(old);
+    let new_at = offsets(new);
+    let mut edits: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+    for op in diff.ops() {
+        if op.tag() == similar::DiffTag::Equal {
+            continue;
+        }
+        let (from, to) = (op.old_range(), op.new_range());
+        let from = at(&old_at, from.start)..at(&old_at, from.end);
+        let to = at(&new_at, to.start)..at(&new_at, to.end);
+        match edits.last_mut() {
+            Some((range, text)) if range.end == from.start => {
+                range.end = from.end;
+                text.end = to.end;
+            }
+            _ => edits.push((from, to)),
+        }
+    }
+    edits
+        .into_iter()
+        .map(|(range, text)| (range, new[text].to_owned()))
+        .collect()
+}
+
+/// Where `offset` of `text` ends up once `edits` are applied. Inside a changed
+/// line it keeps its distance from the unchanged start or end of that line.
+fn moved_offset(text: &str, edits: &[(Range<usize>, String)], offset: usize) -> usize {
+    let mut removed = 0;
+    let mut added = 0;
+    for (range, new) in edits {
+        if offset < range.start {
+            break;
+        }
+        let old = &text[range.clone()];
+        let on_last_line = offset == range.end && !old.is_empty() && !old.ends_with('\n');
+        if offset < range.end || on_last_line {
+            return range.start - removed + added + offset_in_hunk(old, new, offset - range.start);
+        }
+        removed += range.len();
+        added += new.len();
+    }
+    offset - removed + added
+}
+
+fn offset_in_hunk(old: &str, new: &str, offset: usize) -> usize {
+    let old_start = old[..offset].rfind('\n').map_or(0, |at| at + 1);
+    let index = old[..old_start].matches('\n').count();
+    let line_at = |text: &str, start: usize| -> usize {
+        text[start..]
+            .find('\n')
+            .map_or(text.len(), |len| start + len)
+    };
+    let mut new_start = 0;
+    for _ in 0..index {
+        let end = line_at(new, new_start);
+        if end + 1 >= new.len() {
+            break;
+        }
+        new_start = end + 1;
+    }
+    let from = &old[old_start..line_at(old, old_start)];
+    let to = &new[new_start..line_at(new, new_start)];
+    let column = offset - old_start;
+    let same: usize = from
+        .chars()
+        .zip(to.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let mut target = if column <= same {
+        column
+    } else {
+        to.len().saturating_sub(from.len() - column).max(same)
+    };
+    while !to.is_char_boundary(target) {
+        target -= 1;
+    }
+    new_start + target
 }
 
 /// Evicts the oldest steps until `stack` fits the count and byte budget.
@@ -1178,7 +1298,7 @@ impl TextBuffer {
             kind,
             at: Instant::now(),
         });
-        trim_stack(&mut self.history.undo);
+        self.history.trim_undo();
         self.dirty = true;
         true
     }
@@ -1278,6 +1398,28 @@ impl TextBuffer {
         true
     }
 
+    /// Turns the text into `new` as one undo step, changing only the lines
+    /// that differ, so the caret keeps its place in the text. `kept` names a
+    /// line whose changes, and those right next to it, are left out. False when nothing changed.
+    pub fn update_lines(&mut self, new: &str, kept: Option<usize>) -> bool {
+        let mut edits = changed_lines(&self.text, new);
+        if let Some(line) = kept {
+            let kept = self.line_range(line);
+            edits.retain(|(range, _)| range.end < kept.start || range.start > kept.end + 1);
+        }
+        if edits.is_empty() {
+            return false;
+        }
+        let mut after = self.cursors();
+        for sel in &mut after.sels {
+            sel.anchor = moved_offset(&self.text, &edits, sel.anchor);
+            sel.head = moved_offset(&self.text, &edits, sel.head);
+            sel.goal = None;
+        }
+        self.apply_edits(edits, &after, EditKind::Other);
+        true
+    }
+
     /// The text and history part of every multi-cursor edit: `after` is in
     /// post-edit coordinates.
     pub fn apply_edits(
@@ -1335,7 +1477,7 @@ impl TextBuffer {
             last.edits.extend(edits);
             last.after = after;
             last.at = now;
-            trim_stack(&mut self.history.undo);
+            self.history.trim_undo();
             return;
         }
         self.history.undo.push(Group {
@@ -1345,7 +1487,7 @@ impl TextBuffer {
             kind,
             at: now,
         });
-        trim_stack(&mut self.history.undo);
+        self.history.trim_undo();
     }
 
     /// Undoes one step, restoring the selections it started from. False
@@ -1382,23 +1524,29 @@ impl TextBuffer {
         self.rebuild_lines();
         self.set_cursors(&group.after);
         self.history.undo.push(group);
-        trim_stack(&mut self.history.undo);
+        self.history.trim_undo();
         self.finish_history_step();
         true
     }
 
-    /// How many steps are on the undo stack. With
-    /// [`TextBuffer::merge_undo_from`] it lets a caller make one step of
-    /// whatever it does next.
+    /// The top of the undo stack. With [`TextBuffer::merge_undo_from`] it lets
+    /// a caller make one step of whatever it does next.
+    #[must_use]
+    pub const fn undo_mark(&self) -> UndoMark {
+        UndoMark(self.history.evicted + self.history.undo.len())
+    }
+
+    /// How many steps are on the undo stack.
     #[must_use]
     pub const fn undo_depth(&self) -> usize {
         self.history.undo.len()
     }
 
-    /// Joins every undo step above `depth` into one, so a command made of
+    /// Joins every undo step above `mark` into one, so a command made of
     /// several edits is undone whole. The joined step no longer groups with
     /// later typing.
-    pub fn merge_undo_from(&mut self, depth: usize) {
+    pub fn merge_undo_from(&mut self, mark: UndoMark) {
+        let depth = self.history.position(mark);
         if self.history.undo.len() < depth + 1 {
             return;
         }
@@ -1414,13 +1562,14 @@ impl TextBuffer {
         }
         first.kind = EditKind::Other;
         self.history.undo.push(first);
-        trim_stack(&mut self.history.undo);
+        self.history.trim_undo();
     }
 
-    /// Drops the undo steps above `depth`, leaving the text as it is. An IME
+    /// Drops the undo steps above `mark`, leaving the text as it is. An IME
     /// composition that cancelled back to its baseline uses this so it
     /// leaves no undo step behind; the redo stack is untouched.
-    pub fn discard_undo_above(&mut self, depth: usize) {
+    pub fn discard_undo_above(&mut self, mark: UndoMark) {
+        let depth = self.history.position(mark);
         self.history.undo.truncate(depth);
     }
 
@@ -1448,6 +1597,7 @@ impl TextBuffer {
         self.history = History {
             undo: history.undo,
             redo: history.redo,
+            evicted: 0,
         };
     }
 
@@ -3032,5 +3182,45 @@ mod tests {
         buffer.set_cursor(1, None);
         assert!(buffer.backspace_with_pairing(Pairing::disabled()));
         assert_eq!(buffer.text(), ")\n");
+    }
+
+    fn loaded(text: &str) -> TextBuffer {
+        let mut buffer = TextBuffer::new();
+        buffer.load(text);
+        buffer
+    }
+
+    #[test]
+    fn updating_lines_keeps_the_caret_in_place() {
+        let caret = |old: &str, new: &str, at: usize| {
+            let mut buffer = loaded(old);
+            buffer.set_cursor(at, None);
+            assert!(buffer.update_lines(new, None));
+            assert_eq!(buffer.text(), new);
+            let head = buffer.head;
+            assert!(buffer.undo());
+            assert_eq!(buffer.text(), old);
+            head
+        };
+        // A line added above, and a marker changed on the caret's own line.
+        assert_eq!(caret("# A\ntext\n", "# A\n\ntext\n", 6), 7);
+        assert_eq!(caret("#  Ab\n", "# Ab\n", 4), 3);
+        assert_eq!(caret("* one\n* two\n", "- one\n- two\n", 9), 9);
+        // At the end of a file that gains its last newline.
+        assert_eq!(caret("one\ntwo", "one\ntwo\n", 7), 7);
+        // The caret's line is gone.
+        assert_eq!(caret("a\n\n\nb\n", "a\n\nb\n", 3), 3);
+        assert_eq!(caret("ä  \n", "ä\n", 4), 2);
+    }
+
+    #[test]
+    fn updating_lines_can_leave_the_carets_line_alone() {
+        let mut buffer = loaded("* a\ntext\n* b \n");
+        buffer.set_cursor(14, None);
+        assert!(buffer.update_lines("- a\ntext\n- b\n", Some(2)));
+        assert_eq!(buffer.text(), "- a\ntext\n* b \n");
+        assert_eq!(buffer.head, 14);
+        let mut buffer = loaded("foo\n\n");
+        assert!(!buffer.update_lines("foo\n", Some(2)));
     }
 }

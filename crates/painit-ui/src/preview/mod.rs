@@ -84,17 +84,31 @@ const MAX_EMBED_DEPTH: usize = 4;
 /// Callback invoked when a rendered wikilink or embed placeholder is clicked.
 pub type LinkHandler = Rc<dyn Fn(String, &mut gpui::App)>;
 
-/// `on_link` target prefix for a task checkbox click, ending in the note's
-/// one-based source line.
+/// `on_link` target prefix for a task checkbox click. The note's one-based
+/// source line follows, then `:` and the note's path when it is embedded.
 pub const TASK_TOGGLE_PREFIX: &str = "painit:task-toggle:";
 
-/// Returns the line encoded in a [`TASK_TOGGLE_PREFIX`] target.
+/// A clicked task checkbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskToggle<'a> {
+    /// One-based line in the note that holds the task.
+    pub line: usize,
+    /// Vault path of that note when it is embedded in the open one.
+    pub embedded: Option<&'a str>,
+}
+
+/// Reads a [`TASK_TOGGLE_PREFIX`] target.
 #[must_use]
-pub fn task_toggle_line(target: &str) -> Option<usize> {
-    target
-        .strip_prefix(TASK_TOGGLE_PREFIX)?
-        .parse::<usize>()
-        .ok()
+pub fn task_toggle(target: &str) -> Option<TaskToggle<'_>> {
+    let task = target.strip_prefix(TASK_TOGGLE_PREFIX)?;
+    let (line, embedded) = match task.split_once(':') {
+        Some((line, path)) => (line, Some(path)),
+        None => (task, None),
+    };
+    Some(TaskToggle {
+        line: line.parse().ok()?,
+        embedded,
+    })
 }
 
 /// What the reading view needs from the vault to inline embeds.

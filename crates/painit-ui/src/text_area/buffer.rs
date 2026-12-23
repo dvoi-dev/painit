@@ -93,7 +93,7 @@ pub(super) struct TextBuffer<L = Rc<EditorLine>> {
     pub(super) pairing: Pairing,
     pub(super) marked_range: Option<Range<usize>>,
     pub(super) preedit: Option<PreeditBaseline>,
-    pub(super) preedit_depth: usize,
+    pub(super) preedit_mark: painit_core::text::UndoMark,
     pub(super) reveal: RevealRequest,
 }
 
@@ -106,7 +106,7 @@ impl<L> TextBuffer<L> {
             pairing: Pairing::disabled(),
             marked_range: None,
             preedit: None,
-            preedit_depth: 0,
+            preedit_mark: painit_core::text::UndoMark::default(),
             reveal: RevealRequest::None,
         }
     }
@@ -457,7 +457,7 @@ impl<L> TextBuffer<L> {
         };
         self.marked_range = None;
         if self.content() == baseline.content {
-            self.core.discard_undo_above(self.preedit_depth);
+            self.core.discard_undo_above(self.preedit_mark);
             self.core.head = baseline.cursor.min(self.content().len());
             self.core.anchor = baseline.anchor.min(self.content().len());
             return EditOutcome::Unchanged;
@@ -472,7 +472,7 @@ impl<L> TextBuffer<L> {
         };
         self.core
             .record_diff(&baseline.content, before, EditKind::Other);
-        self.preedit_depth = self.core.undo_depth();
+        self.preedit_mark = self.core.undo_mark();
         EditOutcome::Changed
     }
 
@@ -489,6 +489,32 @@ impl<L> TextBuffer<L> {
         self.core.set_cursor(end, None);
         self.marked_range = None;
         self.reveal = RevealRequest::EnsureCaretVisible;
+    }
+
+    /// Loads another version of the text without an undo step. The caret keeps
+    /// its place.
+    pub(super) fn sync_content(&mut self, content: &str) {
+        let _preedit = self.finalize_preedit();
+        let normalized = normalize_for_mode(self.mode, content).into_owned();
+        let _changed = self.core.update_lines(&normalized, None);
+        let (anchor, head) = (self.core.anchor, self.core.head);
+        self.load_content(&normalized);
+        self.core.anchor = anchor;
+        self.core.head = head;
+    }
+
+    /// Turns the content into `text`, changing only the lines that differ and
+    /// leaving the changes to line `kept` out.
+    pub(super) fn update_lines(&mut self, text: &str, kept: Option<usize>) -> EditOutcome {
+        let _preedit = self.finalize_preedit();
+        self.core.forget_planted();
+        let normalized = normalize_for_mode(self.mode, text).into_owned();
+        if !self.core.update_lines(&normalized, kept) {
+            return EditOutcome::Unchanged;
+        }
+        self.shaped_cache.reset(self.line_count());
+        self.marked_range = None;
+        EditOutcome::Changed
     }
 
     pub(super) fn replace_all_with(
@@ -531,7 +557,7 @@ impl<L> TextBuffer<L> {
                 cursor: self.core.head,
                 anchor: self.core.anchor,
             });
-            self.preedit_depth = self.core.undo_depth();
+            self.preedit_mark = self.core.undo_mark();
         }
         let range = range_utf16
             .map(|range| self.range_from_utf16(range))

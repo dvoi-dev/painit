@@ -24,6 +24,10 @@ and `alwaysUpdateLinks` (update links when a file is renamed).
 Bare `http://` and `https://` URLs and email addresses become links in
 rendered text without writing Markdown syntax around them.
 
+Following a link to a heading or block opens the note in editing view with the
+caret on that line. When several notes share a name, the one in the folder of
+the linking note is opened.
+
 ## Embeds
 
 `!` in front of a link embeds the target:
