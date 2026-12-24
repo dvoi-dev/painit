@@ -2922,6 +2922,24 @@ fn workspace_with(
 }
 
 #[gpui::test]
+fn open_in_new_window_reports_views_that_stay_in_the_main_window(cx: &mut gpui::TestAppContext) {
+    let (_memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n")]);
+    view.update(cx, |view, cx| {
+        let canvas = NoteId::new("Board.canvas").expect("canvas id");
+        view.session
+            .workspace_mut()
+            .open_note(canvas, "Board")
+            .expect("open canvas tab");
+        view.open_popout(cx);
+        assert_eq!(
+            view.status,
+            "Only Markdown notes can open in a separate window"
+        );
+        assert!(view.workspace_windows.is_empty());
+    });
+}
+
+#[gpui::test]
 fn undo_history_survives_the_watcher_echo_of_a_save(cx: &mut gpui::TestAppContext) {
     use painit_core::{VaultChange, VaultChangeBatch};
 

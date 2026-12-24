@@ -20,7 +20,7 @@ decisions, see the [documentation hub](../README.md) and [ADR-0005](../adr/0005-
 | [The Files pane](files.md) | File explorer sorting, creation, copy paths, search in folder, and open/reveal actions |
 | [Vaults, diagnostics, and encryption](vaults.md) | Switching vaults, recent-vault list, vault health check, and age encryption for notes and folders |
 | [Editing notes](editing.md) | Source mode, Reading view, Live Preview, smart lists, tables, and Vim mode |
-| [Popout windows](popouts.md) | Editing a note in a separate window, saving, and closing with unsaved changes |
+| [Popout windows](popouts.md) | Opening a note in its own window and which views stay in the main window |
 | [Workspace windows](windows.md) | Multiple tabbed workspaces, split panes, and moving tabs between windows |
 | [Markdown and rich content](markdown.md) | Links, embeds, callouts, tags, footnotes, math, and Mermaid diagrams |
 | [Search and commands](search-and-commands.md) | Full-text search syntax, the quick switcher, and the command palette |

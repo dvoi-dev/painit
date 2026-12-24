@@ -402,7 +402,7 @@ impl WorkspaceView {
         self.sidebar_cache.backlinks.key = None;
         self.sidebar_cache.mentions.key = None;
         self.sidebar_cache.doc_backlinks.clear();
-        self.sync_popouts_from_session(cx);
+        self.sync_workspace_windows_from_session(cx);
         self.status = "Linked mention".to_owned();
         cx.notify();
     }

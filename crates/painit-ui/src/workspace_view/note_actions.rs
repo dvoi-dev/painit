@@ -5,8 +5,8 @@ use super::{
     SaveOutcome, Tab, TabId, TextArea, UnsavedAction, ViewMode, WorkspaceView, is_graph_view_note,
     remap_folder_entry, remap_folder_note_id, remap_note_map, with_toggled_task,
 };
-use crate::popout::PopoutSaveOutcome;
 use crate::text_area::UpdateScope;
+use crate::workspace_window::PopoutSaveOutcome;
 
 /// Local date as `YYYY-MM-DD`, used by the `updated` formatter rule.
 fn current_date() -> String {
@@ -50,7 +50,7 @@ impl WorkspaceView {
             }
             Err(error) => self.status = error.to_string(),
         }
-        self.sync_popouts_from_session(cx);
+        self.sync_workspace_windows_from_session(cx);
         cx.notify();
     }
 
@@ -174,7 +174,6 @@ impl WorkspaceView {
         } else {
             ClosedTabKind::Background
         };
-        self.prune_popouts(cx);
         let external_dirty = self
             .canvas_views
             .get(note)
@@ -183,7 +182,7 @@ impl WorkspaceView {
                 .bases_views
                 .get(note)
                 .is_some_and(|view| view.read(cx).is_dirty());
-        let open_elsewhere = self.has_open_popout(note) || self.note_open_in_windows(note);
+        let open_elsewhere = self.note_open_in_windows(note);
         if (external_dirty || self.session.is_dirty(note))
             && self.session.workspace().find_tabs_by_note(note).len() <= 1
             && !open_elsewhere
@@ -441,7 +440,7 @@ impl WorkspaceView {
                 .tabs()
                 .filter(|other| other.note() == &note && !tabs.contains(&other.id()))
                 .count();
-            if remaining > 0 || self.has_open_popout(&note) || self.note_open_in_windows(&note) {
+            if remaining > 0 || self.note_open_in_windows(&note) {
                 continue;
             }
             let external_dirty = self
@@ -512,7 +511,7 @@ impl WorkspaceView {
             } else {
                 ClosedTabKind::Background
             };
-            let open_elsewhere = self.has_open_popout(&note) || self.note_open_in_windows(&note);
+            let open_elsewhere = self.note_open_in_windows(&note);
             let result = if open_elsewhere {
                 self.session
                     .close_tab_with(tab, crate::session::DraftRetention::Keep)
@@ -565,7 +564,7 @@ impl WorkspaceView {
                 .tabs()
                 .filter(|other| other.note() == &note && !tabs.contains(&other.id()))
                 .count();
-            if remaining == 0 && !self.has_open_popout(&note) && !self.note_open_in_windows(&note) {
+            if remaining == 0 && !self.note_open_in_windows(&note) {
                 notes.push(note);
             }
         }
@@ -618,7 +617,7 @@ impl WorkspaceView {
             self.status = "PDF is read-only".to_owned();
             return true;
         }
-        let popout_open = self.has_open_popout(note) || self.note_open_in_windows(note);
+        let open_elsewhere = self.note_open_in_windows(note);
         // Commit any open IME composition before the draft is written.
         self.editor.update(cx, TextArea::commit_preedit);
         self.format_editor_for_save(trigger, cx);
@@ -657,8 +656,8 @@ impl WorkspaceView {
                 false
             }
         };
-        if popout_open {
-            self.sync_popouts_from_session(cx);
+        if open_elsewhere {
+            self.sync_workspace_windows_from_session(cx);
         }
         saved
     }
@@ -671,8 +670,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> bool {
         // Another window's caret may be in a line that formatting changes.
-        let typing = trigger == SaveTrigger::Autosave
-            && (self.has_open_popout(note) || self.note_open_in_windows(note));
+        let typing = trigger == SaveTrigger::Autosave && self.note_open_in_windows(note);
         if !typing {
             self.format_note_for_save(note);
         }
@@ -710,7 +708,7 @@ impl WorkspaceView {
                 false
             }
         };
-        self.sync_popouts_from_session(cx);
+        self.sync_workspace_windows_from_session(cx);
         saved
     }
 
@@ -756,7 +754,7 @@ impl WorkspaceView {
         if modified {
             self.schedule_autosave(cx);
         }
-        self.sync_popouts_from_session(cx);
+        self.sync_workspace_windows_from_session(cx);
         Ok(())
     }
 
@@ -819,7 +817,7 @@ impl WorkspaceView {
         }
     }
 
-    /// Formats a note's session draft before a popout saves it.
+    /// Formats a note's session draft before a secondary window saves it.
     pub(super) fn format_note_for_save(&mut self, note: &NoteId) {
         let enabled = self
             .session
@@ -896,7 +894,7 @@ impl WorkspaceView {
                 } else if self.loaded_note.as_ref() != self.session.active_note() {
                     self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                 }
-                self.sync_popouts_from_session(cx);
+                self.sync_workspace_windows_from_session(cx);
                 self.schedule_index_cache_flush(cx);
                 self.show_next_conflict(cx);
             }
@@ -980,12 +978,12 @@ impl WorkspaceView {
                 } else if let Some(history) = self.note_histories.remove(note) {
                     self.note_histories.insert(new_id.clone(), history);
                 }
-                self.remap_popout_note(note, &new_id, cx);
+                self.remap_workspace_windows_note(note, &new_id, cx);
                 self.file_selection = Some(new_id);
                 self.overlay = Overlay::None;
                 self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                 self.reload_rewritten_editor(cx);
-                self.sync_popouts_from_session(cx);
+                self.sync_workspace_windows_from_session(cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
                 self.schedule_index_cache_flush(cx);
@@ -1073,7 +1071,7 @@ impl WorkspaceView {
                 self.overlay = Overlay::None;
                 self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                 self.sync_file_selection();
-                self.sync_popouts_from_session(cx);
+                self.sync_workspace_windows_from_session(cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = format!("Deleted {}", path.as_str());
                 self.schedule_index_cache_flush(cx);
@@ -1122,7 +1120,7 @@ impl WorkspaceView {
                 self.overlay = Overlay::None;
                 self.sync_file_selection();
                 self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
-                self.sync_popouts_from_session(cx);
+                self.sync_workspace_windows_from_session(cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
                 self.schedule_index_cache_flush(cx);
@@ -1181,9 +1179,9 @@ impl WorkspaceView {
                 }
                 self.overlay = Overlay::None;
                 self.sync_file_selection();
-                self.remap_popout_folder(&from_prefix, &to_prefix, cx);
+                self.remap_workspace_windows_folder(&from_prefix, &to_prefix, cx);
                 self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
-                self.sync_popouts_from_session(cx);
+                self.sync_workspace_windows_from_session(cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
                 self.schedule_index_cache_flush(cx);
@@ -1231,7 +1229,7 @@ impl WorkspaceView {
         let _modified = self.session.set_note_content(&note, updated);
         let saved = self.popout_save(&note, cx);
         self.preview_cache.remove(&note);
-        self.sync_popouts_from_session(cx);
+        self.sync_workspace_windows_from_session(cx);
         match saved {
             PopoutSaveOutcome::Saved => Ok(()),
             PopoutSaveOutcome::Conflict(message) | PopoutSaveOutcome::Error(message) => {

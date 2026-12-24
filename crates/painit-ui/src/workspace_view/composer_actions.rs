@@ -244,7 +244,7 @@ impl WorkspaceView {
                 self.file_selection = Some(target_note);
                 self.overlay = Overlay::None;
                 self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
-                self.sync_popouts_from_session(cx);
+                self.sync_workspace_windows_from_session(cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
                 self.schedule_index_cache_flush(cx);
@@ -280,7 +280,7 @@ impl WorkspaceView {
                 self.file_selection = Some(extraction.target);
                 self.overlay = Overlay::None;
                 self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
-                self.sync_popouts_from_session(cx);
+                self.sync_workspace_windows_from_session(cx);
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = self.session.status().to_owned();
                 self.schedule_index_cache_flush(cx);

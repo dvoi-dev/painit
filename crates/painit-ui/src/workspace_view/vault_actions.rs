@@ -108,7 +108,7 @@ impl WorkspaceView {
             Ok(text) => {
                 let _modified = self.session.set_note_content(&note, text);
                 self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
-                self.sync_popouts_from_session(cx);
+                self.sync_workspace_windows_from_session(cx);
                 if self.save_note_draft(&note, super::autosave::SaveTrigger::Requested, cx) {
                     self.status = format!("Changed {}", edit.note.as_str());
                 }
@@ -170,7 +170,7 @@ impl WorkspaceView {
                 self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
                 self.status = "Save changes before switching vaults?".to_owned();
             }
-            self.sync_popouts_from_session(cx);
+            self.sync_workspace_windows_from_session(cx);
             cx.notify();
             return;
         }
@@ -275,7 +275,7 @@ impl WorkspaceView {
                     return;
                 }
                 self.resync_state = ResyncState::Idle;
-                self.close_popout_windows(cx);
+                self.close_workspace_windows(cx);
                 if let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf) {
                     if let Some(listener) = self.vault_listener.as_ref() {
                         listener(&root);
@@ -443,7 +443,7 @@ impl WorkspaceView {
             area.set_theme(theme, cx);
             area.set_embed_source(resolver, cx);
         });
-        self.apply_editor_config_to_popouts(cx);
+        self.apply_editor_config_to_workspace_windows(cx);
         crate::bind_vault_hotkeys(cx, Some(self.session.commands()));
         self.load_pane_state(
             settings
@@ -546,14 +546,17 @@ impl WorkspaceView {
     }
 
     /// Rebuilds the vault embed resolver after vault files changed so new
-    /// images and notes render in Live Preview and every open popout.
+    /// images and notes render in Live Preview and every open workspace window.
     pub(super) fn refresh_embed_sources(&mut self, cx: &mut Context<Self>) {
         let resolver = self.live_embed_resolver();
         let editor = self.editor.clone();
         editor.update(cx, |area, cx| area.set_embed_source(resolver, cx));
         let workspace = cx.weak_entity();
         cx.defer(move |cx| {
-            let _ = workspace.update(cx, super::WorkspaceView::apply_editor_config_to_popouts);
+            let _ = workspace.update(
+                cx,
+                super::WorkspaceView::apply_editor_config_to_workspace_windows,
+            );
         });
     }
 
@@ -630,7 +633,7 @@ impl WorkspaceView {
             self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
         }
         self.sync_file_selection();
-        self.sync_popouts_from_session(cx);
+        self.sync_workspace_windows_from_session(cx);
         self.schedule_index_cache_flush(cx);
         for conflict in update.conflicts {
             self.queue_conflict(conflict, cx);
@@ -756,7 +759,7 @@ impl WorkspaceView {
                         self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
                     }
                     self.sync_file_selection();
-                    self.sync_popouts_from_session(cx);
+                    self.sync_workspace_windows_from_session(cx);
                     self.schedule_index_cache_flush(cx);
                     for conflict in update.conflicts {
                         self.queue_conflict(conflict, cx);
@@ -941,8 +944,8 @@ impl WorkspaceView {
             let content = self.editor.read(cx).content().to_owned();
             let stats = painit_core::text::statistics(&content);
             let modified = self.session.set_note_content(&loaded, content.clone());
-            if self.has_open_popout(&loaded) || self.note_open_in_windows(&loaded) {
-                self.sync_popouts_from_session(cx);
+            if self.note_open_in_windows(&loaded) {
+                self.sync_workspace_windows_from_session(cx);
             }
             if modified {
                 self.schedule_autosave(cx);
@@ -1112,6 +1115,6 @@ impl WorkspaceView {
                 .entity
                 .update(cx, |view, cx| view.set_theme(theme, cx));
         }
-        self.apply_editor_config_to_popouts(cx);
+        self.apply_editor_config_to_workspace_windows(cx);
     }
 }

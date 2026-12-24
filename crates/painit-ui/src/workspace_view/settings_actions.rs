@@ -359,7 +359,7 @@ impl WorkspaceView {
     ) {
         let options = super::EditorOptions::from_app(Some(app));
         self.editor.update(cx, |area, cx| options.apply(area, cx));
-        self.apply_editor_config_to_popouts(cx);
+        self.apply_editor_config_to_workspace_windows(cx);
     }
 
     pub(super) fn set_core_plugin(&mut self, id: &str, state: OnOff, cx: &mut Context<Self>) {
@@ -568,7 +568,7 @@ impl WorkspaceView {
                 editor.update(cx, |area, cx| {
                     area.set_font_metrics(px(base), px(base * LINE_HEIGHT_NORMAL), cx);
                 });
-                self.apply_editor_config_to_popouts(cx);
+                self.apply_editor_config_to_workspace_windows(cx);
                 self.status = format!("Base font size set to {next}px");
             }
             Err(error) => self.status = format!("Could not save appearance: {error}"),

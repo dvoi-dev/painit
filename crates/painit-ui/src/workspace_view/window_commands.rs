@@ -36,7 +36,7 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Applies the vault zoom level to the main window and every popout.
+    /// Applies the vault zoom level to the main window and every secondary window.
     pub(super) fn apply_zoom_to_windows(&self, cx: &mut Context<Self>) {
         let level = self.zoom_level;
         let main = self.main_window;
@@ -45,7 +45,6 @@ impl WorkspaceView {
             .iter()
             .filter_map(|window| window.handle)
             .collect();
-        let popouts: Vec<_> = self.popouts.iter().map(|popout| popout.handle).collect();
         cx.defer(move |cx| {
             if let Some(main) = main {
                 let _ = main.update(cx, |_, window, cx| {
@@ -53,11 +52,6 @@ impl WorkspaceView {
                 });
             }
             for handle in handles {
-                let _ = handle.update(cx, |_view, window, cx| {
-                    let _level = zoom::set_level(window, cx, level);
-                });
-            }
-            for handle in popouts {
                 let _ = handle.update(cx, |_view, window, cx| {
                     let _level = zoom::set_level(window, cx, level);
                 });

@@ -17,9 +17,9 @@
 //! [`Window::bounds_changed`], which re-reads both.
 //!
 //! The zoom level belongs to the vault: the three commands move the main
-//! window and every open popout together, a popout opens at the vault's
-//! current level, and the View menu's accelerators (Ctrl+= / Ctrl+- /
-//! Ctrl+0) step it from whichever window has the keyboard.
+//! window and every open workspace window together, a workspace window opens at
+//! the vault's current level, and the View menu's accelerators (Ctrl+= / Ctrl+-
+//! / Ctrl+0) step it from whichever window has the keyboard.
 //!
 //! What the wrapper cannot reach is the IME's caret rectangle, which the
 //! platform asks the input handler for in logical pixels behind gpui's

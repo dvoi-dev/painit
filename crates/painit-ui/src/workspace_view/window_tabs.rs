@@ -3,9 +3,9 @@
 use super::tab_actions::{LinkDestination, is_web_link};
 use super::window_actions::window_note_is_markdown;
 use super::*;
-use crate::popout::PopoutSaveOutcome;
 use crate::workspace_window::{
-    DirtyFlag, WindowMoveOutcome, WindowMoveTarget, WindowSwitcherRow, WindowTabCloseOutcome,
+    DirtyFlag, PopoutSaveOutcome, WindowMoveOutcome, WindowMoveTarget, WindowSwitcherRow,
+    WindowTabCloseOutcome,
 };
 
 impl WorkspaceView {
@@ -81,7 +81,6 @@ impl WorkspaceView {
                 PopoutSaveOutcome::Error(message)
             }
         };
-        self.sync_popouts_only(cx);
         self.sync_workspace_windows_except(cx, Some(key));
         cx.notify();
         outcome
@@ -133,7 +132,6 @@ impl WorkspaceView {
                 .unwrap_or_default();
             self.sync_loaded_editor_content(&content, cx);
         }
-        self.sync_popouts_only(cx);
         self.sync_workspace_windows_except(cx, Some(key));
         cx.notify();
     }

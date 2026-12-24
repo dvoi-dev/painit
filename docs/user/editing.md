@@ -13,7 +13,7 @@ the command palette, to switch between:
 Edits always go to the Markdown source. Reading view is read-only.
 
 To edit the active note in its own window beside the workspace, run **Open
-current tab in new window**; see [Popout windows](popouts.md).
+current tab in new window**; see [Workspace windows](windows.md).
 
 **Settings → Editor** records a **Default view** preference
 (`defaultViewMode`: `source` or `preview`) in `.painit/app.json`.

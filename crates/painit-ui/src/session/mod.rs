@@ -632,7 +632,7 @@ impl Session {
 
     /// Removes a note's draft and conflict tracking.
     ///
-    /// Callers use this after the last tab or popout showing `note` in any
+    /// Callers use this after the last tab or window showing `note` in any
     /// window has closed, so no window can still reference the draft.
     pub fn forget_draft(&mut self, note: &NoteId) {
         if let Some(context) = self.vault.as_mut() {

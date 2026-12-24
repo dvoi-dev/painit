@@ -829,17 +829,8 @@ pub struct WorkspaceView {
     git_history_selection: Option<usize>,
     git_diff: Option<FileDiff>,
     composer_dont_ask_again: bool,
-    popouts: Vec<PopoutWindow>,
-    pending_popouts: BTreeMap<NoteId, u64>,
     workspace_windows: Vec<SecondaryWindow>,
     next_window_key: u64,
-}
-
-/// One open editable popout window tracked by the main workspace.
-#[derive(Debug, Clone)]
-struct PopoutWindow {
-    note: NoteId,
-    handle: gpui::WindowHandle<crate::popout::PopoutView>,
 }
 
 /// Keeps a canvas or Bases view's event subscription alive and remembers the
@@ -1377,8 +1368,6 @@ impl WorkspaceView {
             git_history_selection: None,
             git_diff: None,
             composer_dont_ask_again: false,
-            popouts: Vec::new(),
-            pending_popouts: BTreeMap::new(),
             workspace_windows: Vec::new(),
             next_window_key: 1,
         }

@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, HighlightStyle,
@@ -21,7 +22,6 @@ use painit_core::{
     WindowGeometry,
 };
 
-use crate::popout::{PopoutEditorConfig, PopoutSaveOutcome};
 use crate::preview::{
     EmbedResolver, LinkHandler, ParsedMarkdown, parse_note, render_parsed_markdown_scaled,
     render_parsed_markdown_with,
@@ -73,6 +73,44 @@ impl From<bool> for DirtyFlag {
         } else {
             Self::Clean
         }
+    }
+}
+
+/// Outcome of saving a note through the workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PopoutSaveOutcome {
+    /// The note was written to disk.
+    Saved,
+    /// The note changed or was removed on disk.
+    Conflict(String),
+    /// The write failed for another reason.
+    Error(String),
+}
+
+/// Theme and editor settings shared by the main editor and every secondary window.
+#[derive(Clone)]
+pub(crate) struct PopoutEditorConfig {
+    /// Active theme.
+    pub(crate) theme: Theme,
+    /// Base body font size in logical pixels.
+    pub(crate) base_font_size: f32,
+    /// Editor options from `.painit/app.json`.
+    pub(crate) options: EditorOptions,
+    /// Vault-backed resolver for Live Preview embeds.
+    pub(crate) embed_source: Option<Rc<dyn EmbedResolver>>,
+    /// Reads the clipboard formats GPUI does not expose.
+    pub(crate) clipboard: Option<Arc<dyn Fn() -> crate::backend::NativeClipboard + Send + Sync>>,
+}
+
+impl std::fmt::Debug for PopoutEditorConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PopoutEditorConfig")
+            .field("base_font_size", &self.base_font_size)
+            .field("options", &self.options)
+            .field("has_embed_source", &self.embed_source.is_some())
+            .field("has_clipboard", &self.clipboard.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -188,7 +226,7 @@ pub(crate) struct WorkspaceWindowState {
     pub(crate) root: WindowLayoutState,
     /// Other windows a tab can move to.
     pub(crate) move_targets: Vec<WindowTargetChoice>,
-    /// Dirty notes in this window that no other window or popout shows.
+    /// Dirty notes in this window that no other window shows.
     pub(crate) closing_unsaved: Vec<NoteId>,
 }
 

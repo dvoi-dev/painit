@@ -491,7 +491,7 @@ impl WorkspaceView {
             CoreCommand::ResetZoom => self.reset_zoom(cx),
             CoreCommand::ReloadApp => self.reload_app(cx),
             CoreCommand::ToggleAlwaysOnTop => {
-                self.status = "Run Toggle window always on top in a popout window".to_owned();
+                self.status = "Run Toggle window always on top from a workspace window".to_owned();
                 cx.notify();
             }
             CoreCommand::Editor(command) => self.execute_editor_command(command, cx),

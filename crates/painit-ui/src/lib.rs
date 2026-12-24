@@ -47,7 +47,6 @@ pub mod help;
 pub mod icons;
 pub mod media;
 pub mod panes;
-pub mod popout;
 pub mod preview;
 pub mod rich;
 pub mod session;
@@ -420,7 +419,7 @@ fn builtin_key_bindings() -> Vec<KeyBinding> {
     // Window zoom accelerators match Obsidian's View menu rather than
     // hotkeys.json: Ctrl+= / Ctrl+- / Ctrl+0, and Cmd on macOS, act on the
     // focused window. A canvas or graph keeps these keys for its own zoom.
-    for context in ["Workspace", "WorkspaceWindow", "Popout"] {
+    for context in ["Workspace", "WorkspaceWindow"] {
         bindings.extend([
             KeyBinding::new("ctrl-=", ZoomIn, Some(context)),
             KeyBinding::new("ctrl-shift-=", ZoomIn, Some(context)),
@@ -484,15 +483,16 @@ fn command_binding(command: &str, hotkey: &painit_core::Hotkey, cx: &App) -> Opt
 /// Returns the GPUI context predicate a command's bindings apply to.
 fn command_context(command: &str) -> &'static str {
     if workspace_view::editor_command_for(command).is_some() {
-        return "Editor || PopoutEditor";
+        return "Editor";
     }
     match command {
         "window:zoom-in"
         | "window:zoom-out"
         | "window:reset-zoom"
-        | "window:toggle-always-on-top" => "Workspace || WorkspaceWindow || Popout",
-        "editor:save-file" | "workspace:close" => "Workspace || Popout || WorkspaceWindow",
-        "markdown:toggle-preview"
+        | "window:toggle-always-on-top"
+        | "editor:save-file"
+        | "workspace:close"
+        | "markdown:toggle-preview"
         | "switcher:open"
         | "workspace:next-tab"
         | "workspace:previous-tab"
@@ -671,7 +671,7 @@ mod tests {
         }
 
         let keymap = Keymap::new(builtin_key_bindings());
-        for context in ["TextArea", "Editor", "PopoutEditor"] {
+        for context in ["TextArea", "Editor"] {
             assert!(resolved(&keymap, "ctrl-left", context, &MoveWordLeft));
             assert!(resolved(&keymap, "ctrl-right", context, &MoveWordRight));
             assert!(resolved(

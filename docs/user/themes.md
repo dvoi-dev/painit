@@ -63,7 +63,7 @@ Each row shows its source and metadata; **Use** applies a vault theme or a
 theme plugin (clearing `cssTheme`), and **Enable** turns on a disabled theme
 plugin first.
 
-The active theme applies to open popouts, workspace windows, canvases, bases,
+The active theme applies to open workspace windows, canvases, bases,
 PDF views, and the graph as well as the main workspace. An enabled declarative
 theme plugin is still used when no `.painit/themes/` theme is selected.
 

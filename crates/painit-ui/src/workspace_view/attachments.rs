@@ -136,7 +136,7 @@ impl WorkspaceView {
         SavedAttachments { saved, failures }
     }
 
-    /// Saves a clipboard image from a popout and returns the embed to insert
+    /// Saves a clipboard image from a secondary window and returns the embed to insert
     /// there.
     pub(crate) fn paste_image_embed(
         &mut self,
@@ -151,7 +151,7 @@ impl WorkspaceView {
         Ok(self.embeds_for(note, std::slice::from_ref(&path)))
     }
 
-    /// Saves dropped or copied files from a popout and returns the embeds to
+    /// Saves dropped or copied files from a secondary window and returns the embeds to
     /// insert there.
     pub(crate) fn paste_files_embed(
         &mut self,

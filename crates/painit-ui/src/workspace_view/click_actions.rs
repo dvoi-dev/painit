@@ -584,7 +584,7 @@ impl WorkspaceView {
             }
             UnsavedAction::CloseWindow => {
                 if self.flush_pending_edits(cx) {
-                    self.close_popout_windows(cx);
+                    self.close_workspace_windows(cx);
                     self.flush_index_cache_now();
                     window.remove_window();
                 }
@@ -598,7 +598,7 @@ impl WorkspaceView {
         if self.conflict.is_none() && self.pending_focus.is_none() {
             self.pending_focus = Some(self.note_focus_target());
         }
-        self.sync_popouts_from_session(cx);
+        self.sync_workspace_windows_from_session(cx);
         cx.notify();
     }
 
@@ -621,7 +621,7 @@ impl WorkspaceView {
             .collect();
         for note in dirty_external {
             if !self.save_external(&note, cx) {
-                self.sync_popouts_from_session(cx);
+                self.sync_workspace_windows_from_session(cx);
                 return false;
             }
         }
@@ -631,7 +631,7 @@ impl WorkspaceView {
             }
         }
         let clean = !self.has_unsaved_changes();
-        self.sync_popouts_from_session(cx);
+        self.sync_workspace_windows_from_session(cx);
         clean
     }
 
@@ -674,7 +674,7 @@ impl WorkspaceView {
                 self.preview_cache.clear();
                 self.conflict = None;
                 self.pending_conflicts.clear();
-                self.close_popout_windows(cx);
+                self.close_workspace_windows(cx);
                 self.flush_index_cache_now();
                 window.remove_window();
             }
@@ -688,7 +688,7 @@ impl WorkspaceView {
         if self.conflict.is_none() && self.pending_focus.is_none() {
             self.pending_focus = Some(self.note_focus_target());
         }
-        self.sync_popouts_from_session(cx);
+        self.sync_workspace_windows_from_session(cx);
         cx.notify();
     }
 
@@ -737,19 +737,19 @@ impl WorkspaceView {
         }
         if self.flush_pending_edits(cx) {
             self.flush_window_state_now(cx);
-            self.close_popout_windows(cx);
+            self.close_workspace_windows(cx);
             self.flush_index_cache_now();
             return true;
         }
         if self.conflict.is_some() {
-            self.sync_popouts_from_session(cx);
+            self.sync_workspace_windows_from_session(cx);
             cx.notify();
             return false;
         }
         self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::CloseWindow);
         self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
         self.status = "Save changes before closing?".to_owned();
-        self.sync_popouts_from_session(cx);
+        self.sync_workspace_windows_from_session(cx);
         cx.notify();
         false
     }

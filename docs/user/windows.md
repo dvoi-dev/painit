@@ -33,7 +33,8 @@ note drafts, saving, conflicts, and external reloads.
   a read-only copy of the note until you click them.
 - A note can have tabs in several windows. Canvas, Bases, PDF, and slides stay
   in the main window; only Markdown notes open or move into workspace windows.
-  [Popouts](popouts.md) describe the single-note fallback for other views.
+  Running **Open current tab in new window** on another view reports that only
+  Markdown notes can open in a separate window ([Popout windows](popouts.md)).
 - Each workspace window has an **Always on top** toggle in its footer and the
   `window:toggle-always-on-top` command.
 - Window zoom (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`) applies to the vault and its
@@ -41,8 +42,8 @@ note drafts, saving, conflicts, and external reloads.
 
 ## Editing and saving
 
-Each workspace window edits the same shared draft as the main window and any
-popout:
+Each workspace window edits the same shared draft as the main window and every
+other workspace window:
 
 - edits appear in every other tab or window showing the note;
 - pending edits autosave two seconds after typing stops, and also flush when

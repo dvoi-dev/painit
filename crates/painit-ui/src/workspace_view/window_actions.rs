@@ -40,7 +40,6 @@ impl WorkspaceView {
 
     pub(super) fn note_open_outside_window(&self, key: u64, note: &NoteId) -> bool {
         self.note_open_in_main(note)
-            || self.has_open_popout(note)
             || self
                 .workspace_windows
                 .iter()
@@ -49,9 +48,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn note_open_anywhere(&self, note: &NoteId) -> bool {
-        self.note_open_in_main(note)
-            || self.has_open_popout(note)
-            || self.note_open_in_windows(note)
+        self.note_open_in_main(note) || self.note_open_in_windows(note)
     }
 
     fn build_pane_state(pane: &Pane, session: &Session) -> WindowPaneState {
@@ -380,10 +377,20 @@ impl WorkspaceView {
         if modified {
             self.schedule_autosave(cx);
         }
-        self.sync_popouts_only(cx);
         self.sync_workspace_windows_except(cx, Some(key));
         cx.notify();
         Ok(modified)
+    }
+
+    pub(crate) fn sync_loaded_editor_content(&mut self, content: &str, cx: &mut Context<Self>) {
+        if self.editor.read(cx).content() == content {
+            return;
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        let generation = self.editor_generation;
+        self.editor.update(cx, |editor, cx| {
+            editor.sync_content(content, generation, cx);
+        });
     }
 
     fn detach_main_tab(

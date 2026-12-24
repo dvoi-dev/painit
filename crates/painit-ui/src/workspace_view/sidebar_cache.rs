@@ -88,7 +88,7 @@ impl WorkspaceView {
                     {
                         self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
                     }
-                    self.sync_popouts_from_session(cx);
+                    self.sync_workspace_windows_from_session(cx);
                     self.track_active_heading(cx);
                 }
                 self.status = if report.failures.is_empty() {
