@@ -94,6 +94,23 @@ fn a_second_window_still_saves_after_losing_focus(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn opening_another_vault_clears_the_previous_vaults_pinned_tabs(cx: &mut TestAppContext) {
+    let (view, backend) = setup(cx, &[("a.md", "body\n")]);
+    let tab = view.read_with(cx, |view, _| {
+        view.session.workspace().focused_tab().expect("a tab").id()
+    });
+    let snapshot = crate::session::load_vault(backend.as_ref(), "/mock-vault-2".into()).unwrap();
+    view.update(cx, |view, cx| {
+        view.pinned_tabs.insert(tab);
+        view.finish_open_vault(Ok(snapshot), painit_core::VaultWindowState::default(), cx);
+        assert!(
+            view.pinned_tabs.is_empty(),
+            "the new vault's tab ids restart and must not inherit pins"
+        );
+    });
+}
+
+#[gpui::test]
 fn opening_another_vault_drops_the_old_vaults_views(cx: &mut TestAppContext) {
     let (view, backend) = setup(cx, &[("a.md", "body\n")]);
     let snapshot = crate::session::load_vault(backend.as_ref(), "/mock-vault-2".into()).unwrap();

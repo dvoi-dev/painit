@@ -309,6 +309,7 @@ impl WorkspaceView {
                 self.inline_rename = None;
                 self.loaded_note = None;
                 self.loaded_tab = None;
+                self.pinned_tabs.clear();
                 self.reset_graph_views();
                 self.plugin_catalog_epoch = self.plugin_catalog_epoch.wrapping_add(1);
                 self.plugin_event_epochs.clear();
