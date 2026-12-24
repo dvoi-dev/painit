@@ -3184,6 +3184,57 @@ fn quick_switch_secondary_window_switcher_omits_unresolved_targets(cx: &mut gpui
 }
 
 #[gpui::test]
+fn secondary_window_close_and_move_collapse_emptied_panes(cx: &mut gpui::TestAppContext) {
+    use crate::workspace_window::WindowMoveTarget;
+
+    let (_memory, view) = workspace_with(cx, &[("Source.md", "# Source\n")]);
+    view.update(cx, super::WorkspaceView::move_active_tab_to_new_window);
+    cx.run_until_parked();
+    let (key, first_tab) = view.read_with(cx, |view, _| {
+        let window = view.workspace_windows.first().expect("secondary window");
+        let tab = window.workspace.focused_tab().expect("tab");
+        (window.key, tab.id())
+    });
+    let duplicate_tab = |view: &super::WorkspaceView, key: u64, first: painit_core::TabId| {
+        let window = view
+            .workspace_windows
+            .iter()
+            .find(|window| window.key == key)
+            .expect("secondary window");
+        let tab = window
+            .workspace
+            .tabs()
+            .find(|tab| tab.id() != first)
+            .expect("duplicated tab");
+        (tab.id(), tab.note().clone())
+    };
+
+    view.update(cx, |view, cx| {
+        view.window_split(key, SplitAxis::Vertical, cx)
+            .expect("split");
+        let (tab, note) = duplicate_tab(view, key, first_tab);
+        assert_eq!(view.workspace_windows[0].workspace.panes().len(), 2);
+        let _outcome = view
+            .window_close_tab(key, tab, &note, cx)
+            .expect("close duplicated tab");
+        assert_eq!(view.workspace_windows[0].workspace.panes().len(), 1);
+        assert_eq!(view.workspace_windows.len(), 1);
+    });
+
+    view.update(cx, |view, cx| {
+        view.window_split(key, SplitAxis::Vertical, cx)
+            .expect("split");
+        let (tab, _note) = duplicate_tab(view, key, first_tab);
+        assert_eq!(view.workspace_windows[0].workspace.panes().len(), 2);
+        let _outcome = view
+            .window_move_tab(key, tab, WindowMoveTarget::Main, cx)
+            .expect("move duplicated tab");
+        assert_eq!(view.workspace_windows[0].workspace.panes().len(), 1);
+        assert_eq!(view.session.workspace().tabs().count(), 1);
+    });
+}
+
+#[gpui::test]
 fn renaming_a_note_refreshes_links_in_the_open_editor(cx: &mut gpui::TestAppContext) {
     let (memory, view) = workspace_with(
         cx,

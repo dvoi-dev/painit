@@ -8,6 +8,28 @@ use crate::workspace_window::{
     WindowTabCloseOutcome,
 };
 
+/// Closes `tab` in a secondary window and collapses its pane when the pane is
+/// left empty and other panes remain.
+fn close_window_tab_collapsing(workspace: &mut Workspace, tab: TabId) -> Result<Tab, String> {
+    let pane = workspace
+        .panes()
+        .into_iter()
+        .find(|pane| pane.tab(tab).is_some())
+        .map(Pane::id);
+    let removed = workspace
+        .close_tab(tab)
+        .map_err(|error| error.to_string())?;
+    if let Some(pane) = pane
+        && workspace
+            .pane(pane)
+            .is_some_and(|pane| pane.tabs().is_empty())
+        && workspace.panes().len() > 1
+    {
+        let _ = workspace.close_pane(pane);
+    }
+    Ok(removed)
+}
+
 impl WorkspaceView {
     /// Saves a note shown in a secondary window through the shared session.
     pub(crate) fn window_save_note(
@@ -517,10 +539,7 @@ impl WorkspaceView {
             let Some(window) = self.workspace_windows.get_mut(index) else {
                 return Err("The window is no longer open".to_owned());
             };
-            window
-                .workspace
-                .close_tab(tab)
-                .map_err(|error| error.to_string())?;
+            let _removed = close_window_tab_collapsing(&mut window.workspace, tab)?;
             window.workspace.tab_count() == 0
         };
         if empty {
@@ -567,10 +586,7 @@ impl WorkspaceView {
             let Some(window) = self.workspace_windows.get_mut(index) else {
                 return Err("The window is no longer open".to_owned());
             };
-            window
-                .workspace
-                .close_tab(tab)
-                .map_err(|error| error.to_string())?;
+            let _removed = close_window_tab_collapsing(&mut window.workspace, tab)?;
             window.workspace.tab_count() == 0
         };
         if empty {
@@ -627,10 +643,7 @@ impl WorkspaceView {
             let Some(source) = self.workspace_windows.get_mut(source_index) else {
                 return Err("The window is no longer open".to_owned());
             };
-            let detached = source
-                .workspace
-                .close_tab(tab)
-                .map_err(|error| error.to_string())?;
+            let detached = close_window_tab_collapsing(&mut source.workspace, tab)?;
             let source_closed = source.workspace.tab_count() == 0;
             (detached, source_closed)
         };
@@ -732,10 +745,7 @@ impl WorkspaceView {
             let Some(source) = self.workspace_windows.get_mut(source_index) else {
                 return Err("The window is no longer open".to_owned());
             };
-            let detached = source
-                .workspace
-                .close_tab(tab)
-                .map_err(|error| error.to_string())?;
+            let detached = close_window_tab_collapsing(&mut source.workspace, tab)?;
             let source_closed = source.workspace.tab_count() == 0;
             (detached, source_closed)
         };
