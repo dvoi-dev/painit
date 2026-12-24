@@ -5127,6 +5127,7 @@ dependencies = [
  "sha2 0.11.3",
  "similar",
  "thiserror 2.0.21",
+ "ttf-parser",
  "unicode-segmentation",
  "xxhash-rust",
 ]

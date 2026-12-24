@@ -2,8 +2,9 @@
 //!
 //! The export is self-contained: it lays Markdown blocks out as text with the
 //! PDF standard Helvetica and Courier faces, then writes the PDF objects and
-//! cross-reference table directly. No font files, image codecs, or external
-//! tools are needed, which keeps exports deterministic and dependency-free.
+//! cross-reference table directly. Text those faces cannot write embeds the
+//! bundled Inter face. No image codecs or external tools are needed, which
+//! keeps exports deterministic.
 //!
 //! `app.json`'s `pdfExportSettings` selects the paper size, orientation,
 //! margins, and whether the note name is printed. `downscalePercent` applies to
@@ -16,16 +17,33 @@
     clippy::cast_sign_loss,
     clippy::indexing_slicing,
     clippy::suboptimal_flops,
-    reason = "PDF layout uses point coordinates; the inline parser indexes a small local character buffer"
+    reason = "PDF layout uses point coordinates and indexes its own buffers"
 )]
 
+mod fonts;
+mod inline;
+mod metrics;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write as _;
 
 use crate::settings::PdfExportSettings;
 
+use fonts::{Font, Glyph};
+use inline::parse_inline;
+
 /// Default paper size when `pdfExportSettings` leaves it unset.
 pub const DEFAULT_PAGE_SIZE: &str = "A4";
+
+/// An exported note and what could not be written into it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PdfExport {
+    /// The PDF file.
+    pub bytes: Vec<u8>,
+    /// Characters no font has a glyph for; the file shows `?` for each.
+    pub lost_characters: BTreeSet<char>,
+}
 
 /// Exports `markdown` with note name `title` as PDF bytes.
 #[must_use]
@@ -34,10 +52,23 @@ pub fn export_note_pdf(
     markdown: &str,
     settings: Option<&PdfExportSettings>,
 ) -> Vec<u8> {
+    export_note_pdf_with_report(title, markdown, settings).bytes
+}
+
+/// Exports like [`export_note_pdf`] and reports the characters that were lost.
+#[must_use]
+pub fn export_note_pdf_with_report(
+    title: &str,
+    markdown: &str,
+    settings: Option<&PdfExportSettings>,
+) -> PdfExport {
     let layout = Layout::from_settings(settings);
     let lines = parse_markdown(markdown);
     let pages = paginate(&layout, title, &lines);
-    build_pdf(&layout, &pages)
+    PdfExport {
+        bytes: build_pdf(&layout, &pages),
+        lost_characters: pages.iter().flat_map(|page| page.lost.clone()).collect(),
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -113,35 +144,6 @@ fn margin_points(raw: &str, shortest_side: f32) -> f32 {
     points.min(shortest_side / 3.0).max(0.0)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Font {
-    Regular,
-    Bold,
-    Italic,
-    BoldItalic,
-    Mono,
-}
-
-impl Font {
-    const fn pdf_name(self) -> &'static str {
-        match self {
-            Self::Regular => "F1",
-            Self::Bold => "F2",
-            Self::Italic => "F3",
-            Self::BoldItalic => "F4",
-            Self::Mono => "F5",
-        }
-    }
-
-    const fn is_bold(self) -> bool {
-        matches!(self, Self::Bold | Self::BoldItalic)
-    }
-
-    const fn is_italic(self) -> bool {
-        matches!(self, Self::Italic | Self::BoldItalic)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Run {
     text: String,
@@ -182,25 +184,36 @@ impl Line {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct Page {
     ops: String,
+    /// Glyphs of the embedded face this page draws, with their characters.
+    glyphs: BTreeMap<u16, char>,
+    lost: BTreeSet<char>,
 }
 
 fn parse_markdown(markdown: &str) -> Vec<Line> {
     let mut lines = Vec::new();
     let normalized = markdown.replace("\r\n", "\n").replace('\r', "\n");
-    let body = crate::frontmatter::split_document(&normalized).body;
-    let mut in_code = false;
+    let body = inline::strip_comments(crate::frontmatter::split_document(&normalized).body);
+    let mut fence = None;
     let mut pending_space = 0.0_f32;
     for raw in body.lines() {
+        let raw = expand_tabs(raw);
+        let raw = raw.as_str();
         let trimmed = raw.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_code = !in_code;
-            pending_space = pending_space.max(if in_code { 6.0 } else { 4.0 });
+        if let Some(open) = fence {
+            if inline::closes_fence(trimmed, open) {
+                fence = None;
+                pending_space = pending_space.max(4.0);
+                continue;
+            }
+        } else if let Some(open) = inline::opening_fence(trimmed) {
+            fence = Some(open);
+            pending_space = pending_space.max(6.0);
             continue;
         }
-        if in_code {
+        if fence.is_some() {
             let runs = vec![Run {
                 text: raw.to_owned(),
                 font: Font::Mono,
@@ -262,6 +275,23 @@ fn parse_markdown(markdown: &str) -> Vec<Line> {
         pending_space = 0.0;
     }
     lines
+}
+
+/// Replaces tabs with spaces up to the next multiple of four columns.
+fn expand_tabs(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut column = 0_usize;
+    for ch in line.chars() {
+        if ch == '\t' {
+            let spaces = 4 - column % 4;
+            out.extend(std::iter::repeat_n(' ', spaces));
+            column += spaces;
+        } else {
+            out.push(ch);
+            column += 1;
+        }
+    }
+    out
 }
 
 fn is_rule(trimmed: &str) -> bool {
@@ -332,208 +362,8 @@ fn checkbox_text(text: &str) -> String {
     text.to_owned()
 }
 
-fn parse_inline(text: &str, base: Font) -> Vec<Run> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut runs = Vec::new();
-    let mut current = String::new();
-    let mut font = base;
-    let mut bold = base.is_bold();
-    let mut italic = base.is_italic();
-    let mut mono = base == Font::Mono;
-    let mut index = 0;
-    while index < chars.len() {
-        let ch = chars[index];
-        let next = chars.get(index + 1).copied();
-        if ch == '!'
-            && next == Some('[')
-            && chars.get(index + 2) == Some(&'[')
-            && let Some(end) = find_double(&chars, index + 2, ']')
-        {
-            let target: String = chars[index + 3..end].iter().collect();
-            flush_run(&mut runs, &mut current, font);
-            runs.push(Run {
-                text: embed_label(&target),
-                font: Font::Italic,
-            });
-            index = end + 2;
-            continue;
-        }
-        if ch == '['
-            && next == Some('[')
-            && let Some(end) = find_double(&chars, index + 2, ']')
-        {
-            let target: String = chars[index + 2..end].iter().collect();
-            flush_run(&mut runs, &mut current, font);
-            runs.push(Run {
-                text: wiki_label(&target),
-                font,
-            });
-            index = end + 2;
-            continue;
-        }
-        if ch == '['
-            && let Some((label, destination, after)) = markdown_link(&chars, index)
-        {
-            flush_run(&mut runs, &mut current, font);
-            let mut text = label;
-            if !destination.is_empty() && destination != text {
-                text.push_str(" (");
-                text.push_str(&destination);
-                text.push(')');
-            }
-            runs.push(Run { text, font });
-            index = after;
-            continue;
-        }
-        if ch == '`' {
-            flush_run(&mut runs, &mut current, font);
-            mono = !mono;
-            font = compose_font(bold, italic, mono);
-            index += 1;
-            continue;
-        }
-        if !mono && (ch == '*' || ch == '_') && emphasis_allowed(&chars, index) {
-            let double = next == Some(ch);
-            flush_run(&mut runs, &mut current, font);
-            if double {
-                bold = !bold;
-                index += 2;
-            } else {
-                italic = !italic;
-                index += 1;
-            }
-            font = compose_font(bold, italic, mono);
-            continue;
-        }
-        if !mono
-            && ch == '\\'
-            && let Some(escaped) = next
-        {
-            current.push(escaped);
-            index += 2;
-            continue;
-        }
-        current.push(ch);
-        index += 1;
-    }
-    flush_run(&mut runs, &mut current, font);
-    runs.retain(|run| !run.text.is_empty());
-    runs
-}
-
-const fn compose_font(bold: bool, italic: bool, mono: bool) -> Font {
-    if mono {
-        Font::Mono
-    } else {
-        match (bold, italic) {
-            (true, true) => Font::BoldItalic,
-            (true, false) => Font::Bold,
-            (false, true) => Font::Italic,
-            (false, false) => Font::Regular,
-        }
-    }
-}
-
-fn emphasis_allowed(chars: &[char], index: usize) -> bool {
-    let previous = index.checked_sub(1).and_then(|before| chars.get(before));
-    let next = chars.get(index + 1);
-    let boundary_before = previous.is_none_or(|ch| ch.is_whitespace() || "([{\"'".contains(*ch));
-    let after_ok = next.is_none_or(|ch| !ch.is_whitespace());
-    let before_word = previous.is_some_and(|ch| !ch.is_whitespace());
-    let next_boundary = next.is_none_or(|ch| ch.is_whitespace() || ".,;:!?)]}\"'".contains(*ch));
-    if chars[index] == '_' {
-        (boundary_before && after_ok) || (before_word && next_boundary)
-    } else {
-        before_word || (boundary_before && after_ok)
-    }
-}
-
-fn flush_run(runs: &mut Vec<Run>, current: &mut String, font: Font) {
-    if current.is_empty() {
-        return;
-    }
-    runs.push(Run {
-        text: std::mem::take(current),
-        font,
-    });
-}
-
-const fn find_double(chars: &[char], start: usize, needle: char) -> Option<usize> {
-    let mut index = start;
-    while index + 1 < chars.len() {
-        if chars[index] == needle && chars[index + 1] == needle {
-            return Some(index);
-        }
-        index += 1;
-    }
-    None
-}
-
-fn wiki_label(target: &str) -> String {
-    let (name, alias) = target
-        .split_once('|')
-        .map_or((target, None), |(name, alias)| (name, Some(alias)));
-    let name = name.split('#').next().unwrap_or(name);
-    alias.unwrap_or(name).to_owned()
-}
-
-fn embed_label(target: &str) -> String {
-    let (name, alias) = target
-        .split_once('|')
-        .map_or((target, None), |(name, alias)| (name, Some(alias)));
-    let clean = name.split('#').next().unwrap_or(name);
-    if let Some(alias) = alias {
-        return format!("[{alias}]");
-    }
-    format!("[Embedded: {clean}]")
-}
-
-fn markdown_link(chars: &[char], start: usize) -> Option<(String, String, usize)> {
-    let mut index = start + 1;
-    let mut label = String::new();
-    while index < chars.len() && chars[index] != ']' {
-        label.push(chars[index]);
-        index += 1;
-    }
-    if chars.get(index) != Some(&']') || chars.get(index + 1) != Some(&'(') {
-        return None;
-    }
-    index += 2;
-    let mut destination = String::new();
-    while index < chars.len() && chars[index] != ')' {
-        destination.push(chars[index]);
-        index += 1;
-    }
-    if chars.get(index) != Some(&')') {
-        return None;
-    }
-    let label = if label.is_empty() {
-        destination.clone()
-    } else {
-        label
-    };
-    Some((label, destination, index + 1))
-}
-
-fn char_width(font: Font, ch: char) -> f32 {
-    if font == Font::Mono {
-        return 0.6;
-    }
-    let base = match ch {
-        ' ' => 0.278,
-        'i' | 'l' | 'j' | '.' | ',' | ';' | ':' | '\'' | '!' | '|' => 0.27,
-        'f' | 't' | 'r' => 0.33,
-        'm' | 'w' => 0.78,
-        'M' | 'W' | '@' | '%' => 0.85,
-        'A'..='Z' => 0.66,
-        '0'..='9' => 0.556,
-        _ => 0.5,
-    };
-    if font.is_bold() { base * 1.05 } else { base }
-}
-
 fn text_width(text: &str, font: Font, size: f32) -> f32 {
-    text.chars().map(|ch| char_width(font, ch)).sum::<f32>() * size
+    text.chars().map(|ch| fonts::advance(font, ch)).sum::<f32>() * size
 }
 
 fn wrap_runs(runs: &[Run], size: f32, max_width: f32) -> Vec<Vec<Run>> {
@@ -581,7 +411,7 @@ fn wrap_runs(runs: &[Run], size: f32, max_width: f32) -> Vec<Vec<Run>> {
             .iter()
             .map(|run| text_width(&run.text, run.font, size))
             .sum();
-        let space_width = 0.28 * size;
+        let space_width = fonts::advance(Font::Regular, ' ') * size;
         if !line.is_empty() && width + space_width + word_width > max_width {
             lines.push(std::mem::take(&mut line));
             width = 0.0;
@@ -591,7 +421,7 @@ fn wrap_runs(runs: &[Run], size: f32, max_width: f32) -> Vec<Vec<Run>> {
             let mut chunk_width = 0.0_f32;
             for run in word {
                 for ch in run.text.chars() {
-                    let char_w = char_width(run.font, ch) * size;
+                    let char_w = fonts::advance(run.font, ch) * size;
                     if !chunk.is_empty() && chunk_width + char_w > max_width {
                         lines.push(std::mem::take(&mut chunk));
                         chunk_width = 0.0;
@@ -628,7 +458,7 @@ fn wrap_runs(runs: &[Run], size: f32, max_width: f32) -> Vec<Vec<Run>> {
 
 fn paginate(layout: &Layout, title: &str, lines: &[Line]) -> Vec<Page> {
     let mut pages: Vec<Page> = Vec::new();
-    let mut page = Page { ops: String::new() };
+    let mut page = Page::default();
     let mut y = layout.top();
     let content_width = layout.content_width();
     if layout.include_name && !title.trim().is_empty() {
@@ -642,7 +472,7 @@ fn paginate(layout: &Layout, title: &str, lines: &[Line]) -> Vec<Page> {
             content_width,
         ) {
             y -= size * 1.3;
-            draw_runs(&mut page.ops, &wrapped, size, layout.margin, y);
+            draw_runs(&mut page, &wrapped, size, layout.margin, y);
         }
         y -= 10.0;
     }
@@ -653,7 +483,7 @@ fn paginate(layout: &Layout, title: &str, lines: &[Line]) -> Vec<Page> {
         if line.rule {
             y -= before + 6.0;
             if y < layout.bottom() {
-                pages.push(std::mem::replace(&mut page, Page { ops: String::new() }));
+                pages.push(std::mem::take(&mut page));
                 y = layout.top();
             }
             let x2 = (layout.width - layout.margin).max(layout.margin);
@@ -674,7 +504,7 @@ fn paginate(layout: &Layout, title: &str, lines: &[Line]) -> Vec<Page> {
         let line_height = line.size * 1.35;
         for row in wrapped {
             if y - before - line_height < layout.bottom() {
-                pages.push(std::mem::replace(&mut page, Page { ops: String::new() }));
+                pages.push(std::mem::take(&mut page));
                 y = layout.top();
                 before = 0.0;
             }
@@ -691,7 +521,7 @@ fn paginate(layout: &Layout, title: &str, lines: &[Line]) -> Vec<Page> {
                     line_height
                 );
             }
-            draw_runs(&mut page.ops, &row, line.size, x, y);
+            draw_runs(&mut page, &row, line.size, x, y);
         }
         pending = if line.code { 0.0 } else { 3.0 };
     }
@@ -707,94 +537,103 @@ fn paginate(layout: &Layout, title: &str, lines: &[Line]) -> Vec<Page> {
             "BT /F1 8 Tf 0.45 g 1 0 0 1 {:.2} {:.2} Tm ({}) Tj ET",
             (layout.width - width) / 2.0,
             (layout.margin * 0.45).max(10.0),
-            escape_pdf_text(&label)
+            label
         );
     }
     pages
 }
 
 fn wrap_code(runs: &[Run], size: f32, max_width: f32) -> Vec<Vec<Run>> {
-    let text: String = runs.iter().map(|run| run.text.as_str()).collect();
-    let char_width = 0.6 * size;
-    let max_chars = (max_width / char_width).floor().max(1.0) as usize;
-    if text.is_empty() {
-        return vec![Vec::new()];
-    }
     let mut rows = Vec::new();
-    let chars: Vec<char> = text.chars().collect();
-    for chunk in chars.chunks(max_chars) {
-        rows.push(vec![Run {
-            text: chunk.iter().collect(),
-            font: Font::Mono,
-        }]);
+    let mut row = String::new();
+    let mut width = 0.0_f32;
+    for ch in runs.iter().flat_map(|run| run.text.chars()) {
+        let advance = fonts::advance(Font::Mono, ch) * size;
+        // The tolerance absorbs rounding in a row that fits exactly.
+        if !row.is_empty() && width + advance > max_width + 0.01 {
+            rows.push(vec![Run {
+                text: std::mem::take(&mut row),
+                font: Font::Mono,
+            }]);
+            width = 0.0;
+        }
+        row.push(ch);
+        width += advance;
     }
+    rows.push(if row.is_empty() {
+        Vec::new()
+    } else {
+        vec![Run {
+            text: row,
+            font: Font::Mono,
+        }]
+    });
     rows
 }
 
-fn draw_runs(ops: &mut String, runs: &[Run], size: f32, x: f32, y: f32) {
+/// Writes one row of runs, switching to the embedded face where a character
+/// needs it.
+fn draw_runs(page: &mut Page, runs: &[Run], size: f32, x: f32, y: f32) {
     let mut cursor = x;
-    let mut current_font = None;
-    let mut buffer = String::new();
-    let mut buffer_x = cursor;
+    // The open segment: its font name, start, and encoded string.
+    let mut segment: Option<(&str, f32, String)> = None;
     for run in runs {
-        if current_font == Some(run.font) {
-            buffer.push_str(&run.text);
-        } else {
-            if let Some(font) = current_font {
-                emit_text(ops, font, size, buffer_x, y, &buffer);
+        for ch in run.text.chars() {
+            let glyph = fonts::glyph(ch);
+            let font = match glyph {
+                Glyph::Skip => continue,
+                Glyph::Embedded(_) => "F6",
+                Glyph::Standard(_) | Glyph::Lost => run.font.pdf_name(),
+            };
+            if segment.as_ref().is_none_or(|(open, _, _)| *open != font) {
+                if let Some((open, start, text)) = segment.take() {
+                    emit_text(&mut page.ops, open, size, start, y, &text);
+                }
+                segment = Some((font, cursor, String::new()));
             }
-            current_font = Some(run.font);
-            buffer.clear();
-            buffer.push_str(&run.text);
-            buffer_x = cursor;
-        }
-        cursor += text_width(&run.text, run.font, size);
-    }
-    if let Some(font) = current_font {
-        emit_text(ops, font, size, buffer_x, y, &buffer);
-    }
-}
-
-fn emit_text(ops: &mut String, font: Font, size: f32, x: f32, y: f32, text: &str) {
-    let _ = writeln!(
-        ops,
-        "BT /{} {:.2} Tf 0 g 1 0 0 1 {:.2} {:.2} Tm ({}) Tj ET",
-        font.pdf_name(),
-        size,
-        x,
-        y,
-        escape_pdf_text(text)
-    );
-}
-
-fn escape_pdf_text(text: &str) -> String {
-    let mut escaped = String::new();
-    for ch in text.chars() {
-        match ch {
-            '\\' => escaped.push_str("\\\\"),
-            '(' => escaped.push_str("\\("),
-            ')' => escaped.push_str("\\)"),
-            '\u{2022}' => escaped.push_str("\\225"),
-            '\u{2013}' => escaped.push_str("\\226"),
-            '\u{2014}' => escaped.push_str("\\227"),
-            '\u{2018}' => escaped.push_str("\\221"),
-            '\u{2019}' => escaped.push_str("\\222"),
-            '\u{201c}' => escaped.push_str("\\223"),
-            '\u{201d}' => escaped.push_str("\\224"),
-            '\u{2026}' => escaped.push_str("\\205"),
-            other => {
-                let code = u32::from(other);
-                if (32..=126).contains(&code) {
-                    escaped.push(other);
-                } else if (160..=255).contains(&code) {
-                    let _ = write!(escaped, "\\{code:03o}");
-                } else {
-                    escaped.push('?');
+            if let Some((_, _, text)) = segment.as_mut() {
+                match glyph {
+                    Glyph::Standard(code) => push_code(text, code),
+                    Glyph::Embedded(id) => {
+                        page.glyphs.insert(id, ch);
+                        let _ = write!(text, "{id:04X}");
+                    }
+                    Glyph::Lost => {
+                        page.lost.insert(ch);
+                        text.push('?');
+                    }
+                    Glyph::Skip => {}
                 }
             }
+            cursor += fonts::advance(run.font, ch) * size;
         }
     }
-    escaped
+    if let Some((open, start, text)) = segment {
+        emit_text(&mut page.ops, open, size, start, y, &text);
+    }
+}
+
+/// Appends one `WinAnsiEncoding` code to a PDF literal string.
+fn push_code(out: &mut String, code: u8) {
+    match code {
+        b'\\' | b'(' | b')' => {
+            out.push('\\');
+            out.push(char::from(code));
+        }
+        32..=126 => out.push(char::from(code)),
+        _ => {
+            let _ = write!(out, "\\{code:03o}");
+        }
+    }
+}
+
+fn emit_text(ops: &mut String, font: &str, size: f32, x: f32, y: f32, text: &str) {
+    // The embedded face takes glyph ids in hexadecimal.
+    let (open, close) = if font == "F6" { ('<', '>') } else { ('(', ')') };
+    let _ = writeln!(
+        ops,
+        "BT /{font} {size:.2} Tf 0 g 1 0 0 1 {x:.2} {y:.2} Tm {open}{text}{close} Tj ET"
+    );
 }
 
 fn build_pdf(layout: &Layout, pages: &[Page]) -> Vec<u8> {
@@ -827,10 +666,17 @@ fn build_pdf(layout: &Layout, pages: &[Page]) -> Vec<u8> {
             .into_bytes(),
         );
     }
+    let glyphs: BTreeMap<u16, char> = pages.iter().flat_map(|page| page.glyphs.clone()).collect();
+    let embedded_object = first_page_object + page_count * 2;
+    let embedded_resource = if glyphs.is_empty() {
+        String::new()
+    } else {
+        format!(" /F6 {embedded_object} 0 R")
+    };
     for (index, page) in pages.iter().enumerate() {
         let content_id = first_page_object + index * 2 + 1;
         let page_object = format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R /F5 7 0 R >> >> /Contents {content_id} 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R /F5 7 0 R{embedded_resource} >> >> /Contents {content_id} 0 R >>",
             layout.width, layout.height
         );
         objects.push(page_object.into_bytes());
@@ -838,6 +684,9 @@ fn build_pdf(layout: &Layout, pages: &[Page]) -> Vec<u8> {
         stream.extend_from_slice(page.ops.as_bytes());
         stream.extend_from_slice(b"\nendstream");
         objects.push(stream);
+    }
+    if !glyphs.is_empty() {
+        objects.extend(fonts::embedded_objects(embedded_object, &glyphs));
     }
     let mut pdf = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets = Vec::with_capacity(objects.len());
@@ -864,7 +713,8 @@ fn build_pdf(layout: &Layout, pages: &[Page]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Font, Layout, Line, Run, export_note_pdf, page_size_points, paginate, parse_markdown,
+        Font, Layout, Line, Run, export_note_pdf, export_note_pdf_with_report, page_size_points,
+        paginate, parse_markdown, text_width,
     };
     use crate::settings::PdfExportSettings;
     use std::fmt::Write as _;
@@ -993,5 +843,114 @@ mod tests {
         assert_eq!(heading[0].runs[0].text, "C#");
         let closed = parse_markdown("## Title ##\n");
         assert_eq!(closed[0].runs[0].text, "Title");
+    }
+
+    fn runs(markdown: &str) -> Vec<(String, Font)> {
+        parse_markdown(markdown)
+            .into_iter()
+            .flat_map(|line| line.runs)
+            .map(|run| (run.text, run.font))
+            .collect()
+    }
+
+    fn plain(markdown: &str) -> String {
+        runs(markdown).into_iter().map(|(text, _)| text).collect()
+    }
+
+    #[test]
+    fn only_matched_emphasis_pairs_are_consumed() {
+        assert_eq!(plain("area = w*h*d"), "area = w*h*d");
+        assert_eq!(
+            plain("a* and b **c and snake_case_name"),
+            "a* and b **c and snake_case_name"
+        );
+        assert_eq!(plain("C:\\Users \\*x\\*"), "C:\\Users *x*");
+        assert_eq!(
+            runs("**bold** and *it* and ***both***"),
+            [
+                ("bold".to_owned(), Font::Bold),
+                (" and ".to_owned(), Font::Regular),
+                ("it".to_owned(), Font::Italic),
+                (" and ".to_owned(), Font::Regular),
+                ("both".to_owned(), Font::BoldItalic),
+            ]
+        );
+    }
+
+    #[test]
+    fn code_spans_keep_their_text() {
+        for code in ["a[0](x)", "[[link]]", "![[e]]", "**x**", "%%y%%", "a`b"] {
+            let ticks = if code.contains('`') { "``" } else { "`" };
+            assert_eq!(
+                runs(&format!("{ticks}{code}{ticks}")),
+                [(code.to_owned(), Font::Mono)]
+            );
+        }
+        assert_eq!(plain("[t](u(1)) [[n|alias]]"), "t (u(1)) alias");
+    }
+
+    #[test]
+    fn a_fence_closes_only_on_its_own_marker_and_length() {
+        let lines = runs("````\n```\n~~~~\n**x**\n````\n**y**\n");
+        assert_eq!(
+            lines,
+            [
+                ("```".to_owned(), Font::Mono),
+                ("~~~~".to_owned(), Font::Mono),
+                ("**x**".to_owned(), Font::Mono),
+                ("y".to_owned(), Font::Bold),
+            ]
+        );
+    }
+
+    #[test]
+    fn comments_are_not_exported() {
+        let note = "a %%one%% b\n%%\ndo not share\n%%\nc %% two\nlines %% d\n```\n%%kept%%\n```\n50%% off\n";
+        let text = plain(note);
+        assert!(!text.contains("one") && !text.contains("share") && !text.contains("two"));
+        assert!(!text.contains("lines"));
+        assert!(text.contains("%%kept%%") && text.contains("50%% off"));
+        assert_eq!(plain("seen\n%%\nnever closed"), "seen");
+    }
+
+    #[test]
+    fn tabs_become_spaces_and_the_whole_win_ansi_range_is_written() {
+        let export = export_note_pdf_with_report(
+            "T",
+            "```\n\tfmt.Println()\n```\n5 \u{20ac} \u{2122} \u{17e}\n",
+            None,
+        );
+        let text = String::from_utf8_lossy(&export.bytes);
+        assert!(text.contains("(    fmt.Println\\(\\))"), "{text}");
+        assert!(text.contains("(5 \\200 \\231 \\236)"));
+        assert!(export.lost_characters.is_empty());
+        assert!(!text.contains("/F6"));
+    }
+
+    #[test]
+    fn other_scripts_embed_a_font_and_missing_glyphs_are_reported() {
+        let export = export_note_pdf_with_report(
+            "\u{417}\u{430}\u{43c}\u{435}\u{442}\u{43a}\u{430}",
+            "\u{3b1}\u{3b2} and \u{6f22}\n",
+            None,
+        );
+        let text = String::from_utf8_lossy(&export.bytes);
+        assert!(text.contains("/Subtype /Type0"));
+        assert!(text.contains("/FontFile2"));
+        assert!(text.contains("/ToUnicode"));
+        assert!(text.contains("> <0417>"));
+        assert_eq!(
+            export.lost_characters.into_iter().collect::<String>(),
+            "\u{6f22}"
+        );
+    }
+
+    #[test]
+    fn widths_are_helveticas_metrics() {
+        let width = |text, font| text_width(text, font, 1000.0).round();
+        assert_eq!(width("abdeghnopqu", Font::Regular), 11.0 * 556.0);
+        assert_eq!(width("DHNU", Font::Regular), 4.0 * 722.0);
+        assert_eq!(width("ai W", Font::Bold), 556.0 + 278.0 + 278.0 + 944.0);
+        assert_eq!(width("mm", Font::Mono), 1200.0);
     }
 }

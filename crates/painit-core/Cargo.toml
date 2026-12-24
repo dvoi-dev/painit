@@ -23,6 +23,9 @@ serde_yaml_ng = "0.10"
 sha2 = "0.11"
 similar.workspace = true
 thiserror.workspace = true
+# Reads the bundled Inter face PDF export embeds; already in the tree through
+# cosmic-text and ab_glyph.
+ttf-parser = "0.25"
 unicode-segmentation = "1"
 xxhash-rust.workspace = true
 

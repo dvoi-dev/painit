@@ -70,7 +70,7 @@ pub use note::{
     validate_file_name, validate_folder_path,
 };
 pub use outline::{SectionMove, SectionPlacement, move_section};
-pub use pdf_export::export_note_pdf;
+pub use pdf_export::{PdfExport, export_note_pdf, export_note_pdf_with_report};
 pub use plugin_contract::{
     ButtonState, Capability, CapabilityGrant, CapabilitySet, CommandId, CommandRegistration,
     CommandRegistry, DeclarativeUiNode, LifecycleEvent, LifecyclePayload, ListStyle,

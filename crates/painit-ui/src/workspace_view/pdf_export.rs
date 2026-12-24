@@ -58,12 +58,12 @@ impl WorkspaceView {
         );
         self.status = format!("Exporting {target}…");
         let task = cx.background_spawn(async move {
-            painit_core::export_note_pdf(&title, &content, settings.as_ref())
+            painit_core::export_note_pdf_with_report(&title, &content, settings.as_ref())
         });
         cx.spawn(async move |this, cx| {
-            let bytes = task.await;
+            let export = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.finish_pdf_export(&root, &target, &bytes, cx);
+                this.finish_pdf_export(&root, &target, &export, cx);
             });
         })
         .detach();
@@ -74,9 +74,10 @@ impl WorkspaceView {
         &mut self,
         root: &std::path::Path,
         target: &str,
-        bytes: &[u8],
+        export: &painit_core::PdfExport,
         cx: &mut Context<Self>,
     ) {
+        let bytes = export.bytes.as_slice();
         let result = if self.vault_path_is_taken(target) {
             self.backend.replace_file(root, target, bytes)
         } else {
@@ -90,10 +91,22 @@ impl WorkspaceView {
             Ok(()) => {
                 self.refresh_embed_sources(cx);
                 self.sidebar_cache.file_tree.key = None;
-                self.status = format!("Exported {target}");
+                self.status = exported_status(target, export);
             }
             Err(error) => self.status = format!("Could not export PDF: {error}"),
         }
         cx.notify();
     }
+}
+
+/// The export's status line, naming characters the PDF could not hold.
+fn exported_status(target: &str, export: &painit_core::PdfExport) -> String {
+    if export.lost_characters.is_empty() {
+        return format!("Exported {target}");
+    }
+    let shown: String = export.lost_characters.iter().take(10).collect();
+    format!(
+        "Exported {target}, but {} characters have no font and appear as \"?\": {shown}",
+        export.lost_characters.len()
+    )
 }
