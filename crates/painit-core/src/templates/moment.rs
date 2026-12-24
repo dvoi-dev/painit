@@ -37,16 +37,22 @@ const DAYS: [&str; 7] = [
 ];
 
 /// The tokens this understands, longest first so `MMMM` wins over `MM`.
+///
+/// `w`, `gg` and `e` count in moment's `en` locale, whose week starts on Sunday
+/// and whose first week holds 1 January; `W`, `GG` and `E` are ISO 8601.
 const TOKENS: &[&str] = &[
-    "YYYY", "MMMM", "dddd", "SSS", "MMM", "DDD", "ddd", "YY", "MM", "DD", "Do", "HH", "hh", "mm",
-    "ss", "Q", "M", "D", "d", "H", "h", "m", "s", "A", "a", "X", "x",
+    "DDDD", "DDDo", "GGGG", "MMMM", "YYYY", "dddd", "gggg", "DDD", "MMM", "SSS", "ddd", "DD", "Do",
+    "GG", "HH", "MM", "Mo", "Qo", "SS", "WW", "Wo", "YY", "ZZ", "dd", "do", "gg", "hh", "kk", "mm",
+    "ss", "ww", "wo", "A", "D", "E", "H", "M", "Q", "S", "W", "X", "Y", "Z", "a", "d", "e", "h",
+    "k", "m", "s", "w", "x",
 ];
 
-/// Tokens moment renders that this does not: week numbers and their
-/// week-years, the zone, and the day-of-week spellings that depend on the
-/// locale's first day.
+/// Tokens moment renders that this does not: the locale's preset formats, zone
+/// names, eras, and five- and six-digit years. Longest first; these are tried
+/// before [`TOKENS`].
 const KNOWN_UNSUPPORTED: &[&str] = &[
-    "GGGG", "gggg", "WW", "ww", "ZZ", "GG", "gg", "E", "e", "W", "w", "Z", "k", "S",
+    "YYYYYY", "NNNNN", "YYYYY", "LLLL", "NNNN", "llll", "yyyy", "LLL", "LTS", "NNN", "lll", "yyy",
+    "LL", "LT", "NN", "ll", "yo", "yy", "zz", "L", "N", "l", "y", "z",
 ];
 
 /// Renders `format` for `at`, with `[...]` passed through verbatim.
@@ -88,7 +94,7 @@ pub fn format(format: &str, at: &Stamp) -> String {
 /// they appear. A caller with an empty list can trust what it gets back.
 #[must_use]
 pub fn unsupported_tokens(format: &str) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out: Vec<String> = Vec::new();
     let mut rest = format;
     while !rest.is_empty() {
         if let Some(after_open) = rest.strip_prefix('[') {
@@ -100,10 +106,6 @@ pub fn unsupported_tokens(format: &str) -> Vec<String> {
                 None => break,
             }
         }
-        if let Some(after) = TOKENS.iter().find_map(|token| rest.strip_prefix(*token)) {
-            rest = after;
-            continue;
-        }
         if let Some((token, after)) = KNOWN_UNSUPPORTED
             .iter()
             .find_map(|token| rest.strip_prefix(*token).map(|after| (*token, after)))
@@ -114,12 +116,35 @@ pub fn unsupported_tokens(format: &str) -> Vec<String> {
             rest = after;
             continue;
         }
+        if let Some(after) = TOKENS.iter().find_map(|token| rest.strip_prefix(*token)) {
+            rest = after;
+            continue;
+        }
         let Some(character) = rest.chars().next() else {
             break;
         };
         rest = rest.get(character.len_utf8()..).unwrap_or_default();
     }
     out
+}
+
+/// A date format with tokens that would be written wrongly.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("Unsupported date format token(s): {}", .0.join(", "))]
+pub struct UnsupportedTokens(pub Vec<String>);
+
+/// Renders `format` for `at`, refusing a format with an unsupported token.
+///
+/// # Errors
+///
+/// Returns [`UnsupportedTokens`] naming every such token.
+pub fn try_format(pattern: &str, at: &Stamp) -> Result<String, UnsupportedTokens> {
+    let unsupported = unsupported_tokens(pattern);
+    if unsupported.is_empty() {
+        Ok(format(pattern, at))
+    } else {
+        Err(UnsupportedTokens(unsupported))
+    }
 }
 
 /// Renders one token.
@@ -149,7 +174,33 @@ fn render(token: &str, at: &Stamp) -> String {
             .chars()
             .take(3)
             .collect(),
-        "d" => at.weekday().to_string(),
+        "dd" => weekday_name(at.weekday())
+            .unwrap_or_default()
+            .chars()
+            .take(2)
+            .collect(),
+        "d" | "e" => at.weekday().to_string(),
+        "do" => ordinal(at.weekday()),
+        "E" => iso_weekday(at).to_string(),
+        "DDDD" => format!("{:03}", at.day_of_year()),
+        "DDDo" => ordinal(at.day_of_year()),
+        "Mo" => ordinal(at.month),
+        "Qo" => ordinal(quarter(at)),
+        "Y" => at.year.to_string(),
+        "GGGG" => format!("{:04}", iso_week(at).0),
+        "GG" => format!("{:02}", iso_week(at).0.rem_euclid(100)),
+        "WW" => format!("{:02}", iso_week(at).1),
+        "W" => iso_week(at).1.to_string(),
+        "Wo" => ordinal(iso_week(at).1),
+        "gggg" => format!("{:04}", locale_week(at).0),
+        "gg" => format!("{:02}", locale_week(at).0.rem_euclid(100)),
+        "ww" => format!("{:02}", locale_week(at).1),
+        "w" => locale_week(at).1.to_string(),
+        "wo" => ordinal(locale_week(at).1),
+        "kk" => format!("{:02}", if at.hour == 0 { 24 } else { at.hour }),
+        "k" => if at.hour == 0 { 24 } else { at.hour }.to_string(),
+        "Z" => zone(at, ":"),
+        "ZZ" => zone(at, ""),
         "HH" => format!("{:02}", at.hour),
         "H" => at.hour.to_string(),
         "hh" => format!("{hour12:02}"),
@@ -158,14 +209,53 @@ fn render(token: &str, at: &Stamp) -> String {
         "m" => at.minute.to_string(),
         "ss" => format!("{:02}", at.second),
         "s" => at.second.to_string(),
+        "S" => "0".to_owned(),
+        "SS" => "00".to_owned(),
         "SSS" => "000".to_owned(),
-        "Q" => (at.month.saturating_sub(1) / 3 + 1).to_string(),
+        "Q" => quarter(at).to_string(),
         "A" => if at.hour < 12 { "AM" } else { "PM" }.to_owned(),
         "a" => if at.hour < 12 { "am" } else { "pm" }.to_owned(),
         "X" => unix_seconds(at).to_string(),
         "x" => unix_seconds(at).saturating_mul(1000).to_string(),
         other => other.to_owned(),
     }
+}
+
+const fn quarter(at: &Stamp) -> u32 {
+    at.month.saturating_sub(1) / 3 + 1
+}
+
+/// The ISO 8601 weekday, Monday 1 to Sunday 7.
+fn iso_weekday(at: &Stamp) -> u32 {
+    match at.weekday() {
+        0 => 7,
+        day => day,
+    }
+}
+
+/// The calendar year and day of the year of the day `days` after `at`.
+fn shifted(at: &Stamp, days: i64) -> (i64, u32) {
+    let day = at.plus_minutes(days.saturating_mul(24 * 60));
+    (day.year, day.day_of_year())
+}
+
+/// ISO 8601 week-year and week: a week belongs to the year of its Thursday.
+fn iso_week(at: &Stamp) -> (i64, u32) {
+    let (year, day) = shifted(at, 4 - i64::from(iso_weekday(at)));
+    (year, day.saturating_sub(1) / 7 + 1)
+}
+
+/// The `en` week-year and week: a week belongs to the year of its Saturday.
+fn locale_week(at: &Stamp) -> (i64, u32) {
+    let (year, day) = shifted(at, 6 - i64::from(at.weekday()));
+    (year, day.saturating_sub(1) / 7 + 1)
+}
+
+/// The zone offset as `+07:00` with `separator` `:`, or `+0700` without.
+fn zone(at: &Stamp, separator: &str) -> String {
+    let sign = if at.offset_seconds < 0 { '-' } else { '+' };
+    let minutes = at.offset_seconds.unsigned_abs() / 60;
+    format!("{sign}{:02}{separator}{:02}", minutes / 60, minutes % 60)
 }
 
 /// Seconds since the Unix epoch for `at`.
@@ -175,6 +265,7 @@ fn unix_seconds(at: &Stamp) -> i64 {
         .saturating_add(i64::from(at.hour).saturating_mul(3600))
         .saturating_add(i64::from(at.minute).saturating_mul(60))
         .saturating_add(i64::from(at.second))
+        .saturating_sub(i64::from(at.offset_seconds))
 }
 
 /// Returns the English month name for `month`.
@@ -201,6 +292,10 @@ fn ordinal(day: u32) -> String {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "the tests index their own fixed dates"
+)]
 mod tests {
     use super::*;
 
@@ -221,6 +316,7 @@ mod tests {
             hour,
             minute,
             second,
+            offset_seconds: 0,
         })
         .collect()
     }
@@ -304,11 +400,53 @@ mod tests {
             unsupported_tokens("dddd, MMMM Do YYYY"),
             Vec::<String>::new()
         );
-        // Week numbers and zones are the ones a vault might still use.
-        assert_eq!(unsupported_tokens("GGGG-[W]WW"), ["GGGG", "WW"]);
-        assert_eq!(unsupported_tokens("YYYY-MM-DD Z"), ["Z"]);
+        // Locale presets, zone names and eras are not implemented.
+        assert_eq!(unsupported_tokens("LL z LL y"), ["LL", "z", "y"]);
+        assert_eq!(
+            try_format("YYYY-LT", &dates()[0]),
+            Err(UnsupportedTokens(vec!["LT".to_owned()]))
+        );
         // A bracketed one is literal text, not a token.
-        assert_eq!(unsupported_tokens("YYYY[W]MM"), Vec::<String>::new());
+        assert_eq!(unsupported_tokens("YYYY[LL]MM"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn week_and_week_year_tokens_follow_moment() {
+        // ISO weeks start on Monday; `en` weeks on Sunday, so the two differ
+        // on a Sunday and at the turn of the year.
+        assert_eq!(
+            row("GGGG-[W]WW"),
+            ["2026-W01", "2024-W09", "2026-W53", "2026-W42", "2026-W43"]
+        );
+        assert_eq!(
+            row("gggg-[W]ww"),
+            ["2026-W01", "2024-W09", "2027-W01", "2026-W43", "2026-W43"]
+        );
+        assert_eq!(
+            row("GG gg W w"),
+            [
+                "26 26 1 1",
+                "24 24 9 9",
+                "26 27 53 1",
+                "26 26 42 43",
+                "26 26 43 43"
+            ]
+        );
+        assert_eq!(row("E e"), ["4 4", "4 4", "4 4", "7 0", "1 1"]);
+        assert_eq!(
+            row("dd k S"),
+            ["Th 24 0", "Th 13 0", "Th 23 0", "Su 9 0", "Mo 24 0"]
+        );
+    }
+
+    #[test]
+    fn zone_tokens_and_timestamps_use_the_offset() {
+        let mut date = dates()[3];
+        date.offset_seconds = -(3 * 3600 + 1800);
+        assert_eq!(format("Z ZZ", &date), "-03:30 -0330");
+        date.offset_seconds = 7200;
+        assert_eq!(format("Z", &date), "+02:00");
+        assert_eq!(unix_seconds(&date), unix_seconds(&dates()[3]) - 7200);
     }
 
     #[test]

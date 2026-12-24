@@ -106,10 +106,10 @@ impl WorkspaceView {
                     .and_then(|active| self.session.note_title(active))
                     .unwrap_or_default()
                     .to_owned();
-                (
-                    Command::Template,
-                    self.expand_template(note.as_str(), &title),
-                )
+                match self.expand_template(note.as_str(), &title) {
+                    Ok(text) => (Command::Template, text),
+                    Err(error) => return self.refuse_slash(error, cx),
+                }
             }
             SlashAction::Command(Command::Template) => {
                 self.status = if self.slash_templates().is_empty() {
@@ -121,12 +121,14 @@ impl WorkspaceView {
                 cx.notify();
                 return;
             }
-            SlashAction::Command(Command::CurrentDate) => {
-                (Command::CurrentDate, self.template_date_text())
-            }
-            SlashAction::Command(Command::CurrentTime) => {
-                (Command::CurrentTime, self.template_time_text())
-            }
+            SlashAction::Command(Command::CurrentDate) => match self.template_date_text() {
+                Ok(text) => (Command::CurrentDate, text),
+                Err(error) => return self.refuse_slash(error, cx),
+            },
+            SlashAction::Command(Command::CurrentTime) => match self.template_time_text() {
+                Ok(text) => (Command::CurrentTime, text),
+                Err(error) => return self.refuse_slash(error, cx),
+            },
             SlashAction::Command(command) => (command, String::new()),
         };
         let content = self.editor.read(cx).content().to_owned();
@@ -140,7 +142,14 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn template_date_text(&self) -> String {
+    /// Closes the slash menu with `reason` in the status bar.
+    fn refuse_slash(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.status = reason;
+        self.slash_popover.clear();
+        cx.notify();
+    }
+
+    fn template_date_text(&self) -> Result<String, String> {
         let format = self
             .session
             .vault_settings()
@@ -148,10 +157,11 @@ impl WorkspaceView {
             .unwrap_or_default()
             .date_format()
             .to_owned();
-        painit_core::templates::format(&format, &stamp_from(&local_now()))
+        painit_core::templates::try_format(&format, &stamp_from(&local_now()))
+            .map_err(|error| error.to_string())
     }
 
-    fn template_time_text(&self) -> String {
+    fn template_time_text(&self) -> Result<String, String> {
         let format = self
             .session
             .vault_settings()
@@ -159,7 +169,8 @@ impl WorkspaceView {
             .unwrap_or_default()
             .time_format()
             .to_owned();
-        painit_core::templates::format(&format, &stamp_from(&local_now()))
+        painit_core::templates::try_format(&format, &stamp_from(&local_now()))
+            .map_err(|error| error.to_string())
     }
 
     /// Inserts the current date at the caret.
@@ -167,9 +178,12 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
-        let text = self.template_date_text();
-        self.editor
-            .update(cx, |editor, cx| editor.insert_text(&text, cx));
+        match self.template_date_text() {
+            Ok(text) => self
+                .editor
+                .update(cx, |editor, cx| editor.insert_text(&text, cx)),
+            Err(error) => self.status = error,
+        }
         cx.notify();
     }
 
@@ -178,9 +192,12 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
-        let text = self.template_time_text();
-        self.editor
-            .update(cx, |editor, cx| editor.insert_text(&text, cx));
+        match self.template_time_text() {
+            Ok(text) => self
+                .editor
+                .update(cx, |editor, cx| editor.insert_text(&text, cx)),
+            Err(error) => self.status = error,
+        }
         cx.notify();
     }
 

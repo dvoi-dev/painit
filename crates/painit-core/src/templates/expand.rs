@@ -9,7 +9,7 @@
 //! Expansion is over the whole template, including inside fenced code, inline
 //! code, math and wikilinks; no exception is made for any of them.
 
-use crate::templates::moment;
+use crate::templates::moment::{self, UnsupportedTokens};
 use crate::templates::stamp::Stamp;
 
 /// What the placeholders of one expansion resolve against.
@@ -34,6 +34,26 @@ pub const DEFAULT_TIME_FORMAT: &str = "HH:mm";
 /// Returns `template` with its placeholders filled in.
 #[must_use]
 pub fn expand(template: &str, cx: &Context<'_>) -> String {
+    expand_with(template, cx, &mut Vec::new())
+}
+
+/// Expands `template`, refusing one whose date formats hold an unsupported
+/// token.
+///
+/// # Errors
+///
+/// Returns [`UnsupportedTokens`] naming every such token.
+pub fn try_expand(template: &str, cx: &Context<'_>) -> Result<String, UnsupportedTokens> {
+    let mut unsupported = Vec::new();
+    let out = expand_with(template, cx, &mut unsupported);
+    if unsupported.is_empty() {
+        Ok(out)
+    } else {
+        Err(UnsupportedTokens(unsupported))
+    }
+}
+
+fn expand_with(template: &str, cx: &Context<'_>, unsupported: &mut Vec<String>) -> String {
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(open) = rest.find("{{") {
@@ -46,7 +66,10 @@ pub fn expand(template: &str, cx: &Context<'_>) -> String {
         let line = after.find('\n').unwrap_or(after.len());
         let head = after.get(..line).unwrap_or_default();
         if let Some(close) = head.find("}}") {
-            if let Some(text) = head.get(..close).and_then(|body| placeholder(body, cx)) {
+            if let Some(text) = head
+                .get(..close)
+                .and_then(|body| placeholder(body, cx, unsupported))
+            {
                 out.push_str(&text);
                 rest = after.get(close + 2..).unwrap_or_default();
             } else {
@@ -65,7 +88,7 @@ pub fn expand(template: &str, cx: &Context<'_>) -> String {
 
 /// Returns what one `{{...}}` body resolves to, or `None` when it is not a
 /// placeholder at all and stays as it was written.
-fn placeholder(body: &str, cx: &Context<'_>) -> Option<String> {
+fn placeholder(body: &str, cx: &Context<'_>, unsupported: &mut Vec<String>) -> Option<String> {
     let (name, format) = match body.split_once(':') {
         Some((name, format)) => (name, Some(format)),
         None => (body, None),
@@ -85,18 +108,18 @@ fn placeholder(body: &str, cx: &Context<'_>) -> Option<String> {
             .unwrap_or(default)
             .to_owned()
     };
-    Some(match name.to_ascii_lowercase().as_str() {
-        "date" => moment::format(
-            &fallback(format, cx.date_format, DEFAULT_DATE_FORMAT),
-            &cx.at,
-        ),
-        "time" => moment::format(
-            &fallback(format, cx.time_format, DEFAULT_TIME_FORMAT),
-            &cx.at,
-        ),
-        "title" => cx.title.to_owned(),
+    let pattern = match name.to_ascii_lowercase().as_str() {
+        "date" => fallback(format, cx.date_format, DEFAULT_DATE_FORMAT),
+        "time" => fallback(format, cx.time_format, DEFAULT_TIME_FORMAT),
+        "title" => return Some(cx.title.to_owned()),
         _ => return None,
-    })
+    };
+    for token in moment::unsupported_tokens(&pattern) {
+        if !unsupported.contains(&token) {
+            unsupported.push(token);
+        }
+    }
+    Some(moment::format(&pattern, &cx.at))
 }
 
 /// Returns the format unless it is empty.
@@ -122,6 +145,7 @@ mod tests {
                 hour: 16,
                 minute: 58,
                 second: 13,
+                offset_seconds: 0,
             },
             date_format: DEFAULT_DATE_FORMAT,
             time_format: DEFAULT_TIME_FORMAT,
@@ -171,6 +195,18 @@ mod tests {
              twice=2026-10-18 x 2026-10-18 x P1\n\
              inline=`2026-10-18` ``P1``\n";
         assert_eq!(expand(template, &cx()), want);
+    }
+
+    #[test]
+    fn an_unsupported_token_refuses_the_whole_template() {
+        assert_eq!(
+            try_expand("{{date:LL}} {{time:z LL}}", &cx()),
+            Err(UnsupportedTokens(vec!["LL".to_owned(), "z".to_owned()]))
+        );
+        assert_eq!(
+            try_expand("{{date:gggg-[W]ww}} LL", &cx()),
+            Ok("2026-W43 LL".to_owned())
+        );
     }
 
     #[test]

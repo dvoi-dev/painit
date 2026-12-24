@@ -12,6 +12,6 @@ pub mod expand;
 pub mod moment;
 pub mod stamp;
 
-pub use expand::{Context, DEFAULT_DATE_FORMAT, DEFAULT_TIME_FORMAT, expand};
-pub use moment::{format, unsupported_tokens};
+pub use expand::{Context, DEFAULT_DATE_FORMAT, DEFAULT_TIME_FORMAT, expand, try_expand};
+pub use moment::{UnsupportedTokens, format, try_format, unsupported_tokens};
 pub use stamp::Stamp;

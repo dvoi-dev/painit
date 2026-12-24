@@ -18,6 +18,8 @@ pub struct Stamp {
     pub minute: u32,
     /// Second of the minute, 0-59.
     pub second: u32,
+    /// The zone's offset from UTC in seconds east, for `Z` and `X`.
+    pub offset_seconds: i32,
 }
 
 impl Stamp {
@@ -35,6 +37,7 @@ impl Stamp {
             hour: u32::try_from(secs / 3600).unwrap_or_default(),
             minute: u32::try_from((secs % 3600) / 60).unwrap_or_default(),
             second: u32::try_from(secs % 60).unwrap_or_default(),
+            offset_seconds: i32::try_from(offset).unwrap_or_default(),
         }
     }
 
@@ -80,7 +83,11 @@ impl Stamp {
             .saturating_add(i64::from(self.hour).saturating_mul(3600))
             .saturating_add(i64::from(self.minute).saturating_mul(60))
             .saturating_add(i64::from(self.second));
-        Self::from_unix(secs.saturating_add(minutes.saturating_mul(60)), 0)
+        let later = Self::from_unix(secs.saturating_add(minutes.saturating_mul(60)), 0);
+        Self {
+            offset_seconds: self.offset_seconds,
+            ..later
+        }
     }
 }
 
@@ -142,6 +149,7 @@ mod tests {
             hour,
             minute,
             second,
+            offset_seconds: 0,
         }
     }
 
@@ -182,10 +190,12 @@ mod tests {
                 day: 1,
                 hour: 0,
                 minute: 0,
-                second: 0
+                second: 0,
+                offset_seconds: 0,
             }
         );
         assert_eq!(Stamp::from_unix(-1, 0).year, 1969);
+        assert_eq!(Stamp::from_unix(0, 3600).offset_seconds, 3600);
     }
 
     #[test]
@@ -197,6 +207,7 @@ mod tests {
             hour,
             minute,
             second,
+            offset_seconds: 0,
         };
         assert_eq!(
             stamp(2026, 11, 9, 20, 19, 39).plus_minutes(1),

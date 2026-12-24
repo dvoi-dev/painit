@@ -253,7 +253,14 @@ impl WorkspaceView {
             .unwrap_or_default()
             .template()
             .to_owned();
-        let source = self.expand_template(&template, path.title());
+        let source = match self.expand_template(&template, path.title()) {
+            Ok(source) => source,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
         match self.session.create_note_with_content(path, source) {
             Ok(note) => {
                 self.file_selection = Some(note.clone());
@@ -274,6 +281,12 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
+        // A format that cannot be rendered is reported, not searched.
+        if let Err(error) = self.daily_note_path(0) {
+            self.status = error;
+            cx.notify();
+            return;
+        }
         for distance in 1..=3660_i64 {
             let offset = if step == DailyStep::Next {
                 distance
@@ -303,7 +316,8 @@ impl WorkspaceView {
             .unwrap_or_default();
         let at = add_days(local_now(), day_offset);
         let stamp = stamp_from(&at);
-        let name = painit_core::templates::format(options.format(), &stamp);
+        let name = painit_core::templates::try_format(options.format(), &stamp)
+            .map_err(|error| error.to_string())?;
         let folder = options.folder().trim_matches('/');
         let candidate = if folder.is_empty() {
             format!("{name}.md")
@@ -313,9 +327,15 @@ impl WorkspaceView {
         NotePath::parse(&candidate).map_err(|error| error.to_string())
     }
 
-    pub(super) fn expand_template(&mut self, template: &str, title: &str) -> String {
+    /// Returns the note template's expansion, empty when there is none to read,
+    /// or the reason it cannot be expanded.
+    pub(super) fn expand_template(
+        &mut self,
+        template: &str,
+        title: &str,
+    ) -> Result<String, String> {
         if template.is_empty() {
-            return String::new();
+            return Ok(String::new());
         }
         let template_path = if has_markdown_extension(template) {
             template.to_owned()
@@ -323,7 +343,7 @@ impl WorkspaceView {
             format!("{template}.md")
         };
         let Ok(note) = NoteId::new(template_path) else {
-            return String::new();
+            return Ok(String::new());
         };
         let Some(cached_content) = self
             .session
@@ -331,17 +351,17 @@ impl WorkspaceView {
             .and_then(|index| index.note(&note))
             .map(|indexed| indexed.content().map(|body| body.as_str().to_owned()))
         else {
-            return String::new();
+            return Ok(String::new());
         };
         let content = match cached_content {
             Some(content) => content,
             None => match self.session.ensure_note_loaded(&note) {
                 Ok(content) => content.into_string(),
-                Err(_) => return String::new(),
+                Err(_) => return Ok(String::new()),
             },
         };
         let stamp = stamp_from(&local_now());
-        painit_core::templates::expand(
+        painit_core::templates::try_expand(
             &content,
             &painit_core::templates::Context {
                 at: stamp,
@@ -350,6 +370,7 @@ impl WorkspaceView {
                 title,
             },
         )
+        .map_err(|error| error.to_string())
     }
 
     pub(super) fn open_random_note(&mut self, cx: &mut Context<Self>) {
@@ -388,6 +409,13 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
+        if let Err(error) =
+            painit_core::templates::try_format(options.format(), &stamp_from(&local_now()))
+        {
+            self.status = error.to_string();
+            cx.notify();
+            return;
+        }
         let mut created = None;
         for offset in 0..=1440_i64 {
             let at = add_minutes(local_now(), offset);
@@ -410,7 +438,14 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        let source = self.expand_template(&template, path.title());
+        let source = match self.expand_template(&template, path.title()) {
+            Ok(source) => source,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
         match self.session.create_note_with_content(path, source) {
             Ok(note) => {
                 self.file_selection = Some(note);

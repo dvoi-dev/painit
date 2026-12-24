@@ -188,6 +188,7 @@ fn stamp() -> Stamp {
         hour: 20,
         minute: 21,
         second: 0,
+        offset_seconds: 0,
     }
 }
 
