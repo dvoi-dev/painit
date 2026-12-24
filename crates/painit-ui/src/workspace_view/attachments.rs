@@ -14,7 +14,7 @@ use painit_core::attachments::{
 use painit_core::paste::{self, Civil, Incoming};
 
 use crate::backend::DownloadedFile;
-use crate::popout::PopoutSaveOutcome;
+use crate::workspace_window::PopoutSaveOutcome;
 
 use super::*;
 
@@ -345,7 +345,7 @@ impl WorkspaceView {
                             }
                         }
                         self.preview_cache.remove(note);
-                        self.sync_popouts_from_session(cx);
+                        self.sync_workspace_windows_from_session(cx);
                     }
                 }
             }

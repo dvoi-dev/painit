@@ -190,15 +190,6 @@ impl WorkspaceView {
         {
             document.note = next;
         }
-        self.pending_popouts = std::mem::take(&mut self.pending_popouts)
-            .into_iter()
-            .map(|(note, epoch)| {
-                (
-                    remap_folder_note_id(&note, from_prefix, to_prefix).unwrap_or(note),
-                    epoch,
-                )
-            })
-            .collect();
         for conflict in &mut self.pending_conflicts {
             if let Some(next) = remap_folder_note_id(&conflict.note, from_prefix, to_prefix) {
                 conflict.note = next;
@@ -239,8 +230,6 @@ impl WorkspaceView {
         {
             self.pane_document = None;
         }
-        self.pending_popouts
-            .retain(|note, _| !note.as_str().starts_with(prefix));
         self.pending_conflicts
             .retain(|conflict| !conflict.note.as_str().starts_with(prefix));
     }
