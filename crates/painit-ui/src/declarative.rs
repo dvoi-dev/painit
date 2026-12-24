@@ -131,8 +131,11 @@ fn render_node_with_depth(
                         "•".to_owned()
                     };
                     let event_callbacks = callbacks.clone();
+                    let row_id = ids.id("declarative-list");
+                    let selector = row_id.clone();
                     div()
-                        .id(ids.id("declarative-list"))
+                        .id(row_id)
+                        .debug_selector(move || selector.to_string())
                         .flex()
                         .flex_row()
                         .gap(px(6.0))
@@ -143,6 +146,7 @@ fn render_node_with_depth(
                         .cursor_pointer()
                         .hover(|style| style.bg(theme.hover))
                         .on_click(move |_event, _window, cx| {
+                            cx.stop_propagation();
                             (event_callbacks.on_event)(UiEvent::ListItemSelected { index }, cx);
                         })
                         .child(
@@ -280,8 +284,11 @@ fn render_button(
         ButtonState::Enabled => {
             let event_callbacks = callbacks.clone();
             let command = action.clone();
+            let button_id = ids.id("declarative-button");
+            let selector = button_id.clone();
             div()
-                .id(ids.id("declarative-button"))
+                .id(button_id)
+                .debug_selector(move || selector.to_string())
                 .px(px(10.0))
                 .py(px(4.0))
                 .rounded(px(RADIUS_S))
@@ -298,6 +305,7 @@ fn render_button(
                         .text_color(theme.accent)
                 })
                 .on_click(move |_event, _window, cx| {
+                    cx.stop_propagation();
                     (event_callbacks.on_event)(
                         UiEvent::ButtonPressed {
                             action: command.clone(),
@@ -313,13 +321,40 @@ fn render_button(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::IntoElement;
-    use painit_core::{CommandId, DeclarativeUiNode, StackDirection, TextRole};
+    use gpui::{IntoElement, Modifiers, TestAppContext};
+    use painit_core::{
+        ButtonState, CommandId, DeclarativeUiNode, ListStyle, StackDirection, TextRole, UiEvent,
+    };
 
     use super::{DeclarativeCallbacks, RenderIds, render_node};
     use crate::theme::Theme;
+
+    /// A plugin panel rendered in a test window.
+    struct Panel {
+        node: DeclarativeUiNode,
+        callbacks: DeclarativeCallbacks,
+    }
+
+    impl gpui::Render for Panel {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            render_node(&self.node, &Theme::default(), &self.callbacks)
+        }
+    }
+
+    fn callbacks(events: &Rc<RefCell<Vec<UiEvent>>>) -> DeclarativeCallbacks {
+        let recorded = Rc::clone(events);
+        DeclarativeCallbacks {
+            on_event: Rc::new(move |event, _app| recorded.borrow_mut().push(event)),
+            render_input: Rc::new(|_id, _value, _placeholder| gpui::div().into_any_element()),
+        }
+    }
 
     #[test]
     fn render_ids_are_unique_within_one_tree() {
@@ -349,5 +384,97 @@ mod tests {
             render_input: Rc::new(|_id, _value, _placeholder| gpui::div().into_any_element()),
         };
         let _element = render_node(&node, &Theme::default(), &callbacks);
+    }
+
+    #[gpui::test]
+    fn pressing_a_button_inside_a_list_does_not_select_the_row(cx: &mut TestAppContext) {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let action = CommandId::new("demo:delete").expect("valid command");
+        let node = DeclarativeUiNode::List {
+            items: vec![DeclarativeUiNode::Button {
+                label: "Delete".to_owned(),
+                action: action.clone(),
+                state: ButtonState::Enabled,
+            }],
+            style: ListStyle::Unordered,
+        };
+        let (_, cx) = cx.add_window_view(|_, _| Panel {
+            node,
+            callbacks: callbacks(&events),
+        });
+        cx.run_until_parked();
+        let button = cx
+            .debug_bounds("declarative-button-1")
+            .expect("the button is laid out");
+        cx.simulate_click(button.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            events.borrow().as_slice(),
+            [UiEvent::ButtonPressed { action }]
+        );
+    }
+
+    #[gpui::test]
+    fn pressing_a_list_row_outside_its_children_selects_it(cx: &mut TestAppContext) {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let node = DeclarativeUiNode::List {
+            items: vec![DeclarativeUiNode::Text {
+                text: "One".to_owned(),
+                role: TextRole::Body,
+            }],
+            style: ListStyle::Unordered,
+        };
+        let (_, cx) = cx.add_window_view(|_, _| Panel {
+            node,
+            callbacks: callbacks(&events),
+        });
+        cx.run_until_parked();
+        let row = cx
+            .debug_bounds("declarative-list-0")
+            .expect("the row is laid out");
+        cx.simulate_click(
+            gpui::point(row.origin.x + gpui::px(10.0), row.center().y),
+            Modifiers::default(),
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            events.borrow().as_slice(),
+            [UiEvent::ListItemSelected { index: 0 }]
+        );
+    }
+
+    #[gpui::test]
+    fn pressing_a_nested_list_row_does_not_select_the_outer_row(cx: &mut TestAppContext) {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let node = DeclarativeUiNode::List {
+            items: vec![DeclarativeUiNode::List {
+                items: vec![
+                    DeclarativeUiNode::Text {
+                        text: "One".to_owned(),
+                        role: TextRole::Body,
+                    },
+                    DeclarativeUiNode::Text {
+                        text: "Two".to_owned(),
+                        role: TextRole::Body,
+                    },
+                ],
+                style: ListStyle::Unordered,
+            }],
+            style: ListStyle::Unordered,
+        };
+        let (_, cx) = cx.add_window_view(|_, _| Panel {
+            node,
+            callbacks: callbacks(&events),
+        });
+        cx.run_until_parked();
+        let inner = cx
+            .debug_bounds("declarative-list-2")
+            .expect("the inner row is laid out");
+        cx.simulate_click(inner.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            events.borrow().as_slice(),
+            [UiEvent::ListItemSelected { index: 1 }]
+        );
     }
 }
