@@ -8,13 +8,43 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::LazyLock;
 
+use skrifa::instance::{LocationRef, Size};
+use skrifa::metrics::{GlyphMetrics, Metrics};
+use skrifa::{FontRef, GlyphId, MetadataProvider as _};
+
 use super::metrics;
 
 /// The face for characters outside `WinAnsiEncoding`.
 const FALLBACK_BYTES: &[u8] = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf");
 
-static FALLBACK: LazyLock<Option<ttf_parser::Face<'static>>> =
-    LazyLock::new(|| ttf_parser::Face::parse(FALLBACK_BYTES, 0).ok());
+static FALLBACK: LazyLock<Option<Face>> = LazyLock::new(|| {
+    let font = FontRef::new(FALLBACK_BYTES).ok()?;
+    let metrics = font.metrics(Size::unscaled(), LocationRef::default());
+    Some(Face { font, metrics })
+});
+
+/// The embedded face, with its measurements in font units.
+struct Face {
+    font: FontRef<'static>,
+    metrics: Metrics,
+}
+
+impl Face {
+    fn glyph(&self, ch: char) -> Option<u16> {
+        let id = self.font.charmap().map(ch)?;
+        u16::try_from(id.to_u32()).ok()
+    }
+
+    fn glyph_metrics(&self) -> GlyphMetrics<'static> {
+        self.font
+            .glyph_metrics(Size::unscaled(), LocationRef::default())
+    }
+
+    /// Scales a value in font units to thousandths of an em.
+    fn per_mille(&self, value: f32) -> i32 {
+        (value * 1000.0 / f32::from(self.metrics.units_per_em.max(1))) as i32
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Font {
@@ -61,8 +91,8 @@ pub(super) fn glyph(ch: char) -> Glyph {
     }
     FALLBACK
         .as_ref()
-        .and_then(|face| face.glyph_index(ch))
-        .map_or(Glyph::Lost, |id| Glyph::Embedded(id.0))
+        .and_then(|face| face.glyph(ch))
+        .map_or(Glyph::Lost, Glyph::Embedded)
 }
 
 /// Returns the `WinAnsiEncoding` code of `ch`.
@@ -115,15 +145,12 @@ fn standard_advance(font: Font, code: u8) -> f32 {
     f32::from(width) / 1000.0
 }
 
-/// Scales a value in the embedded face's units to thousandths of an em.
-fn per_mille(face: &ttf_parser::Face<'_>, value: i32) -> i32 {
-    value.saturating_mul(1000) / i32::from(face.units_per_em().max(1))
-}
-
 fn embedded_width(id: u16) -> i32 {
     FALLBACK.as_ref().map_or(0, |face| {
-        let advance = face.glyph_hor_advance(ttf_parser::GlyphId(id));
-        per_mille(face, i32::from(advance.unwrap_or_default()))
+        let advance = face
+            .glyph_metrics()
+            .advance_width(GlyphId::new(u32::from(id)));
+        face.per_mille(advance.unwrap_or_default())
     })
 }
 
@@ -149,9 +176,9 @@ pub(super) fn embedded_objects(first: usize, used: &BTreeMap<u16, char>) -> Vec<
     for &id in used.keys() {
         let _ = write!(widths, "{id} [{}] ", embedded_width(id));
     }
-    let bbox = face.global_bounding_box();
-    let scaled = |value: i16| per_mille(face, i32::from(value));
-    let cap_height = face.capital_height().unwrap_or_else(|| face.ascender());
+    let metrics = &face.metrics;
+    let bbox = metrics.bounds.unwrap_or_default();
+    let cap_height = metrics.cap_height.unwrap_or(metrics.ascent);
 
     let mut font_file = format!(
         "<< /Length {len} /Length1 {len} >>\nstream\n",
@@ -173,13 +200,13 @@ pub(super) fn embedded_objects(first: usize, used: &BTreeMap<u16, char>) -> Vec<
         .into_bytes(),
         format!(
             "<< /Type /FontDescriptor /FontName /Inter-Regular /Flags 32 /FontBBox [{} {} {} {}] /ItalicAngle 0 /Ascent {} /Descent {} /CapHeight {} /StemV 80 /FontFile2 {file} 0 R >>",
-            scaled(bbox.x_min),
-            scaled(bbox.y_min),
-            scaled(bbox.x_max),
-            scaled(bbox.y_max),
-            scaled(face.ascender()),
-            scaled(face.descender()),
-            scaled(cap_height),
+            face.per_mille(bbox.x_min),
+            face.per_mille(bbox.y_min),
+            face.per_mille(bbox.x_max),
+            face.per_mille(bbox.y_max),
+            face.per_mille(metrics.ascent),
+            face.per_mille(metrics.descent),
+            face.per_mille(cap_height),
         )
         .into_bytes(),
         font_file,
@@ -206,4 +233,32 @@ fn to_unicode(used: &BTreeMap<u16, char>) -> Vec<u8> {
     }
     map.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend");
     format!("<< /Length {} >>\nstream\n{map}\nendstream", map.len()).into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BTreeMap, Glyph, embedded_objects, embedded_width, glyph};
+
+    /// The numbers come from the `head`, `hhea`, `OS/2` and `hmtx` tables.
+    #[test]
+    fn the_embedded_face_is_measured_from_its_tables() {
+        let objects = embedded_objects(1, &BTreeMap::from([(WIDTHS[0].1, WIDTHS[0].0)]));
+        let descriptor = String::from_utf8_lossy(&objects[2]).into_owned();
+        assert!(
+            descriptor.contains(
+                "/FontBBox [-738 -322 2583 1107] /ItalicAngle 0 /Ascent 968 /Descent -241 /CapHeight 727"
+            ),
+            "{descriptor}"
+        );
+        for (ch, id, width) in WIDTHS {
+            assert_eq!(glyph(ch), Glyph::Embedded(id), "{ch}");
+            assert_eq!(embedded_width(id), width, "{ch}");
+        }
+    }
+
+    const WIDTHS: [(char, u16, i32); 3] = [
+        ('\u{416}', 1072, 959),
+        ('\u{448}', 1289, 822),
+        ('\u{3b1}', 1110, 664),
+    ];
 }

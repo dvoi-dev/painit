@@ -5126,8 +5126,8 @@ dependencies = [
  "serde_yaml_ng",
  "sha2 0.11.3",
  "similar",
+ "skrifa 0.50.0",
  "thiserror 2.0.21",
- "ttf-parser",
  "unicode-segmentation",
  "xxhash-rust",
 ]
