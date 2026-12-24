@@ -75,6 +75,8 @@ Settings → Hotkeys or in `.painit/hotkeys.json`.
 | `Ctrl+Shift+Tab`, `Ctrl+PageUp` | Previous tab |
 | `F2` | Rename the active file |
 | `Mod+G` | Open graph view |
+| `Mod+1` … `Mod+8` | Go to tab 1 … 8 in the focused pane |
+| `F1` | Open Help |
 | `Esc` | Close the active overlay |
 
 ## Workspace windows
@@ -140,6 +142,9 @@ when the desktop shell registers the action:
 | `F2` | `workspace:edit-file-title` |
 | `Ctrl+Tab`, `Ctrl+PageDown` | `workspace:next-tab` |
 | `Ctrl+Shift+Tab`, `Ctrl+PageUp` | `workspace:previous-tab` |
+| `Mod+1` … `Mod+8` | `workspace:goto-tab-1` … `workspace:goto-tab-8` |
+| `Mod+9` | `workspace:goto-last-tab` (catalog default; not wired to a desktop action yet) |
+| `F1` | `app:open-help` |
 
 Formatting, paragraph, insertion, and pipe-table catalog commands are wired to
 the palette and bind in the `Editor` context with their Obsidian defaults
