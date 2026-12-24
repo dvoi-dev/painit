@@ -31,7 +31,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 - Spell checking, per vault and per language, with Hunspell dictionaries, suggestions, and Add to dictionary
 - Plugin API: WASM plugins with working access to the real vault (read/modify files, line endings and BOM preserved)
 - Plugin API: metadata cache (links, embeds, tags, headings, sections, blocks, frontmatter, footnotes)
-- Plugin API: link resolution (`metadata.resolve`)
 - Plugin API: code block renderers for fence languages
 - Accessibility: screen reader support, keyboard focus, and a high-contrast theme
 - Localized interface, starting with German (English-only until then)

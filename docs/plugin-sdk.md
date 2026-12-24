@@ -89,8 +89,8 @@ A plugin exports:
 - `transform-markdown(source: string) -> string`, used by the Reading view;
 - `on-lifecycle(event: string) -> u32`;
 - and may call the host imports `log`, `register-command`, `read-note`,
-  `write-note`, and `query-index` when its capability set allows them, plus
-  `load-data` and `save-data` for its own `data.json`.
+  `write-note`, `query-index`, and `resolve-link` when its capability set
+  allows them, plus `load-data` and `save-data` for its own `data.json`.
 
 `load-data` returns the plugin folder's `data.json` as UTF-8 text without a
 byte order mark, or none when the file is absent. `save-data` validates that
@@ -101,6 +101,10 @@ capability is required because it lives in the plugin's own folder.
 `notice` shows a short status message in the workspace after the plugin
 command finishes. Notices are capped at 4 KiB each and 64 pending notices per
 plugin.
+
+`resolve-link(link, source)` resolves an Obsidian-style link target against the
+plugin's vault view, ignoring `#subpath` and `|alias`, and returns the matching
+note path or none. It requires `vault:read`.
 
 A manifest declares the module entry and the capabilities it requests:
 

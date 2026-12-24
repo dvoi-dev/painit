@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Wasm plugins can resolve Obsidian-style links against their vault view through the `resolve-link` host import (`vault:read`) ([Plugin SDK](docs/plugin-sdk.md#webassembly-plugins)).
 - **Export to HTML...** (`painit:export-html`) writes a standalone `.html` file beside the active note with embedded CSS and escaped Markdown rendering ([Getting started](docs/user/getting-started.md)).
 - Wasm plugins can export `check(command-id, active-path)` to hide unavailable commands from the Command Palette for the current note ([Plugin SDK](docs/plugin-sdk.md#webassembly-plugins)).
 - Wasm plugins can show status notices with the `notice` host import; the newest notices replace the command's completion status in the workspace ([Plugin SDK](docs/plugin-sdk.md#webassembly-plugins)).

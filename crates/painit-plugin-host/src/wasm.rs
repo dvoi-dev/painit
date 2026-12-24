@@ -599,6 +599,21 @@ impl bindings::painit::plugin::host::Host for PluginState {
         results
     }
 
+    fn resolve_link(&mut self, link: String, source: String) -> Option<String> {
+        if !self.take_host_op() {
+            return None;
+        }
+        if !self.allowed(Capability::VaultRead) {
+            let _ = self.deny(Capability::VaultRead);
+            return None;
+        }
+        if link.len() > MAX_PLUGIN_STRING_BYTES || source.len() > MAX_PLUGIN_STRING_BYTES {
+            self.record_diagnostic("plugin link resolution input exceeds the byte limit");
+            return None;
+        }
+        resolve_plugin_link(&self.notes, &link, &source)
+    }
+
     fn load_data(&mut self) -> Option<String> {
         if !self.take_host_op() {
             return None;
@@ -665,6 +680,75 @@ impl bindings::painit::plugin::host::Host for PluginState {
         }
         self.notices.push(message);
     }
+}
+
+/// Resolves an Obsidian-style link against a plugin's sandbox note map.
+fn resolve_plugin_link(
+    notes: &BTreeMap<String, String>,
+    link: &str,
+    source: &str,
+) -> Option<String> {
+    let link = link.split('|').next().unwrap_or(link);
+    let link = link.split('#').next().unwrap_or(link).trim();
+    if link.is_empty() {
+        return None;
+    }
+    let target = normalize_plugin_path(link);
+    let target_clean = without_md_extension(&target);
+    let source = normalize_plugin_path(source);
+    let source_dir = source.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let relative = if source_dir.is_empty() {
+        target.clone()
+    } else {
+        normalize_plugin_path(&format!("{source_dir}/{target}"))
+    };
+    let relative_clean = without_md_extension(&relative);
+    let target_lower = target_clean.to_ascii_lowercase();
+    let suffix = format!("/{target_lower}");
+    let mut candidates = Vec::new();
+    for path in notes.keys() {
+        let normalized = normalize_plugin_path(path);
+        let clean = without_md_extension(&normalized);
+        let lower = clean.to_ascii_lowercase();
+        let base = normalized.rsplit('/').next().unwrap_or(&normalized);
+        let base_clean = without_md_extension(base);
+        let matches = if target.contains('/') {
+            lower == target_lower
+                || lower == relative_clean.to_ascii_lowercase()
+                || lower.ends_with(&suffix)
+        } else {
+            base_clean.eq_ignore_ascii_case(target_clean)
+        };
+        if matches {
+            candidates.push(path.clone());
+        }
+    }
+    candidates.sort_by(|left, right| left.len().cmp(&right.len()).then_with(|| left.cmp(right)));
+    candidates.into_iter().next()
+}
+
+fn normalize_plugin_path(path: &str) -> String {
+    let mut parts = Vec::new();
+    let normalized = path.replace('\\', "/");
+    for part in normalized.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                let _ = parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
+fn without_md_extension(path: &str) -> &str {
+    let end = path.len().saturating_sub(3);
+    path.get(end..)
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".md"))
+        .then(|| path.get(..end))
+        .flatten()
+        .unwrap_or(path)
 }
 
 /// One instantiated, sandboxed plugin.
@@ -1462,6 +1546,58 @@ mod tests {
         let drained = std::mem::take(&mut state.notices);
         assert_eq!(drained.len(), MAX_PLUGIN_NOTICES);
         assert!(state.notices.is_empty());
+    }
+
+    #[test]
+    fn link_resolution_matches_sandbox_note_paths() {
+        use super::bindings::painit::plugin::host::Host as _;
+
+        let mut state = plugin_state(&[Capability::VaultRead]);
+        state
+            .notes
+            .insert("Notes/Alpha.md".to_owned(), String::new());
+        state
+            .notes
+            .insert("Notes/Beta.md".to_owned(), String::new());
+        state
+            .notes
+            .insert("Other/Alpha.md".to_owned(), String::new());
+
+        assert_eq!(
+            state.resolve_link("Notes/Alpha".into(), "Notes/Beta.md".into()),
+            Some("Notes/Alpha.md".into())
+        );
+        assert_eq!(
+            state.resolve_link("Alpha|alias".into(), "Notes/Beta.md".into()),
+            Some("Notes/Alpha.md".into())
+        );
+        assert_eq!(
+            state.resolve_link("./Beta#Heading".into(), "Notes/Alpha.md".into()),
+            Some("Notes/Beta.md".into())
+        );
+        assert_eq!(
+            state.resolve_link("Missing".into(), "Notes/Alpha.md".into()),
+            None
+        );
+        assert_eq!(
+            state.resolve_link(String::new(), "Notes/Alpha.md".into()),
+            None
+        );
+    }
+
+    #[test]
+    fn link_resolution_requires_vault_read() {
+        use super::bindings::painit::plugin::host::Host as _;
+
+        let mut state = plugin_state(&[]);
+        state
+            .notes
+            .insert("Notes/Alpha.md".to_owned(), String::new());
+        assert_eq!(
+            state.resolve_link("Alpha".into(), "Notes/Beta.md".into()),
+            None
+        );
+        assert_eq!(state.denied, Some(Capability::VaultRead));
     }
 
     #[test]

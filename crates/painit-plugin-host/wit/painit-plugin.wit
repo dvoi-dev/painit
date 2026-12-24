@@ -24,6 +24,10 @@ interface host {
   /// `index:query`.
   query-index: func(query: string) -> list<string>;
 
+  /// Resolve an Obsidian-style link target from `source` to a note path in the
+  /// active vault, ignoring `#subpath` and `|alias`. Requires `vault:read`.
+  resolve-link: func(link: string, source: string) -> option<string>;
+
   /// Read the plugin's own `data.json` as UTF-8 text, or none when the file
   /// does not exist. A byte order mark is removed from the returned text.
   load-data: func() -> option<string>;
