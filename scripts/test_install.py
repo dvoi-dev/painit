@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Tests for the desktop entry that scripts/install.sh writes."""
+"""Tests for scripts/install.sh: the desktop entry and the binary it installs."""
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -94,6 +95,65 @@ class DesktopExecTests(unittest.TestCase):
             self.assertEqual(len(exec_lines), 1)
             expected = str(prefix.resolve() / "bin/painit")
             self.assertEqual(parse_exec(exec_lines[0]), [expected, "%u"])
+
+FAKE_CARGO = """#!/bin/sh
+case "$1" in
+  build)
+    mkdir -p "$FAKE_TARGET/x86_64-fake/release"
+    printf '#!/bin/sh\\n# fresh build\\n' >"$FAKE_TARGET/x86_64-fake/release/painit"
+    chmod 755 "$FAKE_TARGET/x86_64-fake/release/painit"
+    printf '{"reason":"compiler-artifact","executable":null}\\n'
+    printf '{"reason":"compiler-artifact","executable":"%s"}\\n' \\
+      "$FAKE_TARGET/x86_64-fake/release/painit"
+    printf '{"reason":"build-finished","success":true}\\n'
+    ;;
+  metadata)
+    printf '{"packages":[],"target_directory":"%s","version":1}\\n' "$FAKE_TARGET"
+    ;;
+  *) exit 1 ;;
+esac
+"""
+
+
+@unittest.skipUnless(
+    sys.platform.startswith("linux") and shutil.which("bash"),
+    "install.sh installs a Linux desktop entry with GNU install",
+)
+class TargetDirectoryTests(unittest.TestCase):
+    """install.sh follows Cargo to a relocated target directory."""
+
+    def install(self, root: Path, *args: str) -> str:
+        tools = root / "tools"
+        tools.mkdir(exist_ok=True)
+        cargo = tools / "cargo"
+        cargo.write_text(FAKE_CARGO, encoding="utf-8")
+        cargo.chmod(0o755)
+        env = dict(os.environ)
+        env["PATH"] = f"{tools}{os.pathsep}{env.get('PATH', '')}"
+        env["FAKE_TARGET"] = str(root / "shared target")
+        prefix = root / "prefix"
+        completed = subprocess.run(
+            ["bash", str(SCRIPT_PATH), "--prefix", str(prefix), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        return (prefix / "bin/painit").read_text(encoding="utf-8")
+
+    def test_build_installs_the_binary_cargo_reports(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            self.assertIn("# fresh build", self.install(Path(temporary)))
+
+    def test_skip_build_installs_from_the_cargo_target_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            built = root / "shared target/release/painit"
+            built.parent.mkdir(parents=True)
+            built.write_text("#!/bin/sh\n# relocated\n", encoding="utf-8")
+            built.chmod(0o755)
+            self.assertIn("# relocated", self.install(root, "--skip-build"))
 
 
 if __name__ == "__main__":

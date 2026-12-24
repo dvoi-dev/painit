@@ -26,7 +26,8 @@ Installs painit into a prefix (default: $PREFIX or ~/.local).
 Options:
   --prefix DIR    Prefix to install into (default: $PREFIX or ~/.local)
   --binary FILE   Install this already-built binary instead of building
-  --skip-build    Install target/release/painit without rebuilding it
+  --skip-build    Install the release binary from Cargo's target directory
+                  without rebuilding it
   --uninstall     Remove the files this script installs from the prefix
   -h, --help      Show this help
 
@@ -149,12 +150,31 @@ for size in "${ICON_SIZES[@]}"; do
     die "missing source file: assets/icons/painit-$size.png"
 done
 
-if [[ -z "$binary" ]]; then
-  binary="$REPO_ROOT/target/release/painit"
-fi
+# Reads the string value of a key from Cargo's one-line JSON on stdin.
+json_string() {
+  local value
+  value="$(sed -n 's/.*"'"$1"'":"\(\([^"\\]\|\\.\)*\)".*/\1/p' | tail -n 1)"
+  value="${value//\\\"/\"}"
+  printf '%s' "${value//\\\\/\\}"
+}
+
+# CARGO_TARGET_DIR, build.target-dir and build.target move the binary, so ask
+# Cargo where it is instead of assuming target/release.
 if [[ "$build" -eq 1 ]]; then
   printf 'Building painit (release)...\n' >&2
-  (cd "$REPO_ROOT" && cargo build --locked --release --package painit-app --bin painit)
+  messages="$(cd "$REPO_ROOT" && cargo build --locked --release \
+    --package painit-app --bin painit --message-format=json-render-diagnostics)"
+  binary="$(printf '%s\n' "$messages" | json_string executable)"
+  [[ -n "$binary" ]] || die "cargo did not report the built binary"
+elif [[ -z "$binary" ]]; then
+  if command -v cargo >/dev/null 2>&1; then
+    metadata="$(cd "$REPO_ROOT" && cargo metadata --no-deps --format-version=1)"
+    target_dir="$(printf '%s\n' "$metadata" | json_string target_directory)"
+    [[ -n "$target_dir" ]] || die "cargo did not report its target directory"
+  else
+    target_dir="${CARGO_TARGET_DIR:-$REPO_ROOT/target}"
+  fi
+  binary="$target_dir/release/painit"
 fi
 [[ -f "$binary" ]] || die "binary not found: $binary"
 [[ -x "$binary" ]] || die "binary is not executable: $binary"
