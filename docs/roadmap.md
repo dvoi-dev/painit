@@ -4,7 +4,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 ## Panes & Navigation
 
-- Linked views (Backlinks, Outgoing links, File properties, Outline, local graph) beside a note
 
 ## Windows & Workspace
 

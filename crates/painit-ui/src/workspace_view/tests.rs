@@ -199,6 +199,14 @@ fn audio_pdf_and_tab_close_commands_map_to_core_actions() {
         Some(CoreCommand::WebClip)
     );
     assert_eq!(
+        core_command_for("outgoing-links:open-for-current"),
+        Some(CoreCommand::ShowOutgoing)
+    );
+    assert_eq!(
+        core_command_for("painit:show-local-graph"),
+        Some(CoreCommand::ShowLocalGraph)
+    );
+    assert_eq!(
         core_command_for("workspace:close-others"),
         Some(CoreCommand::CloseOtherTabs)
     );
@@ -307,6 +315,21 @@ fn web_clip_creates_a_note_from_clipboard_html_and_url(cx: &mut gpui::TestAppCon
         fetched.contains("Source: https://example.com/page"),
         "{fetched}"
     );
+}
+
+#[gpui::test]
+fn linked_view_commands_open_sidebar_panes(cx: &mut gpui::TestAppContext) {
+    let (_memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n")]);
+    view.update(cx, |view, cx| {
+        view.right_visible = false;
+        view.execute_core(CoreCommand::ShowOutgoing, cx);
+        assert!(view.right_visible);
+        assert_eq!(view.note_pane, super::NotePane::Outgoing);
+        view.right_visible = false;
+        view.execute_core(CoreCommand::ShowLocalGraph, cx);
+        assert!(view.right_visible);
+        assert_eq!(view.note_pane, super::NotePane::LocalGraph);
+    });
 }
 
 #[test]

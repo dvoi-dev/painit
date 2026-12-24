@@ -266,3 +266,5 @@ painit:toggle-plugins
 painit:export-html
 # Added by painit: web clipper from clipboard HTML or URL.
 painit:web-clip
+# Added by painit: sidebar local graph linked view.
+painit:show-local-graph

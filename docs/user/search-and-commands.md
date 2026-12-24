@@ -199,6 +199,12 @@ active note:
   row to jump to its definition. The pane updates while you edit.
 - **Plugins** appears when a plugin adds a panel.
 
+These linked views follow the active note and can be opened from the Command
+Palette: **Backlinks** (`backlink:open`), **Outgoing links**
+(`outgoing-links:open`), **Properties** (`properties:open-local`), **Outline**
+(`outline:open`), and the sidebar **Local graph**
+(`painit:show-local-graph`).
+
 Click a group such as **Linked mentions** to fold it. The **Tags** pane lists
 every tag in the vault with its note count. Type in its filter field to narrow
 the list by tag path, sort by tag name (A to Z or Z to A) or frequency (high or

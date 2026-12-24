@@ -373,6 +373,8 @@ impl WorkspaceView {
                     self.pending_focus = Some(FocusTarget::BacklinkList);
                 }
             }
+            CoreCommand::ShowOutgoing => self.show_note_pane(NotePane::Outgoing, cx),
+            CoreCommand::ShowLocalGraph => self.show_note_pane(NotePane::LocalGraph, cx),
             CoreCommand::ShowOutline => self.show_note_pane(NotePane::Outline, cx),
             CoreCommand::ShowProperties => self.show_note_pane(NotePane::Properties, cx),
             CoreCommand::ShowAllProperties => self.show_note_pane(NotePane::AllProperties, cx),
