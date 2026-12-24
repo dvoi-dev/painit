@@ -1161,7 +1161,10 @@ fn removing_one_of_two_case_variants_keeps_the_other_resolvable() {
 #[test]
 fn batch_folder_moves_resolve_a_linking_note_once() {
     const NOTES: usize = 40;
-    let hub: String = (0..NOTES).map(|n| format!("[[n{n}]]\n")).collect();
+    let hub = (0..NOTES)
+        .map(|n| format!("[[n{n}]]\n"))
+        .collect::<Vec<_>>()
+        .concat();
     let mut index = VaultIndex::new();
     let hub_id = insert(&mut index, "hub.md", &hub);
     let old: Vec<NoteId> = (0..NOTES)
