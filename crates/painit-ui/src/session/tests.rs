@@ -1868,3 +1868,61 @@ fn opening_a_vault_names_plugins_that_wait_for_permission() {
         assert_eq!(session.status(), expected);
     }
 }
+
+#[test]
+fn enabled_keymap_plugins_bind_their_commands_in_the_registry() {
+    use crate::backend::{PluginCatalog, PluginKeyBinding, PluginSummary, PluginTier};
+
+    let (backend, mut session) =
+        super::test_support::session_with(&[("a.md", "a\n")], VaultSettings::default());
+    let id = PluginId::new("com.example.keymap").unwrap();
+    backend.set_plugin_keymap(
+        id.as_str(),
+        vec![PluginKeyBinding {
+            command: "editor:save".to_owned(),
+            keys: vec!["<C-S-k>".to_owned()],
+        }],
+    );
+    let plugin = PluginSummary {
+        id,
+        name: "Keymap".to_owned(),
+        version: "1.0.0".to_owned(),
+        tier: PluginTier::Declarative,
+        kind: Some("keymap".to_owned()),
+        description: None,
+        capabilities: painit_core::CapabilitySet::default(),
+        enabled: false,
+        needs_permission: false,
+        commands: Vec::new(),
+        details: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    let catalog = PluginCatalog {
+        plugins: vec![plugin.clone()],
+        diagnostics: Vec::new(),
+    };
+    session.apply_plugin_catalog(catalog);
+    session.rebuild_commands();
+    let save = session.commands().get("editor:save-file").expect("save");
+    assert_ne!(
+        save.hotkeys.first().map(|hotkey| hotkey.key.as_str()),
+        Some("K"),
+        "a disabled keymap plugin must not bind anything"
+    );
+
+    let mut enabled = plugin;
+    enabled.enabled = true;
+    session.apply_plugin_catalog(PluginCatalog {
+        plugins: vec![enabled],
+        diagnostics: Vec::new(),
+    });
+    session.rebuild_commands();
+    let save = session.commands().get("editor:save-file").expect("save");
+    assert_eq!(save.hotkeys.len(), 1);
+    assert_eq!(save.hotkeys[0].modifiers, ["Mod", "Shift"]);
+    assert_eq!(save.hotkeys[0].key, "K");
+    assert!(
+        session.commands().to_hotkeys().is_empty(),
+        "plugin bindings are not written back as user overrides"
+    );
+}

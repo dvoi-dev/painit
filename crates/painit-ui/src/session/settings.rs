@@ -61,7 +61,9 @@ impl Session {
             .as_ref()
             .map(|context| context.settings.hotkeys.clone())
             .unwrap_or_default();
-        let mut commands = CommandRegistry::with_overrides(&hotkeys);
+        let mut commands = CommandRegistry::with_known_ids();
+        self.apply_plugin_keymaps(&mut commands);
+        commands.apply_overrides(&hotkeys);
         if let Some(plugins) = self
             .vault
             .as_ref()
@@ -75,6 +77,24 @@ impl Session {
             });
         }
         self.commands = commands;
+    }
+
+    /// Folds every enabled declarative keymap plugin's bindings into `commands`.
+    fn apply_plugin_keymaps(&self, commands: &mut CommandRegistry) {
+        let keymaps: Vec<Vec<crate::backend::PluginKeyBinding>> = self
+            .plugins
+            .plugins
+            .iter()
+            .filter(|plugin| {
+                plugin.enabled
+                    && plugin.tier == crate::backend::PluginTier::Declarative
+                    && plugin.kind.as_deref() == Some("keymap")
+            })
+            .filter_map(|plugin| self.backend.keymap_for(&plugin.id).ok())
+            .collect();
+        for bindings in keymaps {
+            commands.apply_plugin_bindings(super::keymap::plugin_bindings(&bindings));
+        }
     }
 
     /// Replaces the in-memory per-vault configuration and writes it back.

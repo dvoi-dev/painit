@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The PDF viewer selects text by dragging or double-clicking a word and copies it with `Ctrl+C`, **Copy as quote**, or **Copy link to selection** from a right-click menu ([PDF](docs/user/pdf.md)).
 - **Settings → Templates** edits the template folder and the `{{date}}` and `{{time}}` formats in `.painit/templates.json` ([Editing](docs/user/editing.md#slash-commands)).
 - Settings lists **Backlinks** and **Templates** as their own plugin option tabs; the Backlinks tab toggles `backlinkInDocument` ([Search and commands](docs/user/search-and-commands.md#backlinks)).
+- Enabled declarative keymap plugins apply their chord bindings to the command registry at runtime, mapped to painit command ids and overridden by user hotkeys ([Plugins](docs/user/plugins.md)).
 - The PDF viewer offers one-page, two-page odd, and two-page even spreads from a toolbar button, drawing paired pages side by side and stepping one row at a time ([PDF](docs/user/pdf.md)).
 - PDF links with `#page=N&selection=a,b,c,d` open the page and highlight the selected text; applying a subpath to an already open PDF updates its page and highlight ([PDF](docs/user/pdf.md)).
 

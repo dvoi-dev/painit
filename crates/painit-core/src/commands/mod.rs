@@ -210,6 +210,24 @@ impl CommandRegistry {
         }
     }
 
+    /// Applies keybindings declared by enabled keymap plugins.
+    ///
+    /// Plugin bindings replace the command's current keys in memory but are
+    /// not marked as user overrides, so they are not written back to
+    /// `hotkeys.json`. Unknown command ids are ignored.
+    pub fn apply_plugin_bindings(
+        &mut self,
+        bindings: impl IntoIterator<Item = (String, Vec<Hotkey>)>,
+    ) {
+        for (id, keys) in bindings {
+            if let Some(index) = self.index.get(&id).copied()
+                && let Some(command) = self.commands.get_mut(index)
+            {
+                command.hotkeys = keys;
+            }
+        }
+    }
+
     /// Renders the commands that came from `hotkeys.json` back into the
     /// [`Hotkeys`] shape the file uses.
     ///

@@ -30,8 +30,8 @@ use painit_plugin_host::{
 use painit_ui::backend::{
     AppUpdateInfo, AppUpdateInstalled, AudioPlaybackStatus as UiAudioPlaybackStatus, BackendError,
     ChangeFeed, DownloadedFile, ObsidianPluginManifest, PluginCatalog, PluginCommand,
-    PluginSummary, PluginTier, PluginToggle, RecoverySnapshot, ThemeDefinition, UiBackend,
-    VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme,
+    PluginKeyBinding, PluginSummary, PluginTier, PluginToggle, RecoverySnapshot, ThemeDefinition,
+    UiBackend, VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme,
 };
 
 use painit_core::ports::{VaultScanner as _, VaultStorage as _};
@@ -1071,6 +1071,31 @@ impl UiBackend for DesktopBackend {
         }
     }
 
+    fn keymap_for(&self, id: &PluginId) -> Result<Vec<PluginKeyBinding>, BackendError> {
+        let runtime = self.runtime();
+        let extension = runtime
+            .declarative
+            .get(id)
+            .ok_or_else(|| BackendError::Plugin {
+                plugin: id.clone(),
+                message: format!("plugin `{id}` is not a declarative extension"),
+            })?;
+        match extension {
+            DeclarativeExtension::Keymap(keymap) => Ok(keymap
+                .bindings
+                .iter()
+                .map(|binding| PluginKeyBinding {
+                    command: binding.command.as_str().to_owned(),
+                    keys: binding.keys.clone(),
+                })
+                .collect()),
+            _ => Err(BackendError::Plugin {
+                plugin: id.clone(),
+                message: format!("plugin `{id}` is not a keymap"),
+            }),
+        }
+    }
+
     fn list_vault_themes(&self, root: &Path) -> Result<Vec<VaultTheme>, BackendError> {
         painit_platform::list_vault_themes(root)
             .map(|themes| {
@@ -1372,6 +1397,32 @@ mod tests {
         let details = format!("{:?}", catalog.plugins);
         assert!(details.contains("#222222"), "{details}");
         assert!(!details.contains("#111111"), "{details}");
+    }
+
+    #[test]
+    fn a_keymap_plugin_returns_its_bindings() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let root = workspace.path().join("vault");
+        painit_platform::VaultLayout::create(&root).expect("create vault");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins/keymap");
+        let directory = root.join(".painit/plugins/keymap");
+        fs::create_dir_all(&directory).expect("plugin directory");
+        for name in ["plugin.toml", "keymap.json"] {
+            fs::copy(fixture.join(name), directory.join(name)).expect("copy fixture");
+        }
+        fs::write(
+            root.join(".painit/community-plugins.json"),
+            r#"["com.example.keymap"]"#,
+        )
+        .expect("enable in the vault");
+        let backend = plugin_backend(workspace.path());
+        backend.discover_plugins(Some(&root), &backend.plugin_roots(Some(&root)));
+        let id = PluginId::new("com.example.keymap").expect("plugin id");
+        let bindings = backend.keymap_for(&id).expect("keymap bindings");
+        assert_eq!(bindings.len(), 2);
+        assert_eq!(bindings[0].command, "editor:save");
+        assert_eq!(bindings[1].keys, ["<C-t>", "<C-n>"]);
     }
 
     /// Puts the Wasm fixture into the plugin folder of `root`, which lists it

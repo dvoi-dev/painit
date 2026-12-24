@@ -19,8 +19,9 @@ use painit_core::{
 
 use crate::backend::{
     AppUpdateInfo, AppUpdateInstalled, AudioPlaybackStatus, BackendError, ChangeFeed,
-    DownloadedFile, PluginCatalog, PluginToggle, RecoverySnapshot, ThemeDefinition, UiBackend,
-    VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme, VaultWindowState,
+    DownloadedFile, PluginCatalog, PluginKeyBinding, PluginToggle, RecoverySnapshot,
+    ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme,
+    VaultWindowState,
 };
 use crate::session::{Session, VaultSnapshot};
 
@@ -49,6 +50,7 @@ pub(crate) struct MemoryBackend {
     pub(super) audio_playing: Mutex<Option<(String, Duration, Option<Duration>)>>,
     pub(super) audio_recording: AtomicBool,
     pub(super) audio_recording_data: Mutex<Vec<u8>>,
+    pub(super) plugin_keymaps: Mutex<BTreeMap<String, Vec<PluginKeyBinding>>>,
 }
 
 impl MemoryBackend {
@@ -184,6 +186,13 @@ impl MemoryBackend {
             .lock()
             .unwrap()
             .insert(name.to_owned(), css.to_owned());
+    }
+
+    pub(crate) fn set_plugin_keymap(&self, id: &str, bindings: Vec<PluginKeyBinding>) {
+        self.plugin_keymaps
+            .lock()
+            .unwrap()
+            .insert(id.to_owned(), bindings);
     }
 }
 
@@ -646,6 +655,16 @@ impl UiBackend for MemoryBackend {
 
     fn theme_for(&self, _id: &PluginId) -> Result<ThemeDefinition, BackendError> {
         Err(BackendError::Unsupported { feature: "themes" })
+    }
+
+    fn keymap_for(&self, id: &PluginId) -> Result<Vec<PluginKeyBinding>, BackendError> {
+        Ok(self
+            .plugin_keymaps
+            .lock()
+            .unwrap()
+            .get(id.as_str())
+            .cloned()
+            .unwrap_or_default())
     }
 
     fn list_vault_themes(&self, _root: &Path) -> Result<Vec<VaultTheme>, BackendError> {

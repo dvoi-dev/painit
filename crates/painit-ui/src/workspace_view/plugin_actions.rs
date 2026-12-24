@@ -291,6 +291,7 @@ impl WorkspaceView {
                 match result {
                     Ok(catalog) => {
                         this.session.finish_plugin_toggle(&plugin, toggle, catalog);
+                        crate::bind_vault_hotkeys(cx, Some(this.session.commands()));
                         this.status = this.session.status().to_owned();
                         let count = this.session.plugins().plugins.len();
                         this.plugin_selection = this.plugin_selection.min(count.saturating_sub(1));

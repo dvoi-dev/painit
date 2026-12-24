@@ -77,13 +77,18 @@ the plugin host; no plugin code runs.
 - **Keymaps (`kind = "keymap"`):** a JSON object with a `bindings` list of
   `command` and `keys` chords, such as `<C-s>`. Keymaps require the
   `keymap:override` capability and start disabled, so they never silently
-  replace core shortcuts.
+  replace core shortcuts. Once enabled, their bindings are applied to the
+  command registry when the vault opens and when the plugin is enabled or
+  disabled. Chords use `<C-…>` (Mod), `<S-…>`, `<A-…>` and `<M-…>`; bindings
+  whose command painit does not implement are ignored, and a user override in
+  `.painit/hotkeys.json` still wins.
 - **Snippets (`kind = "snippets"`):** a TOML pack of Markdown snippet
   `trigger` and `body` entries, with an optional `description`.
 
 Declarative themes are applied when enabled. Keymap and snippet packs are
-validated and listed in **Settings → Community plugins** with their entries,
-but are not yet applied to the editor or key bindings.
+validated and listed in **Settings → Community plugins** with their entries;
+keymap bindings are applied, while snippet packs are not yet applied to the
+editor.
 
 ## WebAssembly plugins
 

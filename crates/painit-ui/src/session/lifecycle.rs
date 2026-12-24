@@ -394,6 +394,7 @@ impl Session {
         catalog: PluginCatalog,
     ) {
         self.apply_plugin_catalog(catalog);
+        self.rebuild_commands();
         self.status = match toggle {
             PluginToggle::Enable => format!("Enabled plugin {id}"),
             PluginToggle::Disable => format!("Disabled plugin {id}"),
@@ -405,5 +406,6 @@ impl Session {
         let roots = self.plugin_roots();
         let catalog = self.backend.discover_plugins(self.vault_root(), &roots);
         self.apply_plugin_catalog(catalog);
+        self.rebuild_commands();
     }
 }

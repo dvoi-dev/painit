@@ -38,6 +38,7 @@ mod external;
 mod folders;
 mod git;
 pub use git::GitRepository;
+mod keymap;
 mod lifecycle;
 mod notes;
 mod plugins;

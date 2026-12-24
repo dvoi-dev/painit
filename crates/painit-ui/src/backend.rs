@@ -353,6 +353,15 @@ pub struct PluginSummary {
     pub diagnostics: Vec<String>,
 }
 
+/// One keybinding override declared by a declarative keymap plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginKeyBinding {
+    /// The command the binding invokes, as declared by the plugin.
+    pub command: String,
+    /// Key chords such as `<C-s>`.
+    pub keys: Vec<String>,
+}
+
 /// Notes and non-Markdown attachments discovered by scanning a vault.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VaultScan {
@@ -1232,6 +1241,17 @@ pub trait UiBackend: Send + Sync + 'static {
     ///
     /// Returns [`BackendError`] when the plugin is not a theme or cannot be loaded.
     fn theme_for(&self, id: &PluginId) -> Result<ThemeDefinition, BackendError>;
+
+    /// Resolves the keybinding overrides declared by an enabled declarative
+    /// keymap plugin.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the plugin is not a keymap or cannot be
+    /// loaded.
+    fn keymap_for(&self, _id: &PluginId) -> Result<Vec<PluginKeyBinding>, BackendError> {
+        Ok(Vec::new())
+    }
 
     /// Lists the CSS themes installed in `<vault>/.painit/themes/`.
     ///
