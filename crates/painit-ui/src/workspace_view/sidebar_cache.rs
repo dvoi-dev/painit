@@ -194,22 +194,27 @@ impl WorkspaceView {
                     .pane_document
                     .as_ref()
                     .is_none_or(|cached| cached.note != *note || cached.revision != revision);
-                if stale_document && let Some(content) = self.session.note_content(note) {
-                    let title = self
-                        .session
-                        .note_title(note)
-                        .unwrap_or_else(|| note.as_str());
-                    let document = painit_core::Document::parse(content, title);
-                    let types = self
-                        .session
-                        .vault_settings()
-                        .and_then(|settings| settings.types.as_ref());
-                    self.pane_document = Some(PaneDocument {
-                        note: note.clone(),
-                        revision,
-                        rows: property_rows_with_types(&document.frontmatter, types),
-                        outline: outline(&document),
-                    });
+                if stale_document {
+                    if let Some(content) = self.session.note_content(note) {
+                        let title = self
+                            .session
+                            .note_title(note)
+                            .unwrap_or_else(|| note.as_str());
+                        let document = painit_core::Document::parse(content, title);
+                        let types = self
+                            .session
+                            .vault_settings()
+                            .and_then(|settings| settings.types.as_ref());
+                        self.pane_document = Some(PaneDocument {
+                            note: note.clone(),
+                            revision,
+                            rows: property_rows_with_types(&document.frontmatter, types),
+                            outline: outline(&document),
+                        });
+                    } else {
+                        // A graph or canvas tab is active without note content.
+                        self.pane_document = None;
+                    }
                 }
                 if self.right_visible && self.note_pane == NotePane::Footnotes {
                     let footnote_key = FootnoteCacheKey {

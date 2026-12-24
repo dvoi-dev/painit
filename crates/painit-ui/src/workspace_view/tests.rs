@@ -3303,6 +3303,22 @@ fn a_linked_graph_tab_follows_its_note_tab(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn graph_tab_clears_the_previous_notes_pane_document(cx: &mut gpui::TestAppContext) {
+    let (_memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n")]);
+    view.update(cx, |view, cx| {
+        view.refresh_sidebar_cache();
+        let document = view.pane_document.as_ref().expect("pane document");
+        assert_eq!(document.note.as_str(), "alpha.md");
+        view.open_graph(cx);
+        view.refresh_sidebar_cache();
+        assert!(
+            view.pane_document.is_none(),
+            "a graph tab has no note content to outline or list"
+        );
+    });
+}
+
+#[gpui::test]
 fn preview_parses_wasm_transformed_markdown_and_cache_tracks_plugins(
     cx: &mut gpui::TestAppContext,
 ) {
