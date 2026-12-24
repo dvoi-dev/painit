@@ -99,16 +99,17 @@ impl AudioHost {
     ///
     /// # Errors
     ///
-    /// Returns an I/O error when the player process cannot be polled.
+    /// Returns an I/O error when the player process cannot be polled or exits
+    /// with a non-zero status.
     pub fn playback(&self) -> Result<Option<AudioPlaybackStatus>, PlatformError> {
         let mut state = lock_state(&self.state);
         let Some(player) = state.player.as_mut() else {
             return Ok(None);
         };
         let result = match player.child.try_wait() {
-            Ok(Some(_)) => {
+            Ok(Some(status)) => {
                 state.player = None;
-                Ok(None)
+                playback_exit(status)
             }
             Ok(None) => {
                 let elapsed = player.duration.map_or_else(
@@ -277,6 +278,19 @@ fn spawn_player(path: &Path) -> Option<Child> {
     None
 }
 
+fn playback_exit(
+    status: std::process::ExitStatus,
+) -> Result<Option<AudioPlaybackStatus>, PlatformError> {
+    if status.success() {
+        Ok(None)
+    } else {
+        Err(PlatformError::Io {
+            context: "audio playback",
+            message: format!("the audio player exited with {status}"),
+        })
+    }
+}
+
 fn player_commands(path: &Path) -> Vec<Command> {
     let target = path.as_os_str();
     let mut commands = Vec::new();
@@ -286,12 +300,8 @@ fn player_commands(path: &Path) -> Vec<Command> {
         afplay.arg(target);
         commands.push(afplay);
     }
-    let mut pw_play = Command::new("pw-play");
-    pw_play.arg(target);
-    commands.push(pw_play);
-    let mut paplay = Command::new("paplay");
-    paplay.arg(target);
-    commands.push(paplay);
+    // Players that decode the common container formats come first so a file
+    // the first PulseAudio/PipeWire tool cannot decode still plays.
     let mut ffplay = Command::new("ffplay");
     ffplay
         .args(["-nodisp", "-autoexit", "-loglevel", "quiet"])
@@ -304,6 +314,12 @@ fn player_commands(path: &Path) -> Vec<Command> {
     let mut mpg123 = Command::new("mpg123");
     mpg123.args(["-q"]).arg(target);
     commands.push(mpg123);
+    let mut pw_play = Command::new("pw-play");
+    pw_play.arg(target);
+    commands.push(pw_play);
+    let mut paplay = Command::new("paplay");
+    paplay.arg(target);
+    commands.push(paplay);
     let mut aplay = Command::new("aplay");
     aplay.args(["-q"]).arg(target);
     commands.push(aplay);
@@ -617,7 +633,12 @@ mod tests {
         reason = "test fixtures write bytes at fixed offsets"
     )]
 
-    use super::{AudioHost, AudioState, RecorderProcess, audio_duration, lock_state};
+    use super::{
+        AudioHost, AudioState, RecorderProcess, audio_duration, lock_state, playback_exit,
+        player_commands,
+    };
+    use std::path::Path;
+    use std::process::Command;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
@@ -734,5 +755,34 @@ mod tests {
         );
         let host = AudioHost::new();
         assert!(host.playback().unwrap().is_none());
+    }
+
+    #[test]
+    fn broad_format_players_come_before_device_players() {
+        let names: Vec<String> = player_commands(Path::new("/tmp/clip.m4a"))
+            .iter()
+            .map(|command| command.get_program().to_string_lossy().into_owned())
+            .collect();
+        let position = |name: &str| names.iter().position(|item| item == name).expect(name);
+        assert!(position("ffplay") < position("pw-play"));
+        assert!(position("mpv") < position("pw-play"));
+        assert!(position("ffplay") < position("aplay"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_player_exit_is_reported() {
+        let success = Command::new("sh")
+            .args(["-c", "exit 0"])
+            .status()
+            .expect("spawn sh");
+        assert_eq!(playback_exit(success).unwrap(), None);
+
+        let failure = Command::new("sh")
+            .args(["-c", "exit 3"])
+            .status()
+            .expect("spawn sh");
+        let error = playback_exit(failure).expect_err("a failed player reports an error");
+        assert!(error.to_string().contains("audio playback"));
     }
 }
