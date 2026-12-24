@@ -116,6 +116,7 @@ mod tab_actions;
 mod update_actions;
 mod vault_actions;
 mod view_state;
+mod web_clip;
 mod welcome;
 mod widgets;
 mod window_actions;

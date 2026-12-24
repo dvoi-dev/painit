@@ -181,6 +181,12 @@ paragraphs, lists, tables, callouts, code blocks, footnotes, links, and
 highlights are rendered with HTML escaping; raw HTML script payloads are not
 emitted and unsafe link schemes become plain text.
 
+**Web clipper: Create note from URL or clipboard HTML** (`painit:web-clip`)
+converts copied rich HTML directly into a new Markdown note, or fetches an
+`http(s)` URL on the clipboard, converts the page body to Markdown, and appends
+the source URL. The note title comes from the first heading or line, and
+existing names gain a numeric suffix instead of being overwritten.
+
 ## Settings
 
 Press `Mod+,` (or run **Open settings** in the palette). Settings opens as a

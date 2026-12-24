@@ -47,7 +47,7 @@ pub use desktop_env::{
     Clipboard, DesktopEnvironment, DesktopServices, FolderPicker, SessionType,
     UnavailableClipboard, UnavailableFolderPicker,
 };
-pub use download::{Download, MAX_ATTACHMENT_BYTES, download};
+pub use download::{Download, MAX_ATTACHMENT_BYTES, MAX_CLIP_BYTES, download, fetch_html};
 pub use encryption::{
     ENCRYPTED_SUFFIX, KEY_DIRECTORY, decrypt_folder, decrypt_note, encrypt_folder, encrypt_note,
     encrypted_path_for, is_encrypted_path, key_file_path, list_encrypted_notes, vault_recipient,

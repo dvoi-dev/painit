@@ -244,3 +244,4 @@ painit:toggle-focus-mode	View: Toggle focus mode
 painit:toggle-typewriter-mode	View: Toggle typewriter mode
 painit:toggle-plugins	Plugins: Open plugin manager
 painit:export-html	Export to HTML...
+painit:web-clip	Web clipper: Create note from URL or clipboard HTML

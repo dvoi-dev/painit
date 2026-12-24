@@ -195,6 +195,10 @@ fn audio_pdf_and_tab_close_commands_map_to_core_actions() {
         Some(CoreCommand::ExportHtml)
     );
     assert_eq!(
+        core_command_for("painit:web-clip"),
+        Some(CoreCommand::WebClip)
+    );
+    assert_eq!(
         core_command_for("workspace:close-others"),
         Some(CoreCommand::CloseOtherTabs)
     );
@@ -275,6 +279,34 @@ fn export_html_writes_an_html_file_beside_the_active_note(cx: &mut gpui::TestApp
     view.update(cx, |view, _cx| {
         assert_eq!(view.status, "Exported alpha.html");
     });
+}
+
+#[gpui::test]
+fn web_clip_creates_a_note_from_clipboard_html_and_url(cx: &mut gpui::TestAppContext) {
+    use crate::backend::NativeClipboard;
+
+    let (memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n")]);
+    memory.set_native_clipboard(NativeClipboard {
+        html: Some("<h1>Clipped Page</h1><p>Hello <strong>world</strong></p>".to_owned()),
+        ..NativeClipboard::default()
+    });
+    view.update(cx, super::WorkspaceView::clip_web_note);
+    let clipped = memory.note("Clipped Page.md").expect("html clip note");
+    assert!(clipped.contains("Hello **world**"), "{clipped}");
+
+    memory.set_native_clipboard(NativeClipboard {
+        text: Some("https://example.com/page".to_owned()),
+        ..NativeClipboard::default()
+    });
+    memory.set_fetched_html(Some("<h2>Fetched</h2><p>Body</p>"));
+    view.update(cx, super::WorkspaceView::clip_web_note);
+    cx.run_until_parked();
+    let fetched = memory.note("Fetched.md").expect("url clip note");
+    assert!(fetched.contains("Body"), "{fetched}");
+    assert!(
+        fetched.contains("Source: https://example.com/page"),
+        "{fetched}"
+    );
 }
 
 #[test]

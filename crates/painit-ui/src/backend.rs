@@ -1335,6 +1335,17 @@ pub trait UiBackend: Send + Sync + 'static {
         Ok(source.to_owned())
     }
 
+    /// Fetches an HTML page for the web clipper.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the URL cannot be fetched or decoded.
+    fn fetch_url_html(&self, _url: &str) -> Result<String, BackendError> {
+        Err(BackendError::Unsupported {
+            feature: "web clipper",
+        })
+    }
+
     /// Applies enabled Wasm plugins' fenced code block renderers in plugin id
     /// order.
     ///

@@ -1201,6 +1201,10 @@ impl UiBackend for DesktopBackend {
         Ok(text)
     }
 
+    fn fetch_url_html(&self, url: &str) -> Result<String, BackendError> {
+        painit_platform::fetch_html(url).map_err(platform_error)
+    }
+
     fn render_code_blocks(
         &self,
         source: &str,

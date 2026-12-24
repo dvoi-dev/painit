@@ -427,6 +427,7 @@ impl WorkspaceView {
             CoreCommand::ExportCanvasImage => self.export_active_canvas(cx),
             CoreCommand::ExportPdf => self.export_active_pdf(cx),
             CoreCommand::ExportHtml => self.export_active_html(cx),
+            CoreCommand::WebClip => self.clip_web_note(cx),
             CoreCommand::RevealActiveFile => self.reveal_active_file(cx),
             CoreCommand::CopyVaultPath => {
                 if let Some(path) = self.active_tree_path() {

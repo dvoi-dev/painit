@@ -264,3 +264,5 @@ painit:toggle-typewriter-mode
 painit:toggle-plugins
 # Added by painit: standalone HTML export.
 painit:export-html
+# Added by painit: web clipper from clipboard HTML or URL.
+painit:web-clip

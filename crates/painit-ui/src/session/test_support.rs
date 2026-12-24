@@ -19,9 +19,9 @@ use painit_core::{
 
 use crate::backend::{
     AppUpdateInfo, AppUpdateInstalled, AudioPlaybackStatus, BackendError, ChangeFeed,
-    DownloadedFile, PluginCatalog, PluginInstall, PluginKeyBinding, PluginToggle, RecoverySnapshot,
-    ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme,
-    VaultWindowState,
+    DownloadedFile, NativeClipboard, PluginCatalog, PluginInstall, PluginKeyBinding, PluginToggle,
+    RecoverySnapshot, ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan, VaultSettings,
+    VaultTheme, VaultWindowState,
 };
 use crate::session::{Session, VaultSnapshot};
 
@@ -57,6 +57,8 @@ pub(crate) struct MemoryBackend {
     pub(super) code_block_transform: Mutex<Option<String>>,
     pub(super) plugin_notices: Mutex<Vec<String>>,
     pub(super) plugin_command_checks: Mutex<BTreeMap<String, bool>>,
+    pub(super) native_clipboard: Mutex<NativeClipboard>,
+    pub(super) fetched_html: Mutex<Option<String>>,
 }
 
 impl MemoryBackend {
@@ -104,6 +106,16 @@ impl MemoryBackend {
             .lock()
             .unwrap()
             .insert(command_id.to_owned(), available);
+    }
+
+    /// Configures what `read_native_clipboard` returns in tests.
+    pub(crate) fn set_native_clipboard(&self, clipboard: NativeClipboard) {
+        *self.native_clipboard.lock().unwrap() = clipboard;
+    }
+
+    /// Configures what `fetch_url_html` returns in tests.
+    pub(crate) fn set_fetched_html(&self, html: Option<&str>) {
+        *self.fetched_html.lock().unwrap() = html.map(str::to_owned);
     }
 
     /// Stops the instant no-op watcher from spinning `run_until_parked` loops
@@ -254,6 +266,10 @@ impl ChangeFeed for NoopFeed {
 }
 
 impl UiBackend for MemoryBackend {
+    fn read_native_clipboard(&self) -> NativeClipboard {
+        self.native_clipboard.lock().unwrap().clone()
+    }
+
     fn download(&self, url: &str) -> Result<DownloadedFile, BackendError> {
         let download = self.downloads.lock().unwrap().get(url).cloned();
         match download {
@@ -763,6 +779,16 @@ impl UiBackend for MemoryBackend {
             .unwrap()
             .clone()
             .unwrap_or_else(|| source.to_owned()))
+    }
+
+    fn fetch_url_html(&self, url: &str) -> Result<String, BackendError> {
+        self.fetched_html
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| BackendError::Download {
+                message: format!("no fixture page for {url}"),
+            })
     }
 
     fn list_vault_themes(&self, _root: &Path) -> Result<Vec<VaultTheme>, BackendError> {

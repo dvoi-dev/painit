@@ -27,7 +27,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 ## Later
 
 - Page preview: hover popover for wikilinks, Markdown links, embeds, headings, panes, and graph nodes, including editing inside the popover
-- Web clipper replacement: turn a URL or clipboard HTML into a Markdown note
 - Spell checking, per vault and per language, with Hunspell dictionaries, suggestions, and Add to dictionary
 - Plugin API: WASM plugins with working access to the real vault (read/modify files, line endings and BOM preserved)
 - Accessibility: screen reader support, keyboard focus, and a high-contrast theme
