@@ -434,7 +434,8 @@ fn default_epoch_watchdog_interrupts_runaway_plugin() {
     let host = PluginHost::new().expect("plugin host should initialize");
     let (_directory, descriptor) = sample_plugin();
     let limits = PluginLimits {
-        fuel: 5_000_000_000,
+        // The watchdog, not the fuel budget, has to stop the spin command.
+        fuel: u64::MAX,
         // One tick can already pass while a busy machine loads the plugin.
         epoch_deadline: 5,
         ..PluginLimits::default()
@@ -445,10 +446,7 @@ fn default_epoch_watchdog_interrupts_runaway_plugin() {
         .run_command("com.example.sample:spin")
         .expect_err("the spin command must be interrupted");
     assert!(
-        matches!(
-            error,
-            PluginHostError::EpochTimeout { .. } | PluginHostError::FuelExhausted { .. }
-        ),
+        matches!(error, PluginHostError::EpochTimeout { .. }),
         "unexpected error: {error:?}"
     );
     assert!(!plugin.status().is_active());
