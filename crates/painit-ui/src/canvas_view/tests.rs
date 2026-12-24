@@ -215,6 +215,45 @@ fn exporting_a_canvas_writes_a_png_beside_it(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn file_cards_keep_the_leading_hash_in_their_subpath(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("Board.canvas");
+    std::fs::write(&path, r#"{"nodes":[],"edges":[]}"#).expect("canvas file");
+    let view = cx.new(|cx| {
+        super::CanvasView::new(
+            cx,
+            path.clone(),
+            crate::session::test_support::files_in(dir.path()),
+        )
+    });
+    view.update(cx, |view, cx| {
+        view.add_file_card("Notes/Plan.md#Goals", cx);
+    });
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.scene
+                .canvas
+                .nodes
+                .first()
+                .and_then(|node| node.subpath.as_deref()),
+            Some("#Goals")
+        );
+        let text = view.text();
+        let saved = painit_core::settings::Canvas::from_json(&text).expect("valid canvas JSON");
+        assert_eq!(
+            saved
+                .nodes
+                .first()
+                .and_then(|node| node.subpath.as_deref()),
+            Some("#Goals"),
+            "{text}"
+        );
+    });
+}
+
+#[gpui::test]
 fn saving_reports_a_canvas_another_program_changed(cx: &mut gpui::TestAppContext) {
     use super::{CanvasSaveError, CanvasView};
     use crate::session::ConflictKind;

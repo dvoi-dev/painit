@@ -595,9 +595,9 @@ impl CanvasView {
         }
         let centre = self.viewport_center();
         let (width, height) = painit_core::canvas::DEFAULT_FILE_CARD;
-        let (file, subpath) = value
-            .split_once('#')
-            .map_or((value, None), |(file, heading)| (file, Some(heading)));
+        let (file, subpath) = value.split_once('#').map_or((value, None), |(file, heading)| {
+            (file, Some(format!("#{heading}")))
+        });
         self.scene.begin();
         let id = self.scene.add_file_card(
             Point::new(
@@ -605,7 +605,7 @@ impl CanvasView {
                 (centre.y - height / 2.0).round(),
             ),
             file,
-            subpath,
+            subpath.as_deref(),
         );
         self.scene.commit();
         Self::edited(cx);
