@@ -672,7 +672,7 @@ struct BodyScanner {
     highlights: Vec<Highlight>,
     comments: Vec<Comment>,
     warnings: Vec<ParseWarning>,
-    fence: Option<Fence>,
+    fences: FenceState,
     block_comment: Option<BlockCommentState>,
     context: BlockContext,
     scanned: Vec<ScannedLink>,
@@ -695,7 +695,7 @@ impl BodyScanner {
             highlights: Vec::new(),
             comments: Vec::new(),
             warnings,
-            fence: None,
+            fences: FenceState::default(),
             block_comment: None,
             context: BlockContext::new(),
             scanned: Vec::new(),
@@ -712,7 +712,7 @@ impl BodyScanner {
             if !line.is_empty() {
                 last_line = line_number;
             }
-            if self.fence.is_none()
+            if !self.fences.is_open()
                 && self.block_comment.is_none()
                 && let Some(heading) = setext_heading(previous, line)
             {
@@ -740,14 +740,7 @@ impl BodyScanner {
         };
         let mut indented_code = false;
         if resume.is_none() {
-            if let Some(open) = self.fence {
-                if closes_fence(line, open) {
-                    self.fence = None;
-                }
-                return;
-            }
-            if let Some(open) = fence_start(line) {
-                self.fence = Some(open);
+            if self.fences.consumes(line) {
                 return;
             }
             indented_code = self.context.observe(line);
@@ -1160,6 +1153,56 @@ impl Fence {
     }
 }
 
+/// Fenced code state from line to line, including fences inside blockquotes
+/// and callouts.
+#[derive(Debug, Default)]
+pub(crate) struct FenceState {
+    /// The open fence and the number of quote markers around it.
+    open: Option<(usize, Fence)>,
+}
+
+impl FenceState {
+    const fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Returns whether `line` is a fence delimiter or fenced content.
+    pub(crate) fn consumes(&mut self, line: &str) -> bool {
+        if let Some((depth, fence)) = self.open {
+            let (found, rest) = strip_quote_markers(line, depth);
+            if found == depth {
+                if closes_fence(rest, fence) {
+                    self.open = None;
+                }
+                return true;
+            }
+            // The quote ended, and the fence with it.
+            self.open = None;
+        }
+        let (depth, rest) = strip_quote_markers(line, usize::MAX);
+        self.open = fence_start(rest).map(|fence| (depth, fence));
+        self.is_open()
+    }
+}
+
+/// Removes up to `max` `>` markers, returning how many and the rest.
+fn strip_quote_markers(line: &str, max: usize) -> (usize, &str) {
+    let mut depth = 0;
+    let mut rest = line;
+    while depth < max {
+        let (indent, trimmed) = leading_indent(rest);
+        let Some(after) = trimmed
+            .strip_prefix('>')
+            .filter(|_| indent <= MAX_HEADING_INDENT)
+        else {
+            break;
+        };
+        rest = after.strip_prefix([' ', '\t']).unwrap_or(after);
+        depth += 1;
+    }
+    (depth, rest)
+}
+
 /// Parsed link plus any warnings produced while scanning it.
 struct ScannedLink {
     link: WikiLink,
@@ -1256,21 +1299,14 @@ pub struct MarkdownLink {
 pub fn markdown_links(source: &str) -> Vec<MarkdownLink> {
     let split = split_document(source);
     let mut links = Vec::new();
-    let mut fence: Option<Fence> = None;
+    let mut fences = FenceState::default();
     for (index, line) in source.split('\n').enumerate() {
         let number = u32::try_from(index).map_or(u32::MAX, |index| index.saturating_add(1));
         if number < split.body_first_line {
             continue;
         }
         let line = line.strip_suffix('\r').unwrap_or(line);
-        if let Some(open) = fence {
-            if closes_fence(line, open) {
-                fence = None;
-            }
-            continue;
-        }
-        fence = fence_start(line);
-        if fence.is_some() || !line.contains(']') {
+        if fences.consumes(line) || !line.contains(']') {
             continue;
         }
         let masked = mask_inline_code(line);
@@ -1810,6 +1846,27 @@ mod tests {
         }
         let nested = Document::parse("- item\n\n    %%\n    [[Hidden]]\n    %%\n", "note");
         assert!(nested.links.is_empty());
+    }
+
+    #[test]
+    fn fences_inside_quotes_and_callouts_hide_their_contents() {
+        let source = "> [!example]\n> ```c\n> #include <stdio.h>\n> x = a[[0]];\n> [p](a.png)\n> ```\n\
+                      > > ~~~\n> > [[Nested]] #nested\n> > ~~~\n> [[Real]] #real\n";
+        let document = Document::parse(source, "note");
+        let targets: Vec<_> = document.links.iter().map(|link| &link.target).collect();
+        assert_eq!(targets, ["Real"]);
+        let tags: Vec<_> = document.tags.iter().map(|tag| &tag.name).collect();
+        assert_eq!(tags, ["real"]);
+        assert!(document.file_links.is_empty());
+    }
+
+    #[test]
+    fn a_quoted_fence_ends_with_its_quote() {
+        let source = "> ```\n> code\n[[After]] [p](a.png)\n```\n> ```\n[[Hidden]]\n```\n[[Last]]\n";
+        let document = Document::parse(source, "note");
+        let targets: Vec<_> = document.links.iter().map(|link| &link.target).collect();
+        assert_eq!(targets, ["After", "Last"]);
+        assert_eq!(document.file_links, ["a.png"]);
     }
 
     #[test]
