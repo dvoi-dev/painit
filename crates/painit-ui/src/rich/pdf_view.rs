@@ -34,7 +34,9 @@ use gpui::{
     AnyElement, App, Context, FocusHandle, Focusable, ImageSource, IntoElement, KeyDownEvent,
     ParentElement, Render, RenderImage, SharedString, Styled, Window, div, img, prelude::*, px,
 };
-use painit_rich::pdf::{Bitmap, Document, OutlineItem, PageSize, Theming, parse_subpath};
+use painit_rich::pdf::{
+    Bitmap, Document, OutlineItem, PageSize, Selection, Theming, parse_subpath,
+};
 
 use crate::preview::{InlineSpan, MarkdownBlock, ParsedMarkdown};
 use crate::theme::{FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_M, RADIUS_S, Theme};
@@ -64,6 +66,52 @@ const MAX_EMBED_CACHE: usize = 24;
 const EMBED_IN_USE: Duration = Duration::from_secs(10);
 /// Above this lightness the page keeps its white ground and is not recoloured.
 const DARK_THEME_THRESHOLD: f32 = 0.5;
+
+/// How many pages a viewer row shows, matching pdf.js's spread modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SpreadMode {
+    /// One page per row.
+    #[default]
+    Single,
+    /// Two pages per row with odd pages on the left.
+    Odd,
+    /// Page 1 alone, then two pages per row with even pages on the left.
+    Even,
+}
+
+impl SpreadMode {
+    /// The pages of each row, in order.
+    fn rows(self, count: usize) -> Vec<Vec<usize>> {
+        let mut rows = Vec::new();
+        let mut index = 0;
+        if self == Self::Even && count > 0 {
+            rows.push(vec![0]);
+            index = 1;
+        }
+        let per_row = if self == Self::Single { 1 } else { 2 };
+        while index < count {
+            rows.push((index..(index + per_row).min(count)).collect());
+            index += per_row;
+        }
+        rows
+    }
+
+    fn short_label(self) -> &'static str {
+        match self {
+            Self::Single => "1 page",
+            Self::Odd => "2 pages (odd)",
+            Self::Even => "2 pages (even)",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Single => Self::Odd,
+            Self::Odd => Self::Even,
+            Self::Even => Self::Single,
+        }
+    }
+}
 
 /// Whether `path` is a PDF, case-insensitively.
 #[must_use]
@@ -395,6 +443,18 @@ pub struct PdfView {
     thumbnail_loading: bool,
     /// Counts thumbnail passes, so an older result is dropped.
     thumbnail_generation: u64,
+    /// How pages are paired into rows.
+    spread: SpreadMode,
+    /// The second page of the current spread row.
+    second_image: Option<Arc<RenderImage>>,
+    second_rendered_key: Option<(usize, u32)>,
+    second_pending_key: Option<(usize, u32)>,
+    /// The page and range a `selection=` link marks.
+    selection: Option<(usize, Selection)>,
+    /// Selection highlight boxes in page points.
+    highlight_rects: Vec<[f32; 4]>,
+    /// Counts highlight passes, so an older result is dropped.
+    highlight_generation: u64,
 }
 
 impl std::fmt::Debug for PdfView {
@@ -418,7 +478,9 @@ impl PdfView {
         let (file, subpath) = raw
             .split_once('#')
             .map_or((raw.as_str(), ""), |(file, rest)| (file, rest));
-        let page = parse_subpath(subpath).page.unwrap_or(0);
+        let parsed_subpath = parse_subpath(subpath);
+        let page = parsed_subpath.page.unwrap_or(0);
+        let selection = parsed_subpath.selection.map(|selection| (page, selection));
         let path = resolve_path(Path::new(file.trim()), &vault_root);
         let mut view = Self {
             path,
@@ -451,6 +513,13 @@ impl PdfView {
             thumbnails: HashMap::new(),
             thumbnail_loading: false,
             thumbnail_generation: 0,
+            spread: SpreadMode::Single,
+            second_image: None,
+            second_rendered_key: None,
+            second_pending_key: None,
+            selection,
+            highlight_rects: Vec::new(),
+            highlight_generation: 0,
         };
         view.reload(cx);
         view
@@ -463,6 +532,9 @@ impl PdfView {
         }
         self.theme = theme;
         self.rendered_key = None;
+        self.second_image = None;
+        self.second_rendered_key = None;
+        self.second_pending_key = None;
         self.thumbnails.clear();
         self.thumbnail_loading = false;
         if self.pages_open {
@@ -490,7 +562,54 @@ impl PdfView {
         self.image = None;
         self.rendered_key = None;
         self.pending_key = None;
+        self.second_image = None;
+        self.second_rendered_key = None;
+        self.second_pending_key = None;
         self.status = None;
+        cx.notify();
+    }
+
+    /// Applies a PDF link subpath: its page and any `selection=` highlight.
+    pub fn apply_subpath(&mut self, subpath: &str, cx: &mut Context<Self>) {
+        let parsed = parse_subpath(subpath);
+        if let Some(page) = parsed.page {
+            self.goto_page(page, cx);
+        }
+        if let Some(selection) = parsed.selection {
+            let page = parsed.page.unwrap_or(self.page);
+            self.selection = Some((page, selection));
+            self.highlight_rects.clear();
+            self.spawn_highlight(cx);
+        }
+        cx.notify();
+    }
+
+    /// Computes the highlight boxes for the selection subpath on a background task.
+    fn spawn_highlight(&mut self, cx: &mut Context<Self>) {
+        self.highlight_generation = self.highlight_generation.wrapping_add(1);
+        let generation = self.highlight_generation;
+        let Some((page, selection)) = self.selection else {
+            self.highlight_rects.clear();
+            cx.notify();
+            return;
+        };
+        let Some(document) = self.document.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let rects = cx
+                .background_spawn(async move { selection_rects(&document, page, selection) })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.highlight_generation != generation {
+                    return;
+                }
+                view.highlight_rects = rects;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -505,6 +624,9 @@ impl PdfView {
         self.thumbnails.clear();
         self.thumbnail_loading = false;
         self.thumbnail_generation = self.thumbnail_generation.wrapping_add(1);
+        self.second_image = None;
+        self.second_rendered_key = None;
+        self.second_pending_key = None;
         let path = self.path.clone();
         let page = self.page;
         let scale = self.zoom;
@@ -548,6 +670,9 @@ impl PdfView {
                 self.document = Some(loaded.document);
                 self.image = loaded.image;
                 self.rendered_key = rendered.then_some((loaded.page, loaded.scale.to_bits()));
+                self.second_image = None;
+                self.second_rendered_key = None;
+                self.second_pending_key = None;
                 self.status = (!rendered).then(|| "This page could not be rendered".to_owned());
                 if self.find_open && !self.find_query.trim().is_empty() {
                     self.spawn_find(cx);
@@ -556,6 +681,9 @@ impl PdfView {
                 self.thumbnail_loading = false;
                 if self.pages_open {
                     self.load_thumbnails(cx);
+                }
+                if self.selection.is_some() {
+                    self.spawn_highlight(cx);
                 }
             }
             Err(LoadFailure::Encrypted) => {
@@ -572,6 +700,9 @@ impl PdfView {
                 self.focus_password = true;
                 self.thumbnails.clear();
                 self.thumbnail_loading = false;
+                self.second_image = None;
+                self.second_rendered_key = None;
+                self.second_pending_key = None;
             }
             Err(LoadFailure::Message(message)) => {
                 self.error = Some(message);
@@ -581,6 +712,9 @@ impl PdfView {
                 self.find_loading = false;
                 self.thumbnails.clear();
                 self.thumbnail_loading = false;
+                self.second_image = None;
+                self.second_rendered_key = None;
+                self.second_pending_key = None;
             }
         }
         cx.notify();
@@ -595,28 +729,71 @@ impl PdfView {
         }
         let scale = (self.zoom * device_scale).clamp(MIN_ZOOM, MAX_ZOOM * 2.0);
         let key = (self.page, scale.to_bits());
-        if self.rendered_key == Some(key) || self.pending_key == Some(key) {
+        if self.rendered_key != Some(key) && self.pending_key != Some(key) {
+            self.pending_key = Some(key);
+            let page = self.page;
+            let theming = theming_for(&self.theme);
+            let primary = Arc::clone(&document);
+            cx.spawn(async move |this, cx| {
+                let bitmap = cx
+                    .background_spawn(async move { primary.render_with(page, scale, theming) })
+                    .await;
+                let image = bitmap
+                    .as_ref()
+                    .and_then(|bitmap| bitmap_to_image(bitmap).ok());
+                this.update(cx, |view, cx| {
+                    if view.pending_key == Some(key) {
+                        view.pending_key = None;
+                        view.rendered_key = Some(key);
+                        if view.page == page {
+                            view.image = image;
+                            if view.image.is_none() && view.error.is_none() {
+                                view.status = Some("This page could not be rendered".to_owned());
+                            }
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        self.ensure_partner_render(&document, scale, cx);
+    }
+
+    /// Renders the second page of the current spread row, if any.
+    fn ensure_partner_render(
+        &mut self,
+        document: &Arc<Document>,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(partner) = self.spread_partner(self.page) else {
+            self.second_image = None;
+            self.second_rendered_key = None;
+            self.second_pending_key = None;
+            return;
+        };
+        let key = (partner, scale.to_bits());
+        if self.second_rendered_key == Some(key) || self.second_pending_key == Some(key) {
             return;
         }
-        self.pending_key = Some(key);
-        let page = self.page;
+        self.second_pending_key = Some(key);
+        let document = Arc::clone(document);
         let theming = theming_for(&self.theme);
         cx.spawn(async move |this, cx| {
             let bitmap = cx
-                .background_spawn(async move { document.render_with(page, scale, theming) })
+                .background_spawn(async move { document.render_with(partner, scale, theming) })
                 .await;
             let image = bitmap
                 .as_ref()
                 .and_then(|bitmap| bitmap_to_image(bitmap).ok());
             this.update(cx, |view, cx| {
-                if view.pending_key == Some(key) {
-                    view.pending_key = None;
-                    view.rendered_key = Some(key);
-                    if view.page == page {
-                        view.image = image;
-                        if view.image.is_none() && view.error.is_none() {
-                            view.status = Some("This page could not be rendered".to_owned());
-                        }
+                if view.second_pending_key == Some(key) {
+                    view.second_pending_key = None;
+                    view.second_rendered_key = Some(key);
+                    if view.spread_partner(view.page) == Some(partner) {
+                        view.second_image = image;
                     }
                 }
                 cx.notify();
@@ -626,18 +803,64 @@ impl PdfView {
         .detach();
     }
 
-    fn previous_page(&mut self, cx: &mut Context<Self>) {
-        if self.page == 0 {
+    /// The pages of the row that holds `page`.
+    fn spread_row(&self, page: usize) -> Vec<usize> {
+        self.spread
+            .rows(self.page_count)
+            .into_iter()
+            .find(|row| row.contains(&page))
+            .unwrap_or_else(|| vec![page])
+    }
+
+    /// The other page of `page`'s spread row, when the row has two pages.
+    fn spread_partner(&self, page: usize) -> Option<usize> {
+        let row = self.spread_row(page);
+        if row.len() < 2 {
+            return None;
+        }
+        row.into_iter().find(|candidate| *candidate != page)
+    }
+
+    /// Cycles one page, two pages (odd), and two pages (even).
+    fn cycle_spread(&mut self, cx: &mut Context<Self>) {
+        self.set_spread(self.spread.next(), cx);
+    }
+
+    fn set_spread(&mut self, spread: SpreadMode, cx: &mut Context<Self>) {
+        if self.spread == spread {
             return;
         }
-        self.goto_page(self.page.saturating_sub(1), cx);
+        self.spread = spread;
+        self.second_image = None;
+        self.second_rendered_key = None;
+        self.second_pending_key = None;
+        cx.notify();
+    }
+
+    fn step_page(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.page_count == 0 {
+            return;
+        }
+        let rows = self.spread.rows(self.page_count);
+        let Some(current) = rows.iter().position(|row| row.contains(&self.page)) else {
+            return;
+        };
+        let target = if forward {
+            current.checked_add(1).and_then(|index| rows.get(index))
+        } else {
+            current.checked_sub(1).and_then(|index| rows.get(index))
+        };
+        if let Some(page) = target.and_then(|row| row.first()).copied() {
+            self.goto_page(page, cx);
+        }
+    }
+
+    fn previous_page(&mut self, cx: &mut Context<Self>) {
+        self.step_page(false, cx);
     }
 
     fn next_page(&mut self, cx: &mut Context<Self>) {
-        if self.page + 1 >= self.page_count {
-            return;
-        }
-        self.goto_page(self.page + 1, cx);
+        self.step_page(true, cx);
     }
 
     fn zoom_in(&mut self, cx: &mut Context<Self>) {
@@ -655,6 +878,9 @@ impl PdfView {
         }
         self.zoom = zoom;
         self.rendered_key = None;
+        self.second_rendered_key = None;
+        self.second_pending_key = None;
+        self.second_image = None;
         cx.notify();
     }
 
@@ -980,6 +1206,13 @@ impl PdfView {
             ))
             .child(Self::button(
                 theme,
+                self.spread.short_label(),
+                "pdf-spread",
+                cx,
+                Self::cycle_spread,
+            ))
+            .child(Self::button(
+                theme,
                 "Find",
                 "pdf-find-open",
                 cx,
@@ -1228,6 +1461,57 @@ impl PdfView {
                 .sizes
                 .get(self.page)
                 .map_or((0.0, 0.0), |size| (size.width, size.height));
+            let mut row = div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .justify_center()
+                .gap(px(8.0))
+                .child(page_image_element(
+                    image,
+                    width,
+                    height,
+                    self.zoom,
+                    self.selection
+                        .as_ref()
+                        .is_some_and(|(page, _)| *page == self.page)
+                        .then_some(self.highlight_rects.as_slice())
+                        .unwrap_or(&[]),
+                    theme.accent.opacity(0.4),
+                ));
+            if let Some(partner) = self.spread_partner(self.page) {
+                let (partner_width, partner_height) = self
+                    .sizes
+                    .get(partner)
+                    .map_or((0.0, 0.0), |size| (size.width, size.height));
+                let second = self.second_image.as_ref().map_or_else(
+                    || {
+                        div()
+                            .w(px(partner_width * self.zoom))
+                            .h(px(partner_height * self.zoom))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(RADIUS_S))
+                            .bg(theme.panel_alt)
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.muted)
+                            .child("Rendering page…")
+                            .into_any_element()
+                    },
+                    |image| {
+                        page_image_element(
+                            image,
+                            partner_width,
+                            partner_height,
+                            self.zoom,
+                            &[],
+                            theme.accent.opacity(0.4),
+                        )
+                    },
+                );
+                row = row.child(second);
+            }
             return div()
                 .id("pdf-page-scroll")
                 .flex()
@@ -1236,15 +1520,7 @@ impl PdfView {
                 .overflow_y_scroll()
                 .overflow_x_scroll()
                 .p(px(16.0))
-                .child(
-                    div().flex().justify_center().child(
-                        img(ImageSource::Render(image.clone()))
-                            .w(px(width * self.zoom))
-                            .h(px(height * self.zoom))
-                            .rounded(px(RADIUS_S))
-                            .bg(gpui::white()),
-                    ),
-                )
+                .child(row)
                 .into_any_element();
         }
         if let Some(status) = &self.status {
@@ -1731,6 +2007,69 @@ fn theming_for(theme: &Theme) -> Option<Theming> {
     })
 }
 
+/// One rendered page scaled to the viewer's zoom.
+fn page_image_element(
+    image: &Arc<RenderImage>,
+    width: f32,
+    height: f32,
+    zoom: f32,
+    highlights: &[[f32; 4]],
+    highlight_color: gpui::Hsla,
+) -> AnyElement {
+    let mut page = div()
+        .relative()
+        .w(px(width * zoom))
+        .h(px(height * zoom))
+        .rounded(px(RADIUS_S))
+        .overflow_hidden()
+        .bg(gpui::white())
+        .child(img(ImageSource::Render(image.clone())).size_full());
+    for [left, top, right, bottom] in highlights {
+        page = page.child(
+            div()
+                .absolute()
+                .left(px(left * zoom))
+                .top(px(top * zoom))
+                .w(px(((right - left) * zoom).max(1.0)))
+                .h(px(((bottom - top) * zoom).max(1.0)))
+                .bg(highlight_color),
+        );
+    }
+    page.into_any_element()
+}
+
+/// The highlight boxes for `selection` on `page`, in page points.
+fn selection_rects(document: &Document, page: usize, selection: Selection) -> Vec<[f32; 4]> {
+    let Some(items) = document.text_items(page) else {
+        return Vec::new();
+    };
+    if selection.start_item > selection.end_item {
+        return Vec::new();
+    }
+    let mut rects = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        if index < selection.start_item || index > selection.end_item {
+            continue;
+        }
+        let from = if index == selection.start_item {
+            item.char_index(selection.start_offset)
+        } else {
+            0
+        };
+        let to = if index == selection.end_item {
+            item.char_index(selection.end_offset)
+        } else {
+            item.len()
+        };
+        let Some((left, right)) = item.span(from, to) else {
+            continue;
+        };
+        let bounds = item.bounds();
+        rects.push([left, bounds[1], right, bounds[3]]);
+    }
+    rects
+}
+
 /// Wraps a rasterized page as a GPUI texture, swapping RGBA to the BGRA the
 /// renderer expects.
 fn bitmap_to_image(bitmap: &Bitmap) -> Result<Arc<RenderImage>, String> {
@@ -1835,7 +2174,7 @@ pub fn collect_pdf_targets(parsed: &ParsedMarkdown) -> Vec<String> {
 mod tests {
     use super::{
         Document, LoadFailure, PdfView, collect_pdf_targets, embed_key, find_in_document, handles,
-        is_pdf, load_document, resolve_in_vault, theming_for,
+        is_pdf, load_document, resolve_in_vault, selection_rects, theming_for,
     };
     use crate::preview::parse_markdown;
     use crate::theme::Theme;
@@ -2102,5 +2441,176 @@ mod tests {
         view.read_with(cx, |view, _| assert_eq!(view.page, 2));
         view.update(cx, |view, cx| view.toggle_pages(cx));
         view.read_with(cx, |view, _| assert!(!view.pages_open));
+    }
+
+    #[test]
+    fn spread_rows_pair_pages_by_parity() {
+        assert_eq!(
+            super::SpreadMode::Single.rows(5),
+            [vec![0], vec![1], vec![2], vec![3], vec![4]]
+        );
+        assert_eq!(
+            super::SpreadMode::Odd.rows(5),
+            [vec![0, 1], vec![2, 3], vec![4]]
+        );
+        assert_eq!(
+            super::SpreadMode::Even.rows(5),
+            [vec![0], vec![1, 2], vec![3, 4]]
+        );
+        assert!(super::SpreadMode::Single.rows(0).is_empty());
+    }
+
+    #[gpui::test]
+    fn two_page_spreads_render_partners_and_step_by_row(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let fixture = pages_fixture();
+        let root = fixture.parent().expect("fixtures folder").to_path_buf();
+        let view = cx.new(|cx| PdfView::new(cx, fixture, root));
+        cx.run_until_parked();
+
+        view.update(cx, |view, cx| view.set_spread(super::SpreadMode::Odd, cx));
+        view.update(cx, |view, cx| view.ensure_render(1.0, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.spread, super::SpreadMode::Odd);
+            assert_eq!(view.spread_partner(0), Some(1));
+            assert!(view.image.is_some());
+            assert!(view.second_image.is_some());
+        });
+
+        view.update(cx, |view, cx| view.next_page(cx));
+        view.update(cx, |view, cx| view.ensure_render(1.0, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.page, 2);
+            assert_eq!(view.spread_partner(2), Some(3));
+            assert!(view.image.is_some());
+            assert!(view.second_image.is_some());
+        });
+
+        view.update(cx, |view, cx| view.set_spread(super::SpreadMode::Even, cx));
+        view.update(cx, |view, cx| view.goto_page(0, cx));
+        view.update(cx, |view, cx| view.ensure_render(1.0, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.spread_partner(0), None);
+            assert!(view.second_image.is_none());
+        });
+
+        view.update(cx, |view, cx| view.goto_page(1, cx));
+        view.update(cx, |view, cx| view.ensure_render(1.0, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.spread_partner(1), Some(2));
+            assert!(view.second_image.is_some());
+        });
+
+        view.update(cx, |view, cx| view.cycle_spread(cx));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.spread, super::SpreadMode::Single);
+        });
+    }
+
+    #[test]
+    fn selection_rects_cover_selected_text_items() {
+        use painit_rich::pdf::Selection;
+
+        let document =
+            Document::open(std::fs::read(pages_fixture()).expect("fixture")).expect("open pages");
+        let items = document.text_items(0).expect("text items");
+        let (index, item) = items
+            .iter()
+            .enumerate()
+            .find(|(_, item)| item.text.contains("This is page one."))
+            .expect("page one item");
+        let chars: Vec<char> = item.text.chars().collect();
+        let start = chars
+            .windows(4)
+            .position(|window| window == ['p', 'a', 'g', 'e'])
+            .expect("word page");
+        let selection = Selection {
+            start_item: index,
+            start_offset: item.utf16_offset(start),
+            end_item: index,
+            end_offset: item.utf16_offset(start + 4),
+        };
+        let rects = selection_rects(&document, 0, selection);
+        assert_eq!(rects.len(), 1);
+        let bounds = item.bounds();
+        assert!(rects[0][0] >= bounds[0] && rects[0][2] <= bounds[2]);
+        assert!(rects[0][2] > rects[0][0]);
+        assert!((rects[0][1] - bounds[1]).abs() < 0.01);
+        assert!((rects[0][3] - bounds[3]).abs() < 0.01);
+
+        assert!(
+            selection_rects(
+                &document,
+                0,
+                Selection {
+                    start_item: 999,
+                    start_offset: 0,
+                    end_item: 999,
+                    end_offset: 4,
+                }
+            )
+            .is_empty()
+        );
+        assert!(
+            selection_rects(
+                &document,
+                0,
+                Selection {
+                    start_item: index,
+                    start_offset: item.utf16_offset(start + 4),
+                    end_item: index,
+                    end_offset: item.utf16_offset(start),
+                }
+            )
+            .is_empty()
+        );
+    }
+
+    #[gpui::test]
+    fn a_selection_subpath_marks_text_on_its_page(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        use painit_rich::pdf::Selection;
+
+        let fixture = pages_fixture();
+        let document =
+            Document::open(std::fs::read(&fixture).expect("fixture")).expect("open pages");
+        let items = document.text_items(0).expect("text items");
+        let (index, item) = items
+            .iter()
+            .enumerate()
+            .find(|(_, item)| item.text.contains("This is page one."))
+            .expect("page one item");
+        let chars: Vec<char> = item.text.chars().collect();
+        let start = chars
+            .windows(4)
+            .position(|window| window == ['p', 'a', 'g', 'e'])
+            .expect("word page");
+        let selection = Selection {
+            start_item: index,
+            start_offset: item.utf16_offset(start),
+            end_item: index,
+            end_offset: item.utf16_offset(start + 4),
+        };
+        let target = format!(
+            "{}#page=1&selection={}",
+            fixture.display(),
+            selection.to_value()
+        );
+        let root = fixture.parent().expect("fixtures folder").to_path_buf();
+        let view = cx.new(|cx| PdfView::new(cx, std::path::PathBuf::from(target), root));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.page, 0);
+            assert_eq!(view.selection, Some((0, selection)));
+            assert!(!view.highlight_rects.is_empty());
+        });
+
+        view.update(cx, |view, cx| view.apply_subpath("page=2", cx));
+        view.read_with(cx, |view, _| assert_eq!(view.page, 1));
     }
 }

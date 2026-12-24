@@ -33,6 +33,7 @@ password says **Invalid password** and clears the field for another try.
 | Zoom by button | The `+` and `-` buttons in the toolbar |
 | Find | `Ctrl+F`/`Cmd+F`, or the **Find** toolbar button |
 | Page sidebar | The **Pages** toolbar button shows page thumbnails; click a thumbnail to jump to that page |
+| Spreads | The **1 page** / **2 pages** toolbar button cycles one page, two pages (odd), and two pages (even) |
 
 The find bar searches the document's text in the background, ignoring case,
 and shows the current match out of the total. Press `Enter` (or **›**) for the
@@ -44,7 +45,26 @@ background. Clicking a thumbnail jumps to that page and highlights it; the
 button hides the sidebar again. When the sidebar is closed and the document
 has bookmarks, the outline sidebar shows instead.
 
+The spread button cycles **1 page**, **2 pages (odd)** (pages 1–2, 3–4, …),
+and **2 pages (even)** (page 1 alone, then 2–3, 4–5, …). In a spread the two
+pages are drawn side by side and the previous/next buttons move a whole row at
+a time. The spread choice applies to the current viewer tab.
+
 The viewer's zoom range is 25% to 500% in 1.25× steps from the buttons.
+
+## Links to a page or selection
+
+The PDF view applies both parts of an open subpath:
+
+- `[[document.pdf#page=3]]` opens the third page.
+- `[[document.pdf#page=1&selection=8,0,8,17]]` opens the first page and
+  highlights the named text. `selection=a,b,c,d` is from character `b` of
+  text item `a` to character `d` of item `c`, using the same text item
+  numbering and UTF-16 offsets Obsidian writes. An out-of-range selection
+  lands on the page and marks nothing.
+
+Applying a link subpath to an already open PDF tab moves it to the named page
+and replaces its highlight.
 
 ## PDF embeds
 

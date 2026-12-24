@@ -6,8 +6,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 - PDF text selection and copy
 - Copy as quote and Copy link to selection
-- `#page=N&selection=...` PDF links
-- Two-page spreads
 
 ## Panes & Navigation
 

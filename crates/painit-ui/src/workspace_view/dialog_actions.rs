@@ -483,9 +483,8 @@ impl WorkspaceView {
                 }
                 if let Some(view) = self.pdf_views.get(&note).cloned()
                     && let Some((_, fragment)) = path.to_string_lossy().split_once('#')
-                    && let Some(page) = painit_rich::pdf::parse_subpath(fragment).page
                 {
-                    view.update(cx, |view, cx| view.goto_page(page, cx));
+                    view.update(cx, |view, cx| view.apply_subpath(fragment, cx));
                 }
             }
             ExternalKind::Unsupported => {}
