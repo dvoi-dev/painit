@@ -7,7 +7,7 @@
 //! here; canvas, Bases, PDF, and slide views stay in the main window.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -192,6 +192,18 @@ impl WindowLayoutState {
         let pane = self.find_pane(focused)?;
         let active = pane.active?;
         pane.tabs.iter().find(|tab| tab.id == active)
+    }
+
+    fn collect_pane_ids(&self, out: &mut HashSet<PaneId>) {
+        match self {
+            Self::Leaf(pane) => {
+                let _inserted = out.insert(pane.id);
+            }
+            Self::Split { first, second, .. } => {
+                first.collect_pane_ids(out);
+                second.collect_pane_ids(out);
+            }
+        }
     }
 }
 
@@ -396,7 +408,7 @@ pub struct WorkspaceWindowView {
     base_font_size: f32,
     options: EditorOptions,
     embed_source: Option<Rc<dyn EmbedResolver>>,
-    preview_cache: RefCell<Option<(NoteId, String, ParsedMarkdown)>>,
+    preview_cache: RefCell<PreviewParseCache>,
     status: String,
     window_title: String,
     focus_editor_pending: bool,
@@ -413,6 +425,58 @@ pub struct WorkspaceWindowView {
         reason = "holds the window geometry observer subscription for the view lifetime"
     )]
     bounds_subscription: Option<Subscription>,
+}
+
+/// One pane's parsed preview, with the note and content it belongs to.
+struct CachedPreview {
+    note: NoteId,
+    digest: ContentDigest,
+    parsed: ParsedMarkdown,
+}
+
+/// Parsed previews for every visible pane of a secondary window.
+#[derive(Default)]
+struct PreviewParseCache {
+    entries: HashMap<PaneId, CachedPreview>,
+}
+
+impl PreviewParseCache {
+    fn parsed(
+        &self,
+        pane: PaneId,
+        note: &NoteId,
+        digest: ContentDigest,
+    ) -> Option<&ParsedMarkdown> {
+        self.entries
+            .get(&pane)
+            .filter(|entry| &entry.note == note && entry.digest == digest)
+            .map(|entry| &entry.parsed)
+    }
+
+    fn store(&mut self, pane: PaneId, note: NoteId, digest: ContentDigest, parsed: ParsedMarkdown) {
+        self.entries.insert(
+            pane,
+            CachedPreview {
+                note,
+                digest,
+                parsed,
+            },
+        );
+    }
+
+    fn retain_panes(&mut self, live: &HashSet<PaneId>) {
+        self.entries.retain(|pane, _| live.contains(pane));
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+fn prune_preview_cache(cache: &mut PreviewParseCache, root: &WindowLayoutState) {
+    let mut live = HashSet::new();
+    root.collect_pane_ids(&mut live);
+    cache.retain_panes(&live);
 }
 
 impl std::fmt::Debug for WorkspaceWindowView {
@@ -505,7 +569,7 @@ impl WorkspaceWindowView {
             base_font_size: base,
             options,
             embed_source: config.embed_source,
-            preview_cache: RefCell::new(None),
+            preview_cache: RefCell::new(PreviewParseCache::default()),
             status: if dirty {
                 "Unsaved changes".to_owned()
             } else {
@@ -551,7 +615,7 @@ impl WorkspaceWindowView {
         self.picker_input.update(cx, |area, cx| {
             area.set_colors(input_colors, cx);
         });
-        *self.preview_cache.borrow_mut() = None;
+        self.preview_cache.borrow_mut().clear();
         cx.notify();
     }
 
@@ -577,6 +641,7 @@ impl WorkspaceWindowView {
             .as_ref()
             .map_or_else(String::new, |(_, _, content)| content.clone());
         self.state = state;
+        self.prune_preview_cache();
         if self.prompt.is_none() {
             self.status = status_after_state(&self.status, was_dirty, is_dirty);
         }
@@ -617,6 +682,10 @@ impl WorkspaceWindowView {
         }
         self.menu = None;
         cx.notify();
+    }
+
+    fn prune_preview_cache(&self) {
+        prune_preview_cache(&mut self.preview_cache.borrow_mut(), &self.state.root);
     }
 
     /// Sets the note identifier tracked after a rename.
@@ -1594,30 +1663,31 @@ impl WorkspaceWindowView {
 
     fn render_preview_content(
         &self,
+        pane: PaneId,
         note: &NoteId,
         content: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        {
-            let mut cache = self.preview_cache.borrow_mut();
-            let stale = cache
-                .as_ref()
-                .is_none_or(|(cached_note, cached_content, _)| {
-                    cached_note != note || cached_content != content
-                });
-            if stale {
-                let transformed = self
-                    .workspace
-                    .read_with(cx, |workspace, _| {
-                        workspace.transformed_markdown_for_note(content, note)
-                    })
-                    .unwrap_or_else(|_| content.to_owned());
-                let parsed = parse_note(&transformed, self.options.reading);
-                *cache = Some((note.clone(), content.to_owned(), parsed));
-            }
+        let digest = ContentDigest::of(content.as_bytes());
+        let cached = self
+            .preview_cache
+            .borrow()
+            .parsed(pane, note, digest)
+            .is_some();
+        if !cached {
+            let transformed = self
+                .workspace
+                .read_with(cx, |workspace, _| {
+                    workspace.transformed_markdown_for_note(content, note)
+                })
+                .unwrap_or_else(|_| content.to_owned());
+            let parsed = parse_note(&transformed, self.options.reading);
+            self.preview_cache
+                .borrow_mut()
+                .store(pane, note.clone(), digest, parsed);
         }
         let cache = self.preview_cache.borrow();
-        let Some((_, _, parsed)) = cache.as_ref() else {
+        let Some(parsed) = cache.parsed(pane, note, digest) else {
             return div().into_any_element();
         };
         let weak = cx.weak_entity();
@@ -1686,6 +1756,7 @@ impl WorkspaceWindowView {
                 self.render_empty_pane(cx)
             } else if pane.active_view == ViewMode::Preview {
                 self.render_preview_scroll(
+                    pane.id,
                     pane.active_note.as_ref(),
                     pane.active_content.as_deref().unwrap_or_default(),
                     cx,
@@ -1706,6 +1777,7 @@ impl WorkspaceWindowView {
                 .into_any_element()
         } else if pane.active_view == ViewMode::Preview {
             self.render_preview_scroll(
+                pane.id,
                 pane.active_note.as_ref(),
                 pane.active_content.as_deref().unwrap_or_default(),
                 cx,
@@ -1959,6 +2031,7 @@ impl WorkspaceWindowView {
 
     fn render_preview_scroll(
         &self,
+        pane: PaneId,
         note: Option<&NoteId>,
         content: &str,
         cx: &mut Context<Self>,
@@ -1969,7 +2042,7 @@ impl WorkspaceWindowView {
         };
         div()
             .id(gpui::SharedString::from(format!(
-                "workspace-window-preview-{}",
+                "workspace-window-preview-{}-{pane}",
                 self.key
             )))
             .flex()
@@ -1986,7 +2059,7 @@ impl WorkspaceWindowView {
                     .mx_auto()
                     .px(px(32.0))
                     .py(px(24.0))
-                    .child(self.render_preview_content(note, content, cx)),
+                    .child(self.render_preview_content(pane, note, content, cx)),
             )
             .into_any_element()
     }
@@ -2683,8 +2756,12 @@ pub(crate) fn open_workspace_window(
 #[cfg(test)]
 mod tests {
     use super::{
-        DirtyFlag, WindowLayoutState, WindowPaneState, WindowTabState, WorkspaceWindowState,
+        DirtyFlag, PreviewParseCache, WindowLayoutState, WindowPaneState, WindowTabState,
+        WorkspaceWindowState, prune_preview_cache,
     };
+
+    use crate::preview::{ReadingOptions, parse_note};
+    use painit_core::ContentDigest;
     use painit_core::{NoteId, SplitAxis, ViewMode, Workspace};
 
     fn note(path: &str) -> NoteId {
@@ -2809,5 +2886,111 @@ mod tests {
         let focused = state.focused_pane().expect("focused pane");
         assert!(!focused.active_dirty);
         assert!(focused.tabs.first().is_some_and(|tab| !tab.dirty));
+    }
+
+    #[test]
+    fn preview_parse_cache_is_keyed_by_pane_note_and_digest() {
+        let mut workspace = layout();
+        let first = workspace.focused_pane_id();
+        let second = workspace
+            .split(SplitAxis::Horizontal, None)
+            .expect("second pane");
+        let alpha = note("alpha.md");
+        let beta = note("beta.md");
+        let alpha_digest = ContentDigest::of(b"# Alpha\n");
+        let beta_digest = ContentDigest::of(b"# Beta\n");
+        let mut cache = PreviewParseCache::default();
+        cache.store(
+            first,
+            alpha.clone(),
+            alpha_digest,
+            parse_note("# Alpha\n", ReadingOptions::default()),
+        );
+        cache.store(
+            second,
+            beta.clone(),
+            beta_digest,
+            parse_note("# Beta\n", ReadingOptions::default()),
+        );
+        assert!(
+            cache.parsed(first, &alpha, alpha_digest).is_some(),
+            "the first pane keeps its own parse"
+        );
+        assert!(
+            cache.parsed(second, &beta, beta_digest).is_some(),
+            "the second pane keeps its own parse"
+        );
+        assert!(
+            cache.parsed(first, &beta, beta_digest).is_none(),
+            "another note is a miss even with the same digest"
+        );
+        assert!(
+            cache
+                .parsed(first, &alpha, ContentDigest::of(b"# Changed\n"))
+                .is_none(),
+            "changed content is a miss"
+        );
+
+        let changed_digest = ContentDigest::of(b"# Changed\n");
+        cache.store(
+            first,
+            alpha.clone(),
+            changed_digest,
+            parse_note("# Changed\n", ReadingOptions::default()),
+        );
+        assert!(cache.parsed(first, &alpha, alpha_digest).is_none());
+        assert!(cache.parsed(first, &alpha, changed_digest).is_some());
+        assert!(
+            cache.parsed(second, &beta, beta_digest).is_some(),
+            "replacing one pane's parse leaves the other pane alone"
+        );
+    }
+
+    #[test]
+    fn preview_parse_cache_drops_removed_panes() {
+        let mut workspace = layout();
+        let first = workspace.focused_pane_id();
+        let second = workspace
+            .split(SplitAxis::Horizontal, None)
+            .expect("second pane");
+        let removed = workspace
+            .split(SplitAxis::Vertical, None)
+            .expect("third pane");
+        let alpha = note("alpha.md");
+        let digest = ContentDigest::of(b"# Alpha\n");
+        let mut cache = PreviewParseCache::default();
+        for pane in [first, second, removed] {
+            cache.store(
+                pane,
+                alpha.clone(),
+                digest,
+                parse_note("# Alpha\n", ReadingOptions::default()),
+            );
+        }
+        let leaf = |id| {
+            WindowLayoutState::Leaf(WindowPaneState {
+                id,
+                tabs: Vec::new(),
+                active: None,
+                active_note: None,
+                active_title: String::new(),
+                active_content: None,
+                active_dirty: false,
+                active_view: ViewMode::Source,
+            })
+        };
+        let root = WindowLayoutState::Split {
+            direction: SplitAxis::Horizontal,
+            ratio_basis_points: 5_000,
+            first: Box::new(leaf(first)),
+            second: Box::new(leaf(second)),
+        };
+        prune_preview_cache(&mut cache, &root);
+        assert!(cache.parsed(first, &alpha, digest).is_some());
+        assert!(cache.parsed(second, &alpha, digest).is_some());
+        assert!(
+            cache.parsed(removed, &alpha, digest).is_none(),
+            "a pane missing from the layout is pruned"
+        );
     }
 }
