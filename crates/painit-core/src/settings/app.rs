@@ -310,6 +310,20 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    /// Sets the new note folder from a settings field.
+    ///
+    /// A cleared field is stored as an empty string, not `None`: the writer
+    /// keeps keys it is not given, so the old folder would come back.
+    pub fn set_new_file_folder_path(&mut self, value: &str) {
+        self.new_file_folder_path = Some(folder_value(value));
+    }
+
+    /// Sets the attachment folder from a settings field, like
+    /// [`Self::set_new_file_folder_path`].
+    pub fn set_attachment_folder_path(&mut self, value: &str) {
+        self.attachment_folder_path = Some(folder_value(value));
+    }
+
     /// Whether local CLI and MCP access is enabled, defaulting to on.
     #[must_use]
     pub const fn cli_access_enabled(&self) -> bool {
@@ -437,6 +451,14 @@ pub struct PdfExportSettings {
     pub extra: Map<String, Value>,
 }
 
+fn folder_value(value: &str) -> String {
+    if value.trim().is_empty() {
+        String::new()
+    } else {
+        value.to_owned()
+    }
+}
+
 #[cfg(test)]
 #[allow(
     clippy::indexing_slicing,
@@ -445,7 +467,7 @@ pub struct PdfExportSettings {
 )]
 mod tests {
     use super::{AppConfig, PdfExportSettings, TrashOption};
-    use crate::settings::parse_config;
+    use crate::settings::{parse_config, write_config};
 
     #[test]
     fn trash_option_defaults_to_system_and_reads_values() {
@@ -458,6 +480,19 @@ mod tests {
         assert_eq!(none.trash(), TrashOption::None);
         let unknown: AppConfig = parse_config(r#"{"trashOption":"recycle"}"#).unwrap();
         assert_eq!(unknown.trash(), TrashOption::System);
+    }
+
+    #[test]
+    fn a_cleared_folder_survives_write_and_reload() {
+        let disk = r#"{"attachmentFolderPath":"Assets","newFileFolderPath":"Inbox","theirs":1}"#;
+        let mut config: AppConfig = parse_config(disk).unwrap();
+        config.set_attachment_folder_path("  ");
+        config.set_new_file_folder_path("");
+        let written = write_config(Some(disk), &config).unwrap();
+        let reloaded: AppConfig = parse_config(&written).unwrap();
+        assert_eq!(reloaded.attachment_folder_path.as_deref(), Some(""));
+        assert_eq!(reloaded.new_file_folder_path.as_deref(), Some(""));
+        assert!(written.contains("\"theirs\": 1"));
     }
 
     #[test]

@@ -616,10 +616,10 @@ impl SettingText {
                 settings.zk_prefixer = Some(config);
             }
             Self::NewNoteFolder => {
-                settings.app.new_file_folder_path = (!value.trim().is_empty()).then_some(value);
+                settings.app.set_new_file_folder_path(&value);
             }
             Self::AttachmentFolder => {
-                settings.app.attachment_folder_path = (!value.trim().is_empty()).then_some(value);
+                settings.app.set_attachment_folder_path(&value);
             }
             Self::AccentColor => {
                 let normalized = value
