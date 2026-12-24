@@ -800,6 +800,18 @@ impl VaultIndex {
         self.resolve_from(target, source.as_str())
     }
 
+    /// Resolves a link written in a vault file whose path need not be a note,
+    /// such as a `.canvas` file. `source_path` supplies the folder used by
+    /// relative paths and same-folder preference for ambiguous basenames.
+    #[must_use]
+    pub fn resolve_link_from_path(
+        &self,
+        target: &str,
+        source_path: &str,
+    ) -> Option<ResolvedTarget> {
+        self.resolve_from(target, source_path)
+    }
+
     fn normalize_new_attachment(&self, path: &str) -> Option<String> {
         let raw = path.trim().replace('\\', "/");
         let path = normalize_path(&raw);

@@ -712,6 +712,19 @@ pub struct VaultPropertyEntry {
     pub kind: &'static str,
 }
 
+/// One link in a `.canvas` card that resolves to a note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanvasBacklink {
+    /// Vault-relative path of the canvas file.
+    pub source: String,
+    /// Display name of the canvas file.
+    pub title: String,
+    /// A line from a text card holding the link; `None` for a file card.
+    pub snippet: Option<String>,
+    /// The raw target as written in the card.
+    pub link_text: String,
+}
+
 /// Aggregates every frontmatter property key in the vault, merging casings,
 /// with the number of notes using it and its inferred type. Entries sort by
 /// frequency high to low, then key case-insensitively.

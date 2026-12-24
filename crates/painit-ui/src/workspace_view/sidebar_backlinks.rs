@@ -155,8 +155,10 @@ impl WorkspaceView {
             );
         }
         let backlinks = &self.sidebar_cache.backlinks.backlinks;
+        let canvases = &self.sidebar_cache.backlinks.canvas_backlinks;
         let mentions = &self.sidebar_cache.mentions.incoming;
         let rows = self.backlink_list_rows();
+        let linked_count = backlinks.len().saturating_add(canvases.len());
         let mut linked = Vec::new();
         let mut unlinked = Vec::new();
         let mut linked_index = None;
@@ -198,7 +200,7 @@ impl WorkspaceView {
         let mut children = self.note_pane_group_rows(
             NotePaneGroup::Linked,
             "Linked mentions",
-            backlinks.len(),
+            linked_count,
             linked,
             linked_index,
             cx,
@@ -225,7 +227,7 @@ impl WorkspaceView {
             .min_h(px(0.0))
             .overflow_y_scroll()
             .children(children);
-        (Some(backlinks.len()), content.into_any_element())
+        (Some(linked_count), content.into_any_element())
     }
 
     /// The modification and creation times of `notes`, read from disk once per
@@ -241,8 +243,17 @@ impl WorkspaceView {
             .iter()
             .map(|note| {
                 let times = *cache.1.entry(note.clone()).or_insert_with(|| {
-                    root.zip(self.session.note_path(note))
-                        .and_then(|(root, path)| self.backend.file_times(root, path.as_str()))
+                    let path = self
+                        .session
+                        .note_path(note)
+                        .map(|path| path.as_str().to_owned())
+                        .or_else(|| {
+                            note.as_str()
+                                .ends_with(".canvas")
+                                .then(|| note.as_str().to_owned())
+                        });
+                    root.zip(path)
+                        .and_then(|(root, path)| self.backend.file_times(root, &path))
                         .unwrap_or((0, 0))
                 });
                 (note.clone(), times)
@@ -258,15 +269,17 @@ impl WorkspaceView {
     pub(super) fn backlink_groups(
         &self,
         backlinks: &[Backlink],
+        canvases: &[CanvasBacklink],
         mentions: &MentionSection,
         extra: bool,
         query: &str,
         order: FileSortOrder,
     ) -> BacklinkGroups {
         let mut sources: HashMap<NoteId, Option<String>> = HashMap::new();
-        let mut groups = BacklinkGroups::new(
+        let mut groups = BacklinkGroups::new_with_canvases(
             backlinks,
             mentions,
+            canvases,
             |backlink| {
                 self.session
                     .note_title(&backlink.source)
@@ -296,6 +309,7 @@ impl WorkspaceView {
     fn backlink_list_rows(&self) -> Vec<BacklinkListRow> {
         self.backlink_groups(
             &self.sidebar_cache.backlinks.backlinks,
+            &self.sidebar_cache.backlinks.canvas_backlinks,
             &self.sidebar_cache.mentions.incoming,
             self.backlink_state.extra_context,
             &self.backlink_query(),
@@ -401,6 +415,10 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if self.block_for_overlay(cx) {
+            return;
+        }
+        if note.as_str().ends_with(".canvas") {
+            self.open_external(std::path::PathBuf::from(note.as_str()), cx);
             return;
         }
         let target = note.clone();

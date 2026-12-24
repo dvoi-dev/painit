@@ -1,10 +1,10 @@
 //! Cached contents of the sidebar panes and the keys that make them stale.
 
 use super::{
-    Backlink, ExternalKind, FileSortOrder, FootnoteSummary, HashMap, MentionMatch, MentionSection,
-    NoteId, NotePath, OnOff, OutlineEntry, PaletteEntry, PaletteMode, ParsedMarkdown, PluginId,
-    PropertyRow, SearchResult, SearchSortOrder, TagNode, UiPanel, VaultCacheKey,
-    VaultPropertyEntry,
+    Backlink, CanvasBacklink, ExternalKind, FileSortOrder, FootnoteSummary, HashMap, MentionMatch,
+    MentionSection, NoteId, NotePath, OnOff, OutlineEntry, PaletteEntry, PaletteMode,
+    ParsedMarkdown, PluginId, PropertyRow, SearchResult, SearchSortOrder, TagNode, UiPanel,
+    VaultCacheKey, VaultPropertyEntry,
 };
 
 /// One rendered declarative plugin panel.
@@ -131,6 +131,7 @@ pub(super) struct BacklinkCacheKey {
 pub(super) struct BacklinkCache {
     pub(super) key: Option<BacklinkCacheKey>,
     pub(super) backlinks: Vec<Backlink>,
+    pub(super) canvas_backlinks: Vec<CanvasBacklink>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

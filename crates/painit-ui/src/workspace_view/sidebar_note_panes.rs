@@ -631,15 +631,29 @@ impl WorkspaceView {
         row_index: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let canvas = note.as_str().ends_with(".canvas");
+        let click_note = note.clone();
         self.note_pane_row(id, row_index)
             .on_click(cx.listener(move |this, _event, window, cx| {
                 if let Some(index) = row_index {
                     this.backlink_selection = Some(index);
                     window.focus(&this.backlink_list_focus, cx);
                 }
-                this.open_note(note.clone(), cx);
+                if canvas {
+                    this.open_external(std::path::PathBuf::from(click_note.as_str()), cx);
+                } else {
+                    this.open_note(click_note.clone(), cx);
+                }
             }))
-            .child(icon(IconName::FileText, 14.0, self.theme.outline))
+            .child(icon(
+                if canvas {
+                    IconName::LayoutGrid
+                } else {
+                    IconName::FileText
+                },
+                14.0,
+                self.theme.outline,
+            ))
             .child(ellipsis_label(title))
             .into_any_element()
     }

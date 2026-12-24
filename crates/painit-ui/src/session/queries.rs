@@ -24,6 +24,90 @@ impl Session {
             .unwrap_or_default()
     }
 
+    /// Returns links from `.canvas` cards that resolve to `note`.
+    ///
+    /// File cards contribute a canvas group without a snippet; text cards
+    /// contribute one row per link, showing the line that holds it. Canvases
+    /// are visited in vault path order and cards in canvas order.
+    #[must_use]
+    pub fn canvas_backlinks(&self, note: &NoteId) -> Vec<crate::panes::CanvasBacklink> {
+        let Some(context) = self.vault.as_ref() else {
+            return Vec::new();
+        };
+        if context.index.note(note).is_none() {
+            return Vec::new();
+        }
+        let root = context.vault.root();
+        let index = &context.index;
+        let mut out = Vec::new();
+        for attachment in index.attachments() {
+            if !attachment.ends_with(".canvas") {
+                continue;
+            }
+            let Some(text) = self
+                .backend
+                .read_attachment_text(root, attachment)
+                .ok()
+                .flatten()
+            else {
+                continue;
+            };
+            let Ok(canvas) = painit_core::Canvas::from_json(&text) else {
+                continue;
+            };
+            let title = attachment
+                .rsplit('/')
+                .next()
+                .unwrap_or(attachment)
+                .to_owned();
+            for node in canvas.nodes {
+                match node.kind {
+                    painit_core::NodeType::File => {
+                        let Some(file) = node.file else {
+                            continue;
+                        };
+                        if resolves_to_note(index, &file, attachment, note) {
+                            out.push(crate::panes::CanvasBacklink {
+                                source: attachment.to_owned(),
+                                title: title.clone(),
+                                snippet: None,
+                                link_text: file,
+                            });
+                        }
+                    }
+                    painit_core::NodeType::Text => {
+                        let Some(card) = node.text else {
+                            continue;
+                        };
+                        let document = painit_core::Document::parse(&card, "");
+                        for link in document.links {
+                            if resolves_to_note(index, &link.target, attachment, note) {
+                                out.push(crate::panes::CanvasBacklink {
+                                    source: attachment.to_owned(),
+                                    title: title.clone(),
+                                    snippet: card_line(&card, link.line),
+                                    link_text: link.target,
+                                });
+                            }
+                        }
+                        for link in painit_core::markdown::markdown_links(&card) {
+                            if resolves_to_note(index, &link.path, attachment, note) {
+                                out.push(crate::panes::CanvasBacklink {
+                                    source: attachment.to_owned(),
+                                    title: title.clone(),
+                                    snippet: card_line(&card, link.line),
+                                    link_text: link.path,
+                                });
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
     /// Aggregates every frontmatter property key across the vault.
     ///
     /// Loads any unhydrated note bodies first so a warm cache does not hide
@@ -533,4 +617,20 @@ fn unresolved_target_key(target: &str) -> String {
         .unwrap_or(&lowered)
         .trim()
         .to_owned()
+}
+
+/// Whether `target` written in the vault file `source` resolves to `note`.
+fn resolves_to_note(index: &VaultIndex, target: &str, source: &str, note: &NoteId) -> bool {
+    index
+        .resolve_link_from_path(target, source)
+        .and_then(|target| target.note_id().cloned())
+        .as_ref()
+        == Some(note)
+}
+
+/// The trimmed text of a one-based line in a canvas text card.
+fn card_line(text: &str, line: u32) -> Option<String> {
+    let index = usize::try_from(line.saturating_sub(1)).ok()?;
+    let line = text.lines().nth(index)?.trim();
+    (!line.is_empty()).then(|| line.to_owned())
 }

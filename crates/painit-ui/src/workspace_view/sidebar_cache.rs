@@ -164,6 +164,8 @@ impl WorkspaceView {
                         self.backlink_selection = None;
                     }
                     self.sidebar_cache.backlinks.backlinks = self.session.backlinks(note);
+                    self.sidebar_cache.backlinks.canvas_backlinks =
+                        self.session.canvas_backlinks(note);
                     self.sidebar_cache.backlinks.key = Some(key);
                 }
                 let revision = self.session.note_revision(note);

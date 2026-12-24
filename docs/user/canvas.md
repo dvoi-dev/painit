@@ -28,6 +28,11 @@ tab (or edit the note in another pane) to refresh a preview.
 A **Note** card that points at another `.canvas` file draws that canvas as a
 minimap picture inside the card instead of a text preview.
 
+Canvas cards that link to a note count as backlinks: the note's **Backlinks**
+pane lists the canvas under **Linked mentions** (with the card line for text
+card links, and no line for note cards), and clicking it opens the canvas tab.
+Bare names and relative paths resolve as they do in notes.
+
 Select one or more cards or edges and click **Color** in the controls to pick
 one of Obsidian's six preset colours or clear the colour back to the theme
 default. The colour is written to the node's or edge's `color` field.

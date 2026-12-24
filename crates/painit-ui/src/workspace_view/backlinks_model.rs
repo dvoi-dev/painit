@@ -10,7 +10,7 @@ use painit_core::{Backlink, NoteId};
 
 use super::NotePaneGroup;
 use super::file_tree::{FileSortOrder, natural_cmp};
-use crate::panes::MentionSection;
+use crate::panes::{CanvasBacklink, MentionSection};
 
 /// One navigable row of the backlinks pane in render order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +68,20 @@ impl BacklinkGroups {
         backlinks: &[Backlink],
         mentions: &MentionSection,
         title: impl Fn(&Backlink) -> String,
+        excerpt: impl FnMut(&Backlink) -> String,
+    ) -> Self {
+        Self::new_with_canvases(backlinks, mentions, &[], title, excerpt)
+    }
+
+    /// Groups note backlinks, unlinked mentions, and canvas card links by
+    /// source. Canvas groups follow the notes in the linked section; a file
+    /// card adds its group without a snippet, and text card links each show
+    /// the line that holds them.
+    pub(super) fn new_with_canvases(
+        backlinks: &[Backlink],
+        mentions: &MentionSection,
+        canvases: &[CanvasBacklink],
+        title: impl Fn(&Backlink) -> String,
         mut excerpt: impl FnMut(&Backlink) -> String,
     ) -> Self {
         let mut linked: Vec<BacklinkGroup> = Vec::new();
@@ -97,6 +111,43 @@ impl BacklinkGroups {
                     mention: None,
                 });
             }
+        }
+        for backlink in canvases {
+            let Ok(source) = NoteId::new(backlink.source.clone()) else {
+                continue;
+            };
+            let index = match linked.iter().position(|group| group.note == source) {
+                Some(index) => index,
+                None => {
+                    linked.push(BacklinkGroup {
+                        note: source.clone(),
+                        title: backlink.title.clone(),
+                        snippets: Vec::new(),
+                    });
+                    linked.len() - 1
+                }
+            };
+            let Some(text) = &backlink.snippet else {
+                continue;
+            };
+            let Some(group) = linked.get_mut(index) else {
+                continue;
+            };
+            if group.snippets.iter().any(|snippet| snippet.text == *text) {
+                continue;
+            }
+            group.snippets.push(SnippetRow {
+                id: format!(
+                    "backlink-canvas-{}:{}",
+                    source.as_str(),
+                    group.snippets.len()
+                ),
+                text: text.clone(),
+                ranges: Vec::new(),
+                note: source,
+                line: None,
+                mention: None,
+            });
         }
         Self {
             linked,
@@ -319,6 +370,45 @@ mod tests {
         };
         assert_eq!(lines(0), [Some(1), Some(9)]);
         assert_eq!(lines(1), [Some(4)]);
+    }
+
+    #[test]
+    fn canvas_groups_follow_notes_and_dedup_card_lines() {
+        use crate::panes::CanvasBacklink;
+
+        let links = [link("a.md", 1)];
+        let canvases = [
+            CanvasBacklink {
+                source: "Board.canvas".to_owned(),
+                title: "Board.canvas".to_owned(),
+                snippet: None,
+                link_text: "target.md".to_owned(),
+            },
+            CanvasBacklink {
+                source: "Board.canvas".to_owned(),
+                title: "Board.canvas".to_owned(),
+                snippet: Some("See [[target]]".to_owned()),
+                link_text: "target".to_owned(),
+            },
+            CanvasBacklink {
+                source: "Board.canvas".to_owned(),
+                title: "Board.canvas".to_owned(),
+                snippet: Some("See [[target]]".to_owned()),
+                link_text: "target".to_owned(),
+            },
+        ];
+        let groups = BacklinkGroups::new_with_canvases(
+            &links,
+            &MentionSection::default(),
+            &canvases,
+            |link| link.source_path.title().to_owned(),
+            |link| link.snippet.clone(),
+        );
+        assert_eq!(linked_titles(&groups), ["a", "Board.canvas"]);
+        let canvas = groups.linked.get(1).expect("canvas group");
+        assert_eq!(canvas.snippets.len(), 1);
+        assert_eq!(canvas.snippets[0].text, "See [[target]]");
+        assert_eq!(canvas.snippets[0].line, None);
     }
 
     #[test]

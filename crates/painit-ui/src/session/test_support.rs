@@ -59,6 +59,14 @@ impl MemoryBackend {
             .insert(path.to_owned(), body.to_owned());
     }
 
+    /// Stores an attachment's text bytes for `read_attachment_text`.
+    pub(crate) fn set_attachment_text(&self, path: &str, text: &str) {
+        self.attachments
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), text.as_bytes().to_vec());
+    }
+
     pub(crate) fn window_state(&self) -> VaultWindowState {
         self.window_state.lock().unwrap().clone()
     }

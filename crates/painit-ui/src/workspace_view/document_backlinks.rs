@@ -83,6 +83,7 @@ impl WorkspaceView {
         };
         let groups = self.backlink_groups(
             &cache.backlinks,
+            &[],
             &cache.mentions,
             state.extra_context,
             "",

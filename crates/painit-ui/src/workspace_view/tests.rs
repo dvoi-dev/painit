@@ -2909,3 +2909,63 @@ fn files_outside_the_vault_are_not_opened(cx: &mut gpui::TestAppContext) {
         });
     }
 }
+
+#[gpui::test]
+fn canvas_cards_appear_as_backlinks_and_open_their_canvas(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::{add_attachment, session_with};
+    use crate::workspace_view::{NotePane, Overlay, WorkspaceView};
+
+    let canvas = r#"{
+        "nodes": [
+            {"id": "file", "type": "file", "file": "alpha.md", "x": 0, "y": 0, "width": 200, "height": 100},
+            {"id": "text", "type": "text", "text": "See [[alpha]]\nAlso [link](alpha.md)", "x": 0, "y": 0, "width": 200, "height": 100}
+        ],
+        "edges": []
+    }"#;
+    let (memory, mut session) =
+        session_with(&[("alpha.md", "# Alpha\n")], VaultSettings::default());
+    memory.disable_watcher();
+    memory.set_attachment_text("Boards/Board.canvas", canvas);
+    add_attachment(&mut session, "Boards/Board.canvas");
+    let note = NoteId::new("alpha.md").expect("note id");
+    let _tab = session.open_note(note.clone()).expect("open note");
+    let backend: std::sync::Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.show_note_pane(NotePane::Backlinks, cx);
+        view.refresh_sidebar_cache();
+    });
+    view.read_with(cx, |view, _| {
+        let links = &view.sidebar_cache.backlinks.canvas_backlinks;
+        assert_eq!(links.len(), 3);
+        assert!(links.iter().any(|link| link.snippet.is_none()));
+        assert!(
+            links
+                .iter()
+                .any(|link| link.snippet.as_deref() == Some("See [[alpha]]"))
+        );
+        assert!(
+            links
+                .iter()
+                .any(|link| link.snippet.as_deref() == Some("Also [link](alpha.md)"))
+        );
+        assert_eq!(view.session.canvas_backlinks(&note).len(), 3);
+    });
+    let canvas_note = NoteId::new("Boards/Board.canvas").expect("canvas id");
+    view.update(cx, |view, cx| {
+        view.open_backlink_note(canvas_note.clone(), None, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert!(view.canvas_views.contains_key(&canvas_note));
+    });
+}
