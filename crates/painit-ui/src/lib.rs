@@ -262,7 +262,7 @@ pub fn launch_app_with_startup(
         .detach();
     });
 
-    take_error(&startup_error).map_or_else(|| Ok(()), Err)
+    take_error(&startup_error).map_or(Ok(()), Err)
 }
 
 /// Builds the built-in editor and workspace key bindings.
