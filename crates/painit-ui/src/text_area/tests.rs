@@ -1007,6 +1007,67 @@ fn fold_all_keeps_outer_folds_closed_when_the_caret_is_nested(cx: &mut gpui::Tes
     });
 }
 
+#[gpui::test]
+fn copying_or_cutting_an_empty_selection_leaves_the_clipboard(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    let editor = cx.new(|cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content("alpha beta gamma", cx);
+        editor
+    });
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("kept".to_owned()));
+    editor.update(cx, |editor, cx| {
+        editor.set_selection(3, 3, cx);
+        editor.copy_selection(cx);
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("kept".to_owned())
+        );
+        editor.cut_selection(cx);
+        assert_eq!(editor.content(), "alpha beta gamma");
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("kept".to_owned())
+        );
+    });
+}
+
+#[gpui::test]
+fn cutting_with_a_bare_caret_keeps_that_caret_in_place(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    let editor = cx.new(|cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content("alpha beta gamma", cx);
+        editor
+    });
+    editor.update(cx, |editor, cx| {
+        editor.buffer.core.set_cursors(&painit_core::text::Cursors {
+            sels: vec![
+                painit_core::text::Sel {
+                    anchor: 6,
+                    head: 10,
+                    goal: None,
+                },
+                painit_core::text::Sel::at(14),
+            ],
+            primary: 0,
+        });
+        editor.copy_selection(cx);
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("beta".to_owned())
+        );
+        editor.cut_selection(cx);
+        assert_eq!(editor.content(), "alpha  gamma");
+        assert_eq!(
+            editor.buffer.core.cursors().positions(),
+            vec![(6, 6), (10, 10)]
+        );
+    });
+}
+
 fn paste_editor(
     cx: &mut gpui::TestAppContext,
     native: crate::backend::NativeClipboard,

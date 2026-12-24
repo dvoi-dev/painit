@@ -2743,10 +2743,13 @@ impl TextArea {
     /// Copies the current selection to the clipboard.
     pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
         let cursors = self.buffer.core.cursors();
+        if cursors.sels.iter().all(|sel| sel.is_empty()) {
+            return;
+        }
         if cursors.sels.len() > 1 {
             let mut joined = String::new();
-            for (index, sel) in cursors.sels.iter().enumerate() {
-                if index > 0 {
+            for sel in cursors.sels.iter().filter(|sel| !sel.is_empty()) {
+                if !joined.is_empty() {
                     joined.push('\n');
                 }
                 if let Some(selected) = self.buffer.content().get(sel.range()) {
@@ -2764,9 +2767,23 @@ impl TextArea {
 
     /// Copies the current selection to the clipboard and removes it.
     pub fn cut_selection(&mut self, cx: &mut Context<Self>) {
+        if self
+            .buffer
+            .core
+            .cursors()
+            .sels
+            .iter()
+            .all(|sel| sel.is_empty())
+        {
+            return;
+        }
         if !self.buffer.core.extra.is_empty() {
             self.copy_selection(cx);
-            if self.buffer.core.delete_all(|_, _| 0..0, EditKind::Other) {
+            if self
+                .buffer
+                .core
+                .delete_all(|_, head| head..head, EditKind::Other)
+            {
                 self.buffer.shaped_cache.reset(self.buffer.line_count());
                 self.buffer.marked_range = None;
                 self.emit_changed(cx);
