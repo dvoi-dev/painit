@@ -266,8 +266,9 @@ struct BatchAccumulator {
     renames: Vec<(NotePath, NotePath)>,
     /// Notes renamed to a name that is not a note, keyed by that name.
     parked: BTreeMap<PathBuf, NotePath>,
-    /// The `From`/`To` pair handled last, which the backend repeats as `Both`.
-    last_paired: Option<(Option<usize>, PathBuf, PathBuf)>,
+    /// The `From`/`To` pairs handled already, which the backend may repeat as
+    /// `Both`. Only the newest is kept without a tracker or past a flush.
+    paired: Vec<(Option<usize>, PathBuf, PathBuf)>,
     states: BTreeMap<NotePath, PendingChange>,
     /// Folders whose notes have to be read from disk, because files that were
     /// there before the folder was watched have no events.
@@ -310,7 +311,7 @@ impl BatchAccumulator {
             tracked_rename_from: BTreeMap::new(),
             renames: Vec::new(),
             parked: BTreeMap::new(),
-            last_paired: None,
+            paired: Vec::new(),
             states: BTreeMap::new(),
             new_folders: BTreeSet::new(),
             rename_window_ttl: rename_window_ttl.max(1),
@@ -363,10 +364,12 @@ impl BatchAccumulator {
             RenameMode::Both => {
                 if let [from, to] = paths {
                     let repeated = self
-                        .last_paired
-                        .take_if(|(cookie, paired_from, paired_to)| {
+                        .paired
+                        .iter()
+                        .position(|(cookie, paired_from, paired_to)| {
                             *cookie == tracker && paired_from == from && paired_to == to
                         })
+                        .map(|index| self.paired.remove(index))
                         .is_some();
                     if !repeated {
                         self.clear_pending_from(tracker, from);
@@ -413,7 +416,10 @@ impl BatchAccumulator {
                 };
                 if let Some(pending) = self.take_pending_from(tracker, target_kind) {
                     self.apply_move(root, known, &pending.path, pending.note, to_path);
-                    self.last_paired = Some((tracker, pending.path, to_path.clone()));
+                    if tracker.is_none() {
+                        self.paired.retain(|(cookie, ..)| cookie.is_some());
+                    }
+                    self.paired.push((tracker, pending.path, to_path.clone()));
                 } else if is_directory(to_path) {
                     // The matching From event may have landed in a previous
                     // debounce window. Importing the directory's notes keeps
@@ -775,6 +781,7 @@ impl BatchAccumulator {
         }
 
         self.parked.clear();
+        self.paired.drain(..self.paired.len().saturating_sub(1));
         let mut changes = Vec::with_capacity(self.renames.len() + self.states.len());
         for (from, to) in std::mem::take(&mut self.renames) {
             changes.push(VaultChange::Renamed { from, to });
@@ -1496,16 +1503,7 @@ mod tests {
 
         assert_eq!(
             super::flush_events(root, &mut HashSet::new(), &events),
-            vec![
-                VaultChange::Renamed {
-                    from: note("a.md"),
-                    to: note("x.md"),
-                },
-                VaultChange::Renamed {
-                    from: note("b.md"),
-                    to: note("y.md"),
-                },
-            ]
+            vec![moved("b.md", "y.md"), moved("a.md", "x.md")]
         );
     }
 
