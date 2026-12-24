@@ -1501,6 +1501,37 @@ fn sidebar_width_clamping_and_resize_direction() {
     );
 }
 
+#[gpui::test]
+fn plugin_command_status_shows_plugin_notices(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+
+    use gpui::AppContext as _;
+    use painit_core::CommandId;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::{PaletteAction, WorkspaceView};
+
+    let (memory, session) = session_with(&[("note.md", "# Note\n")], VaultSettings::default());
+    memory.disable_watcher();
+    memory.set_plugin_notices(vec!["Saved sync token".to_owned()]);
+    let backend: Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view
+    });
+    let plugin = PluginId::new("com.example.sample").expect("valid plugin id");
+    let command = CommandId::scoped(&plugin, "greet").expect("valid command id");
+    view.update(cx, |view, cx| {
+        view.execute_action(PaletteAction::Plugin { plugin, command }, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.status, "Saved sync token");
+    });
+}
+
 #[test]
 fn context_menu_position_preserves_normal_and_clamps_bottom_right() {
     let viewport = gpui::size(gpui::px(1280.0), gpui::px(800.0));

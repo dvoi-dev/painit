@@ -160,6 +160,7 @@ fn sample_plugin_saves_and_loads_its_data_json() {
         Some("{\"count\":1}"),
         "the plugin should read back the JSON it saved"
     );
+    assert_eq!(plugin.notices(), ["data ready"]);
 }
 
 #[test]

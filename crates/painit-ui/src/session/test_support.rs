@@ -54,6 +54,7 @@ pub(crate) struct MemoryBackend {
     pub(super) plugin_keymaps: Mutex<BTreeMap<String, Vec<PluginKeyBinding>>>,
     pub(super) plugin_install: Mutex<Option<PluginInstall>>,
     pub(super) markdown_transform: Mutex<Option<String>>,
+    pub(super) plugin_notices: Mutex<Vec<String>>,
 }
 
 impl MemoryBackend {
@@ -88,6 +89,11 @@ impl MemoryBackend {
     /// Configures the CSS sheets that `plugin_css_sheets` returns in tests.
     pub(crate) fn set_plugin_css(&self, sheets: Vec<String>) {
         *self.plugin_css.lock().unwrap() = sheets;
+    }
+
+    /// Configures the notices that `take_plugin_notices` returns in tests.
+    pub(crate) fn set_plugin_notices(&self, notices: Vec<String>) {
+        *self.plugin_notices.lock().unwrap() = notices;
     }
 
     /// Stops the instant no-op watcher from spinning `run_until_parked` loops
@@ -674,7 +680,11 @@ impl UiBackend for MemoryBackend {
     }
 
     fn run_plugin_command(&self, _id: &PluginId, _command: &CommandId) -> Result<(), BackendError> {
-        Err(BackendError::Unsupported { feature: "plugins" })
+        Ok(())
+    }
+
+    fn take_plugin_notices(&self, _id: &PluginId) -> Vec<String> {
+        std::mem::take(&mut self.plugin_notices.lock().unwrap())
     }
 
     fn render_plugin_panel(&self, _id: &PluginId) -> Result<UiPanel, BackendError> {

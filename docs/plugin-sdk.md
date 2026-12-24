@@ -95,6 +95,10 @@ its argument parses as JSON, writes it to that same file (at most 1 MiB), and
 returns `0` on success. The file is the plugin's private storage; no
 capability is required because it lives in the plugin's own folder.
 
+`notice` shows a short status message in the workspace after the plugin
+command finishes. Notices are capped at 4 KiB each and 64 pending notices per
+plugin.
+
 A manifest declares the module entry and the capabilities it requests:
 
 ```toml

@@ -19,6 +19,8 @@
         (func (result (option string))))
       (export "save-data"
         (func (param "json" string) (result u32)))
+      (export "notice"
+        (func (param "message" string)))
     )
   )
   (import "painit:plugin/host@1.0.0" (instance $host (type $host-ty)))
@@ -63,12 +65,16 @@
   (alias export $host "save-data" (func $host-save))
   (core func $lower-save
     (canon lower (func $host-save) (memory $memory) string-encoding=utf8))
+  (alias export $host "notice" (func $host-notice))
+  (core func $lower-notice
+    (canon lower (func $host-notice) (memory $memory) string-encoding=utf8))
   (core instance $host-core
     (export "log" (func $lower-log))
     (export "register-command" (func $lower-register))
     (export "write-note" (func $lower-write))
     (export "load-data" (func $lower-load))
     (export "save-data" (func $lower-save))
+    (export "notice" (func $lower-notice))
   )
 
   (core module $guest
@@ -85,6 +91,8 @@
       (func $load-data (param i32)))
     (import "painit:plugin/host@1.0.0" "save-data"
       (func $save-data (param i32 i32) (result i32)))
+    (import "painit:plugin/host@1.0.0" "notice"
+      (func $notice (param i32 i32)))
 
     (data (i32.const 0) "ready")
     (data (i32.const 8) "greet")
@@ -100,6 +108,7 @@
     (data (i32.const 640) "spin")
     (data (i32.const 700) "{\"count\":1}")
     (data (i32.const 712) "data.md")
+    (data (i32.const 736) "data ready")
 
     (func (export "init") (result i32)
       (call $log (i32.const 1) (i32.const 0) (i32.const 5))
@@ -118,6 +127,7 @@
             (call $write-note
               (i32.const 712) (i32.const 7)
               (i32.load (i32.const 724)) (i32.load (i32.const 728))))))
+      (call $notice (i32.const 736) (i32.const 10))
       (i32.const 0)
     )
 

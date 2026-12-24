@@ -255,15 +255,23 @@ impl WorkspaceView {
                 let epoch = self.plugin_epoch;
                 let catalog_epoch = self.plugin_catalog_epoch;
                 let backend = Arc::clone(&self.backend);
+                let notices_backend = Arc::clone(&self.backend);
                 let task_plugin = plugin.clone();
+                let notices_plugin = plugin.clone();
                 let task_command = command.clone();
                 self.status = format!("Running {}…", command.as_str());
                 self.pending_focus = Some(self.note_focus_target());
                 let task = cx.background_spawn(async move {
-                    backend.run_plugin_command(&task_plugin, &task_command)
+                    let result = backend.run_plugin_command(&task_plugin, &task_command);
+                    let notices = if result.is_ok() {
+                        notices_backend.take_plugin_notices(&notices_plugin)
+                    } else {
+                        Vec::new()
+                    };
+                    (result, notices)
                 });
                 cx.spawn(async move |this, cx| {
-                    let result = task.await;
+                    let (result, notices) = task.await;
                     let _ = this.update(cx, |this, cx| {
                         if this.plugin_epoch != epoch || this.plugin_catalog_epoch != catalog_epoch
                         {
@@ -271,7 +279,11 @@ impl WorkspaceView {
                         }
                         match result {
                             Ok(()) => {
-                                this.status = format!("Ran {}", command.as_str());
+                                this.status = if notices.is_empty() {
+                                    format!("Ran {}", command.as_str())
+                                } else {
+                                    notices.join(" · ")
+                                };
                                 this.refresh_plugin_panels(PanelRefreshScope::Plugin(plugin), cx);
                             }
                             Err(error) => {

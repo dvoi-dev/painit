@@ -1264,6 +1264,14 @@ pub trait UiBackend: Send + Sync + 'static {
     /// Returns [`BackendError`] when the plugin is missing, disabled, or trapped.
     fn run_plugin_command(&self, id: &PluginId, command: &CommandId) -> Result<(), BackendError>;
 
+    /// Drains status notices emitted by an enabled Wasm plugin since the last
+    /// call.
+    ///
+    /// The default is empty so headless test backends need no plugin runtime.
+    fn take_plugin_notices(&self, _id: &PluginId) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Renders the declarative panel contributed by an enabled Wasm plugin.
     ///
     /// # Errors

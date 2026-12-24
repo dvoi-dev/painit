@@ -40,6 +40,10 @@ const MAX_PLUGIN_DIAGNOSTICS: usize = 256;
 const MAX_PLUGIN_DIAGNOSTIC_BYTES: usize = 4 * 1024;
 /// Maximum commands one plugin may register.
 const MAX_PLUGIN_COMMANDS: usize = 256;
+/// Maximum status notices retained from one plugin between drains.
+const MAX_PLUGIN_NOTICES: usize = 64;
+/// Maximum bytes retained for one status notice.
+const MAX_PLUGIN_NOTICE_BYTES: usize = 4 * 1024;
 /// Maximum notes a plugin may write into its sandbox view.
 const MAX_PLUGIN_NOTES: usize = 10_000;
 /// Maximum bytes accepted for one host-visible plugin string.
@@ -328,6 +332,7 @@ pub(crate) struct PluginState {
     commands: CommandRegistry,
     notes: BTreeMap<String, String>,
     data_path: Option<PathBuf>,
+    notices: Vec<String>,
     retained_bytes: usize,
     denied: Option<Capability>,
     diagnostics: Vec<String>,
@@ -347,6 +352,7 @@ impl std::fmt::Debug for PluginState {
             .field("commands", &self.commands)
             .field("notes", &self.notes)
             .field("data_path", &self.data_path)
+            .field("notices", &self.notices)
             .field("retained_bytes", &self.retained_bytes)
             .field("denied", &self.denied)
             .finish_non_exhaustive()
@@ -368,6 +374,7 @@ impl PluginState {
             commands: CommandRegistry::new(),
             notes: BTreeMap::new(),
             data_path,
+            notices: Vec::new(),
             retained_bytes: 0,
             denied: None,
             diagnostics: Vec::new(),
@@ -640,6 +647,24 @@ impl bindings::painit::plugin::host::Host for PluginState {
             }
         }
     }
+
+    fn notice(&mut self, message: String) {
+        if !self.take_host_op() {
+            return;
+        }
+        if message.is_empty() {
+            return;
+        }
+        if message.len() > MAX_PLUGIN_NOTICE_BYTES {
+            self.record_diagnostic("plugin notice exceeds the byte limit");
+            return;
+        }
+        if self.notices.len() >= MAX_PLUGIN_NOTICES {
+            self.record_diagnostic("plugin notice limit exceeded");
+            return;
+        }
+        self.notices.push(message);
+    }
 }
 
 /// One instantiated, sandboxed plugin.
@@ -797,6 +822,17 @@ impl WasmPlugin {
     #[must_use]
     pub fn diagnostics(&self) -> &[String] {
         &self.store.data().diagnostics
+    }
+
+    /// Returns status notices emitted by the plugin since the last drain.
+    #[must_use]
+    pub fn notices(&self) -> &[String] {
+        &self.store.data().notices
+    }
+
+    /// Drains status notices emitted by the plugin.
+    pub fn take_notices(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.store.data_mut().notices)
     }
 
     /// Calls the plugin's `init` export.
@@ -1203,8 +1239,9 @@ mod tests {
 
     use super::{
         MAX_PLUGIN_DIAGNOSTIC_BYTES, MAX_PLUGIN_MARKDOWN_BYTES, MAX_PLUGIN_NOTE_BYTES,
-        MAX_PLUGIN_PANEL_BYTES, MAX_PLUGIN_RETAINED_BYTES, MAX_PLUGIN_STRING_BYTES, PluginLimits,
-        PluginState, STATUS_DENIED, STATUS_INVALID, STATUS_OK, decode_panel, ensure_input_size,
+        MAX_PLUGIN_NOTICE_BYTES, MAX_PLUGIN_NOTICES, MAX_PLUGIN_PANEL_BYTES,
+        MAX_PLUGIN_RETAINED_BYTES, MAX_PLUGIN_STRING_BYTES, PluginLimits, PluginState,
+        STATUS_DENIED, STATUS_INVALID, STATUS_OK, decode_panel, ensure_input_size,
         ensure_output_size,
     };
     use crate::error::PluginHostError;
@@ -1371,6 +1408,40 @@ mod tests {
                 .iter()
                 .any(|diagnostic| diagnostic.contains("could not be saved"))
         );
+    }
+
+    #[test]
+    fn host_imports_collect_bounded_status_notices() {
+        use super::bindings::painit::plugin::host::Host as _;
+
+        let mut state = plugin_state(&[]);
+        state.notice(String::new());
+        state.notice("Saved sync token".into());
+        state.notice("x".repeat(MAX_PLUGIN_NOTICE_BYTES + 1));
+        for index in 0..MAX_PLUGIN_NOTICES {
+            state.notice(format!("notice {index}"));
+        }
+
+        assert_eq!(state.notices.len(), MAX_PLUGIN_NOTICES);
+        assert_eq!(
+            state.notices.first().map(String::as_str),
+            Some("Saved sync token")
+        );
+        assert!(
+            state
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.contains("notice exceeds"))
+        );
+        assert!(
+            state
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.contains("notice limit"))
+        );
+        let drained = std::mem::take(&mut state.notices);
+        assert_eq!(drained.len(), MAX_PLUGIN_NOTICES);
+        assert!(state.notices.is_empty());
     }
 
     #[test]

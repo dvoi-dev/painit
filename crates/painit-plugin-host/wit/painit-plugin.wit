@@ -31,6 +31,9 @@ interface host {
   /// Replace the plugin's own `data.json` with `json`, which must parse as
   /// JSON. Returns `0` on success.
   save-data: func(json: string) -> u32;
+
+  /// Show a short status notice in the host window.
+  notice: func(message: string);
 }
 
 world plugin {

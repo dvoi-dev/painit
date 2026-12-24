@@ -1050,6 +1050,19 @@ impl UiBackend for DesktopBackend {
         })
     }
 
+    fn take_plugin_notices(&self, id: &PluginId) -> Vec<String> {
+        let Ok(handle) = ({
+            let runtime = self.runtime();
+            Self::wasm_handle(&runtime, id)
+        }) else {
+            return Vec::new();
+        };
+        let Ok(mut plugin) = Self::lock_wasm(id, &handle) else {
+            return Vec::new();
+        };
+        plugin.take_notices()
+    }
+
     fn dispatch_plugin_event(&self, id: &PluginId, event: &UiEvent) -> Result<(), BackendError> {
         let handle = {
             let runtime = self.runtime();
