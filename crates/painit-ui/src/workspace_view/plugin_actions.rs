@@ -11,6 +11,7 @@ impl WorkspaceView {
                 self.plugin_panels.clear();
                 self.plugin_diagnostics.clear();
                 self.plugin_inputs.clear();
+                self.plugin_input_values.clear();
                 self.plugin_subscriptions.clear();
                 self.plugin_panel_epochs.clear();
                 self.plugin_epoch = self.plugin_epoch.wrapping_add(1);
@@ -65,6 +66,7 @@ impl WorkspaceView {
         prune_plugin_input_maps(
             &mut self.plugin_inputs,
             &mut self.plugin_subscriptions,
+            &mut self.plugin_input_values,
             plugin,
             &BTreeSet::new(),
         );
@@ -129,6 +131,7 @@ impl WorkspaceView {
                 prune_plugin_input_maps(
                     &mut self.plugin_inputs,
                     &mut self.plugin_subscriptions,
+                    &mut self.plugin_input_values,
                     &plugin,
                     &BTreeSet::new(),
                 );
@@ -154,15 +157,22 @@ impl WorkspaceView {
         prune_plugin_input_maps(
             &mut self.plugin_inputs,
             &mut self.plugin_subscriptions,
+            &mut self.plugin_input_values,
             plugin,
             &active_keys,
         );
         for (input_id, value, placeholder) in inputs {
             let key = format!("{}:{input_id}", plugin.as_str());
-            if self.plugin_inputs.contains_key(&key) {
+            if let Some(entity) = self.plugin_inputs.get(&key) {
+                let last_rendered = self.plugin_input_values.get(&key).map(String::as_str);
+                if plugin_input_value_changed(last_rendered, &value) {
+                    entity.update(cx, |area, cx| area.load_content(value.clone(), cx));
+                    self.plugin_input_values.insert(key, value);
+                }
                 continue;
             }
             let colors = single_line_input_colors(theme);
+            let initial_value = value.clone();
             let entity = cx.new(|cx| {
                 let mut area = TextArea::new(
                     cx,
@@ -190,6 +200,7 @@ impl WorkspaceView {
                 },
             );
             self.plugin_subscriptions.insert(key.clone(), subscription);
+            self.plugin_input_values.insert(key.clone(), initial_value);
             self.plugin_inputs.insert(key, entity);
         }
     }

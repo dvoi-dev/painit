@@ -60,17 +60,25 @@ pub(super) fn plugin_panel_epoch_matches(
     current_global == task_global && current_per_plugin == Some(task_per_plugin)
 }
 
-/// Removes stale input entities and subscriptions belonging to `plugin` that
-/// are no longer present in `active_keys`.
+/// Removes stale input entities, subscriptions, and rendered values belonging
+/// to `plugin` that are no longer present in `active_keys`.
 pub(super) fn prune_plugin_input_maps<V, S>(
     inputs: &mut BTreeMap<String, V>,
     subscriptions: &mut BTreeMap<String, S>,
+    rendered_values: &mut BTreeMap<String, String>,
     plugin: &PluginId,
     active_keys: &BTreeSet<String>,
 ) {
     let prefix = format!("{}:", plugin.as_str());
     inputs.retain(|key, _| !key.starts_with(&prefix) || active_keys.contains(key));
     subscriptions.retain(|key, _| !key.starts_with(&prefix) || active_keys.contains(key));
+    rendered_values.retain(|key, _| !key.starts_with(&prefix) || active_keys.contains(key));
+}
+
+/// Returns whether an existing plugin input should load `rendered` because the
+/// plugin now supplies a different value than it did on the previous render.
+pub(super) fn plugin_input_value_changed(last_rendered: Option<&str>, rendered: &str) -> bool {
+    last_rendered.is_none_or(|previous| previous != rendered)
 }
 
 /// Scores a fuzzy subsequence match with the shared `painit-core` matcher.

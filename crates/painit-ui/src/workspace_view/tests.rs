@@ -28,8 +28,8 @@ use super::{
     SidebarEdge, SuggestAcceptKind, VaultCacheKey, build_file_tree_rows,
     clamp_context_menu_position, clamp_sidebar_width, collect_preview_notes, core_command_for,
     external_kind, focus_target_for_view, has_markdown_extension, is_hidden_vault_path,
-    overlay_focus_target, plugin_panel_epoch_matches, prune_plugin_input_maps,
-    rank_command_entries, resized_sidebar_width, resolve_file_selection,
+    overlay_focus_target, plugin_input_value_changed, plugin_panel_epoch_matches,
+    prune_plugin_input_maps, rank_command_entries, resized_sidebar_width, resolve_file_selection,
     resolve_inline_folder_target, restore_workspace_node, status_statistics_labels,
     step_list_selection, workspace_node_value,
 };
@@ -535,17 +535,29 @@ fn plugin_epoch_and_input_pruning_reject_stale_renders_and_removed_inputs() {
         ("alpha:stale".to_owned(), 2_u8),
         ("beta:keep".to_owned(), 3_u8),
     ]);
+    let mut values = BTreeMap::from([
+        ("alpha:keep".to_owned(), "typed".to_owned()),
+        ("alpha:stale".to_owned(), "old".to_owned()),
+        ("beta:keep".to_owned(), "other".to_owned()),
+    ]);
     let active = BTreeSet::from(["alpha:keep".to_owned()]);
-    prune_plugin_input_maps(&mut inputs, &mut subs, &alpha, &active);
+    prune_plugin_input_maps(&mut inputs, &mut subs, &mut values, &alpha, &active);
 
     assert!(inputs.contains_key("alpha:keep"));
     assert!(!inputs.contains_key("alpha:stale"));
     assert!(inputs.contains_key("beta:keep"));
+    assert!(values.contains_key("alpha:keep"));
+    assert!(!values.contains_key("alpha:stale"));
     assert_eq!(subs.len(), 2);
 
-    prune_plugin_input_maps(&mut inputs, &mut subs, &beta, &BTreeSet::new());
+    prune_plugin_input_maps(&mut inputs, &mut subs, &mut values, &beta, &BTreeSet::new());
     assert!(!inputs.contains_key("beta:keep"));
     assert_eq!(inputs.len(), 1);
+    assert_eq!(values.len(), 1);
+
+    assert!(!plugin_input_value_changed(Some("keep"), "keep"));
+    assert!(plugin_input_value_changed(Some("keep"), ""));
+    assert!(plugin_input_value_changed(None, "initial"));
 }
 
 #[test]
