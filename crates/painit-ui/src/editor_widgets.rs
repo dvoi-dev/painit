@@ -405,8 +405,8 @@ impl Widget {
         let width = f32::from(width).max(1.0);
         let lines = self.source.split('\n').count().max(1);
         match self.kind {
-            WidgetKind::Mermaid => match crate::rich::mermaid::render(&self.source, theme) {
-                Ok(diagram) => {
+            WidgetKind::Mermaid => match crate::rich::mermaid::cached(&self.source, theme) {
+                Some(Ok(diagram)) => {
                     let natural = (diagram.width as f32).max(1.0);
                     let scale = if natural > width {
                         width / natural
@@ -417,7 +417,8 @@ impl Widget {
                         + px(crate::rich::mermaid::BOTTOM_GAP)
                         + px(WIDGET_MARGIN)
                 }
-                Err(_) => px(font_size * 1.5 * lines as f32) + px(WIDGET_MARGIN),
+                // Not laid out yet, or not a diagram.
+                _ => px(font_size * 1.5 * lines as f32) + px(WIDGET_MARGIN),
             },
             WidgetKind::Math => painit_rich::math::typeset_block(&self.source).map_or_else(
                 |_| px(font_size * 1.5 * lines as f32) + px(WIDGET_MARGIN),

@@ -26,6 +26,10 @@ use std::sync::OnceLock;
 
 use limu::scene::text::{Face, Measurer};
 
+/// How many measured runs are remembered before starting over: every label
+/// ever typed would otherwise stay.
+const MEMO_LIMIT: usize = 16_384;
+
 /// The faces a diagram's text is measured in, as font files. The host hands
 /// over the Inter it bundles; a face that is missing measures in the regular
 /// one.
@@ -144,7 +148,11 @@ impl Measurer for Shaper {
             return w * size;
         }
         let w = self.unit_width(s, f);
-        self.memo.borrow_mut().insert(key, w);
+        let mut memo = self.memo.borrow_mut();
+        if memo.len() >= MEMO_LIMIT {
+            memo.clear();
+        }
+        memo.insert(key, w);
         w * size
     }
 }

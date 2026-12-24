@@ -17,9 +17,10 @@
 //! browser sets an SVG `<text>` from its `text-anchor`.
 //!
 //! Every result is cached, a diagram that does not parse with its message:
-//! the views ask for the same diagram every frame. The cache is bounded, so
-//! first-time layout is the only work a frame does and no note can grow it
-//! without limit.
+//! the views ask for the same diagram every frame. The cache is bounded, the
+//! least recently used going first, so no note can grow it without limit. A
+//! view reads it with [`cached`] and lays out with [`render`] off the UI
+//! thread.
 //!
 //! # Differences from the reference implementation
 //!
@@ -41,7 +42,7 @@
 )]
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 mod fonts;
 
@@ -57,8 +58,12 @@ use crate::RichError;
 /// The size text is set at in a diagram with no size of its own: Pele's 16.
 pub const FONT_SIZE: f64 = 16.0;
 
-/// How many diagrams are kept laid out before the cache is cleared.
+/// How many diagrams are kept laid out.
 const CACHE_LIMIT: usize = 512;
+
+/// The granularity of the widths a diagram too wide for its note is laid out
+/// for, in CSS pixels.
+pub const WIDTH_STEP: f64 = 32.0;
 
 /// A colour, straight (not premultiplied) alpha.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -381,37 +386,107 @@ pub struct TextSpan {
 /// Lays out `source` for a note that gives it `max_width` pixels and draws
 /// it in `theme`. Cached on all three.
 ///
+/// A diagram whose own size fits is that layout whatever the width. A wider
+/// one is laid out for `max_width` rounded down to a multiple of
+/// [`WIDTH_STEP`], so dragging a divider does not lay it out at every pixel.
+/// The result may still be wider than asked; a painter shrinks it.
+///
+/// Layout can take long: a UI thread asks [`cached`] and calls this on a
+/// background one.
+///
 /// # Errors
 ///
 /// Returns [`RichError`] carrying Pele's message when the source is not a
 /// diagram or does not parse.
 pub fn render(source: &str, max_width: f64, theme: &Theme) -> Result {
-    // A width is a layout input only through which side of a breakpoint or a
-    // diagram's natural width it falls on; whole pixels are plenty.
-    let width = if max_width.is_finite() {
-        max_width.floor().max(1.0)
-    } else {
-        f64::INFINITY
-    };
-    let key: CacheKey = (source.to_owned(), width.to_bits(), theme.key());
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let hit = cache
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&key)
-        .cloned();
-    if let Some(hit) = hit {
+    let natural = layout(source, f64::INFINITY, theme);
+    match narrowed(&natural, max_width) {
+        Some(width) => layout(source, width, theme),
+        None => natural,
+    }
+}
+
+/// What [`render`] would return, if that needs no layout.
+#[must_use]
+pub fn cached(source: &str, max_width: f64, theme: &Theme) -> Option<Result> {
+    let natural = lookup(&key(source, f64::INFINITY, theme))?;
+    match narrowed(&natural, max_width) {
+        Some(width) => lookup(&key(source, width, theme)),
+        None => Some(natural),
+    }
+}
+
+/// The width a diagram has to be laid out again for, or `None` when its own
+/// layout serves.
+fn narrowed(natural: &Result, max_width: f64) -> Option<f64> {
+    let diagram = natural.as_ref().ok()?;
+    (diagram.width > max_width).then(|| (max_width / WIDTH_STEP).floor().max(1.0) * WIDTH_STEP)
+}
+
+fn key(source: &str, width: f64, theme: &Theme) -> CacheKey {
+    (source.to_owned(), width.to_bits(), theme.key())
+}
+
+fn layout(source: &str, width: f64, theme: &Theme) -> Result {
+    let key = key(source, width, theme);
+    if let Some(hit) = lookup(&key) {
         return hit;
     }
     let out = render_uncached(source, width, theme);
-    let mut map = cache
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if map.len() >= CACHE_LIMIT {
-        map.clear();
-    }
-    map.insert(key, out.clone());
+    lock_cache().insert(key, out.clone(), CACHE_LIMIT);
     out
+}
+
+fn lookup(key: &CacheKey) -> Option<Result> {
+    lock_cache().get(key)
+}
+
+fn lock_cache() -> MutexGuard<'static, Lru<CacheKey, Result>> {
+    static CACHE: OnceLock<Mutex<Lru<CacheKey, Result>>> = OnceLock::new();
+    CACHE
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A map that drops what was used longest ago once it is full.
+#[derive(Debug)]
+struct Lru<K, V> {
+    entries: HashMap<K, (u64, V)>,
+    clock: u64,
+}
+
+impl<K, V> Default for Lru<K, V> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            clock: 0,
+        }
+    }
+}
+
+impl<K: Clone + Eq + std::hash::Hash, V: Clone> Lru<K, V> {
+    fn get(&mut self, key: &K) -> Option<V> {
+        self.clock += 1;
+        let (used, value) = self.entries.get_mut(key)?;
+        *used = self.clock;
+        Some(value.clone())
+    }
+
+    fn insert(&mut self, key: K, value: V, limit: usize) {
+        if self.entries.len() >= limit && !self.entries.contains_key(&key) {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (used, _))| *used)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.clock += 1;
+        self.entries.insert(key, (self.clock, value));
+    }
 }
 
 /// A laid-out diagram or Pele's message.
@@ -421,8 +496,6 @@ pub type Result = std::result::Result<Arc<Diagram>, MermaidError>;
 pub type MermaidError = RichError;
 
 type CacheKey = (String, u64, Vec<u32>);
-
-static CACHE: OnceLock<Mutex<HashMap<CacheKey, Result>>> = OnceLock::new();
 
 fn render_uncached(source: &str, max_width: f64, theme: &Theme) -> Result {
     thread_local! {

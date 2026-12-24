@@ -45,6 +45,38 @@ fn a_result_is_cached_and_a_theme_repaints_without_moving_anything() {
 }
 
 #[test]
+fn a_new_width_lays_out_again_only_past_a_step() {
+    let t = Theme::light();
+    let src = "flowchart LR\n    Aaaaaaaaaaaaaaa --> Bbbbbbbbbbbbbbbbbbb --> Ccccccccccccccccc";
+    assert!(cached(src, 100.0, &t).is_none(), "nothing is laid out yet");
+    let natural = render(src, f64::INFINITY, &t).unwrap();
+    assert!(natural.width > 200.0, "{}", natural.width);
+    assert!(
+        Arc::ptr_eq(&natural, &render(src, natural.width + 500.0, &t).unwrap()),
+        "a width it fits needs no other layout"
+    );
+    assert!(Arc::ptr_eq(
+        &natural,
+        &cached(src, natural.width + 1.0, &t).unwrap().unwrap()
+    ));
+    assert!(cached(src, 5.0 * WIDTH_STEP, &t).is_none());
+    let narrow = render(src, 5.0 * WIDTH_STEP, &t).unwrap();
+    let dragged = cached(src, 6.0 * WIDTH_STEP - 1.0, &t).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&narrow, &dragged));
+}
+
+#[test]
+fn a_full_cache_drops_what_was_used_longest_ago() {
+    let mut lru = Lru::default();
+    lru.insert(1, 'a', 2);
+    lru.insert(2, 'b', 2);
+    assert_eq!(lru.get(&1), Some('a'));
+    lru.insert(3, 'c', 2);
+    assert_eq!(lru.get(&2), None);
+    assert_eq!((lru.get(&1), lru.get(&3)), (Some('a'), Some('c')));
+}
+
+#[test]
 fn every_text_run_is_anchored_and_coloured() {
     let d = render(
         "sequenceDiagram\n    Alice->>Bob: Hi\n    Note over Alice: x",

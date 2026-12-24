@@ -12,12 +12,11 @@
 //!
 //! # Bounded work
 //!
-//! Layout is synchronous here because GPUI asks an element for its size during
-//! layout: there is no placeholder to swap in while a background task runs.
-//! The work is bounded instead: every diagram, width and theme is cached in
-//! `painit-rich`, so a frame lays out only diagrams it has not seen and a
-//! note's whole set costs one pass. `render` is also public so a caller may
-//! warm the cache from `App::background_executor` while a note is parsed.
+//! Layout runs on GPUI's background executor, one job per diagram and theme
+//! at a time. Until it returns, the diagram's own layout is shown shrunk to
+//! fit, or a placeholder before there is one. `painit-rich` caches results
+//! and lays a diagram out again only when a narrower block passes a width
+//! step.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -28,17 +27,17 @@
 )]
 
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, FillOptions, FillRule, Font,
-    FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId,
-    ParentElement, PathBuilder, PathStyle, Pixels, Point, SharedString, Size, StrikethroughStyle,
-    Style, Styled, TextAlign, TextRun, UnderlineStyle, Window, div, point, px, size,
+    AnyElement, App, AppContext as _, AvailableSpace, Bounds, Element, ElementId, EntityId,
+    FillOptions, FillRule, Font, FontStyle, FontWeight, Global, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement, LayoutId, ParentElement, PathBuilder, PathStyle, Pixels,
+    Point, SharedString, Size, StrikethroughStyle, Style, Styled, TextAlign, TextRun,
+    UnderlineStyle, Window, div, point, px, size,
 };
-use painit_rich::mermaid::{
-    Anchor, Diagram, LineCap, LineJoin, MermaidError, Rgba, Segment, Shape,
-};
+use painit_rich::mermaid::{Anchor, Diagram, LineCap, LineJoin, Rgba, Segment, Shape};
 
 use crate::theme::{FONT_TEXT, Theme};
 
@@ -112,14 +111,76 @@ pub fn colors(theme: &Theme) -> painit_rich::mermaid::Theme {
     }
 }
 
-/// Lays a fence out for the whole note width, cached in `painit-rich`.
-///
-/// # Errors
-///
-/// Returns the engine's message when the fence is not a diagram or does not
-/// parse.
-pub fn render(source: &str, theme: &Theme) -> std::result::Result<Arc<Diagram>, MermaidError> {
-    painit_rich::mermaid::render(source, f64::INFINITY, &colors(theme))
+/// A fence's layout at its own size, if it has been done. Never lays out:
+/// the diagram's element does that in the background.
+#[must_use]
+pub fn cached(source: &str, theme: &Theme) -> Option<painit_rich::mermaid::Result> {
+    painit_rich::mermaid::cached(source, f64::INFINITY, &colors(theme))
+}
+
+/// Room kept for a diagram that has no layout yet, in pixels.
+const PLACEHOLDER_HEIGHT: f32 = 48.;
+
+/// The layouts running now, with the views to repaint when each returns.
+#[derive(Default)]
+struct PendingLayouts(HashMap<(Arc<str>, painit_rich::mermaid::Rgba), HashSet<EntityId>>);
+
+impl Global for PendingLayouts {}
+
+/// Lays `source` out for `width` in the background and then repaints `view`.
+/// While a layout of the diagram runs no other starts, so a divider being
+/// dragged asks for one width at a time.
+fn request_layout_for(
+    source: &Arc<str>,
+    colors: &Arc<painit_rich::mermaid::Theme>,
+    width: f64,
+    view: EntityId,
+    cx: &mut App,
+) {
+    // Themes that share a background share a job; the next paint asks again.
+    let key = (Arc::clone(source), colors.background);
+    let pending = &mut cx.default_global::<PendingLayouts>().0;
+    if let Some(views) = pending.get_mut(&key) {
+        views.insert(view);
+        return;
+    }
+    pending.insert(key.clone(), HashSet::from([view]));
+    let source = Arc::clone(source);
+    let colors = Arc::clone(colors);
+    cx.spawn(async move |cx| {
+        cx.background_spawn(async move {
+            // The result lands in the cache the next paint reads.
+            drop(painit_rich::mermaid::render(&source, width, &colors));
+        })
+        .await;
+        cx.update(|cx| {
+            let views = cx.default_global::<PendingLayouts>().0.remove(&key);
+            for view in views.into_iter().flatten() {
+                cx.notify(view);
+            }
+        });
+    })
+    .detach();
+}
+
+/// The layout to show in `width` now: the one made for it, else the
+/// diagram's own while that one is made, else none.
+fn available(
+    source: &Arc<str>,
+    colors: &Arc<painit_rich::mermaid::Theme>,
+    width: Option<f32>,
+    view: EntityId,
+    cx: &mut App,
+) -> Option<Arc<Diagram>> {
+    // No width, or the narrowest there is, is no width to lay out for.
+    let max = width
+        .filter(|width| *width > 0.)
+        .map_or(f64::INFINITY, f64::from);
+    if let Some(result) = painit_rich::mermaid::cached(source, max, colors) {
+        return result.ok();
+    }
+    request_layout_for(source, colors, max, view, cx);
+    painit_rich::mermaid::cached(source, f64::INFINITY, colors)?.ok()
 }
 
 /// The block a fence is drawn as: the diagram, or Pele's error message.
@@ -130,11 +191,11 @@ pub fn render(source: &str, theme: &Theme) -> std::result::Result<Arc<Diagram>, 
 #[must_use]
 pub fn block(source: &str, theme: &Theme, scale: f32) -> AnyElement {
     let colors = colors(theme);
-    // Layout fails or succeeds whatever the width: ask once at no limit to
-    // know which, and draw the error here, where it can be text.
-    match painit_rich::mermaid::render(source, f64::INFINITY, &colors) {
-        Err(error) => error_card(&error.message, theme, scale),
-        Ok(_) => div()
+    // Layout fails or succeeds whatever the width, so once it is known to
+    // have failed the error is drawn here, where it can be text.
+    match painit_rich::mermaid::cached(source, f64::INFINITY, &colors) {
+        Some(Err(error)) => error_card(&error.message, theme, scale),
+        _ => div()
             .w_full()
             .pb(px(BOTTOM_GAP))
             .child(
@@ -175,14 +236,13 @@ pub struct DiagramElement {
 }
 
 /// The size a diagram takes in `width`: its own, or scaled down to fit.
-fn fitted(source: &str, colors: &painit_rich::mermaid::Theme, width: Option<f32>) -> Size<Pixels> {
-    let max = width.map_or(f64::INFINITY, f64::from);
-    match painit_rich::mermaid::render(source, max, colors) {
-        Ok(diagram) => {
-            let k = fit_scale(&diagram, width);
+fn fitted(diagram: Option<&Diagram>, width: Option<f32>) -> Size<Pixels> {
+    match diagram {
+        Some(diagram) => {
+            let k = fit_scale(diagram, width);
             size(px(diagram.width as f32 * k), px(diagram.height as f32 * k))
         }
-        Err(_) => size(px(0.), px(0.)),
+        None => size(px(width.unwrap_or(0.)), px(PLACEHOLDER_HEIGHT)),
     }
 }
 
@@ -220,17 +280,16 @@ impl Element for DiagramElement {
         };
         let source = self.source.clone();
         let colors = self.colors.clone();
-        let id = window.request_measured_layout(style, move |known, available, _, _| {
-            let width = known
-                .width
-                .map(f32::from)
-                .or_else(|| match available.width {
-                    AvailableSpace::Definite(width) => Some(f32::from(width)),
-                    // Asked for its narrowest: nothing it could not shrink to.
-                    AvailableSpace::MinContent => Some(0.),
-                    AvailableSpace::MaxContent => None,
-                });
-            fitted(&source, &colors, width)
+        let view = window.current_view();
+        let id = window.request_measured_layout(style, move |known, space, _, cx| {
+            let width = known.width.map(f32::from).or_else(|| match space.width {
+                AvailableSpace::Definite(width) => Some(f32::from(width)),
+                // Asked for its narrowest: nothing it could not shrink to.
+                AvailableSpace::MinContent => Some(0.),
+                AvailableSpace::MaxContent => None,
+            });
+            let diagram = available(&source, &colors, width, view, cx);
+            fitted(diagram.as_deref(), width)
         });
         (id, ())
     }
@@ -258,18 +317,10 @@ impl Element for DiagramElement {
     ) {
         // Laid out for the width it was given; the bounds say what that came
         // to (a fitted diagram fills them).
-        let Ok(natural) = painit_rich::mermaid::render(&self.source, f64::INFINITY, &self.colors)
-        else {
-            return;
-        };
         let given = f32::from(bounds.size.width);
-        let diagram = if (natural.width as f32) > given + 0.5 {
-            match painit_rich::mermaid::render(&self.source, f64::from(given), &self.colors) {
-                Ok(diagram) => diagram,
-                Err(_) => return,
-            }
-        } else {
-            natural
+        let view = window.current_view();
+        let Some(diagram) = available(&self.source, &self.colors, Some(given), view, cx) else {
+            return;
         };
         let k = fit_scale(&diagram, Some(given));
         paint_diagram(&diagram, bounds.origin, k, window, cx);
@@ -453,7 +504,7 @@ fn is_dark(color: Rgba) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{block, colors, is_mermaid};
+    use super::{DiagramElement, block, cached, colors, is_mermaid};
     use crate::theme::Theme;
 
     #[test]
@@ -476,6 +527,39 @@ mod tests {
         // Pele's message is data, never a panic: the card is buildable here
         // without a window.
         let _ = block("notADiagram", &Theme::default(), 1.0);
+    }
+
+    #[gpui::test]
+    fn painting_a_diagram_lays_it_out_in_the_background(cx: &mut gpui::TestAppContext) {
+        use gpui::{IntoElement as _, ParentElement as _, Styled as _};
+
+        struct Note;
+        impl gpui::Render for Note {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                gpui::div().w(gpui::px(120.)).child(
+                    DiagramElement {
+                        source: std::sync::Arc::from(SOURCE),
+                        colors: std::sync::Arc::new(colors(&Theme::default())),
+                    }
+                    .into_any_element(),
+                )
+            }
+        }
+        const SOURCE: &str = "flowchart LR\n    Layout --> InTheBackground --> ThenPainted";
+
+        assert!(cached(SOURCE, &Theme::default()).is_none());
+        // Building the block does not lay it out either.
+        let _ = block(SOURCE, &Theme::default(), 1.0);
+        assert!(cached(SOURCE, &Theme::default()).is_none());
+        let (_view, cx) = cx.add_window_view(|_, _| Note);
+        cx.run_until_parked();
+        assert!(cached(SOURCE, &Theme::default()).is_some_and(|result| result.is_ok()));
+        let narrow = painit_rich::mermaid::cached(SOURCE, 120.0, &colors(&Theme::default()));
+        assert!(narrow.is_some(), "and for the width it was given");
     }
 
     #[test]
