@@ -77,11 +77,11 @@ impl WorkspaceView {
         };
         let mut target = None;
         for attempt in 1..=1000 {
-            let name = if attempt == 1 {
+            let name = self.new_note_path(&if attempt == 1 {
                 format!("{title}.md")
             } else {
                 format!("{title} {attempt}.md")
-            };
+            });
             let Ok(path) = NotePath::parse(&name) else {
                 continue;
             };

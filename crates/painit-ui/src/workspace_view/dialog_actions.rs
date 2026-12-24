@@ -28,7 +28,7 @@ impl WorkspaceView {
             return;
         }
         let initial = match &mode {
-            DialogMode::NewNote => "Untitled.md".to_owned(),
+            DialogMode::NewNote => self.new_note_path("Untitled.md"),
             DialogMode::NewNoteIn(dir) => {
                 if dir.is_empty() {
                     "Untitled.md".to_owned()

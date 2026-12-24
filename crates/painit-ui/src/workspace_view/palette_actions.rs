@@ -248,6 +248,23 @@ impl WorkspaceView {
             self.open_note(note, cx);
             return;
         }
+        // Only a note about to be created moves to the configured location.
+        let path = match NotePath::parse(&self.new_note_path(path.as_str())) {
+            Ok(path) => path,
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        if self
+            .session
+            .index()
+            .is_some_and(|index| index.contains_path(&path))
+        {
+            self.open_note(NoteId::from_path(&path), cx);
+            return;
+        }
         self.create_note(path, cx);
     }
 

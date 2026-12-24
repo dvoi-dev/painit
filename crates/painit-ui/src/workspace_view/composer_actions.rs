@@ -175,8 +175,8 @@ impl WorkspaceView {
     }
 
     /// Resolves a typed name to the note it names exactly, or to a new note
-    /// path next to the source note. Fuzzy matches count only when the user
-    /// picks one from the list.
+    /// path in the configured location, else next to the source note. Fuzzy
+    /// matches count only when the user picks one from the list.
     fn composer_target(&self, source: &NoteId, query: &str) -> Result<NotePath, String> {
         if let Some(index) = self.session.index() {
             let candidate = if has_markdown_extension(query) {
@@ -206,10 +206,14 @@ impl WorkspaceView {
         } else {
             format!("{query}.md")
         };
-        let candidate = source_path.parent().map_or_else(
-            || file_name.clone(),
-            |parent| format!("{parent}/{file_name}"),
-        );
+        let folder = self
+            .configured_new_note_folder()
+            .unwrap_or_else(|| source_path.parent().unwrap_or_default().to_owned());
+        let candidate = if folder.is_empty() {
+            file_name
+        } else {
+            format!("{folder}/{file_name}")
+        };
         NotePath::parse(&candidate).map_err(|error| error.to_string())
     }
 

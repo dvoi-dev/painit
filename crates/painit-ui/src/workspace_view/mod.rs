@@ -928,6 +928,7 @@ pub(crate) struct EditorOptions {
     pub(super) live_preview: bool,
     pub(super) folds: crate::editor_fold::FoldOptions,
     pub(super) auto_convert_html: bool,
+    pub(super) smart_lists: painit_core::text::SmartLists,
     pub(crate) reading: crate::preview::ReadingOptions,
 }
 
@@ -941,6 +942,7 @@ impl Default for EditorOptions {
             live_preview: false,
             folds: crate::editor_fold::FoldOptions::default(),
             auto_convert_html: true,
+            smart_lists: painit_core::text::SmartLists::Enabled,
             reading: crate::preview::ReadingOptions::default(),
         }
     }
@@ -961,6 +963,11 @@ impl EditorOptions {
             live_preview: crate::editor_preview::EditorChrome::live_preview(app),
             folds: crate::editor_fold::FoldOptions::from_app(app),
             auto_convert_html: app.auto_convert_html.unwrap_or(true),
+            smart_lists: if app.smart_indent_list.unwrap_or(true) {
+                painit_core::text::SmartLists::Enabled
+            } else {
+                painit_core::text::SmartLists::Disabled
+            },
             reading: crate::preview::ReadingOptions::from_app(app),
         }
     }
@@ -974,6 +981,7 @@ impl EditorOptions {
         area.set_live_preview(self.live_preview, cx);
         area.set_fold_options(self.folds, cx);
         area.set_auto_convert_html(self.auto_convert_html, cx);
+        area.set_smart_lists(self.smart_lists);
     }
 }
 

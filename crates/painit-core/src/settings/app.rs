@@ -318,6 +318,21 @@ impl AppConfig {
         self.new_file_folder_path = Some(folder_value(value));
     }
 
+    /// The folder a new note goes in (empty for the vault root), or `None`
+    /// when no location is configured. `current_file` is the path of the file
+    /// being viewed, for the "same folder" location.
+    #[must_use]
+    pub fn new_note_folder<'a>(&'a self, current_file: Option<&'a str>) -> Option<&'a str> {
+        let folder = match self.new_file_location.as_deref()? {
+            "current" => current_file
+                .and_then(|path| path.rsplit_once('/'))
+                .map_or("", |(parent, _)| parent),
+            "folder" => self.new_file_folder_path.as_deref().unwrap_or_default(),
+            _ => "",
+        };
+        Some(folder)
+    }
+
     /// Sets the attachment folder from a settings field, like
     /// [`Self::set_new_file_folder_path`].
     pub fn set_attachment_folder_path(&mut self, value: &str) {
@@ -456,6 +471,26 @@ fn folder_value(value: &str) -> String {
         String::new()
     } else {
         value.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod new_note_tests {
+    use super::AppConfig;
+
+    #[test]
+    fn new_notes_go_to_the_configured_folder() {
+        let mut config = AppConfig::default();
+        assert_eq!(config.new_note_folder(Some("a/b.md")), None);
+        config.new_file_location = Some("current".to_owned());
+        assert_eq!(config.new_note_folder(Some("a/c/b.md")), Some("a/c"));
+        assert_eq!(config.new_note_folder(Some("b.md")), Some(""));
+        assert_eq!(config.new_note_folder(None), Some(""));
+        config.new_file_location = Some("folder".to_owned());
+        config.set_new_file_folder_path("Inbox");
+        assert_eq!(config.new_note_folder(Some("a/b.md")), Some("Inbox"));
+        config.new_file_location = Some("root".to_owned());
+        assert_eq!(config.new_note_folder(Some("a/b.md")), Some(""));
     }
 }
 

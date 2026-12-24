@@ -783,7 +783,7 @@ impl WorkspaceView {
         } else {
             format!("{target}.md")
         };
-        match NotePath::parse(&candidate) {
+        match NotePath::parse(&self.new_note_path(&candidate)) {
             Ok(path) => self.create_note(path, cx),
             Err(error) => {
                 self.status = error.to_string();

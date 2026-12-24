@@ -327,6 +327,32 @@ impl WorkspaceView {
         NotePath::parse(&candidate).map_err(|error| error.to_string())
     }
 
+    /// Where a new note named `name` goes. A name that already says its
+    /// folder is kept; a bare one goes to the configured location.
+    pub(super) fn new_note_path(&self, name: &str) -> String {
+        if name.contains('/') {
+            return name.to_owned();
+        }
+        match self.configured_new_note_folder() {
+            Some(folder) if !folder.is_empty() => format!("{folder}/{name}"),
+            _ => name.to_owned(),
+        }
+    }
+
+    /// The configured folder for new notes, `None` when none is configured.
+    pub(super) fn configured_new_note_folder(&self) -> Option<String> {
+        let current = self
+            .session
+            .active_note()
+            .filter(|note| !is_graph_view_note(note))
+            .map(NoteId::as_str);
+        self.session
+            .vault_settings()?
+            .app
+            .new_note_folder(current)
+            .map(|folder| folder.trim_matches('/').to_owned())
+    }
+
     /// Returns the note template's expansion, empty when there is none to read,
     /// or the reason it cannot be expanded.
     pub(super) fn expand_template(

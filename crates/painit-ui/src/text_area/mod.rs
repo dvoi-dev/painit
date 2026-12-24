@@ -546,6 +546,8 @@ pub struct TextArea {
     clipboard_reader: Option<Arc<dyn Fn() -> crate::backend::NativeClipboard + Send + Sync>>,
     /// Whether pasted HTML is converted to Markdown (`autoConvertHtml`).
     auto_convert_html: bool,
+    /// Whether Enter and Tab apply list rules (`smartIndentList`).
+    smart_lists: painit_core::text::SmartLists,
 }
 
 impl std::fmt::Debug for TextArea {
@@ -612,6 +614,7 @@ impl TextArea {
             embed_source: None,
             clipboard_reader: None,
             auto_convert_html: true,
+            smart_lists: painit_core::text::SmartLists::Enabled,
         }
     }
 
@@ -834,6 +837,11 @@ impl TextArea {
         reader: Arc<dyn Fn() -> crate::backend::NativeClipboard + Send + Sync>,
     ) {
         self.clipboard_reader = Some(reader);
+    }
+
+    /// Sets whether Enter and Tab apply Markdown list and quote rules.
+    pub const fn set_smart_lists(&mut self, smart_lists: painit_core::text::SmartLists) {
+        self.smart_lists = smart_lists;
     }
 
     /// Whether pasted rich HTML is converted to Markdown (`autoConvertHtml`).
@@ -1725,10 +1733,7 @@ impl TextArea {
             return;
         }
         let (_, tab_size) = self.tab_settings();
-        let changed = self
-            .buffer
-            .core
-            .newline(tab_size, painit_core::text::SmartLists::Enabled);
+        let changed = self.buffer.core.newline(tab_size, self.smart_lists);
         self.after_core_edit(changed.into(), cx);
     }
 
@@ -1740,16 +1745,13 @@ impl TextArea {
     ) {
         let (style, tab_size) = self.tab_settings();
         let changed = match direction {
-            painit_core::text::IndentDirection::Indent => self.buffer.core.indent_with_unit(
-                &self.indent,
-                style,
-                tab_size,
-                painit_core::text::SmartLists::Enabled,
-            ),
-            painit_core::text::IndentDirection::Outdent => {
+            painit_core::text::IndentDirection::Indent => {
                 self.buffer
                     .core
-                    .outdent(style, tab_size, painit_core::text::SmartLists::Enabled)
+                    .indent_with_unit(&self.indent, style, tab_size, self.smart_lists)
+            }
+            painit_core::text::IndentDirection::Outdent => {
+                self.buffer.core.outdent(style, tab_size, self.smart_lists)
             }
         };
         self.after_core_edit(changed.into(), cx);

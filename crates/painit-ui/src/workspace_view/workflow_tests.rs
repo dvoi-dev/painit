@@ -179,3 +179,43 @@ fn a_recording_is_kept_when_its_note_is_gone(cx: &mut gpui::TestAppContext) {
         assert_eq!(view.status, format!("Saved recording at {path}"));
     });
 }
+
+#[gpui::test]
+fn new_notes_use_the_configured_location(cx: &mut gpui::TestAppContext) {
+    let mut settings = VaultSettings::default();
+    settings.app.new_file_location = Some("folder".to_owned());
+    settings.app.set_new_file_folder_path("Inbox");
+    let notes = [("work/a.md", "# A\n"), ("root.md", "# Root\n")];
+    let (memory, view) = workspace(cx, &notes, settings);
+    view.update(cx, |view, cx| {
+        view.open_dialog(DialogMode::NewNote, cx);
+        assert_eq!(view.dialog_input.read(cx).content(), "Inbox/Untitled.md");
+        view.overlay = Overlay::None;
+        view.create_link_note("Linked".to_owned(), cx);
+        view.create_link_note("work/Placed".to_owned(), cx);
+        view.create_switcher_note("Switched", cx);
+        // An existing note is opened, not copied into the folder.
+        view.create_switcher_note("root", cx);
+    });
+    assert!(memory.note("Inbox/Linked.md").is_some());
+    assert!(memory.note("work/Placed.md").is_some());
+    assert!(memory.note("Inbox/Switched.md").is_some());
+    assert!(memory.note("Inbox/root.md").is_none());
+}
+
+#[gpui::test]
+fn smart_list_indent_follows_the_setting(cx: &mut gpui::TestAppContext) {
+    for (enabled, expected) in [(true, "- a\n- "), (false, "- a\n")] {
+        let mut settings = VaultSettings::default();
+        settings.app.smart_indent_list = Some(enabled);
+        let (_memory, view) = workspace(cx, &[("a.md", "- a")], settings);
+        view.update(cx, |view, cx| {
+            view.apply_vault_settings(cx);
+            view.editor.update(cx, |editor, cx| {
+                editor.set_selection(3, 3, cx);
+                editor.insert_smart_newline(cx);
+                assert_eq!(editor.content(), expected);
+            });
+        });
+    }
+}
