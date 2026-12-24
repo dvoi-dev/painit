@@ -1,5 +1,22 @@
 use super::*;
 
+/// Vault-relative paths touched by a watcher batch.
+fn changed_vault_paths(changes: &[VaultChange]) -> Vec<String> {
+    let mut paths = Vec::new();
+    for change in changes {
+        match change {
+            VaultChange::Created { path }
+            | VaultChange::Modified { path }
+            | VaultChange::Removed { path } => paths.push(path.as_str().to_owned()),
+            VaultChange::Renamed { from, to } => {
+                paths.push(from.as_str().to_owned());
+                paths.push(to.as_str().to_owned());
+            }
+        }
+    }
+    paths
+}
+
 impl WorkspaceView {
     /// Answers structured CLI and MCP queries against the live session.
     pub(crate) fn drain_agent_requests(&mut self, queue: &crate::agent::AgentQueue) -> usize {
@@ -623,7 +640,9 @@ impl WorkspaceView {
         for diagnostic in batch.errors {
             self.record_watcher_diagnostic(diagnostic);
         }
+        let changed_paths = changed_vault_paths(&batch.changes);
         let update = self.session.apply_external_changes(batch.changes);
+        self.invalidate_canvas_previews(&changed_paths, cx);
         if update.is_empty() {
             if had_errors {
                 self.status = "Vault watcher reported an issue".to_owned();
@@ -726,6 +745,34 @@ impl WorkspaceView {
         self.last_flushed_cache_key = Some(key);
     }
 
+    /// Drops file-card previews that read any of `changed` vault paths.
+    pub(super) fn invalidate_canvas_previews(
+        &mut self,
+        changed: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        if changed.is_empty() || self.canvas_views.is_empty() {
+            return;
+        }
+        let views: Vec<_> = self.canvas_views.values().cloned().collect();
+        for view in views {
+            view.update(cx, |view, cx| {
+                view.invalidate_referenced_previews(changed, cx);
+            });
+        }
+    }
+
+    /// Drops every file-card preview after changes whose paths are unknown.
+    pub(super) fn invalidate_all_canvas_previews(&mut self, cx: &mut Context<Self>) {
+        if self.canvas_views.is_empty() {
+            return;
+        }
+        let views: Vec<_> = self.canvas_views.values().cloned().collect();
+        for view in views {
+            view.update(cx, crate::canvas_view::CanvasView::invalidate_all_previews);
+        }
+    }
+
     pub(super) fn request_resync(&mut self, cx: &mut Context<Self>) {
         if self.resync_state == ResyncState::Running {
             self.resync_state = ResyncState::PendingFollowup;
@@ -761,6 +808,7 @@ impl WorkspaceView {
         match result {
             Ok(snapshot) => match self.session.apply_resync_snapshot(snapshot) {
                 Ok(update) => {
+                    self.invalidate_all_canvas_previews(cx);
                     for diagnostic in update.diagnostics {
                         self.record_watcher_diagnostic(diagnostic);
                     }

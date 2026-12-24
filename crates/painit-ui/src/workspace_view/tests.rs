@@ -2965,6 +2965,75 @@ fn undo_history_survives_the_watcher_echo_of_a_save(cx: &mut gpui::TestAppContex
     });
 }
 
+#[gpui::test]
+fn canvas_previews_drop_when_a_referenced_note_saves_or_changes_on_disk(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::backend::VaultSettings;
+    use crate::session::test_support::session_at;
+    use gpui::AppContext as _;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("Note.md"), "one\n").expect("note");
+    std::fs::write(
+        dir.path().join("Board.canvas"),
+        r#"{"nodes":[{"id":"a","type":"file","file":"Note.md","x":0,"y":0,"width":200,"height":100}],"edges":[]}"#,
+    )
+    .expect("canvas");
+    let (memory, session) = session_at(
+        dir.path().to_path_buf(),
+        &[("Note.md", "one\n")],
+        VaultSettings::default(),
+    );
+    memory.disable_watcher();
+    let backend: std::sync::Arc<dyn crate::backend::UiBackend> = memory.clone();
+    let view = cx.new(|cx| {
+        let mut view = super::WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view
+    });
+    view.update(cx, |view, cx| view.open_external("Board.canvas".into(), cx));
+    let canvas_note = NoteId::new("Board.canvas").expect("canvas note");
+    let canvas = view.read_with(cx, |view, _| {
+        view.canvas_views
+            .get(&canvas_note)
+            .cloned()
+            .expect("canvas view")
+    });
+    canvas.update(cx, |canvas, cx| canvas.load_visible_previews_for_test(cx));
+    cx.run_until_parked();
+    assert_eq!(canvas.read_with(cx, |canvas, _| canvas.preview_count()), 1);
+
+    let note = NoteId::new("Note.md").expect("note id");
+    view.update(cx, |view, cx| {
+        view.session.set_note_content(&note, "two\n".to_owned());
+        assert!(view.save_note_draft(&note, super::autosave::SaveTrigger::Requested, cx));
+    });
+    assert_eq!(
+        canvas.read_with(cx, |canvas, _| canvas.preview_count()),
+        0,
+        "saving a referenced note drops the canvas preview"
+    );
+    canvas.update(cx, |canvas, cx| canvas.load_visible_previews_for_test(cx));
+    cx.run_until_parked();
+    assert_eq!(canvas.read_with(cx, |canvas, _| canvas.preview_count()), 1);
+
+    let batch = painit_core::VaultChangeBatch {
+        changes: vec![painit_core::VaultChange::Modified {
+            path: NotePath::parse("Note.md").expect("path"),
+        }],
+        ..painit_core::VaultChangeBatch::default()
+    };
+    view.update(cx, |view, cx| view.handle_change_batch(batch, cx));
+    assert_eq!(
+        canvas.read_with(cx, |canvas, _| canvas.preview_count()),
+        0,
+        "a watcher change to a referenced note drops the canvas preview"
+    );
+}
+
 /// What changes before the watcher runs is only found by reading the vault, so
 /// the vault has to be read afterwards.
 #[gpui::test]

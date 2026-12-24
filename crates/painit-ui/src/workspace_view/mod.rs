@@ -26,7 +26,7 @@ use painit_core::suggest::{
 use painit_core::{
     Backlink, CaseSensitivity, CommandId, DeclarativeUiNode, FloatingWindowState, FullTextQuery,
     NoteId, NotePath, Pane, PaneId, PaneNode, PluginId, ResyncRequirement, SearchField,
-    SearchResult, SplitAxis, SwitcherKind, Tab, TabDirection, TabId, UiEvent, UiPanel,
+    SearchResult, SplitAxis, SwitcherKind, Tab, TabDirection, TabId, UiEvent, UiPanel, VaultChange,
     VaultChangeBatch, VaultWindowState, ViewMode, WindowGeometry, Workspace,
     switcher_create_target,
 };

@@ -10,11 +10,16 @@ impl CanvasView {
         window.insert_hitbox(bounds, HitboxBehavior::Normal)
     }
 
-    pub(super) fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    pub(super) fn paint(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let theme = self.theme;
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             self.paint_grid(window, theme);
-            self.refresh_previews();
+            self.refresh_previews(cx);
             if self.error.is_none() {
                 self.paint_groups(window, theme, cx);
                 self.paint_edges(window, theme, cx);
@@ -26,7 +31,9 @@ impl CanvasView {
         });
     }
 
-    pub(super) fn refresh_previews(&mut self) {
+    /// Starts background loads for the visible file cards whose preview is
+    /// missing. A key already in flight is not requested again.
+    pub(super) fn refresh_previews(&mut self, cx: &mut Context<Self>) {
         let visible = self.viewport.visible(self.size());
         let requests: Vec<(String, String, Option<String>)> =
             visible_nodes(&self.scene.canvas, &visible)
@@ -38,15 +45,50 @@ impl CanvasView {
                     Some((preview_key(node), file, node.subpath.clone()))
                 })
                 .collect();
+        if requests.is_empty() {
+            return;
+        }
+        let root = self.files.root().to_path_buf();
         for (key, file, subpath) in requests {
-            if self.previews.contains_key(&key) {
+            if self.previews.contains_key(&key) || self.preview_in_flight.contains_key(&key) {
                 continue;
             }
-            self.previews.insert(
-                key,
-                load_preview(self.files.root(), &file, subpath.as_deref()),
-            );
+            self.preview_request = self.preview_request.wrapping_add(1);
+            let request = self.preview_request;
+            let _pending = self.preview_in_flight.insert(key.clone(), request);
+            let load_root = root.clone();
+            let task =
+                cx.background_spawn(
+                    async move { load_preview(&load_root, &file, subpath.as_deref()) },
+                );
+            let load_key = key.clone();
+            cx.spawn(async move |this, cx| {
+                let preview = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.preview_in_flight.get(&load_key) != Some(&request) {
+                        return;
+                    }
+                    let _removed = this.preview_in_flight.remove(&load_key);
+                    let _inserted = this.previews.insert(load_key, preview);
+                    cx.notify();
+                });
+            })
+            .detach();
         }
+    }
+
+    /// The lines a file card draws: its loaded preview, or the file name
+    /// placeholder while the background load finishes.
+    pub(super) fn preview_lines(&self, node: &Node) -> Vec<String> {
+        self.previews.get(&preview_key(node)).map_or_else(
+            || {
+                vec![node.file.as_deref().map_or_else(
+                    || "Empty file card".to_owned(),
+                    |file| file.rsplit('/').next().unwrap_or(file).to_owned(),
+                )]
+            },
+            |preview| preview.lines.clone(),
+        )
     }
 
     pub(super) fn paint_grid(&self, window: &mut Window, theme: Theme) {
@@ -411,15 +453,7 @@ impl CanvasView {
                     ((f64::from(f32::from(max_width)) / f64::from(f32::from(font)) * 1.7) as usize)
                         .max(8),
                 ),
-                NodeType::File => self.previews.get(&preview_key(node)).map_or_else(
-                    || {
-                        vec![node.file.as_deref().map_or_else(
-                            || "Empty file card".to_owned(),
-                            |file| file.rsplit('/').next().unwrap_or(file).to_owned(),
-                        )]
-                    },
-                    |preview| preview.lines.clone(),
-                ),
+                NodeType::File => self.preview_lines(node),
                 NodeType::Link => vec![
                     node.url
                         .as_deref()

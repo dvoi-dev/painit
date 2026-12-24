@@ -527,6 +527,7 @@ impl WorkspaceView {
                 }
                 self.set_note_tabs_dirty(note, TabDirty::Clean);
                 self.track_external_dirty(note, TabDirty::Clean);
+                self.invalidate_canvas_previews(&[note.as_str().to_owned()], cx);
                 self.status = "Saved".to_owned();
                 true
             }

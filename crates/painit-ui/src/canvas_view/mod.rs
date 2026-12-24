@@ -215,6 +215,10 @@ pub struct CanvasView {
     guides: Vec<canvas_options::Guide>,
     label_hits: Vec<(String, Bounds<Pixels>)>,
     previews: HashMap<String, Preview>,
+    /// Preview keys whose background load has not completed yet, with the
+    /// request that must still be current for its result to be kept.
+    preview_in_flight: HashMap<String, u64>,
+    preview_request: u64,
     /// The vault's `.painit/canvas.json` settings.
     config: CanvasConfig,
     store: CanvasStore,
@@ -280,6 +284,41 @@ fn preview_key(node: &Node) -> String {
     )
 }
 
+/// The vault file a preview key reads, without its subpath.
+fn preview_file(key: &str) -> &str {
+    key.split_once('\u{1}').map_or(key, |(file, _)| file)
+}
+
+/// Normalizes a vault path for preview invalidation matching.
+fn normalized_preview_path(root: &Path, value: &str) -> String {
+    let normalized = value.replace('\\', "/");
+    let path = Path::new(&normalized);
+    let relative = path.strip_prefix(root).unwrap_or(path);
+    let mut relative = relative.to_string_lossy().replace('\\', "/");
+    while let Some(rest) = relative.strip_prefix("./") {
+        relative = rest.to_owned();
+    }
+    relative
+}
+
+/// Whether a changed vault path refers to the file a preview key reads.
+fn preview_matches_change(root: &Path, file: &str, changed: &str) -> bool {
+    let file = normalized_preview_path(root, file);
+    let (changed, directory) = if let Some(prefix) = changed.strip_suffix(['/', '\\']) {
+        (normalized_preview_path(root, prefix), true)
+    } else {
+        (normalized_preview_path(root, changed), false)
+    };
+    if directory {
+        file == changed
+            || file
+                .strip_prefix(&changed)
+                .is_some_and(|rest| rest.starts_with('/'))
+    } else {
+        file == changed
+    }
+}
+
 /// The largest file a card shows a preview of. The preview is a few lines.
 const MAX_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -339,6 +378,60 @@ fn load_preview(root: &Path, file: &str, subpath: Option<&str>) -> Preview {
     Preview {
         lines,
         minimap: None,
+    }
+}
+
+impl CanvasView {
+    /// Drops cached previews and in-flight loads for every file card.
+    fn clear_previews(&mut self) {
+        self.previews.clear();
+        self.preview_in_flight.clear();
+    }
+
+    /// Drops previews of any file card that reads one of `changed` vault paths.
+    pub(crate) fn invalidate_referenced_previews(
+        &mut self,
+        changed: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        if changed.is_empty() || (self.previews.is_empty() && self.preview_in_flight.is_empty()) {
+            return;
+        }
+        let root = self.files.root();
+        let matches = |key: &str| {
+            let file = preview_file(key);
+            changed
+                .iter()
+                .any(|path| preview_matches_change(root, file, path))
+        };
+        let before = self.previews.len() + self.preview_in_flight.len();
+        self.previews.retain(|key, _| !matches(key));
+        self.preview_in_flight.retain(|key, _| !matches(key));
+        if self.previews.len() + self.preview_in_flight.len() != before {
+            cx.notify();
+        }
+    }
+
+    /// Drops every preview after a change whose affected paths are unknown.
+    pub(crate) fn invalidate_all_previews(&mut self, cx: &mut Context<Self>) {
+        if self.previews.is_empty() && self.preview_in_flight.is_empty() {
+            return;
+        }
+        self.clear_previews();
+        cx.notify();
+    }
+
+    /// Sizes the view to show every card and starts its preview loads.
+    #[cfg(test)]
+    pub(crate) fn load_visible_previews_for_test(&mut self, cx: &mut Context<Self>) {
+        self.bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0)));
+        self.fit_all();
+        self.refresh_previews(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_count(&self) -> usize {
+        self.previews.len()
     }
 }
 

@@ -659,6 +659,9 @@ impl WorkspaceView {
         if open_elsewhere {
             self.sync_workspace_windows_from_session(cx);
         }
+        if saved {
+            self.invalidate_canvas_previews(&[note.as_str().to_owned()], cx);
+        }
         saved
     }
 
@@ -708,6 +711,9 @@ impl WorkspaceView {
                 false
             }
         };
+        if saved {
+            self.invalidate_canvas_previews(&[note.as_str().to_owned()], cx);
+        }
         self.sync_workspace_windows_from_session(cx);
         saved
     }
@@ -972,6 +978,10 @@ impl WorkspaceView {
         match self.session.rename_note(note, path) {
             Ok(new_id) => {
                 self.preview_cache.remove(note);
+                self.invalidate_canvas_previews(
+                    &[note.as_str().to_owned(), new_id.as_str().to_owned()],
+                    cx,
+                );
                 self.rename_graph_current_note(note, &new_id, cx);
                 if self.loaded_note.as_ref() == Some(note) {
                     self.loaded_note = Some(new_id.clone());
@@ -1060,6 +1070,7 @@ impl WorkspaceView {
             Ok(path) => {
                 self.note_histories.remove(note);
                 self.preview_cache.remove(note);
+                self.invalidate_canvas_previews(&[path.as_str().to_owned()], cx);
                 self.remove_graph_current(note, cx);
                 if self.loaded_note.as_ref() == Some(note) {
                     self.loaded_note = None;
@@ -1091,6 +1102,7 @@ impl WorkspaceView {
         let prefix = format!("{normalized}/");
         match self.session.delete_folder(normalized) {
             Ok(_removed) => {
+                self.invalidate_canvas_previews(&[format!("{normalized}/")], cx);
                 self.created_folders
                     .retain(|entry| entry != normalized && !entry.starts_with(&prefix));
                 self.expanded_folders
@@ -1145,6 +1157,7 @@ impl WorkspaceView {
         let to_prefix = format!("{to_norm}/");
         match self.session.rename_folder(from_norm, to_norm) {
             Ok(_moved) => {
+                self.invalidate_canvas_previews(&[from_prefix.clone(), to_prefix.clone()], cx);
                 self.expanded_folders = self
                     .expanded_folders
                     .iter()

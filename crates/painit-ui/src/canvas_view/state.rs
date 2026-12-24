@@ -74,6 +74,8 @@ impl CanvasView {
             guides: Vec::new(),
             label_hits: Vec::new(),
             previews: HashMap::new(),
+            preview_in_flight: HashMap::new(),
+            preview_request: 0,
             config,
             store,
             read_only: false,
@@ -152,7 +154,7 @@ impl CanvasView {
         self.hovered = None;
         self.prompt = None;
         self.guides.clear();
-        self.previews.clear();
+        self.clear_previews();
         self.scene = Scene::new(canvas);
         self.scene.mark_saved();
         self.error = error;
@@ -188,7 +190,7 @@ impl CanvasView {
         self.hovered = None;
         self.prompt = None;
         self.guides.clear();
-        self.previews.clear();
+        self.clear_previews();
         self.error = None;
         self.status = Some("Restored local history".to_owned());
         cx.emit(CanvasEvent::Dirty(true));
@@ -231,6 +233,7 @@ impl CanvasView {
     fn finish_save(&mut self, text: String, cx: &mut Context<Self>) {
         self.saved_text = text;
         self.scene.mark_saved();
+        self.clear_previews();
         self.status = Some("Saved".to_owned());
         cx.emit(CanvasEvent::Dirty(false));
         cx.notify();

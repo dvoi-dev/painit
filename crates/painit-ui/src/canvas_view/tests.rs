@@ -368,3 +368,240 @@ fn saving_reports_a_canvas_another_program_changed(cx: &mut gpui::TestAppContext
         assert!(view.text().contains("theirs"));
     });
 }
+
+#[test]
+fn preview_changes_match_vault_relative_absolute_and_folder_paths() {
+    let root = Path::new("/vault");
+    assert!(super::preview_matches_change(
+        root,
+        "Notes/A.md",
+        "Notes/A.md"
+    ));
+    assert!(super::preview_matches_change(
+        root,
+        "Notes\\A.md",
+        "Notes/A.md"
+    ));
+    assert!(super::preview_matches_change(
+        root,
+        "/vault/Notes/A.md",
+        "Notes/A.md"
+    ));
+    assert!(super::preview_matches_change(root, "Notes/A.md", "Notes/"));
+    assert!(super::preview_matches_change(
+        root,
+        "Notes/Sub/A.md",
+        "Notes/"
+    ));
+    assert!(!super::preview_matches_change(
+        root,
+        "Notes/AB.md",
+        "Notes/A.md"
+    ));
+    assert!(!super::preview_matches_change(
+        root,
+        "Other/A.md",
+        "Notes/A.md"
+    ));
+}
+
+fn file_card_canvas(dir: &Path, nodes: &str) -> std::path::PathBuf {
+    let path = dir.join("Board.canvas");
+    std::fs::write(&path, format!(r#"{{"nodes":[{nodes}],"edges":[]}}"#)).expect("canvas file");
+    path
+}
+
+fn show_all_cards(cx: &mut gpui::TestAppContext, view: &gpui::Entity<super::CanvasView>) {
+    use gpui::{Bounds, point, px, size};
+    view.update(cx, |view, cx| {
+        view.bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0)));
+        view.fit_all();
+        view.refresh_previews(cx);
+    });
+}
+
+#[gpui::test]
+fn file_card_previews_load_in_the_background_with_a_placeholder(cx: &mut gpui::TestAppContext) {
+    use super::CanvasView;
+    use gpui::{AppContext as _, Bounds, point, px, size};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("Note.md"), "# Note\nbody\n").expect("note");
+    let path = file_card_canvas(
+        dir.path(),
+        r#"{"id":"a","type":"file","file":"Note.md","x":0,"y":0,"width":200,"height":100}"#,
+    );
+    let view = cx.new(|cx| {
+        CanvasView::new(
+            cx,
+            path.clone(),
+            crate::session::test_support::files_in(dir.path()),
+        )
+    });
+    view.update(cx, |view, cx| {
+        view.bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0)));
+        view.fit_all();
+        let node = view.scene.node("a").expect("file card");
+        assert_eq!(
+            view.preview_lines(node),
+            ["Note.md"],
+            "the file name is the placeholder until the preview loads"
+        );
+        view.refresh_previews(cx);
+        assert!(
+            view.previews.is_empty(),
+            "a paint must not read the note synchronously"
+        );
+        assert_eq!(view.preview_in_flight.len(), 1);
+        let request = view.preview_request;
+        view.refresh_previews(cx);
+        assert_eq!(
+            view.preview_request, request,
+            "in-flight loads are deduplicated"
+        );
+        assert_eq!(view.preview_in_flight.len(), 1);
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        let node = view.scene.node("a").expect("file card");
+        assert!(view.preview_in_flight.is_empty());
+        assert_eq!(view.preview_lines(node), ["Note", "body"]);
+    });
+}
+
+#[gpui::test]
+fn referenced_changes_invalidate_and_reload_previews(cx: &mut gpui::TestAppContext) {
+    use super::CanvasView;
+    use gpui::AppContext as _;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("Note.md"), "one\n").expect("note");
+    std::fs::write(dir.path().join("Other.md"), "two\n").expect("other note");
+    let path = file_card_canvas(
+        dir.path(),
+        r#"{"id":"a","type":"file","file":"Note.md","x":0,"y":0,"width":200,"height":100},
+           {"id":"b","type":"file","file":"Other.md","x":300,"y":0,"width":200,"height":100}"#,
+    );
+    let view = cx.new(|cx| {
+        CanvasView::new(
+            cx,
+            path.clone(),
+            crate::session::test_support::files_in(dir.path()),
+        )
+    });
+    show_all_cards(cx, &view);
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        assert_eq!(view.previews.len(), 2);
+    });
+
+    std::fs::write(dir.path().join("Note.md"), "changed\n").expect("updated note");
+    view.update(cx, |view, cx| {
+        view.invalidate_referenced_previews(&["Note.md".to_owned()], cx);
+        assert_eq!(
+            view.previews.len(),
+            1,
+            "only the changed file's preview is dropped"
+        );
+        assert!(view.preview_in_flight.is_empty());
+        let changed = view.scene.node("a").expect("file card");
+        assert_eq!(view.preview_lines(changed), ["Note.md"]);
+        let other = view.scene.node("b").expect("other card");
+        assert_eq!(view.preview_lines(other), ["two"]);
+        view.refresh_previews(cx);
+        assert_eq!(view.preview_in_flight.len(), 1);
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        let changed = view.scene.node("a").expect("file card");
+        assert_eq!(view.preview_lines(changed), ["changed"]);
+        let other = view.scene.node("b").expect("other card");
+        assert_eq!(view.preview_lines(other), ["two"]);
+    });
+}
+
+#[gpui::test]
+fn saving_or_reloading_a_canvas_drops_its_previews(cx: &mut gpui::TestAppContext) {
+    use super::CanvasView;
+    use gpui::AppContext as _;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("Note.md"), "one\n").expect("note");
+    let path = file_card_canvas(
+        dir.path(),
+        r#"{"id":"a","type":"file","file":"Note.md","x":0,"y":0,"width":200,"height":100}"#,
+    );
+    let view = cx.new(|cx| {
+        CanvasView::new(
+            cx,
+            path.clone(),
+            crate::session::test_support::files_in(dir.path()),
+        )
+    });
+    show_all_cards(cx, &view);
+    cx.run_until_parked();
+    view.update(cx, |view, _| assert_eq!(view.previews.len(), 1));
+
+    std::fs::write(dir.path().join("Note.md"), "two\n").expect("updated note");
+    view.update(cx, |view, cx| {
+        view.save_over_disk(cx).expect("saves");
+        assert!(view.previews.is_empty(), "saving drops cached previews");
+        assert!(view.preview_in_flight.is_empty());
+        view.refresh_previews(cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        let node = view.scene.node("a").expect("file card");
+        assert_eq!(view.preview_lines(node), ["two"]);
+    });
+
+    std::fs::write(dir.path().join("Note.md"), "three\n").expect("updated note");
+    view.update(cx, |view, cx| {
+        view.reload_from_disk(cx);
+        assert!(view.previews.is_empty(), "reloading drops cached previews");
+        assert!(view.preview_in_flight.is_empty());
+        view.refresh_previews(cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        let node = view.scene.node("a").expect("file card");
+        assert_eq!(view.preview_lines(node), ["three"]);
+    });
+}
+
+#[gpui::test]
+fn an_invalidated_preview_load_does_not_override_the_newer_load(cx: &mut gpui::TestAppContext) {
+    use super::CanvasView;
+    use gpui::AppContext as _;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("Note.md"), "old\n").expect("note");
+    let path = file_card_canvas(
+        dir.path(),
+        r#"{"id":"a","type":"file","file":"Note.md","x":0,"y":0,"width":200,"height":100}"#,
+    );
+    let view = cx.new(|cx| {
+        CanvasView::new(
+            cx,
+            path.clone(),
+            crate::session::test_support::files_in(dir.path()),
+        )
+    });
+    show_all_cards(cx, &view);
+    std::fs::write(dir.path().join("Note.md"), "new\n").expect("updated note");
+    view.update(cx, |view, cx| {
+        view.invalidate_referenced_previews(&["Note.md".to_owned()], cx);
+        assert!(view.preview_in_flight.is_empty());
+        view.refresh_previews(cx);
+        assert_eq!(view.preview_in_flight.len(), 1);
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        let node = view.scene.node("a").expect("file card");
+        assert_eq!(
+            view.preview_lines(node),
+            ["new"],
+            "the stale request must not overwrite the newer one"
+        );
+    });
+}

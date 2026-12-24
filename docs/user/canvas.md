@@ -26,9 +26,10 @@ objects toggles, default mouse wheel behavior, when card names show, and what
 Ctrl+drag on the background does. Changes save immediately and apply to open
 canvas tabs.
 
-The note preview is read from the vault on first paint and cached for the
-canvas tab; the card's label above it shows the note's file name. Reopen the
-tab (or edit the note in another pane) to refresh a preview.
+The note preview is read from the vault in the background while the card shows
+the file name as a placeholder, then cached for the canvas tab; the card's
+label above it shows the note's file name. Cached previews refresh when the
+canvas is reloaded or saved and when a referenced file changes.
 
 A **Note** card that points at another `.canvas` file draws that canvas as a
 minimap picture inside the card instead of a text preview.
