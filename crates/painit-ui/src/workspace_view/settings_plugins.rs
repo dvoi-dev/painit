@@ -47,6 +47,64 @@ fn plugin_consent(plugin: &PluginSummary) -> String {
 }
 
 impl WorkspaceView {
+    /// The Backlinks plugin's own options tab, matching `backlink.json`.
+    pub(super) fn render_backlink_plugin_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let enabled = self
+            .session
+            .vault_settings()
+            .is_some_and(|settings| settings.backlink().backlinks_in_document());
+        let row = div()
+            .id("backlink-plugin-in-document")
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(16.0))
+            .py(px(11.0))
+            .px(px(14.0))
+            .hover(|style| style.bg(theme.hover))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALL))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.foreground)
+                            .child("Show backlinks at the bottom of notes"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.muted)
+                            .child("Make backlinks visible in new tabs by default."),
+                    ),
+            )
+            .child(self.render_toggle_switch(
+                "backlink-plugin-in-document-toggle",
+                OnOff::from(enabled),
+                cx.listener(move |this, _event, _window, cx| {
+                    this.set_backlinks_in_document(OnOff::from(!enabled), cx);
+                }),
+            ))
+            .into_any_element();
+        self.settings_card(
+            Some((
+                "Backlinks",
+                Some("Options for the Backlinks core plugin"),
+                None,
+            )),
+            vec![row],
+        )
+    }
+
     pub(super) fn render_core_plugin_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let settings = self

@@ -198,7 +198,7 @@ low), and toggle **Nested** between the tag tree and a flat list of full tag
 paths. The choices are saved in `workspace.json`.
 
 Backlinks can also appear at the bottom of each note: turn on **Settings →
-Core plugins → Backlinks → Backlinks in document** (`backlinkInDocument` in
+Backlinks → Show backlinks at the bottom of notes** (`backlinkInDocument` in
 `.painit/backlink.json`), or run **Backlinks: Toggle backlinks in document**
 (`backlink:toggle-backlinks-in-document`) to flip the active note's block.
 The block lists the same linked and unlinked mentions with clickable rows, a

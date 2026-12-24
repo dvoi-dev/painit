@@ -244,3 +244,17 @@ fn templates_tab_fields_save_templates_config(cx: &mut TestAppContext) {
     assert_eq!(templates.date_format(), "YYYY-MM-DD dddd");
     assert_eq!(templates.time_format(), "HH:mm");
 }
+
+#[gpui::test]
+fn plugin_option_tabs_render_their_cards(cx: &mut TestAppContext) {
+    use super::SettingsTab;
+
+    let (view, _) = setup(cx, &[("a.md", "a\n")]);
+    view.update(cx, |view, cx| {
+        for tab in [SettingsTab::Backlinks, SettingsTab::Templates] {
+            view.open_settings(cx);
+            view.settings_tab = tab;
+            let _ = view.render_settings(cx);
+        }
+    });
+}
