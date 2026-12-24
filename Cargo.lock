@@ -5194,6 +5194,7 @@ name = "painit-ui"
 version = "0.16.2"
 dependencies = [
  "ab_glyph",
+ "aho-corasick",
  "anyhow",
  "futures",
  "gpui",

@@ -8,7 +8,8 @@ impl WorkspaceView {
     /// Toggles whether backlinks show the surrounding lines.
     pub(super) fn toggle_backlink_context(&mut self, cx: &mut Context<Self>) {
         self.backlink_state.extra_context = !self.backlink_state.extra_context;
-        self.sidebar_cache.mentions.key = None;
+        self.sidebar_cache.mentions.incoming_key = None;
+        self.sidebar_cache.mentions.outgoing_key = None;
         self.schedule_workspace_state_save(cx);
         cx.notify();
     }
@@ -400,7 +401,8 @@ impl WorkspaceView {
             }
         }
         self.sidebar_cache.backlinks.key = None;
-        self.sidebar_cache.mentions.key = None;
+        self.sidebar_cache.mentions.incoming_key = None;
+        self.sidebar_cache.mentions.outgoing_key = None;
         self.sidebar_cache.doc_backlinks.clear();
         self.sync_workspace_windows_from_session(cx);
         self.status = "Linked mention".to_owned();

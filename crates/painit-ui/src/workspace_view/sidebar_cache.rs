@@ -175,20 +175,55 @@ impl WorkspaceView {
                     note: note.clone(),
                     extra_context: extra,
                 };
-                // Reading every note is worth it only while the result shows.
-                let mentions_shown = self.right_visible
-                    && matches!(self.note_pane, NotePane::Backlinks | NotePane::Outgoing);
-                if mentions_shown && self.sidebar_cache.mentions.key.as_ref() != Some(&mention_key)
+                // Each direction scans either the whole vault or every title, so
+                // compute it only while its own pane is showing.
+                if self.right_visible && self.note_pane == NotePane::Backlinks {
+                    if self.sidebar_cache.mentions.incoming_key.as_ref() != Some(&mention_key) {
+                        if let Some(index) = self.session.index() {
+                            let excluded = |note: &NoteId| self.session.is_excluded(note.as_str());
+                            self.sidebar_cache.mentions.incoming =
+                                unlinked_incoming_with_context(index, note, extra)
+                                    .without(excluded);
+                        }
+                        self.sidebar_cache.mentions.incoming_key = Some(mention_key);
+                    }
+                } else if self.right_visible
+                    && self.note_pane == NotePane::Outgoing
+                    && self.sidebar_cache.mentions.outgoing_key.as_ref() != Some(&mention_key)
                 {
+                    // The all-note finder only changes with the index, so reuse it
+                    // across edits to the open note.
+                    let stale_finder = self
+                        .sidebar_cache
+                        .mentions
+                        .outgoing_finder
+                        .as_ref()
+                        .is_none_or(|(key, _)| *key != index_key);
+                    if stale_finder && let Some(index) = self.session.index() {
+                        self.sidebar_cache.mentions.outgoing_finder =
+                            Some((index_key, crate::panes::MentionFinder::for_all(index)));
+                    }
                     if let Some(index) = self.session.index() {
-                        let excluded = |note: &NoteId| self.session.is_excluded(note.as_str());
-                        self.sidebar_cache.mentions.incoming =
-                            unlinked_incoming_with_context(index, note, extra).without(excluded);
-                        let mut outgoing = unlinked_outgoing_with_context(index, note, extra);
-                        outgoing.retain(|mention| !mention.target.as_ref().is_some_and(excluded));
+                        let outgoing = self
+                            .sidebar_cache
+                            .mentions
+                            .outgoing_finder
+                            .as_ref()
+                            .map_or_else(Vec::new, |(_, finder)| {
+                                crate::panes::unlinked_outgoing_with_finder(
+                                    index, note, extra, finder,
+                                )
+                            });
+                        let mut outgoing = outgoing;
+                        outgoing.retain(|mention| {
+                            !mention
+                                .target
+                                .as_ref()
+                                .is_some_and(|target| self.session.is_excluded(target.as_str()))
+                        });
                         self.sidebar_cache.mentions.outgoing = outgoing;
                     }
-                    self.sidebar_cache.mentions.key = Some(mention_key);
+                    self.sidebar_cache.mentions.outgoing_key = Some(mention_key);
                 }
                 let stale_document = self
                     .pane_document
@@ -235,7 +270,8 @@ impl WorkspaceView {
             None => {
                 self.sidebar_cache.backlinks.key = None;
                 self.sidebar_cache.backlinks.backlinks.clear();
-                self.sidebar_cache.mentions.key = None;
+                self.sidebar_cache.mentions.incoming_key = None;
+                self.sidebar_cache.mentions.outgoing_key = None;
                 self.sidebar_cache.mentions.incoming = MentionSection::default();
                 self.sidebar_cache.mentions.outgoing.clear();
                 self.sidebar_cache.footnotes.key = None;

@@ -1,15 +1,17 @@
 //! Models for the backlinks, outline, tags, bookmarks, and properties panes.
 //!
-//! These panes can be built from a metadata cache and a regex-backed mention
-//! finder. painit already has the parsed index, so this module derives the
-//! same rows directly from [`VaultIndex`] and `Document` without a second
-//! cache. The mention finder scans Unicode-folded text with a
-//! source-byte map instead of compiling a regex per vault, which keeps the
-//! whole-word, outside-link behavior while avoiding the `regex` dependency.
+//! These panes can be built from a metadata cache and a mention finder.
+//! painit already has the parsed index, so this module derives the same rows
+//! directly from [`VaultIndex`] and `Document` without a second cache. The
+//! mention finder folds each note once, matches every candidate name in a
+//! single pass, and maps folded offsets back to source bytes (ASCII needs no
+//! table), which keeps the whole-word, outside-link behavior while avoiding a
+//! regex dependency.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 
+use aho_corasick::AhoCorasick;
 use painit_core::{
     Bookmark, Document, Frontmatter, MetadataValue, NoteContent, NoteId, VaultIndex,
     settings::TypesConfig,
@@ -32,9 +34,16 @@ pub struct FoundMention {
 }
 
 /// A matcher for note titles and aliases.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct MentionFinder {
     names: Vec<(String, NoteId)>,
+    matcher: Option<AhoCorasick>,
+}
+
+impl Default for MentionFinder {
+    fn default() -> Self {
+        Self::from_names(Vec::new())
+    }
 }
 
 impl MentionFinder {
@@ -49,14 +58,14 @@ impl MentionFinder {
         for alias in note.aliases() {
             push_name(&mut names, alias, target);
         }
-        Self { names }
+        Self::from_names(names)
     }
 
     /// Builds a finder for every note's title and aliases.
     #[must_use]
     pub fn for_all(index: &VaultIndex) -> Self {
         let mut names = Vec::new();
-        let mut seen = BTreeSet::new();
+        let mut seen = HashSet::new();
         for note in index.notes() {
             for name in
                 std::iter::once(note.title()).chain(note.aliases().iter().map(String::as_str))
@@ -68,7 +77,12 @@ impl MentionFinder {
                 names.push((folded, note.id().clone()));
             }
         }
-        Self { names }
+        Self::from_names(names)
+    }
+
+    fn from_names(names: Vec<(String, NoteId)>) -> Self {
+        let matcher = AhoCorasick::new(names.iter().map(|(name, _)| name.as_str())).ok();
+        Self { names, matcher }
     }
 
     /// Returns every whole-word occurrence outside `[[links]]` and code.
@@ -77,27 +91,50 @@ impl MentionFinder {
         if self.names.is_empty() {
             return Vec::new();
         }
-        let folded = FoldedText::new(text);
-        let fenced = fenced_ranges(text);
+        let Some(matcher) = &self.matcher else {
+            return Vec::new();
+        };
+        // Fold once, then match every candidate name in a single pass. Link
+        // and fence syntax is case-invariant, so matches inside them are
+        // dropped before any source map is built; ASCII notes map folded
+        // offsets straight back to the source without a per-byte table.
+        let folded = fold_text(text);
+        let mut fenced: Option<Vec<Range<usize>>> = None;
+        let mut candidates = Vec::new();
+        for found in matcher.find_overlapping_iter(&folded) {
+            let regions = fenced.get_or_insert_with(|| fenced_ranges(&folded));
+            if regions.iter().any(|region| region.contains(&found.start()))
+                || inside_link(&folded, found.start())
+            {
+                continue;
+            }
+            candidates.push((
+                found.pattern().as_usize(),
+                found.start(),
+                found.end().saturating_sub(found.start()),
+            ));
+        }
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        let source = SourceMap::new(text);
         let mut found: Vec<FoundMention> = Vec::new();
-        let mut seen = BTreeSet::new();
-        for (name, note) in &self.names {
-            for (at, _) in folded.folded.match_indices(name) {
-                let Some(range) = folded.source_range(at, name.len()) else {
-                    continue;
-                };
-                if !word_bounded(text, &range) || inside_link(text, range.start) {
-                    continue;
-                }
-                if fenced.iter().any(|region| region.contains(&range.start)) {
-                    continue;
-                }
-                if seen.insert((note.clone(), range.start)) {
-                    found.push(FoundMention {
-                        note: note.clone(),
-                        range,
-                    });
-                }
+        let mut seen = HashSet::new();
+        for (pattern, at, len) in candidates {
+            let Some((_, note)) = self.names.get(pattern) else {
+                continue;
+            };
+            let Some(range) = source.source_range(at, len) else {
+                continue;
+            };
+            if !word_bounded(text, &range) {
+                continue;
+            }
+            if seen.insert((note.clone(), range.start)) {
+                found.push(FoundMention {
+                    note: note.clone(),
+                    range,
+                });
             }
         }
         found.sort_by(|left, right| {
@@ -118,31 +155,53 @@ fn push_name(names: &mut Vec<(String, NoteId)>, name: &str, note: &NoteId) {
     }
 }
 
-/// Case-folded text paired with the source byte range of every folded byte.
-struct FoldedText {
-    folded: String,
-    source: Vec<Range<usize>>,
+/// Case-folds `text` into one lowercase string.
+fn fold_text(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    let mut folded = String::with_capacity(text.len());
+    for character in text.chars() {
+        for lower in character.to_lowercase() {
+            folded.push(lower);
+        }
+    }
+    folded
 }
 
-impl FoldedText {
+/// Maps folded byte offsets back to source byte ranges.
+///
+/// ASCII text folds byte-for-byte, so it needs no table at all.
+struct SourceMap {
+    source: Option<Vec<Range<usize>>>,
+}
+
+impl SourceMap {
     fn new(text: &str) -> Self {
-        let mut folded = String::with_capacity(text.len());
+        if text.is_ascii() {
+            return Self { source: None };
+        }
         let mut source = Vec::with_capacity(text.len());
         for (at, character) in text.char_indices() {
+            let range = at..at.saturating_add(character.len_utf8());
             for lower in character.to_lowercase() {
-                folded.push(lower);
+                source.resize(source.len() + lower.len_utf8(), range.clone());
             }
-            source.resize(folded.len(), at..at.saturating_add(character.len_utf8()));
         }
-        Self { folded, source }
+        Self {
+            source: Some(source),
+        }
     }
 
     fn source_range(&self, at: usize, len: usize) -> Option<Range<usize>> {
-        let first = self.source.get(at)?;
+        let Some(source) = &self.source else {
+            return Some(at..at.checked_add(len)?);
+        };
+        let first = source.get(at)?;
         let last = at
             .checked_add(len)?
             .checked_sub(1)
-            .and_then(|last| self.source.get(last))?;
+            .and_then(|last| source.get(last))?;
         Some(first.start..last.end)
     }
 }
@@ -370,13 +429,24 @@ pub fn unlinked_outgoing_with_context(
     source: &NoteId,
     extra: bool,
 ) -> Vec<MentionMatch> {
+    let finder = MentionFinder::for_all(index);
+    unlinked_outgoing_with_finder(index, source, extra, &finder)
+}
+
+/// Finds unlinked outgoing mentions using a finder already built for `index`.
+#[must_use]
+pub fn unlinked_outgoing_with_finder(
+    index: &VaultIndex,
+    source: &NoteId,
+    extra: bool,
+    finder: &MentionFinder,
+) -> Vec<MentionMatch> {
     let Some(note) = index.note(source) else {
         return Vec::new();
     };
     let Some(content) = note.content().map(NoteContent::as_str) else {
         return Vec::new();
     };
-    let finder = MentionFinder::for_all(index);
     let mut matches: Vec<MentionMatch> = finder
         .find(content)
         .into_iter()
@@ -1103,6 +1173,7 @@ pub fn bookmark_icon(kind: &str) -> &'static str {
 #[cfg(test)]
 #[allow(
     clippy::assert_is_empty,
+    clippy::format_push_string,
     clippy::indexing_slicing,
     clippy::redundant_closure_for_method_calls,
     reason = "tests index fixtures they just asserted on"
@@ -1139,12 +1210,25 @@ mod tests {
     #[test]
     fn mentions_are_whole_words_outside_links_and_code() {
         let text = "Plan is here.\nSee [[Plan]] and `Plan`.\nAlso Plans and other words.";
-        let finder = MentionFinder {
-            names: vec![("plan".to_owned(), id("plan.md"))],
-        };
+        let finder = MentionFinder::from_names(vec![("plan".to_owned(), id("plan.md"))]);
         let found = finder.find(text);
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(&text[found[0].range.clone()], "Plan");
+    }
+
+    #[test]
+    fn mentions_match_every_candidate_name_in_one_pass() {
+        let finder = MentionFinder::from_names(vec![
+            ("plan".to_owned(), id("plan.md")),
+            ("roadmap".to_owned(), id("roadmap.md")),
+        ]);
+        let text = "Plan now, then the Roadmap later.";
+        let found = finder.find(text);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(&text[found[0].range.clone()], "Plan");
+        assert_eq!(found[0].note, id("plan.md"));
+        assert_eq!(&text[found[1].range.clone()], "Roadmap");
+        assert_eq!(found[1].note, id("roadmap.md"));
     }
 
     #[test]
@@ -1456,6 +1540,105 @@ mod tests {
             .collect();
         assert_eq!(kinds["rating"], "bool");
         assert_eq!(kinds["status"], "list");
+    }
+
+    #[test]
+    #[ignore = "timing benchmark; run with --release -- --ignored --nocapture"]
+    fn mentions_scale_on_the_5000_note_fixture() {
+        use std::time::Instant;
+
+        const NOTE_COUNT: usize = 5_000;
+        const FOLDERS: usize = 50;
+        const LINKS_PER_NOTE: usize = 5;
+        const TOPICS: [&str; 8] = [
+            "rust", "linux", "garden", "music", "travel", "reading", "cooking", "work",
+        ];
+
+        fn note_name(index: usize) -> String {
+            format!("note-{index:04}")
+        }
+
+        fn note_path(index: usize) -> String {
+            format!("folder-{:02}/{}.md", index % FOLDERS, note_name(index))
+        }
+
+        // Mirrors the generated vault in `painit-core/tests/vault_5000.rs`.
+        fn note_source(index: usize) -> String {
+            let topic = TOPICS[index % TOPICS.len()];
+            let mut source = format!(
+                "---\ntags: [{topic}, generated]\naliases: [alias-{index:04}]\n---\n\
+                 # {name}\n\nIntro for {name} about {topic}. Unique token uniq{index:04}x.\n\n",
+                name = note_name(index),
+            );
+            for section in 0..4 {
+                source.push_str(&format!("## Section {section}\n\n"));
+                for line in 0..5 {
+                    source.push_str(&format!(
+                        "Line {line} of section {section} in {name} covers shared vault text and #{topic}.\n",
+                        name = note_name(index),
+                    ));
+                }
+                source.push('\n');
+            }
+            source.push_str("## Links\n\n");
+            if index != 0 {
+                source.push_str("- [[note-0000]] is the hub\n");
+            }
+            for link in 1..LINKS_PER_NOTE {
+                let target = 1 + (index * 7 + link * 13) % (NOTE_COUNT - 1);
+                source.push_str(&format!(
+                    "- see [[{}#Section {}]]\n",
+                    note_name(target),
+                    link % 4
+                ));
+            }
+            source.push_str(&format!("- missing [[ghost-{index:04}]]\n"));
+            source
+        }
+
+        let mut index = VaultIndex::new();
+        for at in 0..NOTE_COUNT {
+            let path = NotePath::parse(&note_path(at)).expect("path");
+            let source = note_source(at);
+            let document = Document::parse(&source, path.title());
+            let note = Note::new(path.clone(), painit_core::NoteContent::new(source));
+            index.upsert_note(&note, &document).expect("index");
+        }
+        let hub = NoteId::from_path(&NotePath::parse("folder-00/note-0000.md").expect("path"));
+        let other = NoteId::from_path(&NotePath::parse("folder-34/note-1234.md").expect("path"));
+
+        let start = Instant::now();
+        let incoming_hub = unlinked_incoming(&index, &hub);
+        let incoming_hub_time = start.elapsed();
+        let start = Instant::now();
+        let incoming_other = unlinked_incoming(&index, &other);
+        let incoming_other_time = start.elapsed();
+        let start = Instant::now();
+        let outgoing = unlinked_outgoing_with_context(&index, &other, false);
+        let outgoing_time = start.elapsed();
+        let start = Instant::now();
+        let finder = MentionFinder::for_all(&index);
+        let finder_time = start.elapsed();
+
+        let content = index.content(&other).expect("content");
+        let start = Instant::now();
+        let outgoing_direct = finder.find(content);
+        let direct_time = start.elapsed();
+        assert_eq!(
+            outgoing_direct
+                .iter()
+                .filter(|mention| mention.note != other)
+                .count(),
+            outgoing.len()
+        );
+        println!(
+            "mentions on 5000 notes: incoming hub {incoming_hub_time:?} ({} matches), \
+             incoming note-1234 {incoming_other_time:?} ({} matches), \
+             outgoing note-1234 {outgoing_time:?} ({} matches; finder {finder_time:?} + find {direct_time:?})",
+            incoming_hub.count,
+            incoming_other.count,
+            outgoing.len()
+        );
     }
 
     #[test]

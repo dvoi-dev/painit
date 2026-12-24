@@ -116,7 +116,9 @@ pub(super) struct MentionCacheKey {
 
 #[derive(Debug, Default)]
 pub(super) struct MentionCache {
-    pub(super) key: Option<MentionCacheKey>,
+    pub(super) incoming_key: Option<MentionCacheKey>,
+    pub(super) outgoing_key: Option<MentionCacheKey>,
+    pub(super) outgoing_finder: Option<(IndexCacheKey, crate::panes::MentionFinder)>,
     pub(super) incoming: MentionSection,
     pub(super) outgoing: Vec<MentionMatch>,
 }

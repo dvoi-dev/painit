@@ -72,17 +72,22 @@ fn mentions_are_searched_only_while_a_pane_shows_them(cx: &mut TestAppContext) {
         view.right_visible = false;
         view.note_pane = NotePane::Backlinks;
         view.refresh_sidebar_cache();
-        assert!(view.sidebar_cache.mentions.key.is_none());
+        assert!(view.sidebar_cache.mentions.incoming_key.is_none());
 
         view.right_visible = true;
         view.refresh_sidebar_cache();
         assert_eq!(view.sidebar_cache.mentions.incoming.count, 1);
-        let key = view.sidebar_cache.mentions.key.clone();
+        assert!(view.sidebar_cache.mentions.outgoing_key.is_none());
+        let key = view.sidebar_cache.mentions.incoming_key.clone();
         view.editor
             .clone()
             .update(cx, |editor, cx| editor.insert_text("typing", cx));
         view.refresh_sidebar_cache();
-        assert_eq!(view.sidebar_cache.mentions.key, key);
+        assert_eq!(view.sidebar_cache.mentions.incoming_key, key);
+
+        view.note_pane = NotePane::Outgoing;
+        view.refresh_sidebar_cache();
+        assert!(view.sidebar_cache.mentions.outgoing_key.is_some());
     });
 }
 
