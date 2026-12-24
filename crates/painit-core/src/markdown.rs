@@ -935,6 +935,7 @@ impl BodyScanner {
         )]
         links.extend(scanned.drain(..).map(|parsed| parsed.link));
         if tag_mask.contains('#') {
+            let tag_mask = mask_destinations_and_html(&tag_mask);
             scan_tags_into(&tag_mask, line_number, &mut self.inline_tags);
         }
     }
@@ -1548,6 +1549,108 @@ fn mask_link_spans<'a>(line: &'a str, links: &[ScannedLink]) -> Cow<'a, str> {
     Cow::Owned(masked)
 }
 
+/// Blanks Markdown link destinations, HTML tags and comments, and autolinks,
+/// where a `#` is a fragment or a colour rather than a tag.
+fn mask_destinations_and_html(line: &str) -> Cow<'_, str> {
+    let mut spans: Vec<LinkSpan> = line
+        .match_indices("](")
+        .filter_map(|(at, _)| {
+            let start = at.saturating_add(2);
+            let end = closing_parenthesis(line, start)?;
+            Some(LinkSpan { start, end })
+        })
+        .collect();
+    spans.extend(line.match_indices('<').filter_map(|(start, _)| {
+        let end = start.saturating_add(html_len(line.get(start..)?)?);
+        Some(LinkSpan { start, end })
+    }));
+    spans.extend(definition_destination(line));
+    spans.sort_by_key(|span| span.start);
+    mask_spans(line, &spans)
+}
+
+/// The offset of the `)` ending the link destination and title at `start`.
+fn closing_parenthesis(line: &str, start: usize) -> Option<usize> {
+    let rest = line.get(start..)?;
+    let bracketed = rest.trim_start().strip_prefix('<');
+    let skipped = match bracketed {
+        Some(inner) => rest.len().saturating_sub(inner.len()) + inner.find('>')?,
+        None => 0,
+    };
+    let mut depth = 0_usize;
+    for (at, character) in rest.get(skipped..)?.char_indices() {
+        match character {
+            '(' => depth = depth.saturating_add(1),
+            ')' if depth == 0 => return Some(start + skipped + at),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The destination of a `[label]: destination` definition.
+fn definition_destination(line: &str) -> Option<LinkSpan> {
+    let trimmed = line.trim_start();
+    if !trimmed.starts_with('[') || trimmed.starts_with("[^") {
+        return None;
+    }
+    let after = line.find("]:")?.saturating_add(2);
+    let rest = line.get(after..)?;
+    let start = after + rest.len().saturating_sub(rest.trim_start().len());
+    let destination = line.get(start..)?;
+    let length = destination
+        .find(char::is_whitespace)
+        .unwrap_or(destination.len());
+    Some(LinkSpan {
+        start,
+        end: start.saturating_add(length),
+    })
+}
+
+/// The byte length of the HTML tag, comment or autolink `text` starts with.
+fn html_len(text: &str) -> Option<usize> {
+    if let Some(comment) = text.strip_prefix("<!--") {
+        return comment.find("-->").map(|end| end + 7);
+    }
+    let rest = text.strip_prefix('<')?;
+    let rest = rest.strip_prefix('/').unwrap_or(rest);
+    if !rest.starts_with(|ch: char| ch.is_ascii_alphabetic()) {
+        return None;
+    }
+    let mut rest = rest
+        .trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '.' | '-'));
+    if let Some(address) = rest.strip_prefix(':') {
+        let end = address.find(|ch: char| ch == '>' || ch == '<' || ch.is_whitespace())?;
+        let tail = address.get(end..)?.strip_prefix('>')?;
+        return Some(text.len().saturating_sub(tail.len()));
+    }
+    // Attributes, each preceded by whitespace.
+    loop {
+        let trimmed = rest.trim_start();
+        if let Some(tail) = trimmed
+            .strip_prefix("/>")
+            .or_else(|| trimmed.strip_prefix('>'))
+        {
+            return Some(text.len().saturating_sub(tail.len()));
+        }
+        let is_name = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | ':' | '-');
+        if trimmed.len() == rest.len() || !trimmed.starts_with(is_name) {
+            return None;
+        }
+        rest = trimmed.trim_start_matches(is_name);
+        if let Some(value) = rest.trim_start().strip_prefix('=') {
+            let value = value.trim_start();
+            rest = match value.chars().next()? {
+                quote @ ('"' | '\'') => value.get(1..)?.split_once(quote)?.1,
+                _ => value.trim_start_matches(|ch: char| {
+                    !ch.is_whitespace() && !matches!(ch, '"' | '\'' | '=' | '<' | '>' | '`')
+                }),
+            };
+        }
+    }
+}
+
 /// Scans one masked line for wikilinks.
 fn scan_links_into(line: &str, masked: &str, line_number: u32, scanned: &mut Vec<ScannedLink>) {
     let mut search_from = 0;
@@ -1946,6 +2049,23 @@ mod tests {
             .map(|heading| &heading.text)
             .collect();
         assert_eq!(texts, ["Title", "Section", "A", "B"]);
+    }
+
+    #[test]
+    fn destinations_and_html_attributes_are_not_tags() {
+        let source = "- [Setup](#setup) [b](<#two words> \"see #title\") [c](#My (old) #Heading)\n\
+                      <span style=\"color: #ff0000\">x</span> <a href='#top' data-x=#y>\n\
+                      <http://e.com/(#auto)> <!-- #hidden -->\n[ref]: #defined\n";
+        let document = Document::parse(source, "note");
+        assert!(document.tags.is_empty(), "{:?}", document.tags);
+    }
+
+    #[test]
+    fn tags_around_links_and_html_are_kept() {
+        let source = "[#text](url) (#paren) <b>#bold</b> a <b and #less > c\n[^1]: #footnote\n";
+        let document = Document::parse(source, "note");
+        let tags: Vec<_> = document.tags.iter().map(|tag| &tag.name).collect();
+        assert_eq!(tags, ["text", "paren", "bold", "less", "footnote"]);
     }
 
     #[test]
