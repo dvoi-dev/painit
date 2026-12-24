@@ -754,7 +754,7 @@ impl BodyScanner {
             highlights: Vec::new(),
             comments: Vec::new(),
             warnings,
-            fences: FenceState::default(),
+            fences: FenceState { open: None },
             block_comment: None,
             context: BlockContext::new(),
             scanned: Vec::new(),
@@ -2011,8 +2011,11 @@ mod tests {
         assert_eq!(targets, ["Target", "Last"]);
         assert!(document.has_tag("tag"));
         let link = document.links.first().expect("link");
-        let line = source.lines().nth(2).expect("third line");
-        assert_eq!(line.get(link.span.start..link.span.end), Some("[[Target]]"));
+        let third_line = source.lines().nth(2).expect("third line");
+        assert_eq!(
+            third_line.get(link.span.start..link.span.end),
+            Some("[[Target]]")
+        );
     }
 
     #[test]
