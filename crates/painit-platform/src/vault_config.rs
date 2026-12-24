@@ -22,9 +22,9 @@ use painit_core::settings::{
     BOOKMARKS_FILE, BacklinkConfig, Bookmarks, COMMAND_PALETTE_FILE, COMMUNITY_PLUGINS_FILE,
     CORE_PLUGINS_FILE, CommandPaletteConfig, ConfigError, CorePlugins, DAILY_NOTES_FILE,
     DailyNotesConfig, FILE_RECOVERY_FILE, FileRecoveryConfig, HOTKEYS_FILE, Hotkey, Hotkeys,
-    TEMPLATES_FILE, TYPES_FILE, TemplatesConfig, TypesConfig, WORKSPACE_FILE, WORKSPACES_FILE,
-    WorkspaceConfig, Workspaces, ZK_PREFIXER_FILE, ZkPrefixerConfig, parse_config,
-    parse_config_or_default, replace_config, write_config,
+    SWITCHER_FILE, SwitcherConfig, TEMPLATES_FILE, TYPES_FILE, TemplatesConfig, TypesConfig,
+    WORKSPACE_FILE, WORKSPACES_FILE, WorkspaceConfig, Workspaces, ZK_PREFIXER_FILE,
+    ZkPrefixerConfig, parse_config, parse_config_or_default, replace_config, write_config,
 };
 
 use crate::error::PlatformError;
@@ -59,6 +59,8 @@ pub struct VaultConfig {
     pub workspace: Option<WorkspaceConfig>,
     /// `command-palette.json`, or `None` when the file is absent.
     pub command_palette: Option<CommandPaletteConfig>,
+    /// `switcher.json`, or `None` when the file is absent.
+    pub switcher: Option<SwitcherConfig>,
     /// `types.json`, or `None` when the file is absent.
     pub types: Option<TypesConfig>,
     /// Non-fatal parse diagnostics, one per unreadable document.
@@ -108,6 +110,8 @@ pub fn load_vault_config(root: &Path) -> Result<VaultConfig, PlatformError> {
         COMMAND_PALETTE_FILE,
         &mut diagnostics,
     );
+    let switcher =
+        load_optional_document::<SwitcherConfig>(&directory, SWITCHER_FILE, &mut diagnostics);
     let types = load_optional_document::<TypesConfig>(&directory, TYPES_FILE, &mut diagnostics);
 
     Ok(VaultConfig {
@@ -124,6 +128,7 @@ pub fn load_vault_config(root: &Path) -> Result<VaultConfig, PlatformError> {
         backlink,
         workspace,
         command_palette,
+        switcher,
         types,
         diagnostics,
     })
@@ -371,6 +376,16 @@ pub fn write_command_palette_config(
     write_merged(root, COMMAND_PALETTE_FILE, config)
 }
 
+/// Writes `switcher.json`, merging into the document already on disk.
+///
+/// # Errors
+///
+/// Returns an error when the vault metadata directory cannot be created or the
+/// file cannot be rendered or replaced.
+pub fn write_switcher_config(root: &Path, config: &SwitcherConfig) -> Result<(), PlatformError> {
+    write_merged(root, SWITCHER_FILE, config)
+}
+
 /// Writes `types.json`, merging into the document already on disk.
 ///
 /// # Errors
@@ -418,6 +433,9 @@ pub fn write_vault_config(root: &Path, config: &VaultConfig) -> Result<(), Platf
     }
     if let Some(palette) = &config.command_palette {
         write_command_palette_config(root, palette)?;
+    }
+    if let Some(switcher) = &config.switcher {
+        write_switcher_config(root, switcher)?;
     }
     if let Some(types) = &config.types {
         write_types_config(root, types)?;
@@ -805,6 +823,27 @@ mod tests {
                 .join(".painit/command-palette.json")
                 .is_file()
         );
+    }
+
+    #[test]
+    fn switcher_document_round_trips() {
+        let directory = vault();
+        let missing = load_vault_config(directory.path()).expect("load empty config");
+        assert!(missing.switcher.is_none());
+
+        let config = painit_core::settings::SwitcherConfig {
+            show_existing_only: Some(true),
+            show_attachments: Some(false),
+            show_all_file_types: Some(true),
+            ..painit_core::settings::SwitcherConfig::default()
+        };
+        super::write_switcher_config(directory.path(), &config).expect("write switcher");
+        let loaded = load_vault_config(directory.path()).expect("load written config");
+        let switcher = loaded.switcher.expect("switcher config");
+        assert!(switcher.show_existing_only());
+        assert!(!switcher.show_attachments());
+        assert!(switcher.show_all_file_types());
+        assert!(directory.path().join(".painit/switcher.json").is_file());
     }
 
     #[test]

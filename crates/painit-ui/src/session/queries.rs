@@ -185,8 +185,20 @@ impl Session {
         let Some(context) = self.vault.as_ref() else {
             return Vec::new();
         };
+        let switcher = self.vault_settings().map_or_else(
+            painit_core::settings::SwitcherConfig::defaults,
+            crate::backend::VaultSettings::switcher,
+        );
         // Excluded files come last, so they stay reachable without being in
         // the way.
+        let show_attachments = switcher.show_attachments();
+        let show_all = switcher.show_all_file_types();
+        let attachments = context
+            .index
+            .attachments()
+            .filter(move |path| show_all || common_attachment(path))
+            .map(SwitcherCandidate::file)
+            .filter(move |_| show_attachments);
         let (hidden, mut listed): (Vec<_>, Vec<_>) = context
             .index
             .notes()
@@ -201,8 +213,9 @@ impl Session {
                 );
                 rows
             })
+            .chain(attachments)
             .partition(|candidate| self.is_excluded(&candidate.path));
-        if !query.trim().is_empty() {
+        if !query.trim().is_empty() && !switcher.show_existing_only() {
             let mut seen_targets = BTreeSet::new();
             for note in context.index.notes() {
                 let Ok(links) = context.index.unresolved_links(note.id()) else {
@@ -617,6 +630,27 @@ fn unresolved_target_key(target: &str) -> String {
         .unwrap_or(&lowered)
         .trim()
         .to_owned()
+}
+
+/// Whether `path` is an attachment type the Quick switcher lists without
+/// `showAllFileTypes`: notes' common embeds plus painit's own file views.
+fn common_attachment(path: &str) -> bool {
+    let path = std::path::Path::new(path);
+    if crate::canvas_view::handles(path)
+        || crate::bases_view::handles(path)
+        || crate::rich::pdf_view::handles(path)
+    {
+        return true;
+    }
+    let Some(extension) = path.extension().and_then(std::ffi::OsStr::to_str) else {
+        return false;
+    };
+    [
+        "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "mp3", "wav", "ogg", "flac",
+        "m4a", "mp4", "webm", "mov", "mkv",
+    ]
+    .iter()
+    .any(|known| extension.eq_ignore_ascii_case(known))
 }
 
 /// Whether `target` written in the vault file `source` resolves to `note`.

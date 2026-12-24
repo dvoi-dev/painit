@@ -254,6 +254,7 @@ fn plugin_option_tabs_render_their_cards(cx: &mut TestAppContext) {
         for tab in [
             SettingsTab::Backlinks,
             SettingsTab::CommandPalette,
+            SettingsTab::QuickSwitcher,
             SettingsTab::Templates,
         ] {
             view.open_settings(cx);
@@ -296,4 +297,28 @@ fn command_palette_tab_pins_and_unpins_commands(cx: &mut TestAppContext) {
             .pinned
     });
     assert_eq!(pinned, ["workspace:close"]);
+}
+
+#[gpui::test]
+fn quick_switcher_tab_toggles_save_switcher_config(cx: &mut TestAppContext) {
+    use super::{OnOff, SettingsTab, SwitcherToggle};
+
+    let (view, _) = setup(cx, &[("a.md", "a\n")]);
+    view.update(cx, |view, cx| {
+        view.open_settings(cx);
+        view.settings_tab = SettingsTab::QuickSwitcher;
+        view.set_switcher_toggle(SwitcherToggle::ExistingOnly, OnOff::On, cx);
+        view.set_switcher_toggle(SwitcherToggle::Attachments, OnOff::Off, cx);
+        view.set_switcher_toggle(SwitcherToggle::AllFileTypes, OnOff::On, cx);
+        let _ = view.render_settings(cx);
+    });
+    let switcher = view.read_with(cx, |view, _| {
+        view.session
+            .vault_settings()
+            .and_then(|settings| settings.switcher.clone())
+            .expect("switcher config is stored")
+    });
+    assert!(switcher.show_existing_only());
+    assert!(!switcher.show_attachments());
+    assert!(switcher.show_all_file_types());
 }

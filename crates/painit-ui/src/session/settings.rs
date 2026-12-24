@@ -1,4 +1,6 @@
-use painit_core::settings::{BacklinkConfig, CommandPaletteConfig, ExcludeRules, WorkspaceConfig};
+use painit_core::settings::{
+    BacklinkConfig, CommandPaletteConfig, ExcludeRules, SwitcherConfig, WorkspaceConfig,
+};
 
 use super::{
     AppearanceConfig, CORE_PLUGINS, CommandRegistry, CorePlugins, Session, SessionError,
@@ -209,6 +211,21 @@ impl Session {
             .cloned()
             .ok_or(SessionError::NoVault)?;
         settings.command_palette = Some(command_palette);
+        self.save_settings_silently(settings)
+    }
+
+    /// Updates the Quick switcher plugin options without changing the status.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] without an open vault and
+    /// [`SessionError::Backend`] when the write fails.
+    pub fn update_switcher_config(&mut self, switcher: SwitcherConfig) -> Result<(), SessionError> {
+        let mut settings = self
+            .vault_settings()
+            .cloned()
+            .ok_or(SessionError::NoVault)?;
+        settings.switcher = Some(switcher);
         self.save_settings_silently(settings)
     }
 

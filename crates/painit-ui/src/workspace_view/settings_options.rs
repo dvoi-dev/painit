@@ -14,6 +14,7 @@ pub(super) enum SettingsTab {
     CommunityPlugins,
     Backlinks,
     CommandPalette,
+    QuickSwitcher,
     DailyNotes,
     Templates,
     UniqueNotes,
@@ -33,6 +34,7 @@ impl SettingsTab {
             Self::CommunityPlugins => "Community plugins",
             Self::Backlinks => "Backlinks",
             Self::CommandPalette => "Command palette",
+            Self::QuickSwitcher => "Quick switcher",
             Self::DailyNotes => "Daily notes",
             Self::Templates => "Templates",
             Self::UniqueNotes => "Unique note creator",
@@ -52,11 +54,70 @@ impl SettingsTab {
             Self::CommunityPlugins => "Plugins discovered in this vault and user plugin folder",
             Self::Backlinks => "How backlinks are shown in notes",
             Self::CommandPalette => "Commands pinned to the top of the palette",
+            Self::QuickSwitcher => "What the Quick switcher lists and creates",
             Self::DailyNotes => "Where daily notes live and how they are named",
             Self::Templates => "Where templates live and how dates and times are formatted",
             Self::UniqueNotes => "Unique note prefixes and folders",
             Self::FileRecovery => "Local snapshot interval and history",
             Self::About => "Version and application updates",
+        }
+    }
+}
+
+/// Boolean `switcher.json` settings rendered by the Quick switcher tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SwitcherToggle {
+    ExistingOnly,
+    Attachments,
+    AllFileTypes,
+}
+
+impl SwitcherToggle {
+    pub(super) const ALL: [Self; 3] = [Self::ExistingOnly, Self::Attachments, Self::AllFileTypes];
+
+    pub(super) const fn key(self) -> &'static str {
+        match self {
+            Self::ExistingOnly => "existing-only",
+            Self::Attachments => "attachments",
+            Self::AllFileTypes => "all-file-types",
+        }
+    }
+
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::ExistingOnly => "Show existing only",
+            Self::Attachments => "Show attachments",
+            Self::AllFileTypes => "Show all file types",
+        }
+    }
+
+    pub(super) const fn description(self) -> &'static str {
+        match self {
+            Self::ExistingOnly => {
+                "List only files that already exist, hiding unresolved link targets."
+            }
+            Self::Attachments => {
+                "List non-Markdown files such as canvases, PDFs, images, and audio."
+            }
+            Self::AllFileTypes => {
+                "Also list attachment types outside the common note, PDF, image, audio, and video kinds."
+            }
+        }
+    }
+
+    pub(super) fn value(self, config: &painit_core::settings::SwitcherConfig) -> bool {
+        match self {
+            Self::ExistingOnly => config.show_existing_only(),
+            Self::Attachments => config.show_attachments(),
+            Self::AllFileTypes => config.show_all_file_types(),
+        }
+    }
+
+    pub(super) fn set(self, config: &mut painit_core::settings::SwitcherConfig, state: OnOff) {
+        match self {
+            Self::ExistingOnly => config.show_existing_only = Some(state.is_on()),
+            Self::Attachments => config.show_attachments = Some(state.is_on()),
+            Self::AllFileTypes => config.show_all_file_types = Some(state.is_on()),
         }
     }
 }

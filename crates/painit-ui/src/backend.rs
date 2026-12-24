@@ -14,8 +14,8 @@ pub use painit_core::VaultWindowState;
 use painit_core::git::{FileDiff, GitCommit, GitStatus};
 use painit_core::settings::{
     AppConfig, AppearanceConfig, BacklinkConfig, Bookmarks, CommandPaletteConfig, CorePlugins,
-    DailyNotesConfig, FileRecoveryConfig, Hotkeys, TemplatesConfig, WorkspaceConfig, Workspaces,
-    ZkPrefixerConfig,
+    DailyNotesConfig, FileRecoveryConfig, Hotkeys, SwitcherConfig, TemplatesConfig,
+    WorkspaceConfig, Workspaces, ZkPrefixerConfig,
 };
 use painit_core::{
     CapabilitySet, CommandId, ContentDigest, IndexCacheSnapshot, NoteContent, NoteFileMetadata,
@@ -56,6 +56,8 @@ pub struct VaultSettings {
     pub workspace: Option<WorkspaceConfig>,
     /// `command-palette.json`, or `None` when the file is absent.
     pub command_palette: Option<CommandPaletteConfig>,
+    /// `switcher.json`, or `None` when the file is absent.
+    pub switcher: Option<SwitcherConfig>,
     /// `types.json`, or `None` when the file is absent.
     pub types: Option<painit_core::settings::TypesConfig>,
     /// Non-fatal configuration diagnostics, one per unreadable document.
@@ -152,6 +154,15 @@ impl VaultSettings {
     #[must_use]
     pub fn backlink(&self) -> BacklinkConfig {
         self.backlink.clone().unwrap_or_default()
+    }
+
+    /// The Quick switcher options, using Obsidian's defaults when the file is
+    /// absent.
+    #[must_use]
+    pub fn switcher(&self) -> SwitcherConfig {
+        self.switcher
+            .clone()
+            .unwrap_or_else(SwitcherConfig::defaults)
     }
 
     /// The persisted per-pane UI state, empty when the file is absent.

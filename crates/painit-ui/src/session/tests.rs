@@ -1164,6 +1164,76 @@ fn quick_switch_keeps_excluded_files_last_with_unresolved_targets() {
 }
 
 #[test]
+fn quick_switch_respects_switcher_options() {
+    use super::test_support::{add_attachment, session_with};
+    use painit_core::SwitcherKind;
+    use painit_core::settings::SwitcherConfig;
+
+    let settings = VaultSettings {
+        switcher: Some(SwitcherConfig {
+            show_existing_only: Some(true),
+            show_attachments: Some(false),
+            show_all_file_types: Some(false),
+            ..SwitcherConfig::default()
+        }),
+        ..VaultSettings::default()
+    };
+    let (_, mut session) = session_with(&[("alpha.md", "[[Missing Target]]\n")], settings);
+    add_attachment(&mut session, "Board.canvas");
+    add_attachment(&mut session, "data.zip");
+
+    let rows = session.quick_switch_items("missing", 10);
+    assert!(rows.iter().all(|row| row.kind != SwitcherKind::Unresolved));
+    let rows = session.quick_switch_items("board", 10);
+    assert!(!rows.iter().any(|row| row.path == "Board.canvas"));
+
+    let mut config = session
+        .vault_settings()
+        .and_then(|settings| settings.switcher.clone())
+        .expect("switcher config");
+    config.show_attachments = Some(true);
+    session.update_switcher_config(config).unwrap();
+    let rows = session.quick_switch_items("board", 10);
+    assert!(
+        rows.iter()
+            .any(|row| { row.kind == SwitcherKind::File && row.path == "Board.canvas" })
+    );
+    let rows = session.quick_switch_items("data", 10);
+    assert!(!rows.iter().any(|row| row.path == "data.zip"));
+
+    let mut config = session
+        .vault_settings()
+        .and_then(|settings| settings.switcher.clone())
+        .expect("switcher config");
+    config.show_all_file_types = Some(true);
+    session.update_switcher_config(config).unwrap();
+    let rows = session.quick_switch_items("data", 10);
+    assert!(rows.iter().any(|row| row.path == "data.zip"));
+
+    let mut config = session
+        .vault_settings()
+        .and_then(|settings| settings.switcher.clone())
+        .expect("switcher config");
+    config.show_existing_only = Some(false);
+    session.update_switcher_config(config).unwrap();
+    let rows = session.quick_switch_items("missing", 10);
+    assert!(rows.iter().any(|row| row.kind == SwitcherKind::Unresolved));
+}
+
+#[test]
+fn quick_switch_shows_common_attachments_without_switcher_file() {
+    use super::test_support::{add_attachment, session_with};
+
+    let (_, mut session) = session_with(&[("alpha.md", "alpha\n")], VaultSettings::default());
+    add_attachment(&mut session, "Board.canvas");
+    add_attachment(&mut session, "data.zip");
+    let rows = session.quick_switch_items("board", 10);
+    assert!(rows.iter().any(|row| row.path == "Board.canvas"));
+    let rows = session.quick_switch_items("data", 10);
+    assert!(!rows.iter().any(|row| row.path == "data.zip"));
+}
+
+#[test]
 fn graph_tab_is_not_an_active_note_and_closes_cleanly() {
     use super::test_support::session_with;
     use painit_core::Tab;

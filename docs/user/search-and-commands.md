@@ -19,6 +19,11 @@ When you type a query, unresolved `[[wikilinks]]` in the vault appear as
 `Shift+Enter` creates a note named by the typed query, adding `.md` when it is
 missing; if that note already exists it opens instead of duplicating it.
 
+**Settings → Quick switcher** edits `.painit/switcher.json`: **Show existing
+only** hides unresolved link targets, **Show attachments** adds non-Markdown
+files such as canvases, PDFs, images, and audio, and **Show all file types**
+also includes other attachment extensions.
+
 ## Full-text search
 
 Open the **Search** pane from the left sidebar. Type a query; results update

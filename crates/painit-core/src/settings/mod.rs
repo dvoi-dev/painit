@@ -32,6 +32,7 @@ mod command_palette;
 mod core_plugins;
 mod hotkeys;
 mod plugins;
+mod switcher;
 mod types;
 mod workspace;
 
@@ -53,6 +54,7 @@ pub use plugins::{
     TEMPLATES_DEFAULT_TIME_FORMAT, TemplatesConfig, Workspaces, ZK_PREFIXER_DEFAULT_FORMAT,
     ZkPrefixerConfig,
 };
+pub use switcher::SwitcherConfig;
 pub use types::{PROPERTY_TYPES, TypesConfig};
 pub use workspace::{BacklinkConfig, PaneState, WorkspaceConfig};
 
@@ -103,6 +105,10 @@ pub const COMMUNITY_PLUGINS_FILE: &str = "community-plugins.json";
 /// File name of `command-palette.json` inside the configuration directory:
 /// the pinned command ids, in display order.
 pub const COMMAND_PALETTE_FILE: &str = "command-palette.json";
+
+/// File name of `switcher.json` inside the configuration directory: the Quick
+/// switcher plugin's options.
+pub const SWITCHER_FILE: &str = "switcher.json";
 
 /// File name of `types.json` inside the configuration directory: property
 /// names mapped to Obsidian property types.

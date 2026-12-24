@@ -384,6 +384,7 @@ impl UiBackend for DesktopBackend {
                 backlink: config.backlink,
                 workspace: config.workspace,
                 command_palette: config.command_palette,
+                switcher: config.switcher,
                 types: config.types,
                 diagnostics: config.diagnostics,
             },
@@ -413,6 +414,7 @@ impl UiBackend for DesktopBackend {
             backlink: settings.backlink.clone(),
             workspace: settings.workspace.clone(),
             command_palette: settings.command_palette.clone(),
+            switcher: settings.switcher.clone(),
             types: settings.types.clone(),
             diagnostics: Vec::new(),
         };

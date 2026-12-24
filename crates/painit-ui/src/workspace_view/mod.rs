@@ -157,7 +157,7 @@ use pane_cache::{
 };
 use pane_options::{BacklinkPaneState, DocBacklinkState};
 use preview_embeds::PreviewEmbedResolver;
-use settings_options::{AppChoice, AppToggle, SettingText, SettingsTab};
+use settings_options::{AppChoice, AppToggle, SettingText, SettingsTab, SwitcherToggle};
 use view_state::{
     ComposerPick, ComposerPickKind, ComposerPrompt, DialogMode, FocusTarget, InlineRename,
     InlineRenameLocation, MenuSubmenu, OpenTarget, Overlay, PaletteAction, PaletteEntry,

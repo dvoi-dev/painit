@@ -212,6 +212,81 @@ impl WorkspaceView {
         )
     }
 
+    /// The Quick switcher plugin's own options tab, matching `switcher.json`.
+    pub(super) fn render_quick_switcher_plugin_settings(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let config = self.session.vault_settings().map_or_else(
+            painit_core::settings::SwitcherConfig::defaults,
+            crate::backend::VaultSettings::switcher,
+        );
+        let total = SwitcherToggle::ALL.len();
+        let rows: Vec<AnyElement> = SwitcherToggle::ALL
+            .iter()
+            .enumerate()
+            .map(|(index, &toggle)| {
+                let state = toggle.value(&config);
+                div()
+                    .id(SharedString::from(format!(
+                        "quick-switcher-{}",
+                        toggle.key()
+                    )))
+                    .w_full()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.0))
+                    .py(px(11.0))
+                    .px(px(14.0))
+                    .hover(|style| style.bg(theme.hover))
+                    .when(edge_for(index, total).has_divider(), |row| {
+                        row.border_b_1().border_color(theme.divider)
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SMALL))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .child(toggle.label()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SMALLER))
+                                    .text_color(theme.muted)
+                                    .child(toggle.description()),
+                            ),
+                    )
+                    .child(self.render_toggle_switch(
+                        SharedString::from(format!("quick-switcher-{}-toggle", toggle.key())),
+                        OnOff::from(state),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.set_switcher_toggle(toggle, OnOff::from(!state), cx);
+                        }),
+                    ))
+                    .into_any_element()
+            })
+            .collect();
+        self.settings_card(
+            Some((
+                "Quick switcher",
+                Some("Options for the Quick switcher core plugin"),
+                None,
+            )),
+            rows,
+        )
+    }
+
     pub(super) fn render_core_plugin_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let settings = self

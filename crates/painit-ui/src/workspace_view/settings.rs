@@ -42,6 +42,7 @@ impl NavSection {
             Self::PluginOptions => &[
                 SettingsTab::Backlinks,
                 SettingsTab::CommandPalette,
+                SettingsTab::QuickSwitcher,
                 SettingsTab::DailyNotes,
                 SettingsTab::Templates,
                 SettingsTab::UniqueNotes,
@@ -63,6 +64,7 @@ const fn settings_tab_icon(tab: SettingsTab) -> IconName {
         SettingsTab::CommunityPlugins => IconName::LayoutGrid,
         SettingsTab::Backlinks => IconName::Backlink,
         SettingsTab::CommandPalette => IconName::Search,
+        SettingsTab::QuickSwitcher => IconName::QuickSwitch,
         SettingsTab::DailyNotes => IconName::Calendar,
         SettingsTab::Templates => IconName::FileText,
         SettingsTab::UniqueNotes => IconName::Sparkles,
@@ -209,6 +211,7 @@ impl WorkspaceView {
             SettingsTab::CommunityPlugins => self.render_community_plugins(cx),
             SettingsTab::Backlinks => self.render_backlink_plugin_settings(cx),
             SettingsTab::CommandPalette => self.render_command_palette_plugin_settings(cx),
+            SettingsTab::QuickSwitcher => self.render_quick_switcher_plugin_settings(cx),
             SettingsTab::DailyNotes => self.render_text_settings(&SettingText::DAILY, cx),
             SettingsTab::Templates => self.render_text_settings(&SettingText::TEMPLATES, cx),
             SettingsTab::UniqueNotes => self.render_text_settings(&SettingText::UNIQUE, cx),

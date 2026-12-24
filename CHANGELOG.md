@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Settings → Quick switcher** edits `.painit/switcher.json`: existing-only, attachments, and all-file-types options now control what the quick switcher lists ([Search and commands](docs/user/search-and-commands.md#finding-a-note-quickly)).
 - **Settings → Command palette** pins and unpins commands in `.painit/command-palette.json` with a toggle per command ([Search and commands](docs/user/search-and-commands.md#command-palette)).
 - Added a [plugin SDK authoring guide](docs/plugin-sdk.md) and a working example declarative snippets plugin in `examples/plugins/journal-snippets`.
 - File recovery snapshots canvases, shows each snapshot as a line diff against the current file, and adds **Clear all history** ([File recovery](docs/user/file-recovery.md)).

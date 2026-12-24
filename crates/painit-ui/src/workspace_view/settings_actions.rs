@@ -88,6 +88,33 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Updates one Quick switcher plugin option.
+    pub(super) fn set_switcher_toggle(
+        &mut self,
+        toggle: SwitcherToggle,
+        state: OnOff,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change the Quick switcher".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut config = settings.switcher();
+        toggle.set(&mut config, state);
+        match self.session.update_switcher_config(config) {
+            Ok(()) => {
+                self.status = format!(
+                    "Quick switcher {} {}",
+                    toggle.label().to_lowercase(),
+                    if state.is_on() { "on" } else { "off" }
+                );
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
     pub(super) fn set_app_toggle(&mut self, toggle: AppToggle, cx: &mut Context<Self>) {
         let Some(settings) = self.session.vault_settings().cloned() else {
             self.status = "Open a vault to change settings".to_owned();
