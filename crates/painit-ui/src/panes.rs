@@ -85,7 +85,8 @@ impl MentionFinder {
         Self { names, matcher }
     }
 
-    /// Returns every whole-word occurrence outside `[[links]]` and code.
+    /// Returns every whole-word occurrence outside frontmatter, links, URLs,
+    /// and code.
     #[must_use]
     pub fn find(&self, text: &str) -> Vec<FoundMention> {
         if self.names.is_empty() {
@@ -99,11 +100,17 @@ impl MentionFinder {
         // dropped before any source map is built; ASCII notes map folded
         // offsets straight back to the source without a per-byte table.
         let folded = fold_text(text);
+        let split = painit_core::split_document(&folded);
+        let body_start = split
+            .frontmatter
+            .map_or(0, |_| folded.len().saturating_sub(split.body.len()));
         let mut fenced: Option<Vec<Range<usize>>> = None;
         let mut candidates = Vec::new();
         for found in matcher.find_overlapping_iter(&folded) {
             let regions = fenced.get_or_insert_with(|| fenced_ranges(&folded));
-            if regions.iter().any(|region| region.contains(&found.start()))
+            if found.start() < body_start
+                || regions.iter().any(|region| region.contains(&found.start()))
+                || inside_url(&folded, found.start())
                 || inside_link(&folded, found.start())
             {
                 continue;
@@ -249,6 +256,29 @@ fn fenced_ranges(text: &str) -> Vec<Range<usize>> {
         regions.push(start..text.len());
     }
     regions
+}
+
+/// Whether `at` sits inside a bare or bracketed URL.
+fn inside_url(text: &str, at: usize) -> bool {
+    let ends = |character: char| character.is_whitespace() || matches!(character, '<' | '>' | '"');
+    let start = text
+        .get(..at)
+        .and_then(|before| before.char_indices().rfind(|(_, c)| ends(*c)))
+        .map_or(0, |(index, c)| index.saturating_add(c.len_utf8()));
+    let token = text
+        .get(start..)
+        .and_then(|rest| rest.split(ends).next())
+        .unwrap_or_default();
+    let scheme = token.find("://").map(|colon| {
+        token.get(..colon).map_or(colon, |head| {
+            head.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "+.-".contains(c))
+                .len()
+        })
+    });
+    scheme
+        .into_iter()
+        .chain(token.find("www."))
+        .any(|url| at >= start.saturating_add(url))
 }
 
 /// Whether `at` sits inside a wikilink, markdown link text, destination, or
@@ -1675,5 +1705,24 @@ mod tests {
         assert!(index.hydrate_content(&beta, content_b));
         assert_eq!(unlinked_incoming(&index, &alpha).count, 1);
         assert_eq!(super::unlinked_outgoing(&index, &beta).len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use super::{MentionFinder, NoteId, push_name};
+
+    #[test]
+    fn mentions_skip_frontmatter_and_urls() {
+        let note = NoteId::new("Project.md").expect("note id");
+        let mut names = Vec::new();
+        push_name(&mut names, "Project", &note);
+        let finder = MentionFinder::from_names(names);
+        let text = "---\ntags: [project]\n---\nhttps://example.com/project\n\
+                    <https://project.dev> www.project.org x (https://a.b/c_(project))\n\
+                    The project.\n";
+        let found = finder.find(text);
+        let starts: Vec<usize> = found.iter().map(|mention| mention.range.start).collect();
+        assert_eq!(starts, vec![text.rfind("project").expect("body mention")]);
     }
 }
