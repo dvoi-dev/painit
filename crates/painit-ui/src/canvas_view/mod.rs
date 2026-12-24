@@ -41,7 +41,7 @@ use painit_core::canvas::{
     visible_nodes,
 };
 use painit_core::frontmatter::split_document;
-use painit_core::settings::{Canvas, Edge, Node, NodeType, Side};
+use painit_core::settings::{Canvas, Node, NodeType, Side};
 
 use crate::session::ConflictKind;
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};

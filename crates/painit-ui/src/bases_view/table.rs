@@ -20,13 +20,19 @@ pub(super) fn row_title(row: &Row) -> String {
         .unwrap_or_else(|| row.file.name.clone())
 }
 
-/// The index of a row in the table's flat row list.
-pub(super) fn global_row(table: &Table, row: &Row) -> usize {
-    table
-        .rows
-        .iter()
-        .position(|candidate| candidate.file.path == row.file.path)
-        .unwrap_or(0)
+/// The flat row index where each shown group starts, in `Table::groups` order.
+///
+/// `Table::rows` is the shown groups flattened, so a group's rows sit at a
+/// known offset; walking the groups avoids searching the whole row list once
+/// per rendered row.
+pub(super) fn group_row_offsets(table: &Table) -> Vec<usize> {
+    let mut offsets = Vec::with_capacity(table.groups.len());
+    let mut next = 0_usize;
+    for group in &table.groups {
+        offsets.push(next);
+        next = next.saturating_add(group.rows.len());
+    }
+    offsets
 }
 
 pub(super) fn column_editable(table: &Table, column: usize) -> bool {

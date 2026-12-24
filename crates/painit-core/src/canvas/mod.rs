@@ -19,6 +19,8 @@
 pub mod minimap;
 pub mod options;
 
+use rustc_hash::FxHashMap;
+
 use crate::settings::{Canvas, Edge, EndStyle, Node, NodeType, Side};
 
 // ---- constants ---------------------------------------------------------------
@@ -702,11 +704,19 @@ pub fn hit_node(canvas: &Canvas, point: Point) -> Option<usize> {
 /// `point`; the nearest when several do.
 #[must_use]
 pub fn hit_edge(canvas: &Canvas, point: Point, tolerance: f64) -> Option<usize> {
+    let mut node_by_id: FxHashMap<&str, &Node> = FxHashMap::default();
+    for node in &canvas.nodes {
+        node_by_id.entry(node.id.as_str()).or_insert(node);
+    }
     let mut best: Option<(usize, f64)> = None;
     for (index, edge) in canvas.edges.iter().enumerate() {
-        let Some(path) = resolved_edge_path(canvas, edge) else {
+        let (Some(from), Some(to)) = (
+            node_by_id.get(edge.from_node.as_str()).copied(),
+            node_by_id.get(edge.to_node.as_str()).copied(),
+        ) else {
             continue;
         };
+        let path = edge_path_for(from, to, edge);
         let distance = path.distance_to(point);
         if distance <= tolerance && best.is_none_or(|(_, nearest)| distance < nearest) {
             best = Some((index, distance));
@@ -720,6 +730,11 @@ pub fn hit_edge(canvas: &Canvas, point: Point, tolerance: f64) -> Option<usize> 
 pub fn resolved_edge_path(canvas: &Canvas, edge: &Edge) -> Option<EdgePath> {
     let from = canvas.nodes.iter().find(|node| node.id == edge.from_node)?;
     let to = canvas.nodes.iter().find(|node| node.id == edge.to_node)?;
+    Some(edge_path_for(from, to, edge))
+}
+
+/// Returns the curve of an edge between two nodes it already resolved to.
+fn edge_path_for(from: &Node, to: &Node, edge: &Edge) -> EdgePath {
     let (from_rect, to_rect) = (Rect::of(from), Rect::of(to));
     let from_side = edge
         .from_side
@@ -727,7 +742,7 @@ pub fn resolved_edge_path(canvas: &Canvas, edge: &Edge) -> Option<EdgePath> {
     let to_side = edge
         .to_side
         .unwrap_or_else(|| facing_side(&to_rect, from_rect.center()));
-    Some(edge_path(&from_rect, from_side, &to_rect, to_side))
+    edge_path(&from_rect, from_side, &to_rect, to_side)
 }
 
 /// Returns the indices of the nodes a marquee selects: those it intersects.

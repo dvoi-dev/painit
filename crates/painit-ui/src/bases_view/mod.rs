@@ -49,7 +49,9 @@ mod yaml;
 
 use crate::vault_files::VaultFiles;
 use scan::{build_table, load_base, resolve_path};
-use table::{cell_display, column_editable, global_row, list_marker, row_body_cells, row_title};
+use table::{
+    cell_display, column_editable, group_row_offsets, list_marker, row_body_cells, row_title,
+};
 use yaml::{write_note_properties, write_note_property};
 
 /// Vault files larger than this are skipped: a Bases view is a note index, not
@@ -1097,13 +1099,12 @@ impl BasesView {
             .flex_1()
             .min_h(px(0.0))
             .overflow_y_scroll();
-        let mut index = 0usize;
         if grouped {
-            for group in &table.groups {
+            for (group, offset) in table.groups.iter().zip(group_row_offsets(table)) {
                 body = body.child(self.group_header(group.key.as_deref(), group.rows.len()));
-                let cards = group.rows.iter().map(|row| {
-                    let row_ix = global_row(table, row);
-                    let card = self.render_card(
+                let cards = group.rows.iter().enumerate().map(|(index, row)| {
+                    let row_ix = offset + index;
+                    self.render_card(
                         table,
                         row_ix,
                         row,
@@ -1114,9 +1115,7 @@ impl BasesView {
                             drag: DragMode::Static,
                         },
                         cx,
-                    );
-                    index += 1;
-                    card
+                    )
                 });
                 body = body.child(
                     div()
@@ -1130,7 +1129,7 @@ impl BasesView {
             }
         } else {
             let cards = table.rows.iter().enumerate().map(|(row_ix, row)| {
-                let card = self.render_card(
+                self.render_card(
                     table,
                     row_ix,
                     row,
@@ -1141,9 +1140,7 @@ impl BasesView {
                         drag: DragMode::Static,
                     },
                     cx,
-                );
-                index += 1;
-                card
+                )
             });
             body = body.child(
                 div()
@@ -1165,14 +1162,15 @@ impl BasesView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let grouped = self.grouped() && !table.groups.is_empty();
-        let sections: Vec<(Option<&str>, &[Row])> = if grouped {
+        let sections: Vec<(Option<&str>, usize, &[Row])> = if grouped {
             table
                 .groups
                 .iter()
-                .map(|group| (group.key.as_deref(), group.rows.as_slice()))
+                .zip(group_row_offsets(table))
+                .map(|(group, offset)| (group.key.as_deref(), offset, group.rows.as_slice()))
                 .collect()
         } else {
-            vec![(None, table.rows.as_slice())]
+            vec![(None, 0, table.rows.as_slice())]
         };
         let mut body = div()
             .id("bases-list")
@@ -1182,12 +1180,12 @@ impl BasesView {
             .flex_1()
             .min_h(px(0.0))
             .overflow_y_scroll();
-        for (key, rows) in sections {
+        for (key, offset, rows) in sections {
             if grouped {
                 body = body.child(self.group_header(key, rows.len()));
             }
             for (index, row) in rows.iter().enumerate() {
-                let row_ix = global_row(table, row);
+                let row_ix = offset + index;
                 body = body.child(self.render_list_row(table, index + 1, row_ix, row, layout, cx));
             }
         }
@@ -1311,14 +1309,15 @@ impl BasesView {
         let theme = self.theme;
         let width = (layout.column_width as f32).max(200.0);
         let grouped = !table.groups.is_empty();
-        let columns: Vec<(Option<&str>, &[Row])> = if grouped {
+        let columns: Vec<(Option<&str>, usize, &[Row])> = if grouped {
             table
                 .groups
                 .iter()
-                .map(|group| (group.key.as_deref(), group.rows.as_slice()))
+                .zip(group_row_offsets(table))
+                .map(|(group, offset)| (group.key.as_deref(), offset, group.rows.as_slice()))
                 .collect()
         } else {
-            vec![(None, table.rows.as_slice())]
+            vec![(None, 0, table.rows.as_slice())]
         };
         let ratio = layout
             .image
@@ -1336,7 +1335,7 @@ impl BasesView {
             .p(px(8.0));
         let mut index = 0usize;
         let mut rendered = Vec::new();
-        for (key, rows) in columns {
+        for (key, offset, rows) in columns {
             let title = if grouped {
                 key.unwrap_or("No value")
             } else {
@@ -1344,9 +1343,10 @@ impl BasesView {
             };
             let cards: Vec<AnyElement> = rows
                 .iter()
-                .map(|row| {
-                    let row_ix = global_row(table, row);
-                    let card = self.render_card(
+                .enumerate()
+                .map(|(index, row)| {
+                    let row_ix = offset + index;
+                    self.render_card(
                         table,
                         row_ix,
                         row,
@@ -1357,11 +1357,10 @@ impl BasesView {
                             drag: DragMode::Draggable,
                         },
                         cx,
-                    );
-                    index += 1;
-                    card
+                    )
                 })
                 .collect();
+            index += rows.len();
             rendered.push(
                 div()
                     .id(SharedString::from(format!(
@@ -1501,7 +1500,8 @@ impl Render for BasesView {
 mod tests {
     use super::scan::{bases_value, parent_folder, relative};
     use super::table::{
-        clamp_selection, copy_grid, move_cursor, row_body_cells, row_title, table_bounds,
+        clamp_selection, copy_grid, group_row_offsets, move_cursor, row_body_cells, row_title,
+        table_bounds,
     };
     use super::yaml::{
         edited_value, nested_value, property_value, replace_nested_block, with_new_block,
@@ -1786,6 +1786,18 @@ mod tests {
             all_groups: Vec::new(),
             limited: false,
             unknown_kind: None,
+        }
+    }
+
+    #[test]
+    fn group_row_offsets_follow_the_flattened_row_order() {
+        let table = grouped_table();
+        let offsets = group_row_offsets(&table);
+        assert_eq!(offsets, vec![0, 2]);
+        for (offset, group) in offsets.into_iter().zip(&table.groups) {
+            for (index, row) in group.rows.iter().enumerate() {
+                assert_eq!(table.rows[offset + index].file.path, row.file.path);
+            }
         }
     }
 

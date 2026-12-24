@@ -11,6 +11,8 @@
 //! out along the sides' normals and kept within 70..150 units, with no arrow
 //! heads and no labels.
 
+use rustc_hash::FxHashMap;
+
 use crate::settings::{Canvas, Node, NodeType, Side};
 
 use super::{EDGE_REACH, Point, Rect, anchor, bounds, facing_side, side_normal};
@@ -101,12 +103,18 @@ impl Minimap {
             .filter(|node| node.kind != NodeType::Group)
             .map(card)
             .collect();
+        // One pass over the nodes keeps large canvases linear instead of
+        // scanning every node for every edge.
+        let mut node_by_id: FxHashMap<&str, &Node> = FxHashMap::default();
+        for node in &canvas.nodes {
+            node_by_id.entry(node.id.as_str()).or_insert(node);
+        }
         let edges = canvas
             .edges
             .iter()
             .filter_map(|edge| {
-                let from = canvas.nodes.iter().find(|node| node.id == edge.from_node)?;
-                let to = canvas.nodes.iter().find(|node| node.id == edge.to_node)?;
+                let from = *node_by_id.get(edge.from_node.as_str())?;
+                let to = *node_by_id.get(edge.to_node.as_str())?;
                 let (from_rect, to_rect) = (Rect::of(from), Rect::of(to));
                 let from_side = edge
                     .from_side
@@ -137,6 +145,11 @@ impl Minimap {
     #[must_use]
     pub fn fit(&self, width: f64, height: f64) -> (f64, Point) {
         let scale = (width / self.view.width).min(height / self.view.height);
+        if !scale.is_finite() {
+            // A zero-area view has no aspect to meet; keep the transform finite
+            // instead of dividing by zero.
+            return (0.0, Point::new(width / 2.0, height / 2.0));
+        }
         let offset = Point::new(
             (width - self.view.width * scale) / 2.0,
             (height - self.view.height * scale) / 2.0,
@@ -261,6 +274,21 @@ mod tests {
             "edges":[{"id":"e","fromNode":"a","toNode":"gone"}]}"#,
         );
         assert_eq!(Minimap::of(&canvas).expect("a picture").edges, Vec::new());
+    }
+
+    #[test]
+    fn a_zero_area_board_fits_without_a_non_finite_scale() {
+        let canvas = canvas(
+            r#"{"nodes":[{"id":"a","type":"text","x":10,"y":20,"width":0,"height":0,"text":"A"}],
+            "edges":[]}"#,
+        );
+        let minimap = Minimap::of(&canvas).expect("a picture");
+        assert_eq!(minimap.view.width, 0.0);
+        assert_eq!(minimap.view.height, 0.0);
+        let (scale, offset) = minimap.fit(100.0, 50.0);
+        assert!(scale.is_finite());
+        assert_eq!(scale, 0.0);
+        assert_eq!(offset, Point::new(50.0, 25.0));
     }
 
     #[test]

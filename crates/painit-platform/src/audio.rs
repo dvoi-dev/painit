@@ -150,15 +150,27 @@ impl AudioHost {
         Ok(())
     }
 
-    /// Returns whether a recording process is still running.
+    /// Returns whether a recording process is still running, clearing a
+    /// recorder that exited on its own so another recording can start.
     pub fn is_recording(&self) -> bool {
         let mut state = lock_state(&self.state);
-        let recording = state
-            .recorder
-            .as_mut()
-            .is_some_and(|recorder| matches!(recorder.child.try_wait(), Ok(None)));
+        let Some(recorder) = state.recorder.as_mut() else {
+            return false;
+        };
+        match recorder.child.try_wait() {
+            Ok(None) => return true,
+            Ok(Some(_)) => {}
+            Err(_) => {
+                let _killed = recorder.child.kill();
+                let _waited = recorder.child.wait();
+            }
+        }
+        let finished = state.recorder.take();
         drop(state);
-        recording
+        if let Some(finished) = finished {
+            let _removed = fs::remove_file(&finished.path);
+        }
+        false
     }
 
     /// Stops the recording and returns the captured WAV bytes.
@@ -515,7 +527,10 @@ fn ogg_duration(file: &mut File, len: u64, head: &[u8]) -> Option<Duration> {
     } else if codec.starts_with(b"\x01vorbis") {
         (read_u32_le(codec, 12)?, 0)
     } else if codec.starts_with(b"\x7fFLAC") {
-        let rate_bits = codec.get(17..21)?;
+        // Ogg FLAC packet: 0x7fFLAC, version bytes, the two-byte header packet
+        // count, "fLaC", the STREAMINFO block header, then its 34-byte payload
+        // whose sample rate starts ten bytes in.
+        let rate_bits = codec.get(27..30)?;
         let rate = (u32::from(*rate_bits.first()?) << 12)
             | (u32::from(*rate_bits.get(1)?) << 4)
             | (u32::from(*rate_bits.get(2)?) >> 4);
@@ -602,8 +617,9 @@ mod tests {
         reason = "test fixtures write bytes at fixed offsets"
     )]
 
-    use super::{AudioHost, audio_duration};
-    use std::time::Duration;
+    use super::{AudioHost, AudioState, RecorderProcess, audio_duration, lock_state};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn a_wav_header_states_its_duration() {
@@ -645,6 +661,69 @@ mod tests {
         bytes.extend_from_slice(&info);
         std::fs::write(&path, bytes).unwrap();
         assert_eq!(audio_duration(&path), Some(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn an_ogg_flac_stream_states_its_duration() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tone.oga");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"OggS");
+        bytes.extend_from_slice(&[0, 0]);
+        bytes.extend_from_slice(&88_200_u64.to_le_bytes());
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        bytes.push(1);
+        bytes.push(51);
+        let mut packet = Vec::new();
+        packet.extend_from_slice(b"\x7fFLAC");
+        packet.extend_from_slice(&[1, 0]);
+        packet.extend_from_slice(&1_u16.to_be_bytes());
+        packet.extend_from_slice(b"fLaC");
+        packet.extend_from_slice(&[0x80, 0x00, 0x00, 0x22]);
+        let mut info = [0_u8; 34];
+        // 44_100 Hz (20 bits) and 88_200 samples (36 bits).
+        info[10] = 0x0A;
+        info[11] = 0xC4;
+        info[12] = 0x40;
+        info[15] = 0x01;
+        info[16] = 0x58;
+        info[17] = 0x88;
+        packet.extend_from_slice(&info);
+        assert_eq!(packet.len(), 51);
+        bytes.extend_from_slice(&packet);
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(audio_duration(&path), Some(Duration::from_secs(2)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recorder_that_exits_on_its_own_stops_blocking_a_new_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("recording.wav");
+        std::fs::write(&path, b"partial").unwrap();
+        let child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(":")
+            .spawn()
+            .unwrap();
+        let host = AudioHost {
+            state: Mutex::new(AudioState {
+                player: None,
+                recorder: Some(RecorderProcess {
+                    child,
+                    path: path.clone(),
+                }),
+            }),
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while host.is_recording() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!host.is_recording());
+        assert!(lock_state(&host.state).recorder.is_none());
+        assert!(!path.exists());
     }
 
     #[test]

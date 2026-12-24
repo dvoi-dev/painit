@@ -18,9 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bases tables support cell range selection (`Shift+arrows`, `Shift+click`, `Ctrl+A`), TSV copy/paste with typed property values, and `Delete` clearing a range ([Bases](docs/user/bases.md#selecting-and-copying-cells)).
 - The quick switcher lists unresolved link targets as **not created**, creates them on `Enter`, and creates the typed note name on `Shift+Enter` ([Search and commands](docs/user/search-and-commands.md#finding-a-note-quickly)).
 
+### Fixed
+
+- **Export to PDF** keeps wrapped paragraphs tight, drops a paragraph's top spacing at a page break, strips frontmatter the way the note parser does, and keeps a trailing `#` that is part of a heading's text ([Getting started](docs/user/getting-started.md#the-painit-folder)).
+- Audio embeds report the duration of Ogg FLAC files, and a recorder that exits on its own no longer blocks a new recording ([Editing notes](docs/user/editing.md#audio-recording)).
+
 ### Changed
 
 - license: switch the project from Apache-2.0 to MIT
+- Bases cards, list, and kanban views find each row's flat index without scanning the whole table, and the canvas minimap, edge painting, and edge hit testing resolve nodes once instead of per edge.
 
 ### Removed
 

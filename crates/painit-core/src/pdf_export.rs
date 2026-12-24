@@ -190,7 +190,7 @@ struct Page {
 fn parse_markdown(markdown: &str) -> Vec<Line> {
     let mut lines = Vec::new();
     let normalized = markdown.replace("\r\n", "\n").replace('\r', "\n");
-    let body = strip_frontmatter(&normalized);
+    let body = crate::frontmatter::split_document(&normalized).body;
     let mut in_code = false;
     let mut pending_space = 0.0_f32;
     for raw in body.lines() {
@@ -264,18 +264,6 @@ fn parse_markdown(markdown: &str) -> Vec<Line> {
     lines
 }
 
-fn strip_frontmatter(markdown: &str) -> &str {
-    if !markdown.starts_with("---\n") {
-        return markdown;
-    }
-    let rest = &markdown[4..];
-    if let Some(end) = rest.find("\n---") {
-        let after = &rest[end + 4..];
-        return after.strip_prefix('\n').unwrap_or(after);
-    }
-    markdown
-}
-
 fn is_rule(trimmed: &str) -> bool {
     let compact: String = trimmed.chars().filter(|ch| !ch.is_whitespace()).collect();
     compact.len() >= 3
@@ -293,7 +281,17 @@ fn heading_text(trimmed: &str) -> Option<(usize, String)> {
     if !trimmed[hashes..].starts_with(' ') && !rest.is_empty() {
         return None;
     }
-    Some((hashes, rest.trim_end_matches('#').trim().to_owned()))
+    // A closing run of `#` only counts when whitespace separates it from the
+    // title, so `# C#` keeps its language name.
+    let without_closing = rest.trim_end_matches('#');
+    let title = if without_closing.len() != rest.len()
+        && (without_closing.is_empty() || without_closing.ends_with(' '))
+    {
+        without_closing.trim_end()
+    } else {
+        rest
+    };
+    Some((hashes, title.to_owned()))
 }
 
 fn list_item(raw: &str) -> Option<(f32, String, String)> {
@@ -650,7 +648,7 @@ fn paginate(layout: &Layout, title: &str, lines: &[Line]) -> Vec<Page> {
     }
     let mut pending = 0.0_f32;
     for line in lines {
-        let before = pending.max(line.space_before);
+        let mut before = pending.max(line.space_before);
         pending = 0.0;
         if line.rule {
             y -= before + 6.0;
@@ -678,8 +676,10 @@ fn paginate(layout: &Layout, title: &str, lines: &[Line]) -> Vec<Page> {
             if y - before - line_height < layout.bottom() {
                 pages.push(std::mem::replace(&mut page, Page { ops: String::new() }));
                 y = layout.top();
+                before = 0.0;
             }
             y -= before + line_height;
+            before = 0.0;
             let x = layout.margin + line.indent;
             if line.code {
                 let _ = writeln!(
@@ -863,7 +863,9 @@ fn build_pdf(layout: &Layout, pages: &[Page]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{export_note_pdf, page_size_points};
+    use super::{
+        Font, Layout, Line, Run, export_note_pdf, page_size_points, paginate, parse_markdown,
+    };
     use crate::settings::PdfExportSettings;
     use std::fmt::Write as _;
 
@@ -922,5 +924,74 @@ mod tests {
         assert!(pages >= 2);
         assert!(text.contains(&format!("(1 / {pages})")));
         assert!(text.contains(&format!("({pages} / {pages})")));
+    }
+
+    fn baselines(ops: &str) -> Vec<f32> {
+        ops.lines()
+            .filter(|line| line.contains(" Tm ("))
+            .filter_map(|line| {
+                line.split(" Tm (")
+                    .next()?
+                    .split_whitespace()
+                    .last()?
+                    .parse::<f32>()
+                    .ok()
+            })
+            .collect()
+    }
+
+    fn narrow_layout(height: f32) -> Layout {
+        Layout {
+            width: 120.0,
+            height,
+            margin: 10.0,
+            include_name: false,
+            footer_height: 18.0,
+        }
+    }
+
+    fn wrapping_line() -> Line {
+        Line::text(
+            vec![Run {
+                text: "aaaaaaaaaa bbbbbbbbbb".to_owned(),
+                font: Font::Regular,
+            }],
+            10.5,
+            0.0,
+            12.0,
+        )
+    }
+
+    #[test]
+    fn space_before_applies_once_across_the_wrapped_rows_of_a_paragraph() {
+        let pages = paginate(&narrow_layout(400.0), "", &[wrapping_line()]);
+        assert_eq!(pages.len(), 1);
+        let rows = baselines(&pages[0].ops);
+        assert!(rows.len() >= 2);
+        let line_height = 10.5 * 1.35;
+        assert!((rows[0] - rows[1] - line_height).abs() < 0.05);
+    }
+
+    #[test]
+    fn a_page_break_does_not_carry_the_space_before_onto_the_new_page() {
+        let pages = paginate(&narrow_layout(70.0), "", &[wrapping_line()]);
+        assert_eq!(pages.len(), 2);
+        let second_page = baselines(&pages[1].ops);
+        let expected = 70.0 - 10.0 - 10.5 * 1.35;
+        assert!((second_page[0] - expected).abs() < 0.05);
+    }
+
+    #[test]
+    fn frontmatter_is_stripped_and_closing_rules_keep_their_markdown_text() {
+        let pages = parse_markdown("---\ntitle: Secret\n...\nVisible body\n");
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].runs[0].text, "Visible body");
+        let with_bom = parse_markdown("\u{feff}---\ntitle: Secret\n---\nVisible body\n");
+        assert_eq!(with_bom.len(), 1);
+        assert_eq!(with_bom[0].runs[0].text, "Visible body");
+        let heading = parse_markdown("# C#\n");
+        assert_eq!(heading[0].runs[0].text, "C#");
+        let closed = parse_markdown("## Title ##\n");
+        assert_eq!(closed[0].runs[0].text, "Title");
     }
 }

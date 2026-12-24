@@ -157,10 +157,28 @@ impl CanvasView {
         let scale = self.scale();
         let width = EDGE_WIDTH * (1.0 / scale.sqrt()) as f32;
         let visible = self.viewport.visible(self.size());
+        // Resolve every node id once per paint instead of scanning the node
+        // list for each end of every edge.
+        let mut node_by_id: HashMap<&str, &Node> =
+            HashMap::with_capacity(self.scene.canvas.nodes.len());
+        for node in &self.scene.canvas.nodes {
+            node_by_id.entry(node.id.as_str()).or_insert(node);
+        }
         for edge in &self.scene.canvas.edges {
-            let Some(path) = self.edge_path(edge) else {
+            let (Some(from), Some(to)) = (
+                node_by_id.get(edge.from_node.as_str()).copied(),
+                node_by_id.get(edge.to_node.as_str()).copied(),
+            ) else {
                 continue;
             };
+            let (from_rect, to_rect) = (Rect::of(from), Rect::of(to));
+            let from_side = edge
+                .from_side
+                .unwrap_or_else(|| facing_side(&from_rect, to_rect.center()));
+            let to_side = edge
+                .to_side
+                .unwrap_or_else(|| facing_side(&to_rect, from_rect.center()));
+            let path = edge_path(&from_rect, from_side, &to_rect, to_side);
             if !path.bounds().inflate(ARROW).intersects(&visible) {
                 continue;
             }
@@ -187,32 +205,28 @@ impl CanvasView {
             }
             self.stroke_edge(&path, width, color, window);
             let (from_end, to_end) = painit_core::canvas::edge_ends(edge);
-            if let Some(node) = self.scene.node(&edge.from_node) {
-                let side = edge
-                    .from_side
-                    .unwrap_or_else(|| facing_side(&Rect::of(node), path.to));
-                self.paint_end(
-                    anchor(&Rect::of(node), side),
-                    side,
-                    from_end,
-                    width,
-                    color,
-                    window,
-                );
-            }
-            if let Some(node) = self.scene.node(&edge.to_node) {
-                let side = edge
-                    .to_side
-                    .unwrap_or_else(|| facing_side(&Rect::of(node), path.from));
-                self.paint_end(
-                    anchor(&Rect::of(node), side),
-                    side,
-                    to_end,
-                    width,
-                    color,
-                    window,
-                );
-            }
+            let from_arrow = edge
+                .from_side
+                .unwrap_or_else(|| facing_side(&from_rect, path.to));
+            self.paint_end(
+                anchor(&from_rect, from_arrow),
+                from_arrow,
+                from_end,
+                width,
+                color,
+                window,
+            );
+            let to_arrow = edge
+                .to_side
+                .unwrap_or_else(|| facing_side(&to_rect, path.from));
+            self.paint_end(
+                anchor(&to_rect, to_arrow),
+                to_arrow,
+                to_end,
+                width,
+                color,
+                window,
+            );
         }
         if let Some(Drag::Connect { from, side, to }) = &self.drag {
             if let Some(node) = self.scene.node(from) {
@@ -222,19 +236,6 @@ impl CanvasView {
                 self.stroke_edge(&path, width, theme.accent, window);
             }
         }
-    }
-
-    pub(super) fn edge_path(&self, edge: &Edge) -> Option<painit_core::canvas::EdgePath> {
-        let from = self.scene.node(&edge.from_node)?;
-        let to = self.scene.node(&edge.to_node)?;
-        let (from_rect, to_rect) = (Rect::of(from), Rect::of(to));
-        let from_side = edge
-            .from_side
-            .unwrap_or_else(|| facing_side(&from_rect, to_rect.center()));
-        let to_side = edge
-            .to_side
-            .unwrap_or_else(|| facing_side(&to_rect, from_rect.center()));
-        Some(edge_path(&from_rect, from_side, &to_rect, to_side))
     }
 
     pub(super) fn paint_end(
