@@ -164,7 +164,9 @@ install -Dm644 "$REPO_ROOT/assets/linux/dev.dvoi.painit.metainfo.xml" "$metainfo
 
 # The template's Exec=painit %u relies on painit being in PATH. When the
 # installed binary is not what PATH resolves, name it in the desktop entry with
-# the quoting the desktop entry specification requires.
+# the quoting the desktop entry specification requires: quote for Exec first,
+# then escape backslashes again for the desktop-entry string layer that is
+# unescaped before Exec quoting is parsed.
 on_path=0
 if command -v painit >/dev/null 2>&1; then
   found="$(command -v painit)"
@@ -181,6 +183,9 @@ if [[ "$on_path" -eq 0 ]]; then
   escaped="${escaped//\"/\\\"}"
   escaped="${escaped//\`/\\\`}"
   escaped="${escaped//\$/\\\$}"
+  # String-level escaping runs before Exec quoting: a literal backslash needs
+  # four backslashes in the file and a literal dollar sign two.
+  escaped="${escaped//\\/\\\\}"
   EXEC_LINE="Exec=\"$escaped\" %u" awk '
     /^Exec=/ { print ENVIRON["EXEC_LINE"]; next }
     { print }
