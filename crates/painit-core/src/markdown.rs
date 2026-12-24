@@ -594,6 +594,74 @@ impl Document {
     }
 }
 
+/// Where a line stands relative to an open `%%` block comment.
+enum CommentProgress {
+    Outside,
+    Inside,
+    /// The comment closed; visible text resumes at this byte.
+    Closed(usize),
+}
+
+fn non_empty_line(text: &str) -> Vec<String> {
+    if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![text.to_owned()]
+    }
+}
+
+/// Block structure carried from line to line.
+struct BlockContext {
+    after_blank: bool,
+    in_list: bool,
+    indented_code: bool,
+}
+
+impl BlockContext {
+    const fn new() -> Self {
+        Self {
+            after_blank: true,
+            in_list: false,
+            indented_code: false,
+        }
+    }
+
+    /// Records a line outside fences and comments; returns whether it is
+    /// indented code.
+    fn observe(&mut self, line: &str) -> bool {
+        if line.trim().is_empty() {
+            self.after_blank = true;
+            return false;
+        }
+        let (indent, trimmed) = leading_indent(line);
+        let indented = indent > MAX_HEADING_INDENT;
+        if is_list_item(trimmed) && (!indented || self.in_list) {
+            self.in_list = true;
+            self.indented_code = false;
+        } else {
+            self.indented_code =
+                indented && !self.in_list && (self.after_blank || self.indented_code);
+            if self.after_blank && indent == 0 {
+                self.in_list = false;
+            }
+        }
+        self.after_blank = false;
+        self.indented_code
+    }
+}
+
+/// Returns whether unindented `text` starts with a list marker.
+fn is_list_item(text: &str) -> bool {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = if (1..=9).contains(&digits) {
+        text.get(digits..)
+            .and_then(|rest| rest.strip_prefix(['.', ')']))
+    } else {
+        text.strip_prefix(['-', '*', '+'])
+    };
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
+}
+
 /// Mutable state for one pass over a note body.
 struct BodyScanner {
     headings: Vec<Heading>,
@@ -606,6 +674,7 @@ struct BodyScanner {
     warnings: Vec<ParseWarning>,
     fence: Option<Fence>,
     block_comment: Option<BlockCommentState>,
+    context: BlockContext,
     scanned: Vec<ScannedLink>,
 }
 
@@ -628,6 +697,7 @@ impl BodyScanner {
             warnings,
             fence: None,
             block_comment: None,
+            context: BlockContext::new(),
             scanned: Vec::new(),
         }
     }
@@ -662,45 +732,66 @@ impl BodyScanner {
     }
 
     fn scan_line(&mut self, line: &str, line_number: u32, bom_bytes: usize) {
-        if self.continue_block_comment(line, line_number) {
-            return;
-        }
-        if let Some(open) = self.fence {
-            if closes_fence(line, open) {
-                self.fence = None;
+        // Bytes hidden because a block comment closed on this line.
+        let resume = match self.continue_block_comment(line, line_number) {
+            CommentProgress::Outside => None,
+            CommentProgress::Inside => return,
+            CommentProgress::Closed(end) => Some(end),
+        };
+        let mut indented_code = false;
+        if resume.is_none() {
+            if let Some(open) = self.fence {
+                if closes_fence(line, open) {
+                    self.fence = None;
+                }
+                return;
             }
-            return;
-        }
-        if let Some(open) = fence_start(line) {
-            self.fence = Some(open);
-            return;
-        }
-        if let Some(rest) = block_comment_start(line) {
-            let mut lines = Vec::new();
-            if !rest.is_empty() {
-                lines.push(rest.to_owned());
+            if let Some(open) = fence_start(line) {
+                self.fence = Some(open);
+                return;
             }
+            indented_code = self.context.observe(line);
+        }
+
+        let visible = resume.map_or(Cow::Borrowed(line), |end| {
+            mask_spans(line, &[LinkSpan { start: 0, end }])
+        });
+        let masked_code = mask_inline_code(&visible);
+        let (mut comment_spans, opener) =
+            scan_inline_comments(line, &masked_code, line_number, &mut self.comments);
+        if let Some(start) = opener.filter(|_| !indented_code) {
+            let rest = line.get(start.saturating_add(2)..).unwrap_or("");
             self.block_comment = Some(BlockCommentState {
                 start_line: line_number,
-                lines,
+                lines: non_empty_line(rest),
             });
-            return;
+            comment_spans.push(LinkSpan {
+                start,
+                end: line.len(),
+            });
         }
 
-        let heading = heading_at(line, line_number);
-        let is_heading = heading.is_some();
-        if let Some(heading) = heading {
-            self.headings.push(heading);
+        // Only the start of a line can begin a heading or callout, and text
+        // from an unmatched `%%` on belongs to the comment.
+        let mut is_heading = false;
+        let mut callout_header = false;
+        if resume.is_none() {
+            let head = self
+                .block_comment
+                .as_ref()
+                .and(opener)
+                .and_then(|end| line.get(..end))
+                .unwrap_or(line);
+            if let Some(heading) = heading_at(head, line_number) {
+                self.headings.push(heading);
+                is_heading = true;
+            }
+            if let Some(header) = parse_callout_header(head) {
+                self.push_callout(header, line, line_number);
+                callout_header = true;
+            }
         }
 
-        let callout_header = parse_callout_header(line).is_some_and(|header| {
-            self.push_callout(header, line, line_number);
-            true
-        });
-
-        let masked_code = mask_inline_code(line);
-        let comment_spans =
-            scan_inline_comments(line, &masked_code, line_number, &mut self.comments);
         let masked = if comment_spans.is_empty() {
             masked_code
         } else {
@@ -723,29 +814,27 @@ impl BodyScanner {
         self.scan_links_and_tags(line, &masked, line_number, bom_bytes);
     }
 
-    /// Appends a line to an open block comment; returns whether it consumed it.
-    fn continue_block_comment(&mut self, line: &str, line_number: u32) -> bool {
+    /// Appends a line to an open block comment, reporting where it closed.
+    fn continue_block_comment(&mut self, line: &str, line_number: u32) -> CommentProgress {
         let Some(state) = self.block_comment.as_mut() else {
-            return false;
+            return CommentProgress::Outside;
         };
-        if let Some(close) = line.find("%%") {
-            if let Some(prefix) = line.get(..close)
-                && !prefix.is_empty()
-            {
-                state.lines.push(prefix.to_owned());
-            }
-            let start_line = state.start_line;
-            let text = state.lines.join("\n");
-            self.block_comment = None;
-            self.comments.push(Comment {
-                text,
-                start_line,
-                end_line: line_number,
-            });
-        } else {
+        let Some(close) = line.find("%%") else {
             state.lines.push(line.to_owned());
-        }
-        true
+            return CommentProgress::Inside;
+        };
+        state
+            .lines
+            .extend(non_empty_line(line.get(..close).unwrap_or("")));
+        let start_line = state.start_line;
+        let text = state.lines.join("\n");
+        self.block_comment = None;
+        self.comments.push(Comment {
+            text,
+            start_line,
+            end_line: line_number,
+        });
+        CommentProgress::Closed(close.saturating_add(2))
     }
 
     fn push_callout(&mut self, header: CalloutHeader, line: &str, line_number: u32) {
@@ -913,26 +1002,14 @@ fn leading_indent(line: &str) -> (usize, &str) {
     (columns, &line[index..])
 }
 
-/// Returns the text after an opening `%%` when a line starts a block comment.
-fn block_comment_start(line: &str) -> Option<&str> {
-    let (indent, trimmed) = leading_indent(line);
-    if indent > MAX_HEADING_INDENT {
-        return None;
-    }
-    let rest = trimmed.strip_prefix("%%")?;
-    if rest.contains("%%") {
-        return None;
-    }
-    Some(rest)
-}
-
-/// Scans `%%...%%` pairs on one line, recording them and returning their spans.
+/// Scans `%%...%%` pairs on one line, recording them and returning their spans
+/// plus the offset of an unmatched opening `%%`.
 fn scan_inline_comments(
     line: &str,
     masked: &str,
     line_number: u32,
     comments: &mut Vec<Comment>,
-) -> Vec<LinkSpan> {
+) -> (Vec<LinkSpan>, Option<usize>) {
     let mut spans = Vec::new();
     let mut search = 0;
     while let Some(relative) = masked.get(search..).and_then(|rest| rest.find("%%")) {
@@ -944,7 +1021,7 @@ fn scan_inline_comments(
         let content_start = start.saturating_add(2);
         let Some(relative_close) = masked.get(content_start..).and_then(|rest| rest.find("%%"))
         else {
-            break;
+            return (spans, Some(start));
         };
         let close = content_start.saturating_add(relative_close);
         let end = close.saturating_add(2);
@@ -957,7 +1034,7 @@ fn scan_inline_comments(
         spans.push(LinkSpan { start, end });
         search = end;
     }
-    spans
+    (spans, None)
 }
 
 /// Replaces the given byte spans with spaces while preserving offsets.
@@ -1692,6 +1769,47 @@ mod tests {
         assert!(document.has_tag("real"));
         assert!(!document.has_tag("code"));
         assert!(!document.has_tag("fenced"));
+    }
+
+    #[test]
+    fn mid_line_comment_closes_on_a_later_line() {
+        let document = Document::parse(
+            "Intro %% draft [[Hidden]]\nhidden\n%%\n## Real heading\n[[Target]] #tag\n",
+            "note",
+        );
+        let targets: Vec<_> = document.links.iter().map(|link| &link.target).collect();
+        assert_eq!(targets, ["Target"]);
+        assert_eq!(document.headings.len(), 1);
+        assert!(document.has_tag("tag"));
+        let comment = document.comments.first().expect("comment");
+        assert_eq!((comment.start_line, comment.end_line), (1, 3));
+    }
+
+    #[test]
+    fn text_after_a_closing_block_comment_is_parsed() {
+        let source = "%%\nx\n%% see [[Target]] #tag %% a\n[[Hidden]]\nb %% [[Last]]\n";
+        let document = Document::parse(source, "note");
+        let targets: Vec<_> = document.links.iter().map(|link| &link.target).collect();
+        assert_eq!(targets, ["Target", "Last"]);
+        assert!(document.has_tag("tag"));
+        let link = document.links.first().expect("link");
+        let line = source.lines().nth(2).expect("third line");
+        assert_eq!(line.get(link.span.start..link.span.end), Some("[[Target]]"));
+    }
+
+    #[test]
+    fn unmatched_percent_pairs_in_code_or_escapes_open_no_comment() {
+        for source in [
+            "`%%` then\n[[Target]]\n",
+            "100\\%% done\n[[Target]]\n",
+            "text\n\n    printf(\"%%\");\n\n[[Target]]\n",
+        ] {
+            let document = Document::parse(source, "note");
+            assert_eq!(document.links.len(), 1, "{source:?}");
+            assert!(document.comments.is_empty(), "{source:?}");
+        }
+        let nested = Document::parse("- item\n\n    %%\n    [[Hidden]]\n    %%\n", "note");
+        assert!(nested.links.is_empty());
     }
 
     #[test]

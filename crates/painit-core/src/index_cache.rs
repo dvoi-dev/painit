@@ -26,7 +26,7 @@ pub const INDEX_CACHE_MAGIC: [u8; 8] = *b"PNTIDX\0\0";
 pub const INDEX_CACHE_FORMAT_VERSION: u32 = 2;
 
 /// Parser and index schema version; bumped whenever note extraction changes.
-pub const INDEX_CACHE_PARSER_VERSION: u32 = 2;
+pub const INDEX_CACHE_PARSER_VERSION: u32 = 3;
 
 /// Hard upper bound on serialized cache size (512 MiB).
 pub const MAX_CACHE_BYTES: usize = 512 * 1024 * 1024;
