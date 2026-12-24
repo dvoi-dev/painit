@@ -29,7 +29,7 @@ interface host {
   resolve-link: func(link: string, source: string) -> option<string>;
 
   /// Return the metadata cache for `path` as JSON, or none when the note is
-  /// not in the plugin's vault view. Requires `vault:read`.
+  /// not in the active vault. Requires `vault:read`.
   metadata: func(path: string) -> option<string>;
 
   /// Read the plugin's own `data.json` as UTF-8 text, or none when the file

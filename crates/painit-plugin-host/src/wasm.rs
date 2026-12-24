@@ -5,10 +5,9 @@
 //! capability violation is converted into a typed [`PluginHostError`] and the
 //! offending plugin is quarantined without unwinding into the host process.
 //!
-//! The host uses a per-instance in-memory vault view for the capability-checked
-//! `read-note`, `write-note`, and `query-index` imports. It is deliberately not
-//! a persistence layer; the composition root will replace this view with the
-//! platform-backed vault adapter when vault wiring lands.
+//! Capability-checked vault imports call the [`PluginVault`] supplied to each
+//! instance. Hosts without a vault use an empty [`crate::vault::MemoryVault`]; desktop
+//! builds wrap `FsVault` so plugins read and write real notes.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -814,7 +813,7 @@ fn without_md_extension(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-/// Builds the JSON metadata cache for one sandbox note.
+/// Builds the JSON metadata cache for one vault note.
 fn plugin_metadata_json(path: &str, source: &str) -> String {
     let fallback_title = path.rsplit('/').next().unwrap_or(path);
     let fallback_title = without_md_extension(fallback_title);

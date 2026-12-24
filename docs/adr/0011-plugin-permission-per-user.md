@@ -11,7 +11,7 @@
 
 The code did not hold to that. A vault can carry its own plugins in `.painit/plugins/` and its own list of enabled plugins in `.painit/community-plugins.json`. When a vault opened, `DesktopBackend` loaded and started every Wasm plugin on that list and granted the capabilities its own manifest asked for. Someone who opened a vault from a download, a shared folder, or a cloned repository therefore ran its plugins without being asked.
 
-The damage is limited today: plugins run in the `wasmtime` sandbox, and their vault calls reach an in-memory map instead of the real notes. This decision should be made before those calls reach real files.
+At the time, plugins run in the `wasmtime` sandbox, and their vault calls reach an in-memory map instead of the real notes. This decision had to be made before those calls reached real files. The permission model in this ADR is what gates real vault access today.
 
 ## Decision Drivers
 
