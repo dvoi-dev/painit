@@ -42,7 +42,7 @@ pub fn to_markdown(html: &str) -> String {
     let dom =
         html5ever::parse_document(RcDom::default(), html5ever::ParseOpts::default()).one(html);
     let mut texts = Vec::new();
-    let body = find_body(&dom.document).map(|body| build_children(&body, &mut texts));
+    let body = find_body(&dom.document).map(|body| build_children(&body, 0, &mut texts));
     let Some(children) = body else {
         return String::new();
     };
@@ -80,13 +80,20 @@ impl Element {
     }
 }
 
-fn find_body(handle: &Handle) -> Option<Handle> {
-    if let NodeData::Element { name, .. } = &handle.data
-        && &*name.local == "body"
-    {
-        return Some(handle.clone());
-    }
-    handle.children.borrow().iter().find_map(find_body)
+/// The `body` of the parsed document, which is `document > html > body`.
+fn find_body(document: &Handle) -> Option<Handle> {
+    child_element(&child_element(document, "html")?, "body")
+}
+
+fn child_element(handle: &Handle, wanted: &str) -> Option<Handle> {
+    handle
+        .children
+        .borrow()
+        .iter()
+        .find(
+            |child| matches!(&child.data, NodeData::Element { name, .. } if &*name.local == wanted),
+        )
+        .cloned()
 }
 
 /// The elements whose content never reaches the Markdown.
@@ -95,7 +102,11 @@ const DROPPED: &[&str] = &[
     "audio", "object", "embed", "canvas", "svg", "math", "select", "button", "textarea",
 ];
 
-fn build_children(handle: &Handle, texts: &mut Vec<String>) -> Vec<Node> {
+/// How deeply elements may nest before the rest is read as their text, so
+/// hostile markup cannot overflow the stack or copy without bound.
+const MAX_DEPTH: usize = 128;
+
+fn build_children(handle: &Handle, depth: usize, texts: &mut Vec<String>) -> Vec<Node> {
     let mut out = Vec::new();
     for child in handle.children.borrow().iter() {
         match &child.data {
@@ -118,12 +129,39 @@ fn build_children(handle: &Handle, texts: &mut Vec<String>) -> Vec<Node> {
                         )
                     })
                     .collect();
-                let children = build_children(child, texts);
+                let children = if depth < MAX_DEPTH {
+                    build_children(child, depth + 1, texts)
+                } else {
+                    flatten(child, texts)
+                };
                 out.push(Node::Element(Element {
                     name,
                     attrs,
                     children,
                 }));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Every text under `handle`, in order, without recursion.
+fn flatten(handle: &Handle, texts: &mut Vec<String>) -> Vec<Node> {
+    let mut out = Vec::new();
+    let mut pending: Vec<Handle> = handle.children.borrow().iter().rev().cloned().collect();
+    while let Some(node) = pending.pop() {
+        match &node.data {
+            NodeData::Text { contents } => {
+                texts.push(contents.borrow().to_string());
+                out.push(Node::Text(texts.len() - 1));
+            }
+            NodeData::Element { name, .. } if !DROPPED.contains(&&*name.local) => {
+                if is_block(&name.local) || &*name.local == "br" {
+                    texts.push(" ".to_owned());
+                    out.push(Node::Text(texts.len() - 1));
+                }
+                pending.extend(node.children.borrow().iter().rev().cloned());
             }
             _ => {}
         }
@@ -290,12 +328,18 @@ struct Converter<'a> {
 impl Converter<'_> {
     fn children(&self, element: &Element, mode: Context) -> String {
         let mut out = String::new();
+        // The list items seen so far, which number an ordered list.
+        let mut items = 0;
         for (index, child) in element.children.iter().enumerate() {
             let piece = match child {
                 Node::Text(text) => self.text(*text, mode),
-                Node::Element(child) => self.element(child, element, index, mode),
+                Node::Element(child) => {
+                    let piece = self.element(child, element, index, items, mode);
+                    items += i64::from(child.name == "li");
+                    piece
+                }
             };
-            out = join(&out, &piece);
+            join(&mut out, &piece);
         }
         out
     }
@@ -322,7 +366,14 @@ impl Converter<'_> {
         out
     }
 
-    fn element(&self, element: &Element, parent: &Element, index: usize, mode: Context) -> String {
+    fn element(
+        &self,
+        element: &Element,
+        parent: &Element,
+        index: usize,
+        items: i64,
+        mode: Context,
+    ) -> String {
         let name = element.name.as_str();
         match name {
             "br" => "  \n".to_owned(),
@@ -365,7 +416,7 @@ impl Converter<'_> {
                     format!("\n\n{content}\n\n")
                 }
             }
-            "li" => self.list_item(element, parent, index, mode),
+            "li" => self.list_item(element, parent, index, items, mode),
             "blockquote" => {
                 let content = self.children(element, mode);
                 let content = trim_newlines(&content);
@@ -446,6 +497,7 @@ impl Converter<'_> {
         element: &Element,
         parent: &Element,
         index: usize,
+        items: i64,
         mode: Context,
     ) -> String {
         let prefix = if parent.name == "ol" {
@@ -453,12 +505,7 @@ impl Converter<'_> {
                 .attr("start")
                 .and_then(|start| start.trim().parse::<i64>().ok())
                 .unwrap_or(1);
-            let position = parent.children[..index]
-                .iter()
-                .filter(|child| matches!(child, Node::Element(child) if child.name == "li"))
-                .count();
-            let position = i64::try_from(position).unwrap_or(i64::MAX);
-            format!("{}. ", start.saturating_add(position))
+            format!("{}. ", start.saturating_add(items))
         } else {
             "- ".to_owned()
         };
@@ -494,7 +541,9 @@ impl Converter<'_> {
                 let span = cell
                     .attr("colspan")
                     .and_then(|span| span.trim().parse::<usize>().ok())
-                    .unwrap_or(1);
+                    .unwrap_or(1)
+                    // The limit HTML itself puts on a span.
+                    .min(1000);
                 for _ in 1..span {
                     parts.push("   ".to_owned());
                 }
@@ -656,19 +705,15 @@ fn fence_len(code: &str) -> usize {
     length
 }
 
-/// Returns two pieces put together: the newlines where they meet are the larger
-/// of the two sides' runs, two at most.
-fn join(out: &str, piece: &str) -> String {
-    let left = out.trim_end_matches('\n');
+/// Appends `piece` to `out`: the newlines where they meet are the larger of
+/// the two sides' runs, two at most. In place, so many siblings stay linear.
+fn join(out: &mut String, piece: &str) {
+    let left = out.trim_end_matches('\n').len();
     let right = piece.trim_start_matches('\n');
-    let newlines = (out.len() - left.len())
-        .max(piece.len() - right.len())
-        .min(2);
-    let mut joined = String::with_capacity(left.len() + newlines + right.len());
-    joined.push_str(left);
-    joined.push_str(&"\n".repeat(newlines));
-    joined.push_str(right);
-    joined
+    let newlines = (out.len() - left).max(piece.len() - right.len()).min(2);
+    out.truncate(left);
+    out.extend(std::iter::repeat_n('\n', newlines));
+    out.push_str(right);
 }
 
 fn trim_newlines(text: &str) -> &str {
@@ -703,11 +748,33 @@ mod tests {
 
     #[test]
     fn pieces_meet_at_two_newlines_at_most() {
-        assert_eq!(join("a", "b"), "ab");
-        assert_eq!(join("a\n\n", "\n\nb"), "a\n\nb");
-        assert_eq!(join("a\n", "b"), "a\nb");
-        assert_eq!(join("a\n\n\n\n", "b"), "a\n\nb");
-        assert_eq!(join("", "\n\nb"), "\n\nb");
+        let joined = |left: &str, right: &str| {
+            let mut out = left.to_owned();
+            join(&mut out, right);
+            out
+        };
+        assert_eq!(joined("a", "b"), "ab");
+        assert_eq!(joined("a\n\n", "\n\nb"), "a\n\nb");
+        assert_eq!(joined("a\n", "b"), "a\nb");
+        assert_eq!(joined("a\n\n\n\n", "b"), "a\n\nb");
+        assert_eq!(joined("", "\n\nb"), "\n\nb");
+    }
+
+    #[test]
+    fn a_long_flat_page_converts_in_linear_time() {
+        let blocks = "<p>some words of an ordinary paragraph</p>".repeat(40_000);
+        let items = "<li>item</li>".repeat(40_000);
+        let started = std::time::Instant::now();
+        let markdown = to_markdown(&format!("{blocks}<ol start=\"3\">{items}</ol>"));
+        // Quadratic joining takes minutes here; the bound is deliberately wide.
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+        assert!(markdown.ends_with("\n40001. item\n40002. item"));
+    }
+
+    #[test]
+    fn deep_nesting_keeps_the_text() {
+        let html = format!("{}deep{}", "<div>".repeat(5_000), "</div>".repeat(5_000));
+        assert_eq!(to_markdown(&html), "deep");
     }
 
     #[test]
