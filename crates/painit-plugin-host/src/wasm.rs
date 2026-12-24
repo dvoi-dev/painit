@@ -15,6 +15,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use painit_core::frontmatter::MetadataValue;
+use painit_core::markdown::{Document, WikiLink};
 use painit_core::{
     Capability, CapabilityGrant, CapabilitySet, CommandId, CommandRegistration, CommandRegistry,
     ContentDigest, DeclarativeUiNode, LifecycleEvent, PluginId, PluginManifest, UiEvent, UiPanel,
@@ -614,6 +616,27 @@ impl bindings::painit::plugin::host::Host for PluginState {
         resolve_plugin_link(&self.notes, &link, &source)
     }
 
+    fn metadata(&mut self, path: String) -> Option<String> {
+        if !self.take_host_op() {
+            return None;
+        }
+        if !self.allowed(Capability::VaultRead) {
+            let _ = self.deny(Capability::VaultRead);
+            return None;
+        }
+        if path.len() > MAX_PLUGIN_STRING_BYTES {
+            self.record_diagnostic("plugin metadata path exceeds the byte limit");
+            return None;
+        }
+        let content = self.notes.get(&path)?;
+        let json = plugin_metadata_json(&path, content);
+        if json.len() > MAX_PLUGIN_STRING_BYTES {
+            self.record_diagnostic("plugin metadata exceeds the byte limit");
+            return None;
+        }
+        Some(json)
+    }
+
     fn load_data(&mut self) -> Option<String> {
         if !self.take_host_op() {
             return None;
@@ -749,6 +772,216 @@ fn without_md_extension(path: &str) -> &str {
         .then(|| path.get(..end))
         .flatten()
         .unwrap_or(path)
+}
+
+/// Builds the JSON metadata cache for one sandbox note.
+fn plugin_metadata_json(path: &str, source: &str) -> String {
+    let fallback_title = path.rsplit('/').next().unwrap_or(path);
+    let fallback_title = without_md_extension(fallback_title);
+    let document = Document::parse(source, fallback_title);
+    let links: Vec<serde_json::Value> = document
+        .links
+        .iter()
+        .filter(|link| !link.embed)
+        .map(wiki_link_json)
+        .collect();
+    let embeds: Vec<serde_json::Value> = document
+        .links
+        .iter()
+        .filter(|link| link.embed)
+        .map(wiki_link_json)
+        .collect();
+    let headings: Vec<serde_json::Value> = document
+        .headings
+        .iter()
+        .map(|heading| {
+            serde_json::json!({
+                "heading": heading.text,
+                "level": heading.level.number(),
+                "line": heading.line,
+            })
+        })
+        .collect();
+    let tags: Vec<serde_json::Value> = document
+        .tags
+        .iter()
+        .map(|tag| {
+            serde_json::json!({
+                "tag": format!("#{}", tag.name),
+                "source": match tag.source {
+                    painit_core::markdown::TagSource::Frontmatter => "frontmatter",
+                    painit_core::markdown::TagSource::Inline => "inline",
+                },
+                "line": tag.line,
+            })
+        })
+        .collect();
+    let blocks: Vec<serde_json::Value> = document
+        .block_ids
+        .iter()
+        .map(|block| {
+            serde_json::json!({
+                "id": block.id,
+                "line": block.line,
+                "column": block.column,
+            })
+        })
+        .collect();
+    let line_count = u32::try_from(source.lines().count()).unwrap_or(u32::MAX);
+    let mut sections = Vec::new();
+    for (index, heading) in document.headings.iter().enumerate() {
+        let end_line = document
+            .headings
+            .get(index.saturating_add(1))
+            .map_or(line_count, |next| next.line.saturating_sub(1));
+        sections.push(serde_json::json!({
+            "type": "heading",
+            "heading": heading.text,
+            "level": heading.level.number(),
+            "startLine": heading.line,
+            "endLine": end_line,
+        }));
+    }
+    let footnotes: Vec<serde_json::Value> = footnote_definitions(source)
+        .into_iter()
+        .map(|(id, line)| serde_json::json!({ "id": id, "line": line }))
+        .collect();
+    let json = serde_json::json!({
+        "title": document.title,
+        "headings": headings,
+        "links": links,
+        "embeds": embeds,
+        "tags": tags,
+        "blocks": blocks,
+        "sections": sections,
+        "frontmatter": frontmatter_json(&document.frontmatter),
+        "footnotes": footnotes,
+    });
+    serde_json::to_string(&json).unwrap_or_else(|_| "{}".to_owned())
+}
+
+fn wiki_link_json(link: &WikiLink) -> serde_json::Value {
+    let mut original = String::new();
+    if link.embed {
+        original.push('!');
+    }
+    original.push_str("[[");
+    original.push_str(&link.target);
+    if let Some(heading) = &link.heading {
+        original.push('#');
+        original.push_str(heading);
+    }
+    if let Some(alias) = &link.alias {
+        original.push('|');
+        original.push_str(alias);
+    }
+    original.push_str("]]");
+    serde_json::json!({
+        "link": link.target,
+        "original": original,
+        "heading": link.heading,
+        "displayText": link.alias,
+        "line": link.line,
+        "column": link.column,
+        "position": {
+            "start": link.span.start,
+            "end": link.span.end,
+        },
+    })
+}
+
+fn frontmatter_json(frontmatter: &painit_core::frontmatter::Frontmatter) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    if let Some(title) = &frontmatter.title {
+        map.insert("title".to_owned(), serde_json::Value::String(title.clone()));
+    }
+    if !frontmatter.aliases.is_empty() {
+        map.insert(
+            "aliases".to_owned(),
+            serde_json::Value::Array(
+                frontmatter
+                    .aliases
+                    .iter()
+                    .map(|alias| serde_json::Value::String(alias.clone()))
+                    .collect(),
+            ),
+        );
+    }
+    if !frontmatter.tags.is_empty() {
+        map.insert(
+            "tags".to_owned(),
+            serde_json::Value::Array(
+                frontmatter
+                    .tags
+                    .iter()
+                    .map(|tag| serde_json::Value::String(tag.clone()))
+                    .collect(),
+            ),
+        );
+    }
+    for (key, value) in &frontmatter.metadata {
+        map.insert(key.clone(), metadata_value_json(value));
+    }
+    serde_json::Value::Object(map)
+}
+
+fn metadata_value_json(value: &MetadataValue) -> serde_json::Value {
+    match value {
+        MetadataValue::Null => serde_json::Value::Null,
+        MetadataValue::Bool(value) => serde_json::Value::Bool(*value),
+        MetadataValue::Integer(value) => serde_json::Value::Number((*value).into()),
+        MetadataValue::Float(value) => serde_json::Number::from_f64(*value)
+            .map_or(serde_json::Value::Null, serde_json::Value::Number),
+        MetadataValue::String(value) => serde_json::Value::String(value.clone()),
+        MetadataValue::Sequence(items) => {
+            serde_json::Value::Array(items.iter().map(metadata_value_json).collect())
+        }
+        MetadataValue::Mapping(entries) => serde_json::Value::Object(
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), metadata_value_json(value)))
+                .collect(),
+        ),
+    }
+}
+
+fn footnote_definitions(source: &str) -> Vec<(String, u32)> {
+    let mut definitions = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    for (index, line) in source.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if let Some((marker, marker_len)) = fence {
+            let count = trimmed.chars().take_while(|ch| *ch == marker).count();
+            if count >= marker_len
+                && trimmed
+                    .get(count..)
+                    .is_some_and(|rest| rest.trim().is_empty())
+            {
+                fence = None;
+            }
+            continue;
+        }
+        let marker = trimmed.chars().next().unwrap_or('\0');
+        if marker == '`' || marker == '~' {
+            let count = trimmed.chars().take_while(|ch| *ch == marker).count();
+            if count >= 3 {
+                fence = Some((marker, count));
+                continue;
+            }
+        }
+        let Some(rest) = trimmed.strip_prefix("[^") else {
+            continue;
+        };
+        let Some(end) = rest.find("]:") else {
+            continue;
+        };
+        let id = rest.get(..end).unwrap_or_default().trim();
+        if !id.is_empty() {
+            let line_number = u32::try_from(index.saturating_add(1)).unwrap_or(u32::MAX);
+            definitions.push((id.to_owned(), line_number));
+        }
+    }
+    definitions
 }
 
 /// One instantiated, sandboxed plugin.
@@ -1674,6 +1907,48 @@ mod tests {
             state.resolve_link("Alpha".into(), "Notes/Beta.md".into()),
             None
         );
+        assert_eq!(state.denied, Some(Capability::VaultRead));
+    }
+
+    #[test]
+    fn metadata_cache_reports_document_structure() {
+        use super::bindings::painit::plugin::host::Host as _;
+
+        let mut state = plugin_state(&[Capability::VaultRead]);
+        state.notes.insert(
+            "Notes/Alpha.md".to_owned(),
+            "---\ntitle: Alpha\naliases:\n  - A\ncustom: 42\n---\n# Heading\n\n[[Beta|B]] and ![[pic.png]] and #inline\n\nbody ^block\n\n[^n]: note text\n".to_owned(),
+        );
+        let metadata = state
+            .metadata("Notes/Alpha.md".into())
+            .expect("metadata should exist");
+        let json: serde_json::Value =
+            serde_json::from_str(&metadata).expect("metadata should be JSON");
+        let text = |pointer: &str| json.pointer(pointer).and_then(serde_json::Value::as_str);
+        let number = |pointer: &str| json.pointer(pointer).and_then(serde_json::Value::as_i64);
+        assert_eq!(text("/title"), Some("Alpha"));
+        assert_eq!(text("/frontmatter/aliases/0"), Some("A"));
+        assert_eq!(number("/frontmatter/custom"), Some(42));
+        assert_eq!(text("/headings/0/heading"), Some("Heading"));
+        assert_eq!(number("/headings/0/level"), Some(1));
+        assert_eq!(text("/links/0/link"), Some("Beta"));
+        assert_eq!(text("/links/0/displayText"), Some("B"));
+        assert_eq!(text("/embeds/0/link"), Some("pic.png"));
+        assert_eq!(text("/tags/0/tag"), Some("#inline"));
+        assert_eq!(text("/blocks/0/id"), Some("block"));
+        assert_eq!(text("/footnotes/0/id"), Some("n"));
+        assert_eq!(state.metadata("Missing.md".into()), None);
+    }
+
+    #[test]
+    fn metadata_cache_requires_vault_read() {
+        use super::bindings::painit::plugin::host::Host as _;
+
+        let mut state = plugin_state(&[]);
+        state
+            .notes
+            .insert("Notes/Alpha.md".to_owned(), "# Alpha\n".to_owned());
+        assert_eq!(state.metadata("Notes/Alpha.md".into()), None);
         assert_eq!(state.denied, Some(Capability::VaultRead));
     }
 
