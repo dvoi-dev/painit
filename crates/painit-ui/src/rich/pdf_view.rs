@@ -50,6 +50,10 @@ const ZOOM_STEP: f32 = 1.25;
 const EMBED_SCALE: f32 = 1.5;
 /// Width of the outline sidebar in the viewer.
 const OUTLINE_WIDTH: f32 = 210.0;
+/// Width of the page-thumbnail sidebar in the viewer.
+const PAGES_WIDTH: f32 = 140.0;
+/// Width a page thumbnail is scaled to in the sidebar.
+const THUMBNAIL_WIDTH: f32 = 98.0;
 /// Tallest an inline embed may draw, matching the reading view's image cap.
 const EMBED_MAX_HEIGHT: f32 = 420.0;
 /// Rendered embed pages kept for reuse. A long note with many embeds must not
@@ -383,6 +387,14 @@ pub struct PdfView {
     find_generation: u64,
     /// Whether the current query is still searching.
     find_loading: bool,
+    /// The page-thumbnail sidebar is on screen.
+    pages_open: bool,
+    /// Rendered thumbnails by zero-based page.
+    thumbnails: HashMap<usize, Arc<RenderImage>>,
+    /// Whether a thumbnail pass is running.
+    thumbnail_loading: bool,
+    /// Counts thumbnail passes, so an older result is dropped.
+    thumbnail_generation: u64,
 }
 
 impl std::fmt::Debug for PdfView {
@@ -435,6 +447,10 @@ impl PdfView {
             find_index: 0,
             find_generation: 0,
             find_loading: false,
+            pages_open: false,
+            thumbnails: HashMap::new(),
+            thumbnail_loading: false,
+            thumbnail_generation: 0,
         };
         view.reload(cx);
         view
@@ -447,6 +463,11 @@ impl PdfView {
         }
         self.theme = theme;
         self.rendered_key = None;
+        self.thumbnails.clear();
+        self.thumbnail_loading = false;
+        if self.pages_open {
+            self.load_thumbnails(cx);
+        }
         cx.notify();
     }
 
@@ -481,6 +502,9 @@ impl PdfView {
         self.error = None;
         self.status = None;
         self.locked = None;
+        self.thumbnails.clear();
+        self.thumbnail_loading = false;
+        self.thumbnail_generation = self.thumbnail_generation.wrapping_add(1);
         let path = self.path.clone();
         let page = self.page;
         let scale = self.zoom;
@@ -528,6 +552,11 @@ impl PdfView {
                 if self.find_open && !self.find_query.trim().is_empty() {
                     self.spawn_find(cx);
                 }
+                self.thumbnails.clear();
+                self.thumbnail_loading = false;
+                if self.pages_open {
+                    self.load_thumbnails(cx);
+                }
             }
             Err(LoadFailure::Encrypted) => {
                 self.locked = Some(attempted);
@@ -541,6 +570,8 @@ impl PdfView {
                 self.error = None;
                 self.status = None;
                 self.focus_password = true;
+                self.thumbnails.clear();
+                self.thumbnail_loading = false;
             }
             Err(LoadFailure::Message(message)) => {
                 self.error = Some(message);
@@ -548,6 +579,8 @@ impl PdfView {
                 self.image = None;
                 self.find_matches.clear();
                 self.find_loading = false;
+                self.thumbnails.clear();
+                self.thumbnail_loading = false;
             }
         }
         cx.notify();
@@ -698,6 +731,62 @@ impl PdfView {
             self.find_open = true;
             self.spawn_find(cx);
         }
+    }
+
+    /// Opens or closes the page-thumbnail sidebar.
+    fn toggle_pages(&mut self, cx: &mut Context<Self>) {
+        self.pages_open = !self.pages_open;
+        if self.pages_open {
+            self.load_thumbnails(cx);
+        }
+        cx.notify();
+    }
+
+    /// Renders every page's thumbnail on a background task.
+    fn load_thumbnails(&mut self, cx: &mut Context<Self>) {
+        if !self.pages_open
+            || self.thumbnail_loading
+            || self.page_count == 0
+            || self.thumbnails.len() == self.page_count
+        {
+            return;
+        }
+        let Some(document) = self.document.clone() else {
+            return;
+        };
+        let sizes = self.sizes.clone();
+        let theming = theming_for(&self.theme);
+        self.thumbnail_generation = self.thumbnail_generation.wrapping_add(1);
+        let generation = self.thumbnail_generation;
+        self.thumbnail_loading = true;
+        cx.spawn(async move |this, cx| {
+            let thumbnails = cx
+                .background_spawn(async move {
+                    let mut thumbnails = Vec::new();
+                    for (page, size) in sizes.iter().enumerate() {
+                        let scale = (THUMBNAIL_WIDTH / size.width.max(1.0)).clamp(0.05, 1.0);
+                        let Some(bitmap) = document.render_with(page, scale, theming) else {
+                            continue;
+                        };
+                        if let Ok(image) = bitmap_to_image(&bitmap) {
+                            thumbnails.push((page, image));
+                        }
+                    }
+                    thumbnails
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                view.thumbnail_loading = false;
+                if view.thumbnail_generation != generation || !view.pages_open {
+                    return;
+                }
+                view.thumbnails = thumbnails.into_iter().collect();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Hides the find bar and forgets its query and matches.
@@ -884,6 +973,13 @@ impl PdfView {
             .child(Self::button(theme, "+", "pdf-zoom-in", cx, Self::zoom_in))
             .child(Self::button(
                 theme,
+                "Pages",
+                "pdf-pages-toggle",
+                cx,
+                Self::toggle_pages,
+            ))
+            .child(Self::button(
+                theme,
                 "Find",
                 "pdf-find-open",
                 cx,
@@ -1031,6 +1127,100 @@ impl PdfView {
             .into_any_element()
     }
 
+    /// The page-thumbnail sidebar: one row per page, click to jump.
+    fn render_pages(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let mut list = div()
+            .id("pdf-page-list")
+            .flex()
+            .flex_1()
+            .min_h(px(0.0))
+            .flex_col()
+            .gap(px(4.0))
+            .overflow_y_scroll()
+            .p(px(6.0));
+        for page in 0..self.page_count {
+            let selected = page == self.page;
+            let (width, height) =
+                self.sizes
+                    .get(page)
+                    .map_or((THUMBNAIL_WIDTH, THUMBNAIL_WIDTH), |size| {
+                        (
+                            THUMBNAIL_WIDTH,
+                            THUMBNAIL_WIDTH * size.height / size.width.max(1.0),
+                        )
+                    });
+            let thumbnail = self.thumbnails.get(&page).map_or_else(
+                || {
+                    div()
+                        .w(px(width))
+                        .h(px(height))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(RADIUS_S))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.surface_lowest)
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.outline)
+                        .child(SharedString::from((page + 1).to_string()))
+                        .into_any_element()
+                },
+                |image| {
+                    img(ImageSource::Render(image.clone()))
+                        .w(px(width))
+                        .h(px(height))
+                        .rounded(px(RADIUS_S))
+                        .bg(gpui::white())
+                        .into_any_element()
+                },
+            );
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("pdf-page-{page}")))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(3.0))
+                    .p(px(4.0))
+                    .rounded(px(RADIUS_S))
+                    .border_1()
+                    .border_color(theme.border)
+                    .cursor_pointer()
+                    .when(selected, |el| el.bg(theme.hover).border_color(theme.accent))
+                    .hover(|style| style.bg(theme.hover))
+                    .on_click(cx.listener(move |this, _, _, cx| this.goto_page(page, cx)))
+                    .child(thumbnail)
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(if selected { theme.accent } else { theme.muted })
+                            .child(SharedString::from((page + 1).to_string())),
+                    ),
+            );
+        }
+        div()
+            .id("pdf-pages")
+            .w(px(PAGES_WIDTH))
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(theme.border)
+            .bg(theme.panel_alt.opacity(0.4))
+            .child(
+                div()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child("Pages"),
+            )
+            .child(list)
+            .into_any_element()
+    }
+
     fn render_page(&self) -> AnyElement {
         let theme = self.theme;
         if let Some(image) = &self.image {
@@ -1118,7 +1308,9 @@ impl PdfView {
                 .into_any_element();
         }
         let mut body = div().flex().flex_row().flex_1().min_h(px(0.0));
-        if !self.outline.iter().all(|item| item.page.is_none()) {
+        if self.pages_open {
+            body = body.child(self.render_pages(cx));
+        } else if !self.outline.iter().all(|item| item.page.is_none()) {
             body = body.child(self.render_outline(cx));
         }
         body.child(self.render_page()).into_any_element()
@@ -1882,5 +2074,33 @@ mod tests {
             assert!(view.find_query.is_empty());
             assert!(view.find_matches.is_empty());
         });
+    }
+
+    #[gpui::test]
+    fn page_sidebar_renders_thumbnails_and_navigates(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let fixture = pages_fixture();
+        let root = fixture.parent().expect("fixtures folder").to_path_buf();
+        let view = cx.new(|cx| PdfView::new(cx, fixture, root));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.page_count, 5);
+            assert!(!view.pages_open);
+            assert!(view.thumbnails.is_empty());
+        });
+
+        view.update(cx, |view, cx| view.toggle_pages(cx));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(view.pages_open);
+            assert_eq!(view.thumbnails.len(), 5);
+            assert!(view.thumbnails.contains_key(&4));
+        });
+
+        view.update(cx, |view, cx| view.goto_page(2, cx));
+        view.read_with(cx, |view, _| assert_eq!(view.page, 2));
+        view.update(cx, |view, cx| view.toggle_pages(cx));
+        view.read_with(cx, |view, _| assert!(!view.pages_open));
     }
 }

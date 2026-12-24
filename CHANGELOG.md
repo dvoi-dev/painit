@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The PDF viewer has a find bar (`Ctrl+F`) that searches page text in the background, shows the match count, and jumps between matching pages ([PDF](docs/user/pdf.md)).
 - Settings → Community plugins lists Obsidian community plugin manifests from `.obsidian/plugins/` read-only, with version, description, author, minimum Obsidian version, and desktop-only flag, while painit keeps running its own plugins ([Plugins](docs/user/plugins.md)).
 - Property types in `.painit/types.json` override the inferred kinds shown in the Properties and All properties panes, following Obsidian's registered type names ([Editing](docs/user/editing.md#frontmatter-and-properties)).
+- The PDF viewer has a **Pages** sidebar with thumbnails rendered in the background; clicking a thumbnail jumps to the page ([PDF](docs/user/pdf.md)).
 
 ### Fixed
 

@@ -32,11 +32,17 @@ password says **Invalid password** and clears the field for another try.
 | Zoom out | `-` |
 | Zoom by button | The `+` and `-` buttons in the toolbar |
 | Find | `Ctrl+F`/`Cmd+F`, or the **Find** toolbar button |
+| Page sidebar | The **Pages** toolbar button shows page thumbnails; click a thumbnail to jump to that page |
 
 The find bar searches the document's text in the background, ignoring case,
 and shows the current match out of the total. Press `Enter` (or **›**) for the
 next match, `Shift+Enter` (or **‹**) for the previous one, and `Escape` (or
 **×**) to close it; each match jumps to its page.
+
+The **Pages** button opens a sidebar of page thumbnails rendered in the
+background. Clicking a thumbnail jumps to that page and highlights it; the
+button hides the sidebar again. When the sidebar is closed and the document
+has bookmarks, the outline sidebar shows instead.
 
 The viewer's zoom range is 25% to 500% in 1.25× steps from the buttons.
 
