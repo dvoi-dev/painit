@@ -371,6 +371,18 @@ pub struct PdfView {
     password: String,
     /// Focus the password prompt on the next frame.
     focus_password: bool,
+    /// The find bar is on screen.
+    find_open: bool,
+    /// The current find query.
+    find_query: String,
+    /// One entry per match, by zero-based page.
+    find_matches: Vec<usize>,
+    /// Which match Enter and the next/previous buttons move from.
+    find_index: usize,
+    /// Counts find passes, so an older result is dropped.
+    find_generation: u64,
+    /// Whether the current query is still searching.
+    find_loading: bool,
 }
 
 impl std::fmt::Debug for PdfView {
@@ -417,6 +429,12 @@ impl PdfView {
             locked: None,
             password: String::new(),
             focus_password: false,
+            find_open: false,
+            find_query: String::new(),
+            find_matches: Vec::new(),
+            find_index: 0,
+            find_generation: 0,
+            find_loading: false,
         };
         view.reload(cx);
         view
@@ -507,6 +525,9 @@ impl PdfView {
                 self.image = loaded.image;
                 self.rendered_key = rendered.then_some((loaded.page, loaded.scale.to_bits()));
                 self.status = (!rendered).then(|| "This page could not be rendered".to_owned());
+                if self.find_open && !self.find_query.trim().is_empty() {
+                    self.spawn_find(cx);
+                }
             }
             Err(LoadFailure::Encrypted) => {
                 self.locked = Some(attempted);
@@ -525,6 +546,8 @@ impl PdfView {
                 self.error = Some(message);
                 self.document = None;
                 self.image = None;
+                self.find_matches.clear();
+                self.find_loading = false;
             }
         }
         cx.notify();
@@ -607,6 +630,19 @@ impl PdfView {
             self.password_key(event, cx);
             return;
         }
+        let keystroke = &event.keystroke;
+        let command = (keystroke.modifiers.control || keystroke.modifiers.platform)
+            && !keystroke.modifiers.alt;
+        if command && keystroke.key == "f" {
+            self.find_open = true;
+            self.spawn_find(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.find_open {
+            self.find_key(event, cx);
+            return;
+        }
         match event.keystroke.key.as_str() {
             "pageup" | "left" => self.previous_page(cx),
             "pagedown" | "right" | "space" => self.next_page(cx),
@@ -614,6 +650,129 @@ impl PdfView {
             "-" => self.zoom_out(cx),
             _ => {}
         }
+    }
+
+    /// Edits the find query while the find bar is open.
+    fn find_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let mods = keystroke.modifiers;
+        let command = (mods.control || mods.platform) && !mods.alt;
+        match keystroke.key.as_str() {
+            "escape" => {
+                self.close_find(cx);
+                cx.stop_propagation();
+            }
+            "enter" => {
+                self.step_find(!mods.shift, cx);
+                cx.stop_propagation();
+            }
+            "backspace" => {
+                self.find_query.pop();
+                self.spawn_find(cx);
+                cx.stop_propagation();
+            }
+            "f" if command => {
+                self.spawn_find(cx);
+                cx.stop_propagation();
+            }
+            _ if command || mods.alt => {}
+            _ => {
+                let Some(ch) = &keystroke.key_char else {
+                    return;
+                };
+                if ch.chars().any(char::is_control) {
+                    return;
+                }
+                self.find_query.push_str(ch);
+                self.spawn_find(cx);
+                cx.stop_propagation();
+            }
+        }
+    }
+
+    /// Opens or closes the find bar.
+    fn toggle_find(&mut self, cx: &mut Context<Self>) {
+        if self.find_open {
+            self.close_find(cx);
+        } else {
+            self.find_open = true;
+            self.spawn_find(cx);
+        }
+    }
+
+    /// Hides the find bar and forgets its query and matches.
+    fn close_find(&mut self, cx: &mut Context<Self>) {
+        self.find_open = false;
+        self.find_query.clear();
+        self.find_matches.clear();
+        self.find_index = 0;
+        self.find_loading = false;
+        self.find_generation = self.find_generation.wrapping_add(1);
+        cx.notify();
+    }
+
+    /// Searches the document for the current query in the background.
+    fn spawn_find(&mut self, cx: &mut Context<Self>) {
+        self.find_generation = self.find_generation.wrapping_add(1);
+        let generation = self.find_generation;
+        let needle = self.find_query.trim().to_lowercase();
+        self.find_matches.clear();
+        self.find_index = 0;
+        if needle.is_empty() {
+            self.find_loading = false;
+            cx.notify();
+            return;
+        }
+        let Some(document) = self.document.clone() else {
+            self.find_loading = false;
+            cx.notify();
+            return;
+        };
+        self.find_loading = true;
+        cx.spawn(async move |this, cx| {
+            let matches = cx
+                .background_spawn(async move { find_in_document(&document, &needle) })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.find_generation != generation {
+                    return;
+                }
+                view.find_loading = false;
+                view.find_matches = matches;
+                view.find_index = 0;
+                if let Some(page) = view.find_matches.first().copied() {
+                    view.goto_page(page, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Steps to the next or previous match, wrapping around.
+    fn step_find(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let len = self.find_matches.len();
+        if len == 0 {
+            return;
+        }
+        self.find_index = if forward {
+            self.find_index.saturating_add(1) % len
+        } else {
+            self.find_index.saturating_add(len).saturating_sub(1) % len
+        };
+        let page = self.find_matches[self.find_index];
+        self.goto_page(page, cx);
+        cx.notify();
+    }
+
+    fn previous_find_match(&mut self, cx: &mut Context<Self>) {
+        self.step_find(false, cx);
+    }
+
+    fn next_find_match(&mut self, cx: &mut Context<Self>) {
+        self.step_find(true, cx);
     }
 
     /// Edits the password while the PDF is locked; Enter tries it.
@@ -723,6 +882,93 @@ impl PdfView {
                     ))),
             )
             .child(Self::button(theme, "+", "pdf-zoom-in", cx, Self::zoom_in))
+            .child(Self::button(
+                theme,
+                "Find",
+                "pdf-find-open",
+                cx,
+                Self::toggle_find,
+            ))
+            .into_any_element()
+    }
+
+    /// The find bar under the toolbar: query, match count, and controls.
+    fn render_find_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let has_query = !self.find_query.trim().is_empty();
+        let count = if !has_query {
+            String::new()
+        } else if self.find_loading {
+            "Searching…".to_owned()
+        } else if self.find_matches.is_empty() {
+            "No matches".to_owned()
+        } else {
+            format!("{} / {}", self.find_index + 1, self.find_matches.len())
+        };
+        div()
+            .id("pdf-find-bar")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(10.0))
+            .py(px(4.0))
+            .bg(theme.panel)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .max_w(px(320.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(RADIUS_S))
+                    .bg(theme.surface_lowest)
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(if has_query {
+                        theme.foreground
+                    } else {
+                        theme.outline
+                    })
+                    .child(SharedString::from(if has_query {
+                        self.find_query.clone()
+                    } else {
+                        "Find in PDF".to_owned()
+                    })),
+            )
+            .when(!count.is_empty(), |bar| {
+                bar.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.muted)
+                        .child(SharedString::from(count)),
+                )
+            })
+            .child(Self::button(
+                theme,
+                "‹",
+                "pdf-find-prev",
+                cx,
+                Self::previous_find_match,
+            ))
+            .child(Self::button(
+                theme,
+                "›",
+                "pdf-find-next",
+                cx,
+                Self::next_find_match,
+            ))
+            .child(Self::button(
+                theme,
+                "×",
+                "pdf-find-close",
+                cx,
+                Self::close_find,
+            ))
             .into_any_element()
     }
 
@@ -976,6 +1222,7 @@ impl Render for PdfView {
             .size_full()
             .bg(theme.background)
             .child(self.render_toolbar(cx))
+            .when(self.find_open, |view| view.child(self.render_find_bar(cx)))
             .child(self.render_body(window, cx))
     }
 }
@@ -1194,6 +1441,24 @@ fn load_document(
     })
 }
 
+/// The page of every occurrence of `needle` (already lowercased) in the
+/// document, in page order.
+fn find_in_document(document: &Document, needle: &str) -> Vec<usize> {
+    let mut pages = Vec::new();
+    if needle.is_empty() {
+        return pages;
+    }
+    for page in 0..document.page_count() {
+        let Some(text) = document.page_text(page) else {
+            continue;
+        };
+        let lower = text.to_lowercase();
+        let count = lower.matches(needle).count();
+        pages.extend(std::iter::repeat_n(page, count));
+    }
+    pages
+}
+
 fn load_embed(
     source: EmbedSource,
     page: usize,
@@ -1377,8 +1642,8 @@ pub fn collect_pdf_targets(parsed: &ParsedMarkdown) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        LoadFailure, PdfView, collect_pdf_targets, embed_key, handles, is_pdf, load_document,
-        resolve_in_vault, theming_for,
+        Document, LoadFailure, PdfView, collect_pdf_targets, embed_key, find_in_document, handles,
+        is_pdf, load_document, resolve_in_vault, theming_for,
     };
     use crate::preview::parse_markdown;
     use crate::theme::Theme;
@@ -1498,6 +1763,10 @@ mod tests {
             .join("../painit-rich/tests/fixtures/probe-locked-aes.pdf")
     }
 
+    fn pages_fixture() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../painit-rich/tests/fixtures/pages.pdf")
+    }
+
     #[test]
     fn a_locked_pdf_reports_encryption_until_the_password_opens_it() {
         let fixture = locked_fixture();
@@ -1546,6 +1815,72 @@ mod tests {
             assert!(view.error.is_none(), "{:?}", view.error);
             assert!(view.document.is_some(), "the decrypted document is loaded");
             assert!(view.page_count > 0);
+        });
+    }
+
+    #[test]
+    fn find_counts_and_orders_matches_by_page() {
+        let document =
+            Document::open(std::fs::read(pages_fixture()).expect("fixture")).expect("open pages");
+        assert_eq!(find_in_document(&document, "this is page"), [0, 1, 2, 3, 4]);
+        assert_eq!(find_in_document(&document, "page one"), [0]);
+        assert!(find_in_document(&document, "missing").is_empty());
+        assert!(find_in_document(&document, "").is_empty());
+    }
+
+    #[gpui::test]
+    fn a_pdf_view_finds_text_and_jumps_between_pages(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let fixture = pages_fixture();
+        let root = fixture.parent().expect("fixtures folder").to_path_buf();
+        let view = cx.new(|cx| PdfView::new(cx, fixture, root));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert!(view.document.is_some()));
+
+        view.update(cx, |view, cx| {
+            view.toggle_find(cx);
+            view.find_query = "This is page".to_owned();
+            view.spawn_find(cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.find_matches, [0, 1, 2, 3, 4]);
+            assert_eq!(view.find_index, 0);
+            assert_eq!(view.page, 0);
+        });
+
+        view.update(cx, |view, cx| view.next_find_match(cx));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.find_index, 1);
+            assert_eq!(view.page, 1);
+        });
+        view.update(cx, |view, cx| view.previous_find_match(cx));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.find_index, 0);
+            assert_eq!(view.page, 0);
+        });
+        view.update(cx, |view, cx| view.previous_find_match(cx));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.find_index, 4);
+            assert_eq!(view.page, 4);
+        });
+
+        view.update(cx, |view, cx| {
+            view.find_query = "missing".to_owned();
+            view.spawn_find(cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(view.find_matches.is_empty());
+            assert_eq!(view.find_index, 0);
+        });
+
+        view.update(cx, |view, cx| view.close_find(cx));
+        view.read_with(cx, |view, _| {
+            assert!(!view.find_open);
+            assert!(view.find_query.is_empty());
+            assert!(view.find_matches.is_empty());
         });
     }
 }

@@ -31,6 +31,12 @@ password says **Invalid password** and clears the field for another try.
 | Zoom in | `+` or `=` |
 | Zoom out | `-` |
 | Zoom by button | The `+` and `-` buttons in the toolbar |
+| Find | `Ctrl+F`/`Cmd+F`, or the **Find** toolbar button |
+
+The find bar searches the document's text in the background, ignoring case,
+and shows the current match out of the total. Press `Enter` (or **›**) for the
+next match, `Shift+Enter` (or **‹**) for the previous one, and `Escape` (or
+**×**) to close it; each match jumps to its page.
 
 The viewer's zoom range is 25% to 500% in 1.25× steps from the buttons.
 
