@@ -99,12 +99,16 @@ and can:
 
 - register commands in the command palette;
 - render a declarative panel in the right sidebar;
+- transform Markdown source before the Reading view displays it;
 - write diagnostic logs that appear under the plugin in settings.
 
-The WIT contract also defines Markdown transforms, lifecycle events, and
+The WIT contract also defines lifecycle events and
 vault-note and index operations. Those are capability-checked by the host;
-vault access currently works on an in-memory copy of the vault, and Markdown
-transforms are not yet applied to the editor.
+vault access currently works on an in-memory copy of the vault. Enabled plugins
+with `markdown:transform` transform the Reading view's Markdown in plugin id
+order after each note revision or plugin catalog change; the editor and the
+saved note bytes are never changed by a transform, and a failing plugin leaves
+the preview on the original Markdown.
 
 Each plugin runs with fuel, memory, and epoch limits. A trap or fuel
 exhaustion is quarantined and shown as a diagnostic instead of taking down

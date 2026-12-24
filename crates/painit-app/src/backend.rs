@@ -1096,6 +1096,37 @@ impl UiBackend for DesktopBackend {
         }
     }
 
+    fn transform_markdown(&self, source: &str) -> Result<String, BackendError> {
+        let handles: Vec<(PluginId, Arc<Mutex<WasmPlugin>>)> = {
+            let runtime = self.runtime();
+            let mut handles: Vec<_> = runtime
+                .wasm
+                .iter()
+                .filter(|(_, handle)| {
+                    handle.lock().ok().is_some_and(|plugin| {
+                        plugin
+                            .manifest()
+                            .requests(painit_core::Capability::MarkdownTransform)
+                    })
+                })
+                .map(|(id, handle)| (id.clone(), Arc::clone(handle)))
+                .collect();
+            handles.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
+            handles
+        };
+        let mut text = source.to_owned();
+        for (id, handle) in handles {
+            let mut plugin = Self::lock_wasm(&id, &handle)?;
+            text = plugin
+                .transform_markdown(&text)
+                .map_err(|error| BackendError::Plugin {
+                    plugin: id,
+                    message: error.to_string(),
+                })?;
+        }
+        Ok(text)
+    }
+
     fn list_vault_themes(&self, root: &Path) -> Result<Vec<VaultTheme>, BackendError> {
         painit_platform::list_vault_themes(root)
             .map(|themes| {
@@ -1397,6 +1428,24 @@ mod tests {
         let details = format!("{:?}", catalog.plugins);
         assert!(details.contains("#222222"), "{details}");
         assert!(!details.contains("#111111"), "{details}");
+    }
+
+    #[test]
+    fn a_wasm_plugin_transforms_markdown() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let root = workspace.path().join("vault");
+        let data = workspace.path().join("data");
+        let backend = plugin_backend(workspace.path()).with_data_dir(data);
+        write_wasm_plugin(&root);
+        let id = PluginId::new("com.example.sample").expect("plugin id");
+        backend.discover_plugins(Some(&root), &backend.plugin_roots(Some(&root)));
+        backend
+            .set_plugin_enabled(Some(&root), &id, PluginToggle::Enable)
+            .expect("enable plugin");
+        assert_eq!(
+            backend.transform_markdown("hi").expect("transform"),
+            "transformed"
+        );
     }
 
     #[test]

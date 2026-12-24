@@ -475,27 +475,39 @@ impl WorkspaceView {
         let mut visible_notes = Vec::new();
         collect_preview_notes(self.session.workspace(), &mut visible_notes);
         let options = self.reading_options();
+        let plugins = self.session.plugin_generation();
         for note in visible_notes {
             let revision = self.session.note_revision(&note);
             if revision == 0 {
                 continue;
             }
-            let needs_parse = self
-                .preview_cache
-                .get(&note)
-                .is_none_or(|cached| cached.revision != revision || cached.options != options);
+            let needs_parse = self.preview_cache.get(&note).is_none_or(|cached| {
+                cached.revision != revision
+                    || cached.options != options
+                    || cached.plugins != plugins
+            });
             if needs_parse && let Some(content) = self.session.note_content(&note) {
-                let parsed = parse_note(content, options);
+                let transformed = self.transformed_markdown(content);
+                let parsed = parse_note(&transformed, options);
                 self.preview_cache.insert(
                     note,
                     CachedPreview {
                         revision,
+                        plugins,
                         options,
                         parsed,
                     },
                 );
             }
         }
+    }
+
+    /// Applies enabled Wasm Markdown transforms to `source`, falling back to
+    /// the original text when a plugin fails.
+    pub(super) fn transformed_markdown(&self, source: &str) -> String {
+        self.backend
+            .transform_markdown(source)
+            .unwrap_or_else(|_| source.to_owned())
     }
 
     /// The value of a switch in Settings.

@@ -3087,3 +3087,56 @@ fn a_linked_graph_tab_follows_its_note_tab(cx: &mut gpui::TestAppContext) {
         assert_eq!(path.as_deref(), Some("beta.md"));
     });
 }
+
+#[gpui::test]
+fn preview_parses_wasm_transformed_markdown_and_cache_tracks_plugins(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::backend::PluginCatalog;
+
+    let (memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n\noriginal\n")]);
+    let alpha = NoteId::new("alpha.md").expect("alpha");
+    memory.set_markdown_transform(Some("# Alpha\n\nsee[^p]\n\n[^p]: transformed\n"));
+    view.update(cx, |view, cx| {
+        let tab = view
+            .session
+            .workspace()
+            .focused_tab()
+            .expect("alpha tab")
+            .id();
+        view.session
+            .workspace_mut()
+            .tab_mut(tab)
+            .expect("alpha tab")
+            .set_view(ViewMode::Preview);
+        view.refresh_preview_cache();
+        let parsed = &view
+            .preview_cache
+            .get(&alpha)
+            .expect("cached preview")
+            .parsed;
+        let summaries = parsed.footnote_summaries();
+        assert!(
+            summaries
+                .iter()
+                .any(|summary| summary.text.contains("transformed")),
+            "transformed Markdown should reach the preview: {summaries:?}"
+        );
+
+        memory.set_markdown_transform(Some("# Alpha\n\nsee[^p]\n\n[^p]: updated\n"));
+        view.session.apply_plugin_catalog(PluginCatalog::default());
+        view.refresh_preview_cache();
+        let parsed = &view
+            .preview_cache
+            .get(&alpha)
+            .expect("cached preview")
+            .parsed;
+        let summaries = parsed.footnote_summaries();
+        assert!(
+            summaries
+                .iter()
+                .any(|summary| summary.text.contains("updated")),
+            "a plugin catalog change should reparse the preview: {summaries:?}"
+        );
+    });
+}

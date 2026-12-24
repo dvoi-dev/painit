@@ -51,6 +51,7 @@ pub(crate) struct MemoryBackend {
     pub(super) audio_recording: AtomicBool,
     pub(super) audio_recording_data: Mutex<Vec<u8>>,
     pub(super) plugin_keymaps: Mutex<BTreeMap<String, Vec<PluginKeyBinding>>>,
+    pub(super) markdown_transform: Mutex<Option<String>>,
 }
 
 impl MemoryBackend {
@@ -193,6 +194,10 @@ impl MemoryBackend {
             .lock()
             .unwrap()
             .insert(id.to_owned(), bindings);
+    }
+
+    pub(crate) fn set_markdown_transform(&self, output: Option<&str>) {
+        *self.markdown_transform.lock().unwrap() = output.map(str::to_owned);
     }
 }
 
@@ -665,6 +670,15 @@ impl UiBackend for MemoryBackend {
             .get(id.as_str())
             .cloned()
             .unwrap_or_default())
+    }
+
+    fn transform_markdown(&self, source: &str) -> Result<String, BackendError> {
+        Ok(self
+            .markdown_transform
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| source.to_owned()))
     }
 
     fn list_vault_themes(&self, _root: &Path) -> Result<Vec<VaultTheme>, BackendError> {

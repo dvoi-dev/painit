@@ -19,7 +19,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 ## Plugins & Themes
 
-- Apply keymap plugins and Wasm Markdown transforms at runtime
 - Theme browser and CSS snippets loaded from plugin manifests
 - Plugin manager in the settings: install, enable, disable, and update plugins
 - Plugin SDK with an authoring guide and an example plugin

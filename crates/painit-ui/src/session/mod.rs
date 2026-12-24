@@ -455,6 +455,12 @@ impl Session {
         &mut self.workspace
     }
 
+    /// Counter that changes whenever the loaded plugin catalog changes.
+    #[must_use]
+    pub const fn plugin_generation(&self) -> u64 {
+        self.plugin_generation
+    }
+
     /// Returns the active vault index.
     #[must_use]
     pub fn index(&self) -> Option<&VaultIndex> {

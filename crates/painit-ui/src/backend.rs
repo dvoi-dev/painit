@@ -1253,6 +1253,16 @@ pub trait UiBackend: Send + Sync + 'static {
         Ok(Vec::new())
     }
 
+    /// Applies every enabled Wasm plugin's Markdown transform in plugin id
+    /// order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when a plugin traps or exceeds its limits.
+    fn transform_markdown(&self, source: &str) -> Result<String, BackendError> {
+        Ok(source.to_owned())
+    }
+
     /// Lists the CSS themes installed in `<vault>/.painit/themes/`.
     ///
     /// # Errors

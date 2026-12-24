@@ -194,6 +194,7 @@ pub(super) struct PaneDocument {
 #[derive(Debug, Clone)]
 pub(super) struct CachedPreview {
     pub(super) revision: u64,
+    pub(super) plugins: u64,
     pub(super) options: crate::preview::ReadingOptions,
     pub(super) parsed: ParsedMarkdown,
 }
