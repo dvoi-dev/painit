@@ -19,7 +19,7 @@ use painit_core::{
 
 use crate::backend::{
     AppUpdateInfo, AppUpdateInstalled, AudioPlaybackStatus, BackendError, ChangeFeed,
-    DownloadedFile, PluginCatalog, PluginKeyBinding, PluginToggle, RecoverySnapshot,
+    DownloadedFile, PluginCatalog, PluginInstall, PluginKeyBinding, PluginToggle, RecoverySnapshot,
     ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme,
     VaultWindowState,
 };
@@ -51,6 +51,7 @@ pub(crate) struct MemoryBackend {
     pub(super) audio_recording: AtomicBool,
     pub(super) audio_recording_data: Mutex<Vec<u8>>,
     pub(super) plugin_keymaps: Mutex<BTreeMap<String, Vec<PluginKeyBinding>>>,
+    pub(super) plugin_install: Mutex<Option<PluginInstall>>,
     pub(super) markdown_transform: Mutex<Option<String>>,
 }
 
@@ -76,6 +77,11 @@ impl MemoryBackend {
 
     pub(crate) fn set_window_state(&self, state: VaultWindowState) {
         *self.window_state.lock().unwrap() = state;
+    }
+
+    /// Configures what `install_plugin` returns in tests.
+    pub(crate) fn set_plugin_install(&self, installed: PluginInstall) {
+        *self.plugin_install.lock().unwrap() = Some(installed);
     }
 
     /// Stops the instant no-op watcher from spinning `run_until_parked` loops
@@ -644,6 +650,21 @@ impl UiBackend for MemoryBackend {
         _toggle: PluginToggle,
     ) -> Result<(), BackendError> {
         Ok(())
+    }
+
+    fn install_plugin(
+        &self,
+        _vault_root: Option<&Path>,
+        _source: &Path,
+        _expected: Option<&PluginId>,
+    ) -> Result<PluginInstall, BackendError> {
+        self.plugin_install
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or(BackendError::Unsupported {
+                feature: "plugin installation",
+            })
     }
 
     fn run_plugin_command(&self, _id: &PluginId, _command: &CommandId) -> Result<(), BackendError> {

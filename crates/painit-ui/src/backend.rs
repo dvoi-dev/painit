@@ -335,6 +335,17 @@ pub struct PluginCommand {
     pub title: String,
 }
 
+/// Result of installing or updating a plugin from a local folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginInstall {
+    /// Plugin identifier from the installed manifest.
+    pub id: PluginId,
+    /// Display name from the installed manifest.
+    pub name: String,
+    /// Whether an existing vault-local copy was replaced.
+    pub updated: bool,
+}
+
 /// One discovered plugin shown in the plugin manager.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginSummary {
@@ -1208,6 +1219,27 @@ pub trait UiBackend: Send + Sync + 'static {
         id: &PluginId,
         toggle: PluginToggle,
     ) -> Result<(), BackendError>;
+
+    /// Installs or updates a plugin from a local folder into `vault_root`.
+    ///
+    /// `expected` requires the folder to contain that plugin id, so an update
+    /// cannot silently replace a different plugin.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when no vault is open, the folder is not a
+    /// valid plugin, it names a different plugin than `expected`, or the copy
+    /// fails.
+    fn install_plugin(
+        &self,
+        _vault_root: Option<&Path>,
+        _source: &Path,
+        _expected: Option<&PluginId>,
+    ) -> Result<PluginInstall, BackendError> {
+        Err(BackendError::Unsupported {
+            feature: "plugin installation",
+        })
+    }
 
     /// Toggles a plugin and returns the refreshed catalog from `roots`.
     ///

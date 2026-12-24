@@ -1,6 +1,6 @@
 //! The Core plugins and Community plugins pages.
 
-use super::settings_widgets::{RowEdge, edge_for};
+use super::settings_widgets::{ControlTone, RowEdge, edge_for};
 use super::*;
 use crate::backend::{ObsidianPluginManifest, PluginSummary};
 use painit_core::Capability;
@@ -527,6 +527,58 @@ impl WorkspaceView {
 
     pub(super) fn render_community_plugins(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        let install_card = self.settings_card(
+            Some((
+                "Install plugin",
+                Some("Install or update from a local folder containing plugin.toml"),
+                None,
+            )),
+            vec![
+                div()
+                    .id("plugin-install-row")
+                    .w_full()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.0))
+                    .py(px(11.0))
+                    .px(px(14.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SMALL))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .child("Install or update a plugin"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SMALLER))
+                                    .text_color(theme.muted)
+                                    .child(
+                                        "A folder with plugin.toml is copied into .painit/plugins/",
+                                    ),
+                            ),
+                    )
+                    .child(self.settings_control_button(
+                        "plugin-install-folder",
+                        "Choose folder…",
+                        ControlTone::Secondary,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.open_dialog(DialogMode::InstallPlugin(None), cx);
+                        }),
+                    ))
+                    .into_any_element(),
+            ],
+        );
         let mut list = div()
             .id("plugin-list")
             .w_full()
@@ -621,6 +673,20 @@ impl WorkspaceView {
                                     this.toggle_plugin(id.clone(), PluginToggle::Disable, cx);
                                 }),
                             )))
+                        })
+                        .child({
+                            let update_id = id.clone();
+                            div().flex_shrink_0().child(self.settings_control_button(
+                                SharedString::from(format!("plugin-update-{}", id.as_str())),
+                                "Update",
+                                ControlTone::Secondary,
+                                cx.listener(move |this, _event, _window, cx| {
+                                    this.open_dialog(
+                                        DialogMode::InstallPlugin(Some(update_id.clone())),
+                                        cx,
+                                    );
+                                }),
+                            ))
                         })
                         .child(div().flex_shrink_0().child(self.styled_button(
                             SharedString::from(format!("plugin-toggle-{}", id.as_str())),
@@ -726,6 +792,7 @@ impl WorkspaceView {
             .flex()
             .flex_col()
             .gap(px(12.0))
+            .child(install_card)
             .child(list);
         if !diagnostics.is_empty() {
             pane = pane.child(self.settings_diagnostics_card("Plugin diagnostics", diagnostics));

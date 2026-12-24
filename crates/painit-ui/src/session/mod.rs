@@ -27,8 +27,8 @@ use rayon::prelude::*;
 use thiserror::Error;
 
 use crate::backend::{
-    BackendError, ChangeFeed, ObsidianPluginManifest, PluginCatalog, PluginToggle, ThemeDefinition,
-    UiBackend, VaultSettings, VaultTheme,
+    BackendError, ChangeFeed, ObsidianPluginManifest, PluginCatalog, PluginInstall, PluginToggle,
+    ThemeDefinition, UiBackend, VaultSettings, VaultTheme,
 };
 
 mod attachments;

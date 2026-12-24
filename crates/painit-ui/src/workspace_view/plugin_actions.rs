@@ -309,4 +309,26 @@ impl WorkspaceView {
         .detach();
         cx.notify();
     }
+
+    /// Installs or updates one plugin from a local folder and refreshes its views.
+    pub(super) fn install_plugin_from_folder(
+        &mut self,
+        source: std::path::PathBuf,
+        expected: Option<PluginId>,
+        cx: &mut Context<Self>,
+    ) {
+        match self.session.install_plugin(&source, expected.as_ref()) {
+            Ok(_installed) => {
+                crate::bind_vault_hotkeys(cx, Some(self.session.commands()));
+                self.status = self.session.status().to_owned();
+                let count = self.session.plugins().plugins.len();
+                self.plugin_selection = self.plugin_selection.min(count.saturating_sub(1));
+                self.theme = Theme::from_definition(self.session.theme());
+                self.apply_theme_to_inputs(cx);
+                self.refresh_plugin_panels(PanelRefreshScope::All, cx);
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
 }

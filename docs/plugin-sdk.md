@@ -104,12 +104,12 @@ component new` and copy the resulting `.wasm` beside `plugin.toml`.
 
 ## Trying a plugin
 
-1. Copy `examples/plugins/journal-snippets/` into
-   `<vault>/.painit/plugins/journal-snippets/`.
-2. Run **Reload app** or reopen the vault; the plugin appears in
-   **Settings → Community plugins** with its name, version, and details.
-3. Enable it and open Settings again if the vault's plugin list was not
-   refreshed. Declarative packs are enabled without asking for permission;
+1. Open **Settings → Community plugins → Choose folder…** and pick
+   `examples/plugins/journal-snippets/`, or copy it into
+   `<vault>/.painit/plugins/` yourself.
+2. The plugin appears in **Settings → Community plugins** with its name,
+   version, and details.
+3. Enable it. Declarative packs are enabled without asking for permission;
    Wasm plugins show their requested capabilities before they start.
 
 ## Testing your plugin

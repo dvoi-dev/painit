@@ -137,6 +137,7 @@ pub(super) enum DialogMode {
     EncryptFolder,
     SaveWorkspace,
     SettingText(SettingText),
+    InstallPlugin(Option<PluginId>),
 }
 
 /// Surface where an inline rename editor is anchored.

@@ -381,3 +381,58 @@ fn canvas_tab_writes_canvas_config_and_updates_open_canvas(cx: &mut TestAppConte
     assert_eq!(synced.card_labels, CardLabels::Hover);
     assert_eq!(synced.mod_drag, ModDrag::Card);
 }
+
+#[gpui::test]
+fn plugin_manager_install_dialog_installs_and_updates(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use gpui::AppContext as _;
+    use painit_core::PluginId;
+
+    use super::{DialogMode, Overlay, SettingsTab, WorkspaceView};
+    use crate::backend::{PluginInstall, UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+
+    let (memory, session) = session_with(&[("a.md", "a\n")], VaultSettings::default());
+    memory.disable_watcher();
+    let id = PluginId::new("com.example.nord").expect("plugin id");
+    memory.set_plugin_install(PluginInstall {
+        id: id.clone(),
+        name: "Nord Theme".to_owned(),
+        updated: false,
+    });
+    let backend: Arc<dyn UiBackend> = memory.clone();
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.open_settings(cx);
+        view.settings_tab = SettingsTab::CommunityPlugins;
+        view.open_dialog(DialogMode::InstallPlugin(None), cx);
+        view.submit_dialog(String::new(), cx);
+        assert_eq!(view.status, "Enter a plugin folder path");
+        view.submit_dialog("/tmp/nord".to_owned(), cx);
+    });
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.status, "Installed plugin com.example.nord");
+        assert!(matches!(view.overlay, Overlay::Settings));
+    });
+
+    memory.set_plugin_install(PluginInstall {
+        id: id.clone(),
+        name: "Nord Theme".to_owned(),
+        updated: true,
+    });
+    view.update(cx, |view, cx| {
+        view.open_dialog(DialogMode::InstallPlugin(Some(id)), cx);
+        view.submit_dialog("/tmp/nord".to_owned(), cx);
+        let _ = view.render_settings(cx);
+    });
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.status, "Updated plugin com.example.nord");
+    });
+}

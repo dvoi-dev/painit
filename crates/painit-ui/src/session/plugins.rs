@@ -1,4 +1,4 @@
-use super::{Path, PluginId, PluginToggle, Session, SessionError, UiEvent, UiPanel};
+use super::{Path, PluginId, PluginInstall, PluginToggle, Session, SessionError, UiEvent, UiPanel};
 
 impl Session {
     /// Enables or disables a plugin and refreshes command registrations.
@@ -19,6 +19,31 @@ impl Session {
             .map_err(SessionError::Backend)?;
         self.finish_plugin_toggle(id, toggle, catalog);
         Ok(())
+    }
+
+    /// Installs or updates a plugin from a local folder and refreshes the catalog.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Backend`] when the folder is not a valid plugin,
+    /// names a different plugin than `expected`, or the copy fails.
+    pub fn install_plugin(
+        &mut self,
+        source: &Path,
+        expected: Option<&PluginId>,
+    ) -> Result<PluginInstall, SessionError> {
+        let vault_root = self.vault_root().map(Path::to_path_buf);
+        let installed = self
+            .backend
+            .install_plugin(vault_root.as_deref(), source, expected)
+            .map_err(SessionError::Backend)?;
+        self.refresh_plugins();
+        self.status = if installed.updated {
+            format!("Updated plugin {}", installed.id)
+        } else {
+            format!("Installed plugin {}", installed.id)
+        };
+        Ok(installed)
     }
 
     /// Runs a plugin command.

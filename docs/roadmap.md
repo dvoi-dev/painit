@@ -17,7 +17,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 ## Plugins & Themes
 
 - Theme browser and CSS snippets loaded from plugin manifests
-- Plugin manager in the settings: install, enable, disable, and update plugins
 
 ## Quality, Performance & Linux Release
 

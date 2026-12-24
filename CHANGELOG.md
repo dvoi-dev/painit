@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Settings → Community plugins** installs and updates plugins from a local folder through **Choose folder…** and each plugin row's **Update** button ([Plugins](docs/user/plugins.md#installing-and-updating)).
 - **Settings → Canvas** edits `.painit/canvas.json` options (snapping, wheel behavior, card names, and Ctrl+drag action) and applies them to open canvases ([Canvas](docs/user/canvas.md)).
 - **Settings → Quick switcher** edits `.painit/switcher.json`: existing-only, attachments, and all-file-types options now control what the quick switcher lists ([Search and commands](docs/user/search-and-commands.md#finding-a-note-quickly)).
 - **Settings → Command palette** pins and unpins commands in `.painit/command-palette.json` with a toggle per command ([Search and commands](docs/user/search-and-commands.md#command-palette)).

@@ -30,8 +30,8 @@ use painit_plugin_host::{
 use painit_ui::backend::{
     AppUpdateInfo, AppUpdateInstalled, AudioPlaybackStatus as UiAudioPlaybackStatus, BackendError,
     ChangeFeed, DownloadedFile, ObsidianPluginManifest, PluginCatalog, PluginCommand,
-    PluginKeyBinding, PluginSummary, PluginTier, PluginToggle, RecoverySnapshot, ThemeDefinition,
-    UiBackend, VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme,
+    PluginInstall, PluginKeyBinding, PluginSummary, PluginTier, PluginToggle, RecoverySnapshot,
+    ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme,
 };
 
 use painit_core::ports::{VaultScanner as _, VaultStorage as _};
@@ -1012,6 +1012,18 @@ impl UiBackend for DesktopBackend {
         Ok(())
     }
 
+    fn install_plugin(
+        &self,
+        vault_root: Option<&Path>,
+        source: &Path,
+        expected: Option<&PluginId>,
+    ) -> Result<PluginInstall, BackendError> {
+        let root = vault_root.ok_or_else(|| BackendError::InvalidRequest {
+            message: "Open a vault to install plugins".to_owned(),
+        })?;
+        install_plugin_from_folder(root, &self.plugin_host, source, expected)
+    }
+
     fn run_plugin_command(&self, id: &PluginId, command: &CommandId) -> Result<(), BackendError> {
         let handle = {
             let runtime = self.runtime();
@@ -1230,6 +1242,177 @@ fn update_error(error: &painit_platform::UpdateError) -> BackendError {
     }
 }
 
+/// Largest number of files copied into a vault from an installed plugin folder.
+const MAX_INSTALLED_PLUGIN_FILES: usize = 1024;
+/// Largest total bytes copied into a vault from an installed plugin folder.
+const MAX_INSTALLED_PLUGIN_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Installs one valid plugin folder into `<vault>/.painit/plugins/<id>/`.
+///
+/// A staging directory receives the copy first; an existing copy is moved
+/// aside and restored if the staging rename fails, so a failed update never
+/// leaves a half-written plugin behind.
+fn install_plugin_from_folder(
+    root: &Path,
+    host: &PluginHost,
+    source: &Path,
+    expected: Option<&PluginId>,
+) -> Result<PluginInstall, BackendError> {
+    let source = std::fs::canonicalize(source).map_err(|error| BackendError::Io {
+        context: "read plugin folder",
+        message: error.to_string(),
+    })?;
+    if !source.is_dir() || !source.join("plugin.toml").is_file() {
+        return Err(BackendError::InvalidRequest {
+            message: "Plugin folder must contain a plugin.toml manifest".to_owned(),
+        });
+    }
+    let report = host.discover(std::slice::from_ref(&source));
+    if let Some(diagnostic) = report.diagnostics().first() {
+        return Err(BackendError::InvalidRequest {
+            message: diagnostic.message.clone(),
+        });
+    }
+    let descriptors = report.plugins();
+    let [descriptor] = descriptors else {
+        return Err(BackendError::InvalidRequest {
+            message: "Choose a folder containing one plugin.toml".to_owned(),
+        });
+    };
+    let id = descriptor.id().clone();
+    if let Some(expected) = expected
+        && expected != &id
+    {
+        return Err(BackendError::InvalidRequest {
+            message: format!("Folder contains plugin `{id}`, not `{expected}`"),
+        });
+    }
+
+    let layout = VaultLayout::new(root).map_err(platform_error)?;
+    let plugins_root = layout.metadata_dir().join("plugins");
+    layout
+        .ensure_inside(&plugins_root)
+        .map_err(platform_error)?;
+    let destination = plugins_root.join(id.as_str());
+    layout.ensure_inside(&destination).map_err(platform_error)?;
+    if destination.exists() {
+        let installed = std::fs::canonicalize(&destination).map_err(|error| BackendError::Io {
+            context: "read installed plugin",
+            message: error.to_string(),
+        })?;
+        if source == installed || source.starts_with(&installed) {
+            return Err(BackendError::InvalidRequest {
+                message: "That folder is already the installed copy of this plugin".to_owned(),
+            });
+        }
+    }
+    std::fs::create_dir_all(&plugins_root).map_err(|error| BackendError::Io {
+        context: "create plugin folder",
+        message: error.to_string(),
+    })?;
+
+    let suffix = std::process::id();
+    let staging = plugins_root.join(format!(".install-{}-{suffix}", id.as_str()));
+    if staging.exists() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    if let Err(error) = copy_plugin_directory(&source, &staging, &mut files, &mut bytes) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+
+    let updated = destination.exists();
+    let backup = plugins_root.join(format!(".backup-{}-{suffix}", id.as_str()));
+    if backup.exists() {
+        let _ = std::fs::remove_dir_all(&backup);
+    }
+    if updated && let Err(error) = std::fs::rename(&destination, &backup) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(BackendError::Io {
+            context: "prepare plugin update",
+            message: error.to_string(),
+        });
+    }
+    if let Err(error) = std::fs::rename(&staging, &destination) {
+        let _ = std::fs::remove_dir_all(&staging);
+        if updated {
+            let _ = std::fs::rename(&backup, &destination);
+        }
+        return Err(BackendError::Io {
+            context: "install plugin",
+            message: error.to_string(),
+        });
+    }
+    if updated {
+        let _ = std::fs::remove_dir_all(&backup);
+    }
+    Ok(PluginInstall {
+        id,
+        name: descriptor.manifest().name.clone(),
+        updated,
+    })
+}
+
+fn copy_plugin_directory(
+    source: &Path,
+    destination: &Path,
+    files: &mut usize,
+    bytes: &mut u64,
+) -> Result<(), BackendError> {
+    std::fs::create_dir_all(destination).map_err(|error| BackendError::Io {
+        context: "create plugin folder",
+        message: error.to_string(),
+    })?;
+    let entries = std::fs::read_dir(source).map_err(|error| BackendError::Io {
+        context: "read plugin folder",
+        message: error.to_string(),
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|error| BackendError::Io {
+            context: "read plugin folder",
+            message: error.to_string(),
+        })?;
+        let file_type = entry.file_type().map_err(|error| BackendError::Io {
+            context: "read plugin folder",
+            message: error.to_string(),
+        })?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let target = destination.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_plugin_directory(&entry.path(), &target, files, bytes)?;
+        } else if file_type.is_file() {
+            *files = files.saturating_add(1);
+            if *files > MAX_INSTALLED_PLUGIN_FILES {
+                return Err(BackendError::InvalidRequest {
+                    message: format!("Plugin has more than {MAX_INSTALLED_PLUGIN_FILES} files"),
+                });
+            }
+            let length = entry
+                .metadata()
+                .map_err(|error| BackendError::Io {
+                    context: "read plugin file",
+                    message: error.to_string(),
+                })?
+                .len();
+            *bytes = bytes.saturating_add(length);
+            if *bytes > MAX_INSTALLED_PLUGIN_BYTES {
+                return Err(BackendError::InvalidRequest {
+                    message: "Plugin is larger than 64 MiB".to_owned(),
+                });
+            }
+            std::fs::copy(entry.path(), &target).map_err(|error| BackendError::Io {
+                context: "copy plugin file",
+                message: error.to_string(),
+            })?;
+        }
+    }
+    Ok(())
+}
+
 fn platform_error(error: PlatformError) -> BackendError {
     match error {
         PlatformError::ProjectDirsUnavailable => BackendError::ProjectDirsUnavailable,
@@ -1415,6 +1598,51 @@ mod tests {
             ids.iter().map(PluginId::as_str).collect::<Vec<_>>(),
             ["com.example.elsewhere", "com.example.nord"]
         );
+    }
+
+    #[test]
+    fn installs_and_updates_a_plugin_from_a_folder() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let root = workspace.path().join("vault");
+        painit_platform::VaultLayout::create(&root).expect("create vault");
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins/theme");
+        let backend = plugin_backend(workspace.path());
+
+        let installed = backend
+            .install_plugin(Some(&root), &source, None)
+            .expect("install plugin");
+        assert_eq!(installed.id.as_str(), "com.example.nord");
+        assert_eq!(installed.name, "Nord Theme");
+        assert!(!installed.updated);
+        let destination = root.join(".painit/plugins/com.example.nord");
+        assert!(destination.join("plugin.toml").is_file());
+        assert!(destination.join("theme.toml").is_file());
+
+        let wrong = PluginId::new("com.example.other").expect("plugin id");
+        let error = backend
+            .install_plugin(Some(&root), &source, Some(&wrong))
+            .expect_err("wrong expected plugin is rejected");
+        assert!(error.to_string().contains("com.example.nord"), "{error}");
+
+        let updated = backend
+            .install_plugin(Some(&root), &source, Some(&installed.id))
+            .expect("update plugin");
+        assert!(updated.updated);
+        assert!(destination.join("plugin.toml").is_file());
+
+        let catalog = backend.discover_plugins(Some(&root), &backend.plugin_roots(Some(&root)));
+        assert!(
+            catalog
+                .plugins
+                .iter()
+                .any(|plugin| plugin.id == installed.id)
+        );
+
+        let missing = backend
+            .install_plugin(None, &source, None)
+            .expect_err("no vault is rejected");
+        assert!(missing.to_string().contains("Open a vault"), "{missing}");
     }
 
     #[test]

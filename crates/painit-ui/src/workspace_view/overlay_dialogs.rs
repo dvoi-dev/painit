@@ -423,6 +423,13 @@ impl WorkspaceView {
                 "Hex color like #3B82F6; leave empty for the theme default",
             ),
             DialogMode::SettingText(field) => (field.label(), "Leave empty to use the default"),
+            DialogMode::InstallPlugin(None) => {
+                ("Install plugin", "Path to a folder containing plugin.toml")
+            }
+            DialogMode::InstallPlugin(Some(_)) => (
+                "Update plugin",
+                "Path to a folder containing plugin.toml; an installed plugin with the same id is replaced",
+            ),
         };
         self.style_modal_card(div().id("dialog-card"), 480.0)
             .gap(px(12.0))
@@ -470,6 +477,8 @@ impl WorkspaceView {
                             DialogMode::Duplicate(_) => "Duplicate",
                             DialogMode::EncryptFolder => "Encrypt",
                             DialogMode::SaveWorkspace | DialogMode::SettingText(_) => "Save",
+                            DialogMode::InstallPlugin(None) => "Install",
+                            DialogMode::InstallPlugin(Some(_)) => "Update",
                         },
                         ButtonTone::Primary,
                         cx.listener(Self::confirm_dialog_clicked),

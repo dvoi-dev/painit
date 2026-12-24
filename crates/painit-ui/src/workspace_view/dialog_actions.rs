@@ -22,7 +22,9 @@ impl WorkspaceView {
     pub(super) fn open_dialog(&mut self, mode: DialogMode, cx: &mut Context<Self>) {
         let from_workspace_manager = matches!(self.overlay, Overlay::Workspaces)
             && matches!(mode, DialogMode::SaveWorkspace);
-        if !from_workspace_manager && self.block_for_overlay(cx) {
+        let from_settings = matches!(self.overlay, Overlay::Settings)
+            && matches!(mode, DialogMode::InstallPlugin(_));
+        if !from_workspace_manager && !from_settings && self.block_for_overlay(cx) {
             return;
         }
         let initial = match &mode {
@@ -68,6 +70,7 @@ impl WorkspaceView {
                 .session
                 .vault_settings()
                 .map_or_else(String::new, |settings| field.value(settings)),
+            DialogMode::InstallPlugin(_) => String::new(),
         };
         self.dialog_input
             .update(cx, |input, cx| input.load_content(initial, cx));
@@ -724,7 +727,11 @@ impl WorkspaceView {
         if value.is_empty()
             && !matches!(
                 self.overlay,
-                Overlay::Dialog(DialogMode::SettingText(_) | DialogMode::EncryptFolder)
+                Overlay::Dialog(
+                    DialogMode::SettingText(_)
+                        | DialogMode::EncryptFolder
+                        | DialogMode::InstallPlugin(_)
+                )
             )
         {
             self.status = "Enter a name".to_owned();
@@ -798,6 +805,16 @@ impl WorkspaceView {
                 }
                 self.pending_focus = Some(self.note_focus_target());
                 cx.notify();
+            }
+            Overlay::Dialog(DialogMode::InstallPlugin(expected)) => {
+                if value.is_empty() {
+                    self.status = "Enter a plugin folder path".to_owned();
+                    cx.notify();
+                    return;
+                }
+                self.overlay = Overlay::Settings;
+                self.pending_focus = Some(FocusTarget::Settings);
+                self.install_plugin_from_folder(PathBuf::from(value), expected, cx);
             }
             Overlay::None
             | Overlay::Welcome

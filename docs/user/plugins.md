@@ -27,6 +27,17 @@ painit, but their `manifest.json` files are listed read-only in **Settings →
 Community plugins** with their name, version, description, author, minimum
 Obsidian version, and desktop-only flag. Malformed manifests are skipped.
 
+## Installing and updating
+
+**Settings → Community plugins → Choose folder…** installs a plugin folder
+containing `plugin.toml` into `<vault>/.painit/plugins/<id>/`. Installing a
+folder whose plugin id is already installed replaces that vault-local copy,
+which is also how **Update** works on each plugin row; the update prompt
+rejects a folder that names a different plugin. Enable, disable, and
+permission prompts work the same for installed copies and manually placed
+plugins. Symlinks inside the source folder are skipped, and installs copy at
+most 1024 files or 64 MiB.
+
 ## The manifest
 
 `plugin.toml` declares what the plugin is and what it may do:
