@@ -58,6 +58,7 @@ pub(crate) struct MemoryBackend {
     pub(super) code_block_transform: Mutex<Option<String>>,
     pub(super) plugin_notices: Mutex<Vec<String>>,
     pub(super) plugin_command_checks: Mutex<BTreeMap<String, bool>>,
+    pub(super) plugin_events: Mutex<Vec<(PluginId, UiEvent)>>,
     pub(super) native_clipboard: Mutex<NativeClipboard>,
     pub(super) fetched_html: Mutex<Option<String>>,
 }
@@ -107,6 +108,11 @@ impl MemoryBackend {
             .lock()
             .unwrap()
             .insert(command_id.to_owned(), available);
+    }
+
+    /// Returns the plugin UI events the view has dispatched, in arrival order.
+    pub(crate) fn plugin_events(&self) -> Vec<(PluginId, UiEvent)> {
+        self.plugin_events.lock().unwrap().clone()
     }
 
     /// Configures what `read_native_clipboard` returns in tests.
@@ -751,8 +757,12 @@ impl UiBackend for MemoryBackend {
         Err(BackendError::Unsupported { feature: "plugins" })
     }
 
-    fn dispatch_plugin_event(&self, _id: &PluginId, _event: &UiEvent) -> Result<(), BackendError> {
-        Err(BackendError::Unsupported { feature: "plugins" })
+    fn dispatch_plugin_event(&self, id: &PluginId, event: &UiEvent) -> Result<(), BackendError> {
+        self.plugin_events
+            .lock()
+            .unwrap()
+            .push((id.clone(), event.clone()));
+        Ok(())
     }
 
     fn theme_for(&self, _id: &PluginId) -> Result<ThemeDefinition, BackendError> {

@@ -1,5 +1,47 @@
 use super::*;
 
+use futures::channel::mpsc;
+
+/// One plugin UI event waiting for its plugin's FIFO worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct QueuedPluginEvent {
+    pub(super) plugin: PluginId,
+    pub(super) event: UiEvent,
+    pub(super) feedback: PluginEventFeedback,
+    pub(super) epoch: u64,
+    pub(super) catalog_epoch: u64,
+    pub(super) event_seq: u64,
+}
+
+/// Appends `event` to `queue`, coalescing consecutive text-input changes for
+/// the same input into the newest value and event metadata.
+pub(super) fn enqueue_plugin_event(
+    queue: &mut VecDeque<QueuedPluginEvent>,
+    event: QueuedPluginEvent,
+) {
+    if let Some(last) = queue.back_mut()
+        && let (
+            UiEvent::TextInputChanged {
+                id: previous_id,
+                value: previous_value,
+            },
+            UiEvent::TextInputChanged {
+                id: next_id,
+                value: next_value,
+            },
+        ) = (&mut last.event, &event.event)
+        && previous_id.as_str() == next_id.as_str()
+    {
+        *previous_value = next_value.clone();
+        last.feedback = event.feedback;
+        last.epoch = event.epoch;
+        last.catalog_epoch = event.catalog_epoch;
+        last.event_seq = event.event_seq;
+        return;
+    }
+    queue.push_back(event);
+}
+
 impl WorkspaceView {
     pub(super) fn refresh_plugin_panels(
         &mut self,
@@ -235,8 +277,6 @@ impl WorkspaceView {
         feedback: PluginEventFeedback,
         cx: &mut Context<Self>,
     ) {
-        let epoch = self.plugin_epoch;
-        let catalog_epoch = self.plugin_catalog_epoch;
         let event_seq = self
             .plugin_event_epochs
             .get(&plugin)
@@ -244,34 +284,105 @@ impl WorkspaceView {
             .unwrap_or(0)
             .wrapping_add(1);
         self.plugin_event_epochs.insert(plugin.clone(), event_seq);
+        let queued = QueuedPluginEvent {
+            plugin: plugin.clone(),
+            event,
+            feedback,
+            epoch: self.plugin_epoch,
+            catalog_epoch: self.plugin_catalog_epoch,
+            event_seq,
+        };
+        if let Some(sender) = self.plugin_event_senders.get(&plugin)
+            && !sender.is_closed()
+        {
+            let _ = sender.unbounded_send(queued);
+            return;
+        }
+        self.plugin_event_senders.remove(&plugin);
+        let (sender, receiver) = mpsc::unbounded();
+        let _ = sender.unbounded_send(queued);
+        self.plugin_event_senders.insert(plugin, sender);
+        self.spawn_plugin_event_worker(receiver, cx);
+    }
+
+    fn spawn_plugin_event_worker(
+        &self,
+        mut receiver: mpsc::UnboundedReceiver<QueuedPluginEvent>,
+        cx: &mut Context<Self>,
+    ) {
         let backend = Arc::clone(&self.backend);
-        let task_plugin = plugin.clone();
-        let task =
-            cx.background_spawn(async move { backend.dispatch_plugin_event(&task_plugin, &event) });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.plugin_epoch != epoch || this.plugin_catalog_epoch != catalog_epoch {
-                    return;
+            let mut queue = VecDeque::new();
+            loop {
+                while let Ok(next) = receiver.try_recv() {
+                    enqueue_plugin_event(&mut queue, next);
                 }
-                match result {
-                    Ok(()) => {
-                        if this.plugin_event_epochs.get(&plugin).copied() == Some(event_seq) {
-                            if feedback == PluginEventFeedback::StatusOnOk {
-                                this.status =
-                                    format!("Plugin {} handled an interaction", plugin.as_str());
-                            }
-                            this.refresh_plugin_panels(PanelRefreshScope::Plugin(plugin), cx);
-                        }
+                let item = if let Some(item) = queue.pop_front() {
+                    item
+                } else {
+                    let Ok(first) = receiver.recv().await else {
+                        break;
+                    };
+                    enqueue_plugin_event(&mut queue, first);
+                    while let Ok(next) = receiver.try_recv() {
+                        enqueue_plugin_event(&mut queue, next);
                     }
-                    Err(error) => {
-                        this.status = error.to_string();
-                        cx.notify();
-                    }
+                    let Some(item) = queue.pop_front() else {
+                        continue;
+                    };
+                    item
+                };
+                let Ok(still_current) = this.update(cx, |this, _cx| {
+                    this.plugin_epoch == item.epoch
+                        && this.plugin_catalog_epoch == item.catalog_epoch
+                }) else {
+                    break;
+                };
+                if !still_current {
+                    continue;
                 }
-            });
+                let task_backend = Arc::clone(&backend);
+                let task_plugin = item.plugin.clone();
+                let task_event = item.event.clone();
+                let task = cx.background_spawn(async move {
+                    task_backend.dispatch_plugin_event(&task_plugin, &task_event)
+                });
+                let result = task.await;
+                let updated = this.update(cx, |this, cx| {
+                    this.apply_plugin_event_result(&item, result, cx);
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
         })
         .detach();
+    }
+
+    fn apply_plugin_event_result(
+        &mut self,
+        item: &QueuedPluginEvent,
+        result: Result<(), BackendError>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.plugin_epoch != item.epoch || self.plugin_catalog_epoch != item.catalog_epoch {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                if self.plugin_event_epochs.get(&item.plugin).copied() == Some(item.event_seq) {
+                    if item.feedback == PluginEventFeedback::StatusOnOk {
+                        self.status =
+                            format!("Plugin {} handled an interaction", item.plugin.as_str());
+                    }
+                    self.refresh_plugin_panels(PanelRefreshScope::Plugin(item.plugin.clone()), cx);
+                }
+            }
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+            }
+        }
     }
 
     pub(super) fn toggle_plugin(
@@ -281,6 +392,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.plugin_catalog_epoch = self.plugin_catalog_epoch.wrapping_add(1);
+        self.plugin_event_senders.remove(&plugin);
         let catalog_epoch = self.plugin_catalog_epoch;
         let roots = self.session.plugin_roots();
         let vault_root = self.session.vault_root().map(std::path::Path::to_path_buf);

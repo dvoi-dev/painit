@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use futures::channel::mpsc;
 use gpui::{
     AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable,
     HighlightStyle, IntoElement, ParentElement, SharedString, Styled, StyledText, Subscription,
@@ -738,6 +739,9 @@ pub struct WorkspaceView {
     plugin_catalog_epoch: u64,
     plugin_panel_epochs: BTreeMap<PluginId, u64>,
     plugin_event_epochs: BTreeMap<PluginId, u64>,
+    /// One FIFO worker sender per plugin that has received UI events.
+    plugin_event_senders:
+        BTreeMap<PluginId, mpsc::UnboundedSender<plugin_actions::QueuedPluginEvent>>,
     loaded_note: Option<NoteId>,
     loaded_tab: Option<TabId>,
     editor_generation: u64,
@@ -1296,6 +1300,7 @@ impl WorkspaceView {
             plugin_catalog_epoch: 0,
             plugin_panel_epochs: BTreeMap::new(),
             plugin_event_epochs: BTreeMap::new(),
+            plugin_event_senders: BTreeMap::new(),
             loaded_note: None,
             loaded_tab: None,
             editor_generation: 0,

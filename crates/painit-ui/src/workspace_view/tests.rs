@@ -688,6 +688,235 @@ fn plugin_epoch_and_input_pruning_reject_stale_renders_and_removed_inputs() {
 }
 
 #[test]
+fn plugin_event_queue_is_fifo_and_coalesces_consecutive_text_inputs() {
+    use painit_core::{CommandId, UiEvent};
+
+    use super::plugin_actions::{QueuedPluginEvent, enqueue_plugin_event};
+
+    let plugin = PluginId::new("com.example.sample").expect("plugin id");
+    let command = CommandId::scoped(&plugin, "greet").expect("command id");
+    let queued = |event: UiEvent, event_seq: u64| QueuedPluginEvent {
+        plugin: plugin.clone(),
+        event,
+        feedback: super::PluginEventFeedback::SilentOnOk,
+        epoch: 7,
+        catalog_epoch: 3,
+        event_seq,
+    };
+    let mut queue = std::collections::VecDeque::new();
+    enqueue_plugin_event(
+        &mut queue,
+        queued(
+            UiEvent::ButtonPressed {
+                action: command.clone(),
+            },
+            1,
+        ),
+    );
+    enqueue_plugin_event(
+        &mut queue,
+        queued(
+            UiEvent::TextInputChanged {
+                id: "query".to_owned(),
+                value: "a".to_owned(),
+            },
+            2,
+        ),
+    );
+    enqueue_plugin_event(
+        &mut queue,
+        queued(
+            UiEvent::TextInputChanged {
+                id: "query".to_owned(),
+                value: "ab".to_owned(),
+            },
+            3,
+        ),
+    );
+    enqueue_plugin_event(
+        &mut queue,
+        queued(
+            UiEvent::TextInputChanged {
+                id: "other".to_owned(),
+                value: "x".to_owned(),
+            },
+            4,
+        ),
+    );
+    enqueue_plugin_event(
+        &mut queue,
+        queued(
+            UiEvent::TextInputChanged {
+                id: "other".to_owned(),
+                value: "xy".to_owned(),
+            },
+            5,
+        ),
+    );
+    enqueue_plugin_event(
+        &mut queue,
+        queued(
+            UiEvent::ButtonPressed {
+                action: command.clone(),
+            },
+            6,
+        ),
+    );
+    enqueue_plugin_event(
+        &mut queue,
+        queued(
+            UiEvent::TextInputChanged {
+                id: "query".to_owned(),
+                value: "z".to_owned(),
+            },
+            7,
+        ),
+    );
+    enqueue_plugin_event(
+        &mut queue,
+        queued(
+            UiEvent::TextInputChanged {
+                id: "query".to_owned(),
+                value: "zz".to_owned(),
+            },
+            8,
+        ),
+    );
+
+    let items: Vec<_> = queue.into_iter().collect();
+    assert_eq!(items.len(), 5);
+    assert_eq!(
+        items[0].event,
+        UiEvent::ButtonPressed {
+            action: command.clone()
+        }
+    );
+    assert_eq!(items[0].event_seq, 1);
+    assert_eq!(
+        items[1].event,
+        UiEvent::TextInputChanged {
+            id: "query".to_owned(),
+            value: "ab".to_owned()
+        }
+    );
+    assert_eq!(items[1].event_seq, 3);
+    assert_eq!(
+        items[2].event,
+        UiEvent::TextInputChanged {
+            id: "other".to_owned(),
+            value: "xy".to_owned()
+        }
+    );
+    assert_eq!(items[2].event_seq, 5);
+    assert_eq!(
+        items[3].event,
+        UiEvent::ButtonPressed {
+            action: command.clone()
+        }
+    );
+    assert_eq!(items[3].event_seq, 6);
+    assert_eq!(
+        items[4].event,
+        UiEvent::TextInputChanged {
+            id: "query".to_owned(),
+            value: "zz".to_owned()
+        }
+    );
+    assert_eq!(items[4].event_seq, 8);
+    assert!(
+        items
+            .iter()
+            .all(|item| item.epoch == 7 && item.catalog_epoch == 3)
+    );
+}
+
+#[gpui::test]
+fn plugin_ui_events_dispatch_fifo_and_coalesce_text_inputs(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+
+    use gpui::AppContext as _;
+    use painit_core::{CommandId, UiEvent};
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::WorkspaceView;
+
+    use super::PluginEventFeedback;
+
+    let (memory, session) = session_with(&[("note.md", "# Note\n")], VaultSettings::default());
+    memory.disable_watcher();
+    let backend: Arc<dyn UiBackend> = memory.clone();
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view
+    });
+    let plugin = PluginId::new("com.example.sample").expect("plugin id");
+    let command = CommandId::scoped(&plugin, "greet").expect("command id");
+    let button = UiEvent::ButtonPressed {
+        action: command.clone(),
+    };
+    view.update(cx, |view, cx| {
+        view.spawn_plugin_event(
+            plugin.clone(),
+            button.clone(),
+            PluginEventFeedback::StatusOnOk,
+            cx,
+        );
+        for value in ["a", "ab", "abc"] {
+            view.spawn_plugin_event(
+                plugin.clone(),
+                UiEvent::TextInputChanged {
+                    id: "query".to_owned(),
+                    value: value.to_owned(),
+                },
+                PluginEventFeedback::SilentOnOk,
+                cx,
+            );
+        }
+        for value in ["x", "xy"] {
+            view.spawn_plugin_event(
+                plugin.clone(),
+                UiEvent::TextInputChanged {
+                    id: "other".to_owned(),
+                    value: value.to_owned(),
+                },
+                PluginEventFeedback::SilentOnOk,
+                cx,
+            );
+        }
+        view.spawn_plugin_event(
+            plugin.clone(),
+            button.clone(),
+            PluginEventFeedback::StatusOnOk,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        memory.plugin_events(),
+        vec![
+            (plugin.clone(), button.clone()),
+            (
+                plugin.clone(),
+                UiEvent::TextInputChanged {
+                    id: "query".to_owned(),
+                    value: "abc".to_owned(),
+                },
+            ),
+            (
+                plugin.clone(),
+                UiEvent::TextInputChanged {
+                    id: "other".to_owned(),
+                    value: "xy".to_owned(),
+                },
+            ),
+            (plugin, button),
+        ]
+    );
+}
+
+#[test]
 fn collect_preview_notes_skips_focused_source_pane_and_includes_preview_and_unfocused_panes() {
     let mut workspace = Workspace::new();
     let alpha = NoteId::new("alpha.md").unwrap();

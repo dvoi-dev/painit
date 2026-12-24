@@ -365,6 +365,7 @@ impl WorkspaceView {
                 self.reset_graph_views();
                 self.plugin_catalog_epoch = self.plugin_catalog_epoch.wrapping_add(1);
                 self.plugin_event_epochs.clear();
+                self.plugin_event_senders.clear();
                 self.theme = Theme::from_definition(self.session.theme());
                 self.apply_vault_settings(cx);
                 self.apply_theme_to_inputs(cx);
