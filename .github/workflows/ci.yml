@@ -35,7 +35,7 @@ jobs:
       docs_only: ${{ steps.docs-only.outputs.docs_only }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # Skip apt entirely when the runner image already ships PyYAML.
       - name: Install PyYAML for the repository-hygiene YAML gate
@@ -79,12 +79,12 @@ jobs:
       # pull requests.
       - name: Install Rust toolchain
         if: steps.check-cargo.outputs.has_cargo == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       # Prebuilt binary instead of compiling cargo-audit on every run.
       - name: Install cargo-audit
         if: steps.check-cargo.outputs.has_cargo == 'true'
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-audit
 
@@ -99,7 +99,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # Always refresh the package index first. The runner image's index goes
       # stale quickly; installing without it can hit a 404 on a replaced
@@ -119,12 +119,12 @@ jobs:
             nasm
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy, rustfmt
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -159,7 +159,7 @@ jobs:
       # rust-toolchain.toml (another 20 s). `--all-features` is the action's
       # default, so the check itself is unchanged.
       - name: Install cargo-deny
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-deny
 
