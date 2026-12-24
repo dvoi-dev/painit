@@ -187,13 +187,7 @@ pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) 
             if nums.is_empty() {
                 return Ok(Value::Null);
             }
-            nums.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
-            let n = nums.len();
-            Ok(Value::Number(if n.is_multiple_of(2) {
-                (nums[n / 2 - 1] + nums[n / 2]) / 2.0
-            } else {
-                nums[n / 2]
-            }))
+            Ok(Value::Number(crate::bases::num::median(&mut nums)))
         }
         // `reduce(value: Any, acc: Any)`. The second argument is the initial
         // accumulator and is evaluated **once, outside the element scope**;

@@ -77,3 +77,18 @@ pub(crate) fn usize_from_u64(n: u64) -> usize {
 pub(crate) fn u32_from_i64(n: i64) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
+
+/// The middle of the numbers, or the mean of the two middle ones. Any NaN
+/// makes it NaN, as it does the sum and the mean. `nums` must not be empty.
+pub(crate) fn median(nums: &mut [f64]) -> f64 {
+    if nums.iter().any(|n| n.is_nan()) {
+        return f64::NAN;
+    }
+    nums.sort_by(f64::total_cmp);
+    let n = nums.len();
+    if n.is_multiple_of(2) {
+        (nums[n / 2 - 1] + nums[n / 2]) / 2.0
+    } else {
+        nums[n / 2]
+    }
+}

@@ -237,17 +237,7 @@ pub fn compute(name: &str, custom: Option<&str>, values: &[Value]) -> String {
             numbers.iter().cloned().fold(f64::MIN, f64::max)
                 - numbers.iter().cloned().fold(f64::MAX, f64::min),
         ),
-        "Median" => {
-            let mut sorted = numbers.clone();
-            sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            let n = sorted.len();
-            let median = if n % 2 == 1 {
-                sorted[n / 2]
-            } else {
-                (sorted[n / 2 - 1] + sorted[n / 2]) / 2.
-            };
-            number_text(median)
-        }
+        "Median" => number_text(crate::bases::num::median(&mut numbers.clone())),
         "Stddev" => evaluate_custom("values.stddev()", values),
         _ => String::new(),
     }
