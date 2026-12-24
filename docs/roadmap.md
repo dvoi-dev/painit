@@ -8,7 +8,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 - Copy as quote and Copy link to selection
 - `#page=N&selection=...` PDF links
 - Two-page spreads
-- Password prompt
 - PDF find bar
 - PDF page sidebar
 

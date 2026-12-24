@@ -365,6 +365,12 @@ pub struct PdfView {
     loading: bool,
     error: Option<String>,
     status: Option<String>,
+    /// `Some(false)` while asking for a password, `Some(true)` after one was
+    /// refused; `None` when the file is not locked.
+    locked: Option<bool>,
+    password: String,
+    /// Focus the password prompt on the next frame.
+    focus_password: bool,
 }
 
 impl std::fmt::Debug for PdfView {
@@ -408,6 +414,9 @@ impl PdfView {
             loading: true,
             error: None,
             status: None,
+            locked: None,
+            password: String::new(),
+            focus_password: false,
         };
         view.reload(cx);
         view
@@ -449,20 +458,25 @@ impl PdfView {
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
+        let attempted = !self.password.is_empty();
         self.loading = true;
         self.error = None;
         self.status = None;
+        self.locked = None;
         let path = self.path.clone();
         let page = self.page;
         let scale = self.zoom;
         let theming = theming_for(&self.theme);
+        let password = self.password.clone();
         cx.spawn(async move |this, cx| {
             let loaded = cx
-                .background_spawn(async move { load_document(path, page, scale, theming) })
+                .background_spawn(
+                    async move { load_document(path, page, scale, theming, password) },
+                )
                 .await;
             this.update(cx, |view, cx| {
                 if view.generation == generation {
-                    view.finish_load(loaded, cx);
+                    view.finish_load(loaded, attempted, cx);
                 }
             })
             .ok();
@@ -471,10 +485,18 @@ impl PdfView {
         cx.notify();
     }
 
-    fn finish_load(&mut self, loaded: Result<Loaded, String>, cx: &mut Context<Self>) {
+    fn finish_load(
+        &mut self,
+        loaded: Result<Loaded, LoadFailure>,
+        attempted: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.loading = false;
         match loaded {
             Ok(loaded) => {
+                self.locked = None;
+                self.password.clear();
+                self.focus_password = false;
                 self.page_count = loaded.sizes.len();
                 self.page = loaded.page;
                 self.sizes = loaded.sizes;
@@ -486,7 +508,20 @@ impl PdfView {
                 self.rendered_key = rendered.then_some((loaded.page, loaded.scale.to_bits()));
                 self.status = (!rendered).then(|| "This page could not be rendered".to_owned());
             }
-            Err(message) => {
+            Err(LoadFailure::Encrypted) => {
+                self.locked = Some(attempted);
+                self.password.clear();
+                self.document = None;
+                self.image = None;
+                self.sizes.clear();
+                self.outline.clear();
+                self.title = None;
+                self.page_count = 0;
+                self.error = None;
+                self.status = None;
+                self.focus_password = true;
+            }
+            Err(LoadFailure::Message(message)) => {
                 self.error = Some(message);
                 self.document = None;
                 self.image = None;
@@ -568,12 +603,45 @@ impl PdfView {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked.is_some() {
+            self.password_key(event, cx);
+            return;
+        }
         match event.keystroke.key.as_str() {
             "pageup" | "left" => self.previous_page(cx),
             "pagedown" | "right" | "space" => self.next_page(cx),
             "=" | "plus" => self.zoom_in(cx),
             "-" => self.zoom_out(cx),
             _ => {}
+        }
+    }
+
+    /// Edits the password while the PDF is locked; Enter tries it.
+    fn password_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let mods = keystroke.modifiers;
+        match keystroke.key.as_str() {
+            "enter" => {
+                self.reload(cx);
+                cx.stop_propagation();
+            }
+            "backspace" => {
+                self.password.pop();
+                cx.stop_propagation();
+                cx.notify();
+            }
+            _ if mods.control || mods.platform || mods.alt => {}
+            _ => {
+                let Some(ch) = &keystroke.key_char else {
+                    return;
+                };
+                if ch.chars().any(char::is_control) {
+                    return;
+                }
+                self.password.push_str(ch);
+                cx.stop_propagation();
+                cx.notify();
+            }
         }
     }
 
@@ -765,8 +833,11 @@ impl PdfView {
             .into_any_element()
     }
 
-    fn render_body(&self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        if let Some(wrong) = self.locked {
+            return self.render_password(wrong, window, cx);
+        }
         if let Some(error) = &self.error {
             return div()
                 .flex()
@@ -806,6 +877,81 @@ impl PdfView {
         }
         body.child(self.render_page()).into_any_element()
     }
+
+    /// The prompt a PDF encrypted with a user password shows in place of pages.
+    fn render_password(&self, wrong: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let focused = self.focus.is_focused(window);
+        let dots = "\u{2022}".repeat(self.password.chars().count());
+        div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .p(px(24.0))
+            .child(
+                div()
+                    .max_w(px(340.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(8.0))
+                    .rounded(px(RADIUS_M))
+                    .border_1()
+                    .border_color(if focused { theme.accent } else { theme.border })
+                    .bg(theme.panel)
+                    .p(px(20.0))
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALL))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.foreground)
+                            .child("This PDF is password protected"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(if wrong { theme.danger } else { theme.muted })
+                            .child(if wrong {
+                                "Invalid password"
+                            } else {
+                                "Enter the password below"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("pdf-password-input")
+                            .w_full()
+                            .min_h(px(30.0))
+                            .flex()
+                            .items_center()
+                            .px(px(10.0))
+                            .rounded(px(RADIUS_S))
+                            .bg(theme.surface_lowest)
+                            .border_1()
+                            .border_color(if focused { theme.accent } else { theme.border })
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                window.focus(&this.focus, cx);
+                                cx.notify();
+                            }))
+                            .child(if self.password.is_empty() {
+                                div()
+                                    .text_size(px(FONT_UI_SMALL))
+                                    .text_color(theme.outline)
+                                    .child("Password")
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .text_size(px(FONT_UI_SMALL))
+                                    .text_color(theme.foreground)
+                                    .child(SharedString::from(dots))
+                                    .into_any_element()
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
 }
 
 impl Focusable for PdfView {
@@ -818,6 +964,9 @@ impl Render for PdfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         self.ensure_render(window.scale_factor(), cx);
+        if self.locked.is_some() && std::mem::take(&mut self.focus_password) {
+            window.focus(&self.focus, cx);
+        }
         div()
             .key_context("PdfView")
             .track_focus(&self.focus)
@@ -1001,6 +1150,14 @@ struct Loaded {
     scale: f32,
 }
 
+/// Why a viewer could not load a PDF.
+enum LoadFailure {
+    /// The file needs a user password.
+    Encrypted,
+    /// Any other read, parse, or render error.
+    Message(String),
+}
+
 struct LoadedEmbed {
     page: usize,
     size: Option<PageSize>,
@@ -1012,10 +1169,15 @@ fn load_document(
     page: usize,
     scale: f32,
     theming: Option<Theming>,
-) -> Result<Loaded, String> {
-    let bytes = std::fs::read(&path)
-        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    let document = Document::open(bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    password: String,
+) -> Result<Loaded, LoadFailure> {
+    let bytes = std::fs::read(&path).map_err(|error| {
+        LoadFailure::Message(format!("could not read {}: {error}", path.display()))
+    })?;
+    let document = Document::open_with_password(bytes, &password).map_err(|error| match error {
+        painit_rich::pdf::Error::Encrypted => LoadFailure::Encrypted,
+        other => LoadFailure::Message(format!("{}: {other}", path.display())),
+    })?;
     let sizes = document.sizes();
     let page = page.min(sizes.len().saturating_sub(1));
     let image = document
@@ -1214,7 +1376,10 @@ pub fn collect_pdf_targets(parsed: &ParsedMarkdown) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{collect_pdf_targets, embed_key, handles, is_pdf, resolve_in_vault, theming_for};
+    use super::{
+        LoadFailure, PdfView, collect_pdf_targets, embed_key, handles, is_pdf, load_document,
+        resolve_in_vault, theming_for,
+    };
     use crate::preview::parse_markdown;
     use crate::theme::Theme;
     use std::path::Path;
@@ -1326,5 +1491,61 @@ mod tests {
         );
         assert_eq!(resolve_in_vault(&root, "missing.pdf"), None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn locked_fixture() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../painit-rich/tests/fixtures/probe-locked-aes.pdf")
+    }
+
+    #[test]
+    fn a_locked_pdf_reports_encryption_until_the_password_opens_it() {
+        let fixture = locked_fixture();
+        assert!(matches!(
+            load_document(fixture.clone(), 0, 1.0, None, String::new()),
+            Err(LoadFailure::Encrypted)
+        ));
+        assert!(matches!(
+            load_document(fixture.clone(), 0, 1.0, None, "wrong".to_owned()),
+            Err(LoadFailure::Encrypted)
+        ));
+        assert!(load_document(fixture, 0, 1.0, None, "secret".to_owned()).is_ok());
+    }
+
+    #[gpui::test]
+    fn a_pdf_view_asks_for_a_password_and_opens_with_the_right_one(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let fixture = locked_fixture();
+        let root = fixture.parent().expect("fixtures folder").to_path_buf();
+        let view = cx.new(|cx| PdfView::new(cx, fixture, root));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.locked, Some(false), "initial ask");
+            assert!(view.error.is_none(), "{:?}", view.error);
+        });
+
+        view.update(cx, |view, cx| {
+            view.password = "wrong".to_owned();
+            view.reload(cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.locked, Some(true), "refused password");
+            assert!(view.password.is_empty(), "the field clears for a retry");
+        });
+
+        view.update(cx, |view, cx| {
+            view.password = "secret".to_owned();
+            view.reload(cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.locked, None);
+            assert!(view.password.is_empty());
+            assert!(view.error.is_none(), "{:?}", view.error);
+            assert!(view.document.is_some(), "the decrypted document is loaded");
+            assert!(view.page_count > 0);
+        });
     }
 }

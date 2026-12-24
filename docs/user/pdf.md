@@ -18,8 +18,9 @@ tab with:
 
 Pages are parsed and rasterized on a background executor, one page per
 page/zoom pair, so scrolling and switching tabs do not block the window.
-A damaged file shows an error card; a password-protected file reports that it
-needs a password instead of rendering.
+A damaged file shows an error card. A password-protected file shows a password
+prompt instead of pages: type the password and press `Enter`. A refused
+password says **Invalid password** and clears the field for another try.
 
 ## Controls
 
