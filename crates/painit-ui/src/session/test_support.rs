@@ -730,6 +730,15 @@ pub(crate) fn session_with(
     notes: &[(&str, &str)],
     settings: VaultSettings,
 ) -> (Arc<MemoryBackend>, Session) {
+    session_at(PathBuf::from("/mock-vault"), notes, settings)
+}
+
+/// Builds a session rooted at `root` over `notes` with `settings`.
+pub(crate) fn session_at(
+    root: PathBuf,
+    notes: &[(&str, &str)],
+    settings: VaultSettings,
+) -> (Arc<MemoryBackend>, Session) {
     let backend = Arc::new(MemoryBackend::default());
     let mut index = VaultIndex::new();
     for (raw_path, body) in notes {
@@ -740,11 +749,7 @@ pub(crate) fn session_with(
         let note = Note::new(path.clone(), content);
         index.upsert_note(&note, &document).unwrap();
     }
-    let vault = Vault::new(
-        VaultId::new("vault:test").unwrap(),
-        PathBuf::from("/mock-vault"),
-    )
-    .unwrap();
+    let vault = Vault::new(VaultId::new("vault:test").unwrap(), root).unwrap();
     let mut session = Session::new(Arc::clone(&backend) as Arc<dyn UiBackend>);
     session
         .apply_snapshot(VaultSnapshot {

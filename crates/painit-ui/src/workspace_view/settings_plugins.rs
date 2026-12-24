@@ -287,6 +287,92 @@ impl WorkspaceView {
         )
     }
 
+    /// The Canvas plugin's own options tab, matching `canvas.json`.
+    pub(super) fn render_canvas_plugin_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf) else {
+            return self
+                .settings_empty_state(IconName::Folder, "Open a vault to change Canvas settings");
+        };
+        let theme = self.theme;
+        let files = self.vault_files(&root);
+        let config = crate::canvas_view::vault_config(&files);
+        let total = CanvasToggle::ALL
+            .len()
+            .saturating_add(CanvasChoice::ALL.len());
+        let mut rows = Vec::with_capacity(total);
+        for (index, &toggle) in CanvasToggle::ALL.iter().enumerate() {
+            let state = toggle.value(&config);
+            rows.push(
+                div()
+                    .id(SharedString::from(format!("canvas-{}", toggle.key())))
+                    .w_full()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.0))
+                    .py(px(11.0))
+                    .px(px(14.0))
+                    .hover(|style| style.bg(theme.hover))
+                    .when(edge_for(index, total).has_divider(), |row| {
+                        row.border_b_1().border_color(theme.divider)
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SMALL))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .child(toggle.label()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SMALLER))
+                                    .text_color(theme.muted)
+                                    .child(toggle.description()),
+                            ),
+                    )
+                    .child(self.render_toggle_switch(
+                        SharedString::from(format!("canvas-{}-toggle", toggle.key())),
+                        OnOff::from(state),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.set_canvas_toggle(toggle, OnOff::from(!state), cx);
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        for (index, &choice) in CanvasChoice::ALL.iter().enumerate() {
+            rows.push(self.settings_stepper_row(
+                choice.label(),
+                choice.description(),
+                choice.value_label(&config).to_owned(),
+                choice.prev_id(),
+                "-",
+                cx.listener(move |this, _event, _window, cx| {
+                    this.step_canvas_choice(choice, -1, cx);
+                }),
+                choice.next_id(),
+                "+",
+                cx.listener(move |this, _event, _window, cx| {
+                    this.step_canvas_choice(choice, 1, cx);
+                }),
+                edge_for(index.saturating_add(CanvasToggle::ALL.len()), total),
+            ));
+        }
+        self.settings_card(
+            Some(("Canvas", Some("Options for the Canvas core plugin"), None)),
+            rows,
+        )
+    }
+
     pub(super) fn render_core_plugin_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let settings = self

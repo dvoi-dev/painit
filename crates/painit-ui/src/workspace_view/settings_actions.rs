@@ -115,6 +115,55 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Updates one boolean Canvas plugin option.
+    pub(super) fn set_canvas_toggle(
+        &mut self,
+        toggle: CanvasToggle,
+        state: OnOff,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_canvas_config(cx, |config| toggle.set(config, state));
+    }
+
+    /// Cycles one choice in the Canvas plugin options.
+    pub(super) fn step_canvas_choice(
+        &mut self,
+        choice: CanvasChoice,
+        direction: i32,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_canvas_config(cx, |config| choice.step(config, direction));
+    }
+
+    /// Loads, changes, saves, and applies `.painit/canvas.json`.
+    fn change_canvas_config(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut painit_core::canvas::options::CanvasConfig),
+    ) {
+        let Some(root) = self.session.vault_root().map(PathBuf::from) else {
+            self.status = "Open a vault to change Canvas settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let files = self.vault_files(&root);
+        let mut config = crate::canvas_view::vault_config(&files);
+        change(&mut config);
+        config = config.with_snap_keys();
+        match crate::canvas_view::save_vault_config(&files, &config) {
+            Ok(()) => {
+                for view in self.canvas_views.values() {
+                    view.update(cx, |canvas, cx| {
+                        canvas.sync_settings_config(config.clone(), cx);
+                    });
+                }
+                self.status = "Canvas settings saved".to_owned();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     pub(super) fn set_app_toggle(&mut self, toggle: AppToggle, cx: &mut Context<Self>) {
         let Some(settings) = self.session.vault_settings().cloned() else {
             self.status = "Open a vault to change settings".to_owned();

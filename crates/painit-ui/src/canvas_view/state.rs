@@ -280,6 +280,12 @@ impl CanvasView {
         Options::from_config(&self.config)
     }
 
+    /// The loaded `canvas.json` options.
+    #[cfg(test)]
+    pub(crate) fn config(&self) -> &CanvasConfig {
+        &self.config
+    }
+
     /// Whether the view may edit the canvas.
     pub(super) fn editable(&self) -> bool {
         !self.read_only
@@ -355,6 +361,15 @@ impl CanvasView {
             Ok(()) => "Canvas settings saved".to_owned(),
             Err(error) => error,
         });
+        self.config = next;
+        cx.notify();
+    }
+
+    /// Applies a config Settings already wrote to `.painit/canvas.json`.
+    pub(crate) fn sync_settings_config(&mut self, next: CanvasConfig, cx: &mut Context<Self>) {
+        if next == self.config {
+            return;
+        }
         self.config = next;
         cx.notify();
     }

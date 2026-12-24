@@ -255,6 +255,7 @@ fn plugin_option_tabs_render_their_cards(cx: &mut TestAppContext) {
             SettingsTab::Backlinks,
             SettingsTab::CommandPalette,
             SettingsTab::QuickSwitcher,
+            SettingsTab::Canvas,
             SettingsTab::Templates,
         ] {
             view.open_settings(cx);
@@ -321,4 +322,62 @@ fn quick_switcher_tab_toggles_save_switcher_config(cx: &mut TestAppContext) {
     assert!(switcher.show_existing_only());
     assert!(!switcher.show_attachments());
     assert!(switcher.show_all_file_types());
+}
+
+#[gpui::test]
+fn canvas_tab_writes_canvas_config_and_updates_open_canvas(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use gpui::AppContext as _;
+    use painit_core::canvas::options::{CanvasConfig, CardLabels, ModDrag, Options, WheelBehavior};
+
+    use super::{CanvasChoice, CanvasToggle, OnOff, Overlay, SettingsTab, WorkspaceView};
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::canvas_view::CanvasView;
+    use crate::session::test_support::session_at;
+
+    let directory = tempfile::tempdir().expect("temp vault");
+    let root = directory.path().to_path_buf();
+    let canvas_file = root.join("Board.canvas");
+    std::fs::write(&canvas_file, r#"{"nodes":[],"edges":[]}"#).expect("canvas file");
+    let (memory, session) = session_at(root.clone(), &[("a.md", "a\n")], VaultSettings::default());
+    memory.disable_watcher();
+    let backend: Arc<dyn UiBackend> = memory.clone();
+    let view_backend = Arc::clone(&backend);
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, view_backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view
+    });
+    let files = crate::vault_files::VaultFiles::new(root.clone(), Arc::clone(&backend));
+    let canvas = cx.new(|cx| CanvasView::new(cx, canvas_file, files));
+    let board = note("Board.canvas");
+    view.update(cx, |view, cx| {
+        view.canvas_views.insert(board, canvas.clone());
+        view.open_settings(cx);
+        view.settings_tab = SettingsTab::Canvas;
+        view.set_canvas_toggle(CanvasToggle::Grid, OnOff::Off, cx);
+        view.step_canvas_choice(CanvasChoice::Wheel, 1, cx);
+        view.step_canvas_choice(CanvasChoice::CardLabels, 1, cx);
+        view.step_canvas_choice(CanvasChoice::ModDrag, 1, cx);
+        let _ = view.render_settings(cx);
+    });
+
+    let raw = std::fs::read_to_string(root.join(".painit/canvas.json")).expect("canvas.json");
+    let config: CanvasConfig = painit_core::settings::parse_config(&raw).expect("parsed canvas");
+    let options = Options::from_config(&config);
+    assert!(!options.snap_to_grid);
+    assert!(options.snap_to_objects);
+    assert_eq!(options.wheel, WheelBehavior::Zoom);
+    assert_eq!(options.card_labels, CardLabels::Hover);
+    assert_eq!(options.mod_drag, ModDrag::Card);
+
+    let synced = canvas.read_with(cx, |canvas, _| canvas.config().clone());
+    let synced = Options::from_config(&synced);
+    assert!(!synced.snap_to_grid);
+    assert_eq!(synced.wheel, WheelBehavior::Zoom);
+    assert_eq!(synced.card_labels, CardLabels::Hover);
+    assert_eq!(synced.mod_drag, ModDrag::Card);
 }

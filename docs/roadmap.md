@@ -13,7 +13,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 ## Settings & Obsidian Compatibility
 
 - Read and write the vault's `.obsidian/` folder so a vault opens with its existing Obsidian settings, workspace, and graph
-- Per-plugin settings tabs
 
 ## Plugins & Themes
 

@@ -1,6 +1,9 @@
 //! The settings the Settings window offers, with their labels and stored values.
 
 use super::*;
+use painit_core::canvas::options::{
+    CanvasConfig, CardLabels, ModDrag, Options, SnapTarget, WheelBehavior,
+};
 
 /// Settings navigation tabs that map to `.painit` configuration painit models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,6 +18,7 @@ pub(super) enum SettingsTab {
     Backlinks,
     CommandPalette,
     QuickSwitcher,
+    Canvas,
     DailyNotes,
     Templates,
     UniqueNotes,
@@ -35,6 +39,7 @@ impl SettingsTab {
             Self::Backlinks => "Backlinks",
             Self::CommandPalette => "Command palette",
             Self::QuickSwitcher => "Quick switcher",
+            Self::Canvas => "Canvas",
             Self::DailyNotes => "Daily notes",
             Self::Templates => "Templates",
             Self::UniqueNotes => "Unique note creator",
@@ -55,6 +60,7 @@ impl SettingsTab {
             Self::Backlinks => "How backlinks are shown in notes",
             Self::CommandPalette => "Commands pinned to the top of the palette",
             Self::QuickSwitcher => "What the Quick switcher lists and creates",
+            Self::Canvas => "Canvas card, snapping, and pointer behavior",
             Self::DailyNotes => "Where daily notes live and how they are named",
             Self::Templates => "Where templates live and how dates and times are formatted",
             Self::UniqueNotes => "Unique note prefixes and folders",
@@ -119,6 +125,194 @@ impl SwitcherToggle {
             Self::Attachments => config.show_attachments = Some(state.is_on()),
             Self::AllFileTypes => config.show_all_file_types = Some(state.is_on()),
         }
+    }
+}
+
+/// Boolean `canvas.json` settings rendered by the Canvas tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CanvasToggle {
+    Grid,
+    Objects,
+}
+
+impl CanvasToggle {
+    pub(super) const ALL: [Self; 2] = [Self::Grid, Self::Objects];
+
+    pub(super) const fn key(self) -> &'static str {
+        match self {
+            Self::Grid => "snap-grid",
+            Self::Objects => "snap-objects",
+        }
+    }
+
+    pub(super) const fn target(self) -> SnapTarget {
+        match self {
+            Self::Grid => SnapTarget::Grid,
+            Self::Objects => SnapTarget::Objects,
+        }
+    }
+
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Grid => "Snap to grid",
+            Self::Objects => "Snap to objects",
+        }
+    }
+
+    pub(super) const fn description(self) -> &'static str {
+        match self {
+            Self::Grid => "Snap cards to the canvas grid while moving or resizing them.",
+            Self::Objects => "Snap cards to other cards' edges and centres.",
+        }
+    }
+
+    pub(super) fn value(self, config: &CanvasConfig) -> bool {
+        let options = Options::from_config(config);
+        match self {
+            Self::Grid => options.snap_to_grid,
+            Self::Objects => options.snap_to_objects,
+        }
+    }
+
+    pub(super) fn set(self, config: &mut CanvasConfig, state: OnOff) {
+        if self.value(config) != state.is_on() {
+            *config = config.toggled(self.target());
+        }
+    }
+}
+
+const CANVAS_CARD_LABELS: [(&str, &str); 3] = [
+    ("always", "Always"),
+    ("hover", "On hover"),
+    ("never", "Never"),
+];
+const CANVAS_MOD_DRAG: [(&str, &str); 6] = [
+    ("menu", "Show menu"),
+    ("card", "Add card"),
+    ("note", "Add note from vault"),
+    ("media", "Add media from vault"),
+    ("webpage", "Add web page"),
+    ("group", "Create group"),
+];
+
+/// Choice settings in `canvas.json` rendered by the Canvas tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CanvasChoice {
+    Wheel,
+    CardLabels,
+    ModDrag,
+}
+
+impl CanvasChoice {
+    pub(super) const ALL: [Self; 3] = [Self::Wheel, Self::CardLabels, Self::ModDrag];
+
+    pub(super) const fn prev_id(self) -> &'static str {
+        match self {
+            Self::Wheel => "canvas-wheel-previous",
+            Self::CardLabels => "canvas-card-labels-previous",
+            Self::ModDrag => "canvas-mod-drag-previous",
+        }
+    }
+
+    pub(super) const fn next_id(self) -> &'static str {
+        match self {
+            Self::Wheel => "canvas-wheel-next",
+            Self::CardLabels => "canvas-card-labels-next",
+            Self::ModDrag => "canvas-mod-drag-next",
+        }
+    }
+
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Wheel => "Default mouse wheel behavior",
+            Self::CardLabels => "Show card names",
+            Self::ModDrag => "Default Ctrl + Drag behavior",
+        }
+    }
+
+    pub(super) const fn description(self) -> &'static str {
+        match self {
+            Self::Wheel => "What a plain scroll does on a canvas; Ctrl or Cmd swaps pan and zoom.",
+            Self::CardLabels => "When a file or link card's name is drawn.",
+            Self::ModDrag => {
+                "What dragging a rectangle on the canvas background with Ctrl or Cmd does."
+            }
+        }
+    }
+
+    pub(super) fn value_label(self, config: &CanvasConfig) -> &'static str {
+        let options = Options::from_config(config);
+        match self {
+            Self::Wheel => match options.wheel {
+                WheelBehavior::Pan => "Pan",
+                WheelBehavior::Zoom => "Zoom",
+            },
+            Self::CardLabels => CANVAS_CARD_LABELS
+                .get(card_labels_index(options.card_labels))
+                .map_or("Always", |(_, label)| *label),
+            Self::ModDrag => CANVAS_MOD_DRAG
+                .get(mod_drag_index(options.mod_drag))
+                .map_or("Show menu", |(_, label)| *label),
+        }
+    }
+
+    pub(super) fn step(self, config: &mut CanvasConfig, direction: i32) {
+        let options = Options::from_config(config);
+        match self {
+            Self::Wheel => {
+                let current = usize::from(options.wheel == WheelBehavior::Zoom);
+                let next = if step_index(current, 2, direction) == 0 {
+                    WheelBehavior::Pan
+                } else {
+                    WheelBehavior::Zoom
+                };
+                config.default_wheel_behavior = Some(next.file_value().to_owned());
+            }
+            Self::CardLabels => {
+                let next = step_index(card_labels_index(options.card_labels), 3, direction);
+                config.card_label_visibility = CANVAS_CARD_LABELS
+                    .get(next)
+                    .map(|(value, _)| (*value).to_owned());
+            }
+            Self::ModDrag => {
+                let next = step_index(mod_drag_index(options.mod_drag), 6, direction);
+                config.default_mod_drag_behavior = CANVAS_MOD_DRAG
+                    .get(next)
+                    .map(|(value, _)| (*value).to_owned());
+            }
+        }
+    }
+}
+
+const fn card_labels_index(labels: CardLabels) -> usize {
+    match labels {
+        CardLabels::Always => 0,
+        CardLabels::Hover => 1,
+        CardLabels::Never => 2,
+    }
+}
+
+const fn mod_drag_index(drag: ModDrag) -> usize {
+    match drag {
+        ModDrag::Menu => 0,
+        ModDrag::Card => 1,
+        ModDrag::Note => 2,
+        ModDrag::Media => 3,
+        ModDrag::Webpage => 4,
+        ModDrag::Group => 5,
+    }
+}
+
+fn step_index(current: usize, len: usize, direction: i32) -> usize {
+    match direction.cmp(&0) {
+        std::cmp::Ordering::Less => current
+            .checked_sub(1)
+            .unwrap_or_else(|| len.saturating_sub(1)),
+        std::cmp::Ordering::Greater => {
+            let next = current.saturating_add(1);
+            if next >= len { 0 } else { next }
+        }
+        std::cmp::Ordering::Equal => current,
     }
 }
 

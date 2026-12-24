@@ -254,6 +254,22 @@ pub fn handles(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("canvas"))
 }
 
+/// Loads the vault's `.painit/canvas.json` options for Settings.
+#[must_use]
+pub(crate) fn vault_config(files: &VaultFiles) -> CanvasConfig {
+    CanvasStore::for_vault(files).load()
+}
+
+/// Saves the vault's `.painit/canvas.json` options from Settings.
+///
+/// # Errors
+///
+/// Returns a diagnostic when the file exists and is not valid JSON or cannot
+/// be written.
+pub(crate) fn save_vault_config(files: &VaultFiles, config: &CanvasConfig) -> Result<(), String> {
+    CanvasStore::for_vault(files).save(config)
+}
+
 fn preview_key(node: &Node) -> String {
     format!(
         "{}\u{1}{}",

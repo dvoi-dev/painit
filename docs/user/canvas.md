@@ -21,6 +21,11 @@ to the 20-unit grid and to nearby cards while dragging; hold `Alt` while
 dragging to turn snapping off. A card's text can be edited in place:
 double-click a text card, or select it and press `Enter`.
 
+**Settings → Canvas** edits `.painit/canvas.json`: snap to grid and snap to
+objects toggles, default mouse wheel behavior, when card names show, and what
+Ctrl+drag on the background does. Changes save immediately and apply to open
+canvas tabs.
+
 The note preview is read from the vault on first paint and cached for the
 canvas tab; the card's label above it shows the note's file name. Reopen the
 tab (or edit the note in another pane) to refresh a preview.
