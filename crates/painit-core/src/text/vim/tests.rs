@@ -313,6 +313,14 @@ fn undo_takes_a_whole_command() {
 }
 
 #[test]
+fn counted_redo_keeps_each_step_separate() {
+    // Two separate changes, both undone and redone, then one undo: only the
+    // last redone step goes back.
+    assert_eq!(run("|a b c", "dwdwuu2<C-r>u"), "|b c");
+    assert_eq!(run("|a b c d", "dwdwdw3u3<C-r>u"), "|c d");
+}
+
+#[test]
 fn dot_repeats_the_last_change() {
     assert_eq!(run("|a b c d", "dw."), "|c d");
     assert_eq!(run("|a b c", "cwx<Esc>w."), "x |x c");

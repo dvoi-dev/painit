@@ -707,7 +707,9 @@ impl Vim {
             Key::Char(c) => c,
             Key::Delete => 'x',
             Key::Ctrl('r') => {
+                let count = self.count;
                 self.clear();
+                self.count = count;
                 self.undo(buf, History::Redo);
                 return true;
             }
@@ -1802,6 +1804,7 @@ impl Vim {
             }
             self.edited = true;
         }
+        self.depth = buf.undo_mark();
         let p = clamp(buf, buf.selection().start);
         buf.set_cursor(p, None);
     }
