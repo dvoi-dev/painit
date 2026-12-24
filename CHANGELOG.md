@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Password-protected PDFs ask for a password in the viewer instead of showing an error card ([PDF](docs/user/pdf.md)).
 - Bases tables undo and redo cell edits (paste, Delete, typed cells, checkboxes) with `Ctrl+Z` and `Ctrl+Shift+Z`, restoring exact note bytes ([Bases](docs/user/bases.md#selecting-and-copying-cells)).
 - The PDF viewer has a find bar (`Ctrl+F`) that searches page text in the background, shows the match count, and jumps between matching pages ([PDF](docs/user/pdf.md)).
+- Settings → Community plugins lists Obsidian community plugin manifests from `.obsidian/plugins/` read-only, with version, description, author, minimum Obsidian version, and desktop-only flag, while painit keeps running its own plugins ([Plugins](docs/user/plugins.md)).
 
 ### Fixed
 

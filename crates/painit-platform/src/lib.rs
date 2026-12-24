@@ -24,6 +24,7 @@ pub mod fs_vault;
 pub mod git;
 pub mod http;
 pub mod index_cache;
+pub mod obsidian_plugins;
 pub mod paths;
 pub mod plugin_permissions;
 pub mod recent_vaults;
@@ -64,6 +65,9 @@ pub use git::{
     status as git_status,
 };
 pub use index_cache::IndexCacheStore;
+pub use obsidian_plugins::{
+    OBSIDIAN_PLUGINS_DIRECTORY, ObsidianPluginManifest, list_obsidian_plugin_manifests,
+};
 pub use paths::PlatformPaths;
 pub use plugin_permissions::{
     PLUGIN_PERMISSIONS_FILE, PluginPermission, PluginPermissions, load_plugin_permissions,

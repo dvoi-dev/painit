@@ -775,6 +775,7 @@ mod tests {
                 vault: vault_desc,
                 index,
                 plugins: crate::backend::PluginCatalog::default(),
+                obsidian_plugins: Vec::new(),
                 settings: VaultSettings::default(),
                 diagnostics: Vec::new(),
                 cache_meta: std::collections::BTreeMap::new(),

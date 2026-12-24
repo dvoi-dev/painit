@@ -407,6 +407,29 @@ impl PluginCatalog {
     }
 }
 
+/// One Obsidian community plugin manifest, listed read-only in Settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObsidianPluginManifest {
+    /// The plugin folder under `.obsidian/plugins/`.
+    pub folder: String,
+    /// The manifest id, or the folder when the manifest omits it.
+    pub id: String,
+    /// The manifest display name, or the id when the manifest omits it.
+    pub name: String,
+    /// The manifest version, empty when omitted.
+    pub version: String,
+    /// Minimum Obsidian version the plugin asks for.
+    pub min_app_version: Option<String>,
+    /// The manifest description.
+    pub description: Option<String>,
+    /// The manifest author.
+    pub author: Option<String>,
+    /// The author's link.
+    pub author_url: Option<String>,
+    /// Whether the manifest declares desktop only.
+    pub is_desktop_only: bool,
+}
+
 /// Failure reported by a [`UiBackend`] implementation.
 ///
 /// Backends convert their own typed failures into these variants at the trait
@@ -1144,6 +1167,12 @@ pub trait UiBackend: Send + Sync + 'static {
     /// Discovers plugins without loading executable code, restoring the
     /// enabled state persisted for `vault_root` when one is open.
     fn discover_plugins(&self, vault_root: Option<&Path>, roots: &[PathBuf]) -> PluginCatalog;
+
+    /// Lists Obsidian community plugin manifests under the vault's
+    /// `.obsidian/plugins/` for read-only display in Settings.
+    fn obsidian_plugin_manifests(&self, _vault_root: Option<&Path>) -> Vec<ObsidianPluginManifest> {
+        Vec::new()
+    }
 
     /// Enables or disables a plugin and persists the enabled set for
     /// `vault_root`.

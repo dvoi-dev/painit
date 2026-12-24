@@ -29,9 +29,9 @@ use painit_plugin_host::{
 };
 use painit_ui::backend::{
     AppUpdateInfo, AppUpdateInstalled, AudioPlaybackStatus as UiAudioPlaybackStatus, BackendError,
-    ChangeFeed, DownloadedFile, PluginCatalog, PluginCommand, PluginSummary, PluginTier,
-    PluginToggle, RecoverySnapshot, ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan,
-    VaultSettings, VaultTheme,
+    ChangeFeed, DownloadedFile, ObsidianPluginManifest, PluginCatalog, PluginCommand,
+    PluginSummary, PluginTier, PluginToggle, RecoverySnapshot, ThemeDefinition, UiBackend,
+    VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme,
 };
 
 use painit_core::ports::{VaultScanner as _, VaultStorage as _};
@@ -892,6 +892,26 @@ impl UiBackend for DesktopBackend {
             plugins,
             diagnostics,
         }
+    }
+
+    fn obsidian_plugin_manifests(&self, vault_root: Option<&Path>) -> Vec<ObsidianPluginManifest> {
+        let Some(root) = vault_root else {
+            return Vec::new();
+        };
+        painit_platform::list_obsidian_plugin_manifests(root)
+            .into_iter()
+            .map(|manifest| ObsidianPluginManifest {
+                folder: manifest.folder,
+                id: manifest.id,
+                name: manifest.name,
+                version: manifest.version,
+                min_app_version: manifest.min_app_version,
+                description: manifest.description,
+                author: manifest.author,
+                author_url: manifest.author_url,
+                is_desktop_only: manifest.is_desktop_only,
+            })
+            .collect()
     }
 
     fn set_plugin_enabled(

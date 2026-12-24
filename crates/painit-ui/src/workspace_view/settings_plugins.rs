@@ -2,8 +2,20 @@
 
 use super::settings_widgets::{RowEdge, edge_for};
 use super::*;
-use crate::backend::PluginSummary;
+use crate::backend::{ObsidianPluginManifest, PluginSummary};
 use painit_core::Capability;
+
+/// The location, author, and minimum Obsidian version of a manifest.
+fn obsidian_manifest_details(manifest: &ObsidianPluginManifest) -> String {
+    let mut parts = vec![format!(".obsidian/plugins/{}", manifest.folder)];
+    if let Some(author) = &manifest.author {
+        parts.push(author.clone());
+    }
+    if let Some(minimum) = &manifest.min_app_version {
+        parts.push(format!("Obsidian {minimum}+"));
+    }
+    parts.join(" · ")
+}
 
 /// What the user agrees to by starting a plugin that runs code.
 fn plugin_consent(plugin: &PluginSummary) -> String {
@@ -392,6 +404,160 @@ impl WorkspaceView {
         if !diagnostics.is_empty() {
             pane = pane.child(self.settings_diagnostics_card("Plugin diagnostics", diagnostics));
         }
+        if !self.session.obsidian_plugins().is_empty() {
+            pane = pane.child(self.render_obsidian_plugin_manifests());
+        }
         pane.into_any_element()
+    }
+
+    /// Lists Obsidian community plugin manifests found in `.obsidian/plugins/`.
+    /// The rows are informational: painit does not load Obsidian plugins.
+    fn render_obsidian_plugin_manifests(&self) -> AnyElement {
+        let theme = self.theme;
+        let manifests = self.session.obsidian_plugins();
+        let mut list = div()
+            .id("obsidian-plugin-list")
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0));
+        for manifest in manifests {
+            let mut row = div()
+                .id(SharedString::from(format!(
+                    "obsidian-plugin-{}",
+                    manifest.folder
+                )))
+                .w_full()
+                .min_w(px(0.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .p(px(12.0))
+                .rounded(px(RADIUS_M))
+                .bg(theme.panel_alt)
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .size(px(26.0))
+                                .flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(RADIUS_S))
+                                .bg(theme.surface_lowest)
+                                .border_1()
+                                .border_color(theme.border)
+                                .child(icon(IconName::Puzzle, 13.0, theme.outline)),
+                        )
+                        .child(
+                            div()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(FONT_UI_SMALL))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child(manifest.name.clone()),
+                        )
+                        .when(!manifest.version.is_empty(), |header| {
+                            header.child(
+                                self.settings_chip(format!("v{}", manifest.version), theme.muted),
+                            )
+                        })
+                        .when(manifest.is_desktop_only, |header| {
+                            header.child(self.settings_chip("desktop only".to_owned(), theme.muted))
+                        }),
+                )
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.faint)
+                        .child(obsidian_manifest_details(manifest)),
+                );
+            if let Some(description) = &manifest.description {
+                row = row.child(
+                    div()
+                        .min_w(px(0.0))
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.muted)
+                        .child(description.clone()),
+                );
+            }
+            list = list.child(row);
+        }
+        div()
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child("Obsidian plugin manifests"),
+            )
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child(
+                        "Read only. Found in .obsidian/plugins; painit lists them for \
+                         reference and does not run Obsidian plugins.",
+                    ),
+            )
+            .child(list)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::obsidian_manifest_details;
+    use crate::backend::ObsidianPluginManifest;
+
+    #[test]
+    fn obsidian_manifest_details_show_folder_author_and_minimum_version() {
+        let manifest = ObsidianPluginManifest {
+            folder: "dataview".to_owned(),
+            id: "dataview".to_owned(),
+            name: "Dataview".to_owned(),
+            version: "0.5.67".to_owned(),
+            min_app_version: Some("0.13.11".to_owned()),
+            description: None,
+            author: Some("Michael Brenan".to_owned()),
+            author_url: None,
+            is_desktop_only: true,
+        };
+        assert_eq!(
+            obsidian_manifest_details(&manifest),
+            ".obsidian/plugins/dataview · Michael Brenan · Obsidian 0.13.11+"
+        );
+        let bare = ObsidianPluginManifest {
+            folder: "bare".to_owned(),
+            id: "bare".to_owned(),
+            name: "Bare".to_owned(),
+            version: String::new(),
+            min_app_version: None,
+            description: None,
+            author: None,
+            author_url: None,
+            is_desktop_only: false,
+        };
+        assert_eq!(obsidian_manifest_details(&bare), ".obsidian/plugins/bare");
     }
 }

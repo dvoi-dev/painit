@@ -10,8 +10,8 @@ use painit_core::{
 
 use super::{Session, SessionError, VaultSnapshot};
 use crate::backend::{
-    BackendError, ChangeFeed, PluginCatalog, PluginToggle, ThemeDefinition, UiBackend,
-    VaultSettings,
+    BackendError, ChangeFeed, ObsidianPluginManifest, PluginCatalog, PluginToggle, ThemeDefinition,
+    UiBackend, VaultSettings,
 };
 
 #[derive(Debug, Default)]
@@ -202,6 +202,7 @@ fn delete_folder_removes_notes_attachments_and_tabs_and_blocks_dirty_notes() {
             vault,
             index,
             plugins: PluginCatalog::default(),
+            obsidian_plugins: Vec::new(),
             settings: VaultSettings::default(),
             diagnostics: Vec::new(),
             cache_meta: BTreeMap::new(),
@@ -264,6 +265,7 @@ fn setup_folder_session() -> (Arc<MockBackend>, Session, NoteId, NoteId, NoteId)
             vault,
             index,
             plugins: PluginCatalog::default(),
+            obsidian_plugins: Vec::new(),
             settings: VaultSettings::default(),
             diagnostics: Vec::new(),
             cache_meta: BTreeMap::new(),
@@ -293,6 +295,41 @@ fn conflict_copy_skips_an_unindexed_file_on_disk() {
         .expect("copy should be indexed");
     assert!(path.contains(".conflict-"), "{path}");
     assert!(path.ends_with("-1.md"), "{path}");
+}
+
+#[test]
+fn a_snapshot_carries_obsidian_plugin_manifests_into_the_session() {
+    let backend = Arc::new(MockBackend::default());
+    let mut session = Session::new(backend);
+    let manifest = ObsidianPluginManifest {
+        folder: "dataview".to_owned(),
+        id: "dataview".to_owned(),
+        name: "Dataview".to_owned(),
+        version: "0.5.67".to_owned(),
+        min_app_version: Some("0.13.11".to_owned()),
+        description: Some("Complex data views".to_owned()),
+        author: Some("Michael Brenan".to_owned()),
+        author_url: None,
+        is_desktop_only: true,
+    };
+    let vault = Vault::new(
+        VaultId::new("vault:test").unwrap(),
+        PathBuf::from("/mock-vault"),
+    )
+    .unwrap();
+    session
+        .apply_snapshot(VaultSnapshot {
+            vault,
+            index: VaultIndex::new(),
+            plugins: PluginCatalog::default(),
+            obsidian_plugins: vec![manifest.clone()],
+            settings: VaultSettings::default(),
+            diagnostics: Vec::new(),
+            cache_meta: BTreeMap::new(),
+            cache_stats: CacheLoadStats::default(),
+        })
+        .unwrap();
+    assert_eq!(session.obsidian_plugins(), std::slice::from_ref(&manifest));
 }
 
 #[test]

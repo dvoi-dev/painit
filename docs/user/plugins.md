@@ -20,6 +20,11 @@ Each plugin is a directory directly inside one of those roots with a
 ignored. A plugin with an invalid manifest or entry point is reported as a
 diagnostic and does not stop the other plugins from loading.
 
+Obsidian community plugins under `<vault>/.obsidian/plugins/` are not run by
+painit, but their `manifest.json` files are listed read-only in **Settings →
+Community plugins** with their name, version, description, author, minimum
+Obsidian version, and desktop-only flag. Malformed manifests are skipped.
+
 ## The manifest
 
 `plugin.toml` declares what the plugin is and what it may do:

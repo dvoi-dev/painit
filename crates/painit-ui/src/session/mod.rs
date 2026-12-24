@@ -27,8 +27,8 @@ use rayon::prelude::*;
 use thiserror::Error;
 
 use crate::backend::{
-    BackendError, ChangeFeed, PluginCatalog, PluginToggle, ThemeDefinition, UiBackend,
-    VaultSettings, VaultTheme,
+    BackendError, ChangeFeed, ObsidianPluginManifest, PluginCatalog, PluginToggle, ThemeDefinition,
+    UiBackend, VaultSettings, VaultTheme,
 };
 
 mod attachments;
@@ -220,6 +220,8 @@ pub struct VaultSnapshot {
     pub index: VaultIndex,
     /// Discovered plugin catalog for the vault and global plugin roots.
     pub plugins: PluginCatalog,
+    /// Obsidian community plugin manifests listed read-only in Settings.
+    pub obsidian_plugins: Vec<ObsidianPluginManifest>,
     /// Configuration loaded from `<vault>/.painit/`.
     pub settings: VaultSettings,
     /// Non-fatal notes that could not be read.
@@ -237,6 +239,7 @@ impl std::fmt::Debug for VaultSnapshot {
             .field("vault", &self.vault)
             .field("note_count", &self.index.len())
             .field("plugin_count", &self.plugins.plugins.len())
+            .field("obsidian_plugin_count", &self.obsidian_plugins.len())
             .field("settings_diagnostics", &self.settings.diagnostics)
             .field("diagnostics", &self.diagnostics)
             .field("cache_meta", &self.cache_meta)
@@ -357,6 +360,7 @@ pub struct Session {
     ready_feed: Option<(PathBuf, Arc<dyn ChangeFeed>)>,
     workspace: Workspace,
     plugins: PluginCatalog,
+    obsidian_plugins: Vec<ObsidianPluginManifest>,
     commands: CommandRegistry,
     exclude_rules: painit_core::settings::ExcludeRules,
     theme: ThemeDefinition,
@@ -393,6 +397,7 @@ impl Session {
             vault: None,
             workspace: Workspace::new(),
             plugins,
+            obsidian_plugins: Vec::new(),
             commands: CommandRegistry::with_known_ids(),
             exclude_rules: painit_core::settings::ExcludeRules::default(),
             theme,
@@ -484,6 +489,13 @@ impl Session {
     #[must_use]
     pub const fn plugins(&self) -> &PluginCatalog {
         &self.plugins
+    }
+
+    /// Returns the Obsidian community plugin manifests found in the vault,
+    /// listed read-only in Settings.
+    #[must_use]
+    pub fn obsidian_plugins(&self) -> &[ObsidianPluginManifest] {
+        &self.obsidian_plugins
     }
 
     /// Returns the active color theme.
@@ -872,11 +884,13 @@ pub fn load_vault(backend: &dyn UiBackend, root: PathBuf) -> Result<VaultSnapsho
 
     let roots = backend.plugin_roots(Some(&root));
     let plugins = backend.discover_plugins(Some(&root), &roots);
+    let obsidian_plugins = backend.obsidian_plugin_manifests(Some(&root));
     let settings = backend.load_vault_settings(&root);
     Ok(VaultSnapshot {
         vault,
         index,
         plugins,
+        obsidian_plugins,
         settings,
         diagnostics,
         cache_meta,

@@ -73,6 +73,7 @@ impl Session {
         self.vault_epoch = self.vault_epoch.wrapping_add(1);
         self.refresh_exclude_rules();
         self.apply_plugin_catalog(snapshot.plugins);
+        self.obsidian_plugins = snapshot.obsidian_plugins;
         self.refresh_vault_themes();
         self.rebuild_commands();
         let note_count = self.vault.as_ref().map_or(0, |context| context.index.len());

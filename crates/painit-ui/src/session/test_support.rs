@@ -710,6 +710,7 @@ pub(crate) fn session_with(
             vault,
             index,
             plugins: PluginCatalog::default(),
+            obsidian_plugins: Vec::new(),
             settings,
             diagnostics: Vec::new(),
             cache_meta: BTreeMap::new(),
