@@ -231,8 +231,8 @@ pub fn launch_app_with_startup(
                                 }
                                 if alive && let Some(queue) = agent_queue.as_ref() {
                                     alive = handle
-                                        .update(cx, |view, _window, _cx| {
-                                            let _ = view.drain_agent_requests(queue);
+                                        .update(cx, |view, _window, cx| {
+                                            let _ = view.drain_agent_requests(queue, cx);
                                         })
                                         .is_ok();
                                 }

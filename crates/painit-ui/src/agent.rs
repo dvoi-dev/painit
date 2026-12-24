@@ -3,8 +3,10 @@
 //! The desktop window owns the live vault index, so an external agent asks the
 //! running window instead of reading the vault on its own. The single-instance
 //! listener in `painit-app` receives a JSON request, pushes an [`AgentJob`] on
-//! [`AgentQueue`], and waits for the UI thread to drain it with [`drain`]. The
-//! same [`answer`] function is used directly by tests.
+//! [`AgentQueue`], and waits for the UI thread to drain it with [`drain`] or
+//! [`drain_with_background`]. The latter hands only the Bases scans to the
+//! background executor; every other method still answers inline. The same
+//! [`answer`] function is used directly by tests.
 //!
 //! When the app is closed the socket is gone and no query can be served: agent
 //! access exists only while the window is running.
@@ -126,18 +128,86 @@ pub fn drain(queue: &AgentQueue, session: &mut Session) -> usize {
     drain_with(queue, |request| answer(session, request))
 }
 
+/// A Bases query moved off the UI thread to the background executor.
+#[derive(Debug, Clone)]
+pub struct BackgroundQuery {
+    vault: String,
+    request: AgentRequest,
+    reply: Sender<AgentResponse>,
+}
+
+impl BackgroundQuery {
+    /// Runs the Bases scan and builds the response; call this off the UI thread.
+    #[must_use]
+    pub fn answer(&self) -> AgentResponse {
+        let result = match self.request.method.as_str() {
+            "bases_list" => bases_list_at(&self.vault, &self.request.params),
+            "bases_query" => bases_query_at(&self.vault, &self.request.params),
+            other => Err(format!("unknown agent method `{other}`")),
+        };
+        match result {
+            Ok(result) => AgentResponse::ok(result),
+            Err(error) => AgentResponse::err(error),
+        }
+    }
+
+    /// Answers the waiting caller with the finished response.
+    pub fn reply(self, response: AgentResponse) {
+        let _ = self.reply.send(response);
+    }
+}
+
+/// Drains queued queries, handing `bases_list` and `bases_query` to `spawn`
+/// and answering every other method inline on the calling thread.
+///
+/// Returns the number of requests handled.
+pub fn drain_with_background(
+    queue: &AgentQueue,
+    session: &mut Session,
+    mut spawn: impl FnMut(BackgroundQuery),
+) -> usize {
+    let jobs: Vec<AgentJob> = take_jobs(queue);
+    let count = jobs.len();
+    for job in jobs {
+        let AgentJob { request, reply } = job;
+        if is_bases_method(&request.method) {
+            match check_access(session).and_then(|()| vault_root(session)) {
+                Ok(vault) => spawn(BackgroundQuery {
+                    vault,
+                    request,
+                    reply,
+                }),
+                Err(error) => {
+                    let _ = reply.send(AgentResponse::err(error));
+                }
+            }
+            continue;
+        }
+        let _ = reply.send(answer(session, &request));
+    }
+    count
+}
+
+/// Whether `method` scans the disk for Bases and can run off the UI thread.
+fn is_bases_method(method: &str) -> bool {
+    matches!(method, "bases_list" | "bases_query")
+}
+
+/// Takes every queued job under the lock.
+fn take_jobs(queue: &AgentQueue) -> Vec<AgentJob> {
+    let mut queue = match queue.lock() {
+        Ok(queue) => queue,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    queue.drain(..).collect()
+}
+
 /// Drains queued queries, answering each with `answer`.
 pub fn drain_with(
     queue: &AgentQueue,
     mut answer: impl FnMut(&AgentRequest) -> AgentResponse,
 ) -> usize {
-    let jobs: Vec<AgentJob> = {
-        let mut queue = match queue.lock() {
-            Ok(queue) => queue,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        queue.drain(..).collect()
-    };
+    let jobs = take_jobs(queue);
     let count = jobs.len();
     for job in jobs {
         let response = answer(&job.request);
@@ -156,12 +226,7 @@ pub fn answer(session: &mut Session, request: &AgentRequest) -> AgentResponse {
 }
 
 fn answer_inner(session: &mut Session, request: &AgentRequest) -> Result<JsonValue, String> {
-    if session
-        .vault_settings()
-        .is_some_and(|settings| !settings.app.cli_access_enabled())
-    {
-        return Err("local CLI and MCP access is disabled in Settings".to_owned());
-    }
+    check_access(session)?;
     match request.method.as_str() {
         "search" => search(session, &request.params),
         "backlinks" => backlinks(session, &request.params),
@@ -290,13 +355,27 @@ fn frontmatter(session: &mut Session, params: &JsonValue) -> Result<JsonValue, S
     }))
 }
 
+fn check_access(session: &Session) -> Result<(), String> {
+    if session
+        .vault_settings()
+        .is_some_and(|settings| !settings.app.cli_access_enabled())
+    {
+        return Err("local CLI and MCP access is disabled in Settings".to_owned());
+    }
+    Ok(())
+}
+
 fn bases_list(session: &Session, params: &JsonValue) -> Result<JsonValue, String> {
     let root = vault_root(session)?;
+    bases_list_at(&root, params)
+}
+
+fn bases_list_at(vault: &str, params: &JsonValue) -> Result<JsonValue, String> {
     // No parameters today, but reject malformed objects rather than ignoring them.
     let _: EmptyParams = parse_params(params)?;
-    let bases = scan::list_bases(Path::new(&root));
+    let bases = scan::list_bases(Path::new(vault));
     Ok(json!({
-        "vault": root,
+        "vault": vault,
         "bases": bases,
     }))
 }
@@ -313,8 +392,12 @@ struct BasesQueryParams {
 
 fn bases_query(session: &Session, params: &JsonValue) -> Result<JsonValue, String> {
     let vault = vault_root(session)?;
+    bases_query_at(&vault, params)
+}
+
+fn bases_query_at(vault: &str, params: &JsonValue) -> Result<JsonValue, String> {
     let params: BasesQueryParams = parse_params(params)?;
-    let (root, base_path) = resolve_base(Path::new(&vault), &params.base)?;
+    let (root, base_path) = resolve_base(Path::new(vault), &params.base)?;
     let (base, error) = scan::load_base(&base_path);
     if let Some(error) = error {
         return Err(error);
@@ -608,7 +691,10 @@ mod tests {
         reason = "tests assert on fixed JSON and result positions"
     )]
 
-    use super::{AgentQueue, AgentRequest, AgentResponse, answer, drain, queue, submit};
+    use super::{
+        AgentQueue, AgentRequest, AgentResponse, answer, drain, drain_with_background, queue,
+        submit,
+    };
     use crate::backend::VaultSettings;
     use crate::session::test_support::session_with;
     use serde_json::{Value as JsonValue, json};
@@ -733,8 +819,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn bases_list_and_query_read_a_real_base_file() {
+    fn session_with_base_vault() -> (tempfile::TempDir, crate::session::Session) {
         let directory = tempfile::tempdir().expect("a temp dir");
         let vault = directory.path();
         std::fs::write(
@@ -782,6 +867,12 @@ mod tests {
                 cache_stats: painit_core::CacheLoadStats::default(),
             })
             .expect("snapshot");
+        (directory, session)
+    }
+
+    #[test]
+    fn bases_list_and_query_read_a_real_base_file() {
+        let (_directory, mut session) = session_with_base_vault();
         let listed = answer(&mut session, &request("bases_list", JsonValue::Null));
         assert!(listed.ok, "{:?}", listed.error);
         assert_eq!(
@@ -813,6 +904,41 @@ mod tests {
         );
         assert!(!missing_view.ok);
         assert!(missing_view.error.unwrap_or_default().contains("Board"));
+    }
+
+    #[test]
+    fn bases_query_is_answered_through_the_background_queue() {
+        let (_directory, mut session) = session_with_base_vault();
+        let queue: AgentQueue = queue();
+        let worker_queue = Arc::clone(&queue);
+        let worker = thread::spawn(move || {
+            for _ in 0..200 {
+                let answered = drain_with_background(&worker_queue, &mut session, |query| {
+                    let response = query.answer();
+                    query.reply(response);
+                });
+                if answered > 0 {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let response = submit(
+            &queue,
+            request("bases_query", json!({"base": "Status", "view": "Board"})),
+        )
+        .expect("answered");
+        worker.join().expect("worker");
+        assert!(response.ok, "{:?}", response.error);
+        let result = response.result.expect("result");
+        assert_eq!(result["columns"][0]["id"], "note.status");
+        let rows = result["rows"].as_array().expect("rows");
+        assert_eq!(rows.len(), 3);
+        let alpha = rows
+            .iter()
+            .find(|row| row["path"] == "Alpha.md")
+            .expect("Alpha row");
+        assert_eq!(alpha["cells"][0]["text"], "active");
     }
 
     #[test]

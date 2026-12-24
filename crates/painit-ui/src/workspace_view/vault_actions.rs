@@ -19,8 +19,24 @@ fn changed_vault_paths(changes: &[VaultChange]) -> Vec<String> {
 
 impl WorkspaceView {
     /// Answers structured CLI and MCP queries against the live session.
-    pub(crate) fn drain_agent_requests(&mut self, queue: &crate::agent::AgentQueue) -> usize {
-        crate::agent::drain(queue, &mut self.session)
+    ///
+    /// Bases scans read files from disk, so they are handed to the background
+    /// executor and reply through their channel once the scan finishes; every
+    /// other method still answers inline on the UI thread.
+    pub(crate) fn drain_agent_requests(
+        &mut self,
+        queue: &crate::agent::AgentQueue,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        crate::agent::drain_with_background(queue, &mut self.session, |query| {
+            let worker = query.clone();
+            let task = cx.background_spawn(async move { worker.answer() });
+            cx.spawn(async move |_this, _cx| {
+                let response = task.await;
+                query.reply(response);
+            })
+            .detach();
+        })
     }
 
     /// The note editor's auto-pair toggles from `app.json`, defaulting to on.
