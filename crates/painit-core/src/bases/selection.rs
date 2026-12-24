@@ -210,6 +210,12 @@ impl Selection {
     /// What a paste leaves selected: the block it covered, as a range the
     /// cursor stays at the corner of.
     pub fn cover(&mut self, range: CellRange) {
+        // A paste may be smaller than the range it replaces; the cursor stays
+        // inside the new one.
+        self.cursor = (
+            self.cursor.0.max(range.top).min(range.bottom),
+            self.cursor.1.max(range.start).min(range.end),
+        );
         self.all = Some(range);
         self.corner = None;
     }
