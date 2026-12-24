@@ -127,6 +127,44 @@ pub fn list_snapshots(root: &Path, path: &str) -> Result<Vec<RecoverySnapshot>, 
     Ok(snapshots)
 }
 
+/// The creation time of the newest snapshot for `path`, in Unix milliseconds,
+/// read from the snapshot file names without opening them.
+///
+/// # Errors
+///
+/// Returns an error when the recovery directory cannot be read.
+pub fn latest_snapshot_ms(root: &Path, path: &str) -> Result<Option<u64>, PlatformError> {
+    let directory = note_directory(root, path)?;
+    if !directory.is_dir() {
+        return Ok(None);
+    }
+    let entries = fs::read_dir(&directory)
+        .map_err(|error| PlatformError::io("read recovery directory", &error))?;
+    let mut newest = None;
+    for entry in entries {
+        let entry = entry.map_err(|error| PlatformError::io("read recovery entry", &error))?;
+        let file = entry.path();
+        if file.extension().is_none_or(|extension| extension != "json") {
+            continue;
+        }
+        let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        let Some(created) = id_timestamp(stem) else {
+            continue;
+        };
+        newest = Some(newest.map_or(created, |current: u64| current.max(created)));
+    }
+    Ok(newest)
+}
+
+/// The creation time carried by a snapshot id, before any collision suffix.
+fn id_timestamp(stem: &str) -> Option<u64> {
+    stem.split('-')
+        .next()
+        .and_then(|digits| digits.parse::<u64>().ok())
+}
+
 /// Reads one snapshot's content.
 ///
 /// # Errors
@@ -307,10 +345,7 @@ fn prune(directory: &Path, keep_days: u32) -> Result<(), PlatformError> {
         let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) else {
             continue;
         };
-        let created = stem
-            .split('-')
-            .next()
-            .and_then(|digits| digits.parse::<u64>().ok());
+        let created = id_timestamp(stem);
         if created.is_some_and(|created| created < cutoff) {
             let _removed = fs::remove_file(&file);
         }
@@ -351,7 +386,7 @@ fn write_atomic(path: &Path, contents: &str) -> Result<(), PlatformError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{list_snapshots, read_snapshot, save_snapshot};
+    use super::{latest_snapshot_ms, list_snapshots, read_snapshot, save_snapshot};
     use std::fs;
 
     #[test]
@@ -382,5 +417,35 @@ mod tests {
         let saved = save_snapshot(root, "note.md", "text", 7).unwrap();
         assert!(read_snapshot(root, "note.md", "../../etc/passwd").is_err());
         assert!(read_snapshot(root, "note.md", &saved.id).is_ok());
+    }
+
+    #[test]
+    fn latest_snapshot_time_comes_from_file_names_without_reading_contents() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::create_dir_all(root.join(".painit")).unwrap();
+        let saved = save_snapshot(root, "notes/alpha.md", "# alpha\n", 7).unwrap();
+        assert_eq!(
+            latest_snapshot_ms(root, "notes/alpha.md").unwrap(),
+            Some(saved.created_ms)
+        );
+        let note_dir = fs::read_dir(root.join(".painit/recovery"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let newer = saved.created_ms.saturating_add(10_000);
+        fs::write(note_dir.join(format!("{newer}-1.json")), "not json").unwrap();
+        assert_eq!(
+            latest_snapshot_ms(root, "notes/alpha.md").unwrap(),
+            Some(newer)
+        );
+        assert_eq!(
+            list_snapshots(root, "notes/alpha.md").unwrap().len(),
+            1,
+            "listing still parses contents, so the broken file is skipped"
+        );
+        assert_eq!(latest_snapshot_ms(root, "missing.md").unwrap(), None);
     }
 }

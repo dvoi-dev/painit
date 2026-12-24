@@ -872,6 +872,23 @@ pub trait UiBackend: Send + Sync + 'static {
         Ok(Vec::new())
     }
 
+    /// The creation time of the newest snapshot for `path`, or `None`.
+    ///
+    /// Implementations may read it from the snapshot file names, so deciding
+    /// whether to take a new snapshot does not read snapshot contents.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the history cannot be read.
+    fn latest_recovery_snapshot_ms(
+        &self,
+        root: &Path,
+        path: &str,
+    ) -> Result<Option<u64>, BackendError> {
+        self.list_recovery_snapshots(root, path)
+            .map(|snapshots| snapshots.first().map(|snapshot| snapshot.created_ms))
+    }
+
     /// Reads one snapshot's content.
     ///
     /// # Errors

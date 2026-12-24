@@ -48,6 +48,7 @@ pub(crate) struct MemoryBackend {
     pub(super) css_snippets: Mutex<BTreeMap<String, String>>,
     pub(super) plugin_css: Mutex<Vec<String>>,
     pub(super) recovery: Mutex<Vec<(String, String)>>,
+    pub(super) recovery_latest: Mutex<BTreeMap<String, u64>>,
     pub(super) audio_playing: Mutex<Option<(String, Duration, Option<Duration>)>>,
     pub(super) audio_recording: AtomicBool,
     pub(super) audio_recording_data: Mutex<Vec<u8>>,
@@ -482,6 +483,10 @@ impl UiBackend for MemoryBackend {
             .lock()
             .unwrap()
             .push((path.to_owned(), content.to_owned()));
+        self.recovery_latest
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), super::unix_millis());
         Ok(())
     }
 
@@ -503,6 +508,14 @@ impl UiBackend for MemoryBackend {
                 size: content.len(),
             })
             .collect())
+    }
+
+    fn latest_recovery_snapshot_ms(
+        &self,
+        _root: &Path,
+        path: &str,
+    ) -> Result<Option<u64>, BackendError> {
+        Ok(self.recovery_latest.lock().unwrap().get(path).copied())
     }
 
     fn read_recovery_snapshot(
@@ -553,6 +566,7 @@ impl UiBackend for MemoryBackend {
 
     fn clear_recovery_history(&self, _root: &Path) -> Result<(), BackendError> {
         self.recovery.lock().unwrap().clear();
+        self.recovery_latest.lock().unwrap().clear();
         Ok(())
     }
 

@@ -57,9 +57,10 @@ impl Session {
         .unwrap_or(1);
         let now = unix_millis();
         if self
-            .recovery_snapshots_for_path(path)
+            .backend
+            .latest_recovery_snapshot_ms(context.vault.root(), path)
             .ok()
-            .and_then(|snapshots| snapshots.first().map(|snapshot| snapshot.created_ms))
+            .flatten()
             .is_some_and(|created| now.saturating_sub(created) < interval_ms)
         {
             return Ok(false);

@@ -532,6 +532,14 @@ impl UiBackend for DesktopBackend {
             .map_err(platform_error)
     }
 
+    fn latest_recovery_snapshot_ms(
+        &self,
+        root: &Path,
+        path: &str,
+    ) -> Result<Option<u64>, BackendError> {
+        painit_platform::latest_snapshot_ms(root, path).map_err(platform_error)
+    }
+
     fn read_recovery_snapshot(
         &self,
         root: &Path,

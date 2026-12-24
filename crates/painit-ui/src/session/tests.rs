@@ -1794,6 +1794,24 @@ fn canvas_history_uses_paths_and_clears_the_whole_vault() {
 }
 
 #[test]
+fn snapshots_wait_for_the_configured_interval() {
+    use super::test_support::session_with;
+
+    let (_backend, session) = session_with(&[("a.md", "original\n")], VaultSettings::default());
+    assert!(
+        session
+            .save_file_recovery_snapshot("Board.canvas", r#"{"nodes":[]}"#)
+            .unwrap()
+    );
+    assert!(
+        !session
+            .save_file_recovery_snapshot("Board.canvas", r#"{"nodes":[1]}"#)
+            .unwrap(),
+        "the newest snapshot timestamp blocks another within the interval"
+    );
+}
+
+#[test]
 fn replace_in_vault_keeps_history_and_respects_the_disk() {
     use super::test_support::session_with;
     use painit_core::CaseSensitivity::Insensitive;

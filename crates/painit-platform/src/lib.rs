@@ -78,8 +78,8 @@ pub use recent_vaults::{
     record_recent_vault,
 };
 pub use recovery::{
-    RecoverySnapshot, clear_recovery_history, clear_snapshots, delete_snapshot, list_snapshots,
-    move_snapshots, read_snapshot, save_snapshot,
+    RecoverySnapshot, clear_recovery_history, clear_snapshots, delete_snapshot, latest_snapshot_ms,
+    list_snapshots, move_snapshots, read_snapshot, save_snapshot,
 };
 pub use themes::{
     MAX_SNIPPET_CSS_BYTES, MAX_THEME_CSS_BYTES, SNIPPETS_DIRECTORY, THEME_CSS_FILE,
