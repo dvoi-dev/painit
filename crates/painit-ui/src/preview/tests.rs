@@ -9,9 +9,9 @@ use super::parse::{
 };
 use super::render::block_section;
 use super::{
-    EmbedResolver, InlineSpan, LineBreaks, LinkHandler, ListItem, ListMarker, MarkdownBlock,
-    PropertyDisplay, ReadingOptions, TableAlignment, TaskState, parse_markdown, parse_note,
-    render_markdown, render_parsed_markdown_with,
+    EmbedResolver, HtmlStyle, InlineSpan, LineBreaks, LinkHandler, ListItem, ListMarker,
+    MarkdownBlock, PropertyDisplay, ReadingOptions, TableAlignment, TaskState, parse_markdown,
+    parse_note, render_markdown, render_parsed_markdown_with,
 };
 
 struct FixtureResolver;
@@ -739,6 +739,110 @@ fn html_blocks_details_pre_div_and_table_parse() {
     assert_eq!(first_cell.rowspan, 2);
     let second_cell = second.cells.get(1).expect("the aligned cell");
     assert_eq!(second_cell.alignment, TableAlignment::Right);
+}
+
+#[test]
+fn nested_inline_html_tags_close_by_depth_and_keep_following_text() {
+    let bold = HtmlStyle {
+        bold: true,
+        ..HtmlStyle::default()
+    };
+    assert_eq!(
+        parse_inlines("<b>outer <b>inner</b> tail</b> after"),
+        vec![
+            InlineSpan::Html {
+                style: bold.clone(),
+                children: vec![
+                    InlineSpan::Text("outer ".to_owned()),
+                    InlineSpan::Html {
+                        style: bold.clone(),
+                        children: vec![InlineSpan::Text("inner".to_owned())],
+                    },
+                    InlineSpan::Text(" tail".to_owned()),
+                ],
+            },
+            InlineSpan::Text(" after".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn inline_html_closing_tags_must_match_the_opened_name() {
+    let bold = HtmlStyle {
+        bold: true,
+        ..HtmlStyle::default()
+    };
+    assert_eq!(
+        parse_inlines("<b>bold</br> still</b> after"),
+        vec![
+            InlineSpan::Html {
+                style: bold,
+                children: vec![InlineSpan::Text("bold</br> still".to_owned())],
+            },
+            InlineSpan::Text(" after".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn nested_same_name_html_blocks_match_depth_and_keep_trailing_text() {
+    let parsed = parse_markdown("<div>\n<div>inner</div>\n</div> after\n\nlater\n");
+    assert!(
+        matches!(
+            parsed.blocks().first(),
+            Some(MarkdownBlock::HtmlBlock { blocks })
+                if blocks.iter().any(|block| matches!(
+                    block,
+                    MarkdownBlock::HtmlBlock { blocks }
+                        if blocks.iter().any(|inner| matches!(
+                            inner,
+                            MarkdownBlock::Paragraph { inlines }
+                                if inlines == &[InlineSpan::Text("inner".to_owned())]
+                        ))
+                ))
+        ),
+        "{parsed:?}"
+    );
+    let paragraphs: Vec<_> = parsed
+        .blocks()
+        .iter()
+        .filter_map(|block| match block {
+            MarkdownBlock::Paragraph { inlines } => Some(inlines),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        paragraphs
+            .iter()
+            .any(|inlines| inlines == &&vec![InlineSpan::Text("after".to_owned())]),
+        "{parsed:?}"
+    );
+    assert!(
+        paragraphs
+            .iter()
+            .any(|inlines| inlines == &&vec![InlineSpan::Text("later".to_owned())]),
+        "{parsed:?}"
+    );
+}
+
+#[test]
+fn trailing_text_after_a_closing_tag_is_following_content() {
+    let parsed = parse_markdown("<div>hello</div> after\n");
+    assert_eq!(
+        parsed.blocks(),
+        &[
+            MarkdownBlock::HtmlBlock {
+                blocks: vec![MarkdownBlock::Paragraph {
+                    inlines: vec![InlineSpan::Text("hello".to_owned())],
+                }],
+            },
+            MarkdownBlock::Paragraph {
+                inlines: vec![InlineSpan::Text("after".to_owned())],
+            },
+            MarkdownBlock::Blank,
+        ],
+        "{parsed:?}"
+    );
 }
 
 #[test]

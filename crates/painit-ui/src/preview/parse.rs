@@ -439,6 +439,35 @@ fn html_attr(attrs: &str, name: &str) -> Option<String> {
         .map(|(_, value)| value)
 }
 
+/// Finds the closing tag that matches an opening element of `name` whose
+/// content starts at `from`, counting nested elements with the same name.
+/// Returns the byte range of the matching closing tag.
+fn matching_close_tag(text: &str, from: usize, name: &str) -> Option<(usize, usize)> {
+    let mut depth = 1_usize;
+    let mut cursor = from;
+    while let Some(found) = text.get(cursor..).and_then(|rest| rest.find('<')) {
+        let at = cursor.saturating_add(found);
+        let Some((tag_name, closing, self_closing, _, len)) =
+            text.get(at..).and_then(parse_html_tag)
+        else {
+            cursor = at.saturating_add(1);
+            continue;
+        };
+        if tag_name == name {
+            if closing {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some((at, at.saturating_add(len)));
+                }
+            } else if !self_closing {
+                depth = depth.saturating_add(1);
+            }
+        }
+        cursor = at.saturating_add(len);
+    }
+    None
+}
+
 /// Parses one inline HTML element, returning its spans and bytes consumed.
 fn parse_html_inline(text: &str, footnotes: &mut Footnotes) -> Option<(Vec<InlineSpan>, usize)> {
     let (name, closing, self_closing, attrs, len) = parse_html_tag(text)?;
@@ -460,19 +489,13 @@ fn parse_html_inline(text: &str, footnotes: &mut Footnotes) -> Option<(Vec<Inlin
     if footnotes.at_nesting_limit() {
         return None;
     }
-    let rest = text.get(len..)?;
-    let lower = rest.to_ascii_lowercase();
-    let closer = format!("</{name}");
-    let close_at = lower.find(&closer)?;
-    let close_tail = rest.get(close_at + closer.len()..)?;
-    let close_end = close_tail.find('>')?;
-    let close_len = closer.len() + close_end + 1;
-    let inner = rest.get(..close_at)?;
+    let (close_start, close_end) = matching_close_tag(text, len, &name)?;
+    let inner = text.get(len..close_start)?;
     footnotes.nesting = footnotes.nesting.saturating_add(1);
     let children = parse_inlines_ctx(inner, footnotes);
     footnotes.nesting = footnotes.nesting.saturating_sub(1);
     let style = html_tag_style(&name, &attrs);
-    let total = len + close_at + close_len;
+    let total = close_end;
     if style.is_empty() {
         return Some((children, total));
     }
@@ -485,28 +508,81 @@ fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
         .find(&needle.to_ascii_lowercase())
 }
 
-/// Collects lines from `start` through the line containing `closing`, joining
-/// them with newlines and returning the text and line count.
-fn collect_html_block(lines: &[String], start: usize, closing: &str) -> Option<(String, usize)> {
-    let mut collected = Vec::new();
-    let mut index = start;
-    while let Some(line) = lines.get(index) {
-        collected.push(line.as_str());
-        if find_ci(line, closing).is_some() {
-            return Some((
-                collected.join("\n"),
-                index.saturating_sub(start).saturating_add(1),
-            ));
-        }
-        index = index.saturating_add(1);
-    }
-    None
+/// A closed HTML block collected from source lines.
+struct CollectedHtml {
+    /// Lines joined with newlines, through the line holding the closing tag.
+    html: String,
+    /// Byte offset where the matching closing tag starts.
+    close_start: usize,
+    /// Byte offset just past the matching closing tag.
+    close_end: usize,
+    /// Number of source lines consumed.
+    consumed: usize,
 }
 
-fn html_inner_after_open(text: &str, len: usize, closing: &str) -> Option<String> {
-    let lower = text.to_ascii_lowercase();
-    let close = lower.rfind(closing)?;
-    text.get(len..close).map(ToOwned::to_owned)
+/// Collects lines from `start` through the matching closing tag of `name`,
+/// counting nested elements with the same name. The opening tag ends at
+/// `open_end` in the first line.
+fn collect_html_block(
+    lines: &[String],
+    start: usize,
+    name: &str,
+    open_end: usize,
+) -> Option<CollectedHtml> {
+    let mut html = lines.get(start)?.clone();
+    let mut consumed = 1_usize;
+    let mut depth = 1_usize;
+    let mut cursor = open_end;
+    loop {
+        while let Some(found) = html.get(cursor..).and_then(|rest| rest.find('<')) {
+            let at = cursor.saturating_add(found);
+            let Some((tag_name, closing, self_closing, _, len)) =
+                html.get(at..).and_then(parse_html_tag)
+            else {
+                cursor = at.saturating_add(1);
+                continue;
+            };
+            if tag_name == name {
+                if closing {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(CollectedHtml {
+                            html,
+                            close_start: at,
+                            close_end: at.saturating_add(len),
+                            consumed,
+                        });
+                    }
+                } else if !self_closing {
+                    depth = depth.saturating_add(1);
+                }
+            }
+            cursor = at.saturating_add(len);
+        }
+        let next = lines.get(start.checked_add(consumed)?)?;
+        html.push('\n');
+        html.push_str(next);
+        consumed = consumed.saturating_add(1);
+    }
+}
+
+/// Keeps text that follows an HTML block's closing tag on the same line as a
+/// following paragraph.
+fn append_trailing_content(
+    blocks: &mut Vec<MarkdownBlock>,
+    collected: &CollectedHtml,
+    footnotes: &mut Footnotes,
+) {
+    let Some(tail) = collected.html.get(collected.close_end..) else {
+        return;
+    };
+    let tail = tail.trim();
+    if tail.is_empty() {
+        return;
+    }
+    blocks.push(MarkdownBlock::Paragraph {
+        inlines: parse_inlines_ctx(tail, footnotes),
+    });
 }
 
 fn decode_entities(text: &str) -> String {
@@ -546,10 +622,8 @@ fn parse_html_blocks(
             Some((vec![MarkdownBlock::HorizontalRule], 1))
         }
         "details" => {
-            let (html, consumed) = collect_html_block(lines, index, "</details>")?;
-            let lower = html.to_ascii_lowercase();
-            let close = lower.rfind("</details>")?;
-            let inner = html.get(len..close)?;
+            let collected = collect_html_block(lines, index, &name, len)?;
+            let inner = collected.html.get(len..collected.close_start)?;
             let open = parse_html_attrs(&attrs)
                 .iter()
                 .any(|(key, _)| key == "open");
@@ -570,30 +644,31 @@ fn parse_html_blocks(
             let body_lines: Vec<String> = body.split('\n').map(ToOwned::to_owned).collect();
             let blocks =
                 parse_nested_blocks(&body_lines, footnotes, line_base.saturating_add(index));
-            Some((
-                vec![MarkdownBlock::Details {
-                    open,
-                    summary,
-                    blocks,
-                }],
-                consumed,
-            ))
+            let mut out = vec![MarkdownBlock::Details {
+                open,
+                summary,
+                blocks,
+            }];
+            append_trailing_content(&mut out, &collected, footnotes);
+            Some((out, collected.consumed))
         }
         "pre" => {
-            let (html, consumed) = collect_html_block(lines, index, "</pre>")?;
-            let inner = html_inner_after_open(&html, len, "</pre>")?;
-            let inner = inner.strip_prefix('\n').unwrap_or(&inner);
-            Some((
-                vec![MarkdownBlock::Preformatted {
-                    text: decode_entities(inner),
-                }],
-                consumed,
-            ))
+            let collected = collect_html_block(lines, index, &name, len)?;
+            let inner = collected.html.get(len..collected.close_start)?;
+            let inner = inner.strip_prefix('\n').unwrap_or(inner);
+            let mut out = vec![MarkdownBlock::Preformatted {
+                text: decode_entities(inner),
+            }];
+            append_trailing_content(&mut out, &collected, footnotes);
+            Some((out, collected.consumed))
         }
         "table" => {
-            let (html, consumed) = collect_html_block(lines, index, "</table>")?;
-            let (caption, rows) = parse_html_table(&html, footnotes)?;
-            Some((vec![MarkdownBlock::HtmlTable { caption, rows }], consumed))
+            let collected = collect_html_block(lines, index, &name, len)?;
+            let table_html = collected.html.get(..collected.close_end)?;
+            let (caption, rows) = parse_html_table(table_html, footnotes)?;
+            let mut out = vec![MarkdownBlock::HtmlTable { caption, rows }];
+            append_trailing_content(&mut out, &collected, footnotes);
+            Some((out, collected.consumed))
         }
         name if matches!(
             name,
@@ -613,13 +688,14 @@ fn parse_html_blocks(
                 | "form"
         ) =>
         {
-            let closing_tag = format!("</{name}>");
-            let (html, consumed) = collect_html_block(lines, index, &closing_tag)?;
-            let inner = html_inner_after_open(&html, len, &closing_tag)?;
+            let collected = collect_html_block(lines, index, &name, len)?;
+            let inner = collected.html.get(len..collected.close_start)?;
             let body_lines: Vec<String> = inner.split('\n').map(ToOwned::to_owned).collect();
             let blocks =
                 parse_nested_blocks(&body_lines, footnotes, line_base.saturating_add(index));
-            Some((vec![MarkdownBlock::HtmlBlock { blocks }], consumed))
+            let mut out = vec![MarkdownBlock::HtmlBlock { blocks }];
+            append_trailing_content(&mut out, &collected, footnotes);
+            Some((out, collected.consumed))
         }
         name if name.len() == 2
             && name.starts_with('h')
@@ -629,11 +705,12 @@ fn parse_html_blocks(
                 .as_bytes()
                 .get(1)
                 .map_or(0, |digit| digit.saturating_sub(b'0'));
-            let closing_tag = format!("</{name}>");
-            let (html, consumed) = collect_html_block(lines, index, &closing_tag)?;
-            let inner = html_inner_after_open(&html, len, &closing_tag)?;
+            let collected = collect_html_block(lines, index, &name, len)?;
+            let inner = collected.html.get(len..collected.close_start)?;
             let inlines = parse_inlines_ctx(inner.trim(), footnotes);
-            Some((vec![MarkdownBlock::Heading { level, inlines }], consumed))
+            let mut out = vec![MarkdownBlock::Heading { level, inlines }];
+            append_trailing_content(&mut out, &collected, footnotes);
+            Some((out, collected.consumed))
         }
         _ => None,
     }
