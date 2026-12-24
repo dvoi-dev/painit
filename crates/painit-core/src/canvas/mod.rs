@@ -18,6 +18,8 @@
 pub mod minimap;
 pub mod options;
 
+use std::collections::HashSet;
+
 use rustc_hash::FxHashMap;
 
 use crate::settings::{Canvas, Edge, EndStyle, Node, NodeType, Side};
@@ -1257,22 +1259,20 @@ impl Scene {
     /// nodes and the members of every selected group, each once, in z-order.
     #[must_use]
     pub fn carried_nodes(&self) -> Vec<usize> {
+        let mut wanted: HashSet<&str> = self.selection.nodes.iter().map(String::as_str).collect();
         let mut carried = vec![false; self.canvas.nodes.len()];
-        for id in &self.selection.nodes {
-            if let Some(index) = self.node_index(id) {
-                if let Some(slot) = carried.get_mut(index) {
-                    *slot = true;
-                }
-                if self
-                    .canvas
-                    .nodes
-                    .get(index)
-                    .is_some_and(|node| node.kind == NodeType::Group)
-                {
-                    for member in group_members(&self.canvas, index) {
-                        if let Some(slot) = carried.get_mut(member) {
-                            *slot = true;
-                        }
+        for (index, node) in self.canvas.nodes.iter().enumerate() {
+            // `remove` so that only the first node with an id counts.
+            if !wanted.remove(node.id.as_str()) {
+                continue;
+            }
+            if let Some(slot) = carried.get_mut(index) {
+                *slot = true;
+            }
+            if node.kind == NodeType::Group {
+                for member in group_members(&self.canvas, index) {
+                    if let Some(slot) = carried.get_mut(member) {
+                        *slot = true;
                     }
                 }
             }
@@ -1288,7 +1288,14 @@ impl Scene {
     /// Moves the selected nodes, and the members of selected groups, by a
     /// canvas-space delta.
     pub fn move_selection(&mut self, dx: f64, dy: f64) {
-        for index in self.carried_nodes() {
+        let carried = self.carried_nodes();
+        self.move_nodes(&carried, dx, dy);
+    }
+
+    /// Moves the nodes at `indices` by a canvas-space delta. A drag passes the
+    /// [`Self::carried_nodes`] it collected at its start.
+    pub fn move_nodes(&mut self, indices: &[usize], dx: f64, dy: f64) {
+        for &index in indices {
             if let Some(node) = self.canvas.nodes.get_mut(index) {
                 node.x += dx;
                 node.y += dy;
@@ -1421,12 +1428,12 @@ impl Scene {
     /// Brings the selected cards to the top of the z-order, keeping their
     /// relative order. Groups stay where they are.
     pub fn raise_selection(&mut self) {
-        let ids = self.selection.nodes.clone();
+        let ids: HashSet<&str> = self.selection.nodes.iter().map(String::as_str).collect();
         let (mut top, rest): (Vec<Node>, Vec<Node>) = self
             .canvas
             .nodes
             .drain(..)
-            .partition(|node| ids.contains(&node.id) && node.kind != NodeType::Group);
+            .partition(|node| ids.contains(node.id.as_str()) && node.kind != NodeType::Group);
         self.canvas.nodes = rest;
         self.canvas.nodes.append(&mut top);
     }

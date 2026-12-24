@@ -6,8 +6,8 @@
 )]
 
 use super::options::{
-    Axis, CanvasConfig, CardLabels, Hover, ModDrag, Modifier, Options, SnapTarget, WheelBehavior,
-    drag_correction, guides, snap_resize, snap_targets,
+    Axis, CanvasConfig, CardLabels, Hover, ModDrag, Modifier, Options, SnapLines, SnapTarget,
+    WheelBehavior, drag_correction, guides, snap_resize, snap_targets,
 };
 use super::{
     ARROW, ARROW_WIDTH, Color, EDGE_INSET, EdgePath, GRID, HANDLE, Handle, MIN_NODE, Point, Rect,
@@ -1129,4 +1129,54 @@ fn guides_run_through_every_point_on_a_shared_line() {
     assert_eq!(line.points.len(), 4);
     assert_eq!(guide.len(), 2);
     assert_eq!(guides(&[a_at(0.0, 300.0)], &[B]), Vec::new());
+}
+
+#[test]
+fn indexed_snapping_keeps_the_first_listed_line_on_a_tie() {
+    // Lines 8 to the left and 8 to the right of the moving card's left side.
+    let below = Rect::new(-108.0, 300.0, 100.0, 100.0);
+    let above = Rect::new(8.0, 300.0, 100.0, 100.0);
+    let moving = [Rect::new(0.0, 0.0, 1000.0, 100.0)];
+    let moved = (Axis::Moved, Axis::Still);
+    let snapped = |others: &[Rect]| SnapLines::new(others).object_snap(&moving, 10.0, moved).0;
+    assert_eq!(snapped(&[below, above]), Some(-8.0));
+    assert_eq!(snapped(&[above, below]), Some(8.0));
+    assert_eq!(snapped(&[]), None);
+}
+
+#[test]
+fn guides_for_aligned_cards_merge_into_one_per_line() {
+    let still = [a_at(0.0, 0.0), a_at(0.0, 600.0)];
+    let moving = [a_at(0.0, 200.0), a_at(0.0, 400.0)];
+    let found = SnapLines::new(&still).guides(&moving);
+    assert_eq!(found.len(), 3, "left, centre and right: {found:?}");
+    for guide in &found {
+        assert!(guide.from.y <= 50.0 && guide.to.y >= 650.0, "{guide:?}");
+    }
+    assert_eq!(found, guides(&moving, &still));
+}
+
+#[test]
+fn carried_nodes_move_by_the_indices_collected_once() {
+    let board = canvas(
+        vec![
+            group("g", -10.0, -10.0, 300.0, 200.0),
+            card("member", 0.0, 0.0, 100.0, 100.0),
+            card("picked", 500.0, 0.0, 100.0, 100.0),
+            card("still", 900.0, 0.0, 100.0, 100.0),
+        ],
+        Vec::new(),
+    );
+    let mut scene = Scene::new(board);
+    scene.selection.nodes = ["picked", "g", "gone", "picked"]
+        .map(str::to_owned)
+        .to_vec();
+    let carried = scene.carried_nodes();
+    assert_eq!(carried, [0, 1, 2]);
+    scene.move_nodes(&carried, 5.0, 7.0);
+    let places: Vec<(f64, f64)> = scene.canvas.nodes.iter().map(|n| (n.x, n.y)).collect();
+    assert_eq!(
+        places,
+        [(-5.0, -3.0), (5.0, 7.0), (505.0, 7.0), (900.0, 0.0)]
+    );
 }
