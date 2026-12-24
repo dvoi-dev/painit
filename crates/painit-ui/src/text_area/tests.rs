@@ -932,6 +932,54 @@ fn a_found_match_in_a_rendered_table_stays_selected(cx: &mut gpui::TestAppContex
     });
 }
 
+#[gpui::test]
+fn typewriter_top_padding_clicks_land_on_the_first_row(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent};
+
+    let source = "# A\nbody\n# B\nmore";
+    let (editor, visual) = cx.add_window_view(|_window, cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content(source, cx);
+        let mut chrome = editor.chrome();
+        chrome.line_numbers = true;
+        editor.set_chrome(chrome, cx);
+        editor.set_typewriter(super::Toggle::On, cx);
+        editor
+    });
+    visual.run_until_parked();
+    let (bounds, first_top) = editor.read_with(&*visual, |editor, _| {
+        let bounds = editor.last_bounds.expect("the editor was laid out");
+        let first_top = editor
+            .rows
+            .rows
+            .first()
+            .expect("the rows were laid out")
+            .top;
+        assert!(first_top > px(0.0), "typewriter mode pads the first row");
+        (bounds, first_top)
+    });
+    let click = |x: gpui::Pixels, y: gpui::Pixels| MouseDownEvent {
+        button: MouseButton::Left,
+        position: gpui::point(x, y),
+        modifiers: Modifiers::default(),
+        click_count: 1,
+        first_mouse: false,
+    };
+    let top_padding = bounds.top() + first_top * 0.5;
+    visual.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            let text_left = bounds.left() + px(crate::editor_preview::GUTTER_WIDTH) + px(1.0);
+            editor.on_mouse_down(&click(text_left, top_padding), window, cx);
+            assert_eq!(editor.cursor_offset(), 0);
+            editor.on_mouse_down(&click(bounds.left() + px(1.0), top_padding), window, cx);
+            assert!(
+                !editor.is_folded_at(0),
+                "a gutter click above every row folds nothing"
+            );
+        });
+    });
+}
+
 fn paste_editor(
     cx: &mut gpui::TestAppContext,
     native: crate::backend::NativeClipboard,

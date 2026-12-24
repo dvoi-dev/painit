@@ -2974,11 +2974,12 @@ impl TextArea {
             if in_gutter {
                 let row = self
                     .rows
-                    .row_at((event.position.y - bounds.top()).max(px(0.0)));
-                let line = row
+                    .row_at((event.position.y - bounds.top()).max(px(0.0)))
                     .and_then(|row| self.rows.rows.get(row))
-                    .map_or(0, |row| row.line);
-                self.toggle_fold_at(line, cx);
+                    .map(|row| row.line);
+                if let Some(line) = row {
+                    self.toggle_fold_at(line, cx);
+                }
                 return;
             }
         }
@@ -3202,11 +3203,16 @@ impl TextArea {
             return 0;
         }
         let relative_y = position.y - bounds.top();
-        let Some(row) = self
-            .rows
-            .row_at(relative_y)
-            .and_then(|row| self.rows.rows.get(row))
-        else {
+        // Above the first row is the typewriter mode padding, not the end of
+        // the note: clamp to the first row instead of jumping past the end.
+        let row_index = self.rows.row_at(relative_y).or_else(|| {
+            self.rows
+                .rows
+                .first()
+                .is_some_and(|first| relative_y < first.top)
+                .then_some(0)
+        });
+        let Some(row) = row_index.and_then(|row| self.rows.rows.get(row)) else {
             return self.buffer.content().len();
         };
         let line_index = row.line;
