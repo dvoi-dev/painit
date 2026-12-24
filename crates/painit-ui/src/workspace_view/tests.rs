@@ -3237,6 +3237,7 @@ fn canvas_previews_drop_when_a_referenced_note_saves_or_changes_on_disk(
 
     let note = NoteId::new("Note.md").expect("note id");
     view.update(cx, |view, cx| {
+        view.session.ensure_draft(&note);
         view.session.set_note_content(&note, "two\n".to_owned());
         assert!(view.save_note_draft(&note, super::autosave::SaveTrigger::Requested, cx));
     });
