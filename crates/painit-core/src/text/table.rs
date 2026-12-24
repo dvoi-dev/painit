@@ -1194,19 +1194,19 @@ mod tests {
         let edit = apply(&at, TableCommand::AlignRight).expect("applies");
         assert_eq!(
             edit.text,
-            "  | a   | b   |\n  | --- | --- |\n  |   1 | 2   |"
+            "  |   a | b   |\n  | --: | --- |\n  |   1 | 2   |"
         );
         assert_eq!(&edit.text[edit.cursor..edit.cursor + 3], "  1");
         let mut out = source.to_string();
         out.replace_range(at.span.clone(), &edit.text);
         assert_eq!(
             out,
-            "- item\n\n  | a   | b   |\n  | --- | --- |\n  |   1 | 2   |\n"
+            "- item\n\n  |   a | b   |\n  | --: | --- |\n  |   1 | 2   |\n"
         );
         // The other table writers inherit the same indentation.
         let repadded = repad(&at);
         assert!(repadded.text.lines().all(|line| line.starts_with("  |")));
-        let moved = move_line(&at, Axis::Row, 1, 2).expect("moves");
+        let moved = move_line(&at, Axis::Row, 1, 0).expect("moves");
         assert!(moved.text.lines().all(|line| line.starts_with("  |")));
         let appended = append_line(&at, Axis::Row).expect("appends");
         assert!(appended.text.lines().all(|line| line.starts_with("  |")));
