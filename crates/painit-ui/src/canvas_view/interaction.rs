@@ -2,6 +2,9 @@ use super::*;
 
 impl CanvasView {
     pub(super) fn handle_at(&self, local: Point) -> Option<(String, Handle, Rect)> {
+        if self.scene.selection.nodes.len() != 1 {
+            return None;
+        }
         for id in &self.scene.selection.nodes {
             let node = self.scene.node(id)?;
             let screen = self.screen_rect(&Rect::of(node));

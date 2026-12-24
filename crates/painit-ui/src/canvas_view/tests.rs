@@ -142,6 +142,45 @@ fn canvas_settings_persist_and_read_only_blocks_edits(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn resize_handles_only_hit_the_single_selected_card(cx: &mut gpui::TestAppContext) {
+    use gpui::{AppContext as _, Bounds, point, px, size};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("Board.canvas");
+    std::fs::write(
+        &path,
+        r#"{"nodes":[
+            {"id":"a","type":"text","x":0,"y":0,"width":200,"height":100,"text":"A"},
+            {"id":"b","type":"text","x":300,"y":0,"width":200,"height":100,"text":"B"}
+        ],"edges":[]}"#,
+    )
+    .expect("canvas file");
+    let view = cx.new(|cx| {
+        super::CanvasView::new(
+            cx,
+            path.clone(),
+            crate::session::test_support::files_in(dir.path()),
+        )
+    });
+    view.update(cx, |view, _| {
+        view.bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0)));
+        let node = view.scene.node("a").expect("a exists");
+        let screen = view.screen_rect(&painit_core::canvas::Rect::of(node));
+        let near_corner = painit_core::canvas::Point::new(screen.x + 1.0, screen.y + 1.0);
+        view.scene.selection = painit_core::canvas::Selection::only_node("a");
+        assert!(
+            view.handle_at(near_corner).is_some(),
+            "a single selection shows resize handles"
+        );
+        view.scene.selection.toggle_node("b");
+        assert!(
+            view.handle_at(near_corner).is_none(),
+            "multi-selection has no resize handles"
+        );
+    });
+}
+
+#[gpui::test]
 fn exporting_a_canvas_writes_a_png_beside_it(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext as _;
 
