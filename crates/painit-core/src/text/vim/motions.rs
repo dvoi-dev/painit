@@ -1,21 +1,18 @@
 //! Text motions, positions, and literal pattern helpers for Vim mode.
 
 use super::{Direction, WordKind};
-use crate::text::buffer::TextBuffer;
+use crate::text::buffer::{TextBuffer, next_grapheme_boundary, prev_grapheme_boundary};
 
 fn ch(text: &str, i: usize) -> Option<char> {
     text.get(i..)?.chars().next()
 }
 
 pub(super) fn next(text: &str, i: usize) -> usize {
-    i + ch(text, i).map_or(0, char::len_utf8)
+    next_grapheme_boundary(text, i)
 }
 
 pub(super) fn prev(text: &str, i: usize) -> usize {
-    text[..i]
-        .chars()
-        .next_back()
-        .map_or(i, |c| i - c.len_utf8())
+    prev_grapheme_boundary(text, i)
 }
 
 /// 0 blank, 1 word, 2 punctuation; a WORD (`big`) is anything not blank.

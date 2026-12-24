@@ -387,6 +387,15 @@ fn multibyte_text() {
 }
 
 #[test]
+fn combining_marks_stay_with_their_word() {
+    assert_eq!(run("|cafe\u{301} x", "dw"), "|x");
+    assert_eq!(run("|cafe\u{301} x", "w"), "cafe\u{301} |x");
+    assert_eq!(run("cafe\u{301} |x", "b"), "|cafe\u{301} x");
+    assert_eq!(run("|cafe\u{301} x", "e"), "caf|e\u{301} x");
+    assert_eq!(run("|क्x y", "dw"), "|y");
+}
+
+#[test]
 fn the_clipboard_registers() {
     struct Clip(String);
     impl Host for Clip {
