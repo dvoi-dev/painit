@@ -14,6 +14,7 @@ use painit_core::attachments::{
 use painit_core::paste::{self, Civil, Incoming};
 
 use crate::backend::DownloadedFile;
+use crate::popout::PopoutSaveOutcome;
 
 use super::*;
 
@@ -247,6 +248,7 @@ impl WorkspaceView {
             return;
         }
         self.status = format!("Downloading {} attachment(s)…", urls.len());
+        let vault_epoch = self.session.cache_key().vault_epoch;
         let backend = Arc::clone(&self.backend);
         let task = cx.background_spawn(async move {
             urls.into_iter()
@@ -259,7 +261,7 @@ impl WorkspaceView {
         cx.spawn(async move |this, cx| {
             let results = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.finish_download_attachments(&note, results, cx);
+                this.finish_download_attachments(&note, vault_epoch, results, cx);
             });
         })
         .detach();
@@ -269,9 +271,15 @@ impl WorkspaceView {
     fn finish_download_attachments(
         &mut self,
         note: &NoteId,
+        vault_epoch: u64,
         results: Vec<(String, Result<DownloadedFile, BackendError>)>,
         cx: &mut Context<Self>,
     ) {
+        if self.session.cache_key().vault_epoch != vault_epoch {
+            self.status = "Download cancelled: the vault changed".to_owned();
+            cx.notify();
+            return;
+        }
         let mut links = BTreeMap::new();
         let mut saved = 0_usize;
         let mut failures: Vec<String> = Vec::new();
@@ -303,24 +311,49 @@ impl WorkspaceView {
             self.refresh_embed_sources(cx);
         }
         let mut rewrote = false;
-        if !links.is_empty()
-            && self.session.active_note() == Some(note)
-            && self.loaded_note.as_ref() == Some(note)
-        {
-            let content = self.editor.read(cx).content().to_owned();
-            let updated = rewrite_external_attachments(&content, &links);
-            if updated != content {
-                let cursor = self.editor.read(cx).cursor_offset().min(updated.len());
-                self.editor.update(cx, |editor, cx| {
-                    editor.set_content(updated, cx);
-                    editor.set_selection(cursor, cursor, cx);
-                });
-                self.sync_active_editor_draft(cx);
-                self.pending_focus = Some(FocusTarget::Editor);
-                rewrote = true;
+        let mut rewrite_failure: Option<String> = None;
+        if !links.is_empty() {
+            if self.session.active_note() == Some(note) && self.loaded_note.as_ref() == Some(note) {
+                let content = self.editor.read(cx).content().to_owned();
+                let updated = rewrite_external_attachments(&content, &links);
+                if updated != content {
+                    let cursor = self.editor.read(cx).cursor_offset().min(updated.len());
+                    self.editor.update(cx, |editor, cx| {
+                        editor.set_content(updated, cx);
+                        editor.set_selection(cursor, cursor, cx);
+                    });
+                    self.sync_active_editor_draft(cx);
+                    self.pending_focus = Some(FocusTarget::Editor);
+                    rewrote = true;
+                }
+            } else {
+                self.session.ensure_draft(note);
+                let content = self
+                    .session
+                    .note_content(note)
+                    .or_else(|| self.session.saved_content(note))
+                    .map(ToOwned::to_owned);
+                if let Some(content) = content {
+                    let updated = rewrite_external_attachments(&content, &links);
+                    if updated != content {
+                        let _modified = self.session.set_note_content(note, updated);
+                        match self.popout_save(note, cx) {
+                            PopoutSaveOutcome::Saved => rewrote = true,
+                            PopoutSaveOutcome::Conflict(message)
+                            | PopoutSaveOutcome::Error(message) => {
+                                rewrite_failure = Some(message);
+                            }
+                        }
+                        self.preview_cache.remove(note);
+                        self.sync_popouts_from_session(cx);
+                    }
+                }
             }
         }
-        let status = download_status(saved, failures.first().map(String::as_str));
+        let mut status = download_status(saved, failures.first().map(String::as_str));
+        if let Some(message) = rewrite_failure {
+            status = format!("{status} · {message}");
+        }
         self.status = status.clone();
         if rewrote {
             // The editor's deferred change event sets the status to

@@ -2626,6 +2626,139 @@ fn download_attachments_keeps_links_when_a_download_fails(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
+fn download_attachments_rewrites_links_in_the_note_after_it_becomes_inactive(
+    cx: &mut gpui::TestAppContext,
+) {
+    use painit_core::NoteId;
+
+    use crate::workspace_view::WorkspaceView;
+
+    let source = "![Photo](https://example.com/photo.png)\n";
+    let (memory, view) = workspace_with(
+        cx,
+        &[("notes/alpha.md", source), ("notes/beta.md", "# Beta\n")],
+    );
+    memory.seed_download(
+        "https://example.com/photo.png",
+        b"photo-bytes",
+        Some("image/png"),
+    );
+    view.update(cx, WorkspaceView::download_attachments);
+    view.update(cx, |view, cx| {
+        let beta = NoteId::new("notes/beta.md").expect("beta id");
+        view.open_note_in_new_tab(beta, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        memory.attachment("photo.png").as_deref(),
+        Some(b"photo-bytes".as_slice())
+    );
+    let saved = memory.note("notes/alpha.md").expect("saved note");
+    assert!(!saved.contains("https://"), "{saved}");
+    assert!(saved.contains("photo.png"), "{saved}");
+    view.read_with(cx, |view, _| {
+        assert!(
+            view.status.contains("Downloaded 1 attachment"),
+            "{}",
+            view.status
+        );
+    });
+}
+
+#[gpui::test]
+fn download_attachments_reports_a_conflict_when_the_inactive_note_changed(
+    cx: &mut gpui::TestAppContext,
+) {
+    use painit_core::{NoteContent, NoteId, NotePath};
+
+    use crate::backend::UiBackend;
+    use crate::workspace_view::WorkspaceView;
+
+    let source = "![Photo](https://example.com/photo.png)\n";
+    let (memory, view) = workspace_with(
+        cx,
+        &[("notes/alpha.md", source), ("notes/beta.md", "# Beta\n")],
+    );
+    memory.seed_download(
+        "https://example.com/photo.png",
+        b"photo-bytes",
+        Some("image/png"),
+    );
+    view.update(cx, WorkspaceView::download_attachments);
+    memory
+        .write_note(
+            std::path::Path::new("/mock-vault"),
+            &NotePath::parse("notes/alpha.md").expect("note path"),
+            &NoteContent::new("# Changed on disk\n"),
+        )
+        .expect("external write");
+    view.update(cx, |view, cx| {
+        let beta = NoteId::new("notes/beta.md").expect("beta id");
+        view.open_note_in_new_tab(beta, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        memory.note("notes/alpha.md").as_deref(),
+        Some("# Changed on disk\n")
+    );
+    view.read_with(cx, |view, _| {
+        assert!(view.status.contains("changed on disk"), "{}", view.status);
+    });
+}
+
+#[gpui::test]
+fn download_attachments_aborts_when_the_vault_changes(cx: &mut gpui::TestAppContext) {
+    use std::collections::BTreeMap;
+
+    use painit_core::{
+        CacheLoadStats, Document, Note, NoteContent, NotePath, Vault, VaultId, VaultIndex,
+    };
+
+    use crate::backend::{PluginCatalog, VaultSettings};
+    use crate::session::VaultSnapshot;
+    use crate::workspace_view::WorkspaceView;
+
+    let source = "![Photo](https://example.com/photo.png)\n";
+    let (memory, view) = workspace_with(cx, &[("notes/alpha.md", source)]);
+    memory.seed_download(
+        "https://example.com/photo.png",
+        b"photo-bytes",
+        Some("image/png"),
+    );
+    view.update(cx, WorkspaceView::download_attachments);
+    view.update(cx, |view, _| {
+        let mut index = VaultIndex::new();
+        let path = NotePath::parse("notes/alpha.md").expect("note path");
+        let content = NoteContent::new(source);
+        let document = Document::parse(content.as_str(), path.title());
+        let note = Note::new(path, content);
+        index.upsert_note(&note, &document).expect("index note");
+        let vault = Vault::new(
+            VaultId::new("vault:other").expect("vault id"),
+            std::path::PathBuf::from("/mock-vault-other"),
+        )
+        .expect("vault");
+        view.session
+            .apply_snapshot(VaultSnapshot {
+                vault,
+                index,
+                plugins: PluginCatalog::default(),
+                obsidian_plugins: Vec::new(),
+                settings: VaultSettings::default(),
+                diagnostics: Vec::new(),
+                cache_meta: BTreeMap::new(),
+                cache_stats: CacheLoadStats::default(),
+            })
+            .expect("apply snapshot");
+    });
+    cx.run_until_parked();
+    assert!(memory.attachment_paths().is_empty());
+    view.read_with(cx, |view, _| {
+        assert!(view.status.contains("vault changed"), "{}", view.status);
+    });
+}
+
+#[gpui::test]
 fn backlink_pane_state_and_document_toggle_persist(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext as _;
 
