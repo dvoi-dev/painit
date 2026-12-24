@@ -23,6 +23,7 @@
 )]
 
 use crate::markdown::HighlightColor;
+use crate::text::fence;
 use crate::text::lists::{self, Marker};
 use std::ops::Range;
 
@@ -477,13 +478,10 @@ pub fn block_insert_plan(
 /// without a selection.
 ///
 /// The inline scan is marker-based rather than a parse of the whole
-/// document: every pair of markers wholly inside the selection is cut,
-/// longest kind first, so an emphasis marker inside `**bold**` is left
-/// alone.
-#[allow(
-    clippy::indexing_slicing,
-    reason = "byte indices come from scanning the same text and stay in bounds"
-)]
+/// document: every pair of delimiters wholly inside the selection that
+/// flanks text as Markdown requires is cut, longest kind first, so an
+/// emphasis marker inside `**bold**` is left alone. Code blocks,
+/// frontmatter, code spans, math, links and URLs keep their text.
 pub fn clear_formatting_plan(
     text: &str,
     line_starts: &[usize],
@@ -493,116 +491,318 @@ pub fn clear_formatting_plan(
     if sel.is_empty() {
         return Vec::new();
     }
+    let code = fence::code_ranges(text);
     let mut cuts: Vec<Range<usize>> = Vec::new();
-    clear_inline_cuts(text, &sel, &mut cuts);
-    clear_prefix_cuts(text, line_starts, &sel, &mut cuts);
-    cuts.sort_by_key(|range| range.start);
-    cuts.dedup();
+    clear_prefix_cuts(text, line_starts, &sel, &code, &mut cuts);
+    Inline::new(text, sel, &code, &cuts).cut(&mut cuts);
     cuts.retain(|range| !range.is_empty());
-    cuts.into_iter()
+    cuts.sort_by_key(|range| range.start);
+    // The edits must not overlap, or applying them eats the text after.
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(cuts.len());
+    for cut in cuts {
+        match merged.last_mut() {
+            Some(last) if cut.start < last.end => last.end = last.end.max(cut.end),
+            _ => merged.push(cut),
+        }
+    }
+    merged
+        .into_iter()
         .map(|range| (range, String::new()))
         .collect()
 }
 
-/// Cuts marker pairs wholly inside `sel` from `cuts`.
-#[allow(
-    clippy::too_many_lines,
-    reason = "the marker families and the code and tag scans read best in one pass"
-)]
-fn clear_inline_cuts(text: &str, sel: &Range<usize>, cuts: &mut Vec<Range<usize>>) {
-    let overlaps = |range: &Range<usize>, cuts: &[Range<usize>]| {
-        cuts.iter()
-            .any(|other| range.start < other.end && other.start < range.end)
-    };
-    let add = |range: Range<usize>, cuts: &mut Vec<Range<usize>>| {
-        if !range.is_empty() && !overlaps(&range, cuts) {
-            cuts.push(range);
+/// The inline scan over one selection.
+struct Inline<'a> {
+    text: &'a str,
+    sel: Range<usize>,
+    /// Per byte of the selection: not to be read as a delimiter or a tag.
+    opaque: Vec<bool>,
+}
+
+impl<'a> Inline<'a> {
+    fn new(
+        text: &'a str,
+        sel: Range<usize>,
+        code: &[Range<usize>],
+        prefixes: &[Range<usize>],
+    ) -> Self {
+        let mut inline = Self {
+            text,
+            opaque: vec![false; sel.len()],
+            sel,
+        };
+        for range in code.iter().chain(prefixes) {
+            inline.protect(range);
         }
-    };
-    let inside = |at: usize, len: usize| {
-        at >= sel.start && at + len <= sel.end && text.get(at..at + len).is_some()
-    };
-    let pair = |marker: &str, cuts: &mut Vec<Range<usize>>| {
-        let len = marker.len();
-        let first = marker.as_bytes()[0];
-        let mut open: Option<usize> = None;
-        let mut at = sel.start;
-        while at + len <= sel.end {
-            let boundary_before = at == 0 || text.as_bytes()[at - 1] != first;
-            let boundary_after = at + len == text.len() || text.as_bytes()[at + len] != first;
-            if boundary_before
-                && boundary_after
-                && inside(at, len)
-                && text.get(at..at + len) == Some(marker)
-            {
-                match open {
-                    Some(start) => {
-                        let mut opener_end = start + len;
-                        if marker == "==" {
-                            opener_end += HighlightColor::leading(&text[opener_end..])
-                                .map_or(0, |(_, len)| len);
-                        }
-                        add(start..opener_end, cuts);
-                        add(at..at + len, cuts);
-                        open = None;
-                    }
-                    None => open = Some(at),
-                }
-                at += len;
-            } else {
-                at += 1;
-            }
-        }
-    };
-    for marker in ["**", "__", "~~", "==", "$$", "*", "_", "$"] {
-        pair(marker, cuts);
+        inline
     }
-    // Code spans: a run of backticks opens one closed by a run of the same
-    // length.
-    let mut at = sel.start;
-    while at < sel.end {
-        if text.as_bytes()[at] != b'`' {
-            at += 1;
-            continue;
+
+    fn protect(&mut self, range: &Range<usize>) {
+        let start = range.start.max(self.sel.start);
+        let end = range.end.min(self.sel.end);
+        if start < end {
+            self.opaque[start - self.sel.start..end - self.sel.start].fill(true);
         }
-        let mut run_end = at;
-        while run_end < text.len() && text.as_bytes()[run_end] == b'`' {
-            run_end += 1;
-        }
-        let run = run_end - at;
-        let needle = text.get(at..run_end).unwrap_or_default();
-        let mut next = run_end;
-        let mut closed = false;
-        while next + run <= sel.end {
-            if text.get(next..next + run) == Some(needle) {
-                let before = next == 0 || text.as_bytes()[next - 1] != b'`';
-                let after = next + run == text.len() || text.as_bytes()[next + run] != b'`';
-                if before && after {
-                    add(at..run_end, cuts);
-                    add(next..next + run, cuts);
-                    at = next + run;
-                    closed = true;
+    }
+
+    /// Whether `range` is inside the selection and none of it is protected.
+    fn is_free(&self, range: &Range<usize>) -> bool {
+        range.start >= self.sel.start
+            && range.end <= self.sel.end
+            && !self.opaque[range.start - self.sel.start..range.end - self.sel.start]
+                .contains(&true)
+    }
+
+    fn escaped(&self, at: usize) -> bool {
+        self.text.as_bytes()[..at]
+            .iter()
+            .rev()
+            .take_while(|&&byte| byte == b'\\')
+            .count()
+            % 2
+            == 1
+    }
+
+    /// The paragraphs the selection touches, code blocks left out.
+    fn paragraphs(&self, code: &[Range<usize>]) -> Vec<Range<usize>> {
+        let mut out = Vec::new();
+        let mut current: Option<Range<usize>> = None;
+        let mut start = 0;
+        for line in self.text.split('\n') {
+            let end = start + line.len();
+            if line.trim().is_empty() || fence::contains_line(code, start) {
+                out.extend(current.take());
+                if start >= self.sel.end {
                     break;
                 }
+            } else {
+                current = Some(current.map_or(start, |range| range.start)..end);
             }
-            next += 1;
+            start = end + 1;
         }
-        if !closed {
-            at += run;
+        out.extend(current);
+        out.retain(|range| range.start < self.sel.end && range.end > self.sel.start);
+        out
+    }
+
+    fn cut(mut self, cuts: &mut Vec<Range<usize>>) {
+        let code = fence::code_ranges(self.text);
+        let paragraphs = self.paragraphs(&code);
+        for paragraph in &paragraphs {
+            self.code_spans(paragraph, cuts);
+        }
+        for paragraph in &paragraphs {
+            self.links(paragraph);
+        }
+        for marker in ["$$", "$", "**", "__", "~~", "==", "*", "_"] {
+            for paragraph in &paragraphs {
+                self.pairs(marker, paragraph, cuts);
+            }
+        }
+        self.tags(cuts);
+    }
+
+    /// Code spans: a run of backticks opens one closed by a run of the same
+    /// length. Their text is protected, and their backticks cut.
+    fn code_spans(&mut self, paragraph: &Range<usize>, cuts: &mut Vec<Range<usize>>) {
+        let bytes = self.text.as_bytes();
+        let mut runs: Vec<Range<usize>> = Vec::new();
+        let mut at = paragraph.start;
+        while at < paragraph.end {
+            if bytes[at] != b'`' {
+                at += 1;
+                continue;
+            }
+            let start = at;
+            while at < paragraph.end && bytes[at] == b'`' {
+                at += 1;
+            }
+            runs.push(start..at);
+        }
+        // For each run, the next one as long: one pass from the back.
+        let mut next = vec![None; runs.len()];
+        let mut seen = std::collections::HashMap::new();
+        for (index, run) in runs.iter().enumerate().rev() {
+            next[index] = seen.insert(run.len(), index);
+        }
+        let mut index = 0;
+        while index < runs.len() {
+            let open = runs[index].clone();
+            match next[index] {
+                Some(closer) if !self.escaped(open.start) => {
+                    let close = runs[closer].clone();
+                    if open.start >= self.sel.start && close.end <= self.sel.end {
+                        cuts.push(open.clone());
+                        cuts.push(close.clone());
+                    }
+                    self.protect(&(open.start..close.end));
+                    index = closer + 1;
+                }
+                _ => index += 1,
+            }
         }
     }
-    // Tag `#`s, which are not paired.
-    let mut at = sel.start;
-    while at < sel.end {
-        if text.as_bytes()[at] == b'#' {
-            let boundary_before = at == 0 || !text.as_bytes()[at - 1].is_ascii_alphanumeric();
-            let next = text.get(at + 1..).and_then(|rest| rest.chars().next());
+
+    /// Protects wikilinks, link destinations, HTML tags, autolinks and bare
+    /// URLs.
+    fn links(&mut self, paragraph: &Range<usize>) {
+        let text = &self.text[paragraph.clone()];
+        let base = paragraph.start;
+        let mut found: Vec<Range<usize>> = Vec::new();
+        for (open, close) in [("[[", "]]"), ("](", ")"), ("<", ">")] {
+            let mut from = 0;
+            while let Some(at) = text[from..].find(open).map(|at| at + from) {
+                let inner = at + open.len();
+                from = inner;
+                if open == "<"
+                    && !text[inner..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/')
+                {
+                    continue;
+                }
+                let line = text[inner..].split('\n').next().unwrap_or_default();
+                let end = if open == "](" {
+                    closing_paren(line)
+                } else {
+                    line.find(close)
+                };
+                if let Some(end) = end {
+                    from = inner + end + close.len();
+                    found.push(base + at..base + from);
+                }
+            }
+        }
+        for (at, word) in words(text) {
+            let url = word.find("://").map(|colon| {
+                word[..colon]
+                    .rfind(|c: char| !(c.is_ascii_alphanumeric() || "+.-".contains(c)))
+                    .map_or(0, |before| before + 1)
+            });
+            if let Some(start) = url.or_else(|| word.find("www.")) {
+                let url = word[start..].trim_end_matches([
+                    '*', '_', '~', '=', '$', '.', ',', ':', ';', '!', '?', ')', ']',
+                ]);
+                found.push(base + at + start..base + at + start + url.len());
+            }
+        }
+        for range in &found {
+            self.protect(range);
+        }
+    }
+
+    /// Cuts the pairs of `marker` in `paragraph`.
+    fn pairs(&mut self, marker: &str, paragraph: &Range<usize>, cuts: &mut Vec<Range<usize>>) {
+        let len = marker.len();
+        let first = marker.as_bytes()[0];
+        let bytes = self.text.as_bytes();
+        let math = first == b'$';
+        let mut open: Option<usize> = None;
+        let mut at = paragraph.start.max(self.sel.start);
+        while at + len <= paragraph.end.min(self.sel.end) {
+            let whole_run = (at == 0 || bytes[at - 1] != first)
+                && (at + len == bytes.len() || bytes[at + len] != first);
+            if !(whole_run
+                && marker_at(self.text, at, marker)
+                && self.is_free(&(at..at + len))
+                && !self.escaped(at))
+            {
+                at += 1;
+                continue;
+            }
+            let (can_open, can_close) = self.flanks(marker, at);
+            match open {
+                Some(start) if can_close => {
+                    let mut opener_end = start + len;
+                    if marker == "==" {
+                        opener_end += color_at(self.text, opener_end).map_or(0, |(_, len)| len);
+                    }
+                    if opener_end <= at {
+                        cuts.push(start..opener_end);
+                        cuts.push(at..at + len);
+                        self.protect(&(start..opener_end));
+                        self.protect(&(at..at + len));
+                        if math {
+                            self.protect(&(opener_end..at));
+                        }
+                    }
+                    open = None;
+                }
+                _ if can_open => open = Some(at),
+                _ => {}
+            }
+            at += len;
+        }
+    }
+
+    /// Whether the delimiter at `at` can open and close, by CommonMark's
+    /// flanking rules and the usual ones for `$`.
+    fn flanks(&self, marker: &str, at: usize) -> (bool, bool) {
+        let mut after = at + marker.len();
+        if marker == "==" {
+            after += color_at(self.text, after).map_or(0, |(_, len)| len);
+        }
+        let previous = self.text[..at].chars().next_back();
+        let next = self.text[after..].chars().next();
+        let space = |c: Option<char>| c.is_none_or(char::is_whitespace);
+        let punct = |c: Option<char>| c.is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace());
+        match marker {
+            "$$" => (true, true),
+            "$" => (
+                !space(next),
+                !space(previous) && !next.is_some_and(|c| c.is_ascii_digit()),
+            ),
+            _ => {
+                let left = !space(next) && (!punct(next) || space(previous) || punct(previous));
+                let right = !space(previous) && (!punct(previous) || space(next) || punct(next));
+                if marker.starts_with('_') {
+                    (
+                        left && (!right || punct(previous)),
+                        right && (!left || punct(next)),
+                    )
+                } else {
+                    (left, right)
+                }
+            }
+        }
+    }
+
+    /// Cuts the `#` of each tag; they are not paired.
+    fn tags(&self, cuts: &mut Vec<Range<usize>>) {
+        let bytes = self.text.as_bytes();
+        for at in self.sel.clone() {
+            if bytes[at] != b'#' || !self.is_free(&(at..at + 1)) || self.escaped(at) {
+                continue;
+            }
+            let boundary_before = at == 0 || !bytes[at - 1].is_ascii_alphanumeric();
+            let next = self.text.get(at + 1..).and_then(|rest| rest.chars().next());
             if boundary_before && next.is_some_and(|c| !c.is_whitespace() && c != '#') {
-                add(at..at + 1, cuts);
+                cuts.push(at..at + 1);
             }
         }
-        at += 1;
     }
+}
+
+/// The `)` closing a link destination that starts `line`.
+fn closing_paren(line: &str) -> Option<usize> {
+    let mut depth = 0_usize;
+    for (at, byte) in line.bytes().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' if depth == 0 => return Some(at),
+            b')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The whitespace-separated words of `text` with their offsets.
+fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut at = 0;
+    text.split_inclusive(char::is_whitespace).map(move |part| {
+        let start = at;
+        at += part.len();
+        (start, part.trim_end())
+    })
 }
 
 /// Cuts the heading, quote and list prefixes of the lines `sel` covers
@@ -615,6 +815,7 @@ fn clear_prefix_cuts(
     text: &str,
     line_starts: &[usize],
     sel: &Range<usize>,
+    code: &[Range<usize>],
     cuts: &mut Vec<Range<usize>>,
 ) {
     let first = line_starts
@@ -626,7 +827,7 @@ fn clear_prefix_cuts(
         .saturating_sub(1);
     for line in first..=last {
         let start = line_starts.get(line).copied().unwrap_or(0);
-        if start < sel.start {
+        if start < sel.start || fence::contains_line(code, start) {
             continue;
         }
         let lt = line_text(text, line_starts, line);
@@ -1196,6 +1397,63 @@ mod tests {
         assert_eq!(whole("==\u{1f534}red== `x`"), "red x");
         // A bare caret changes nothing.
         assert_eq!(clear("**bold**", 3..3), "**bold**");
+    }
+
+    fn cleared(text: &str) -> String {
+        apply(
+            text,
+            clear_formatting_plan(text, &starts(text), 0..text.len()),
+        )
+    }
+
+    #[test]
+    fn clearing_star_bullets_cuts_each_marker_once() {
+        assert_eq!(cleared("* one\n* two"), "one\ntwo");
+        assert_eq!(
+            cleared("* one\n* *two*\n* three\n* four"),
+            "one\ntwo\nthree\nfour"
+        );
+        let text = "* one\n* two";
+        let edits = clear_formatting_plan(text, &starts(text), 0..text.len());
+        assert!(
+            edits
+                .windows(2)
+                .all(|pair| pair[0].0.end <= pair[1].0.start)
+        );
+    }
+
+    #[test]
+    fn clearing_leaves_intraword_and_unflanked_markers() {
+        for text in [
+            "snake_case_name",
+            "$5 and $10",
+            "2 * 3 * 4",
+            "a \\*b\\* c",
+            "_a\n\nb_",
+        ] {
+            assert_eq!(cleared(text), text);
+        }
+        assert_eq!(cleared("_a_ $x_1 + y_2$ *b*"), "a x_1 + y_2 b");
+    }
+
+    #[test]
+    fn clearing_leaves_code_links_and_urls() {
+        for text in [
+            "[[my_note_a]] ![[a_b_c#d_e]]",
+            "https://e.com/_a_/#top <https://e.com/*x*>",
+            "```sh\n# keep *this*\n- and_that_\n```",
+            "---\ntags: [_a_]\n---",
+        ] {
+            assert_eq!(cleared(text), text);
+        }
+        assert_eq!(cleared("`a_b_c` and ``*x*``"), "a_b_c and *x*");
+        assert_eq!(
+            cleared("[**b**](u/_x_.md) **http://e.com**"),
+            "[b](u/_x_.md) http://e.com"
+        );
+        // A selection inside a code span changes nothing.
+        let text = "`_a_`";
+        assert!(clear_formatting_plan(text, &starts(text), 1..4).is_empty());
     }
 
     /// The highlight colours: a colour wraps with its emoji, the same

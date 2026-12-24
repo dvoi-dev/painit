@@ -1,7 +1,7 @@
 use super::buffer::{LineSlotCache, TextBuffer};
 use super::{
-    EditKind, EditOutcome, HorizontalDirection, InputMode, PasteMode, SelectionMode, TextArea,
-    TextAreaColors, TextAreaHistory, VerticalDirection, compute_typewriter_offset,
+    EditKind, EditOutcome, HorizontalDirection, InputMode, PasteMode, PasteSource, SelectionMode,
+    TextArea, TextAreaColors, TextAreaHistory, VerticalDirection, compute_typewriter_offset,
     compute_vertical_reveal_offset, normalize_for_mode, page_row_index, page_step, page_target_y,
     paste_replacement, should_move_caret_on_context_click, utf8_to_utf16_offset,
     utf16_to_utf8_offset,
@@ -1132,4 +1132,43 @@ fn another_programs_clipboard_is_read_in_the_background(cx: &mut gpui::TestAppCo
     });
     cx.run_until_parked();
     editor.read_with(cx, |editor, _| assert_eq!(editor.content(), "another note"));
+}
+
+#[gpui::test]
+fn a_large_html_paste_converts_in_the_background_and_respects_later_edits(
+    cx: &mut gpui::TestAppContext,
+) {
+    let html = crate::backend::NativeClipboard {
+        html: Some("<p>word</p>".repeat(8_000)),
+        ..Default::default()
+    };
+    let (editor, _reads) = paste_editor(cx, html);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("plain".to_owned()));
+    editor.update(cx, |editor, cx| {
+        editor.set_selection(5, 5, cx);
+        editor.paste_clipboard(PasteMode::Smart, cx);
+    });
+    cx.run_until_parked();
+    let pasted = editor.update(cx, |editor, _| editor.content().to_owned());
+    assert!(
+        pasted.starts_with("startword\n\nword"),
+        "converted and pasted"
+    );
+
+    editor.update(cx, |editor, cx| {
+        let source = PasteSource {
+            paths: Vec::new(),
+            image: None,
+            text: None,
+        };
+        let native = crate::backend::NativeClipboard {
+            html: Some("<p>late</p>".repeat(8_000)),
+            ..Default::default()
+        };
+        editor.finish_paste(PasteMode::Smart, source, native, cx);
+        // The caret moves while the page converts.
+        editor.set_selection(1, 1, cx);
+    });
+    cx.run_until_parked();
+    editor.update(cx, |editor, _| assert_eq!(editor.content(), pasted));
 }

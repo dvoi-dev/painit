@@ -12,6 +12,7 @@
 //! every path from a keystroke to the bytes of a note is testable headlessly.
 
 pub mod buffer;
+mod fence;
 pub mod find;
 pub mod format;
 pub mod lists;
@@ -27,7 +28,7 @@ pub use buffer::{
 };
 pub use find::{
     FindError, FindOptions, MAX_FIND_MATCHES, expand_replacement, find_matches, replace_edits,
-    replace_matches, replace_one_match,
+    replace_match_at, replace_matches,
 };
 pub use format::{BlockInsert, LineDirection, LinePrefix, LinkSyntax, Toggle};
 pub use lists::{

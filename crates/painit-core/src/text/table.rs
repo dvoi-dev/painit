@@ -21,6 +21,7 @@
     reason = "the ported table scanner indexes the text it scanned and keeps Scoria's terse shape"
 )]
 
+use crate::text::fence;
 use std::ops::Range;
 
 /// The narrowest a column may be: `---` is what the delimiter needs.
@@ -381,6 +382,8 @@ fn raw_tables(text: &str) -> Vec<RawTable> {
     let bounds = line_bounds(text);
     let mut out = Vec::new();
     let mut line = 0;
+    // Found on the first candidate: most notes have no pipes to check.
+    let mut code: Option<Vec<Range<usize>>> = None;
     while line + 1 < bounds.len() {
         if !has_pipe(text, &bounds[line]) {
             line += 1;
@@ -395,10 +398,16 @@ fn raw_tables(text: &str) -> Vec<RawTable> {
             line += 1;
             continue;
         }
+        let code = code.get_or_insert_with(|| fence::code_ranges(text));
+        if fence::contains_line(code, bounds[line].start) {
+            line += 1;
+            continue;
+        }
         let mut last = line + 1;
         while last + 1 < bounds.len()
             && !text[bounds[last + 1].clone()].trim().is_empty()
             && has_pipe(text, &bounds[last + 1])
+            && !fence::contains_line(code, bounds[last + 1].start)
         {
             last += 1;
         }
@@ -1203,5 +1212,25 @@ mod tests {
         assert!(moved.text.lines().all(|line| line.starts_with("  |")));
         let appended = append_line(&at, Axis::Row).expect("appends");
         assert!(appended.text.lines().all(|line| line.starts_with("  |")));
+    }
+
+    #[test]
+    fn a_pipe_table_inside_code_or_frontmatter_is_not_a_table() {
+        let table = "|A|B|\n|-|-|\n|1|2|";
+        for source in [
+            format!("```markdown\n{table}\n```"),
+            format!("~~~\n```\n{table}\n~~~"),
+            format!("````\n```\n{table}\n````"),
+            format!("```\nunclosed\n{table}"),
+            format!("> ```\n> a\n{table}\n").replace("\n|", "\n> |"),
+            format!("---\nx: |\n{table}\n---\n"),
+            "text\n\n    |A|B|\n    |-|-|\n    |1|2|".to_owned(),
+        ] {
+            let at = source.find('1').expect("a cell");
+            assert!(table_at(&source, at).is_none(), "{source:?}");
+            assert!(tables(&source).is_empty(), "{source:?}");
+        }
+        let after = format!("```\ncode\n```\n{table}");
+        assert_eq!(tables(&after).len(), 1);
     }
 }

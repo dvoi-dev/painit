@@ -409,6 +409,9 @@ struct PasteSource {
     text: Option<String>,
 }
 
+/// Copied HTML from this size converts in the background.
+const BACKGROUND_HTML_BYTES: usize = 64 * 1024;
+
 /// The text a paste should insert.
 ///
 /// In multi-line Smart mode a single-line `http://` or `https://` URL pasted
@@ -2088,14 +2091,23 @@ impl TextArea {
         if range.is_empty() {
             return false;
         }
-        let selected = self
-            .buffer
-            .content()
-            .get(range.clone())
-            .unwrap_or_default()
-            .to_owned();
-        let expanded = painit_core::text::replace_one_match(&selected, query, replacement, options)
-            .unwrap_or_else(|| replacement.to_owned());
+        let expanded = if options.regex {
+            let expanded = painit_core::text::replace_match_at(
+                self.buffer.content(),
+                &range,
+                query,
+                replacement,
+                options,
+            );
+            // A selection that is not a match is not replaced by the template.
+            let Some(expanded) = expanded else {
+                let _ = self.select_next_match_with(query, options, cx);
+                return false;
+            };
+            expanded
+        } else {
+            replacement.to_owned()
+        };
         self.replace_range(range, &expanded, cx);
         true
     }
@@ -2866,7 +2878,6 @@ impl TextArea {
             image,
             text: toolkit_text,
         } = source;
-        let multi_line = self.buffer.mode == InputMode::MultiLine;
         if paths.is_empty() {
             paths = native.files;
         }
@@ -2878,16 +2889,48 @@ impl TextArea {
             cx.emit(TextAreaEvent::PasteImage { extension, bytes });
             return;
         }
-        let converted = if mode == PasteMode::Smart
-            && self.auto_convert_html
-            && let Some(html) = native.html.as_deref()
-        {
-            let markdown = painit_core::paste::to_markdown(html);
-            (!markdown.is_empty()).then_some(markdown)
-        } else {
-            None
+        let fallback = toolkit_text.or(native.text);
+        let html = native
+            .html
+            .filter(|_| mode == PasteMode::Smart && self.auto_convert_html);
+        let Some(html) = html else {
+            self.paste_text(mode, fallback, cx);
+            return;
         };
-        let Some(clipboard) = converted.or(toolkit_text).or(native.text) else {
+        if html.len() < BACKGROUND_HTML_BYTES {
+            let markdown = painit_core::paste::to_markdown(&html);
+            let text = Some(markdown).filter(|markdown| !markdown.is_empty());
+            self.paste_text(mode, text.or(fallback), cx);
+            return;
+        }
+        // A large page converts off the UI thread.
+        let loads = self.loads;
+        let content = self.buffer.content().to_owned();
+        let cursors = self.buffer.core.cursors();
+        let convert = cx
+            .background_executor()
+            .spawn(async move { painit_core::paste::to_markdown(&html) });
+        cx.spawn(async move |this, cx| {
+            let markdown = convert.await;
+            let _ = this.update(cx, |this, cx| {
+                // An edit or a moved caret means the paste no longer has its place.
+                if this.loads != loads
+                    || this.buffer.content() != content
+                    || this.buffer.core.cursors().positions() != cursors.positions()
+                {
+                    tracing::warn!("dropped a paste: the note changed while converting it");
+                    return;
+                }
+                let text = Some(markdown).filter(|markdown| !markdown.is_empty());
+                this.paste_text(mode, text.or(fallback), cx);
+            });
+        })
+        .detach();
+    }
+
+    fn paste_text(&mut self, mode: PasteMode, text: Option<String>, cx: &mut Context<Self>) {
+        let multi_line = self.buffer.mode == InputMode::MultiLine;
+        let Some(clipboard) = text else {
             return;
         };
         if !self.buffer.core.extra.is_empty() {

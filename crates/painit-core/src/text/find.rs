@@ -244,36 +244,27 @@ pub fn replace_matches(
     Ok((out, count))
 }
 
-/// Replaces a single match, such as the current selection, expanding capture
-/// groups when the query is a regular expression.
+/// What a regular expression match at exactly `range` of `text` is replaced
+/// with, capture groups expanded. The whole text is searched, so lookaround
+/// and anchors see what surrounds the range, as in [`replace_edits`].
 ///
-/// Returns `None` when `selected` does not match `query` at all, so the
-/// caller can fall back to replacing the selection literally.
+/// Returns `None` when the match found at `range.start` is not `range`, the
+/// query is empty or does not compile, or the search fails.
 #[must_use]
-pub fn replace_one_match(
-    selected: &str,
+pub fn replace_match_at(
+    text: &str,
+    range: &Range<usize>,
     query: &str,
     replacement: &str,
     options: FindOptions,
 ) -> Option<String> {
-    if query.is_empty() {
-        return None;
-    }
-    if !options.regex {
-        let matches = find_matches(selected, query, options).ok()?;
-        if matches.len() == 1
-            && matches
-                .first()
-                .is_some_and(|range| *range == (0..selected.len()))
-        {
-            return Some(replacement.to_owned());
-        }
+    if query.is_empty() || text.get(range.clone()).is_none() {
         return None;
     }
     let regex = compile(query, options).ok()?;
-    let captures = regex.captures(selected).ok()??;
+    let captures = regex.captures_from_pos(text, range.start).ok()??;
     let whole = captures.get(0)?;
-    if whole.start() != 0 || whole.end() != selected.len() {
+    if whole.start() != range.start || whole.end() != range.end {
         return None;
     }
     let groups = groups_of(&captures);
@@ -365,18 +356,19 @@ mod tests {
     }
 
     #[test]
-    fn one_match_replacement_requires_the_whole_selection() {
+    fn one_match_replacement_sees_the_text_around_the_match() {
         let options = FindOptions {
             regex: true,
             case_sensitive: true,
         };
-        assert_eq!(
-            replace_one_match("2026-12-21", r"(\d+)-(\d+)-(\d+)", "$3/$2/$1", options),
-            Some("21/12/2026".to_owned())
-        );
-        assert_eq!(
-            replace_one_match("prefix 2026-12-21", r"(\d+)", "$1!", options),
-            None
-        );
+        let at = |text: &str, range, query| replace_match_at(text, &range, query, "$1.5", options);
+        assert_eq!(at("10px", 0..2, r"(\d+)(?=px)"), Some("10.5".to_owned()));
+        assert_eq!(at("v10", 1..3, r"(?<=v)(\d+)"), Some("10.5".to_owned()));
+        assert_eq!(at("a 10", 2..4, r"(\d+)$"), Some("10.5".to_owned()));
+        assert_eq!(at("x10", 1..3, r"\B(\d+)"), Some("10.5".to_owned()));
+        // Not the whole range, or no match there.
+        assert_eq!(at("10px", 0..1, r"(\d+)(?=px)"), None);
+        assert_eq!(at("10em", 0..2, r"(\d+)(?=px)"), None);
+        assert_eq!(at("a 10", 0..4, r"(\d+)"), None);
     }
 }
