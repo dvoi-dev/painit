@@ -9,6 +9,7 @@ This directory contains automation and repository hygiene scripts for `painit`.
 - [`install.sh`](install.sh): Builds a release binary and installs it with the desktop entry, AppStream metadata, icons, and license files into a prefix (`~/.local` by default); `--prefix`, `--binary`, `--skip-build`, and `--uninstall` cover prebuilt binaries, custom prefixes, and removal.
 - [`release-next.py`](release-next.py): Creates the next `PATCH` or `MINOR` release from Conventional Commits on `origin/main` in an isolated bare mirror and disposable worktree, updates `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md`, pushes the release commit and annotated tag, and refuses breaking changes. `--status`, `--dry-run`, and `--version` support inspection and explicit overrides.
 - [`quick-release.sh`](quick-release.sh): Manual wrapper for an explicit `--version vX.Y.Z`; forwards `--dry-run` and requires `--allow-major` before a `MAJOR` release.
+- [`test_install.py`](test_install.py): Tests that `install.sh` writes a desktop entry whose `Exec` line survives the desktop-entry string and Exec quoting layers for prefixes with spaces, quotes, backslashes, backticks, dollar signs, and percent signs.
 - [`test_release_next.py`](test_release_next.py): Unit tests for version calculation, path classification, `Cargo.toml`/`Cargo.lock` rewriting, and changelog generation (`python3 -m unittest discover -s scripts -p 'test_*.py'`).
 
 Run from the repository root:
