@@ -273,7 +273,7 @@ pub(crate) fn high_contrast_colors() -> [(&'static str, &'static str); 33] {
 }
 
 /// The default neutral accent, `(h, s%, l%)`: monochrome `#E0E0E0`.
-const ACCENT: (f32, f32, f32) = (0.0, 0.0, 87.843_137);
+const ACCENT: (f32, f32, f32) = (0.0, 0.0, 87.843_14);
 
 /// Obsidian's own declarations, parsed once, with the monochrome dark
 /// palette declared on `.theme-dark` after them.
@@ -751,7 +751,7 @@ mod tests {
         assert!((theme.accent.h - expected_hue).abs() < 1e-5);
         assert!((theme.accent.s - 0.8).abs() < 1e-5);
         assert!((theme.accent.l - 0.6).abs() < 1e-5);
-        assert!(theme.accent_hover != theme.accent);
+        assert_ne!(theme.accent_hover, theme.accent);
         assert!((theme.accent_hover.h - 207.0_f32 / 360.0).abs() < 1e-5);
         assert_eq!(theme.link, theme.accent_hover);
         assert_ne!(theme.accent, hex("#E0E0E0"));

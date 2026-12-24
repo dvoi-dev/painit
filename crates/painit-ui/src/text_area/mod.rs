@@ -2743,7 +2743,7 @@ impl TextArea {
     /// Copies the current selection to the clipboard.
     pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
         let cursors = self.buffer.core.cursors();
-        if cursors.sels.iter().all(|sel| sel.is_empty()) {
+        if cursors.sels.iter().all(painit_core::text::Sel::is_empty) {
             return;
         }
         if cursors.sels.len() > 1 {
@@ -2773,7 +2773,7 @@ impl TextArea {
             .cursors()
             .sels
             .iter()
-            .all(|sel| sel.is_empty())
+            .all(painit_core::text::Sel::is_empty)
         {
             return;
         }

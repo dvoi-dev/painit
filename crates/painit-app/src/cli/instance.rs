@@ -811,15 +811,8 @@ mod tests {
         let queue = RequestQueue::default();
         let handler_queue = Arc::clone(&queue);
         let handler_agents = agents();
-        let handler_vault = vault.clone();
         let handler = std::thread::spawn(move || {
-            super::accept_one(
-                server,
-                &handler_vault,
-                "Notes",
-                &handler_queue,
-                &handler_agents,
-            );
+            super::accept_one(server, &vault, "Notes", &handler_queue, &handler_agents);
         });
         // The client writes only after the server has started reading.
         std::thread::sleep(Duration::from_millis(50));

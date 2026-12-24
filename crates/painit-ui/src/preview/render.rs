@@ -2150,6 +2150,6 @@ mod tests {
             alias: &[],
         }];
         let line = "é";
-        assert!(line_highlights(line, &spans, &theme).is_empty());
+        assert_eq!(line_highlights(line, &spans, &theme), Vec::new());
     }
 }

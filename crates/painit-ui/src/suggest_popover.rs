@@ -142,6 +142,35 @@ impl SuggestPopover {
     }
 }
 
+/// Renders a label with matched byte ranges highlighted.
+fn highlighted(text: String, ranges: &[std::ops::Range<usize>], theme: &Theme) -> AnyElement {
+    let highlights: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> = ranges
+        .iter()
+        .filter(|range| {
+            range.start < range.end
+                && range.end <= text.len()
+                && text.is_char_boundary(range.start)
+                && text.is_char_boundary(range.end)
+        })
+        .map(|range| {
+            (
+                range.clone(),
+                gpui::HighlightStyle {
+                    color: Some(theme.primary),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..gpui::HighlightStyle::default()
+                },
+            )
+        })
+        .collect();
+    if highlights.is_empty() {
+        return div().child(SharedString::from(text)).into_any_element();
+    }
+    gpui::StyledText::new(text)
+        .with_highlights(highlights)
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
@@ -210,33 +239,4 @@ mod tests {
             );
         });
     }
-}
-
-/// Renders a label with matched byte ranges highlighted.
-fn highlighted(text: String, ranges: &[std::ops::Range<usize>], theme: &Theme) -> AnyElement {
-    let highlights: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> = ranges
-        .iter()
-        .filter(|range| {
-            range.start < range.end
-                && range.end <= text.len()
-                && text.is_char_boundary(range.start)
-                && text.is_char_boundary(range.end)
-        })
-        .map(|range| {
-            (
-                range.clone(),
-                gpui::HighlightStyle {
-                    color: Some(theme.primary),
-                    font_weight: Some(FontWeight::SEMIBOLD),
-                    ..gpui::HighlightStyle::default()
-                },
-            )
-        })
-        .collect();
-    if highlights.is_empty() {
-        return div().child(SharedString::from(text)).into_any_element();
-    }
-    gpui::StyledText::new(text)
-        .with_highlights(highlights)
-        .into_any_element()
 }
