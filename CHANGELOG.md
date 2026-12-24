@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.3] - 2026-12-24
+
 ### Added
 
 - Wasm plugins read and modify the active vault through `read-note` and `write-note`, with validated paths, hidden internal folders, atomic writes, and byte-exact BOM and line-ending preservation; `query-index`, `resolve-link`, and `metadata` now see the same vault ([Plugin SDK](docs/plugin-sdk.md#webassembly-plugins), [Plugins](docs/user/plugins.md#webassembly-plugins)).
@@ -57,20 +59,128 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Enabled Wasm plugins with `markdown:transform` shape the Reading view's Markdown in plugin id order; transforms apply to previews only and cache invalidates when the plugin catalog changes ([Plugins](docs/user/plugins.md)).
 - The PDF viewer offers one-page, two-page odd, and two-page even spreads from a toolbar button, drawing paired pages side by side and stepping one row at a time ([PDF](docs/user/pdf.md)).
 - PDF links with `#page=N&selection=a,b,c,d` open the page and highlight the selected text; applying a subpath to an already open PDF updates its page and highlight ([PDF](docs/user/pdf.md)).
+- plugins: give Wasm plugins the real vault (ab6e902)
+- settings: open settings in a dedicated window (22c8c58)
+- ui: add high contrast accessibility palette (7bcbe0a)
+- ui: wire linked view sidebar commands (0d1ffd6)
+- clipper: create notes from clipboard HTML or URL (159de36)
+- plugins: add metadata cache host import (a814f5f)
+- plugins: render fenced code blocks through plugins (fbb2e86)
+- plugins: add link resolution host import (3166306)
+- export: add standalone HTML note export (89008f8)
+- plugins: support command availability checks (8bea9ee)
+- plugins: add status notice host import (7107dd9)
+- plugins: add data.json load and save host imports (051ca5b)
+- ui: add Theme browser modal (8e5b113)
+- bases: undo and redo cell edits from the table (5ac2849)
+- ui: prompt for the password of an encrypted PDF (77ddc80)
+- ui: order command palette by pinned and recent entries (4b89ae6)
+- finish tab menu closes, tags pane controls, and daily URI (5d8096a)
+- ui: wire Bases selection and quick switcher creation (f43d5eb)
+- workspace: finish recovery, workspaces, audio, and catalog gaps (e0287f8)
 
 ### Fixed
 
 - **Export to PDF** keeps wrapped paragraphs tight, drops a paragraph's top spacing at a page break, strips frontmatter the way the note parser does, and keeps a trailing `#` that is part of a heading's text ([Getting started](docs/user/getting-started.md#the-painit-folder)).
 - Audio embeds report the duration of Ogg FLAC files, and a recorder that exits on its own no longer blocks a new recording ([Editing notes](docs/user/editing.md#audio-recording)).
+- session: create a draft when renaming an unopened note (fd9b1ba)
+- ui: finish popout removal integration for attachments and folder tabs (cbebb2a)
+- plugins: queue plugin UI events per plugin and coalesce text input changes (fixes #296) (8288b4c)
+- plugins: reload changed plugin files and clear stale diagnostics (fixes #293) (cba1680)
+- ui: load canvas previews in the background (fixes #318) (2ca1a1c)
+- ui: key secondary window preview cache by pane (fixes #315) (ecb7736)
+- ui: drop stale vault-open and security completion results (fixes #326) (7cfc3f8)
+- ui: collapse emptied panes in secondary window close and move paths (fixes #311) (4965fb9)
+- search: re-read canvas text cards when a canvas changes (fixes #309) (7cb8498)
+- slides: cut slides from parser thematic breaks (fixes #319) (9249b97)
+- preview: match nested HTML tags by depth (fixes #298) (b883faa)
+- ui: remove single-note popout view (fixes #310) (c267e1d)
+- ui: rewrite downloaded links in inactive notes (fixes #331) (4491096)
+- ui: remap external tabs and views when a folder moves (fixes #333) (a9780d8)
+- ui: stop embedded audio when its player card is removed (fixes #316) (2d2d0b6)
+- ui: update secondary window status when autosave clears dirty state (fixes #312) (4c55ac3)
+- ui: scroll autocomplete and slash menus to the keyboard selection (fixes #301) (f8a5b8d)
+- ui: keep the clipboard and bare carets when copying or cutting nothing (fixes #302) (9eb0be5)
+- ui: keep outer folds closed when revealing a nested caret (fixes #303) (4bc9bb8)
+- ui: clear pinned tabs when another vault opens (fixes #325) (6e6eb6c)
+- ui: keep numeric-looking property text as text (fixes #329) (3bf67d3)
+- ui: flush pending edits before destructive actions and deduplicate conflicts (fixes #306, fixes #323, fixes #324) (ebb0f4b)
+- ui: skip the conflict for a pure external rename of a dirty note (fixes #307) (aeb3736)
+- ui: clear pane document when a graph tab is active (fixes #330) (4dbba07)
+- ui: honour --text-on-accent and pick readable primary ink (fixes #313) (6e864fa)
+- ui: let CSS accent channels drive shell accent colours (fixes #314) (882944d)
+- ui: clamp clicks in typewriter padding to the first row (fixes #304) (df63964)
+- ui: paint edge labels on the canvas (fixes #321) (7d6382e)
+- ui: keep the leading hash in canvas file card subpaths (fixes #320) (d61bfbb)
+- ui: only hit canvas resize handles for a single selection (fixes #322) (12196a7)
+- app: block on accepted sockets and reject empty forward answers (fixes #297) (dbca1f0)
+- ui: stop click propagation from buttons and list rows (fixes #294) (d9f6bf5)
+- install: escape the desktop Exec path for the string layer too (fixes #289) (cd89b4b)
+- ci: run Packaging when the installed license files change (fixes #288) (4823cc8)
+- core: keep indentation of tables nested in lists (fixes #282) (9388677)
+- core: step Vim word motions by grapheme cluster (fixes #283) (2358ee9)
+- core: keep counted Vim redo steps as separate undo steps (fixes #284) (610a6a0)
+- core: normalize clipboard line endings in Vim put (fixes #285) (af903ae)
+- platform: prefer broad-format audio players and report failed exits (fixes #292) (a838673)
+- ui: load changed plugin input values on later renders (fixes #295) (3615bd7)
+- settings: clear the popout handle when its window closes (d6e59fd)
+- repair PDF export, audio metadata, and large-view lookups (92f8f87)
+- files: open vaults with folder links and find every copied note (7325f8a)
+- scripts: avoid duplicate changelog entries on release (c407f11)
+- security: start vault plugins only with the user's permission (#188) (3cb3b4f)
 
 ### Changed
 
 - license: switch the project from Apache-2.0 to MIT
 - Bases cards, list, and kanban views find each row's flat index without scanning the whole table, and the canvas minimap, edge painting, and edge hit testing resolve nodes once instead of per edge.
+- ui: use map_or for the startup result to satisfy clippy 1.101 (4c828d3)
+- ui: delete unused inline_field and title_field modules (fixes #305) (7bc829e)
+- resolve clippy warnings in review fixes (1ddbd8f)
+- load css styles from declarative plugin manifests (0c63b96)
+- install and update plugins from a folder in settings (bd7fb0a)
+- add a canvas settings tab (ab728f5)
+- add a quick switcher settings tab and switcher config (2d867bf)
+- add a command palette settings tab (118a4d6)
+- fix tag frequency sort test fixture (50e8e87)
+- fix test backend settings and clear clippy warnings (b4b8d06)
+- add a sidebar local graph pane (5e4d041)
+- drag tabs between panes and onto pane edges (842f75a)
+- add plugin SDK authoring guide and example plugin (5e1be3c)
+- apply Wasm Markdown transforms to reading previews (56c6314)
+- add linked tabs and linked graph tabs (d3326ac)
+- apply keymap plugin bindings at runtime (6c660b9)
+- add Backlinks plugin options tab (ffbb351)
+- add a Templates settings tab (eaf99e0)
+- add PDF text selection, copy, quote, and link actions (e5b4d33)
+- add PDF spreads and selection link highlights (636ec0f)
+- show canvas card links in the backlinks pane (4b4e590)
+- add a thumbnail page sidebar to the PDF viewer (07b09a0)
+- support types.json property types in the property panes (bde4902)
+- list obsidian community plugin manifests in settings (119a8b8)
+- add a find bar to the PDF viewer (d8b75a9)
+- core: split the text buffer tests and vim motion helpers (bfbe296)
+- apply the full-text review follow-ups (72637f9)
+- core: split the full-text search engine by concern (fcdf119)
+- platform: share the vault path helpers across platforms (322279a)
+- core: tighten module boundaries after the splits (688fb77)
+- platform: split the vault filesystem module into files (d2d20fe)
+- core: split the index module by topic (09771a2)
+- core: split the search module by topic (eace5b7)
+- ui: move the backlinks logic out of the interface code (b99ef52)
+- ui: split the workspace view by topic (d6e12c9)
 
 ### Removed
 
 - Removed the test-only sandbox vault from the Help menu and command catalog.
+
+### Performance
+
+- ui: single-pass mention matching with a cheap content prefilter (fixes #317) (487b2f1)
+- ui: move Bases agent queries to the background executor (fixes #308) (5076d62)
+- rich: bound PDF render work and mask dark recolouring (fixes #300) (14c0afd)
+- ui: read the latest history snapshot time from file names (fixes #327) (c50777e)
+- ui: split code block highlights by line instead of rescanning spans (fixes #299) (4d7f563)
+- ui: avoid quadratic selection lookups while painting a canvas (c9dff71)
 
 ## [0.16.2] - 2026-12-23
 
