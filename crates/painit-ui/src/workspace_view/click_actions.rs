@@ -491,6 +491,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.cancel_hotkey_recording(cx);
+        self.close_settings_window(cx);
         self.overlay = Overlay::None;
         self.pending_focus = Some(self.note_focus_target());
         cx.notify();
@@ -498,6 +499,7 @@ impl WorkspaceView {
 
     pub(super) fn close_settings_clicked_for_backdrop(&mut self, cx: &mut Context<Self>) {
         self.cancel_hotkey_recording(cx);
+        self.close_settings_window(cx);
         self.overlay = Overlay::None;
         self.pending_focus = Some(self.note_focus_target());
         cx.notify();

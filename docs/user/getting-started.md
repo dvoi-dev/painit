@@ -214,6 +214,11 @@ modal popup with a sidebar of tabs, a close button, and dismissal by pressing
   could not be replaced. Nothing is checked or downloaded until you press the
   button.
 
+Turn on **Settings → General → Open settings in a new window** (`settingsPopoutWindow`
+in `app.json`) to open the same Settings view in its own window instead of the
+modal; closing that window or pressing `Escape` closes it. The setting takes
+effect the next time Settings opens.
+
 Settings are written back to the vault as you change them. Unknown keys and
 the rest of each file stay byte-for-byte where possible, so a vault shared
 with Obsidian keeps settings either application does not understand.

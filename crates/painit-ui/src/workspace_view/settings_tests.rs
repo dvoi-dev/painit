@@ -485,3 +485,38 @@ fn theme_browser_lists_and_selects_themes(cx: &mut TestAppContext) {
         assert_eq!(view.session.theme().name, "nord");
     });
 }
+
+#[gpui::test]
+fn settings_popout_window_opens_and_closes_from_app_setting(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use gpui::AppContext as _;
+
+    use super::{Overlay, WorkspaceView};
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+
+    let mut settings = VaultSettings::default();
+    settings.app.settings_popout_window = Some(true);
+    let (memory, session) = session_with(&[("a.md", "a\n")], settings);
+    memory.disable_watcher();
+    let backend: Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view
+    });
+    view.update(cx, super::WorkspaceView::open_settings);
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert!(matches!(view.overlay, Overlay::None));
+        assert!(view.settings_window.is_some());
+    });
+    view.update(cx, super::WorkspaceView::close_settings_window);
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert!(view.settings_window.is_none());
+    });
+}

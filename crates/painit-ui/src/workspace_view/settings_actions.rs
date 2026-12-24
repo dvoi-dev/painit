@@ -3,6 +3,64 @@
 use super::*;
 
 impl WorkspaceView {
+    /// Registers a newly opened Settings window and focuses it.
+    pub(crate) fn register_settings_window(
+        &mut self,
+        handle: gpui::WindowHandle<crate::settings_window::SettingsWindowView>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .settings_window
+            .as_ref()
+            .is_some_and(|existing| existing.update(cx, |_view, _window, _cx| ()).is_ok())
+        {
+            let _ = handle.update(cx, |_view, window, _cx| window.remove_window());
+            return;
+        }
+        self.settings_window = Some(handle);
+        let focus = self.settings_focus.clone();
+        if let Some(window) = self.settings_window.as_ref() {
+            let _ = window.update(cx, |_view, window, cx| {
+                window.focus(&focus, cx);
+            });
+        }
+        self.status = "Opened settings in a separate window".to_owned();
+        cx.notify();
+    }
+
+    pub(crate) fn settings_window_open_failed(&mut self, cx: &mut Context<Self>) {
+        self.status = "Could not open settings in a separate window".to_owned();
+        cx.notify();
+    }
+
+    /// Closes the Settings popout window when one is open.
+    pub(crate) fn close_settings_window(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.settings_window.take() {
+            let _ = handle.update(cx, |_view, window, _cx| window.remove_window());
+        }
+    }
+
+    pub(super) fn settings_popout_enabled(&self) -> bool {
+        self.session
+            .vault_settings()
+            .and_then(|settings| settings.app.settings_popout_window)
+            .unwrap_or(false)
+    }
+
+    pub(super) fn open_settings_popout(&mut self, cx: &mut Context<Self>) {
+        if self.settings_window.as_ref().is_some_and(|handle| {
+            handle
+                .update(cx, |_view, window, _cx| window.activate_window())
+                .is_ok()
+        }) {
+            return;
+        }
+        let workspace = cx.weak_entity();
+        cx.defer(move |cx| crate::settings_window::open_settings_window(cx, workspace));
+        self.status = "Opening settings in a separate window…".to_owned();
+        cx.notify();
+    }
+
     pub(super) fn set_appearance_toggle(
         &mut self,
         toggle: super::settings_appearance::AppearanceToggle,

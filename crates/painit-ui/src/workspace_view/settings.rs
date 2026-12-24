@@ -3,6 +3,7 @@ use super::{
     InteractiveElement, IntoElement, ParentElement, RADIUS_M, RADIUS_S, SettingText, SettingsTab,
     SharedString, StatefulInteractiveElement, Styled, WorkspaceView, div, icon, px,
 };
+use crate::theme::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavSection {
@@ -76,6 +77,16 @@ const fn settings_tab_icon(tab: SettingsTab) -> IconName {
 }
 
 impl WorkspaceView {
+    /// The active resolved theme, for child windows.
+    pub(crate) const fn theme(&self) -> Theme {
+        self.theme
+    }
+
+    /// Renders the Settings card in a dedicated window.
+    pub(crate) fn render_settings_window(&self, cx: &mut Context<Self>) -> AnyElement {
+        self.render_settings(cx)
+    }
+
     pub(super) fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let active_tab = self.settings_tab;

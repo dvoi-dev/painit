@@ -118,6 +118,13 @@ pub struct AppConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub show_inline_title: Option<bool>,
+    /// Whether Settings opens in its own window.
+    #[serde(
+        default,
+        rename = "settingsPopoutWindow",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub settings_popout_window: Option<bool>,
     /// Whether the readable line length is capped.
     #[serde(
         default,
@@ -511,6 +518,16 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&config).unwrap(),
             serde_json::json!({"formatOnSave": true})
+        );
+    }
+
+    #[test]
+    fn settings_popout_window_round_trips_through_app_json() {
+        let config: AppConfig = parse_config(r#"{"settingsPopoutWindow":true}"#).unwrap();
+        assert_eq!(config.settings_popout_window, Some(true));
+        assert_eq!(
+            serde_json::to_value(&config).unwrap(),
+            serde_json::json!({"settingsPopoutWindow": true})
         );
     }
 

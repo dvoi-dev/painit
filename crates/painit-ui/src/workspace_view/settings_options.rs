@@ -339,10 +339,11 @@ pub(super) enum AppToggle {
     ShowUnsupportedFiles,
     FormatOnSave,
     CliAccess,
+    SettingsPopoutWindow,
 }
 
 impl AppToggle {
-    pub(super) const GENERAL: [Self; 1] = [Self::CliAccess];
+    pub(super) const GENERAL: [Self; 2] = [Self::CliAccess, Self::SettingsPopoutWindow];
 
     pub(super) const fn label(self) -> &'static str {
         match self {
@@ -366,6 +367,7 @@ impl AppToggle {
             Self::ShowUnsupportedFiles => "Show unsupported files",
             Self::FormatOnSave => "Format on save",
             Self::CliAccess => "Local CLI and MCP access",
+            Self::SettingsPopoutWindow => "Open settings in a new window",
         }
     }
 
@@ -391,6 +393,7 @@ impl AppToggle {
             Self::ShowUnsupportedFiles => app.show_unsupported_files.unwrap_or(false),
             Self::FormatOnSave => app.format_on_save.unwrap_or(false),
             Self::CliAccess => app.cli_access_enabled(),
+            Self::SettingsPopoutWindow => app.settings_popout_window.unwrap_or(false),
         }
     }
 
@@ -417,6 +420,7 @@ impl AppToggle {
             Self::ShowUnsupportedFiles => app.show_unsupported_files = Some(enabled),
             Self::FormatOnSave => app.format_on_save = Some(enabled),
             Self::CliAccess => app.cli_enabled = Some(enabled),
+            Self::SettingsPopoutWindow => app.settings_popout_window = Some(enabled),
         }
     }
 }

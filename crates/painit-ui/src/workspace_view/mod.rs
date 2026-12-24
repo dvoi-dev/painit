@@ -705,6 +705,7 @@ pub struct WorkspaceView {
     conflict: Option<ConflictNotice>,
     pending_conflicts: VecDeque<ConflictNotice>,
     settings_focus: FocusHandle,
+    settings_window: Option<gpui::WindowHandle<crate::settings_window::SettingsWindowView>>,
     conflict_focus: FocusHandle,
     file_tree_focus: FocusHandle,
     /// Focus of the tags panel list.
@@ -1269,6 +1270,7 @@ impl WorkspaceView {
             conflict: None,
             pending_conflicts: VecDeque::new(),
             settings_focus: cx.focus_handle(),
+            settings_window: None,
             conflict_focus: cx.focus_handle(),
             file_tree_focus: cx.focus_handle(),
             tag_list_focus: cx.focus_handle(),

@@ -301,10 +301,15 @@ impl WorkspaceView {
         if self.block_for_conflict(cx) {
             return;
         }
+        let popout = self.settings_popout_enabled();
         let plugin_count = self.session.plugins().plugins.len();
         self.plugin_selection = self.plugin_selection.min(plugin_count.saturating_sub(1));
-        self.overlay = Overlay::Settings;
-        self.pending_focus = Some(FocusTarget::Settings);
+        if popout {
+            self.overlay = Overlay::None;
+        } else {
+            self.overlay = Overlay::Settings;
+            self.pending_focus = Some(FocusTarget::Settings);
+        }
         self.plugin_catalog_epoch = self.plugin_catalog_epoch.wrapping_add(1);
         let catalog_epoch = self.plugin_catalog_epoch;
         let roots = self.session.plugin_roots();
@@ -329,6 +334,9 @@ impl WorkspaceView {
             });
         })
         .detach();
+        if popout {
+            self.open_settings_popout(cx);
+        }
         cx.notify();
     }
 

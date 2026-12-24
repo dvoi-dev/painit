@@ -50,6 +50,9 @@ const fn toggle_description(toggle: AppToggle) -> &'static str {
         AppToggle::CliAccess => {
             "Allow local `painit search`, backlinks, frontmatter, Bases, and MCP queries while the window is open."
         }
+        AppToggle::SettingsPopoutWindow => {
+            "Open Settings in its own window instead of a modal over the workspace"
+        }
     }
 }
 

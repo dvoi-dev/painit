@@ -52,6 +52,7 @@ pub mod popout;
 pub mod preview;
 pub mod rich;
 pub mod session;
+pub mod settings_window;
 pub mod slash_popover;
 pub mod slides_view;
 pub mod startup;
