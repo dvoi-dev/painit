@@ -8,9 +8,9 @@
 //! otherwise. This module is the gpui-free half of that: [`parse_rule`] reads
 //! a statement into a [`Rule`] or says it has no row shape, and
 //! [`Rule::statement`] spells a row back out. Nothing here evaluates
-//! anything, and nothing here touches `scoria-formats`: a `.base` still holds
-//! its statements verbatim, and a row only rewrites the one statement whose
-//! controls were edited.
+//! anything, and nothing here touches [`crate::bases::base`]: a `.base` still
+//! holds its statements verbatim, and a row only rewrites the one statement
+//! whose controls were edited.
 //!
 //! # Observed, Obsidian 1.14.5 (installer build 1.13.7)
 //!

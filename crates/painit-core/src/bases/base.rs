@@ -21,7 +21,8 @@
 //! The writer is hand-rolled for the same reason the canvas formatter is:
 //! neither the key order nor the quoting rule is reachable through
 //! `serde_yaml_ng::to_string`. It is proved against the bytes Obsidian actually
-//! wrote, in `tests/base_obsidian.rs`.
+//! wrote: the tests below round-trip the `order` forms Obsidian wrote, and the
+//! layout tests assert the exact YAML a write leaves.
 
 use indexmap::IndexMap;
 use serde_yaml_ng::Value;

@@ -4,12 +4,13 @@
 //! This is the layer between [`crate::bases::base::Base`] — the file as
 //! Obsidian writes it — and whatever draws a table. It reads no vault: the
 //! caller hands it one [`FileData`] per note, so the engine is testable in
-//! memory and the app's bridge (`scoria::bases::rows`) is the only thing that
+//! memory and the app's bridge (`painit_ui::bases_view`) is the only thing that
 //! knows about a cache.
 //!
-//! The crate graph only ever points this way. `scoria-formats` does not depend
-//! on this crate and must not, or a writer could route a statement through an
-//! AST and lose the file's own bytes.
+//! The dependency only ever points this way: this module reads
+//! [`crate::bases::base`], and `base` does not depend on this module or on
+//! [`crate::bases::expr`] and must not, or a writer could route a statement
+//! through an AST and lose the file's own bytes.
 //!
 //! Three behaviours are observed and belong here rather than in the view (see
 //! \[\[Specification#Observed Bases write behavior, Obsidian 1.14.5 (installer build 1.13.7)\]\]):
@@ -399,9 +400,9 @@ fn sorted(mut keyed: Vec<Keyed>, sort: &[Sort]) -> Vec<Keyed> {
 /// is rendered the way a cell renders one, so `2` names the group a
 /// `Value::Number(2.0)` key makes.
 ///
-/// It takes the whole [`View`] rather than the list so that it never has to
-/// name `serde_yaml`: `scoria-bases` does not depend on it, and the entries'
-/// type arrives through [`scoria_formats`].
+/// It takes the whole [`View`] rather than the list so that the entries keep
+/// the type [`crate::bases::base`] gives them and this module never has to
+/// name `serde_yaml_ng` itself.
 ///
 /// `None` when the view has no `groupOrder`. The model keeps the key as a
 /// list that is empty when absent, so `groupOrder: []` reads as no key —

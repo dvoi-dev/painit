@@ -303,9 +303,9 @@ fn resolve(ev: &Evaluator<'_>, target: &str) -> Option<Arc<FileData>> {
 ///
 /// `unprobed`: whether a parent matches a nested tag. It does here, because
 /// that is what Obsidian's tags are everywhere else — `tag:#igneous` in search
-/// finds `#igneous/extrusive`, and `scoria-search` already matches "an exact
-/// tag or a parent of a nested tag". The run only ever matched `#rock`
-/// exactly.
+/// finds `#igneous/extrusive`, and this crate's own search
+/// (`search::fulltext::evaluate::tags_contain`) already matches "an exact tag
+/// or a parent of a nested tag". The run only ever matched `#rock` exactly.
 fn tag_matches(tag: &str, want: &str) -> bool {
     let tag = tag.trim().trim_start_matches('#');
     let want = want.trim().trim_start_matches('#');

@@ -4,7 +4,7 @@
 //! A row's context is the note the row stands for, the base file the view
 //! lives in, and the base's own formulas. Nothing here reads a vault: the host
 //! fills a [`FileData`] in and answers lookups, so the crate stays free of
-//! `scoria-vault` and of gpui.
+//! `painit-platform` and of gpui.
 
 use std::sync::Arc;
 

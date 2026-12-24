@@ -272,7 +272,7 @@ fn hastag_is_the_one_case_insensitive_value_comparison() {
         ("file.hasTag(\"igneous/extrusive\")", "true"),
         ("file.hasTag(\"#IGNEOUS/Extrusive\")", "true"),
         // `unprobed`: a parent of a nested tag matches, as it does in
-        // Obsidian's search and in `scoria-search`.
+        // Obsidian's search and in `search::fulltext::evaluate::tags_contain`.
         ("file.hasTag(\"igneous\")", "true"),
         ("file.hasTag(\"extrusive\")", "false"),
         ("file.hasTag(\"roc\")", "false"),
