@@ -162,9 +162,8 @@ pub struct WikilinkParts {
 /// `#`-separated heading path.
 #[must_use]
 pub fn parse_wikilink_body(body: &str) -> WikilinkParts {
-    let (raw_target, alias) = body
-        .split_once('|')
-        .map_or((body, None), |(target, alias)| (target, non_empty(alias)));
+    let (raw_target, alias) = split_alias(body);
+    let alias = alias.and_then(non_empty);
     let target = raw_target.trim();
     let (path, subpath) = target
         .split_once('#')
@@ -189,6 +188,15 @@ pub fn parse_wikilink_body(body: &str) -> WikilinkParts {
         subpath,
         alias,
     }
+}
+
+/// Splits a wikilink body at its first `|`. Table cells write it as `\|`, so
+/// the escaping backslash is dropped from the target.
+pub(crate) fn split_alias(body: &str) -> (&str, Option<&str>) {
+    body.split_once('|')
+        .map_or((body, None), |(target, alias)| {
+            (target.strip_suffix('\\').unwrap_or(target), Some(alias))
+        })
 }
 
 /// Callout kinds, with aliases folded onto the canonical kind.
@@ -2066,6 +2074,26 @@ mod tests {
         let document = Document::parse(source, "note");
         let tags: Vec<_> = document.tags.iter().map(|tag| &tag.name).collect();
         assert_eq!(tags, ["text", "paren", "bold", "less", "footnote"]);
+    }
+
+    #[test]
+    fn table_escaped_pipes_leave_no_backslash() {
+        let source = "| [[My Alias\\|x]] | [[Note#Section\\|y]] | [[Note#^id\\|z]] |\n";
+        let document = Document::parse(source, "note");
+        let parts: Vec<_> = document
+            .links
+            .iter()
+            .map(|link| (link.target.as_str(), link.heading.as_deref()))
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                ("My Alias", None),
+                ("Note", Some("Section")),
+                ("Note", Some("^id")),
+            ]
+        );
+        assert_eq!(parse_wikilink_body("a\\|b").alias.as_deref(), Some("b"));
     }
 
     #[test]

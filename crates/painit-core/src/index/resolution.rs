@@ -7,7 +7,7 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::error::IndexError;
-use crate::markdown::WikiLink;
+use crate::markdown::{WikiLink, split_alias};
 use crate::note::NoteId;
 
 use super::{Backlink, BacklinkEdge, IndexedNote, ResolvedTarget, VaultIndex};
@@ -64,10 +64,7 @@ impl LinkLookup<'_> {
 }
 
 pub(super) fn wikilink_target_slice(body: &str) -> &str {
-    let without_alias = body
-        .split_once('|')
-        .map_or(body, |(target, _)| target)
-        .trim();
+    let without_alias = split_alias(body).0.trim();
     without_alias
         .split_once('#')
         .map_or(without_alias, |(path, _)| path.trim())

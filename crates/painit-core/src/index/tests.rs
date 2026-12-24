@@ -1099,3 +1099,24 @@ fn unsorted_from_cached_with_contents_matches_incremental_across_threshold() {
         incremental.backlinks(&sample).expect("inc backlinks")
     );
 }
+
+#[test]
+fn table_escaped_pipes_resolve_aliases_and_targets() {
+    let mut index = VaultIndex::new();
+    let aliased = insert(&mut index, "target.md", "---\naliases: [My Alias]\n---\n");
+    insert(
+        &mut index,
+        "source.md",
+        "| [[My Alias\\|x]] | [[Missing\\|y]] |\n",
+    );
+    let source = NoteId::new("source.md").expect("id");
+    assert_eq!(index.backlink_count(&aliased), Ok(1));
+    let unresolved: Vec<_> = index
+        .unresolved_links(&source)
+        .expect("source is indexed")
+        .into_iter()
+        .map(|link| link.target.as_str())
+        .collect();
+    assert_eq!(unresolved, ["Missing"]);
+    assert_eq!(index.resolve_link("target\\|label"), Some(aliased));
+}

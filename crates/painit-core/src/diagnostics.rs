@@ -10,7 +10,7 @@ use std::fmt;
 
 use crate::frontmatter::{parse_yaml, split_document};
 use crate::index::{ResolvedTarget, VaultIndex};
-use crate::markdown::WikiLink;
+use crate::markdown::{WikiLink, parse_wikilink_body};
 use crate::note::NoteId;
 
 /// Category of one vault health finding.
@@ -379,9 +379,9 @@ fn wikilink_targets(source: &str) -> Vec<String> {
         };
         let inner = &rest[..end];
         rest = &rest[end + 2..];
-        let target = inner.split(['|', '#']).next().unwrap_or_default().trim();
+        let target = parse_wikilink_body(inner).target;
         if !target.is_empty() {
-            targets.push(target.to_owned());
+            targets.push(target);
         }
     }
     targets
