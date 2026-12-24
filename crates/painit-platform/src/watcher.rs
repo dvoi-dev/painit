@@ -9,6 +9,13 @@
 //! Rename events are paired by the backend's tracker cookie when available and
 //! fall back to FIFO pairing otherwise. Directory renames rewrite the prefixes
 //! of notes seeded through [`VaultWatcher::with_known_notes`].
+//!
+//! Ordering guarantee: within one batch every [`VaultChange::Renamed`] comes
+//! first, in the order the renames happened and with each rename reported once,
+//! followed by the created, modified, and removed notes. Chains and rotations
+//! are not collapsed, so the target of one rename may already have moved on by
+//! the time it is applied. A rotation through a name that is not a note cannot
+//! be expressed as renames and is reported as modified notes instead.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fmt;
@@ -255,7 +262,12 @@ enum PendingChange {
 struct BatchAccumulator {
     queued_rename_from: VecDeque<PendingRenameFrom>,
     tracked_rename_from: BTreeMap<usize, PendingRenameFrom>,
-    renames: BTreeSet<(NotePath, NotePath)>,
+    /// Renames in event order.
+    renames: Vec<(NotePath, NotePath)>,
+    /// Notes renamed to a name that is not a note, keyed by that name.
+    parked: BTreeMap<PathBuf, NotePath>,
+    /// The `From`/`To` pair handled last, which the backend repeats as `Both`.
+    last_paired: Option<(Option<usize>, PathBuf, PathBuf)>,
     states: BTreeMap<NotePath, PendingChange>,
     /// Folders whose notes have to be read from disk, because files that were
     /// there before the folder was watched have no events.
@@ -296,7 +308,9 @@ impl BatchAccumulator {
         Self {
             queued_rename_from: VecDeque::new(),
             tracked_rename_from: BTreeMap::new(),
-            renames: BTreeSet::new(),
+            renames: Vec::new(),
+            parked: BTreeMap::new(),
+            last_paired: None,
             states: BTreeMap::new(),
             new_folders: BTreeSet::new(),
             rename_window_ttl: rename_window_ttl.max(1),
@@ -348,20 +362,16 @@ impl BatchAccumulator {
         match mode {
             RenameMode::Both => {
                 if let [from, to] = paths {
-                    self.clear_pending_from(tracker, from);
-                    if is_directory(to) {
-                        self.rename_directory(root, known, from, to);
-                        self.new_folders.insert(to.clone());
-                    } else if let Some(to_note) = note_path_from_event(root, to) {
-                        if let Some(from_note) = note_path_from_event(root, from) {
-                            self.record_rename(known, from_note, to_note);
-                        }
-                    } else if let Some(from_note) = note_path_from_event(root, from) {
-                        self.mark(known, from_note, PendingChange::Removed);
-                    } else if directory_prefix(root, from).is_some() {
-                        self.remove_directory(root, known, from);
-                    } else {
-                        // Temporary or otherwise non-note path outside the vault.
+                    let repeated = self
+                        .last_paired
+                        .take_if(|(cookie, paired_from, paired_to)| {
+                            *cookie == tracker && paired_from == from && paired_to == to
+                        })
+                        .is_some();
+                    if !repeated {
+                        self.clear_pending_from(tracker, from);
+                        let from_note = note_path_from_event(root, from);
+                        self.apply_move(root, known, from, from_note, to);
                     }
                 }
             }
@@ -402,25 +412,8 @@ impl BatchAccumulator {
                     PendingEntryKind::Unknown
                 };
                 if let Some(pending) = self.take_pending_from(tracker, target_kind) {
-                    if is_directory(to_path) {
-                        self.rename_directory(root, known, &pending.path, to_path);
-                        self.new_folders.insert(to_path.clone());
-                    } else if let Some(from_note) = pending.note {
-                        if let Some(to_note) = to_note {
-                            self.record_rename(known, from_note, to_note);
-                        } else {
-                            self.mark(known, from_note, PendingChange::Removed);
-                        }
-                    } else if let Some(to_note) = to_note {
-                        let change = if known.contains(&to_note) {
-                            PendingChange::Modified
-                        } else {
-                            PendingChange::Created
-                        };
-                        self.mark(known, to_note, change);
-                    } else if directory_prefix(root, &pending.path).is_some() {
-                        self.remove_directory(root, known, &pending.path);
-                    }
+                    self.apply_move(root, known, &pending.path, pending.note, to_path);
+                    self.last_paired = Some((tracker, pending.path, to_path.clone()));
                 } else if is_directory(to_path) {
                     // The matching From event may have landed in a previous
                     // debounce window. Importing the directory's notes keeps
@@ -445,6 +438,87 @@ impl BatchAccumulator {
                 }
             }
         }
+    }
+
+    /// Applies a rename whose source and target are both known.
+    fn apply_move(
+        &mut self,
+        root: &Path,
+        known: &mut HashSet<NotePath>,
+        from: &Path,
+        from_note: Option<NotePath>,
+        to: &Path,
+    ) {
+        // A folder that has already moved on is only recognizable by its notes.
+        let moved_folder = is_directory(to)
+            || (fs::symlink_metadata(to).is_err()
+                && directory_prefix(root, from).is_some_and(|prefix| {
+                    known.iter().any(|note| note.as_str().starts_with(&prefix))
+                }));
+        if moved_folder {
+            self.rename_directory(root, known, from, to);
+            if is_directory(to) {
+                self.new_folders.insert(to.to_path_buf());
+            }
+            return;
+        }
+        match (from_note, note_path_from_event(root, to)) {
+            (Some(from_note), Some(to_note)) => self.record_rename(known, from_note, to_note),
+            (Some(from_note), None) => {
+                self.mark(known, from_note.clone(), PendingChange::Removed);
+                self.parked.insert(to.to_path_buf(), from_note);
+            }
+            (None, Some(to_note)) => {
+                if let Some(origin) = self.parked.remove(from) {
+                    self.unpark(known, origin, to_note);
+                } else {
+                    self.mark_written(known, to_note);
+                }
+            }
+            (None, None) => {
+                if let Some(origin) = self.parked.remove(from) {
+                    self.parked.insert(to.to_path_buf(), origin);
+                } else {
+                    self.remove_directory(root, known, from);
+                }
+            }
+        }
+    }
+
+    /// Completes a rename of `origin` to `to` by way of a non-note name.
+    fn unpark(&mut self, known: &mut HashSet<NotePath>, origin: NotePath, to: NotePath) {
+        if !known.contains(&origin) {
+            if self.states.get(&origin) != Some(&PendingChange::Removed) {
+                self.mark_written(known, to);
+            } else if origin == to {
+                known.insert(to.clone());
+                self.states.insert(to, PendingChange::Modified);
+            } else {
+                self.record_rename(known, origin, to);
+            }
+            return;
+        }
+        // Another note took the old name in the meantime. Renames cannot say
+        // that, and applying them would overwrite one note with another.
+        let mut target = origin;
+        while let Some(index) = self.renames.iter().rposition(|(_, to)| *to == target) {
+            let (from, taken) = self.renames.remove(index);
+            self.states.insert(taken, PendingChange::Modified);
+            known.insert(from.clone());
+            self.states.insert(from.clone(), PendingChange::Modified);
+            target = from;
+        }
+        self.mark_written(known, to);
+    }
+
+    /// Marks a note that now has new content on disk.
+    fn mark_written(&mut self, known: &mut HashSet<NotePath>, note: NotePath) {
+        let change = if known.contains(&note) {
+            PendingChange::Modified
+        } else {
+            PendingChange::Created
+        };
+        self.mark(known, note, change);
     }
 
     fn take_pending_from(
@@ -498,11 +572,12 @@ impl BatchAccumulator {
             return;
         }
 
-        let moved: Vec<NotePath> = known
+        let mut moved: Vec<NotePath> = known
             .iter()
             .filter(|note| note.as_str().starts_with(&from_prefix))
             .cloned()
             .collect();
+        moved.sort_unstable();
         for note in moved {
             let Some(suffix) = note.as_str().strip_prefix(&from_prefix) else {
                 continue;
@@ -613,7 +688,7 @@ impl BatchAccumulator {
         known.insert(to.clone());
         self.states.remove(&from);
         self.states.remove(&to);
-        self.renames.insert((from, to));
+        self.renames.push((from, to));
     }
 
     fn mark(&mut self, known: &mut HashSet<NotePath>, note: NotePath, change: PendingChange) {
@@ -640,10 +715,10 @@ impl BatchAccumulator {
             PendingChange::Removed => {
                 known.remove(&note);
                 match self.states.get(&note) {
-                    Some(PendingChange::Created | PendingChange::Removed) => {
+                    Some(PendingChange::Created) => {
                         self.states.remove(&note);
                     }
-                    Some(PendingChange::Modified) | None => {
+                    Some(PendingChange::Modified | PendingChange::Removed) | None => {
                         self.states.insert(note, PendingChange::Removed);
                     }
                 }
@@ -699,6 +774,7 @@ impl BatchAccumulator {
             }
         }
 
+        self.parked.clear();
         let mut changes = Vec::with_capacity(self.renames.len() + self.states.len());
         for (from, to) in std::mem::take(&mut self.renames) {
             changes.push(VaultChange::Renamed { from, to });
@@ -1168,6 +1244,161 @@ mod tests {
             })
         });
         assert!(reported);
+    }
+
+    /// The events the inotify backend sends for one rename inside the vault.
+    fn renamed(root: &std::path::Path, cookie: usize, from: &str, to: &str) -> [notify::Event; 3] {
+        use notify::event::{ModifyKind, RenameMode};
+
+        let event = |mode, paths| {
+            let mut event = notify::Event::new(notify::EventKind::Modify(ModifyKind::Name(mode)))
+                .set_tracker(cookie);
+            event.paths = paths;
+            event
+        };
+        let (from, to) = (root.join(from), root.join(to));
+        [
+            event(RenameMode::From, vec![from.clone()]),
+            event(RenameMode::To, vec![to.clone()]),
+            event(RenameMode::Both, vec![from, to]),
+        ]
+    }
+
+    /// Flushes one window of renames; `files` is what is on disk afterwards.
+    fn rename_changes(
+        files: &[&str],
+        known: &[&str],
+        renames: &[(&str, &str)],
+    ) -> Vec<VaultChange> {
+        let directory = TempDir::new().expect("temporary vault");
+        let root = directory.path();
+        for file in files {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+            fs::write(path, "text").expect("file");
+        }
+        let events: Vec<notify::Event> = renames
+            .iter()
+            .enumerate()
+            .flat_map(|(cookie, (from, to))| renamed(root, cookie, from, to))
+            .collect();
+        let mut known = known.iter().map(|path| note(path)).collect();
+        super::flush_events(root, &mut known, &events)
+    }
+
+    fn moved(from: &str, to: &str) -> VaultChange {
+        VaultChange::Renamed {
+            from: note(from),
+            to: note(to),
+        }
+    }
+
+    #[test]
+    fn rename_to_a_non_note_name_reports_the_removal() {
+        for target in ["note.txt", "note.md.bak", ".trash/note.md"] {
+            assert_eq!(
+                rename_changes(&[target], &["note.md"], &[("note.md", target)]),
+                vec![VaultChange::Removed {
+                    path: note("note.md")
+                }],
+                "{target}"
+            );
+        }
+    }
+
+    #[test]
+    fn chained_renames_keep_event_order() {
+        assert_eq!(
+            rename_changes(&["x.md"], &["z.md"], &[("z.md", "y.md"), ("y.md", "x.md")]),
+            vec![moved("z.md", "y.md"), moved("y.md", "x.md")]
+        );
+        assert_eq!(
+            rename_changes(
+                &["b.md", "c.md"],
+                &["a.md", "b.md"],
+                &[("b.md", "c.md"), ("a.md", "b.md")]
+            ),
+            vec![moved("b.md", "c.md"), moved("a.md", "b.md")]
+        );
+    }
+
+    #[test]
+    fn repeated_rename_pairs_are_all_reported() {
+        assert_eq!(
+            rename_changes(
+                &["y.md"],
+                &["x.md"],
+                &[("x.md", "y.md"), ("y.md", "x.md"), ("x.md", "y.md")]
+            ),
+            vec![
+                moved("x.md", "y.md"),
+                moved("y.md", "x.md"),
+                moved("x.md", "y.md")
+            ]
+        );
+    }
+
+    #[test]
+    fn rotation_through_a_temporary_note_keeps_event_order() {
+        assert_eq!(
+            rename_changes(
+                &["a.md", "b.md"],
+                &["a.md", "b.md"],
+                &[("b.md", "tmp.md"), ("a.md", "b.md"), ("tmp.md", "a.md")]
+            ),
+            vec![
+                moved("b.md", "tmp.md"),
+                moved("a.md", "b.md"),
+                moved("tmp.md", "a.md")
+            ]
+        );
+    }
+
+    #[test]
+    fn rename_through_a_non_note_name_is_one_rename() {
+        assert_eq!(
+            rename_changes(
+                &["b.md"],
+                &["a.md"],
+                &[("a.md", "a.part"), ("a.part", "a.tmp"), ("a.tmp", "b.md")]
+            ),
+            vec![moved("a.md", "b.md")]
+        );
+    }
+
+    #[test]
+    fn rotation_through_a_non_note_name_reports_modifications() {
+        let changes = rename_changes(
+            &["x.md", "y.md", "z.md"],
+            &["x.md", "y.md", "z.md"],
+            &[
+                ("x.md", "swap"),
+                ("y.md", "x.md"),
+                ("z.md", "y.md"),
+                ("swap", "z.md"),
+            ],
+        );
+        assert_eq!(
+            changes,
+            ["x.md", "y.md", "z.md"]
+                .map(|path| VaultChange::Modified { path: note(path) })
+                .to_vec()
+        );
+    }
+
+    #[test]
+    fn folder_rotation_through_a_temporary_name_keeps_event_order() {
+        let changes = rename_changes(
+            &["one/b.md", "two/a.md"],
+            &["one/a.md", "two/b.md"],
+            &[("one", "tmp"), ("two", "one"), ("tmp", "two")],
+        );
+        let renames = [
+            moved("one/a.md", "tmp/a.md"),
+            moved("two/b.md", "one/b.md"),
+            moved("tmp/a.md", "two/a.md"),
+        ];
+        assert_eq!(changes, renames);
     }
 
     #[test]
