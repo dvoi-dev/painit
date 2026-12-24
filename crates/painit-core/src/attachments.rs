@@ -437,7 +437,7 @@ fn sanitize_stem(stem: &str) -> String {
             if character.is_control()
                 || matches!(
                     character,
-                    '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+                    '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '#' | '^' | '[' | ']'
                 )
             {
                 '-'
@@ -449,9 +449,23 @@ fn sanitize_stem(stem: &str) -> String {
     let trimmed = cleaned.trim().trim_end_matches(['.', ' ']);
     if trimmed.is_empty() {
         "attachment".to_owned()
+    } else if is_reserved_device_name(trimmed) {
+        format!("_{trimmed}")
     } else {
         trimmed.to_owned()
     }
+}
+
+/// Whether Windows treats a file with this stem as a device, whatever follows
+/// its first dot.
+fn is_reserved_device_name(stem: &str) -> bool {
+    let base = stem.split('.').next().unwrap_or(stem).trim_end();
+    let upper = base.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || upper
+            .strip_prefix("COM")
+            .or_else(|| upper.strip_prefix("LPT"))
+            .is_some_and(|port| matches!(port.as_bytes(), [b'1'..=b'9']))
 }
 
 #[cfg(test)]
@@ -465,6 +479,23 @@ mod tests {
         rewrite_external_attachments, url_stem_extension,
     };
     use std::collections::BTreeMap;
+
+    #[test]
+    fn link_syntax_and_device_names_are_replaced_in_file_names() {
+        for (url, stem) in [
+            ("https://e.com/Shot%20%231.png", "Shot -1"),
+            ("https://e.com/a%5Bb%5D%5E.png", "a-b--"),
+            ("https://e.com/CON.png", "_CON"),
+            ("https://e.com/lpt1.tar.gz", "_lpt1.tar"),
+            ("https://e.com/console.png", "console"),
+        ] {
+            assert_eq!(
+                url_stem_extension(url).map(|(stem, _)| stem).as_deref(),
+                Some(stem),
+                "{url}"
+            );
+        }
+    }
 
     #[test]
     fn images_and_attachment_links_are_found_and_web_pages_are_not() {
