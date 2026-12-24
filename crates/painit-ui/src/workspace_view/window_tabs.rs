@@ -465,6 +465,9 @@ impl WorkspaceView {
         self.session
             .quick_switch_items_with_open(&open, query, 40)
             .into_iter()
+            // Secondary windows only open existing notes; unresolved targets
+            // are created from the main quick switcher.
+            .filter(|item| item.kind != SwitcherKind::Unresolved)
             .filter_map(|item| {
                 let path = NotePath::parse(item.path.as_str()).ok()?;
                 let note = NoteId::from_path(&path);

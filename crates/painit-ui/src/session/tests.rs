@@ -1028,6 +1028,98 @@ fn quick_switch_orders_requested_open_notes_first_for_an_empty_query() {
 }
 
 #[test]
+fn quick_switch_lists_unresolved_link_targets_deduped_for_non_empty_queries() {
+    use super::test_support::session_with;
+    use painit_core::SwitcherKind;
+
+    let (_, session) = session_with(
+        &[
+            (
+                "alpha.md",
+                "# Alpha\n\n[[Missing Target]] [[missing target]] [[Alpha]]\n",
+            ),
+            (
+                "other.md",
+                "[[missing target]] [[missing target.md]] [[Another Missing]]\n",
+            ),
+            ("gamma.md", "[[Missing.md]]\n"),
+        ],
+        VaultSettings::default(),
+    );
+
+    let rows = session.quick_switch_items("missing", 10);
+    let unresolved: Vec<_> = rows
+        .iter()
+        .filter(|row| row.kind == SwitcherKind::Unresolved)
+        .collect();
+    let mut paths: Vec<&str> = unresolved.iter().map(|row| row.path.as_str()).collect();
+    paths.sort_unstable();
+    assert_eq!(paths, ["Another Missing", "Missing Target", "Missing.md"]);
+    assert!(unresolved.iter().all(|row| !row.downranked));
+    assert!(
+        !rows.iter().any(|row| row.path == "missing target"),
+        "case variants are deduped"
+    );
+    let missing = rows
+        .iter()
+        .find(|row| row.path == "Missing Target")
+        .expect("unresolved row");
+    assert_eq!(missing.label, "Missing Target");
+    assert!(!missing.ranges.is_empty(), "fuzzy highlight ranges kept");
+
+    let empty = session.quick_switch_items("", 10);
+    assert!(
+        empty.iter().all(|row| row.kind != SwitcherKind::Unresolved),
+        "an empty query must not flood with unresolved targets"
+    );
+    assert_eq!(empty.first().map(|row| row.path.as_str()), Some("alpha.md"));
+
+    let resolved = session.quick_switch_items("alpha", 10);
+    assert!(
+        resolved
+            .iter()
+            .all(|row| row.kind != SwitcherKind::Unresolved),
+        "resolved targets are not unresolved rows"
+    );
+    assert!(
+        resolved
+            .iter()
+            .any(|row| row.kind == SwitcherKind::File && row.path == "alpha.md")
+    );
+    assert_eq!(
+        session.quick_switch("missing", 10),
+        [] as [painit_core::NoteId; 0]
+    );
+}
+
+#[test]
+fn quick_switch_keeps_excluded_files_last_with_unresolved_targets() {
+    use super::test_support::session_with;
+    use painit_core::SwitcherKind;
+
+    let mut settings = VaultSettings::default();
+    settings.app.set_ignore_filters(vec!["Archive/".to_owned()]);
+    let (_, session) = session_with(
+        &[
+            ("Topic.md", "[[Hidden Topic]]\n"),
+            ("Beta.md", "# Beta\n"),
+            ("Archive/b.md", "# Archive\n"),
+        ],
+        settings,
+    );
+
+    let rows = session.quick_switch_items("b", 10);
+    assert_eq!(rows.first().map(|row| row.path.as_str()), Some("Beta.md"));
+    let excluded = rows.last().expect("excluded row");
+    assert_eq!(excluded.path, "Archive/b.md");
+
+    let rows = session.quick_switch_items("hidden", 10);
+    assert!(rows.iter().any(|row| {
+        row.kind == SwitcherKind::Unresolved && row.path == "Hidden Topic" && !row.downranked
+    }));
+}
+
+#[test]
 fn graph_tab_is_not_an_active_note_and_closes_cleanly() {
     use super::test_support::session_with;
     use painit_core::Tab;

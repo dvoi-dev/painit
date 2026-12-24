@@ -280,8 +280,8 @@ fn builtin_key_bindings() -> Vec<KeyBinding> {
     };
     use workspace_view::{
         ActualSize, CloseOverlay, ConflictKeepLocal, ConflictReload, ConflictSaveCopy,
-        FileTreeDown, FileTreeOpen, FileTreeUp, PaletteDown, PaletteUp, QuickSwitch, SettingsDown,
-        SettingsUp, SidebarListDown, SidebarListOpen, SidebarListUp, SuggestAccept,
+        FileTreeDown, FileTreeOpen, FileTreeUp, PaletteCreate, PaletteDown, PaletteUp, QuickSwitch,
+        SettingsDown, SettingsUp, SidebarListDown, SidebarListOpen, SidebarListUp, SuggestAccept,
         SuggestAcceptInside, SuggestDown, SuggestTyped, SuggestUp, ToggleSelectedPlugin, ZoomIn,
         ZoomOut,
     };
@@ -401,6 +401,7 @@ fn builtin_key_bindings() -> Vec<KeyBinding> {
         // Palette navigation.
         KeyBinding::new("up", PaletteUp, Some("PaletteInput")),
         KeyBinding::new("down", PaletteDown, Some("PaletteInput")),
+        KeyBinding::new("shift-enter", PaletteCreate, Some("PaletteInput")),
     ];
     #[cfg(target_os = "macos")]
     {
@@ -721,5 +722,27 @@ mod tests {
         }
         #[cfg(not(target_os = "macos"))]
         assert!(!resolved(&keymap, "cmd-left", "TextArea", &MoveWordLeft));
+    }
+
+    #[test]
+    fn quick_switch_palette_input_shift_enter_resolves_to_create() {
+        use crate::text_area::InsertNewline;
+        use crate::workspace_view::{PaletteCreate, PaletteDown, PaletteUp};
+        use gpui::{Action, KeyContext, Keymap, Keystroke};
+
+        let keymap = Keymap::new(builtin_key_bindings());
+        let resolved = |keys: &'static str, expected: &dyn Action| -> bool {
+            let stroke = Keystroke::parse(keys).expect("keystroke parses");
+            let context = KeyContext::parse("PaletteInput").expect("context parses");
+            let (matches, _) = keymap.bindings_for_input(&[stroke], &[context]);
+            matches
+                .first()
+                .is_some_and(|binding| binding.action().partial_eq(expected))
+        };
+        assert!(resolved("shift-enter", &PaletteCreate));
+        assert!(resolved("up", &PaletteUp));
+        assert!(resolved("down", &PaletteDown));
+        assert!(resolved("enter", &InsertNewline));
+        assert!(!resolved("shift-enter", &PaletteDown));
     }
 }

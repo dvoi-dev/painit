@@ -26,8 +26,9 @@ use painit_core::suggest::{
 use painit_core::{
     Backlink, CaseSensitivity, CommandId, DeclarativeUiNode, FloatingWindowState, FullTextQuery,
     NoteId, NotePath, Pane, PaneId, PaneNode, PluginId, ResyncRequirement, SearchField,
-    SearchResult, SplitAxis, Tab, TabDirection, TabId, UiEvent, UiPanel, VaultChangeBatch,
-    VaultWindowState, ViewMode, WindowGeometry, Workspace,
+    SearchResult, SplitAxis, SwitcherKind, Tab, TabDirection, TabId, UiEvent, UiPanel,
+    VaultChangeBatch, VaultWindowState, ViewMode, WindowGeometry, Workspace,
+    switcher_create_target,
 };
 use serde_json::{Value, json};
 
@@ -197,6 +198,7 @@ actions!(
         PreviousTab,
         PaletteUp,
         PaletteDown,
+        PaletteCreate,
         SuggestAccept,
         SuggestAcceptInside,
         SuggestTyped,
@@ -1343,6 +1345,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::previous_tab_action))
             .on_action(cx.listener(Self::palette_up))
             .on_action(cx.listener(Self::palette_down))
+            .on_action(cx.listener(Self::palette_create))
             .on_action(cx.listener(Self::suggest_accept))
             .on_action(cx.listener(Self::suggest_accept_inside))
             .on_action(cx.listener(Self::suggest_typed))

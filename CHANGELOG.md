@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Export to PDF** (`workspace:export-pdf`) writes a paginated PDF beside the active note and honors `pdfExportSettings`; close-others and tab-group commands, `graph:animate`, and `graph:open-local` are wired in the palette.
 - Reading view plays audio embeds in a player card, and the Audio recorder core plugin saves recordings as WAV attachments in the active note.
 - Appearance applies `showRibbon` and `showViewHeader`, and hidden ribbon items from `workspace.json` are respected.
+- Bases tables support cell range selection (`Shift+arrows`, `Shift+click`, `Ctrl+A`), TSV copy/paste with typed property values, and `Delete` clearing a range ([Bases](docs/user/bases.md#selecting-and-copying-cells)).
+- The quick switcher lists unresolved link targets as **not created**, creates them on `Enter`, and creates the typed note name on `Shift+Enter` ([Search and commands](docs/user/search-and-commands.md#finding-a-note-quickly)).
 
 ### Changed
 

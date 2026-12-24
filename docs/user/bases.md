@@ -119,6 +119,20 @@ views:
 - `Reload` rebuilds the rows from the vault, which is useful after an external
   edit or a sync.
 
+## Selecting and copying cells
+
+In a table view, click a cell to place the cursor on it. `Shift+click` or
+`Shift+arrows` extend a rectangular range, `Ctrl+A`/`Cmd+A` selects the group,
+and a plain arrow, plain click, or `Escape` collapses the range. A selection
+stays inside the group its cursor is in.
+
+`Ctrl+C`/`Cmd+C` copies the range as tab-separated text with no header.
+`Ctrl+V`/`Cmd+V` fills the range from a single value or places a block at its
+top-left corner: text from another program is written as strings, while cells
+copied from painit keep their property types. `Delete` or `Backspace` empties
+every editable cell in the range. Name, `file.*`, and formula columns are never
+changed by a paste or Delete.
+
 ## File columns
 
 `file.backlinks` lists the notes that link to each row, resolved through the

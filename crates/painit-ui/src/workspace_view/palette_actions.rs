@@ -67,15 +67,23 @@ impl WorkspaceView {
                 .session
                 .quick_switch_items(query, 40)
                 .into_iter()
-                .filter_map(|item| {
-                    let path = NotePath::parse(item.path.as_str()).ok()?;
-                    let note = NoteId::from_path(&path);
-                    Some(PaletteEntry {
+                .filter_map(|item| match item.kind {
+                    SwitcherKind::Unresolved => Some(PaletteEntry {
                         title: item.label,
-                        detail: item.path,
-                        action: PaletteAction::OpenNote(note),
+                        detail: "not created".to_owned(),
+                        action: PaletteAction::CreateNote(item.path),
                         ranges: item.ranges,
-                    })
+                    }),
+                    SwitcherKind::File | SwitcherKind::Alias => {
+                        let path = NotePath::parse(item.path.as_str()).ok()?;
+                        let note = NoteId::from_path(&path);
+                        Some(PaletteEntry {
+                            title: item.label,
+                            detail: item.path,
+                            action: PaletteAction::OpenNote(note),
+                            ranges: item.ranges,
+                        })
+                    }
                 })
                 .collect(),
             PaletteMode::Commands => {
@@ -146,6 +154,63 @@ impl WorkspaceView {
         }
     }
 
+    /// Creates the note named by the quick switcher query on Shift+Enter.
+    ///
+    /// The typed name is trimmed and gets a `.md` extension when missing. An
+    /// existing note at that path opens instead of failing with a duplicate,
+    /// while the selected row is ignored so a fuzzy match never redirects the
+    /// typed name.
+    pub(super) fn create_palette_note_from_query(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.overlay, Overlay::Palette(PaletteMode::Notes)) {
+            return;
+        }
+        let content = self.palette_input.read(cx).content().to_owned();
+        let Some(target) = switcher_create_target(&content) else {
+            self.status = "Enter a name".to_owned();
+            cx.notify();
+            return;
+        };
+        let path = match switcher_note_path(&target) {
+            Ok(path) => path,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        self.overlay = Overlay::None;
+        self.open_or_create_switcher_note(path, cx);
+    }
+
+    /// Creates or opens the note named by an unresolved quick-switcher row.
+    pub(super) fn create_switcher_note(&mut self, target: &str, cx: &mut Context<Self>) {
+        let Some(target) = switcher_create_target(target) else {
+            self.status = "Enter a name".to_owned();
+            cx.notify();
+            return;
+        };
+        match switcher_note_path(&target) {
+            Ok(path) => self.open_or_create_switcher_note(path, cx),
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+            }
+        }
+    }
+
+    fn open_or_create_switcher_note(&mut self, path: NotePath, cx: &mut Context<Self>) {
+        if self
+            .session
+            .index()
+            .is_some_and(|index| index.contains_path(&path))
+        {
+            let note = NoteId::from_path(&path);
+            self.open_note(note, cx);
+            return;
+        }
+        self.create_note(path, cx);
+    }
+
     pub(super) fn execute_action(&mut self, action: PaletteAction, cx: &mut Context<Self>) {
         // A conflict owns the window. Palette execution clears the overlay
         // before dispatching, so re-check the invariant here rather than relying
@@ -157,6 +222,7 @@ impl WorkspaceView {
         match action {
             PaletteAction::Core(command) => self.execute_core(command, cx),
             PaletteAction::OpenNote(note) => self.open_note(note, cx),
+            PaletteAction::CreateNote(target) => self.create_switcher_note(&target, cx),
             PaletteAction::Plugin { plugin, command } => {
                 let epoch = self.plugin_epoch;
                 let catalog_epoch = self.plugin_catalog_epoch;
@@ -375,4 +441,14 @@ impl WorkspaceView {
             CoreCommand::Editor(command) => self.execute_editor_command(command, cx),
         }
     }
+}
+
+/// Normalizes a quick-switcher typed name to a `.md` note path.
+fn switcher_note_path(target: &str) -> Result<NotePath, String> {
+    let candidate = if has_markdown_extension(target) {
+        target.to_owned()
+    } else {
+        format!("{target}.md")
+    };
+    NotePath::parse(&candidate).map_err(|error| error.to_string())
 }

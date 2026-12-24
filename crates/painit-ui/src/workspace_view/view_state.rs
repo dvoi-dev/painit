@@ -204,6 +204,8 @@ pub(super) struct PaletteEntry {
 pub(super) enum PaletteAction {
     Core(CoreCommand),
     OpenNote(NoteId),
+    /// Create the note named by an unresolved quick-switcher target.
+    CreateNote(String),
     Plugin {
         plugin: PluginId,
         command: CommandId,

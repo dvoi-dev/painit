@@ -598,6 +598,15 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    pub(super) fn palette_create(
+        &mut self,
+        _: &PaletteCreate,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.create_palette_note_from_query(cx);
+    }
+
     pub(super) fn rename_active_note(
         &mut self,
         _: &RenameActiveNote,

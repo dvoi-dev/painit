@@ -14,6 +14,11 @@ default catalog binding is active) is a fuzzy file finder:
 `Enter` opens the highlighted note. `Up` and `Down` move the selection.
 The same ranking is used by link autocomplete while typing `[[`.
 
+When you type a query, unresolved `[[wikilinks]]` in the vault appear as
+**not created** rows; pressing `Enter` on one creates that note and opens it.
+`Shift+Enter` creates a note named by the typed query, adding `.md` when it is
+missing; if that note already exists it opens instead of duplicating it.
+
 ## Full-text search
 
 Open the **Search** pane from the left sidebar. Type a query; results update

@@ -355,6 +355,8 @@ impl WorkspaceView {
             .session
             .quick_switch_items(&query, 12)
             .into_iter()
+            // Composer destinations must be existing notes.
+            .filter(|item| item.kind != SwitcherKind::Unresolved)
             .filter_map(|item| {
                 let path = NotePath::parse(item.path.as_str()).ok()?;
                 let note = NoteId::from_path(&path);

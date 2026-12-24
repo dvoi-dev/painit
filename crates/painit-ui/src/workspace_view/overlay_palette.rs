@@ -236,7 +236,12 @@ impl WorkspaceView {
                     .rounded_b(px(RADIUS_L))
                     .text_size(px(11.0))
                     .text_color(theme.outline)
-                    .child("↑↓ navigate  ·  Enter select  ·  Esc close"),
+                    .child(match mode {
+                        PaletteMode::Commands => "↑↓ navigate  ·  Enter select  ·  Esc close",
+                        PaletteMode::Notes => {
+                            "↑↓ navigate  ·  Enter open  ·  Shift+Enter create  ·  Esc close"
+                        }
+                    }),
             )
             .into_any_element()
     }

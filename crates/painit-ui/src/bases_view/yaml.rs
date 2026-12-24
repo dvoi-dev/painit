@@ -18,27 +18,113 @@ pub(super) fn write_note_property(
         .and_then(|properties| properties.get(property))
         .map(|entry| &entry.value);
     let value = edited_value(current, kind, property, text)?;
-    let updated = match existing {
-        Some(existing) => {
-            let changes = [Change::Set {
-                key: property.to_owned(),
-                value,
-            }];
-            match plan(&source, &existing, &changes) {
-                Some(edits) => apply(&source, &edits),
-                None => source.clone(),
-            }
-        }
-        None => {
-            let newline = newline_of(&source);
-            let entry = properties::render_entry(property, &value, newline);
-            with_new_block(&source, &format!("{entry}{newline}"))
-        }
-    };
+    let updated = set_top_value(&source, property, &value);
     if updated == source {
         return Ok(());
     }
     files.replace(note, updated.as_bytes())
+}
+
+/// Writes several properties of one note in a single read and one replace, so
+/// a paste or a Delete over a row changes that note atomically.
+pub(super) fn write_note_properties(
+    files: &VaultFiles,
+    note: &Path,
+    values: &[(String, SelectionValue)],
+) -> Result<(), String> {
+    if values.is_empty() {
+        return Ok(());
+    }
+    let source = std::fs::read_to_string(note)
+        .map_err(|error| format!("could not read {}: {error}", note.display()))?;
+    let mut updated = source.clone();
+    for (property, value) in values {
+        let value = composer_value(value);
+        updated = set_note_value(&updated, property, &value)?;
+    }
+    if updated == source {
+        return Ok(());
+    }
+    files.replace(note, updated.as_bytes())
+}
+
+fn composer_value(value: &SelectionValue) -> PropertyValue {
+    match value {
+        SelectionValue::Text(text) => PropertyValue::Text(text.clone()),
+        SelectionValue::Number(number) => PropertyValue::Number(*number),
+        SelectionValue::Checkbox(checked) => PropertyValue::Checkbox(*checked),
+        SelectionValue::List(items) => PropertyValue::List(items.clone()),
+        SelectionValue::Empty => PropertyValue::Empty,
+        SelectionValue::Other(text) => PropertyValue::Other(text.clone()),
+    }
+}
+
+fn set_note_value(source: &str, property: &str, value: &PropertyValue) -> Result<String, String> {
+    if property.contains('.') {
+        set_nested_value(source, property, value)
+    } else {
+        Ok(set_top_value(source, property, value))
+    }
+}
+
+fn set_top_value(source: &str, property: &str, value: &PropertyValue) -> String {
+    match note_properties(source) {
+        Some(existing) => {
+            let changes = [Change::Set {
+                key: property.to_owned(),
+                value: value.clone(),
+            }];
+            match plan(source, &existing, &changes) {
+                Some(edits) => apply(source, &edits),
+                None => source.to_owned(),
+            }
+        }
+        None => {
+            let newline = newline_of(source);
+            let entry = properties::render_entry(property, value, newline);
+            with_new_block(source, &format!("{entry}{newline}"))
+        }
+    }
+}
+
+fn set_nested_value(source: &str, property: &str, value: &PropertyValue) -> Result<String, String> {
+    let segments = property_segments(property)?;
+    set_nested_segments(source, &segments, value)
+}
+
+fn property_segments(property: &str) -> Result<Vec<String>, String> {
+    let segments: Vec<String> = property
+        .split('.')
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if segments.is_empty() {
+        return Err(format!("{property} is not a property path"));
+    }
+    Ok(segments)
+}
+
+fn set_nested_segments(
+    source: &str,
+    segments: &[String],
+    value: &PropertyValue,
+) -> Result<String, String> {
+    let scalar = nested_scalar(value);
+    match note_properties(source) {
+        Some(existing) => {
+            let yaml = &source[existing.yaml.clone()];
+            let yaml = replace_nested_block(yaml, segments, &scalar)?;
+            let mut out = String::with_capacity(source.len() + yaml.len());
+            out.push_str(&source[..existing.yaml.start]);
+            out.push_str(&yaml);
+            out.push_str(&source[existing.yaml.end..]);
+            Ok(out)
+        }
+        None => {
+            let block = nested_block(segments, &scalar, 0).replace('\n', newline_of(source));
+            Ok(with_new_block(source, &block))
+        }
+    }
 }
 
 /// One parsed key line of a YAML mapping block.
@@ -302,32 +388,16 @@ fn write_nested_property(
 ) -> Result<(), String> {
     let source = std::fs::read_to_string(note)
         .map_err(|error| format!("could not read {}: {error}", note.display()))?;
-    let segments: Vec<String> = property
-        .split('.')
-        .filter(|part| !part.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if segments.is_empty() {
-        return Err(format!("{property} is not a property path"));
-    }
-    let updated = match note_properties(&source) {
+    let segments = property_segments(property)?;
+    let value = match note_properties(&source) {
         Some(existing) => {
             let yaml = &source[existing.yaml.clone()];
             let current = nested_value(yaml, &segments);
-            let scalar = nested_scalar(&edited_value(current.as_ref(), kind, property, text)?);
-            let yaml = replace_nested_block(yaml, &segments, &scalar)?;
-            let mut out = String::with_capacity(source.len() + yaml.len());
-            out.push_str(&source[..existing.yaml.start]);
-            out.push_str(&yaml);
-            out.push_str(&source[existing.yaml.end..]);
-            out
+            edited_value(current.as_ref(), kind, property, text)?
         }
-        None => {
-            let scalar = nested_scalar(&edited_value(None, kind, property, text)?);
-            let block = nested_block(&segments, &scalar, 0).replace('\n', newline_of(&source));
-            with_new_block(&source, &block)
-        }
+        None => edited_value(None, kind, property, text)?,
     };
+    let updated = set_nested_segments(&source, &segments, &value)?;
     if updated == source {
         return Ok(());
     }

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use painit_core::index::BACKLINK_SNIPPET_CHARS;
-use painit_core::{CaseSensitivity, IndexedNote, MatchField, VaultIndex};
+use painit_core::{CaseSensitivity, IndexedNote, MatchField, SwitcherKind, VaultIndex};
 use rayon::prelude::*;
 
 use super::{
@@ -58,6 +58,7 @@ impl Session {
         let mut seen = BTreeSet::new();
         self.quick_switch_items(query, limit)
             .into_iter()
+            .filter(|item| item.kind != SwitcherKind::Unresolved)
             .filter_map(|item| {
                 let path = NotePath::parse(item.path.as_str()).ok()?;
                 let note = NoteId::from_path(&path);
@@ -69,9 +70,10 @@ impl Session {
     /// Returns ordered quick-switcher rows for `query`.
     ///
     /// File names and frontmatter aliases are ranked by
-    /// [`painit_core::rank_switcher`]; an empty query lists the notes open in
-    /// the workspace first. Each row carries the byte ranges to highlight in its
-    /// label.
+    /// [`painit_core::rank_switcher`], alongside unresolved link targets that
+    /// no note resolves to (listed only for non-empty queries); an empty query
+    /// lists the notes open in the workspace first. Each row carries the byte
+    /// ranges to highlight in its label.
     #[must_use]
     pub fn quick_switch_items(&self, query: &str, limit: usize) -> Vec<SwitcherItem> {
         let open: Vec<NoteId> = self
@@ -98,7 +100,7 @@ impl Session {
         };
         // Excluded files come last, so they stay reachable without being in
         // the way.
-        let (hidden, listed): (Vec<_>, Vec<_>) = context
+        let (hidden, mut listed): (Vec<_>, Vec<_>) = context
             .index
             .notes()
             .flat_map(|note| {
@@ -113,6 +115,21 @@ impl Session {
                 rows
             })
             .partition(|candidate| self.is_excluded(&candidate.path));
+        if !query.trim().is_empty() {
+            let mut seen_targets = BTreeSet::new();
+            for note in context.index.notes() {
+                let Ok(links) = context.index.unresolved_links(note.id()) else {
+                    continue;
+                };
+                for link in links {
+                    let target = link.target.trim();
+                    if target.is_empty() || !seen_targets.insert(unresolved_target_key(target)) {
+                        continue;
+                    }
+                    listed.push(SwitcherCandidate::unresolved(target));
+                }
+            }
+        }
         let mut seen = BTreeSet::new();
         let mut recent: Vec<String> = open
             .iter()
@@ -499,4 +516,18 @@ fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
 
 fn normalize_tag(tag: &str) -> String {
     tag.trim().trim_start_matches('#').to_lowercase()
+}
+
+/// Returns the case-insensitive key used to dedupe unresolved link targets.
+///
+/// Mirrors the index's name normalization: trimmed, `/` separators, no leading
+/// `./` or `/`, lowercased, and without a trailing `.md`.
+fn unresolved_target_key(target: &str) -> String {
+    let normalized = target.trim().trim_start_matches("./").replace('\\', "/");
+    let lowered = normalized.trim_start_matches('/').to_lowercase();
+    lowered
+        .strip_suffix(".md")
+        .unwrap_or(&lowered)
+        .trim()
+        .to_owned()
 }

@@ -20,14 +20,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ObjectFit,
-    Render, SharedString, Subscription, Window, div, img, prelude::*, px,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    KeyDownEvent, Modifiers, ObjectFit, Render, SharedString, Subscription, Window, div, img,
+    prelude::*, px,
 };
 use indexmap::IndexMap;
 
 use painit_core::bases::{
-    Base, CardsLayout, CellKind, Column, ColumnSource, DateValue, Env, FileData, ImageFit,
-    KanbanLayout, Layout, LinkValue, ListLayout, Markers, Row, Table, Value, build,
+    Base, Bounds, CardsLayout, CellAt, CellKind, CellRange, CellWrite, Column, ColumnSource,
+    CopiedCell, DateValue, Env, FileData, ImageFit, KanbanLayout, Layout, LinkValue, ListLayout,
+    Markers, PasteTarget, PropertyValue as SelectionValue, Row, Selection, Table, Value, build,
+    by_row, copied_value, copy_text, delete_plan, encode_tsv, parse_text, paste_plan, text_cells,
 };
 use painit_core::composer::properties::{
     self as properties, Change, Value as PropertyValue, apply, note_properties, plan,
@@ -47,7 +50,7 @@ mod yaml;
 use crate::vault_files::VaultFiles;
 use scan::{build_table, load_base, resolve_path};
 use table::{cell_display, column_editable, global_row, list_marker, row_body_cells, row_title};
-use yaml::write_note_property;
+use yaml::{write_note_properties, write_note_property};
 
 /// Vault files larger than this are skipped: a Bases view is a note index, not
 /// a binary attachment browser.
@@ -143,6 +146,12 @@ pub struct BasesView {
     _editor_subscription: Subscription,
     editing: Option<EditTarget>,
     focus: FocusHandle,
+    /// The table's cursor and range, in row ordinals and column indexes.
+    selection: Selection,
+    /// The last range copied from this table, with its property types.
+    last_copy: Option<table::CopiedGrid>,
+    /// Whether the next table load resets the selection to the first cell.
+    reset_selection: bool,
 }
 
 impl EventEmitter<BasesEvent> for BasesView {}
@@ -217,6 +226,9 @@ impl BasesView {
             _editor_subscription: editor_subscription,
             editing: None,
             focus: cx.focus_handle(),
+            selection: Selection::at((0, 0)),
+            last_copy: None,
+            reset_selection: true,
         };
         view.rebuild_table(cx);
         view
@@ -265,6 +277,7 @@ impl BasesView {
         if self.view_ix >= self.base.views.len() {
             self.view_ix = 0;
         }
+        self.reset_selection = true;
         self.rebuild_table(cx);
         self.layout = self
             .base
@@ -293,6 +306,7 @@ impl BasesView {
                 }
                 this.table = table;
                 this.loading = false;
+                this.sync_selection();
                 this.follow_edited_cell();
                 cx.notify();
             });
@@ -320,6 +334,7 @@ impl BasesView {
     fn select_view(&mut self, index: usize, cx: &mut Context<Self>) {
         self.view_ix = index;
         self.table = None;
+        self.reset_selection = true;
         self.rebuild_table(cx);
         self.layout = self
             .base
@@ -328,6 +343,243 @@ impl BasesView {
             .map_or_else(Layout::default, Layout::of);
         self.editing = None;
         cx.notify();
+    }
+
+    fn sync_selection(&mut self) {
+        let Some(table) = self.table.as_ref() else {
+            self.selection = Selection::at((0, 0));
+            return;
+        };
+        if std::mem::take(&mut self.reset_selection) {
+            self.selection = Selection::at((0, 0));
+        }
+        table::clamp_selection(&mut self.selection, table);
+    }
+
+    fn table_layout_active(&self) -> bool {
+        matches!(&self.layout, Layout::Table(_) | Layout::Unknown(_))
+    }
+
+    fn select_cell(&mut self, row: usize, col: usize) {
+        let Some(table) = self.table.as_ref() else {
+            return;
+        };
+        if table.rows.is_empty() || table.columns.is_empty() {
+            return;
+        }
+        let row = row.min(table.rows.len() - 1);
+        let col = col.min(table.columns.len() - 1);
+        self.selection = Selection::at((row, col));
+    }
+
+    fn extend_selection_to(&mut self, row: usize, col: usize) {
+        let Some(table) = self.table.as_ref() else {
+            return;
+        };
+        if table.rows.is_empty() || table.columns.is_empty() {
+            return;
+        }
+        let cursor = self.selection.cursor;
+        let bounds = table::table_bounds(table, cursor.0.min(table.rows.len() - 1));
+        let target = (
+            row.min(table.rows.len() - 1),
+            col.min(table.columns.len() - 1),
+        );
+        self.selection.extend_to(target, bounds);
+    }
+
+    fn click_cell(&mut self, row: usize, col: usize, shift: bool) {
+        if shift {
+            self.extend_selection_to(row, col);
+        } else {
+            self.select_cell(row, col);
+        }
+    }
+
+    fn move_selection(&mut self, d_row: i32, d_col: i32, extend: bool) {
+        let Some(table) = self.table.as_ref() else {
+            return;
+        };
+        if table.rows.is_empty() || table.columns.is_empty() {
+            return;
+        }
+        let row = self.selection.cursor.0.min(table.rows.len() - 1);
+        let bounds = table::table_bounds(table, row);
+        if extend {
+            self.selection.extend(d_row, d_col, bounds);
+        } else {
+            table::move_cursor(&mut self.selection, d_row, d_col, bounds);
+        }
+    }
+
+    fn select_all_cells(&mut self) {
+        let Some(table) = self.table.as_ref() else {
+            return;
+        };
+        if table.rows.is_empty() || table.columns.is_empty() {
+            return;
+        }
+        let row = self.selection.cursor.0.min(table.rows.len() - 1);
+        let bounds = table::table_bounds(table, row);
+        self.selection.select_all(bounds);
+    }
+
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(table) = self.table.as_ref() else {
+            return;
+        };
+        if table.rows.is_empty() || table.columns.is_empty() {
+            return;
+        }
+        let copy = table::copy_grid(table, self.selection.range());
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.text.clone()));
+        self.last_copy = Some(copy);
+        cx.notify();
+    }
+
+    fn paste_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        self.paste_text(&text, cx);
+    }
+
+    fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some(table) = self.table.as_ref() else {
+            return;
+        };
+        if table.rows.is_empty() || table.columns.is_empty() {
+            return;
+        }
+        let range = self.selection.range();
+        let target = if self.selection.has_range() {
+            PasteTarget::Range
+        } else {
+            PasteTarget::SingleCell
+        };
+        let own = self
+            .last_copy
+            .as_ref()
+            .filter(|copy| copy.text == text)
+            .map(|copy| copy.cells.clone());
+        let cells = match own {
+            Some(cells) => cells,
+            None => {
+                self.last_copy = None;
+                text_cells(parse_text(text, target))
+            }
+        };
+        let bounds = table::table_bounds(table, range.top.min(table.rows.len() - 1));
+        let (writes, covered) = paste_plan(range, &cells, bounds, &|column| {
+            column_editable(table, column)
+        });
+        let rows = table::plan_row_writes(table, &writes);
+        let wrote = self.write_row_writes(rows);
+        self.selection.cover(covered);
+        if wrote {
+            self.rebuild_table(cx);
+            cx.emit(BasesEvent::Dirty(false));
+        }
+        cx.notify();
+    }
+
+    fn delete_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(table) = self.table.as_ref() else {
+            return;
+        };
+        if table.rows.is_empty() || table.columns.is_empty() {
+            return;
+        }
+        let writes = delete_plan(self.selection.range(), &|column| {
+            column_editable(table, column)
+        });
+        let rows = table::plan_row_writes(table, &writes);
+        let wrote = self.write_row_writes(rows);
+        if wrote {
+            self.rebuild_table(cx);
+            cx.emit(BasesEvent::Dirty(false));
+        }
+        cx.notify();
+    }
+
+    fn write_row_writes(&mut self, rows: Vec<table::RowWrites>) -> bool {
+        if rows.is_empty() {
+            return false;
+        }
+        let mut errors = Vec::new();
+        for row in rows {
+            let note = self.files.root().join(&row.note_path);
+            if let Err(error) = write_note_properties(&self.files, &note, &row.values) {
+                errors.push(error);
+            }
+        }
+        if errors.is_empty() {
+            self.notice = None;
+        } else {
+            self.notice = Some(errors.join("; "));
+        }
+        self.editing = None;
+        true
+    }
+
+    fn on_table_key(&mut self, key: &str, modifiers: Modifiers, cx: &mut Context<Self>) -> bool {
+        if !self.table_layout_active() {
+            return false;
+        }
+        let shift = modifiers.shift;
+        let command = (modifiers.control || modifiers.platform) && !modifiers.alt;
+        match key {
+            "escape" => {
+                if self.editing.take().is_some() {
+                    cx.notify();
+                    return true;
+                }
+                if self.selection.has_range() {
+                    self.selection.collapse();
+                    cx.notify();
+                    return true;
+                }
+                false
+            }
+            "a" if command && !shift => {
+                self.select_all_cells();
+                cx.notify();
+                true
+            }
+            "c" if command && !shift => {
+                self.copy_selection(cx);
+                true
+            }
+            "v" if command && !shift => {
+                self.paste_selection(cx);
+                true
+            }
+            "delete" | "backspace" if !command && !modifiers.alt => {
+                self.delete_selection(cx);
+                true
+            }
+            "left" | "right" | "up" | "down" if !command && !modifiers.alt => {
+                let (d_row, d_col) = match key {
+                    "left" => (0, -1),
+                    "right" => (0, 1),
+                    "up" => (-1, 0),
+                    _ => (1, 0),
+                };
+                self.move_selection(d_row, d_col, shift);
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() && event.keystroke.key != "escape" {
+            return;
+        }
+        if self.on_table_key(&event.keystroke.key, event.keystroke.modifiers, cx) {
+            cx.stop_propagation();
+        }
     }
 
     fn begin_edit(&mut self, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -527,6 +779,9 @@ impl BasesView {
                 .map(|column| matches!(column.source, ColumnSource::Property(_)))
                 .collect()
         });
+        let has_range = self.selection.has_range();
+        let selected = self.selection.range();
+        let cursor = self.selection.cursor;
         let mut cells = Vec::new();
         for col in 0..editable.len() {
             let Some(cell) = row.cells.get(col) else {
@@ -553,6 +808,12 @@ impl BasesView {
                 } else {
                     theme.foreground
                 });
+            if has_range && selected.contains((row_ix, col)) {
+                element = element.bg(theme.selection);
+            }
+            if cursor == (row_ix, col) {
+                element = element.border_1().border_color(theme.accent);
+            }
             if editing {
                 element = element.child(self.editor.clone());
             } else if cell.kind == CellKind::Checkbox {
@@ -579,18 +840,34 @@ impl BasesView {
             } else {
                 element = element.child(cell.text.clone());
             }
-            if editable.get(col).copied() == Some(true) && !editing {
+            if !editing {
                 let kind = cell.kind;
-                element = element
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if kind == CellKind::Checkbox {
-                            this.toggle_checkbox(row_ix, col, cx);
-                        } else {
-                            this.begin_edit(row_ix, col, window, cx);
+                let editable_cell = editable.get(col).copied() == Some(true);
+                element = element.cursor_pointer().on_click(cx.listener(
+                    move |this, event: &gpui::ClickEvent, window, cx| {
+                        let shift = event.modifiers().shift;
+                        this.click_cell(row_ix, col, shift);
+                        if shift {
+                            window.focus(&this.focus, cx);
+                            cx.notify();
+                            return;
                         }
-                    }));
+                        if editable_cell {
+                            if kind == CellKind::Checkbox {
+                                window.focus(&this.focus, cx);
+                                this.toggle_checkbox(row_ix, col, cx);
+                            } else {
+                                this.begin_edit(row_ix, col, window, cx);
+                            }
+                        } else {
+                            window.focus(&this.focus, cx);
+                            cx.notify();
+                        }
+                    },
+                ));
+                if editable_cell {
+                    element = element.hover(|style| style.bg(theme.hover));
+                }
             }
             cells.push(element.into_any_element());
         }
@@ -1199,6 +1476,7 @@ impl Render for BasesView {
         div()
             .key_context("BasesView")
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
             .flex()
             .flex_col()
             .size_full()
@@ -1222,12 +1500,18 @@ impl Render for BasesView {
 #[cfg(test)]
 mod tests {
     use super::scan::{bases_value, parent_folder, relative};
-    use super::table::{row_body_cells, row_title};
+    use super::table::{
+        clamp_selection, copy_grid, move_cursor, row_body_cells, row_title, table_bounds,
+    };
     use super::yaml::{
         edited_value, nested_value, property_value, replace_nested_block, with_new_block,
+        write_note_properties,
     };
-    use painit_core::bases::{CellKind, Row};
-    use painit_core::composer::properties::Value;
+    use painit_core::bases::{
+        Bounds, CellKind, CellRange, Column, ColumnSource, Group, PropertyValue as SelectionValue,
+        Row, Selection, Table, Value as BasesValue,
+    };
+    use painit_core::composer::properties::{Value, note_properties};
     use painit_core::frontmatter::MetadataValue;
     use std::path::Path;
 
@@ -1408,5 +1692,499 @@ mod tests {
         assert_eq!(std::fs::read_to_string(root.join("b.md")).unwrap(), moved);
         assert!(drop_first("folder.base", "other").is_some());
         assert_eq!(std::fs::read_to_string(root.join("b.md")).unwrap(), moved);
+    }
+
+    fn column(source: ColumnSource) -> Column {
+        Column {
+            id: "col".to_owned(),
+            display: "col".to_owned(),
+            source,
+        }
+    }
+
+    fn row(path: &str, cells: Vec<painit_core::bases::Cell>) -> Row {
+        Row {
+            file: std::sync::Arc::new(painit_core::bases::FileData {
+                path: path.to_owned(),
+                name: path.to_owned(),
+                ..painit_core::bases::FileData::default()
+            }),
+            cells,
+            image: None,
+        }
+    }
+
+    fn value_cell(value: BasesValue, kind: CellKind, text: &str) -> painit_core::bases::Cell {
+        painit_core::bases::Cell {
+            value,
+            error: None,
+            kind,
+            text: text.to_owned(),
+        }
+    }
+
+    fn grouped_table() -> Table {
+        let columns = vec![
+            column(ColumnSource::Property("status".to_owned())),
+            column(ColumnSource::Property("score".to_owned())),
+        ];
+        let rows: Vec<Row> = ["a.md", "b.md", "c.md", "d.md"]
+            .iter()
+            .map(|path| row(path, vec![cell("x"), cell("1")]))
+            .collect();
+        let groups = vec![
+            Group {
+                key: Some("todo".to_owned()),
+                rows: rows[0..2].to_vec(),
+            },
+            Group {
+                key: Some("done".to_owned()),
+                rows: rows[2..4].to_vec(),
+            },
+        ];
+        Table {
+            columns,
+            rows,
+            groups,
+            all_groups: Vec::new(),
+            limited: false,
+            unknown_kind: None,
+        }
+    }
+
+    fn typed_table() -> Table {
+        let columns = vec![
+            column(ColumnSource::File("name".to_owned())),
+            column(ColumnSource::Property("status".to_owned())),
+            column(ColumnSource::Property("score".to_owned())),
+            column(ColumnSource::Property("done".to_owned())),
+        ];
+        let rows = vec![
+            row(
+                "a.md",
+                vec![
+                    value_cell(BasesValue::Str("a.md".to_owned()), CellKind::Text, "a.md"),
+                    cell("todo"),
+                    value_cell(BasesValue::Number(1.5), CellKind::Number, "1.5"),
+                    value_cell(BasesValue::Bool(true), CellKind::Checkbox, ""),
+                ],
+            ),
+            row(
+                "b.md",
+                vec![
+                    value_cell(BasesValue::Str("b.md".to_owned()), CellKind::Text, "b.md"),
+                    cell("doing"),
+                    value_cell(BasesValue::Number(2.0), CellKind::Number, "2"),
+                    value_cell(BasesValue::Bool(false), CellKind::Checkbox, ""),
+                ],
+            ),
+        ];
+        Table {
+            columns,
+            rows,
+            groups: Vec::new(),
+            all_groups: Vec::new(),
+            limited: false,
+            unknown_kind: None,
+        }
+    }
+
+    #[test]
+    fn a_selection_stays_inside_its_group_and_shrinks_with_the_table() {
+        let table = grouped_table();
+        assert_eq!(
+            table_bounds(&table, 0),
+            Bounds {
+                first_row: 0,
+                last_row: 1,
+                columns: 2
+            }
+        );
+        assert_eq!(
+            table_bounds(&table, 3),
+            Bounds {
+                first_row: 2,
+                last_row: 3,
+                columns: 2
+            }
+        );
+        let mut shifted = Selection::at((3, 1));
+        shifted.extend_to((0, 0), table_bounds(&table, 3));
+        assert_eq!(shifted.corner, Some((2, 0)));
+
+        let mut all = Selection::at((3, 1));
+        all.select_all(Bounds {
+            first_row: 0,
+            last_row: 3,
+            columns: 2,
+        });
+        clamp_selection(&mut all, &table);
+        assert_eq!(all.cursor, (3, 1));
+        assert_eq!(
+            all.range(),
+            CellRange {
+                top: 2,
+                bottom: 3,
+                start: 0,
+                end: 1
+            }
+        );
+
+        let shrunk = Table {
+            columns: vec![column(ColumnSource::Property("status".to_owned()))],
+            rows: vec![row("a.md", vec![cell("x")])],
+            groups: Vec::new(),
+            all_groups: Vec::new(),
+            limited: false,
+            unknown_kind: None,
+        };
+        clamp_selection(&mut all, &shrunk);
+        assert_eq!(all.cursor, (0, 0));
+        assert_eq!(
+            all.range(),
+            CellRange {
+                top: 0,
+                bottom: 0,
+                start: 0,
+                end: 0
+            }
+        );
+
+        let mut outside = Selection::at((9, 9));
+        outside.extend_to(
+            (8, 8),
+            Bounds {
+                first_row: 0,
+                last_row: 1,
+                columns: 2,
+            },
+        );
+        clamp_selection(&mut outside, &table);
+        assert_eq!(outside.cursor, (3, 1));
+        assert_eq!(outside.corner, Some((2, 1)));
+    }
+
+    #[test]
+    fn a_plain_arrow_collapses_the_range_and_moves_the_cursor() {
+        let bounds = Bounds {
+            first_row: 0,
+            last_row: 1,
+            columns: 2,
+        };
+        let mut selection = Selection::at((0, 0));
+        selection.extend(1, 1, bounds);
+        assert!(selection.has_range());
+        move_cursor(&mut selection, 1, 0, bounds);
+        assert_eq!(selection.cursor, (1, 1));
+        assert!(!selection.has_range());
+        assert_eq!(selection.range(), CellRange::of((1, 1), (1, 1)));
+    }
+
+    #[test]
+    fn copy_turns_a_range_into_tsv_and_keeps_property_types() {
+        let copied = copy_grid(
+            &typed_table(),
+            CellRange {
+                top: 0,
+                bottom: 1,
+                start: 0,
+                end: 3,
+            },
+        );
+        assert_eq!(copied.text, "a.md\ttodo\t1.5\ttrue\nb.md\tdoing\t2\tfalse");
+        assert_eq!(
+            copied.cells,
+            vec![
+                vec![
+                    None,
+                    Some(SelectionValue::Text("todo".to_owned())),
+                    Some(SelectionValue::Number(1.5)),
+                    Some(SelectionValue::Checkbox(true)),
+                ],
+                vec![
+                    None,
+                    Some(SelectionValue::Text("doing".to_owned())),
+                    Some(SelectionValue::Number(2.0)),
+                    Some(SelectionValue::Checkbox(false)),
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_row_batch_writes_every_property_and_keeps_comments() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let note = root.join("note.md");
+        std::fs::write(
+            &note,
+            "---\n# keep this\nstatus: todo\nmeta:\n  count: 1\n---\nbody\n",
+        )
+        .unwrap();
+        let files = crate::session::test_support::files_in(root);
+        let values = vec![
+            ("status".to_owned(), SelectionValue::Text("true".to_owned())),
+            ("score".to_owned(), SelectionValue::Number(2.5)),
+            ("flag".to_owned(), SelectionValue::Checkbox(true)),
+            ("empty".to_owned(), SelectionValue::Empty),
+            ("meta.count".to_owned(), SelectionValue::Number(3.0)),
+        ];
+        write_note_properties(&files, &note, &values).unwrap();
+        let text = std::fs::read_to_string(&note).unwrap();
+        assert!(text.contains("# keep this\nstatus: \"true\"\n"), "{text}");
+        let properties = note_properties(&text).unwrap();
+        assert_eq!(properties.get("score").unwrap().value, Value::Number(2.5));
+        assert_eq!(properties.get("flag").unwrap().value, Value::Checkbox(true));
+        assert_eq!(properties.get("empty").unwrap().value, Value::Empty);
+        assert!(text.contains("meta:\n  count: 3\n"), "{text}");
+        assert!(text.ends_with("---\nbody\n"), "{text}");
+    }
+
+    const TABLE_BASE: &str = "filters:\n  and:\n    - 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: T\n    order: [file.name, status, score, done]\n";
+
+    fn table_view(
+        cx: &mut gpui::TestAppContext,
+    ) -> (tempfile::TempDir, gpui::Entity<super::BasesView>) {
+        use gpui::AppContext as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::write(
+            root.join("a.md"),
+            "---\nstatus: todo\nscore: 1.5\ndone: true\n---\nbody a\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("b.md"),
+            "---\nstatus: doing\nscore: 2\ndone: false\n---\nbody b\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("t.base"), TABLE_BASE).unwrap();
+        let files = crate::session::test_support::files_in(root);
+        let view = cx.new(|cx| super::BasesView::new(cx, "t.base".into(), files));
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| view.table.is_some()));
+        (directory, view)
+    }
+
+    #[gpui::test]
+    fn keyboard_selects_copies_and_collapses_a_range(cx: &mut gpui::TestAppContext) {
+        let (_directory, view) = table_view(cx);
+        let shift = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let control = gpui::Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        view.update(cx, |view, cx| {
+            assert_eq!(view.selection.cursor, (0, 0));
+            assert!(view.on_table_key("down", shift, cx));
+            assert!(view.on_table_key("right", shift, cx));
+        });
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.selection.cursor, (1, 1));
+            assert_eq!(
+                view.selection.range(),
+                CellRange {
+                    top: 0,
+                    bottom: 1,
+                    start: 0,
+                    end: 1
+                }
+            );
+        });
+        view.update(cx, |view, cx| assert!(view.on_table_key("c", control, cx)));
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("a.md\ttodo\nb.md\tdoing")
+        );
+        view.update(cx, |view, cx| {
+            assert!(view.on_table_key("down", gpui::Modifiers::default(), cx));
+            assert!(!view.selection.has_range());
+            assert_eq!(view.selection.cursor, (1, 1));
+            assert!(view.on_table_key("a", control, cx));
+            assert_eq!(
+                view.selection.range(),
+                CellRange {
+                    top: 0,
+                    bottom: 1,
+                    start: 0,
+                    end: 3
+                }
+            );
+            assert!(view.on_table_key("escape", gpui::Modifiers::default(), cx));
+            assert!(!view.selection.has_range());
+            assert_eq!(view.selection.cursor, (1, 1));
+        });
+    }
+
+    #[gpui::test]
+    fn an_external_paste_writes_strings_over_the_selected_block(cx: &mut gpui::TestAppContext) {
+        let (directory, view) = table_view(cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+            "true\t1.5\nabc\t12,5".to_owned(),
+        ));
+        let control = gpui::Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        view.update(cx, |view, cx| {
+            view.click_cell(0, 1, false);
+            view.click_cell(0, 2, true);
+            assert!(view.on_table_key("v", control, cx));
+        });
+        cx.run_until_parked();
+        let a = note_properties(&std::fs::read_to_string(directory.path().join("a.md")).unwrap())
+            .unwrap();
+        let b = note_properties(&std::fs::read_to_string(directory.path().join("b.md")).unwrap())
+            .unwrap();
+        assert_eq!(
+            a.get("status").unwrap().value,
+            Value::Text("true".to_owned())
+        );
+        assert_eq!(a.get("score").unwrap().value, Value::Text("1.5".to_owned()));
+        assert_eq!(
+            b.get("status").unwrap().value,
+            Value::Text("abc".to_owned())
+        );
+        assert_eq!(
+            b.get("score").unwrap().value,
+            Value::Text("12,5".to_owned())
+        );
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.selection.range(),
+                CellRange {
+                    top: 0,
+                    bottom: 1,
+                    start: 1,
+                    end: 2
+                }
+            );
+            assert!(view.selection.has_range());
+        });
+    }
+
+    #[gpui::test]
+    fn pasting_the_tables_own_copy_keeps_property_types(cx: &mut gpui::TestAppContext) {
+        let (directory, view) = table_view(cx);
+        let control = gpui::Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        view.update(cx, |view, cx| {
+            view.click_cell(0, 2, false);
+            view.click_cell(1, 3, true);
+            assert!(view.on_table_key("c", control, cx));
+        });
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("1.5\ttrue\n2\tfalse")
+        );
+        view.update(cx, |view, cx| {
+            view.click_cell(0, 1, false);
+            view.click_cell(1, 2, true);
+            assert!(view.on_table_key("v", control, cx));
+        });
+        cx.run_until_parked();
+        let a = note_properties(&std::fs::read_to_string(directory.path().join("a.md")).unwrap())
+            .unwrap();
+        let b = note_properties(&std::fs::read_to_string(directory.path().join("b.md")).unwrap())
+            .unwrap();
+        assert_eq!(a.get("status").unwrap().value, Value::Number(1.5));
+        assert_eq!(a.get("score").unwrap().value, Value::Checkbox(true));
+        assert_eq!(b.get("status").unwrap().value, Value::Number(2.0));
+        assert_eq!(b.get("score").unwrap().value, Value::Checkbox(false));
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.selection.range(),
+                CellRange {
+                    top: 0,
+                    bottom: 1,
+                    start: 1,
+                    end: 2
+                }
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn delete_clears_only_editable_cells_and_keeps_the_range(cx: &mut gpui::TestAppContext) {
+        let (directory, view) = table_view(cx);
+        let control = gpui::Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        view.update(cx, |view, cx| {
+            assert!(view.on_table_key("a", control, cx));
+            assert_eq!(
+                view.selection.range(),
+                CellRange {
+                    top: 0,
+                    bottom: 1,
+                    start: 0,
+                    end: 3
+                }
+            );
+            assert!(view.on_table_key("delete", gpui::Modifiers::default(), cx));
+        });
+        cx.run_until_parked();
+        for (name, body) in [("a.md", "body a\n"), ("b.md", "body b\n")] {
+            let text = std::fs::read_to_string(directory.path().join(name)).unwrap();
+            let properties = note_properties(&text).unwrap();
+            for key in ["status", "score", "done"] {
+                assert_eq!(
+                    properties.get(key).unwrap().value,
+                    Value::Empty,
+                    "{name} {key}"
+                );
+            }
+            assert!(text.ends_with(body), "{text}");
+        }
+        view.read_with(cx, |view, _| {
+            let table = view.table.as_ref().unwrap();
+            assert_eq!(table.rows.len(), 2);
+            assert_eq!(table.columns.len(), 4);
+            assert_eq!(
+                view.selection.range(),
+                CellRange {
+                    top: 0,
+                    bottom: 1,
+                    start: 0,
+                    end: 3
+                }
+            );
+            assert!(view.selection.has_range());
+        });
+    }
+
+    #[gpui::test]
+    fn clicks_select_read_only_cells_and_shift_click_extends(cx: &mut gpui::TestAppContext) {
+        let (_directory, view) = table_view(cx);
+        view.update(cx, |view, _| {
+            view.click_cell(0, 0, false);
+            assert_eq!(view.selection.cursor, (0, 0));
+            assert!(!view.selection.has_range());
+            view.click_cell(1, 1, true);
+            assert_eq!(view.selection.cursor, (0, 0));
+            assert_eq!(
+                view.selection.range(),
+                CellRange {
+                    top: 0,
+                    bottom: 1,
+                    start: 0,
+                    end: 1
+                }
+            );
+            view.click_cell(0, 2, false);
+            assert_eq!(view.selection.cursor, (0, 2));
+            assert!(!view.selection.has_range());
+        });
     }
 }

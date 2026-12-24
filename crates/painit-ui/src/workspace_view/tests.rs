@@ -2245,6 +2245,157 @@ fn extracting_creates_the_typed_note_instead_of_a_fuzzy_match(cx: &mut gpui::Tes
 }
 
 #[gpui::test]
+fn quick_switch_ui_lists_unresolved_targets_as_not_created(cx: &mut gpui::TestAppContext) {
+    let (_memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n\n[[New Note]]\n")]);
+    view.read_with(cx, |view, _| {
+        let entries = view.build_palette_entries(PaletteMode::Notes, "new");
+        assert_eq!(entries.len(), 1);
+        let entry = entries.first().expect("unresolved entry");
+        assert_eq!(entry.title, "New Note");
+        assert_eq!(entry.detail, "not created");
+        assert_eq!(
+            entry.action,
+            PaletteAction::CreateNote("New Note".to_owned())
+        );
+        assert!(!entry.ranges.is_empty(), "fuzzy highlight ranges kept");
+    });
+}
+
+#[gpui::test]
+fn quick_switch_enter_creates_unresolved_target(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n\n[[New Note]]\n")]);
+    view.update(cx, |view, cx| {
+        view.open_palette(PaletteMode::Notes, cx);
+        view.palette_input
+            .update(cx, |input, cx| input.set_content("new", cx));
+        view.on_palette_event(
+            &crate::text_area::TextAreaEvent::Submitted {
+                content: "new".to_owned(),
+            },
+            cx,
+        );
+        assert!(matches!(view.overlay, Overlay::None));
+        assert_eq!(view.status, "Created New Note.md");
+    });
+    assert_eq!(memory.note("New Note.md").as_deref(), Some("# New Note\n"));
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.session.active_note().map(NoteId::as_str),
+            Some("New Note.md")
+        );
+    });
+}
+
+#[gpui::test]
+fn quick_switch_shift_enter_creates_the_typed_name(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace_with(
+        cx,
+        &[
+            ("Existing.md", "# Existing\n"),
+            ("Source.md", "[[Missing]]\n"),
+        ],
+    );
+    view.update(cx, |view, cx| {
+        view.open_palette(PaletteMode::Notes, cx);
+        view.palette_input
+            .update(cx, |input, cx| input.set_content("Ex", cx));
+        let entries = view.ensure_palette_entries(cx).to_vec();
+        assert_eq!(
+            entries.first().map(|entry| entry.action.clone()),
+            Some(PaletteAction::OpenNote(
+                NoteId::new("Existing.md").expect("note id")
+            ))
+        );
+        view.create_palette_note_from_query(cx);
+        assert!(matches!(view.overlay, Overlay::None));
+        assert_eq!(view.status, "Created Ex.md");
+    });
+    assert!(memory.note("Ex.md").is_some());
+    assert_eq!(memory.note("Existing.md").as_deref(), Some("# Existing\n"));
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.session.active_note().map(NoteId::as_str),
+            Some("Ex.md")
+        );
+    });
+}
+
+#[gpui::test]
+fn quick_switch_shift_enter_opens_existing_or_keeps_md_extension(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace_with(cx, &[("Existing.md", "# Existing\n")]);
+    view.update(cx, |view, cx| {
+        view.open_palette(PaletteMode::Notes, cx);
+        view.palette_input
+            .update(cx, |input, cx| input.set_content("  Existing  ", cx));
+        view.create_palette_note_from_query(cx);
+        assert!(matches!(view.overlay, Overlay::None));
+        assert_eq!(view.status, "Note opened");
+
+        view.open_palette(PaletteMode::Notes, cx);
+        view.palette_input
+            .update(cx, |input, cx| input.set_content("Draft.md", cx));
+        view.create_palette_note_from_query(cx);
+        assert_eq!(view.status, "Created Draft.md");
+    });
+    assert_eq!(memory.note("Existing.md").as_deref(), Some("# Existing\n"));
+    assert_eq!(memory.note("Draft.md").as_deref(), Some("# Draft\n"));
+    assert_eq!(
+        view.read_with(cx, |view, _| view.session.index().expect("index").len()),
+        2,
+        "Shift+Enter on an existing name opens it instead of duplicating it"
+    );
+}
+
+#[gpui::test]
+fn quick_switch_shift_enter_rejects_empty_and_invalid_names(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n")]);
+    view.update(cx, |view, cx| {
+        view.open_palette(PaletteMode::Notes, cx);
+        for (query, expected) in [
+            ("   ", "Enter a name"),
+            ("../escape", "invalid note path"),
+            ("/absolute", "invalid note path"),
+            ("bad:name", "invalid note path"),
+        ] {
+            view.palette_input
+                .update(cx, |input, cx| input.set_content(query, cx));
+            view.create_palette_note_from_query(cx);
+            assert!(
+                matches!(view.overlay, Overlay::Palette(PaletteMode::Notes)),
+                "overlay stays open for {query:?}"
+            );
+            assert!(
+                view.status.contains(expected),
+                "status for {query:?}: {}",
+                view.status
+            );
+        }
+    });
+    assert_eq!(memory.note("../escape.md"), None);
+    assert_eq!(memory.note("/absolute.md"), None);
+    assert_eq!(memory.note("bad:name.md"), None);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.session.index().expect("index").len()),
+        1
+    );
+}
+
+#[gpui::test]
+fn quick_switch_secondary_window_switcher_omits_unresolved_targets(cx: &mut gpui::TestAppContext) {
+    let (_memory, view) = workspace_with(cx, &[("Source.md", "[[Missing]]\n")]);
+    view.update(cx, super::WorkspaceView::move_active_tab_to_new_window);
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        let window = view.workspace_windows.first().expect("secondary window");
+        assert_eq!(
+            view.window_switcher_rows(window.key, "missing"),
+            [] as [crate::workspace_window::WindowSwitcherRow; 0]
+        );
+        assert_eq!(view.window_switcher_rows(window.key, "source").len(), 1);
+    });
+}
+
+#[gpui::test]
 fn renaming_a_note_refreshes_links_in_the_open_editor(cx: &mut gpui::TestAppContext) {
     let (memory, view) = workspace_with(
         cx,

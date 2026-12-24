@@ -18,8 +18,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 - Linked tabs (Link with tab and Unlink tab)
 - Graph: link graph tabs to note tabs
 - Graph: sidebar local graph from `workspace.json`
-- Quick switcher: list unresolved link targets as "not created" and create them on Enter
-- Quick switcher: Shift+Enter creates the typed name
 - Command palette: pinned commands from `command-palette.json`
 - Command palette: recently run section
 - Tags pane: sort orders
@@ -35,9 +33,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 ## Canvas & Bases
 
-- Bases range selection (Shift+arrows, Shift+click, Ctrl+A)
-- Bases copy and paste ranges as TSV (Ctrl+C/V)
-- Bases Delete clears a range
 - Bases undo/redo for cell edits, restoring exact note bytes
 - Canvas backlinks
 
