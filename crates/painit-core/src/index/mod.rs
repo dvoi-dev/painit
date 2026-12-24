@@ -718,6 +718,83 @@ impl VaultIndex {
         }
     }
 
+    /// Removes several notes at once; see [`Self::update_batch`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError::NoteNotFound`], changing nothing, when any of
+    /// `ids` is not indexed.
+    pub fn remove_notes(&mut self, ids: &[NoteId]) -> Result<(), IndexError> {
+        self.update_batch(ids, &[])
+    }
+
+    /// Removes `removed` and inserts or replaces `upserted`, then re-resolves
+    /// each affected note once, however many of its targets changed. Use it
+    /// for folder moves and deletes: one call per note would re-resolve a note
+    /// linking to all of them that many times.
+    ///
+    /// # Errors
+    ///
+    /// Changes nothing and returns [`IndexError::NoteNotFound`] when a removed
+    /// note is not indexed, or [`IndexError::PathConflict`] when a note that
+    /// stays owns the path of an upserted one.
+    pub fn update_batch(
+        &mut self,
+        removed: &[NoteId],
+        upserted: &[(Note, Document)],
+    ) -> Result<(), IndexError> {
+        let mut leaving = BTreeSet::new();
+        for id in removed {
+            if !self.notes.contains_key(id) {
+                return Err(IndexError::NoteNotFound(id.clone()));
+            }
+            leaving.insert(id);
+        }
+        let mut arriving = BTreeMap::new();
+        for (note, document) in upserted {
+            if let Some(existing) = self.path_to_id.get(note.path_str())
+                && existing != note.id()
+                && !leaving.contains(existing)
+            {
+                return Err(IndexError::PathConflict {
+                    path: note.path_str().to_owned(),
+                    existing: existing.clone(),
+                });
+            }
+            arriving.insert(note.id(), (note, document));
+        }
+        if leaving.is_empty() && arriving.is_empty() {
+            return Ok(());
+        }
+
+        self.ensure_resolved_by_key();
+        let mut sources = BTreeSet::new();
+        leaving.extend(arriving.keys().copied());
+        for id in leaving {
+            self.detach(id, &mut sources);
+        }
+        let mut added_keys = BTreeSet::new();
+        for (note, document) in arriving.into_values() {
+            let entry = IndexedNote::from_note(note, document);
+            self.register(&entry);
+            added_keys.extend(match_keys(&entry));
+            added_keys.extend(path_lookup_keys(entry.path.as_str()));
+            sources.insert(entry.id.clone());
+            self.notes.insert(entry.id.clone(), entry);
+        }
+        for key in &added_keys {
+            for index in [&self.pending, &self.resolved_by_key] {
+                if let Some(ids) = index.get(key) {
+                    sources.extend(ids.iter().cloned());
+                }
+            }
+        }
+        sources.retain(|id| self.notes.contains_key(id));
+        self.reindex_sources(sources);
+        self.bump_generation();
+        Ok(())
+    }
+
     /// Moves a note to a new path, preserving its content and digest when loaded.
     ///
     /// Links elsewhere that targeted the old name become unresolved and are
@@ -1166,6 +1243,15 @@ impl VaultIndex {
 
     /// Removes a note from every index and returns its entry.
     fn unindex(&mut self, id: &NoteId) -> Option<IndexedNote> {
+        let mut sources = BTreeSet::new();
+        let entry = self.detach(id, &mut sources)?;
+        self.reindex_sources(sources);
+        Some(entry)
+    }
+
+    /// Takes a note out of every index, adding the notes that linked to it to
+    /// `sources` for the caller to re-resolve.
+    fn detach(&mut self, id: &NoteId, sources: &mut BTreeSet<NoteId>) -> Option<IndexedNote> {
         let mut entry = self.notes.remove(id)?;
         self.clear_outgoing_backlinks(&entry);
         self.remove_name_keys(&entry);
@@ -1174,27 +1260,27 @@ impl VaultIndex {
         self.resolver.remove(entry.path.as_str());
 
         let incoming = self.backlinks.remove(id).unwrap_or_default();
-        let mut reindexed = BTreeSet::new();
-        for edge in incoming {
-            if reindexed.insert(edge.source.clone()) {
-                self.reindex_source(&edge.source);
-            }
-        }
+        sources.extend(incoming.into_iter().map(|edge| edge.source));
 
         entry.resolved.clear();
         Some(entry)
     }
 
-    /// Inserts a prepared entry and re-resolves pending links that now match.
-    fn insert_entry(&mut self, mut entry: IndexedNote) {
-        self.add_name_keys(&entry);
-        self.add_tags(&entry);
+    /// Adds a note to the name, tag and path tables.
+    fn register(&mut self, entry: &IndexedNote) {
+        self.add_name_keys(entry);
+        self.add_tags(entry);
         self.path_to_id.insert(entry.id.as_arc(), entry.id.clone());
         self.resolver.insert_arc(
             entry.id.as_arc(),
             Arc::clone(&entry.path_lower),
             ResolverKind::Markdown,
         );
+    }
+
+    /// Inserts a prepared entry and re-resolves pending links that now match.
+    fn insert_entry(&mut self, mut entry: IndexedNote) {
+        self.register(&entry);
 
         self.resolve_outgoing(&mut entry);
         let mut added_keys = match_keys(&entry);

@@ -134,8 +134,8 @@ impl Session {
             .delete_folder(&root, normalized)
             .map_err(SessionError::Backend)?;
         if let Some(context) = self.vault.as_mut() {
+            context.index.remove_notes(&affected_notes)?;
             for note_id in &affected_notes {
-                context.index.remove_note(note_id)?;
                 let _cache = context.cache_meta.remove(note_id);
                 let _draft = context.drafts.remove(note_id);
                 let _forgotten = context.conflicts.forget(note_id);
@@ -316,16 +316,21 @@ impl Session {
         let Some(context) = self.vault.as_mut() else {
             return Ok(remapped_tabs);
         };
-        for (old_id, _, _) in &affected_notes {
-            context.index.remove_note(old_id)?;
+        let (old_ids, moved): (Vec<NoteId>, Vec<(Note, Document)>) = affected_notes
+            .into_iter()
+            .map(|(old_id, new_path, content)| {
+                let note = Note::new(new_path.clone(), content);
+                let document = Document::parse(note.content().as_str(), new_path.title());
+                (old_id, (note, document))
+            })
+            .unzip();
+        context.index.update_batch(&old_ids, &moved)?;
+        for old_id in &old_ids {
             let _cache = context.cache_meta.remove(old_id);
         }
-        for (old_id, new_path, content) in affected_notes {
-            let note = Note::new(new_path.clone(), content);
-            let document = Document::parse(note.content().as_str(), new_path.title());
+        for (old_id, (note, document)) in old_ids.into_iter().zip(moved) {
             let new_id = note.id().clone();
-            let title = document.title.clone();
-            context.index.upsert_note(&note, &document)?;
+            let title = document.title;
             let _cache = context.cache_meta.remove(&new_id);
             if let Some(mut draft) = context.drafts.remove(&old_id) {
                 if draft.saved != *note.content() {

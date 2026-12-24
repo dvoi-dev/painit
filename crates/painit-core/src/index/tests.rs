@@ -1157,3 +1157,60 @@ fn removing_one_of_two_case_variants_keeps_the_other_resolvable() {
         assert_eq!(index.backlink_count(&kept), Ok(1));
     }
 }
+
+#[test]
+fn batch_folder_moves_resolve_a_linking_note_once() {
+    const NOTES: usize = 40;
+    let hub: String = (0..NOTES).map(|n| format!("[[n{n}]]\n")).collect();
+    let mut index = VaultIndex::new();
+    let hub_id = insert(&mut index, "hub.md", &hub);
+    let old: Vec<NoteId> = (0..NOTES)
+        .map(|n| insert(&mut index, &format!("a/n{n}.md"), "[[hub]]\n"))
+        .collect();
+
+    let before = index.reindex_calls;
+    index.remove_notes(&old).expect("notes are indexed");
+    assert_eq!(index.reindex_calls - before, 1);
+    assert_eq!(index.unresolved_links(&hub_id).expect("hub").len(), NOTES);
+    assert_eq!(index.backlink_count(&hub_id), Ok(0));
+
+    let moved: Vec<_> = (0..NOTES)
+        .map(|n| parse(&format!("b/n{n}.md"), "[[hub]]\n"))
+        .collect();
+    let before = index.reindex_calls;
+    index.update_batch(&[], &moved).expect("paths are free");
+    // Each new note and the hub, once each.
+    assert_eq!(index.reindex_calls - before, NOTES + 1);
+    assert!(index.unresolved_links(&hub_id).expect("hub").is_empty());
+    assert_eq!(index.backlink_count(&hub_id), Ok(NOTES));
+    for (note, _) in &moved {
+        assert_eq!(index.backlink_count(note.id()), Ok(1));
+    }
+
+    let renamed: Vec<_> = (0..NOTES)
+        .map(|n| parse(&format!("c/n{n}.md"), "[[hub]]\n"))
+        .collect();
+    let ids: Vec<NoteId> = moved.iter().map(|(note, _)| note.id().clone()).collect();
+    let before = index.reindex_calls;
+    index.update_batch(&ids, &renamed).expect("rename");
+    assert_eq!(index.reindex_calls - before, NOTES + 1);
+    assert_eq!(index.len(), NOTES + 1);
+    assert_eq!(index.backlink_count(&hub_id), Ok(NOTES));
+    for (note, _) in &renamed {
+        assert_eq!(index.backlink_count(note.id()), Ok(1));
+    }
+}
+
+#[test]
+fn a_batch_with_an_unknown_note_changes_nothing() {
+    let mut index = VaultIndex::new();
+    let known = insert(&mut index, "a.md", "");
+    let unknown = NoteId::new("missing.md").expect("id");
+    let generation = index.generation();
+    assert_eq!(
+        index.remove_notes(&[known.clone(), unknown.clone()]),
+        Err(IndexError::NoteNotFound(unknown))
+    );
+    assert!(index.contains(&known));
+    assert_eq!(index.generation(), generation);
+}
