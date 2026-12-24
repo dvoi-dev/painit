@@ -574,10 +574,16 @@ impl Session {
         let _new_meta = context.cache_meta.remove(&new_id);
         self.commit_note_updates(plan.updates.iter().filter(|update| update.note != *from))?;
         let context = self.vault.as_mut().ok_or(SessionError::NoVault)?;
+        let renamed_content = renamed_note.content().clone();
         if let Some(mut draft) = context.drafts.remove(from) {
             // The rename may have rewritten the note's links to itself.
-            draft.reload(renamed_note.content().clone());
+            draft.reload(renamed_content.clone());
             context.drafts.insert(new_id.clone(), draft);
+        } else {
+            // Renaming an unopened note opens it, so it needs a draft.
+            context
+                .drafts
+                .insert(new_id.clone(), Draft::new(renamed_content.clone()));
         }
         context.conflicts.forget(from);
         context

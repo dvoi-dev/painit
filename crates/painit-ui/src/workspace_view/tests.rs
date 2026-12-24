@@ -3666,6 +3666,31 @@ fn renaming_a_note_refreshes_links_in_the_open_editor(cx: &mut gpui::TestAppCont
     assert_eq!(shown, "[[Newer]]\n");
 }
 
+#[gpui::test]
+fn renaming_an_unopened_note_opens_it_and_rewrites_links(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace_with(cx, &[("a.md", "[[b]]\n"), ("b.md", "body\n")]);
+    view.update(cx, |view, cx| {
+        view.rename_note(
+            &NoteId::new("b.md").expect("id"),
+            NotePath::parse("c.md").expect("path"),
+            cx,
+        );
+        assert_eq!(view.status, "Renamed note to c.md");
+    });
+    assert_eq!(memory.note("c.md").as_deref(), Some("body\n"));
+    assert_eq!(memory.note("a.md").as_deref(), Some("[[c]]\n"));
+    assert_eq!(memory.note("b.md"), None);
+    view.read_with(cx, |view, cx| {
+        let renamed = NoteId::new("c.md").expect("renamed id");
+        let old = NoteId::new("b.md").expect("old id");
+        assert_eq!(view.session.active_note(), Some(&renamed));
+        assert_eq!(view.session.note_content(&renamed), Some("body\n"));
+        assert_eq!(view.editor.read(cx).content(), "body\n");
+        assert_eq!(view.file_selection, Some(renamed));
+        assert!(view.session.index().expect("index").note(&old).is_none());
+    });
+}
+
 fn value_edit(note: &str, key: &str, kind: &'static str, initial: &str) -> super::PropertyEdit {
     super::PropertyEdit {
         note: NoteId::new(note).expect("note id"),
