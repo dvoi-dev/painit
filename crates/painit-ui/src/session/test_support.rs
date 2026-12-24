@@ -55,6 +55,7 @@ pub(crate) struct MemoryBackend {
     pub(super) plugin_install: Mutex<Option<PluginInstall>>,
     pub(super) markdown_transform: Mutex<Option<String>>,
     pub(super) plugin_notices: Mutex<Vec<String>>,
+    pub(super) plugin_command_checks: Mutex<BTreeMap<String, bool>>,
 }
 
 impl MemoryBackend {
@@ -94,6 +95,14 @@ impl MemoryBackend {
     /// Configures the notices that `take_plugin_notices` returns in tests.
     pub(crate) fn set_plugin_notices(&self, notices: Vec<String>) {
         *self.plugin_notices.lock().unwrap() = notices;
+    }
+
+    /// Configures what `check_plugin_command` reports for a command id.
+    pub(crate) fn set_plugin_command_check(&self, command_id: &str, available: bool) {
+        self.plugin_command_checks
+            .lock()
+            .unwrap()
+            .insert(command_id.to_owned(), available);
     }
 
     /// Stops the instant no-op watcher from spinning `run_until_parked` loops
@@ -685,6 +694,21 @@ impl UiBackend for MemoryBackend {
 
     fn take_plugin_notices(&self, _id: &PluginId) -> Vec<String> {
         std::mem::take(&mut self.plugin_notices.lock().unwrap())
+    }
+
+    fn check_plugin_command(
+        &self,
+        _id: &PluginId,
+        command: &CommandId,
+        _active_path: Option<&str>,
+    ) -> Result<bool, BackendError> {
+        Ok(self
+            .plugin_command_checks
+            .lock()
+            .unwrap()
+            .get(command.as_str())
+            .copied()
+            .unwrap_or(true))
     }
 
     fn render_plugin_panel(&self, _id: &PluginId) -> Result<UiPanel, BackendError> {

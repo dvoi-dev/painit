@@ -125,7 +125,19 @@ impl WorkspaceView {
                     .iter()
                     .filter(|plugin| plugin.enabled)
                 {
+                    let active_path = self
+                        .session
+                        .active_note()
+                        .and_then(|note| self.session.note_path(note))
+                        .map(|path| path.as_str().to_owned());
                     for command in &plugin.commands {
+                        if !self
+                            .backend
+                            .check_plugin_command(&plugin.id, &command.id, active_path.as_deref())
+                            .unwrap_or(true)
+                        {
+                            continue;
+                        }
                         let command_id = command.id.as_str().to_owned();
                         let pinned_entry = pinned.iter().any(|id| id == &command_id);
                         entries.push(PaletteEntry {

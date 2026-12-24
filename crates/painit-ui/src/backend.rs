@@ -1264,6 +1264,21 @@ pub trait UiBackend: Send + Sync + 'static {
     /// Returns [`BackendError`] when the plugin is missing, disabled, or trapped.
     fn run_plugin_command(&self, id: &PluginId, command: &CommandId) -> Result<(), BackendError>;
 
+    /// Returns whether a plugin command is currently available for the active
+    /// note path.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the plugin cannot answer the check.
+    fn check_plugin_command(
+        &self,
+        _id: &PluginId,
+        _command: &CommandId,
+        _active_path: Option<&str>,
+    ) -> Result<bool, BackendError> {
+        Ok(true)
+    }
+
     /// Drains status notices emitted by an enabled Wasm plugin since the last
     /// call.
     ///

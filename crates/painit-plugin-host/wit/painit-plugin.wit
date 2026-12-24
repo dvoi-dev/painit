@@ -45,6 +45,10 @@ world plugin {
   /// Execute a command previously registered with the host.
   export run-command: func(command-id: string) -> u32;
 
+  /// Report whether a registered command is currently available. `active-path`
+  /// is the vault-relative path of the active note, if any.
+  export check: func(command-id: string, active-path: option<string>) -> bool;
+
   /// Render the plugin's declarative panel as a JSON object with `id`, `title`,
   /// and a serialized `DeclarativeUiNode` tree in `root`.
   export render-panel: func() -> string;

@@ -1532,6 +1532,65 @@ fn plugin_command_status_shows_plugin_notices(cx: &mut gpui::TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn plugin_command_palette_hides_commands_when_check_returns_false(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+
+    use gpui::AppContext as _;
+    use painit_core::{CapabilitySet, CommandId};
+
+    use crate::backend::{
+        PluginCatalog, PluginCommand, PluginSummary, PluginTier, UiBackend, VaultSettings,
+    };
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::{PaletteMode, WorkspaceView};
+
+    let (memory, mut session) = session_with(&[("note.md", "# Note\n")], VaultSettings::default());
+    memory.disable_watcher();
+    let plugin_id = PluginId::new("com.example.sample").expect("valid plugin id");
+    let greet = CommandId::scoped(&plugin_id, "greet").expect("valid command id");
+    let off = CommandId::scoped(&plugin_id, "off").expect("valid command id");
+    memory.set_plugin_command_check(off.as_str(), false);
+    session.apply_plugin_catalog(PluginCatalog {
+        plugins: vec![PluginSummary {
+            id: plugin_id.clone(),
+            name: "Sample".to_owned(),
+            version: "1.0.0".to_owned(),
+            tier: PluginTier::Wasm,
+            kind: Some("component.wasm".to_owned()),
+            description: None,
+            capabilities: CapabilitySet::new([painit_core::Capability::CommandsRegister]),
+            enabled: true,
+            needs_permission: false,
+            commands: vec![
+                PluginCommand {
+                    id: greet,
+                    title: "Greet".to_owned(),
+                },
+                PluginCommand {
+                    id: off,
+                    title: "Off".to_owned(),
+                },
+            ],
+            details: Vec::new(),
+            diagnostics: Vec::new(),
+        }],
+        diagnostics: Vec::new(),
+    });
+    let backend: Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view
+    });
+    view.read_with(cx, |view, _| {
+        let entries = view.build_palette_entries(PaletteMode::Commands, "");
+        let titles: Vec<&str> = entries.iter().map(|entry| entry.title.as_str()).collect();
+        assert!(titles.contains(&"Greet"), "{titles:?}");
+        assert!(!titles.contains(&"Off"), "{titles:?}");
+    });
+}
+
 #[test]
 fn context_menu_position_preserves_normal_and_clamps_bottom_right() {
     let viewport = gpui::size(gpui::px(1280.0), gpui::px(800.0));

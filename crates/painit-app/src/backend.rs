@@ -1050,6 +1050,25 @@ impl UiBackend for DesktopBackend {
         })
     }
 
+    fn check_plugin_command(
+        &self,
+        id: &PluginId,
+        command: &CommandId,
+        active_path: Option<&str>,
+    ) -> Result<bool, BackendError> {
+        let handle = {
+            let runtime = self.runtime();
+            Self::wasm_handle(&runtime, id)?
+        };
+        let mut plugin = Self::lock_wasm(id, &handle)?;
+        plugin
+            .check_command(command.as_str(), active_path)
+            .map_err(|error| BackendError::Plugin {
+                plugin: id.clone(),
+                message: error.to_string(),
+            })
+    }
+
     fn take_plugin_notices(&self, id: &PluginId) -> Vec<String> {
         let Ok(handle) = ({
             let runtime = self.runtime();

@@ -82,6 +82,9 @@ A plugin exports:
 
 - `init() -> u32` called once after instantiation and capability approval;
 - `run-command(command-id: string) -> u32`;
+- `check(command-id: string, active-path: option<string>) -> bool`, deciding
+  whether a registered command appears in the Command Palette for the active
+  note path;
 - `render-panel() -> string`, returning a JSON declarative UI tree;
 - `transform-markdown(source: string) -> string`, used by the Reading view;
 - `on-lifecycle(event: string) -> u32`;

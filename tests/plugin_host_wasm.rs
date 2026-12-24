@@ -164,6 +164,30 @@ fn sample_plugin_saves_and_loads_its_data_json() {
 }
 
 #[test]
+fn sample_plugin_reports_command_checks() {
+    let host = PluginHost::new().expect("plugin host should initialize");
+    let (_directory, descriptor) = sample_plugin();
+    let mut plugin = load_plugin(
+        &host,
+        &descriptor,
+        sample_capabilities(),
+        PluginLimits::default(),
+    );
+
+    plugin.init().expect("init should succeed");
+    assert!(
+        plugin
+            .check_command("com.example.sample:greet", Some("notes/plan.md"))
+            .expect("greet check should run")
+    );
+    assert!(
+        !plugin
+            .check_command("com.example.sample:off", None)
+            .expect("off check should run")
+    );
+}
+
+#[test]
 fn unapproved_vault_write_is_denied_and_quarantines_the_plugin() {
     let host = PluginHost::new().expect("plugin host should initialize");
     let (_directory, descriptor) = sample_plugin();

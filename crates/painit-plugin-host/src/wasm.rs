@@ -864,6 +864,26 @@ impl WasmPlugin {
         })
     }
 
+    /// Calls the plugin's `check` export to decide whether a command is
+    /// currently available.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] when `commands:register` is not granted, the
+    /// command id is outside this plugin, the plugin is quarantined, traps, or
+    /// reports a capability violation.
+    pub fn check_command(
+        &mut self,
+        command_id: &str,
+        active_path: Option<&str>,
+    ) -> Result<bool, PluginHostError> {
+        self.require_capability(Capability::CommandsRegister)?;
+        ensure_command_scope(&self.plugin_id, command_id)?;
+        self.invoke("check", |store, bindings| {
+            bindings.call_check(store, command_id, active_path)
+        })
+    }
+
     /// Calls the plugin's `render-panel` export and validates the result.
     ///
     /// # Errors

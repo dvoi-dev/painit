@@ -109,6 +109,7 @@
     (data (i32.const 700) "{\"count\":1}")
     (data (i32.const 712) "data.md")
     (data (i32.const 736) "data ready")
+    (data (i32.const 752) "off")
 
     (func (export "init") (result i32)
       (call $log (i32.const 1) (i32.const 0) (i32.const 5))
@@ -159,6 +160,20 @@
       (i32.const 0)
     )
 
+    (func (export "check")
+      (param $ptr i32)
+      (param $len i32)
+      (param $active-disc i32)
+      (param $active-ptr i32)
+      (param $active-len i32)
+      (result i32)
+      (if (i32.eq (local.get $len) (i32.const 22))
+        (then
+          (if (call $eq (i32.add (local.get $ptr) (i32.const 19)) (i32.const 752) (i32.const 3))
+            (then (return (i32.const 0))))))
+      (i32.const 1)
+    )
+
     (func (export "render-panel") (result i32)
       (i32.store (i32.const 560) (i32.const 160))
       (i32.store (i32.const 564) (i32.const 204))
@@ -201,6 +216,16 @@
       (realloc $realloc)
       string-encoding=utf8))
   (export "run-command" (func $run))
+
+  (alias core export $guest-inst "check" (core func $check-core))
+  (type $check-ty
+    (func (param "command-id" string) (param "active-path" (option string)) (result bool)))
+  (func $check (type $check-ty)
+    (canon lift (core func $check-core)
+      (memory $memory)
+      (realloc $realloc)
+      string-encoding=utf8))
+  (export "check" (func $check))
 
   (alias core export $guest-inst "render-panel" (core func $render-core))
   (type $render-ty (func (result string)))

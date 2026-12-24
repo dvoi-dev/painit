@@ -34,7 +34,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 - Plugin API: metadata cache (links, embeds, tags, headings, sections, blocks, frontmatter, footnotes)
 - Plugin API: link resolution (`metadata.resolve`)
 - Plugin API: code block renderers for fence languages
-- Plugin API: command checks (`check(id, active-path)`)
 - Plugin API: time limits and error recovery
 - Accessibility: screen reader support, keyboard focus, and a high-contrast theme
 - Localized interface, starting with German (English-only until then)
