@@ -1500,8 +1500,38 @@ fn render_code_block(lines: &[String], language: Option<&str>, ctx: &RenderCtx<'
         .child(icon(IconName::Copy, 13.0, theme.muted));
     block = block.child(header.child(copy));
     let spans = crate::code_highlight::spans(&code, language);
-    let styles: Vec<(std::ops::Range<usize>, HighlightStyle)> = spans
+    let lengths: Vec<usize> = lines.iter().map(String::len).collect();
+    let split = crate::code_highlight::by_line(&spans, &lengths);
+    for (line, spans) in lines.iter().zip(split) {
+        let highlights = line_highlights(line, &spans, theme);
+        let line_element = if line.is_empty() {
+            div().h(px(FONT_UI_SMALL * scale * 1.4)).into_any_element()
+        } else {
+            div()
+                .child(
+                    StyledText::new(SharedString::from(line.clone())).with_highlights(highlights),
+                )
+                .into_any_element()
+        };
+        block = block.child(line_element);
+    }
+    block.into_any_element()
+}
+
+/// Styled highlight ranges for one line, from its spans already split by
+/// [`crate::code_highlight::by_line`].
+fn line_highlights(
+    line: &str,
+    spans: &[painit_core::highlight::Span],
+    theme: &Theme,
+) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    spans
         .iter()
+        .filter(|span| {
+            span.start < span.end
+                && line.is_char_boundary(span.start)
+                && line.is_char_boundary(span.end)
+        })
         .map(|span| {
             (
                 span.start..span.end,
@@ -1513,36 +1543,7 @@ fn render_code_block(lines: &[String], language: Option<&str>, ctx: &RenderCtx<'
                 },
             )
         })
-        .collect();
-    let mut line_start = 0_usize;
-    for line in lines {
-        let line_end = line_start.saturating_add(line.len());
-        let highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = styles
-            .iter()
-            .filter_map(|(range, style)| {
-                let start = range.start.max(line_start);
-                let end = range.end.min(line_end);
-                let local_start = start.saturating_sub(line_start);
-                let local_end = end.saturating_sub(line_start);
-                (local_start < local_end
-                    && line.is_char_boundary(local_start)
-                    && line.is_char_boundary(local_end))
-                .then_some((local_start..local_end, *style))
-            })
-            .collect();
-        let line_element = if line.is_empty() {
-            div().h(px(FONT_UI_SMALL * scale * 1.4)).into_any_element()
-        } else {
-            div()
-                .child(
-                    StyledText::new(SharedString::from(line.clone())).with_highlights(highlights),
-                )
-                .into_any_element()
-        };
-        block = block.child(line_element);
-        line_start = line_end.saturating_add(1);
-    }
-    block.into_any_element()
+        .collect()
 }
 
 fn render_math_block(tex: &str, theme: &Theme, body_size: f32) -> AnyElement {
@@ -2113,4 +2114,42 @@ fn push_emphasis(
         };
         element.into_any_element()
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{line_highlights, syntax_color};
+    use crate::theme::Theme;
+
+    #[test]
+    fn code_block_highlights_use_line_local_ranges() {
+        let theme = Theme::default();
+        let code = "let x = 1;\nlet y = 2;";
+        let lines: Vec<&str> = code.split('\n').collect();
+        let all = crate::code_highlight::spans(code, Some("rust"));
+        let lengths: Vec<usize> = lines.iter().map(|line| line.len()).collect();
+        let split = crate::code_highlight::by_line(&all, &lengths);
+        for (line, spans) in lines.iter().zip(split) {
+            let highlights = line_highlights(line, &spans, &theme);
+            assert!(
+                highlights.iter().any(|(range, style)| {
+                    range == &(0..3) && style.color == Some(syntax_color("keyword", &theme))
+                }),
+                "the `let` keyword is highlighted on {line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn code_block_highlights_skip_split_character_boundaries() {
+        let theme = Theme::default();
+        let spans = [painit_core::highlight::Span {
+            start: 1,
+            end: 2,
+            kind: "keyword",
+            alias: &[],
+        }];
+        let line = "é";
+        assert!(line_highlights(line, &spans, &theme).is_empty());
+    }
 }
