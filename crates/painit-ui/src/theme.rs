@@ -268,7 +268,7 @@ pub(crate) fn high_contrast_colors() -> [(&'static str, &'static str); 33] {
 }
 
 /// The default neutral accent, `(h, s%, l%)`: monochrome `#E0E0E0`.
-const ACCENT: (f32, f32, f32) = (0.0, 0.0, 87.8);
+const ACCENT: (f32, f32, f32) = (0.0, 0.0, 87.843_137);
 
 /// Obsidian's own declarations, parsed once, with the monochrome dark
 /// palette declared on `.theme-dark` after them.
@@ -300,9 +300,6 @@ fn base_cascade() -> &'static Cascade {
             ("--tab-divider-color", "#404040"),
             ("--background-modifier-border-focus", "#8C8C8C"),
             ("--code-background", "#0F0F0F"),
-            ("--interactive-accent", "#E0E0E0"),
-            ("--interactive-accent-hover", "#FFFFFF"),
-            ("--text-accent", "#FFFFFF"),
             ("--text-selection", "rgba(255, 255, 255, 0.2)"),
             ("--nav-item-background-selected", "#363636"),
             ("--background-modifier-hover", "rgba(255, 255, 255, 0.08)"),
@@ -336,6 +333,16 @@ fn token(definition: &ThemeDefinition, key: &str, fallback: Hsla) -> Hsla {
         .unwrap_or(fallback)
 }
 
+/// Zeroes the hue of a fully desaturated colour, so chains like
+/// `hsl(calc(var(--accent-h) - 3), 0%, 100%)` compare equal to plain white.
+fn neutral_hue(color: Hsla) -> Hsla {
+    if color.s <= f32::EPSILON {
+        Hsla { h: 0.0, ..color }
+    } else {
+        color
+    }
+}
+
 impl Default for Theme {
     fn default() -> Self {
         base_tokens().map_or_else(Self::fallback, Self::from_tokens)
@@ -354,14 +361,14 @@ impl Theme {
             muted: tokens.text_muted,
             faint: tokens.text_faint,
             outline: tokens.background_modifier_border_focus,
-            primary: tokens.text_accent,
+            primary: neutral_hue(tokens.text_accent),
             on_primary: rgb(0x11_11_11).into(),
             primary_container: rgb(0x40_40_40).into(),
             on_primary_container: rgb(0xf5_f5_f5).into(),
-            secondary: tokens.text_accent,
+            secondary: neutral_hue(tokens.text_accent),
             secondary_container: tokens.nav_item_background_selected,
-            accent: tokens.interactive_accent,
-            accent_hover: tokens.interactive_accent_hover,
+            accent: neutral_hue(tokens.interactive_accent),
+            accent_hover: neutral_hue(tokens.interactive_accent_hover),
             panel: tokens.background_secondary,
             panel_alt: tokens.background_primary_alt,
             border: tokens.background_modifier_border,
@@ -373,7 +380,7 @@ impl Theme {
             heading: tokens.text_normal,
             code: tokens.code_normal,
             code_background: tokens.code_background,
-            link: tokens.text_accent,
+            link: neutral_hue(tokens.text_accent),
             danger: tokens.color_red,
             on_danger: rgb(0x69_00_05).into(),
             success: tokens.color_green,
@@ -705,6 +712,30 @@ mod tests {
         assert_eq!(theme.foreground, hex("#ECEFF4"));
         // A token no sheet mentioned keeps the monochrome default.
         assert_eq!(theme.danger, hex("#FFB4AB"));
+    }
+
+    #[test]
+    fn accent_channels_and_color_accent_reach_the_shell() {
+        let definition = ThemeDefinition::cascading(
+            "Blue".to_owned(),
+            vec![".theme-dark { --accent-h: 210; --accent-s: 80%; --accent-l: 60%; }".to_owned()],
+        );
+        let theme = Theme::from_definition(&definition);
+        let expected_hue = 210.0_f32 / 360.0;
+        assert!((theme.accent.h - expected_hue).abs() < 1e-5);
+        assert!((theme.accent.s - 0.8).abs() < 1e-5);
+        assert!((theme.accent.l - 0.6).abs() < 1e-5);
+        assert!(theme.accent_hover != theme.accent);
+        assert!((theme.accent_hover.h - 207.0_f32 / 360.0).abs() < 1e-5);
+        assert_eq!(theme.link, theme.accent_hover);
+        assert_ne!(theme.accent, hex("#E0E0E0"));
+
+        let definition = ThemeDefinition::cascading(
+            "Purple".to_owned(),
+            vec![".theme-dark { --color-accent: #483699; }".to_owned()],
+        );
+        let theme = Theme::from_definition(&definition);
+        assert_eq!(theme.accent, hex("#483699"));
     }
 
     #[test]
