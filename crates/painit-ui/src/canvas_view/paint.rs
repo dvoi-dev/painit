@@ -17,7 +17,7 @@ impl CanvasView {
             self.refresh_previews();
             if self.error.is_none() {
                 self.paint_groups(window, theme, cx);
-                self.paint_edges(window, theme);
+                self.paint_edges(window, theme, cx);
                 self.paint_cards(window, theme, cx);
                 self.paint_selection(window, theme);
                 self.paint_overlays(window, theme);
@@ -153,7 +153,7 @@ impl CanvasView {
         }
     }
 
-    pub(super) fn paint_edges(&self, window: &mut Window, theme: Theme) {
+    pub(super) fn paint_edges(&self, window: &mut Window, theme: Theme, cx: &mut App) {
         let scale = self.scale();
         let width = EDGE_WIDTH * (1.0 / scale.sqrt()) as f32;
         let visible = self.viewport.visible(self.size());
@@ -171,6 +171,7 @@ impl CanvasView {
             .iter()
             .map(String::as_str)
             .collect();
+        let mut labels: Vec<(Point, &str)> = Vec::new();
         for edge in &self.scene.canvas.edges {
             let (Some(from), Some(to)) = (
                 node_by_id.get(edge.from_node.as_str()).copied(),
@@ -234,6 +235,13 @@ impl CanvasView {
                 color,
                 window,
             );
+            if let Some(label) = edge.label.as_deref().filter(|label| !label.is_empty()) {
+                labels.push((path.midpoint(), label));
+            }
+        }
+        let ratio = scale.min(1.5);
+        for (at, label) in labels {
+            self.paint_edge_label(at, label, theme, ratio, window, cx);
         }
         if let Some(Drag::Connect { from, side, to }) = &self.drag {
             if let Some(node) = self.scene.node(from) {
@@ -243,6 +251,41 @@ impl CanvasView {
                 self.stroke_edge(&path, width, theme.accent, window);
             }
         }
+    }
+
+    pub(super) fn paint_edge_label(
+        &self,
+        at: Point,
+        label: &str,
+        theme: Theme,
+        ratio: f64,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let font = px((EDGE_LABEL_SIZE * ratio) as f32);
+        let line = shape_label(label, font, theme.foreground, None, window);
+        let pad_x = px((EDGE_LABEL_PADDING * ratio) as f32);
+        let pad_y = px((EDGE_LABEL_PADDING / 2.0 * ratio) as f32);
+        let height = px((EDGE_LABEL_LINE * ratio) as f32);
+        let width = line.width + pad_x * 2.0;
+        let centre = self.window_point(at);
+        let pill = Bounds::new(
+            point(centre.x - width / 2.0, centre.y - height / 2.0),
+            size(width, height),
+        );
+        let mut quad = fill(pill, theme.panel_alt);
+        quad.corner_radii = Corners::all(px(RADIUS_S));
+        quad.border_widths = Edges::all(px(1.0));
+        quad.border_color = theme.border;
+        window.paint_quad(quad);
+        let _ = line.paint(
+            point(pill.origin.x + pad_x, pill.origin.y + pad_y),
+            font,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
     }
 
     pub(super) fn paint_end(

@@ -76,6 +76,9 @@ const CONNECTOR_HIT: f64 = 10.0;
 const CARD_LABEL_SIZE: f64 = 15.0;
 /// A group's and an edge's label pills.
 const GROUP_LABEL_SIZE: f64 = 22.5;
+const EDGE_LABEL_SIZE: f64 = 20.0;
+const EDGE_LABEL_LINE: f64 = 26.0;
+const EDGE_LABEL_PADDING: f64 = 6.0;
 const LABEL_LINE_HEIGHT: f64 = 1.3;
 const LABEL_GAP: f64 = 4.0;
 const SELECTION_RING: f64 = 2.0;

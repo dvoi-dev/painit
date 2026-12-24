@@ -243,14 +243,62 @@ fn file_cards_keep_the_leading_hash_in_their_subpath(cx: &mut gpui::TestAppConte
         let text = view.text();
         let saved = painit_core::settings::Canvas::from_json(&text).expect("valid canvas JSON");
         assert_eq!(
-            saved
-                .nodes
-                .first()
-                .and_then(|node| node.subpath.as_deref()),
+            saved.nodes.first().and_then(|node| node.subpath.as_deref()),
             Some("#Goals"),
             "{text}"
         );
     });
+}
+
+#[gpui::test]
+fn labelled_edges_paint_their_label_on_screen(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("Board.canvas");
+    std::fs::write(
+        &path,
+        r#"{"nodes":[
+            {"id":"a","type":"text","x":0,"y":0,"width":200,"height":100,"text":"A"},
+            {"id":"b","type":"text","x":400,"y":0,"width":200,"height":100,"text":"B"}
+        ],"edges":[
+            {"id":"ab","fromNode":"a","fromSide":"right","toNode":"b","toSide":"left","label":"links"}
+        ]}"#,
+    )
+    .expect("canvas file");
+    let (view, visual) = cx.add_window_view(|_window, cx| {
+        super::CanvasView::new(
+            cx,
+            path.clone(),
+            crate::session::test_support::files_in(dir.path()),
+        )
+    });
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    let expected = view.read_with(&*visual, |view, _| {
+        let edge = view.scene.canvas.edges.first().expect("edge");
+        let from = view.scene.node(&edge.from_node).expect("from node");
+        let to = view.scene.node(&edge.to_node).expect("to node");
+        let path = painit_core::canvas::edge_path(
+            &painit_core::canvas::Rect::of(from),
+            edge.from_side.expect("from side"),
+            &painit_core::canvas::Rect::of(to),
+            edge.to_side.expect("to side"),
+        );
+        let centre = view.window_point(path.midpoint());
+        (f32::from(centre.x), f32::from(centre.y))
+    });
+    let quads = visual.update(|window, _| window.painted_quads());
+    let painted = quads.iter().any(|quad| {
+        let x = quad.bounds.origin.x.as_f32() + quad.bounds.size.width.as_f32() / 2.0;
+        let y = quad.bounds.origin.y.as_f32() + quad.bounds.size.height.as_f32() / 2.0;
+        (x - expected.0).abs() < 2.0
+            && (y - expected.1).abs() < 2.0
+            && quad.border_widths.top.as_f32() == 1.0
+    });
+    assert!(
+        painted,
+        "a pill is painted at the edge midpoint {expected:?}, got {} quads",
+        quads.len()
+    );
 }
 
 #[gpui::test]
