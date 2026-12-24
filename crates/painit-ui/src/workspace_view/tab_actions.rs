@@ -361,12 +361,17 @@ impl WorkspaceView {
             },
         };
         let stamp = stamp_from(&local_now());
+        let formats = self
+            .session
+            .vault_settings()
+            .map(crate::backend::VaultSettings::templates)
+            .unwrap_or_default();
         painit_core::templates::try_expand(
             &content,
             &painit_core::templates::Context {
                 at: stamp,
-                date_format: painit_core::templates::DEFAULT_DATE_FORMAT,
-                time_format: painit_core::templates::DEFAULT_TIME_FORMAT,
+                date_format: formats.date_format(),
+                time_format: formats.time_format(),
                 title,
             },
         )

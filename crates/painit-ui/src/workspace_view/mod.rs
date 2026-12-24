@@ -141,6 +141,8 @@ mod security_tests;
 mod settings_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod workflow_tests;
 
 use core_command::{CoreCommand, core_command_for};
 use file_tree::{
