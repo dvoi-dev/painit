@@ -1,5 +1,10 @@
 //! The Tags pane.
 
+#![allow(
+    clippy::wildcard_imports,
+    reason = "pane modules share the workspace view imports"
+)]
+
 use super::*;
 
 impl WorkspaceView {

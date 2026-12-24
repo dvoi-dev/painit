@@ -1103,7 +1103,7 @@ impl UiBackend for DesktopBackend {
                 .wasm
                 .iter()
                 .filter(|(_, handle)| {
-                    handle.lock().ok().is_some_and(|plugin| {
+                    handle.lock().is_ok_and(|plugin| {
                         plugin
                             .manifest()
                             .requests(painit_core::Capability::MarkdownTransform)
@@ -1470,8 +1470,14 @@ mod tests {
         let id = PluginId::new("com.example.keymap").expect("plugin id");
         let bindings = backend.keymap_for(&id).expect("keymap bindings");
         assert_eq!(bindings.len(), 2);
-        assert_eq!(bindings[0].command, "editor:save");
-        assert_eq!(bindings[1].keys, ["<C-t>", "<C-n>"]);
+        assert_eq!(
+            bindings.first().map(|binding| binding.command.as_str()),
+            Some("editor:save")
+        );
+        assert_eq!(
+            bindings.get(1).map(|binding| binding.keys.clone()),
+            Some(vec!["<C-t>".to_owned(), "<C-n>".to_owned()])
+        );
     }
 
     /// Puts the Wasm fixture into the plugin folder of `root`, which lists it

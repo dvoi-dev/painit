@@ -204,8 +204,8 @@ fn types_json_kinds_reach_the_property_panes(cx: &mut TestAppContext) {
             .iter()
             .map(|row| (row.key.as_str(), row.kind))
             .collect();
-        assert_eq!(kinds["rating"], "bool");
-        assert_eq!(kinds["status"], "list");
+        assert_eq!(kinds.get("rating"), Some(&"bool"));
+        assert_eq!(kinds.get("status"), Some(&"list"));
     });
     view.update(cx, |view, _| {
         let entries = view.session.all_properties();
@@ -213,8 +213,8 @@ fn types_json_kinds_reach_the_property_panes(cx: &mut TestAppContext) {
             .iter()
             .map(|entry| (entry.key.as_str(), entry.kind))
             .collect();
-        assert_eq!(kinds["rating"], "bool");
-        assert_eq!(kinds["status"], "list");
+        assert_eq!(kinds.get("rating"), Some(&"bool"));
+        assert_eq!(kinds.get("status"), Some(&"list"));
     });
 }
 

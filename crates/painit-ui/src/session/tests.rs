@@ -1,3 +1,10 @@
+#![allow(
+    clippy::assert_is_empty,
+    clippy::indexing_slicing,
+    clippy::redundant_closure_for_method_calls,
+    reason = "tests index fixed fixtures and assert on small collections"
+)]
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

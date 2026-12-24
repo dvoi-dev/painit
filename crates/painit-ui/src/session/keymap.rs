@@ -15,32 +15,23 @@ pub(super) fn plugin_command(command: &str) -> Option<&'static str> {
     Some(match command {
         "core:open-vault" => "app:open-vault",
         "core:new-note" => "file-explorer:new-file",
-        "core:save-note" => "editor:save-file",
-        "core:toggle-preview" => "markdown:toggle-preview",
-        "core:find" => "editor:open-search",
-        "core:replace" => "editor:open-search-replace",
+        "core:save-note" | "editor:save" => "editor:save-file",
+        "core:toggle-preview" | "editor:toggle-preview" => "markdown:toggle-preview",
+        "core:find" | "editor:find" => "editor:open-search",
+        "core:replace" | "editor:replace" => "editor:open-search-replace",
         "core:toggle-left-sidebar" => "app:toggle-left-sidebar",
         "core:toggle-right-sidebar" => "app:toggle-right-sidebar",
         "core:split-right" => "workspace:split-vertical",
         "core:split-down" => "workspace:split-horizontal",
-        "core:close-tab" => "workspace:close",
-        "core:next-tab" => "workspace:next-tab",
-        "core:previous-tab" => "workspace:previous-tab",
+        "core:close-tab" | "editor:close-tab" | "workspace:close-tab" => "workspace:close",
+        "core:next-tab" | "editor:next-tab" | "workspace:next-tab" => "workspace:next-tab",
+        "core:previous-tab" | "editor:previous-tab" | "workspace:previous-tab" => {
+            "workspace:previous-tab"
+        }
         "core:settings" => "app:open-settings",
         "core:rename-note" => "workspace:edit-file-title",
         "core:focus-files" => "file-explorer:focus",
-        "editor:save" => "editor:save-file",
-        "editor:new-tab" => "workspace:new-tab",
-        "editor:close-tab" => "workspace:close",
-        "editor:next-tab" => "workspace:next-tab",
-        "editor:previous-tab" => "workspace:previous-tab",
-        "editor:find" => "editor:open-search",
-        "editor:replace" => "editor:open-search-replace",
-        "editor:toggle-preview" => "markdown:toggle-preview",
-        "workspace:new-tab" => "workspace:new-tab",
-        "workspace:close-tab" => "workspace:close",
-        "workspace:next-tab" => "workspace:next-tab",
-        "workspace:previous-tab" => "workspace:previous-tab",
+        "editor:new-tab" | "workspace:new-tab" => "workspace:new-tab",
         _ => return None,
     })
 }
@@ -51,7 +42,7 @@ pub(super) fn plugin_chord(chord: &str) -> Option<Hotkey> {
         .trim()
         .strip_prefix('<')
         .and_then(|rest| rest.strip_suffix('>'))
-        .unwrap_or(chord.trim());
+        .unwrap_or_else(|| chord.trim());
     if inner.is_empty() {
         return None;
     }
@@ -148,6 +139,11 @@ pub(super) fn plugin_bindings(bindings: &[PluginKeyBinding]) -> Vec<(String, Vec
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::indexing_slicing,
+        reason = "tests index the bindings they construct"
+    )]
+
     use super::{plugin_binding, plugin_bindings, plugin_chord, plugin_command};
     use crate::backend::PluginKeyBinding;
 

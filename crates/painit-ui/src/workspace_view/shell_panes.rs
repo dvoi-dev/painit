@@ -87,13 +87,13 @@ impl WorkspaceView {
         }
         container
             .child(content)
-            .children(self.render_pane_edge_drops(pane_id, cx))
+            .children(Self::render_pane_edge_drops(pane_id, cx))
             .into_any_element()
     }
 
     /// Transparent drop strips on a pane's four edges for dragging a tab to a
     /// new split.
-    fn render_pane_edge_drops(&self, pane_id: PaneId, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_pane_edge_drops(pane_id: PaneId, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut zones = Vec::with_capacity(4);
         for (name, axis, before) in [
             ("left", SplitAxis::Horizontal, true),

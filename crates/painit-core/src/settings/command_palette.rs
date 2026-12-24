@@ -48,7 +48,7 @@ mod tests {
         assert_eq!(write_config(Some(text), &config).unwrap(), text);
 
         let defaults = CommandPaletteConfig::default();
-        assert!(defaults.pinned.is_empty());
+        assert_eq!(defaults.pinned.len(), 0);
         assert_eq!(write_config(None, &defaults).unwrap().trim(), "{}");
     }
 }

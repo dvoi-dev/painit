@@ -269,9 +269,8 @@ impl SettingText {
     pub(super) const FILES: [Self; 2] = [Self::NewNoteFolder, Self::AttachmentFolder];
     pub(super) const fn label(self) -> &'static str {
         match self {
-            Self::DailyFormat => "Date format",
+            Self::DailyFormat | Self::TemplatesDateFormat => "Date format",
             Self::TemplatesFolder => "Template folder location",
-            Self::TemplatesDateFormat => "Date format",
             Self::TemplatesTimeFormat => "Time format",
             Self::DailyFolder | Self::UniqueFolder => "New file location",
             Self::UniqueFormat => "Unique prefix format",

@@ -38,9 +38,10 @@ pub struct ObsidianPluginManifest {
     pub is_desktop_only: bool,
 }
 
-/// Lists the Obsidian plugin manifests in `vault_root/.obsidian/plugins/`,
-/// sorted by display name (case-insensitively) then folder. A missing
-/// directory, malformed manifest, or non-directory entry is skipped.
+/// Lists the Obsidian plugin manifests in `vault_root/.obsidian/plugins/`.
+///
+/// The list is sorted by display name (case-insensitively) then folder. A
+/// missing directory, malformed manifest, or non-directory entry is skipped.
 #[must_use]
 pub fn list_obsidian_plugin_manifests(vault_root: &Path) -> Vec<ObsidianPluginManifest> {
     let directory = vault_root.join(OBSIDIAN_PLUGINS_DIRECTORY);
@@ -106,6 +107,11 @@ fn clean_string(value: Option<&Value>) -> Option<String> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::assert_is_empty,
+    clippy::indexing_slicing,
+    reason = "tests index the fixtures they construct and assert on short lists"
+)]
 mod tests {
     use std::fs;
 

@@ -1103,7 +1103,9 @@ pub fn bookmark_icon(kind: &str) -> &'static str {
 
 #[cfg(test)]
 #[allow(
+    clippy::assert_is_empty,
     clippy::indexing_slicing,
+    clippy::redundant_closure_for_method_calls,
     reason = "tests index fixtures they just asserted on"
 )]
 mod tests {

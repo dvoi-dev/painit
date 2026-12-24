@@ -1,6 +1,13 @@
+#![allow(
+    clippy::assert_is_empty,
+    clippy::indexing_slicing,
+    clippy::redundant_closure_for_method_calls,
+    reason = "tests index fixed fixtures and assert on small collections"
+)]
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use painit_core::{PluginId, SplitAxis, ViewMode, Workspace};
+use painit_core::{PluginId, SplitAxis, Tab, ViewMode, Workspace};
 
 use super::editor_menu::{
     EditorMenuContext, LinkActionContext, TableContext, clamp_submenu_position,
@@ -3158,7 +3165,7 @@ fn dragging_tabs_moves_them_and_splits_pane_edges(cx: &mut gpui::TestAppContext)
         view.drop_tab_on_pane_edge(alpha, pane, SplitAxis::Horizontal, false, cx);
         assert_eq!(view.session.workspace().panes().len(), 2);
         assert_eq!(
-            view.session.workspace().focused_tab().map(|tab| tab.id()),
+            view.session.workspace().focused_tab().map(Tab::id),
             Some(alpha)
         );
 

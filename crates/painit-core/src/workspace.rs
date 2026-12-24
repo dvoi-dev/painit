@@ -764,8 +764,8 @@ impl Workspace {
             .filter(|tab| Some(tab.id()) != excluding && tab.link() == Some(link))
             .map(Tab::id)
             .collect();
-        if remaining.len() == 1
-            && let Some(last) = self.tab_mut(remaining[0])
+        if let [last_id] = remaining.as_slice()
+            && let Some(last) = self.tab_mut(*last_id)
         {
             last.set_link(None);
         }
@@ -828,8 +828,7 @@ impl Workspace {
             })
             .map(Tab::id)
         {
-            let _ = self.activate_tab(existing)?;
-            let _ = existing;
+            self.activate_tab(existing)?;
             if source_empty {
                 self.remove_empty_pane(source_pane);
             }
@@ -1880,13 +1879,13 @@ mod tests {
             .expect("split alpha above");
         let panes: Vec<_> = workspace.panes();
         assert_eq!(panes.len(), 2);
-        assert_eq!(
-            panes[0].tabs().iter().map(Tab::id).collect::<Vec<_>>(),
-            [alpha]
-        );
-        assert_eq!(
-            panes[1].tabs().iter().map(Tab::id).collect::<Vec<_>>(),
-            [beta]
-        );
+        let first_ids = panes
+            .first()
+            .map(|pane| pane.tabs().iter().map(Tab::id).collect::<Vec<_>>());
+        let second_ids = panes
+            .get(1)
+            .map(|pane| pane.tabs().iter().map(Tab::id).collect::<Vec<_>>());
+        assert_eq!(first_ids, Some(vec![alpha]));
+        assert_eq!(second_ids, Some(vec![beta]));
     }
 }

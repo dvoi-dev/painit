@@ -64,6 +64,7 @@ pub(super) type NoteTimes = HashMap<NoteId, (u64, u64)>;
 impl BacklinkGroups {
     /// Groups links and mentions by the note they are in. Several links on one
     /// line share one excerpt.
+    #[cfg(test)]
     pub(super) fn new(
         backlinks: &[Backlink],
         mentions: &MentionSection,
@@ -294,6 +295,13 @@ pub(super) fn scroll_child_index(
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::assert_is_empty,
+        clippy::indexing_slicing,
+        clippy::redundant_closure_for_method_calls,
+        reason = "tests index fixed fixtures and assert on small collections"
+    )]
+
     use std::collections::BTreeSet;
 
     use painit_core::{Backlink, NoteId, NotePath};

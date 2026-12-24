@@ -91,7 +91,7 @@ mod tests {
         assert_eq!(config.property_type("futureKey"), None);
         assert_eq!(write_config(Some(text), &config).unwrap(), text);
 
-        let mut unknown = config.clone();
+        let mut unknown = config;
         unknown
             .types
             .insert("weird".to_owned(), "rainbow".to_owned());

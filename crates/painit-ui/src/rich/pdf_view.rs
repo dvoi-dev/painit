@@ -92,12 +92,13 @@ enum SpreadMode {
 impl SpreadMode {
     /// The pages of each row, in order.
     fn rows(self, count: usize) -> Vec<Vec<usize>> {
-        let mut rows = Vec::new();
-        let mut index = 0;
-        if self == Self::Even && count > 0 {
-            rows.push(vec![0]);
-            index = 1;
-        }
+        let even_offset = self == Self::Even && count > 0;
+        let mut rows = if even_offset {
+            vec![vec![0]]
+        } else {
+            Vec::new()
+        };
+        let mut index = usize::from(even_offset);
         let per_row = if self == Self::Single { 1 } else { 2 };
         while index < count {
             rows.push((index..(index + per_row).min(count)).collect());
@@ -1392,7 +1393,9 @@ impl PdfView {
         } else {
             self.find_index.saturating_add(len).saturating_sub(1) % len
         };
-        let page = self.find_matches[self.find_index];
+        let Some(page) = self.find_matches.get(self.find_index).copied() else {
+            return;
+        };
         self.goto_page(page, cx);
         cx.notify();
     }
@@ -1801,7 +1804,7 @@ impl PdfView {
                 let up = entity.clone();
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
                     if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
-                        up.update(cx, |view, cx| view.selection_mouse_up(cx));
+                        up.update(cx, PdfView::selection_mouse_up);
                     }
                 });
             },
@@ -1883,11 +1886,15 @@ impl PdfView {
                     width,
                     height,
                     self.zoom,
-                    self.selection
+                    if self
+                        .selection
                         .as_ref()
                         .is_some_and(|(page, _)| *page == self.page)
-                        .then_some(self.highlight_rects.as_slice())
-                        .unwrap_or(&[]),
+                    {
+                        self.highlight_rects.as_slice()
+                    } else {
+                        &[]
+                    },
                     theme.accent.opacity(0.4),
                 ))
                 .child(self.render_selection_layer(cx));
@@ -2589,6 +2596,13 @@ pub fn collect_pdf_targets(parsed: &ParsedMarkdown) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::assert_is_empty,
+        clippy::indexing_slicing,
+        clippy::redundant_closure_for_method_calls,
+        reason = "tests index fixed fixtures and assert on small collections"
+    )]
+
     use super::{
         Document, LoadFailure, PdfView, collect_pdf_targets, embed_key, find_in_document, handles,
         is_pdf, load_document, resolve_in_vault, selection_rects, theming_for,
