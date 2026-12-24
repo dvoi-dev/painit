@@ -133,6 +133,13 @@ copied from painit keep their property types. `Delete` or `Backspace` empties
 every editable cell in the range. Name, `file.*`, and formula columns are never
 changed by a paste or Delete.
 
+`Ctrl+Z`/`Cmd+Z` undoes the last cell edit (a paste, a Delete, a typed cell,
+or a checkbox) and `Ctrl+Shift+Z`/`Cmd+Shift+Z` redoes it. One step covers
+every note the action wrote, restores the note's exact bytes when it was not
+changed since, and keeps a body edit made after the action while restoring the
+frontmatter. A note whose frontmatter changed since is left alone. The
+selection moves back with the step, and a new edit clears the redo stack.
+
 ## File columns
 
 `file.backlinks` lists the notes that link to each row, resolved through the

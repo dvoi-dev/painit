@@ -73,6 +73,7 @@ pub mod summary;
 pub mod table;
 #[cfg(test)]
 mod tests;
+pub mod undo;
 pub mod value;
 
 pub use base::{

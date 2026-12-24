@@ -25,7 +25,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 ## Canvas & Bases
 
-- Bases undo/redo for cell edits, restoring exact note bytes
 - Canvas backlinks
 
 ## Settings & Obsidian Compatibility

@@ -26,6 +26,7 @@ use gpui::{
 };
 use indexmap::IndexMap;
 
+use painit_core::bases::undo::{CellHistory, NoteChange, Step, revert};
 use painit_core::bases::{
     Base, Bounds, CardsLayout, CellAt, CellKind, CellRange, CellWrite, Column, ColumnSource,
     CopiedCell, DateValue, Env, FileData, ImageFit, KanbanLayout, Layout, LinkValue, ListLayout,
@@ -154,6 +155,8 @@ pub struct BasesView {
     last_copy: Option<table::CopiedGrid>,
     /// Whether the next table load resets the selection to the first cell.
     reset_selection: bool,
+    /// The table's cell edits, for Ctrl+Z and Ctrl+Shift+Z.
+    cell_history: CellHistory,
 }
 
 impl EventEmitter<BasesEvent> for BasesView {}
@@ -231,6 +234,7 @@ impl BasesView {
             selection: Selection::at((0, 0)),
             last_copy: None,
             reset_selection: true,
+            cell_history: CellHistory::default(),
         };
         view.rebuild_table(cx);
         view
@@ -476,9 +480,10 @@ impl BasesView {
             column_editable(table, column)
         });
         let rows = table::plan_row_writes(table, &writes);
-        let wrote = self.write_row_writes(rows);
+        let changes = self.write_row_writes(rows);
         self.selection.cover(covered);
-        if wrote {
+        if !changes.is_empty() {
+            self.record_step(changes);
             self.rebuild_table(cx);
             cx.emit(BasesEvent::Dirty(false));
         }
@@ -496,23 +501,30 @@ impl BasesView {
             column_editable(table, column)
         });
         let rows = table::plan_row_writes(table, &writes);
-        let wrote = self.write_row_writes(rows);
-        if wrote {
+        let changes = self.write_row_writes(rows);
+        if !changes.is_empty() {
+            self.record_step(changes);
             self.rebuild_table(cx);
             cx.emit(BasesEvent::Dirty(false));
         }
         cx.notify();
     }
 
-    fn write_row_writes(&mut self, rows: Vec<table::RowWrites>) -> bool {
+    fn write_row_writes(&mut self, rows: Vec<table::RowWrites>) -> Vec<NoteChange> {
         if rows.is_empty() {
-            return false;
+            return Vec::new();
         }
         let mut errors = Vec::new();
+        let mut changes = Vec::new();
         for row in rows {
-            let note = self.files.root().join(&row.note_path);
-            if let Err(error) = write_note_properties(&self.files, &note, &row.values) {
-                errors.push(error);
+            let note_path = row.note_path;
+            let values = row.values;
+            match self.write_and_record(&note_path, |files, note| {
+                write_note_properties(files, note, &values)
+            }) {
+                Ok(Some(change)) => changes.push(change),
+                Ok(None) => {}
+                Err(error) => errors.push(error),
             }
         }
         if errors.is_empty() {
@@ -521,7 +533,76 @@ impl BasesView {
             self.notice = Some(errors.join("; "));
         }
         self.editing = None;
-        true
+        changes
+    }
+
+    /// Runs one write for `note_path` and captures the note's text either side
+    /// of it, when the write changed the file.
+    fn write_and_record(
+        &self,
+        note_path: &str,
+        write: impl FnOnce(&VaultFiles, &Path) -> Result<(), String>,
+    ) -> Result<Option<NoteChange>, String> {
+        let note = self.files.root().join(note_path);
+        let before = std::fs::read_to_string(&note)
+            .map_err(|error| format!("could not read {}: {error}", note.display()))?;
+        write(&self.files, &note)?;
+        let after = std::fs::read_to_string(&note)
+            .map_err(|error| format!("could not read {}: {error}", note.display()))?;
+        Ok((before != after).then(|| NoteChange {
+            path: note_path.to_owned(),
+            before,
+            after,
+        }))
+    }
+
+    /// Records one action with the selection the table shows after it.
+    fn record_step(&mut self, changes: Vec<NoteChange>) {
+        self.cell_history.record(Step {
+            changes,
+            selection: Some(self.selection),
+        });
+    }
+
+    fn undo_cells(&mut self, cx: &mut Context<Self>) {
+        if let Some(step) = self.cell_history.undo() {
+            self.revert_step(&step, true, cx);
+        }
+    }
+
+    fn redo_cells(&mut self, cx: &mut Context<Self>) {
+        if let Some(step) = self.cell_history.redo() {
+            self.revert_step(&step, false, cx);
+        }
+    }
+
+    fn revert_step(&mut self, step: &Step, undo: bool, cx: &mut Context<Self>) {
+        let mut errors = Vec::new();
+        for change in &step.changes {
+            let note = self.files.root().join(&change.path);
+            let Ok(on_disk) = std::fs::read_to_string(&note) else {
+                continue;
+            };
+            let (from, to) = if undo {
+                (&change.after, &change.before)
+            } else {
+                (&change.before, &change.after)
+            };
+            let Some(updated) = revert(&on_disk, from, to) else {
+                continue;
+            };
+            if let Err(error) = self.files.replace(&note, updated.as_bytes()) {
+                errors.push(error);
+            }
+        }
+        self.notice = (!errors.is_empty()).then(|| errors.join("; "));
+        if let Some(selection) = step.selection {
+            self.selection = selection;
+        }
+        self.editing = None;
+        self.rebuild_table(cx);
+        cx.emit(BasesEvent::Dirty(false));
+        cx.notify();
     }
 
     fn on_table_key(&mut self, key: &str, modifiers: Modifiers, cx: &mut Context<Self>) -> bool {
@@ -550,6 +631,14 @@ impl BasesView {
             }
             "c" if command && !shift => {
                 self.copy_selection(cx);
+                true
+            }
+            "z" if command && shift => {
+                self.redo_cells(cx);
+                true
+            }
+            "z" if command && !shift => {
+                self.undo_cells(cx);
                 true
             }
             "v" if command && !shift => {
@@ -648,11 +737,18 @@ impl BasesView {
     }
 
     fn write_property(&mut self, target: &EditTarget, text: &str, cx: &mut Context<Self>) {
-        let note = self.files.root().join(&target.note_path);
-        let result = write_note_property(&self.files, &note, &target.property, target.kind, text);
+        let note_path = target.note_path.clone();
+        let property = target.property.clone();
+        let kind = target.kind;
+        let result = self.write_and_record(&note_path, |files, note| {
+            write_note_property(files, note, &property, kind, text)
+        });
         match result {
-            Ok(()) => {
+            Ok(change) => {
                 self.notice = None;
+                if let Some(change) = change {
+                    self.record_step(vec![change]);
+                }
                 self.rebuild_table(cx);
             }
             Err(error) => self.notice = Some(error),
@@ -901,12 +997,17 @@ impl BasesView {
             return;
         };
         let kind = self.group_kind(target.as_deref(), &property);
-        let note = self.files.root().join(&drag.path);
         let value = target.unwrap_or_default();
-        let result = write_note_property(&self.files, &note, &property, kind, &value);
+        let note_path = drag.path.clone();
+        let result = self.write_and_record(&note_path, |files, note| {
+            write_note_property(files, note, &property, kind, &value)
+        });
         match result {
-            Ok(()) => {
+            Ok(change) => {
                 self.notice = None;
+                if let Some(change) = change {
+                    self.record_step(vec![change]);
+                }
                 self.rebuild_table(cx);
             }
             Err(error) => self.notice = Some(error),
@@ -2198,5 +2299,119 @@ mod tests {
             assert_eq!(view.selection.cursor, (0, 2));
             assert!(!view.selection.has_range());
         });
+    }
+
+    #[gpui::test]
+    fn undo_and_redo_restore_exact_note_bytes_for_a_paste(cx: &mut gpui::TestAppContext) {
+        let (directory, view) = table_view(cx);
+        let original_a = std::fs::read(directory.path().join("a.md")).unwrap();
+        let original_b = std::fs::read(directory.path().join("b.md")).unwrap();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+            "true\t1.5\nabc\t12,5".to_owned(),
+        ));
+        let control = gpui::Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        let redo = gpui::Modifiers {
+            control: true,
+            shift: true,
+            ..Default::default()
+        };
+        view.update(cx, |view, cx| {
+            view.click_cell(0, 1, false);
+            view.click_cell(0, 2, true);
+            assert!(view.on_table_key("v", control, cx));
+        });
+        cx.run_until_parked();
+        let pasted_a = std::fs::read(directory.path().join("a.md")).unwrap();
+        let pasted_b = std::fs::read(directory.path().join("b.md")).unwrap();
+        assert_ne!(pasted_a, original_a);
+        assert_ne!(pasted_b, original_b);
+
+        view.update(cx, |view, cx| {
+            assert_eq!(view.cell_history.depth(), (1, 0));
+            assert!(view.on_table_key("z", control, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read(directory.path().join("a.md")).unwrap(),
+            original_a
+        );
+        assert_eq!(
+            std::fs::read(directory.path().join("b.md")).unwrap(),
+            original_b
+        );
+
+        view.update(cx, |view, cx| {
+            assert_eq!(view.cell_history.depth(), (0, 1));
+            assert!(view.on_table_key("z", redo, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read(directory.path().join("a.md")).unwrap(),
+            pasted_a
+        );
+        assert_eq!(
+            std::fs::read(directory.path().join("b.md")).unwrap(),
+            pasted_b
+        );
+
+        view.update(cx, |view, cx| {
+            assert!(view.on_table_key("z", control, cx));
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.click_cell(0, 1, false);
+            view.click_cell(0, 2, true);
+            assert!(view.on_table_key("delete", gpui::Modifiers::default(), cx));
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            assert_eq!(view.cell_history.depth(), (1, 0));
+            assert!(view.on_table_key("z", redo, cx));
+            assert_eq!(view.cell_history.depth(), (1, 0));
+        });
+    }
+
+    #[gpui::test]
+    fn undo_restores_a_typed_cell_edit_and_redo_applies_it_again(cx: &mut gpui::TestAppContext) {
+        let (directory, view) = table_view(cx);
+        let original = std::fs::read(directory.path().join("a.md")).unwrap();
+        view.update(cx, |view, cx| {
+            let target = super::EditTarget {
+                row: 0,
+                col: 1,
+                note_path: "a.md".into(),
+                property: "status".into(),
+                kind: super::CellKind::Text,
+                shown: "todo".into(),
+            };
+            view.write_property(&target, "doing", cx);
+        });
+        cx.run_until_parked();
+        let edited = std::fs::read(directory.path().join("a.md")).unwrap();
+        assert_ne!(edited, original);
+        let text = String::from_utf8(edited.clone()).unwrap();
+        assert!(text.contains("status: doing"));
+
+        view.update(cx, |view, cx| {
+            assert_eq!(view.cell_history.depth(), (1, 0));
+            view.undo_cells(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read(directory.path().join("a.md")).unwrap(),
+            original
+        );
+        view.update(cx, |view, cx| {
+            assert_eq!(view.cell_history.depth(), (0, 1));
+            view.redo_cells(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read(directory.path().join("a.md")).unwrap(),
+            edited
+        );
     }
 }

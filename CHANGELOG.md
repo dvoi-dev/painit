@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Tags pane filters tags as you type and orders them by name (A to Z or Z to A) or frequency (high or low), with a **Nested** toggle between the tag tree and a flat list of full paths; the choices persist in `workspace.json`.
 - The command palette lists commands pinned in `.painit/command-palette.json` first (marked **PINNED**) and then the commands run this session, most recent first ([Search and commands](docs/user/search-and-commands.md#command-palette)).
 - Password-protected PDFs ask for a password in the viewer instead of showing an error card ([PDF](docs/user/pdf.md)).
+- Bases tables undo and redo cell edits (paste, Delete, typed cells, checkboxes) with `Ctrl+Z` and `Ctrl+Shift+Z`, restoring exact note bytes ([Bases](docs/user/bases.md#selecting-and-copying-cells)).
 
 ### Fixed
 
