@@ -860,6 +860,7 @@ pub(super) fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         | Overlay::Recovery
         | Overlay::Git
         | Overlay::Workspaces
+        | Overlay::ThemeBrowser
         | Overlay::Help
         | Overlay::Diagnostics
         | Overlay::EncryptedFiles

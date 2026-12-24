@@ -60,6 +60,7 @@ pub(super) enum Overlay {
     Recovery,
     Git,
     Workspaces,
+    ThemeBrowser,
     Slides,
     Help,
     Diagnostics,

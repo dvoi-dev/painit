@@ -836,6 +836,7 @@ impl WorkspaceView {
             | Overlay::Recovery
             | Overlay::Git
             | Overlay::Workspaces
+            | Overlay::ThemeBrowser
             | Overlay::Slides
             | Overlay::Help
             | Overlay::Diagnostics

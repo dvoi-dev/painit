@@ -216,6 +216,7 @@ impl WorkspaceView {
             Overlay::Recovery => self.render_recovery(cx),
             Overlay::Git => self.render_git(cx),
             Overlay::Workspaces => self.render_workspaces(cx),
+            Overlay::ThemeBrowser => self.render_theme_browser(cx),
             Overlay::Help => self.render_help(cx),
             Overlay::Diagnostics => self.render_diagnostics(cx),
             Overlay::EncryptedFiles => self.render_encrypted_files(cx),
@@ -760,6 +761,236 @@ impl WorkspaceView {
                         }),
                     )),
             )
+            .into_any_element()
+    }
+
+    fn theme_browser_row(
+        &self,
+        id: &str,
+        title: &str,
+        detail: &str,
+        active: bool,
+        action_label: &'static str,
+        on_action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let mut title_row = div()
+            .min_w(px(0.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .text_size(px(FONT_UI_SMALL))
+            .font_weight(if active {
+                gpui::FontWeight::SEMIBOLD
+            } else {
+                gpui::FontWeight::NORMAL
+            })
+            .text_color(if active {
+                theme.primary
+            } else {
+                theme.foreground
+            })
+            .child(title.to_owned());
+        if active {
+            title_row = title_row.child(
+                div()
+                    .px(px(6.0))
+                    .py(px(1.0))
+                    .rounded(px(RADIUS_S))
+                    .bg(theme.secondary_container)
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child("active"),
+            );
+        }
+        div()
+            .id(SharedString::from(format!("theme-browser-row-{id}")))
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .px(px(12.0))
+            .py(px(8.0))
+            .rounded(px(RADIUS_S))
+            .bg(if active {
+                theme.secondary_container
+            } else {
+                theme.surface_lowest
+            })
+            .border_1()
+            .border_color(if active {
+                theme.border_focus
+            } else {
+                theme.border
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap(px(2.0))
+                    .child(title_row)
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.muted)
+                            .child(detail.to_owned()),
+                    ),
+            )
+            .child(self.styled_button(
+                SharedString::from(format!("theme-browser-use-{id}")),
+                action_label,
+                ButtonTone::Secondary,
+                on_action,
+            ))
+            .into_any_element()
+    }
+
+    /// The Theme browser modal: default theme, vault CSS themes, and declarative
+    /// theme plugins.
+    pub(super) fn render_theme_browser(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let active_css = self
+            .session
+            .vault_settings()
+            .and_then(|settings| settings.appearance.css_theme.as_deref())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
+        let active_plugin = self
+            .session
+            .plugins()
+            .active_theme()
+            .map(|plugin| plugin.id.clone());
+        let default_active = active_css.is_empty() && active_plugin.is_none();
+        let mut rows = Vec::new();
+        rows.push(self.theme_browser_row(
+            "default",
+            "Default",
+            "painit's monochrome dark palette",
+            default_active,
+            "Use",
+            cx.listener(|this, _event, _window, cx| {
+                this.select_theme(None, cx);
+            }),
+        ));
+        for entry in self.session.vault_themes() {
+            let theme_id = entry.id.clone();
+            let selected = active_css == entry.id;
+            let mut detail = String::new();
+            if let Some(author) = &entry.author {
+                detail.push_str(author);
+            }
+            if let Some(version) = &entry.version {
+                if !detail.is_empty() {
+                    detail.push_str(" · ");
+                }
+                detail.push('v');
+                detail.push_str(version);
+            }
+            if !detail.is_empty() {
+                detail.push_str(" · ");
+            }
+            detail.push_str(".painit/themes/");
+            detail.push_str(&entry.id);
+            rows.push(self.theme_browser_row(
+                &entry.id,
+                &entry.name,
+                &detail,
+                selected,
+                "Use",
+                cx.listener(move |this, _event, _window, cx| {
+                    this.select_theme(Some(&theme_id), cx);
+                }),
+            ));
+        }
+        for plugin in self.session.plugins().plugins.iter().filter(|plugin| {
+            plugin.tier == PluginTier::Declarative && plugin.kind.as_deref() == Some("theme")
+        }) {
+            let plugin_id = plugin.id.clone();
+            let selected = active_css.is_empty() && active_plugin.as_ref() == Some(&plugin.id);
+            let mut detail = format!("Plugin theme · v{}", plugin.version);
+            if let Some(description) = &plugin.description {
+                detail.push_str(" · ");
+                detail.push_str(description);
+            }
+            if plugin.enabled {
+                rows.push(self.theme_browser_row(
+                    plugin.id.as_str(),
+                    &plugin.name,
+                    &detail,
+                    selected,
+                    "Use",
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.select_theme(None, cx);
+                    }),
+                ));
+            } else {
+                let action_id = plugin_id.clone();
+                rows.push(self.theme_browser_row(
+                    plugin.id.as_str(),
+                    &plugin.name,
+                    &format!("{detail} · enable to use"),
+                    false,
+                    "Enable",
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.toggle_plugin(action_id.clone(), PluginToggle::Enable, cx);
+                    }),
+                ));
+            }
+        }
+        let list = div()
+            .id("theme-browser-list")
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .max_h(px(420.0))
+            .overflow_y_scroll()
+            .children(rows);
+        self.style_modal_card(div().id("theme-browser-card"), 560.0)
+            .gap(px(12.0))
+            .p(px(20.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .child("Theme browser"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SMALLER))
+                                    .text_color(theme.muted)
+                                    .child("Default, installed vault themes, and declarative theme plugins"),
+                            ),
+                    )
+                    .child(self.styled_button(
+                        "theme-browser-close",
+                        "Close",
+                        ButtonTone::Secondary,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.close_settings_clicked_for_backdrop(cx);
+                        }),
+                    )),
+            )
+            .child(list)
             .into_any_element()
     }
 }

@@ -440,6 +440,13 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Opens the theme browser modal.
+    pub(super) fn open_theme_browser(&mut self, cx: &mut Context<Self>) {
+        self.overlay = Overlay::ThemeBrowser;
+        self.pending_focus = Some(FocusTarget::Workspace);
+        cx.notify();
+    }
+
     /// Changes the vault base font size and writes `appearance.json`.
     pub(super) fn adjust_base_font_size(&mut self, delta: i32, cx: &mut Context<Self>) {
         const DEFAULT_BASE_FONT_SIZE: u32 = 16;

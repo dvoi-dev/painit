@@ -436,3 +436,52 @@ fn plugin_manager_install_dialog_installs_and_updates(cx: &mut TestAppContext) {
         assert_eq!(view.status, "Updated plugin com.example.nord");
     });
 }
+
+#[gpui::test]
+fn theme_browser_lists_and_selects_themes(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use gpui::AppContext as _;
+
+    use super::{Overlay, SettingsTab, WorkspaceView};
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+
+    let (memory, session) = session_with(&[("a.md", "a\n")], VaultSettings::default());
+    memory.disable_watcher();
+    memory.seed_vault_theme("nord", "Nord", ".theme-dark { --color-base-00: #2e3440; }");
+    let backend: Arc<dyn UiBackend> = memory.clone();
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.session.refresh_vault_themes();
+        view.open_settings(cx);
+        view.settings_tab = SettingsTab::Appearance;
+        let _ = view.render_settings(cx);
+        view.open_theme_browser(cx);
+        let _ = view.render_theme_browser(cx);
+    });
+    view.read_with(cx, |view, _| {
+        assert!(matches!(view.overlay, Overlay::ThemeBrowser));
+        assert_eq!(view.session.vault_themes().len(), 1);
+    });
+    view.update(cx, |view, cx| {
+        view.select_theme(Some("nord"), cx);
+        let _ = view.render_theme_browser(cx);
+    });
+    view.read_with(cx, |view, _| {
+        assert!(matches!(view.overlay, Overlay::ThemeBrowser));
+        assert_eq!(
+            view.session
+                .vault_settings()
+                .and_then(|settings| settings.appearance.css_theme.as_deref()),
+            Some("nord")
+        );
+        assert_eq!(view.session.theme().name, "nord");
+    });
+}

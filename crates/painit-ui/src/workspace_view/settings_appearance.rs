@@ -111,14 +111,30 @@ impl WorkspaceView {
             Some((
                 "Themes",
                 Some("Installed in .painit/themes/"),
-                Some(self.settings_control_button(
-                    "appearance-themes-rescan",
-                    "Rescan",
-                    ControlTone::Secondary,
-                    cx.listener(|this, _event, _window, cx| {
-                        this.rescan_themes(cx);
-                    }),
-                )),
+                Some(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(self.settings_control_button(
+                            "appearance-themes-browse",
+                            "Browse",
+                            ControlTone::Secondary,
+                            cx.listener(|this, _event, _window, cx| {
+                                this.open_theme_browser(cx);
+                            }),
+                        ))
+                        .child(self.settings_control_button(
+                            "appearance-themes-rescan",
+                            "Rescan",
+                            ControlTone::Secondary,
+                            cx.listener(|this, _event, _window, cx| {
+                                this.rescan_themes(cx);
+                            }),
+                        ))
+                        .into_any_element(),
+                ),
             )),
             theme_rows,
         );

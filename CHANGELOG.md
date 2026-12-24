@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The Appearance Themes section opens a **Theme browser** modal listing the default theme, installed `.painit/themes/` CSS themes, and declarative theme plugins, with one-click selection or enable ([Themes and CSS snippets](docs/user/themes.md)).
 - Declarative plugin manifests can declare `styles = ["styles.css"]`; enabled plugins append those CSS sheets to the theme cascade after vault themes and snippets ([Plugins](docs/user/plugins.md#declarative-extensions), [Plugin SDK](docs/plugin-sdk.md#declarative-plugins)).
 - **Settings → Community plugins** installs and updates plugins from a local folder through **Choose folder…** and each plugin row's **Update** button ([Plugins](docs/user/plugins.md#installing-and-updating)).
 - **Settings → Canvas** edits `.painit/canvas.json` options (snapping, wheel behavior, card names, and Ctrl+drag action) and applies them to open canvases ([Canvas](docs/user/canvas.md)).

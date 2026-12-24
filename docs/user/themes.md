@@ -57,6 +57,12 @@ Selecting a row writes `cssTheme` to `.painit/appearance.json` and applies the
 theme immediately; selecting **Default** writes an empty string. **Rescan**
 re-reads `.painit/themes/` and `.painit/snippets/` after files change on disk.
 
+**Browse** in the Themes header opens the **Theme browser** modal with the
+default palette, every installed vault theme, and declarative theme plugins.
+Each row shows its source and metadata; **Use** applies a vault theme or a
+theme plugin (clearing `cssTheme`), and **Enable** turns on a disabled theme
+plugin first.
+
 The active theme applies to open popouts, workspace windows, canvases, bases,
 PDF views, and the graph as well as the main workspace. An enabled declarative
 theme plugin is still used when no `.painit/themes/` theme is selected.

@@ -16,8 +16,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 ## Plugins & Themes
 
-- Theme browser
-
 ## Quality, Performance & Linux Release
 
 - Manual check of IME, HiDPI, and clean shutdown on Wayland and X11
