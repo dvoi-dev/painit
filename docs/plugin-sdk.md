@@ -120,6 +120,22 @@ a trap or exhausted fuel quarantines the plugin and reports a diagnostic
 instead of taking down the window. Capabilities are approved per user and
 plugin, and a vault alone cannot start a plugin that runs code.
 
+### Time limits and error recovery
+
+Every plugin call gets its own fuel allowance, memory and table caps, host
+operation budget, index scan budget, and epoch deadline, plus a lifetime fuel
+budget across calls. The default host advances the Wasm epoch every 50 ms, so
+a plugin that spins without consuming fuel is still interrupted at its
+deadline.
+
+A trap, exhausted fuel or epoch, capacity violation, or denied capability
+quarantines the plugin instance instead of unwinding into the window. Later
+calls return a quarantine error and the plugin shows a diagnostic until it is
+reloaded (for example by turning it off and on in **Settings → Community
+plugins**). The host tests cover traps, fuel exhaustion, manual and default
+epoch watchdogs, and capability-denied writes in
+[`tests/plugin_host_wasm.rs`](../tests/plugin_host_wasm.rs).
+
 A compact hand-written component that exercises command registration, a panel,
 Markdown transform, lifecycle events, traps, and fuel exhaustion lives in
 [`tests/fixtures/wasm/sample`](../tests/fixtures/wasm/sample). Use it as a

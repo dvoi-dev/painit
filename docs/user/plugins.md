@@ -129,9 +129,10 @@ order after each note revision or plugin catalog change; the editor and the
 saved note bytes are never changed by a transform, and a failing plugin leaves
 the preview on the original Markdown.
 
-Each plugin runs with fuel, memory, and epoch limits. A trap or fuel
-exhaustion is quarantined and shown as a diagnostic instead of taking down
-the window.
+Each plugin runs with per-call fuel, a lifetime fuel budget, memory and table
+caps, host-call limits, and a 50 ms epoch watchdog. A trap, exhausted fuel,
+epoch deadline, or denied capability quarantines the plugin with a diagnostic
+instead of taking down the window; turn it off and on again to reload it.
 
 ### Your permission
 
