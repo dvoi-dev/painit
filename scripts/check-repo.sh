@@ -424,6 +424,13 @@ else
   fail "AppStream metadata is invalid or out of step"
 fi
 
+# (i) Unit tests of the repository scripts
+if python3 -B -m unittest discover -s scripts -p 'test_*.py'; then
+  pass "Script unit tests passed"
+else
+  fail "Script unit tests failed"
+fi
+
 printf '\nSummary: %d failure(s), %d warning(s)\n' "$failures" "$warnings"
 if [[ "$failures" -gt 0 ]]; then
   exit 1
