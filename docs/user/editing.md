@@ -116,6 +116,11 @@ and inserts the chosen one with its `{{date}}`, `{{time}}`, and `{{title}}`
 placeholders expanded. **Templates: Insert current date** and **Templates:
 Insert current time** are also available in the command palette.
 
+**Settings → Templates** edits the same file: the template folder location,
+the date format used for `{{date}}`, and the time format used for `{{time}}`.
+Each saved field is written to `.painit/templates.json`, and empty fields fall
+back to `YYYY-MM-DD` and `HH:mm`.
+
 ## Focus and typewriter modes
 
 - **Focus mode** (`Ctrl+Alt+F`, or **View: Toggle focus mode** in the palette)

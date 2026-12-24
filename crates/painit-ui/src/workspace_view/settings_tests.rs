@@ -217,3 +217,30 @@ fn types_json_kinds_reach_the_property_panes(cx: &mut TestAppContext) {
         assert_eq!(kinds["status"], "list");
     });
 }
+
+#[gpui::test]
+fn templates_tab_fields_save_templates_config(cx: &mut TestAppContext) {
+    use super::{DialogMode, SettingText, SettingsTab};
+
+    let (view, _) = setup(cx, &[("a.md", "a\n")]);
+    view.update(cx, |view, cx| {
+        view.settings_tab = SettingsTab::Templates;
+        for (field, value) in [
+            (SettingText::TemplatesFolder, "Templates"),
+            (SettingText::TemplatesDateFormat, "YYYY-MM-DD dddd"),
+            (SettingText::TemplatesTimeFormat, "HH:mm"),
+        ] {
+            view.open_dialog(DialogMode::SettingText(field), cx);
+            view.submit_dialog(value.to_owned(), cx);
+        }
+    });
+    let templates = view.read_with(cx, |view, _| {
+        view.session
+            .vault_settings()
+            .and_then(|settings| settings.templates.clone())
+            .expect("templates config is stored")
+    });
+    assert_eq!(templates.folder(), "Templates");
+    assert_eq!(templates.date_format(), "YYYY-MM-DD dddd");
+    assert_eq!(templates.time_format(), "HH:mm");
+}

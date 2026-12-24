@@ -13,6 +13,7 @@ pub(super) enum SettingsTab {
     CorePlugins,
     CommunityPlugins,
     DailyNotes,
+    Templates,
     UniqueNotes,
     FileRecovery,
     About,
@@ -29,6 +30,7 @@ impl SettingsTab {
             Self::CorePlugins => "Core plugins",
             Self::CommunityPlugins => "Community plugins",
             Self::DailyNotes => "Daily notes",
+            Self::Templates => "Templates",
             Self::UniqueNotes => "Unique note creator",
             Self::FileRecovery => "File recovery",
             Self::About => "About",
@@ -45,6 +47,7 @@ impl SettingsTab {
             Self::CorePlugins => "Built-in features you can turn on or off",
             Self::CommunityPlugins => "Plugins discovered in this vault and user plugin folder",
             Self::DailyNotes => "Where daily notes live and how they are named",
+            Self::Templates => "Where templates live and how dates and times are formatted",
             Self::UniqueNotes => "Unique note prefixes and folders",
             Self::FileRecovery => "Local snapshot interval and history",
             Self::About => "Version and application updates",
@@ -240,6 +243,9 @@ pub(super) enum SettingText {
     DailyFormat,
     DailyFolder,
     DailyTemplate,
+    TemplatesFolder,
+    TemplatesDateFormat,
+    TemplatesTimeFormat,
     UniqueFormat,
     UniqueFolder,
     UniqueTemplate,
@@ -250,12 +256,20 @@ pub(super) enum SettingText {
 
 impl SettingText {
     pub(super) const DAILY: [Self; 3] = [Self::DailyFormat, Self::DailyFolder, Self::DailyTemplate];
+    pub(super) const TEMPLATES: [Self; 3] = [
+        Self::TemplatesFolder,
+        Self::TemplatesDateFormat,
+        Self::TemplatesTimeFormat,
+    ];
     pub(super) const UNIQUE: [Self; 3] =
         [Self::UniqueFormat, Self::UniqueFolder, Self::UniqueTemplate];
     pub(super) const FILES: [Self; 2] = [Self::NewNoteFolder, Self::AttachmentFolder];
     pub(super) const fn label(self) -> &'static str {
         match self {
             Self::DailyFormat => "Date format",
+            Self::TemplatesFolder => "Template folder location",
+            Self::TemplatesDateFormat => "Date format",
+            Self::TemplatesTimeFormat => "Time format",
             Self::DailyFolder | Self::UniqueFolder => "New file location",
             Self::UniqueFormat => "Unique prefix format",
             Self::DailyTemplate | Self::UniqueTemplate => "Template file location",
@@ -270,6 +284,9 @@ impl SettingText {
             Self::DailyFormat => settings.daily_notes().format().to_owned(),
             Self::DailyFolder => settings.daily_notes().folder().to_owned(),
             Self::DailyTemplate => settings.daily_notes().template().to_owned(),
+            Self::TemplatesFolder => settings.templates().folder().to_owned(),
+            Self::TemplatesDateFormat => settings.templates().date_format().to_owned(),
+            Self::TemplatesTimeFormat => settings.templates().time_format().to_owned(),
             Self::UniqueFormat => settings.zk_prefixer().format().to_owned(),
             Self::UniqueFolder => settings.zk_prefixer().folder().to_owned(),
             Self::UniqueTemplate => settings.zk_prefixer().template().to_owned(),
@@ -303,6 +320,21 @@ impl SettingText {
                 let mut config = settings.daily_notes();
                 config.template = Some(value);
                 settings.daily_notes = Some(config);
+            }
+            Self::TemplatesFolder => {
+                let mut config = settings.templates();
+                config.folder = Some(value);
+                settings.templates = Some(config);
+            }
+            Self::TemplatesDateFormat => {
+                let mut config = settings.templates();
+                config.date_format = Some(value);
+                settings.templates = Some(config);
+            }
+            Self::TemplatesTimeFormat => {
+                let mut config = settings.templates();
+                config.time_format = Some(value);
+                settings.templates = Some(config);
             }
             Self::UniqueFormat => {
                 let mut config = settings.zk_prefixer();

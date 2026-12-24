@@ -41,6 +41,7 @@ impl NavSection {
             Self::Plugins => &[SettingsTab::CorePlugins, SettingsTab::CommunityPlugins],
             Self::PluginOptions => &[
                 SettingsTab::DailyNotes,
+                SettingsTab::Templates,
                 SettingsTab::UniqueNotes,
                 SettingsTab::FileRecovery,
             ],
@@ -59,6 +60,7 @@ const fn settings_tab_icon(tab: SettingsTab) -> IconName {
         SettingsTab::CorePlugins => IconName::Puzzle,
         SettingsTab::CommunityPlugins => IconName::LayoutGrid,
         SettingsTab::DailyNotes => IconName::Calendar,
+        SettingsTab::Templates => IconName::FileText,
         SettingsTab::UniqueNotes => IconName::Sparkles,
         SettingsTab::FileRecovery => IconName::Save,
         SettingsTab::About => IconName::Info,
@@ -202,6 +204,7 @@ impl WorkspaceView {
             SettingsTab::CorePlugins => self.render_core_plugin_settings(cx),
             SettingsTab::CommunityPlugins => self.render_community_plugins(cx),
             SettingsTab::DailyNotes => self.render_text_settings(&SettingText::DAILY, cx),
+            SettingsTab::Templates => self.render_text_settings(&SettingText::TEMPLATES, cx),
             SettingsTab::UniqueNotes => self.render_text_settings(&SettingText::UNIQUE, cx),
             SettingsTab::FileRecovery => self.render_recovery_settings(cx),
             SettingsTab::About => self.render_about_settings(cx),
