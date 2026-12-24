@@ -1,7 +1,8 @@
 use super::{
     AnyElement, CONTROL_BUTTON, CONTROL_GAP, CONTROL_MARGIN, CanvasView, Color, Context, EditMode,
-    FONT_UI_SMALL, InteractiveElement, IntoElement, ParentElement, PromptKind, RADIUS_L, RADIUS_M,
-    RADIUS_S, Rect, SnapTarget, StatefulInteractiveElement, Styled, Theme, WheelBehavior, div, px,
+    FONT_UI_SMALL, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    PromptKind, RADIUS_L, RADIUS_M, RADIUS_S, Rect, SnapTarget, StatefulInteractiveElement, Styled,
+    Theme, WheelBehavior, Window, div, px,
 };
 
 /// Size and spacing of the colour palette's swatches.
@@ -25,6 +26,7 @@ fn control_button(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .debug_selector(move || id.to_owned())
         .flex()
         .items_center()
         .justify_center()
@@ -86,9 +88,27 @@ fn settings_row(label: &'static str, control: AnyElement, theme: Theme) -> gpui:
 }
 
 impl CanvasView {
+    /// The base of a panel floating over the board. A press on it stays off
+    /// the board, finishes any card edit, and leaves the keyboard with the
+    /// canvas.
+    fn chrome(cx: &mut Context<Self>) -> gpui::Div {
+        let press =
+            |this: &mut Self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| {
+                this.close_editor(cx);
+                window.focus(&this.focus, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            };
+        div()
+            .on_mouse_down(MouseButton::Left, cx.listener(press))
+            .on_mouse_down(MouseButton::Middle, cx.listener(press))
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+    }
+
     pub(super) fn render_controls(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let mut column = div()
+        let mut column = Self::chrome(cx)
             .absolute()
             .top(px(CONTROL_MARGIN))
             .right(px(CONTROL_MARGIN))
@@ -143,6 +163,7 @@ impl CanvasView {
         let button = |label: &'static str, id: &'static str| {
             div()
                 .id(id)
+                .debug_selector(move || id.to_owned())
                 .px(px(8.0))
                 .py(px(4.0))
                 .rounded(px(RADIUS_S))
@@ -152,7 +173,7 @@ impl CanvasView {
                 .hover(|style| style.bg(theme.hover))
                 .child(label)
         };
-        let mut bar = div()
+        let mut bar = Self::chrome(cx)
             .absolute()
             .top(px(CONTROL_MARGIN))
             .left(px(CONTROL_MARGIN))
@@ -167,18 +188,24 @@ impl CanvasView {
             .gap(px(CONTROL_GAP));
         if self.editable() {
             bar = bar
-                .child(
-                    button("Text", "canvas-add-text")
-                        .on_click(cx.listener(|this, _, _, cx| this.add_text_at_center(cx))),
-                )
-                .child(
-                    button("Note", "canvas-add-note").on_click(
-                        cx.listener(|this, _, _, cx| this.open_prompt(PromptKind::File, cx)),
-                    ),
-                )
-                .child(button("Link", "canvas-add-link").on_click(
-                    cx.listener(|this, _, _, cx| this.open_prompt(PromptKind::Link, cx)),
-                ));
+                .child(button("Text", "canvas-add-text").on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.add_text_at_center(cx);
+                        if this.editing.is_some() {
+                            this.focus_editor(window, cx);
+                        }
+                    },
+                )))
+                .child(button("Note", "canvas-add-note").on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.open_prompt(PromptKind::File, window, cx);
+                    },
+                )))
+                .child(button("Link", "canvas-add-link").on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.open_prompt(PromptKind::Link, window, cx);
+                    },
+                )));
         } else {
             bar = bar.child(
                 div()
@@ -334,7 +361,7 @@ impl CanvasView {
             theme,
         );
         Some(
-            div()
+            Self::chrome(cx)
                 .id("canvas-settings-panel")
                 .absolute()
                 .top(px(CONTROL_MARGIN))
@@ -420,6 +447,7 @@ impl CanvasView {
             let fill = Self::color_value(color, theme).unwrap_or(theme.border);
             div()
                 .id(gpui::SharedString::from(format!("canvas-swatch-{index}")))
+                .debug_selector(move || format!("canvas-swatch-{index}"))
                 .w(px(PALETTE_SWATCH))
                 .h(px(PALETTE_SWATCH))
                 .rounded_full()
@@ -447,7 +475,7 @@ impl CanvasView {
             row = row.child(swatch(usize::from(preset), Color::Preset(preset), cx));
         }
         Some(
-            div()
+            Self::chrome(cx)
                 .id("canvas-color-palette")
                 .absolute()
                 .left(px(left as f32))
@@ -485,6 +513,10 @@ impl CanvasView {
                 .px(px(6.0))
                 .py(px(4.0))
                 .overflow_hidden()
+                // The editor handles its own presses and wheel.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .rounded(px(RADIUS_S))
                 .bg(self.theme.surface_lowest)
                 .border_1()
@@ -494,18 +526,28 @@ impl CanvasView {
         )
     }
 
-    pub(super) fn render_prompt(&self) -> Option<AnyElement> {
+    pub(super) fn render_prompt(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let prompt = self.prompt.as_ref()?;
         Some(
             div()
                 .absolute()
                 .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.close_prompt(window, cx);
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }),
+                )
                 .flex()
                 .items_center()
                 .justify_center()
                 .bg(self.theme.surface_lowest.opacity(0.63))
                 .child(
                     div()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .w(px(400.0))
                         .p(px(16.0))
                         .flex()

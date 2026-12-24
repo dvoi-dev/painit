@@ -181,15 +181,15 @@ pub fn render_markdown(source: &str, theme: &Theme, on_link: &LinkHandler) -> An
 }
 
 /// Renders a hover preview card for a note, with its title above the body.
+/// The caller keeps `parsed` between frames, which keeps its folds.
 #[must_use]
 pub fn render_hover_preview(
     title: &str,
-    source: &str,
+    parsed: &ParsedMarkdown,
     theme: &Theme,
     body_size: f32,
     on_link: &LinkHandler,
 ) -> AnyElement {
-    let parsed = parse_markdown(source);
     let ids = RenderIds::default();
     let embeds = EmbedTrail::default();
     let ctx = RenderCtx {
@@ -257,8 +257,7 @@ impl RenderIds {
     }
 }
 
-/// Notes one render may inline. Every embed is read and parsed again on each
-/// frame, and nested embeds multiply.
+/// Notes one render may inline. Nested embeds multiply.
 const MAX_INLINED_NOTES: usize = 200;
 
 /// The embeds one render has inlined so far.
@@ -1120,20 +1119,24 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
     if has_extension(target, "canvas")
         && let Some(resolver) = resolver
         && let Some(path) = resolver.resolve(target)
-        && let Some(text) = resolver.read(&path)
-        && let Some(element) = crate::canvas_view::embed_minimap(&text, *theme)
     {
-        let handler = Rc::clone(ctx.on_link);
-        let open = embed.target.clone();
-        return div()
-            .id(ctx.ids.id("canvas-embed"))
-            .w_full()
-            .my(px(6.0))
-            .rounded(px(RADIUS_M))
-            .cursor_pointer()
-            .on_click(move |_event, _window, cx| handler(open.clone(), cx))
-            .child(element)
-            .into_any_element();
+        match resolver.canvas(&path) {
+            CanvasEmbed::Loading => return loading_embed(embed, ctx),
+            CanvasEmbed::Empty => {}
+            CanvasEmbed::Ready(minimap) => {
+                let handler = Rc::clone(ctx.on_link);
+                let open = embed.target.clone();
+                return div()
+                    .id(ctx.ids.id("canvas-embed"))
+                    .w_full()
+                    .my(px(6.0))
+                    .rounded(px(RADIUS_M))
+                    .cursor_pointer()
+                    .on_click(move |_event, _window, cx| handler(open.clone(), cx))
+                    .child(crate::canvas_view::minimap_element(&minimap, *theme))
+                    .into_any_element();
+            }
+        }
     }
     if media::kind_for(&embed.target) == MediaKind::Pdf
         && let Some(resolver) = resolver
@@ -1184,17 +1187,20 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
                 .map_or("", |(_, subpath)| subpath)
         ))
     {
-        let text = resolver.read(&path).unwrap_or_default();
-        let parsed = parse_note(
-            &text,
+        let Some(parsed) = resolver.note(
+            &path,
             ReadingOptions {
                 properties: PropertyDisplay::Hidden,
                 ..ctx.options
             },
-        );
+        ) else {
+            ctx.embeds.leave();
+            return loading_embed(embed, ctx);
+        };
         let section = match embed.target.split_once('#') {
             Some((_, subpath)) => embed_section(&parsed.blocks, subpath.trim())
-                .map_or(Err(()), |blocks| Ok(Some(blocks))),
+                .map(Some)
+                .ok_or(()),
             None => Ok(None),
         };
         let content = match section {
@@ -1247,6 +1253,20 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
         .text_color(theme.muted)
         .text_size(px(body_size * 0.9))
         .child(SharedString::from(text))
+        .into_any_element()
+}
+
+/// Stands in for an embed that is still being read.
+fn loading_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
+    div()
+        .my(px(4.0))
+        .px(px(10.0))
+        .py(px(8.0))
+        .rounded(px(RADIUS_M))
+        .bg(ctx.theme.panel_alt)
+        .text_color(ctx.theme.muted)
+        .text_size(px(ctx.body_size * 0.9))
+        .child(SharedString::from(format!("Loading {}…", embed.target)))
         .into_any_element()
 }
 

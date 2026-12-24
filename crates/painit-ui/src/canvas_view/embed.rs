@@ -34,12 +34,19 @@ pub(crate) const EMBED_MAX_HEIGHT: f64 = 400.0;
 /// Width used when the parent offers no definite width.
 const FALLBACK_WIDTH: f32 = 600.0;
 
-/// Builds the picture for a `.canvas` source, or `None` when it has no cards
-/// or cannot be parsed.
-pub(crate) fn minimap_element(source: &str, theme: Theme) -> Option<AnyElement> {
-    let canvas = parse_canvas(source).ok()?;
-    let minimap = Minimap::of(&canvas)?;
-    Some(EmbedElement { minimap, theme }.into_any_element())
+/// The shapes of a `.canvas` source, or `None` when it has no cards or cannot
+/// be parsed.
+pub(crate) fn minimap_of(source: &str) -> Option<Minimap> {
+    Minimap::of(&parse_canvas(source).ok()?)
+}
+
+/// The picture of those shapes.
+pub(crate) fn minimap_element(minimap: &Minimap, theme: Theme) -> AnyElement {
+    EmbedElement {
+        minimap: minimap.clone(),
+        theme,
+    }
+    .into_any_element()
 }
 
 #[derive(Debug)]

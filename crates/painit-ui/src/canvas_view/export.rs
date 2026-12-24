@@ -132,8 +132,9 @@ pub(super) fn export_png(
 }
 
 impl CanvasView {
-    /// Exports the canvas as `<name>.png` beside the `.canvas` file and
-    /// records the result in the status line.
+    /// Exports the canvas as `<name>.png` beside the `.canvas` file, or as
+    /// `<name> 1.png` and so on when that name is taken, and records the result
+    /// in the status line.
     ///
     /// # Errors
     ///
@@ -146,7 +147,7 @@ impl CanvasView {
             cx.notify();
             return Err(message);
         }
-        let target = self.path.with_extension("png");
+        let target = free_png_path(&self.path);
         let result = (|| {
             let bytes = export_png(&self.scene.canvas, self.theme, self.files.root())?;
             self.files.replace(&target, &bytes)
@@ -168,6 +169,18 @@ impl CanvasView {
             }
         }
     }
+}
+
+/// The first free `<name>.png` beside the canvas, numbered as pasted
+/// attachments are. A dangling link counts as taken.
+fn free_png_path(canvas: &Path) -> PathBuf {
+    let stem = canvas
+        .file_stem()
+        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
+    let name = painit_core::paste::unique_name(&stem, "png", |name| {
+        canvas.with_file_name(name).symlink_metadata().is_ok()
+    });
+    canvas.with_file_name(name)
 }
 
 fn sk_color(hsla: Hsla, alpha_mul: f32) -> tiny_skia::Color {

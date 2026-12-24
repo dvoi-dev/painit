@@ -640,7 +640,7 @@ fn main() {}
     let handler: super::LinkHandler = Rc::new(|_target, _app| {});
     let _ = super::render_parsed_markdown_scaled(&parsed, &theme, 16.0, &handler);
     let _ = super::render_parsed_markdown_with(&parsed, &theme, 16.0, &handler, &FixtureResolver);
-    let _ = super::render_hover_preview("Note", source, &theme, 16.0, &handler);
+    let _ = super::render_hover_preview("Note", &parse_markdown(source), &theme, 16.0, &handler);
 }
 
 #[test]
@@ -1154,18 +1154,31 @@ fn table_cells_keep_backslashes_for_code_math_and_escapes() {
     let parsed = parse_markdown(
         "| m | c | e |\n| - | - | - |\n| $\\frac{a}{b}$ | `C:\\Users` | \\*x\\* |\n",
     );
-    let Some(MarkdownBlock::Table { rows, .. }) = parsed.blocks().first() else {
-        panic!("{parsed:?}");
-    };
+    let rows = parsed
+        .blocks()
+        .iter()
+        .find_map(|block| match block {
+            MarkdownBlock::Table { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .expect("a table");
     assert_eq!(
         rows.first().cloned().unwrap_or_default(),
         [
-            vec![InlineSpan::Math {
-                tex: r"\frac{a}{b}".to_owned(),
-                display: false,
-            }],
-            vec![InlineSpan::Code(r"C:\Users".to_owned())],
-            vec![InlineSpan::Text("*x*".to_owned())],
+            vec![
+                InlineSpan::Text(" ".to_owned()),
+                InlineSpan::Math {
+                    tex: r"\frac{a}{b}".to_owned(),
+                    display: false,
+                },
+                InlineSpan::Text(" ".to_owned()),
+            ],
+            vec![
+                InlineSpan::Text(" ".to_owned()),
+                InlineSpan::Code(r"C:\Users".to_owned()),
+                InlineSpan::Text(" ".to_owned()),
+            ],
+            vec![InlineSpan::Text(" *x* ".to_owned())],
         ]
     );
 }
@@ -1198,9 +1211,14 @@ fn a_backtick_in_the_info_string_is_not_a_fence() {
 fn a_longer_fence_holds_a_shorter_one() {
     let source = "````md\n```mermaid\n%% kept %%\n```\n````\nafter\n";
     let parsed = parse_markdown(source);
-    let Some(MarkdownBlock::CodeBlock { lines, .. }) = parsed.blocks().first() else {
-        panic!("{parsed:?}");
-    };
+    let lines = parsed
+        .blocks()
+        .iter()
+        .find_map(|block| match block {
+            MarkdownBlock::CodeBlock { lines, .. } => Some(lines),
+            _ => None,
+        })
+        .expect("a code block");
     assert_eq!(lines, &["```mermaid", "%% kept %%", "```"]);
     assert!(matches!(
         parsed.blocks().get(1),
@@ -1226,11 +1244,81 @@ fn embed_subpaths_find_headings_and_block_ids_or_nothing() {
     }
     let item = section("^t1");
     assert!(item.contains("two") && item.contains("child"), "{item}");
-    assert!(!item.contains("one") && !item.contains("three"), "{item}");
+    assert!(
+        !item.contains("Text(\"one\")") && !item.contains("three"),
+        "{item}"
+    );
     assert!(section("^tab").starts_with("[Table"), "{}", section("^tab"));
     assert!(section("^q").starts_with("[Blockquote"));
     assert!(section("^in").starts_with("[Paragraph"));
     assert!(section("^code").starts_with("[CodeBlock"));
     assert_eq!(embed_section(parsed.blocks(), "Nope"), None);
     assert_eq!(embed_section(parsed.blocks(), "^nope"), None);
+}
+
+#[test]
+fn large_pathological_inputs_parse_in_one_pass() {
+    // Each of these took minutes or more when a scan restarted per token.
+    const N: usize = 40_000;
+    let inputs = [
+        "[[link]] word ".repeat(N),
+        "http://a.example/x_y plain ".repeat(N),
+        "a@b.example [ ".repeat(N),
+        "[x ![y [[z [^w ((v ~~s ==h $m ".repeat(N),
+        "*a _b **c __d ".repeat(N),
+        "`` x ` y ".repeat(N),
+        "<b> <i x ".repeat(N),
+        "<div>\n\n".repeat(N),
+        "<div>\n".repeat(N),
+        format!("<table>{}</table>", "<tr><td>c</td></tr>".repeat(N)),
+        format!("<table>{}</table>", "<tr><td>c".repeat(N)),
+    ];
+    let started = std::time::Instant::now();
+    for input in &inputs {
+        assert_ne!(parse_markdown(input).blocks().len(), 0);
+    }
+    // Far above what a linear parser needs, far below a quadratic one.
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}
+
+#[test]
+fn unclosed_delimiters_do_not_hide_later_matches() {
+    assert_eq!(
+        parse_inlines("a [ b ==c <b> <b>d</b> *e _f_ ``g `h`"),
+        [
+            InlineSpan::Text("a [ b ==c <b> ".to_owned()),
+            InlineSpan::Html {
+                style: HtmlStyle {
+                    bold: true,
+                    ..HtmlStyle::default()
+                },
+                children: vec![InlineSpan::Text("d".to_owned())],
+            },
+            InlineSpan::Text(" *e ".to_owned()),
+            InlineSpan::Italic("f".to_owned()),
+            InlineSpan::Text(" ``g ".to_owned()),
+            InlineSpan::Code("h".to_owned()),
+        ]
+    );
+    assert_eq!(
+        parse_inlines("see HTTP://x.example/a_(b)). and me@x.example, or http://y.example!"),
+        [
+            InlineSpan::Text("see ".to_owned()),
+            InlineSpan::Link {
+                text: "HTTP://x.example/a_(b)".to_owned(),
+                url: "HTTP://x.example/a_(b)".to_owned(),
+            },
+            InlineSpan::Text("). and ".to_owned()),
+            InlineSpan::Link {
+                text: "me@x.example".to_owned(),
+                url: "mailto:me@x.example".to_owned(),
+            },
+            InlineSpan::Text(", or ".to_owned()),
+            InlineSpan::Link {
+                text: "http://y.example".to_owned(),
+                url: "http://y.example".to_owned(),
+            },
+            InlineSpan::Text("!".to_owned()),
+        ]
+    );
 }

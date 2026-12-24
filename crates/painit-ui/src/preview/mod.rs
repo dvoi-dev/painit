@@ -27,7 +27,7 @@
 //! no vault still get a stable reading view.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -48,12 +48,14 @@ use crate::theme::{
     heading_style_scaled,
 };
 
+mod cache;
 pub(crate) mod parse;
 pub mod render;
 
 #[cfg(test)]
 mod tests;
 
+pub use cache::{CanvasEmbed, EmbedCache};
 pub use parse::{parse_markdown, parse_note};
 
 /// Splits one pipe-table row into its cell texts, keeping escaped pipes.
@@ -127,6 +129,28 @@ pub trait EmbedResolver {
     fn read(&self, path: &str) -> Option<String>;
     /// Absolute path of a vault file, for images.
     fn absolute(&self, path: &str) -> Option<PathBuf>;
+    /// The parsed note an embed shows, or `None` while it loads.
+    ///
+    /// Folds live in the parse, so a resolver that renders more than once
+    /// returns the same one for an unchanged note.
+    fn note(&self, path: &str, options: ReadingOptions) -> Option<Arc<ParsedMarkdown>> {
+        Some(Arc::new(parse_note(
+            &self.read(path).unwrap_or_default(),
+            options,
+        )))
+    }
+    /// The number of lines in a file, or `None` while it loads or is missing.
+    fn note_lines(&self, path: &str) -> Option<usize> {
+        self.read(path).map(|text| text.split('\n').count())
+    }
+    /// The picture of a `.canvas` file.
+    fn canvas(&self, path: &str) -> CanvasEmbed {
+        self.read(path)
+            .and_then(|text| crate::canvas_view::minimap_of(&text))
+            .map_or(CanvasEmbed::Empty, |minimap| {
+                CanvasEmbed::Ready(Arc::new(minimap))
+            })
+    }
     /// Renders a PDF embed; `None` keeps the normal embed placeholder.
     ///
     /// The reader owns the page view and caches one GPUI entity per
@@ -164,7 +188,7 @@ pub trait EmbedResolver {
 }
 
 /// How a single line break inside a paragraph is shown.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum LineBreaks {
     /// As a space, as standard Markdown does.
     #[default]
@@ -174,7 +198,7 @@ pub enum LineBreaks {
 }
 
 /// How the frontmatter appears at the top of a note in Reading view.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum PropertyDisplay {
     /// Not at all.
     #[default]
@@ -186,7 +210,7 @@ pub enum PropertyDisplay {
 }
 
 /// How wide the text of a note may get.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum PageWidth {
     /// Limited to a comfortable line length.
     #[default]
@@ -206,7 +230,7 @@ impl PageWidth {
 }
 
 /// The settings Reading view follows.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct ReadingOptions {
     /// Single line breaks.
     pub line_breaks: LineBreaks,

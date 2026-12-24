@@ -98,13 +98,16 @@ change the picture.
 
 Run **Canvas: Export as image** (`canvas:export-as-image`) from the command
 palette while a canvas is open. painit writes `<name>.png` beside the
-`.canvas` file: the whole canvas at zoom 1 with a 100-unit margin, its
-background and dot grid, groups, edges, cards, text, and labels.
+`.canvas` file, or `<name> 1.png`, `<name> 2.png`, and so on when that name is
+taken, so no existing file is replaced. The image holds the whole canvas at
+zoom 1 with a 100-unit margin, its background and dot grid, groups, edges,
+cards, text, and labels.
 
 ## Changes made by other programs
 
-When another program changed or deleted the `.canvas` file while it was open,
-saving shows the same conflict notice as
+An open canvas with nothing unsaved is read again within about a second of its
+file changing. With unsaved changes, or when the file was deleted, the view
+keeps what it shows, and saving shows the same conflict notice as
 [notes](editing.md#saving-and-conflicts): reload the file, keep the local
 version, or save a copy named `<name>.conflict-<time>.canvas`.
 

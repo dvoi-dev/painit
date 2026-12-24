@@ -954,6 +954,8 @@ impl WorkspaceView {
             index,
             root,
             source: Some(note.as_str()),
+            cache: &self.embed_cache,
+            session: &self.session,
             bases: HashMap::new(),
             audio: HashMap::new(),
         };

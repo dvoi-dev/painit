@@ -19,6 +19,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Corners, Edges, Entity, EventEmitter,
@@ -31,7 +32,7 @@ use gpui::{
 use painit_core::ContentDigest;
 use painit_core::canvas::minimap::Minimap;
 use painit_core::canvas::options::{
-    self as canvas_options, CanvasConfig, Hover, Options, SnapTarget, WheelBehavior,
+    self as canvas_options, CanvasConfig, Hover, Options, SnapLines, SnapTarget, WheelBehavior,
 };
 use painit_core::canvas::{
     ARROW, CARD_RADIUS, Color, EDGE_TOLERANCE, EDGE_WIDTH, GRID, HANDLE, Handle, MIN_NODE, NUDGE,
@@ -55,6 +56,8 @@ mod state;
 mod store;
 mod ui;
 
+#[cfg(test)]
+mod input_tests;
 #[cfg(test)]
 mod tests;
 
@@ -97,7 +100,7 @@ const ZOOM_BREAKPOINT_MAX: f64 = 2.39;
 const ZOOM_BREAKPOINT_STEP: f64 = 0.1;
 
 use crate::vault_files::VaultFiles;
-pub(crate) use embed::{EMBED_MAX_HEIGHT, EMBED_PADDING, minimap_element as embed_minimap};
+pub(crate) use embed::{EMBED_MAX_HEIGHT, EMBED_PADDING, minimap_element, minimap_of};
 use store::CanvasStore;
 
 /// What the view tells the workspace.
@@ -161,6 +164,52 @@ enum Drag {
     },
 }
 
+/// What a move or resize gathers once, so that each pointer event does not
+/// search the whole board again.
+struct DragCache {
+    /// Indices of the nodes the drag changes.
+    carried: Vec<usize>,
+    /// Index of the node that snaps to the grid.
+    primary: usize,
+    /// The lines of the nodes that stay put.
+    lines: SnapLines,
+}
+
+impl DragCache {
+    fn new(scene: &Scene, primary: &str, carried: Vec<usize>) -> Option<Self> {
+        let primary = scene.node_index(primary)?;
+        let lines = SnapLines::new(&canvas_options::snap_targets(&scene.canvas, &carried));
+        Some(Self {
+            carried,
+            primary,
+            lines,
+        })
+    }
+
+    fn rects(&self, scene: &Scene) -> Vec<Rect> {
+        self.carried
+            .iter()
+            .filter_map(|&index| scene.canvas.nodes.get(index))
+            .map(Rect::of)
+            .collect()
+    }
+}
+
+/// How often an open canvas looks for changes on disk.
+const DISK_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Enough of a file's metadata to tell that it changed.
+type FileStamp = (Option<SystemTime>, u64);
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.modified().ok(), metadata.len()))
+}
+
+fn vault_file_stamp(root: &Path, file: &str) -> Option<FileStamp> {
+    file_stamp(&crate::vault_files::resolve(root, Path::new(file))?)
+}
+
 /// What the one shared editor is editing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EditMode {
@@ -198,6 +247,8 @@ pub struct CanvasView {
     path: PathBuf,
     files: VaultFiles,
     saved_text: String,
+    /// The canvas file as last looked at by the disk check.
+    disk_stamp: Option<FileStamp>,
     error: Option<String>,
     status: Option<String>,
     viewport: Viewport,
@@ -207,6 +258,8 @@ pub struct CanvasView {
     theme: Theme,
     hovered: Option<String>,
     drag: Option<Drag>,
+    /// What the current drag collected when it first moved.
+    drag_cache: Option<DragCache>,
     space_held: bool,
     editing: Option<EditMode>,
     editor: Entity<TextArea>,
@@ -234,6 +287,8 @@ struct Preview {
     lines: Vec<String>,
     /// The picture of an embedded `.canvas` file card, when it has one.
     minimap: Option<Minimap>,
+    /// The file when it was read, `None` when it was not there.
+    stamp: Option<FileStamp>,
 }
 
 impl EventEmitter<CanvasEvent> for CanvasView {}
@@ -323,6 +378,8 @@ fn preview_matches_change(root: &Path, file: &str, changed: &str) -> bool {
 const MAX_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
 
 fn load_preview(root: &Path, file: &str, subpath: Option<&str>) -> Preview {
+    // Taken before the read, so that a write during it is noticed.
+    let stamp = vault_file_stamp(root, file);
     let source = crate::vault_files::read_text(root, Path::new(file), MAX_PREVIEW_BYTES);
     if Path::new(file)
         .extension()
@@ -334,12 +391,14 @@ fn load_preview(root: &Path, file: &str, subpath: Option<&str>) -> Preview {
         return Preview {
             lines: Vec::new(),
             minimap,
+            stamp,
         };
     }
     let Some(source) = source else {
         return Preview {
             lines: Vec::new(),
             minimap: None,
+            stamp,
         };
     };
     let split = split_document(&source);
@@ -378,6 +437,7 @@ fn load_preview(root: &Path, file: &str, subpath: Option<&str>) -> Preview {
     Preview {
         lines,
         minimap: None,
+        stamp,
     }
 }
 

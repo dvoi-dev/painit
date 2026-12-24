@@ -52,8 +52,19 @@ impl CanvasView {
                 }
             },
         );
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(DISK_CHECK_INTERVAL).await;
+                if this.update(cx, Self::check_disk_changes).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         Self {
             scene,
+            disk_stamp: None,
+            drag_cache: None,
             path: full,
             files,
             saved_text,
@@ -149,6 +160,87 @@ impl CanvasView {
     /// Drops the local edits and shows the file as it is on disk.
     pub fn reload_from_disk(&mut self, cx: &mut Context<Self>) {
         let (canvas, error, saved_text) = load_canvas(&self.path);
+        self.show_disk_version(canvas, error, saved_text, cx);
+    }
+
+    /// Looks, off the UI thread, for files that changed on disk: the canvas
+    /// itself is reloaded if it holds nothing unsaved, and a file card preview
+    /// whose file changed is loaded again. The vault watcher reports notes
+    /// only, so this is how changes to canvases are seen.
+    pub(crate) fn check_disk_changes(&mut self, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let root = self.files.root().to_path_buf();
+        let known = self.disk_stamp;
+        let previews: Vec<(String, Option<FileStamp>)> = self
+            .previews
+            .iter()
+            .map(|(key, preview)| (preview_file(key).to_owned(), preview.stamp))
+            .collect();
+        let task = cx.background_spawn(async move {
+            let changed: Vec<String> = previews
+                .into_iter()
+                .filter(|(file, stamp)| vault_file_stamp(&root, file) != *stamp)
+                .map(|(file, _)| file)
+                .collect();
+            // A deleted canvas keeps what is shown; saving reports the deletion.
+            let canvas = file_stamp(&path)
+                .filter(|stamp| Some(*stamp) != known)
+                .and_then(|stamp| {
+                    let text = std::fs::read_to_string(&path).ok()?;
+                    let parsed = parse_canvas(&text);
+                    Some((stamp, text, parsed))
+                });
+            (path, changed, canvas)
+        });
+        cx.spawn(async move |this, cx| {
+            let (path, changed, canvas) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.invalidate_referenced_previews(&changed, cx);
+                if let Some((stamp, text, parsed)) = canvas
+                    && this.path == path
+                {
+                    this.apply_disk_change(stamp, text, parsed, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn apply_disk_change(
+        &mut self,
+        stamp: FileStamp,
+        text: String,
+        parsed: Result<Canvas, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if text == self.saved_text {
+            self.disk_stamp = Some(stamp);
+            return;
+        }
+        // Unsaved work stays; saving it reports the conflict. The stamp is not
+        // recorded, so the file is looked at again once the view is idle.
+        if self.is_dirty() || self.editing.is_some() || self.drag.is_some() || self.prompt.is_some()
+        {
+            return;
+        }
+        self.disk_stamp = Some(stamp);
+        let (canvas, error) = match parsed {
+            Ok(canvas) => (canvas, None),
+            Err(message) => (Canvas::default(), Some(message)),
+        };
+        let mut selection = std::mem::take(&mut self.scene.selection);
+        selection.retain_present(&canvas);
+        self.show_disk_version(canvas, error, text, cx);
+        self.scene.selection = selection;
+    }
+
+    fn show_disk_version(
+        &mut self,
+        canvas: Canvas,
+        error: Option<String>,
+        saved_text: String,
+        cx: &mut Context<Self>,
+    ) {
         self.editing = None;
         self.drag = None;
         self.hovered = None;
@@ -643,7 +735,12 @@ impl CanvasView {
         self.scene.selection = Selection::only_node(&id);
     }
 
-    pub(super) fn open_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {
+    pub(super) fn open_prompt(
+        &mut self,
+        kind: PromptKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.editable() {
             return;
         }
@@ -659,23 +756,35 @@ impl CanvasView {
                 TextAreaColors::from_theme(&theme),
             )
         });
-        let subscription = cx.subscribe(&input, move |this: &mut Self, entity, event, cx| {
-            if let TextAreaEvent::Submitted { content } = event {
-                let kind = this.prompt.as_ref().map(|prompt| prompt.kind);
-                this.prompt = None;
-                match kind {
-                    Some(PromptKind::File) => this.add_file_card(content, cx),
-                    Some(PromptKind::Link) => this.add_link_card(content, cx),
-                    None => {}
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this: &mut Self, _, event: &TextAreaEvent, window, cx| {
+                if let TextAreaEvent::Submitted { content } = event {
+                    let kind = this.prompt.as_ref().map(|prompt| prompt.kind);
+                    this.close_prompt(window, cx);
+                    match kind {
+                        Some(PromptKind::File) => this.add_file_card(content, cx),
+                        Some(PromptKind::Link) => this.add_link_card(content, cx),
+                        None => {}
+                    }
                 }
-                let _ = entity;
-            }
-        });
+            },
+        );
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
         self.prompt = Some(Prompt {
             kind,
             input,
             _subscription: subscription,
         });
+        cx.notify();
+    }
+
+    /// Closes the file or link prompt and hands the keyboard back to the board.
+    pub(super) fn close_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt = None;
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 }

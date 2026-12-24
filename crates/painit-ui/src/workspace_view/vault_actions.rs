@@ -341,6 +341,7 @@ impl WorkspaceView {
                 self.bases_views.clear();
                 self.pdf_views.clear();
                 self.base_embeds.borrow_mut().clear();
+                self.embed_cache.clear();
                 self.release_audio_players(|_| true, cx);
                 self.external_subscriptions.clear();
                 self.dirty_externals.clear();
@@ -583,11 +584,10 @@ impl WorkspaceView {
             .map(|note| note.path().as_str().to_owned())
             .collect();
         let attachments = index.attachments().map(ToOwned::to_owned).collect();
-        Some(Rc::new(crate::editor_widgets::LiveEmbedResolver::new(
-            root,
-            notes,
-            attachments,
-        )))
+        Some(Rc::new(
+            crate::editor_widgets::LiveEmbedResolver::new(root, notes, attachments)
+                .with_cache(Rc::clone(&self.embed_cache)),
+        ))
     }
 
     /// Reads embedded notes and images again once a note or attachment changed.
@@ -601,6 +601,7 @@ impl WorkspaceView {
     /// Rebuilds the vault embed resolver after vault files changed so new
     /// images and notes render in Live Preview and every open workspace window.
     pub(super) fn refresh_embed_sources(&mut self, cx: &mut Context<Self>) {
+        self.embed_cache.invalidate_all();
         let resolver = self.live_embed_resolver();
         let editor = self.editor.clone();
         editor.update(cx, |area, cx| area.set_embed_source(resolver, cx));
@@ -768,6 +769,7 @@ impl WorkspaceView {
         changed: &[String],
         cx: &mut Context<Self>,
     ) {
+        self.embed_cache.invalidate(changed);
         if changed.is_empty() || self.canvas_views.is_empty() {
             return;
         }
@@ -781,6 +783,7 @@ impl WorkspaceView {
 
     /// Drops every file-card preview after changes whose paths are unknown.
     pub(super) fn invalidate_all_canvas_previews(&mut self, cx: &mut Context<Self>) {
+        self.embed_cache.invalidate_all();
         if self.canvas_views.is_empty() {
             return;
         }

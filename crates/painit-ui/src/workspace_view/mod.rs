@@ -43,8 +43,8 @@ use crate::panes::{
     unlinked_incoming_with_context,
 };
 use crate::preview::{
-    EmbedResolver, FootnoteSummary, LinkHandler, ParsedMarkdown, parse_markdown,
-    render_parsed_markdown_scaled, render_parsed_markdown_with,
+    CanvasEmbed, EmbedCache, EmbedResolver, FootnoteSummary, LinkHandler, ParsedMarkdown,
+    ReadingOptions, parse_markdown, render_parsed_markdown_scaled, render_parsed_markdown_with,
 };
 use crate::session::{
     ConflictKind, ConflictNotice, ConflictResolution, SaveMode, SaveOutcome, Session, SessionError,
@@ -696,6 +696,8 @@ pub struct WorkspaceView {
     recent_commands: Vec<String>,
     /// The index state the embeds in Live Preview were read for.
     live_embeds_key: Option<IndexCacheKey>,
+    /// What embeds read, loaded off the UI thread.
+    embed_cache: Rc<EmbedCache>,
     backlink_times: RefCell<BacklinkTimes>,
     suggest_popover: SuggestPopover,
     slash_popover: SlashPopover,
@@ -1267,6 +1269,7 @@ impl WorkspaceView {
             palette_scroll: gpui::ScrollHandle::new(),
             recent_commands: Vec::new(),
             live_embeds_key: None,
+            embed_cache: Rc::new(EmbedCache::new(cx.to_async())),
             backlink_times: RefCell::default(),
             suggest_popover: SuggestPopover::new(),
             slash_popover: SlashPopover::new(),

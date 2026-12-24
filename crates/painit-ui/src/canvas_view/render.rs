@@ -10,7 +10,7 @@ impl Render for CanvasView {
         let paint_entity = entity.clone();
         let theme = self.theme;
         let editor = self.render_editor();
-        let prompt = self.render_prompt();
+        let prompt = self.render_prompt(cx);
         let controls = self.render_controls(cx);
         let toolbar = self.render_toolbar(cx);
         let settings = self.render_settings(cx);
@@ -26,6 +26,8 @@ impl Render for CanvasView {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::mouse_up))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 let line_height = window.line_height();
                 this.scroll(event, line_height, cx);
@@ -57,6 +59,7 @@ impl Render for CanvasView {
                 div()
                     .absolute()
                     .inset_0()
+                    .occlude()
                     .flex()
                     .items_center()
                     .justify_center()

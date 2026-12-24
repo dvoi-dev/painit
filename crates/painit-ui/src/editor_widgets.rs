@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui::{AnyElement, IntoElement, ParentElement, Pixels, Styled, div, px};
 
@@ -851,19 +851,15 @@ fn media_height(
         }
         MediaKind::Audio | MediaKind::Video | MediaKind::Pdf => px(220.0),
         MediaKind::Other => {
-            let text = embed
-                .and_then(|resolver| resolver.resolve(path).and_then(|path| resolver.read(&path)));
+            let file = embed.and_then(|resolver| Some((resolver, resolver.resolve(path)?)));
             if path
                 .rsplit_once('.')
                 .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("canvas"))
             {
-                let Some(text) = text else {
+                let Some((resolver, file)) = file else {
                     return line_height + px(WIDGET_MARGIN);
                 };
-                let Ok(canvas) = painit_core::settings::Canvas::from_json(&text) else {
-                    return line_height + px(WIDGET_MARGIN);
-                };
-                let Some(minimap) = painit_core::canvas::minimap::Minimap::of(&canvas) else {
+                let preview::CanvasEmbed::Ready(minimap) = resolver.canvas(&file) else {
                     return line_height + px(WIDGET_MARGIN);
                 };
                 let height = painit_core::canvas::minimap::picture_height(
@@ -874,7 +870,9 @@ fn media_height(
                 ) as f32;
                 return px(height) + px(2.0 * WIDGET_MARGIN);
             }
-            let lines = text.map_or(2, |text| text.split('\n').count());
+            let lines = file
+                .and_then(|(resolver, file)| resolver.note_lines(&file))
+                .unwrap_or(2);
             line_height * (lines as f32) + px(3.0 * WIDGET_MARGIN)
         }
     }
@@ -936,6 +934,9 @@ pub(crate) struct LiveEmbedResolver {
     notes: Vec<String>,
     attachments: Vec<String>,
     texts: Mutex<HashMap<String, Option<String>>>,
+    /// Loads and keeps parsed notes and canvases; without one they are read
+    /// where they are asked for.
+    cache: Option<Rc<preview::EmbedCache>>,
 }
 
 impl LiveEmbedResolver {
@@ -948,7 +949,15 @@ impl LiveEmbedResolver {
             notes,
             attachments,
             texts: Mutex::new(HashMap::new()),
+            cache: None,
         }
+    }
+
+    /// Reads embeds through `cache`, off the UI thread.
+    #[must_use]
+    pub(crate) fn with_cache(mut self, cache: Rc<preview::EmbedCache>) -> Self {
+        self.cache = Some(cache);
+        self
     }
 
     fn note_path(&self, target: &str) -> Option<&str> {
@@ -1019,6 +1028,38 @@ impl EmbedResolver for LiveEmbedResolver {
     }
 
     fn absolute(&self, path: &str) -> Option<PathBuf> {
-        crate::vault_files::resolve(&self.root, std::path::Path::new(path))
+        match &self.cache {
+            Some(cache) => cache.absolute(&self.root, path),
+            None => crate::vault_files::resolve(&self.root, std::path::Path::new(path)),
+        }
+    }
+
+    fn note(&self, path: &str, options: preview::ReadingOptions) -> Option<Arc<ParsedMarkdown>> {
+        match &self.cache {
+            Some(cache) => cache.note(&self.root, path, options, None),
+            None => Some(Arc::new(preview::parse_note(
+                &self.read(path).unwrap_or_default(),
+                options,
+            ))),
+        }
+    }
+
+    fn note_lines(&self, path: &str) -> Option<usize> {
+        match &self.cache {
+            Some(cache) => cache.note_lines(&self.root, path),
+            None => self.read(path).map(|text| text.split('\n').count()),
+        }
+    }
+
+    fn canvas(&self, path: &str) -> preview::CanvasEmbed {
+        match &self.cache {
+            Some(cache) => cache.canvas(&self.root, path),
+            None => self
+                .read(path)
+                .and_then(|text| crate::canvas_view::minimap_of(&text))
+                .map_or(preview::CanvasEmbed::Empty, |minimap| {
+                    preview::CanvasEmbed::Ready(Arc::new(minimap))
+                }),
+        }
     }
 }

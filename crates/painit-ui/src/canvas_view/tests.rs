@@ -3,11 +3,10 @@ use std::path::Path;
 
 #[test]
 fn a_canvas_embed_builds_only_when_the_canvas_has_cards() {
-    let theme = crate::theme::Theme::default();
-    assert!(super::embed_minimap("", theme).is_none());
-    assert!(super::embed_minimap(r#"{"nodes":[],"edges":[]}"#, theme).is_none());
+    assert!(super::minimap_of("").is_none());
+    assert!(super::minimap_of(r#"{"nodes":[],"edges":[]}"#).is_none());
     let board = r#"{"nodes":[{"id":"a","type":"text","x":0,"y":0,"width":200,"height":100,"text":"A"}],"edges":[]}"#;
-    assert!(super::embed_minimap(board, theme).is_some());
+    assert!(super::minimap_of(board).is_some());
 }
 
 #[test]

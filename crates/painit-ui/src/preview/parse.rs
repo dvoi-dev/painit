@@ -275,6 +275,9 @@ fn parse_html_tag(text: &str) -> Option<(String, bool, bool, String, usize)> {
                 close = Some(index);
                 break;
             }
+            // No tag holds a bare `<`; stopping keeps a run of unclosed
+            // tags from each being scanned to the end of the text.
+            None if ch == '<' => return None,
             Some(_) | None => {}
         }
     }
@@ -460,6 +463,52 @@ fn html_attr(attrs: &str, name: &str) -> Option<String> {
         .map(|(_, value)| value)
 }
 
+/// The closing tag of every opening tag in one text, found in a single pass so
+/// that many unclosed tags do not each search the rest of the text.
+struct TagPairs {
+    /// By the offset of an opening tag: the byte range of its closing tag.
+    closes: HashMap<usize, Option<(usize, usize)>>,
+}
+
+impl TagPairs {
+    fn new(text: &str) -> Self {
+        let mut closes = HashMap::new();
+        let mut open: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut cursor = 0;
+        while let Some(found) = text.get(cursor..).and_then(|rest| rest.find('<')) {
+            let at = cursor.saturating_add(found);
+            let Some((name, closing, self_closing, _, len)) =
+                text.get(at..).and_then(parse_html_tag)
+            else {
+                cursor = at.saturating_add(1);
+                continue;
+            };
+            cursor = at.saturating_add(len);
+            if closing {
+                if let Some(start) = open.get_mut(&name).and_then(Vec::pop) {
+                    closes.insert(start, Some((at, cursor)));
+                }
+            } else {
+                closes.insert(at, None);
+                if !self_closing {
+                    open.entry(name).or_default().push(at);
+                }
+            }
+        }
+        Self { closes }
+    }
+
+    /// The closing tag of the `name` element opening at `at`, whose content
+    /// starts at `from`.
+    fn close(&self, text: &str, at: usize, from: usize, name: &str) -> Option<(usize, usize)> {
+        self.closes
+            .get(&at)
+            .copied()
+            // The pass read this `<` as part of an earlier tag's attribute.
+            .unwrap_or_else(|| matching_close_tag(text, from, name))
+    }
+}
+
 /// Finds the closing tag that matches an opening element of `name` whose
 /// content starts at `from`, counting nested elements with the same name.
 /// Returns the byte range of the matching closing tag.
@@ -489,8 +538,15 @@ fn matching_close_tag(text: &str, from: usize, name: &str) -> Option<(usize, usi
     None
 }
 
-/// Parses one inline HTML element, returning its spans and bytes consumed.
-fn parse_html_inline(text: &str, footnotes: &mut Footnotes) -> Option<(Vec<InlineSpan>, usize)> {
+/// Parses the inline HTML element at `at`, returning its spans and bytes
+/// consumed.
+fn parse_html_inline(
+    source: &str,
+    at: usize,
+    pairs: &mut Option<TagPairs>,
+    footnotes: &mut Footnotes,
+) -> Option<(Vec<InlineSpan>, usize)> {
+    let text = source.get(at..)?;
     let (name, closing, self_closing, attrs, len) = parse_html_tag(text)?;
     if closing {
         return None;
@@ -510,7 +566,13 @@ fn parse_html_inline(text: &str, footnotes: &mut Footnotes) -> Option<(Vec<Inlin
     if footnotes.at_nesting_limit() {
         return None;
     }
-    let (close_start, close_end) = matching_close_tag(text, len, &name)?;
+    let (close_start, close_end) = pairs.get_or_insert_with(|| TagPairs::new(source)).close(
+        source,
+        at,
+        at.saturating_add(len),
+        &name,
+    )?;
+    let (close_start, close_end) = (close_start.checked_sub(at)?, close_end.checked_sub(at)?);
     let inner = text.get(len..close_start)?;
     footnotes.nesting = footnotes.nesting.saturating_add(1);
     let children = parse_inlines_ctx(inner, footnotes);
@@ -523,10 +585,13 @@ fn parse_html_inline(text: &str, footnotes: &mut Footnotes) -> Option<(Vec<Inlin
     Some((vec![InlineSpan::Html { style, children }], total))
 }
 
+/// Finds an ASCII `needle` in any case, without copying the haystack.
 fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
+    let needle = needle.as_bytes();
     haystack
-        .to_ascii_lowercase()
-        .find(&needle.to_ascii_lowercase())
+        .as_bytes()
+        .windows(needle.len().max(1))
+        .position(|window| window.eq_ignore_ascii_case(needle))
 }
 
 /// A closed HTML block collected from source lines.
@@ -541,49 +606,55 @@ struct CollectedHtml {
     consumed: usize,
 }
 
-/// Collects lines from `start` through the matching closing tag of `name`,
-/// counting nested elements with the same name. The opening tag ends at
-/// `open_end` in the first line.
-fn collect_html_block(
-    lines: &[String],
-    start: usize,
-    name: &str,
-    open_end: usize,
-) -> Option<CollectedHtml> {
-    let mut html = lines.get(start)?.clone();
-    let mut consumed = 1_usize;
-    let mut depth = 1_usize;
-    let mut cursor = open_end;
-    loop {
-        while let Some(found) = html.get(cursor..).and_then(|rest| rest.find('<')) {
-            let at = cursor.saturating_add(found);
-            let Some((tag_name, closing, self_closing, _, len)) =
-                html.get(at..).and_then(parse_html_tag)
-            else {
-                cursor = at.saturating_add(1);
-                continue;
-            };
-            if tag_name == name {
-                if closing {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        return Some(CollectedHtml {
-                            html,
-                            close_start: at,
-                            close_end: at.saturating_add(len),
-                            consumed,
-                        });
-                    }
-                } else if !self_closing {
-                    depth = depth.saturating_add(1);
-                }
-            }
-            cursor = at.saturating_add(len);
+/// The lines of one block parse joined, with their tags paired.
+struct HtmlLines {
+    text: String,
+    starts: Vec<usize>,
+    pairs: TagPairs,
+}
+
+impl HtmlLines {
+    fn new(lines: &[String]) -> Self {
+        let text = lines.join("\n");
+        let mut start = 0_usize;
+        let starts = lines
+            .iter()
+            .map(|line| {
+                let here = start;
+                start = start.saturating_add(line.len()).saturating_add(1);
+                here
+            })
+            .collect();
+        let pairs = TagPairs::new(&text);
+        Self {
+            text,
+            starts,
+            pairs,
         }
-        let next = lines.get(start.checked_add(consumed)?)?;
-        html.push('\n');
-        html.push_str(next);
-        consumed = consumed.saturating_add(1);
+    }
+
+    /// Collects lines from `start` through the matching closing tag of `name`.
+    /// The opening tag ends at `open_end` in the first line.
+    fn collect(&self, start: usize, name: &str, open_end: usize) -> Option<CollectedHtml> {
+        let base = *self.starts.get(start)?;
+        let rest = self.text.get(base..)?;
+        let at = base.saturating_add(rest.len().saturating_sub(rest.trim_start().len()));
+        let (close_start, close_end) =
+            self.pairs
+                .close(&self.text, at, base.saturating_add(open_end), name)?;
+        let end = self
+            .text
+            .get(close_end..)?
+            .find('\n')
+            .map_or(self.text.len(), |newline| close_end.saturating_add(newline));
+        let html = self.text.get(base..end)?.to_owned();
+        let consumed = html.matches('\n').count().saturating_add(1);
+        Some(CollectedHtml {
+            html,
+            close_start: close_start.checked_sub(base)?,
+            close_end: close_end.checked_sub(base)?,
+            consumed,
+        })
     }
 }
 
@@ -618,6 +689,7 @@ fn decode_entities(text: &str) -> String {
 fn parse_html_blocks(
     lines: &[String],
     index: usize,
+    html_lines: &mut Option<HtmlLines>,
     footnotes: &mut Footnotes,
     line_base: usize,
 ) -> Option<(Vec<MarkdownBlock>, usize)> {
@@ -643,7 +715,9 @@ fn parse_html_blocks(
             Some((vec![MarkdownBlock::HorizontalRule], 1))
         }
         "details" => {
-            let collected = collect_html_block(lines, index, &name, len)?;
+            let collected = html_lines
+                .get_or_insert_with(|| HtmlLines::new(lines))
+                .collect(index, &name, len)?;
             let inner = collected.html.get(len..collected.close_start)?;
             let open = parse_html_attrs(&attrs)
                 .iter()
@@ -678,7 +752,9 @@ fn parse_html_blocks(
             Some((out, collected.consumed))
         }
         "pre" => {
-            let collected = collect_html_block(lines, index, &name, len)?;
+            let collected = html_lines
+                .get_or_insert_with(|| HtmlLines::new(lines))
+                .collect(index, &name, len)?;
             let inner = collected.html.get(len..collected.close_start)?;
             let inner = inner.strip_prefix('\n').unwrap_or(inner);
             let mut out = vec![MarkdownBlock::Preformatted {
@@ -688,7 +764,9 @@ fn parse_html_blocks(
             Some((out, collected.consumed))
         }
         "table" => {
-            let collected = collect_html_block(lines, index, &name, len)?;
+            let collected = html_lines
+                .get_or_insert_with(|| HtmlLines::new(lines))
+                .collect(index, &name, len)?;
             let table_html = collected.html.get(..collected.close_end)?;
             let (caption, rows) = parse_html_table(table_html, footnotes)?;
             let mut out = vec![MarkdownBlock::HtmlTable { caption, rows }];
@@ -713,7 +791,9 @@ fn parse_html_blocks(
                 | "form"
         ) =>
         {
-            let collected = collect_html_block(lines, index, name, len)?;
+            let collected = html_lines
+                .get_or_insert_with(|| HtmlLines::new(lines))
+                .collect(index, name, len)?;
             let inner = collected.html.get(len..collected.close_start)?;
             let body_lines: Vec<String> = inner.split('\n').map(ToOwned::to_owned).collect();
             let blocks =
@@ -730,7 +810,9 @@ fn parse_html_blocks(
                 .as_bytes()
                 .get(1)
                 .map_or(0, |digit| digit.saturating_sub(b'0'));
-            let collected = collect_html_block(lines, index, name, len)?;
+            let collected = html_lines
+                .get_or_insert_with(|| HtmlLines::new(lines))
+                .collect(index, name, len)?;
             let inner = collected.html.get(len..collected.close_start)?;
             let inlines = parse_inlines_ctx(inner.trim(), footnotes);
             let mut out = vec![MarkdownBlock::Heading { level, inlines }];
@@ -754,10 +836,9 @@ fn parse_html_table(
     } else {
         None
     };
-    let lower = html.to_ascii_lowercase();
     let mut rows = Vec::new();
     let mut cursor = 0;
-    while let Some(rel) = lower.get(cursor..).and_then(|rest| rest.find("<tr")) {
+    while let Some(rel) = html.get(cursor..).and_then(|rest| find_ci(rest, "<tr")) {
         let start = cursor.saturating_add(rel);
         let Some(after) = html.get(start..) else {
             break;
@@ -768,25 +849,24 @@ fn parse_html_table(
         };
         let row_start = start.saturating_add(open_len);
         let row_end = find_ci(html.get(row_start..).unwrap_or_default(), "</tr>")
-            .map_or(lower.len(), |end| row_start.saturating_add(end));
+            .map_or(html.len(), |end| row_start.saturating_add(end));
         let row_html = html.get(row_start..row_end).unwrap_or_default();
         rows.push(HtmlTableRow {
             cells: parse_html_table_cells(row_html, footnotes),
         });
-        cursor = if row_end < lower.len() {
+        cursor = if row_end < html.len() {
             row_end.saturating_add("</tr>".len())
         } else {
-            lower.len()
+            html.len()
         };
     }
     Some((caption, rows))
 }
 
 fn parse_html_table_cells(row: &str, footnotes: &mut Footnotes) -> Vec<HtmlTableCell> {
-    let lower = row.to_ascii_lowercase();
     let mut cells = Vec::new();
     let mut cursor = 0;
-    while let Some(rel) = lower.get(cursor..).and_then(|rest| rest.find('<')) {
+    while let Some(rel) = row.get(cursor..).and_then(|rest| rest.find('<')) {
         let start = cursor.saturating_add(rel);
         let Some(after) = row.get(start..) else {
             break;
@@ -883,6 +963,7 @@ fn parse_blocks(
 ) -> Vec<MarkdownBlock> {
     let mut blocks = Vec::new();
     let mut index = 0;
+    let mut html_lines = None;
     while let Some(line) = lines.get(index).map(String::as_str) {
         let trimmed = line.trim();
 
@@ -892,7 +973,8 @@ fn parse_blocks(
             continue;
         }
 
-        if let Some((html_blocks, consumed)) = parse_html_blocks(lines, index, footnotes, line_base)
+        if let Some((html_blocks, consumed)) =
+            parse_html_blocks(lines, index, &mut html_lines, footnotes, line_base)
         {
             blocks.extend(html_blocks);
             index = index.saturating_add(consumed);
@@ -1424,6 +1506,8 @@ pub(super) fn parse_inlines(text: &str) -> Vec<InlineSpan> {
 fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
     let mut spans = Vec::new();
     let mut cursor = 0_usize;
+    let mut closers = Closers::default();
+    let mut pairs = None;
 
     while cursor < text.len() {
         let rest = text.get(cursor..).unwrap_or_default();
@@ -1444,7 +1528,7 @@ fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
         }
 
         if rest.starts_with('<')
-            && let Some((parsed, consumed)) = parse_html_inline(rest, footnotes)
+            && let Some((parsed, consumed)) = parse_html_inline(text, cursor, &mut pairs, footnotes)
         {
             spans.extend(parsed);
             cursor = cursor.saturating_add(consumed);
@@ -1464,7 +1548,8 @@ fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
         if rest.starts_with('`') {
             let run = rest.chars().take_while(|ch| *ch == '`').count();
             let after_open = rest.get(run..).unwrap_or_default();
-            if let Some(end) = find_code_close(after_open, run) {
+            let from = cursor.saturating_add(run);
+            if let Some(end) = closers.code(text, from, run) {
                 let raw = after_open.get(..end).unwrap_or_default();
                 let code = normalize_code_span(raw);
                 spans.push(InlineSpan::Code(code));
@@ -1480,7 +1565,7 @@ fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
         }
 
         if let Some(inner) = rest.strip_prefix("![[")
-            && let Some(end) = inner.find("]]")
+            && let Some(end) = closers.wiki.find(text, cursor.saturating_add(3))
         {
             spans.push(InlineSpan::Embed(embed_from_wikilink(
                 inner.get(..end).unwrap_or_default(),
@@ -1490,7 +1575,7 @@ fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
         }
 
         if let Some(inner) = rest.strip_prefix("[[")
-            && let Some(end) = inner.find("]]")
+            && let Some(end) = closers.wiki.find(text, cursor.saturating_add(2))
         {
             let body = inner.get(..end).unwrap_or_default();
             let (target, label) = body
@@ -1505,7 +1590,7 @@ fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
         }
 
         if rest.starts_with("**") || rest.starts_with("__") {
-            if let Some((span, len)) = parse_emphasis(rest, previous_char(text, cursor)) {
+            if let Some((span, len)) = closers.emphasis(rest, previous_char(text, cursor)) {
                 spans.push(span);
                 cursor = cursor.saturating_add(len);
                 continue;
@@ -1520,7 +1605,7 @@ fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
         }
 
         if let Some(inner) = rest.strip_prefix("~~")
-            && let Some(end) = inner.find("~~")
+            && let Some(end) = closers.strike.find(text, cursor.saturating_add(2))
         {
             spans.push(InlineSpan::Strike(
                 inner.get(..end).unwrap_or_default().to_owned(),
@@ -1530,7 +1615,7 @@ fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
         }
 
         if let Some(inner) = rest.strip_prefix("==")
-            && let Some(end) = inner.find("==")
+            && let Some(end) = closers.highlight.find(text, cursor.saturating_add(2))
         {
             let raw = inner.get(..end).unwrap_or_default();
             let (color, start) =
@@ -1544,7 +1629,7 @@ fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
         }
 
         if let Some(inner) = rest.strip_prefix("$$")
-            && let Some(end) = inner.find("$$")
+            && let Some(end) = closers.display_math.find(text, cursor.saturating_add(2))
         {
             let tex = inner.get(..end).unwrap_or_default().trim();
             if !tex.is_empty() {
@@ -1562,7 +1647,7 @@ fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
                 .chars()
                 .next()
                 .is_some_and(|character| !character.is_whitespace());
-            if opens && let Some(end) = inner.find('$') {
+            if opens && let Some(end) = closers.math.find(text, cursor.saturating_add(1)) {
                 let tex = inner.get(..end).unwrap_or_default();
                 let closes = tex
                     .chars()
@@ -1580,7 +1665,7 @@ fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
         }
 
         if let Some(inner) = rest.strip_prefix("[^")
-            && let Some(end) = inner.find(']')
+            && let Some(end) = closers.footnote.find(text, cursor.saturating_add(2))
         {
             let label = inner.get(..end).unwrap_or_default().trim();
             let number = footnotes.number_for(label);
@@ -1593,9 +1678,9 @@ fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
         }
 
         if let Some(inner) = rest.strip_prefix("![")
-            && let Some(close) = inner.find("](")
+            && let Some(close) = closers.label.find(text, cursor.saturating_add(2))
             && let Some(rest_after) = inner.get(close + 2..)
-            && let Some(end) = rest_after.find(')')
+            && let Some(end) = closers.paren.find(text, cursor.saturating_add(close + 4))
         {
             spans.push(InlineSpan::Embed(embed_from_markdown(
                 inner.get(..close).unwrap_or_default(),
@@ -1609,9 +1694,9 @@ fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
         }
 
         if let Some(inner) = rest.strip_prefix('[')
-            && let Some(close) = inner.find("](")
+            && let Some(close) = closers.label.find(text, cursor.saturating_add(1))
             && let Some(rest_after) = inner.get(close + 2..)
-            && let Some(end) = rest_after.find(')')
+            && let Some(end) = closers.paren.find(text, cursor.saturating_add(close + 3))
         {
             let label = inner.get(..close).unwrap_or_default().to_owned();
             let url = rest_after.get(..end).unwrap_or_default().to_owned();
@@ -1624,7 +1709,7 @@ fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
         }
 
         if let Some(inner) = rest.strip_prefix("((")
-            && let Some(end) = inner.find("))")
+            && let Some(end) = closers.block_ref.find(text, cursor.saturating_add(2))
         {
             spans.push(InlineSpan::BlockRef(
                 inner.get(..end).unwrap_or_default().trim().to_owned(),
@@ -1642,7 +1727,7 @@ fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
         }
 
         if rest.starts_with('*') || rest.starts_with('_') {
-            if let Some((span, len)) = parse_emphasis(rest, previous_char(text, cursor)) {
+            if let Some((span, len)) = closers.emphasis(rest, previous_char(text, cursor)) {
                 spans.push(span);
                 cursor = cursor.saturating_add(len);
                 continue;
@@ -1674,40 +1759,128 @@ fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
     resolve_breaks(spans)
 }
 
-fn next_special(text: &str) -> Option<usize> {
-    let mut best = None;
-    for needle in [
-        "`", "![[", "[[", "**", "__", "~~", "==", "[^", "![", "[", "((", "#", "*", "_", "$", "<",
-        "\\", "\u{2028}",
-    ] {
-        let mut from = 0;
-        while let Some(found) = text.get(from..).and_then(|rest| rest.find(needle)) {
-            let at = from.saturating_add(found);
-            if in_bare_url(text, at) {
-                from = at.saturating_add(1);
-                continue;
+/// A closing delimiter. The inline scanner only moves forward, so the last
+/// match, or the fact that there is none, answers later searches and an
+/// unclosed delimiter does not rescan the rest of the text each time.
+struct Closer {
+    needle: &'static str,
+    /// Where the last search started and the match it found.
+    last: Option<(usize, Option<usize>)>,
+}
+
+impl Closer {
+    const fn new(needle: &'static str) -> Self {
+        Self { needle, last: None }
+    }
+
+    /// The offset past `from` of the next match, as `str::find` returns it.
+    fn find(&mut self, text: &str, from: usize) -> Option<usize> {
+        let at = match self.last {
+            Some((since, found)) if since <= from && found.is_none_or(|at| at >= from) => found,
+            _ => {
+                let found = text
+                    .get(from..)
+                    .and_then(|rest| rest.find(self.needle))
+                    .map(|offset| from.saturating_add(offset));
+                self.last = Some((from, found));
+                found
             }
-            if needle == "#" && !tag_boundary(text, at) {
-                from = at.saturating_add(1);
-                continue;
-            }
-            if needle == "_" && !tag_boundary(text, at) {
-                from = at.saturating_add(1);
-                continue;
-            }
-            if needle == "*"
-                && text
-                    .get(at.saturating_add(1)..)
-                    .is_some_and(|r| r.starts_with('*'))
-            {
-                from = at.saturating_add(1);
-                continue;
-            }
-            best = Some(best.map_or(at, |current: usize| current.min(at)));
-            break;
+        };
+        at.map(|at| at.saturating_sub(from))
+    }
+}
+
+/// What the inline scanner knows about the closers in one text.
+struct Closers {
+    wiki: Closer,
+    strike: Closer,
+    highlight: Closer,
+    display_math: Closer,
+    math: Closer,
+    footnote: Closer,
+    label: Closer,
+    paren: Closer,
+    block_ref: Closer,
+    /// Backtick run lengths with no closing run ahead.
+    open_code: HashSet<usize>,
+    /// Emphasis markers and lengths with no closer ahead.
+    open_emphasis: HashSet<(char, usize)>,
+}
+
+impl Default for Closers {
+    fn default() -> Self {
+        Self {
+            wiki: Closer::new("]]"),
+            strike: Closer::new("~~"),
+            highlight: Closer::new("=="),
+            display_math: Closer::new("$$"),
+            math: Closer::new("$"),
+            footnote: Closer::new("]"),
+            label: Closer::new("]("),
+            paren: Closer::new(")"),
+            block_ref: Closer::new("))"),
+            open_code: HashSet::new(),
+            open_emphasis: HashSet::new(),
         }
     }
-    best
+}
+
+impl Closers {
+    fn code(&mut self, text: &str, from: usize, run: usize) -> Option<usize> {
+        if self.open_code.contains(&run) {
+            return None;
+        }
+        let found = find_code_close(text.get(from..)?, run);
+        if found.is_none() {
+            self.open_code.insert(run);
+        }
+        found
+    }
+
+    fn emphasis(&mut self, rest: &str, previous: Option<char>) -> Option<(InlineSpan, usize)> {
+        let marker = rest.chars().next()?;
+        let run = marker_run(rest, marker);
+        // Inside a word `_` never opens, which says nothing about closers.
+        let skipped = marker == '_' && previous.is_some_and(char::is_alphanumeric);
+        let spaced = rest
+            .get(run..)
+            .is_none_or(|inner| inner.is_empty() || inner.starts_with(char::is_whitespace));
+        if skipped || spaced || self.open_emphasis.contains(&(marker, run)) {
+            return None;
+        }
+        let found = parse_emphasis(rest, previous);
+        if found.is_none() {
+            self.open_emphasis.insert((marker, run));
+        }
+        found
+    }
+}
+
+/// The offset of the next character that may start something other than
+/// plain text, in one pass.
+fn next_special(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut token = 0;
+    for (at, ch) in text.char_indices() {
+        let next = || bytes.get(at.saturating_add(1)).copied();
+        let special = match ch {
+            '`' | '[' | '$' | '<' | '\\' | '*' | SHOWN_BREAK => true,
+            '!' => next() == Some(b'['),
+            '~' => next() == Some(b'~'),
+            '=' => next() == Some(b'='),
+            '(' => next() == Some(b'('),
+            '_' => next() == Some(b'_') || tag_boundary(text, at),
+            '#' => tag_boundary(text, at),
+            _ => false,
+        };
+        if special && !in_bare_url(text.get(token..at).unwrap_or_default()) {
+            return Some(at);
+        }
+        if ch.is_whitespace() {
+            token = at.saturating_add(ch.len_utf8());
+        }
+    }
+    None
 }
 
 fn tag_boundary(text: &str, at: usize) -> bool {
@@ -1770,7 +1943,22 @@ fn push_plain_span(spans: &mut Vec<InlineSpan>, text: &str) {
         return;
     }
     let mut cursor = 0_usize;
-    while let Some(link) = next_autolink(text, cursor) {
+    let mut url = next_bare_url(text, 0);
+    let mut email = next_bare_email(text, 0);
+    loop {
+        // Each kind is searched again only once the last find is behind.
+        if url.as_ref().is_some_and(|link| link.start < cursor) {
+            url = next_bare_url(text, cursor);
+        }
+        if email.as_ref().is_some_and(|link| link.start < cursor) {
+            email = next_bare_email(text, cursor);
+        }
+        let link = match (&url, &email) {
+            (Some(url), Some(email)) if email.start < url.start => email,
+            (Some(url), _) => url,
+            (None, Some(email)) => email,
+            (None, None) => break,
+        };
         if link.start > cursor {
             append_text(spans, text.get(cursor..link.start).unwrap_or_default());
         }
@@ -1797,72 +1985,52 @@ struct Autolink {
     email: bool,
 }
 
-fn next_autolink(text: &str, from: usize) -> Option<Autolink> {
-    let url = next_bare_url(text, from).map(|(start, end)| Autolink {
-        start,
-        end,
-        email: false,
-    });
-    let email = next_bare_email(text, from);
-    match (url, email) {
-        (Some(url), Some(email)) => {
-            if url.start <= email.start {
-                Some(url)
-            } else {
-                Some(email)
-            }
+/// The next `http://` or `https://` link at or after `from`.
+fn next_bare_url(text: &str, from: usize) -> Option<Autolink> {
+    let mut search = from;
+    let start = loop {
+        let separator = search.saturating_add(text.get(search..)?.find("://")?);
+        let before = text.get(from..separator)?;
+        let scheme = ["https", "http"].iter().find_map(|scheme| {
+            let at = before.len().checked_sub(scheme.len())?;
+            before
+                .get(at..)?
+                .eq_ignore_ascii_case(scheme)
+                .then_some(from.saturating_add(at))
+        });
+        if let Some(at) = scheme
+            && !text
+                .get(..at)
+                .and_then(|prefix| prefix.chars().next_back())
+                .is_some_and(char::is_alphanumeric)
+        {
+            break at;
         }
-        (Some(url), None) => Some(url),
-        (None, email) => email,
-    }
-}
-
-fn next_bare_url(text: &str, from: usize) -> Option<(usize, usize)> {
-    let lower = text.to_ascii_lowercase();
-    let mut best: Option<usize> = None;
-    for scheme in ["https://", "http://"] {
-        let mut search = from;
-        while let Some(found) = lower.get(search..).and_then(|rest| rest.find(scheme)) {
-            let at = search.saturating_add(found);
-            let boundary = at == 0
-                || text
-                    .get(..at)
-                    .and_then(|prefix| prefix.chars().next_back())
-                    .is_some_and(|prev| !prev.is_alphanumeric());
-            if boundary {
-                best = Some(best.map_or(at, |current| current.min(at)));
-                break;
-            }
-            search = at.saturating_add(1);
-        }
-    }
-    let start = best?;
+        search = separator.saturating_add(3);
+    };
     let rest = text.get(start..)?;
     let mut end = rest
         .char_indices()
         .find(|(_, ch)| ch.is_whitespace() || matches!(ch, '<' | '>' | '"' | '\''))
         .map_or(rest.len(), |(index, _)| index);
-    while end > 0 {
-        let ch = rest.get(..end).and_then(|s| s.chars().next_back());
-        let trim = match ch {
-            Some('.' | ',' | ';' | ':' | '!' | '?') => true,
-            Some(')') => {
-                let prefix = rest.get(..end).unwrap_or_default();
-                prefix.matches(')').count() > prefix.matches('(').count()
-            }
-            Some(']') => {
-                let prefix = rest.get(..end).unwrap_or_default();
-                prefix.matches(']').count() > prefix.matches('[').count()
-            }
-            _ => false,
-        };
-        if trim {
-            end = end.saturating_sub(ch.map_or(1, char::len_utf8));
-        } else {
-            break;
+    // Closing brackets with no partner are not part of the link.
+    let count = |needle: char| rest.get(..end).unwrap_or_default().matches(needle).count();
+    let mut parens = count(')').saturating_sub(count('('));
+    let mut brackets = count(']').saturating_sub(count('['));
+    while let Some(ch) = rest.get(..end).and_then(|link| link.chars().next_back()) {
+        match ch {
+            '.' | ',' | ';' | ':' | '!' | '?' => {}
+            ')' if parens > 0 => parens = parens.saturating_sub(1),
+            ']' if brackets > 0 => brackets = brackets.saturating_sub(1),
+            _ => break,
         }
+        end = end.saturating_sub(ch.len_utf8());
     }
-    (end > start).then_some((start, start.saturating_add(end)))
+    (end > 0).then_some(Autolink {
+        start,
+        end: start.saturating_add(end),
+        email: false,
+    })
 }
 
 fn next_bare_email(text: &str, from: usize) -> Option<Autolink> {
@@ -1939,11 +2107,9 @@ fn next_bare_email(text: &str, from: usize) -> Option<Autolink> {
     None
 }
 
-fn in_bare_url(text: &str, at: usize) -> bool {
-    let prefix = text.get(..at).unwrap_or_default();
-    let token = prefix
-        .rsplit_once(char::is_whitespace)
-        .map_or(prefix, |(_, token)| token);
+/// Whether what follows `token`, the text since the last space, is part of a
+/// bare URL.
+fn in_bare_url(token: &str) -> bool {
     token.starts_with("http://") || token.starts_with("https://")
 }
 

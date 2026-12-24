@@ -28,27 +28,61 @@ impl CanvasView {
         None
     }
 
+    /// Whether a press lands on the frame of the text card being typed into,
+    /// away from its resize handles and connectors.
+    fn presses_edited_card(&self, local: Point, at: Point) -> bool {
+        let Some(EditMode::Text(id)) = &self.editing else {
+            return false;
+        };
+        self.handle_at(local).is_none()
+            && self.connector_at(local).is_none()
+            && hit_node(&self.scene.canvas, at)
+                .and_then(|index| self.scene.canvas.nodes.get(index))
+                .is_some_and(|node| node.id == *id)
+    }
+
+    /// Gives the card editor the keyboard. `prevent_default` keeps the board
+    /// from taking focus back after a press.
+    pub(super) fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx).focus_handle(cx);
+        window.focus(&editor, cx);
+        window.prevent_default();
+    }
+
     pub(super) fn mouse_down(
         &mut self,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus, cx);
         let local = self.local(event.position);
         let at = self.to_canvas(event.position);
         if event.button == MouseButton::Middle
             || (event.button == MouseButton::Left && self.space_held)
         {
-            self.drag = Some(Drag::Pan { last: local });
-            return;
-        }
-        if event.button == MouseButton::Right {
+            // Panning leaves focus where it is while a card is being typed in.
+            if self.editing.is_some() {
+                window.prevent_default();
+            } else {
+                window.focus(&self.focus, cx);
+            }
+            if self.drag.is_none() {
+                self.drag_cache = None;
+                self.drag = Some(Drag::Pan { last: local });
+            }
             return;
         }
         if event.button != MouseButton::Left {
             return;
         }
+        if self.presses_edited_card(local, at) {
+            self.focus_editor(window, cx);
+            return;
+        }
+        window.focus(&self.focus, cx);
+        self.close_editor(cx);
+        cx.notify();
+        self.drag_cache = None;
         let shift = event.modifiers.shift;
         if let Some((from, side)) = self.connector_at(local).filter(|_| self.editable()) {
             self.drag = Some(Drag::Connect { from, side, to: at });
@@ -91,21 +125,16 @@ impl CanvasView {
                 match self.scene.canvas.nodes[index].kind {
                     NodeType::Text => {
                         self.begin_edit(&id, cx);
-                        let editor = self.editor.read(cx).focus_handle(cx);
-                        window.focus(&editor, cx);
+                        self.focus_editor(window, cx);
                         return;
                     }
                     NodeType::Group => {
                         self.begin_group_edit(&id, cx);
-                        let editor = self.editor.read(cx).focus_handle(cx);
-                        window.focus(&editor, cx);
+                        self.focus_editor(window, cx);
                         return;
                     }
                     NodeType::File | NodeType::Link => {}
                 }
-            }
-            if self.editing.as_ref().is_some_and(|mode| mode.id() != id) {
-                self.close_editor(cx);
             }
             if shift {
                 self.scene.selection.toggle_node(&id);
@@ -146,13 +175,11 @@ impl CanvasView {
                 cx,
             );
             self.begin_edit(&id, cx);
-            let editor = self.editor.read(cx).focus_handle(cx);
-            window.focus(&editor, cx);
+            self.focus_editor(window, cx);
             return;
         }
         if !shift {
             self.scene.selection.clear();
-            self.close_editor(cx);
         }
         self.drag = Some(Drag::Marquee {
             start: at,
@@ -205,49 +232,51 @@ impl CanvasView {
                 if !moved {
                     self.scene.raise_selection();
                 }
-                self.scene
-                    .move_selection(total.x - applied.x, total.y - applied.y);
-                let mut applied = total;
+                let mut applied_now = total;
                 let mut options = self.options();
                 if event.modifiers.alt {
                     options = options.without_snapping();
                 }
-                if let Some(node) = self.scene.node(&primary) {
-                    let anchor = Point::new(node.x, node.y);
-                    let carried = self.scene.carried_nodes();
-                    let rects: Vec<Rect> = carried
-                        .iter()
-                        .filter_map(|&index| self.scene.canvas.nodes.get(index))
-                        .map(Rect::of)
-                        .collect();
-                    let others = canvas_options::snap_targets(&self.scene.canvas, &carried);
-                    let correction = canvas_options::drag_correction(
-                        &options,
-                        anchor,
-                        &rects,
-                        &others,
-                        self.scale(),
-                        (
-                            if total.x == 0.0 {
+                let cache = self
+                    .drag_cache
+                    .take()
+                    .or_else(|| DragCache::new(&self.scene, &primary, self.scene.carried_nodes()));
+                if let Some(cache) = cache {
+                    self.scene
+                        .move_nodes(&cache.carried, total.x - applied.x, total.y - applied.y);
+                    if let Some(node) = self.scene.canvas.nodes.get(cache.primary) {
+                        let anchor = Point::new(node.x, node.y);
+                        let mut rects = cache.rects(&self.scene);
+                        let axis = |total: f64| {
+                            if total == 0.0 {
                                 canvas_options::Axis::Still
                             } else {
                                 canvas_options::Axis::Moved
-                            },
-                            if total.y == 0.0 {
-                                canvas_options::Axis::Still
-                            } else {
-                                canvas_options::Axis::Moved
-                            },
-                        ),
-                    );
-                    self.scene.move_selection(correction.x, correction.y);
-                    applied = Point::new(applied.x + correction.x, applied.y + correction.y);
-                    self.guides = if options.snap_to_objects {
-                        canvas_options::guides(&rects, &others)
-                    } else {
-                        Vec::new()
-                    };
+                            }
+                        };
+                        let correction = cache.lines.drag_correction(
+                            &options,
+                            anchor,
+                            &rects,
+                            self.scale(),
+                            (axis(total.x), axis(total.y)),
+                        );
+                        self.scene
+                            .move_nodes(&cache.carried, correction.x, correction.y);
+                        applied_now = Point::new(total.x + correction.x, total.y + correction.y);
+                        for rect in &mut rects {
+                            rect.x += correction.x;
+                            rect.y += correction.y;
+                        }
+                        self.guides = if options.snap_to_objects {
+                            cache.lines.guides(&rects)
+                        } else {
+                            Vec::new()
+                        };
+                    }
+                    self.drag_cache = Some(cache);
                 }
+                let applied = applied_now;
                 self.drag = Some(Drag::Move {
                     press,
                     applied,
@@ -267,20 +296,23 @@ impl CanvasView {
                 if event.modifiers.alt {
                     options = options.without_snapping();
                 }
-                let moving = self.scene.node_index(&id).map(|index| [index]);
-                let others = moving.map_or_else(Vec::new, |moving| {
-                    canvas_options::snap_targets(&self.scene.canvas, &moving)
+                let cache = self.drag_cache.take().or_else(|| {
+                    let index = self.scene.node_index(&id)?;
+                    DragCache::new(&self.scene, &id, vec![index])
                 });
-                let tolerance = canvas_options::SNAP_DISTANCE / self.scale();
-                let target = canvas_options::snap_resize(
-                    &options, handle, &origin, &target, &others, tolerance, MIN_NODE,
-                );
-                self.scene.set_node_rect(&id, target);
-                self.guides = if options.snap_to_objects {
-                    canvas_options::guides(&[target], &others)
-                } else {
-                    Vec::new()
-                };
+                if let Some(cache) = cache {
+                    let tolerance = canvas_options::SNAP_DISTANCE / self.scale();
+                    let target = cache
+                        .lines
+                        .snap_resize(&options, handle, &origin, &target, tolerance, MIN_NODE);
+                    self.scene.set_node_rect(&id, target);
+                    self.guides = if options.snap_to_objects {
+                        cache.lines.guides(&[target])
+                    } else {
+                        Vec::new()
+                    };
+                    self.drag_cache = Some(cache);
+                }
             }
             Drag::Connect { from, side, .. } => {
                 self.drag = Some(Drag::Connect { from, side, to: at });
@@ -295,9 +327,13 @@ impl CanvasView {
     pub(super) fn mouse_up(
         &mut self,
         event: &MouseUpEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.button == MouseButton::Middle && !matches!(self.drag, Some(Drag::Pan { .. })) {
+            return;
+        }
+        self.drag_cache = None;
         let Some(drag) = self.drag.take() else {
             return;
         };
@@ -319,6 +355,7 @@ impl CanvasView {
                     self.scene.set_node_rect(&id, rect);
                     self.scene.commit();
                     self.begin_edit(&id, cx);
+                    self.focus_editor(window, cx);
                 }
             }
             Drag::Marquee {
@@ -397,17 +434,25 @@ impl CanvasView {
     pub(super) fn key_down(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A key may add or remove cards under a drag, moving their indices.
+        self.drag_cache = None;
         if self.editing.is_some() {
             if event.keystroke.key == "escape" {
                 self.close_editor(cx);
+                window.focus(&self.focus, cx);
+                cx.stop_propagation();
                 cx.notify();
             }
             return;
         }
         if self.prompt.is_some() {
+            if event.keystroke.key == "escape" {
+                self.close_prompt(window, cx);
+                cx.stop_propagation();
+            }
             return;
         }
         let key = event.keystroke.key.as_str();
@@ -444,6 +489,11 @@ impl CanvasView {
                         Some(NodeType::Text) => self.begin_edit(&id, cx),
                         Some(NodeType::Group) => self.begin_group_edit(&id, cx),
                         _ => {}
+                    }
+                    if self.editing.is_some() {
+                        self.focus_editor(window, cx);
+                        // Or the Enter goes on to the editor as a new line.
+                        cx.stop_propagation();
                     }
                 }
             }

@@ -5,6 +5,7 @@
 //! [`crate::preview::parse_markdown`] and drawn by the reading view's renderer on
 //! a 960 × 700 stage scaled to fit the window. Nothing is written.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
@@ -14,7 +15,7 @@ use gpui::{
 use painit_core::split_document;
 
 use crate::preview::{
-    EmbedResolver, LinkHandler, parse_markdown, render_parsed_markdown_scaled,
+    EmbedResolver, LinkHandler, ParsedMarkdown, parse_markdown, render_parsed_markdown_scaled,
     render_parsed_markdown_with,
 };
 use crate::theme::{RADIUS_S, Theme};
@@ -202,6 +203,8 @@ pub struct SlidesView {
     embeds: Option<Rc<dyn EmbedResolver>>,
     focus_handle: FocusHandle,
     deck: Deck,
+    /// Slides parsed so far, by index; each keeps its own folds.
+    parsed: HashMap<usize, Rc<ParsedMarkdown>>,
     theme: Theme,
 }
 
@@ -236,8 +239,19 @@ impl SlidesView {
             embeds,
             focus_handle: cx.focus_handle(),
             deck: Deck::new(cut(source)),
+            parsed: HashMap::new(),
             theme,
         }
+    }
+
+    /// The slide on screen, parsed once.
+    fn current_parsed(&mut self) -> Option<Rc<ParsedMarkdown>> {
+        let source = self.deck.current()?;
+        Some(Rc::clone(
+            self.parsed
+                .entry(self.deck.index)
+                .or_insert_with(|| Rc::new(parse_markdown(source))),
+        ))
     }
 
     /// Applies a theme after the vault's appearance changed.
@@ -310,8 +324,7 @@ impl gpui::Render for SlidesView {
         slide_theme.code = self.theme.code;
         let on_link: LinkHandler = Rc::new(|_, _| {});
         let body_size = MAIN_FONT_SIZE * scale;
-        let slide = self.deck.current().map(|source| {
-            let parsed = parse_markdown(source);
+        let slide = self.current_parsed().map(|parsed| {
             let content = match self.embeds.as_deref() {
                 Some(embeds) => {
                     render_parsed_markdown_with(&parsed, &slide_theme, body_size, &on_link, embeds)
@@ -479,7 +492,26 @@ fn arrow(glyph: &'static str, state: ArrowState, theme: &Theme) -> gpui::Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Deck, cut, stage_scale};
+    use std::rc::Rc;
+
+    use gpui::{AppContext as _, TestAppContext};
+
+    use super::{Deck, SlidesView, Theme, cut, stage_scale};
+
+    #[gpui::test]
+    fn a_slide_keeps_its_parse_and_with_it_its_folds(cx: &mut TestAppContext) {
+        let view = cx.update(|cx| {
+            cx.new(|cx| SlidesView::new("> [!tip]- A\n\n---\n\nB", None, Theme::default(), cx))
+        });
+        view.update(cx, |view, _cx| {
+            let first = view.current_parsed().expect("slide");
+            assert!(Rc::ptr_eq(&first, &view.current_parsed().expect("slide")));
+            view.deck.next();
+            assert!(!Rc::ptr_eq(&first, &view.current_parsed().expect("slide")));
+            view.deck.previous();
+            assert!(Rc::ptr_eq(&first, &view.current_parsed().expect("slide")));
+        });
+    }
 
     fn heads(source: &str) -> Vec<usize> {
         cut(source)

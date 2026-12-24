@@ -7,6 +7,10 @@ pub(super) struct PreviewEmbedResolver<'a> {
     pub(super) index: &'a painit_core::VaultIndex,
     pub(super) root: &'a std::path::Path,
     pub(super) source: Option<&'a str>,
+    /// Parsed notes and canvases, loaded off the UI thread.
+    pub(super) cache: &'a EmbedCache,
+    /// Holds the drafts an embed shows while they are unsaved.
+    pub(super) session: &'a Session,
     /// Interactive bases views for `.base` embeds, keyed by resolved path.
     pub(super) bases: HashMap<String, Entity<crate::bases_view::BasesView>>,
     /// Audio players for audio embeds, keyed by resolved path.
@@ -20,9 +24,9 @@ impl EmbedResolver for PreviewEmbedResolver<'_> {
             .and_then(|source| self.index.resolve_link_from(target, &source))
             .map(|resolved| resolved.path().to_owned())
             .or_else(|| {
-                crate::vault_files::resolve(self.root, std::path::Path::new(target))
-                    .filter(|path| path.is_file())
-                    .map(|_| target.to_owned())
+                self.cache
+                    .is_file(self.root, target)
+                    .then(|| target.to_owned())
             })
     }
 
@@ -35,7 +39,27 @@ impl EmbedResolver for PreviewEmbedResolver<'_> {
     }
 
     fn absolute(&self, path: &str) -> Option<PathBuf> {
-        crate::vault_files::resolve(self.root, std::path::Path::new(path))
+        self.cache.absolute(self.root, path)
+    }
+
+    fn note(&self, path: &str, options: ReadingOptions) -> Option<Arc<ParsedMarkdown>> {
+        let note = NoteId::new(path).ok();
+        let draft = note
+            .as_ref()
+            .filter(|note| self.session.is_dirty(note))
+            .and_then(|note| {
+                let content = self.session.note_content(note)?;
+                Some((self.session.note_revision(note), content))
+            });
+        self.cache.note(self.root, path, options, draft)
+    }
+
+    fn note_lines(&self, path: &str) -> Option<usize> {
+        self.cache.note_lines(self.root, path)
+    }
+
+    fn canvas(&self, path: &str) -> CanvasEmbed {
+        self.cache.canvas(self.root, path)
     }
 
     fn render_pdf_embed(&self, target: &str, theme: &Theme) -> Option<AnyElement> {
