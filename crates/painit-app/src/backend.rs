@@ -2076,6 +2076,38 @@ mod tests {
     }
 
     #[test]
+    fn wasm_plugin_uses_the_new_vault_after_switching() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let first = workspace.path().join("first");
+        let second = workspace.path().join("second");
+        let data = workspace.path().join("data");
+        write_wasm_plugin(&first);
+        write_wasm_plugin(&second);
+        let backend = plugin_backend(workspace.path()).with_data_dir(data);
+        let id = PluginId::new("com.example.sample").expect("plugin id");
+
+        backend.discover_plugins(Some(&first), &backend.plugin_roots(Some(&first)));
+        backend
+            .set_plugin_enabled(Some(&first), &id, PluginToggle::Enable)
+            .expect("enable plugin");
+        assert_eq!(
+            std::fs::read_to_string(first.join("hello.md")).expect("first vault write"),
+            "hi"
+        );
+
+        backend.discover_plugins(Some(&second), &backend.plugin_roots(Some(&second)));
+        assert_eq!(
+            std::fs::read_to_string(second.join("hello.md")).expect("second vault write"),
+            "hi",
+            "switching vaults should reload the plugin against the new vault root"
+        );
+        assert_eq!(
+            std::fs::read_to_string(second.join("echo.md")).expect("second vault read-back"),
+            "hi"
+        );
+    }
+
+    #[test]
     fn plugin_vault_adapter_preserves_bytes_and_rejects_internal_paths() {
         let workspace = TempDir::new().expect("temporary workspace");
         let root = workspace.path().join("vault");
