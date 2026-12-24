@@ -58,6 +58,9 @@ const ZOOM_STEP: f32 = 1.25;
 /// Logical pixels per point of an inline embed page that fits its limits. The
 /// bitmap is this, or less for a large page, times the window's scale factor.
 const EMBED_SCALE: f32 = 1.5;
+/// Pixels per logical pixel [`PdfEmbedView`] rasterizes at: it renders before
+/// it knows its window.
+const EMBED_VIEW_DEVICE_SCALE: f32 = 2.0;
 /// Widest an inline embed is rasterized for, in logical pixels.
 const EMBED_MAX_WIDTH: f32 = 1200.0;
 /// Width of the outline sidebar in the viewer.
@@ -2716,6 +2719,13 @@ impl PdfEmbedView {
         view
     }
 
+    /// The tallest the page may draw, in logical pixels.
+    fn shown_height(&self) -> f32 {
+        self.height
+            .unwrap_or(EMBED_MAX_HEIGHT)
+            .min(EMBED_MAX_HEIGHT)
+    }
+
     /// Applies the reading view's theme; a dark ground recolours the page.
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         if self.theme == theme {
@@ -2744,6 +2754,7 @@ impl PdfEmbedView {
         let path = self.path.clone();
         let page = self.page;
         let theming = theming_for(&self.theme);
+        let height = self.shown_height();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(RENDER_DEADLINE).await;
             this.update(cx, |view, cx| {
@@ -2761,7 +2772,9 @@ impl PdfEmbedView {
         .detach();
         cx.spawn(async move |this, cx| {
             let loaded = cx
-                .background_spawn(async move { load_embed(EmbedSource::File(path), page, theming) })
+                .background_spawn(async move {
+                    render_embed(&path, page, height, EMBED_VIEW_DEVICE_SCALE, theming)
+                })
                 .await;
             this.update(cx, |view, cx| {
                 if view.render_epoch != epoch || !view.render_queue.is_in_flight(&request) {
@@ -2838,10 +2851,6 @@ impl Render for PdfEmbedView {
                 )
             },
         );
-        let max_height = self
-            .height
-            .unwrap_or(EMBED_MAX_HEIGHT)
-            .min(EMBED_MAX_HEIGHT);
         div()
             .my(px(6.0))
             .flex()
@@ -2852,7 +2861,7 @@ impl Render for PdfEmbedView {
                 div().rounded(px(RADIUS_S)).overflow_hidden().child(
                     img(ImageSource::Render(image.clone()))
                         .max_w_full()
-                        .max_h(px(max_height)),
+                        .max_h(px(self.shown_height())),
                 ),
             )
             .child(
