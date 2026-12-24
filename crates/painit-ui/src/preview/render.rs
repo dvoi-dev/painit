@@ -1192,24 +1192,28 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
                 ..ctx.options
             },
         );
-        let mut blocks = parsed.blocks.clone();
-        if let Some((_, subpath)) = embed.target.split_once('#') {
-            let section = subpath.trim().strip_prefix('^').map_or_else(
-                || heading_section(&blocks, subpath.trim()),
-                |id| block_section(&blocks, id.trim()),
-            );
-            if !section.is_empty() {
-                blocks = section;
-            }
-        }
-        let content = render_blocks(
-            &blocks,
-            &RenderCtx {
-                folds: &parsed.folded_callouts,
-                embedded: Some(&path),
-                ..ctx.deeper()
-            },
-        );
+        let section = match embed.target.split_once('#') {
+            Some((_, subpath)) => embed_section(&parsed.blocks, subpath.trim())
+                .map_or(Err(()), |blocks| Ok(Some(blocks))),
+            None => Ok(None),
+        };
+        let content = match section {
+            Ok(section) => render_blocks(
+                section.as_deref().unwrap_or(&parsed.blocks),
+                &RenderCtx {
+                    folds: &parsed.folded_callouts,
+                    embedded: Some(&path),
+                    ..ctx.deeper()
+                },
+            ),
+            Err(()) => div()
+                .text_color(theme.muted)
+                .child(SharedString::from(format!(
+                    "Section not found: {}",
+                    embed.target
+                )))
+                .into_any_element(),
+        };
         ctx.embeds.leave();
         return div()
             .w_full()
@@ -1338,6 +1342,21 @@ fn media_card(kind: &str, embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
     card.into_any_element()
 }
 
+/// The part of a note that `#subpath` names, or `None` when it has none.
+pub(super) fn embed_section(blocks: &[MarkdownBlock], subpath: &str) -> Option<Vec<MarkdownBlock>> {
+    let section = if let Some(id) = subpath.strip_prefix('^') {
+        block_section(blocks, id.trim())
+    } else {
+        let whole = heading_section(blocks, subpath);
+        match subpath.rsplit_once('#') {
+            // `Parent#Child` names the inner heading.
+            Some((_, last)) if whole.is_empty() => heading_section(blocks, last.trim()),
+            _ => whole,
+        }
+    };
+    (!section.is_empty()).then_some(section)
+}
+
 fn heading_section(blocks: &[MarkdownBlock], heading: &str) -> Vec<MarkdownBlock> {
     let mut out = Vec::new();
     let mut inside = false;
@@ -1345,7 +1364,7 @@ fn heading_section(blocks: &[MarkdownBlock], heading: &str) -> Vec<MarkdownBlock
     for block in blocks {
         if let MarkdownBlock::Heading { level: l, inlines } = block {
             let text = plain_text(inlines);
-            if !inside && text.eq_ignore_ascii_case(heading) {
+            if !inside && text.trim().eq_ignore_ascii_case(heading) {
                 inside = true;
                 level = *l;
                 out.push(block.clone());
@@ -1362,19 +1381,57 @@ fn heading_section(blocks: &[MarkdownBlock], heading: &str) -> Vec<MarkdownBlock
     out
 }
 
+/// The block that carries `^id`: a paragraph, heading or quote, a list item
+/// with its children, or the block above an `^id` line of its own.
 pub(super) fn block_section(blocks: &[MarkdownBlock], id: &str) -> Vec<MarkdownBlock> {
-    blocks
-        .iter()
-        .filter(|block| match block {
-            MarkdownBlock::Paragraph { inlines } | MarkdownBlock::Heading { inlines, .. } => {
-                inlines
+    let names = |inlines: &[InlineSpan]| {
+        inlines
+            .iter()
+            .any(|inline| matches!(inline, InlineSpan::BlockRef(found) if found == id))
+    };
+    for (position, block) in blocks.iter().enumerate() {
+        match block {
+            MarkdownBlock::Paragraph { inlines } if names(inlines) && inlines.len() == 1 => {
+                return blocks
                     .iter()
-                    .any(|inline| matches!(inline, InlineSpan::BlockRef(found) if found == id))
+                    .take(position)
+                    .rev()
+                    .find(|above| !matches!(above, MarkdownBlock::Blank))
+                    .cloned()
+                    .into_iter()
+                    .collect();
             }
-            _ => false,
-        })
-        .cloned()
-        .collect()
+            MarkdownBlock::Paragraph { inlines }
+            | MarkdownBlock::Heading { inlines, .. }
+            | MarkdownBlock::Blockquote { inlines }
+                if names(inlines) =>
+            {
+                return vec![block.clone()];
+            }
+            MarkdownBlock::List { items } => {
+                if let Some(first) = items.iter().position(|item| names(&item.inlines)) {
+                    let mut rest = items.iter().skip(first);
+                    let Some(item) = rest.next() else {
+                        continue;
+                    };
+                    let children = rest.take_while(|next| next.indent_level > item.indent_level);
+                    return vec![MarkdownBlock::List {
+                        items: std::iter::once(item).chain(children).cloned().collect(),
+                    }];
+                }
+            }
+            MarkdownBlock::Callout { blocks, .. }
+            | MarkdownBlock::Details { blocks, .. }
+            | MarkdownBlock::HtmlBlock { blocks } => {
+                let found = block_section(blocks, id);
+                if !found.is_empty() {
+                    return found;
+                }
+            }
+            _ => {}
+        }
+    }
+    Vec::new()
 }
 
 fn plain_text(inlines: &[InlineSpan]) -> String {
@@ -1391,7 +1448,6 @@ fn plain_text(inlines: &[InlineSpan]) -> String {
             InlineSpan::WikiLink { label, .. } | InlineSpan::Link { text: label, .. } => {
                 out.push_str(label);
             }
-            InlineSpan::BlockRef(id) => out.push_str(id),
             InlineSpan::Image { alt, src, .. } => {
                 if alt.is_empty() {
                     out.push_str(src);

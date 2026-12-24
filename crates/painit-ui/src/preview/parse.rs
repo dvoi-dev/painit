@@ -900,12 +900,10 @@ fn parse_blocks(
         }
 
         if let Some((level, text)) = setext_heading(lines, index) {
-            let (text, block_ref) = split_block_ref(text);
-            let mut inlines = parse_inlines_ctx(&text, footnotes);
-            if let Some(id) = block_ref {
-                inlines.push(InlineSpan::BlockRef(id));
-            }
-            blocks.push(MarkdownBlock::Heading { level, inlines });
+            blocks.push(MarkdownBlock::Heading {
+                level,
+                inlines: parse_inlines_with_ref(text, footnotes),
+            });
             index = index.saturating_add(2);
             continue;
         }
@@ -950,12 +948,10 @@ fn parse_blocks(
         }
 
         if let Some((level, text)) = atx_heading(trimmed) {
-            let (text, block_ref) = split_block_ref(text);
-            let mut inlines = parse_inlines_ctx(&text, footnotes);
-            if let Some(id) = block_ref {
-                inlines.push(InlineSpan::BlockRef(id));
-            }
-            blocks.push(MarkdownBlock::Heading { level, inlines });
+            blocks.push(MarkdownBlock::Heading {
+                level,
+                inlines: parse_inlines_with_ref(text, footnotes),
+            });
             index = index.saturating_add(1);
             continue;
         }
@@ -1007,7 +1003,7 @@ fn parse_blocks(
                     .collect();
                 let joined = join_lines(&quoted, footnotes.line_breaks);
                 blocks.push(MarkdownBlock::Blockquote {
-                    inlines: parse_inlines_ctx(&joined, footnotes),
+                    inlines: parse_inlines_with_ref(&joined, footnotes),
                 });
             }
             continue;
@@ -1062,12 +1058,9 @@ fn parse_blocks(
             index = index.saturating_add(1);
         }
         let joined = join_lines(&paragraph_lines, footnotes.line_breaks);
-        let (text, block_ref) = split_block_ref(&joined);
-        let mut inlines = parse_inlines_ctx(&text, footnotes);
-        if let Some(id) = block_ref {
-            inlines.push(InlineSpan::BlockRef(id));
-        }
-        blocks.push(MarkdownBlock::Paragraph { inlines });
+        blocks.push(MarkdownBlock::Paragraph {
+            inlines: parse_inlines_with_ref(&joined, footnotes),
+        });
     }
     blocks
 }
@@ -2218,6 +2211,16 @@ fn parse_list_item(
         indent_level,
         line,
         task,
-        inlines: parse_inlines_ctx(rest, footnotes),
+        inlines: parse_inlines_with_ref(rest, footnotes),
     }
+}
+
+/// Parses the text of a block that may end in a `^block-id`.
+fn parse_inlines_with_ref(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
+    let (text, block_ref) = split_block_ref(text);
+    let mut inlines = parse_inlines_ctx(&text, footnotes);
+    if let Some(id) = block_ref {
+        inlines.push(InlineSpan::BlockRef(id));
+    }
+    inlines
 }

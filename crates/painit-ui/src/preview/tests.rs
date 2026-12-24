@@ -1207,3 +1207,30 @@ fn a_longer_fence_holds_a_shorter_one() {
         Some(MarkdownBlock::Paragraph { .. })
     ));
 }
+
+#[test]
+fn embed_subpaths_find_headings_and_block_ids_or_nothing() {
+    use super::render::embed_section;
+
+    let source = "## Title ^abc\nunder\n## Other\n\n- one\n- two ^t1\n  - child\n- three\n\n\
+        | a |\n| - |\n| 1 |\n^tab\n\n> quoted ^q\n\n> [!note]\n> inner ^in\n\n```\ncode\n```\n\n^code\n";
+    let parsed = parse_markdown(source);
+    let section = |subpath: &str| {
+        embed_section(parsed.blocks(), subpath)
+            .map(|blocks| format!("{blocks:?}"))
+            .unwrap_or_default()
+    };
+    for heading in ["Title", "Missing#Title", "^abc"] {
+        assert!(section(heading).contains("Title"), "{heading}");
+        assert!(!section(heading).contains("Other"), "{heading}");
+    }
+    let item = section("^t1");
+    assert!(item.contains("two") && item.contains("child"), "{item}");
+    assert!(!item.contains("one") && !item.contains("three"), "{item}");
+    assert!(section("^tab").starts_with("[Table"), "{}", section("^tab"));
+    assert!(section("^q").starts_with("[Blockquote"));
+    assert!(section("^in").starts_with("[Paragraph"));
+    assert!(section("^code").starts_with("[CodeBlock"));
+    assert_eq!(embed_section(parsed.blocks(), "Nope"), None);
+    assert_eq!(embed_section(parsed.blocks(), "^nope"), None);
+}
