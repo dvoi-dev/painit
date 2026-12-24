@@ -328,6 +328,66 @@ fn audio_recorder_saves_wav_attachment_and_embeds_it(cx: &mut gpui::TestAppConte
 }
 
 #[gpui::test]
+fn closing_a_tab_or_switching_vault_stops_embedded_audio(cx: &mut gpui::TestAppContext) {
+    use crate::audio_view::AudioPlayerView;
+    use crate::backend::UiBackend as _;
+    use crate::theme::Theme;
+    use gpui::AppContext as _;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    let (memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n")]);
+    let note = NoteId::new("alpha.md").expect("note id");
+    let audio_path = PathBuf::from("/mock-vault/sound.wav");
+    let backend: Arc<dyn crate::backend::UiBackend> = memory.clone();
+    let start_player = |view: &mut super::WorkspaceView,
+                        cx: &mut gpui::Context<super::WorkspaceView>| {
+        let entity = cx.new(|cx| {
+            AudioPlayerView::new(
+                cx,
+                Arc::clone(&backend),
+                audio_path.clone(),
+                Theme::default(),
+            )
+        });
+        entity.update(cx, |player, cx| player.toggle(cx));
+        view.audio_players
+            .borrow_mut()
+            .insert((note.clone(), "sound.wav".to_owned()), entity);
+    };
+
+    view.update(cx, |view, cx| {
+        start_player(view, cx);
+        assert!(
+            memory.audio_playback().expect("status").is_some(),
+            "the card starts playing"
+        );
+        let tab = view.session.workspace().focused_tab().expect("tab").id();
+        view.close_tab(tab, &note, cx);
+        assert!(
+            memory.audio_playback().expect("status").is_none(),
+            "closing the tab stops playback"
+        );
+        assert!(view.audio_players.borrow().is_empty());
+    });
+
+    view.update(cx, |view, cx| {
+        view.session.open_note(note.clone()).expect("reopen tab");
+        start_player(view, cx);
+        assert!(memory.audio_playback().expect("status").is_some());
+        view.start_open_vault(PathBuf::from("/mock-vault-two"), cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert!(view.audio_players.borrow().is_empty());
+    });
+    assert!(
+        memory.audio_playback().expect("status").is_none(),
+        "switching vault stops playback"
+    );
+}
+
+#[gpui::test]
 fn export_pdf_writes_a_pdf_beside_the_active_note(cx: &mut gpui::TestAppContext) {
     let (memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n\nBody\n")]);
     view.update(cx, super::WorkspaceView::export_active_pdf);

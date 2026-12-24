@@ -289,7 +289,7 @@ impl WorkspaceView {
                 self.bases_views.clear();
                 self.pdf_views.clear();
                 self.base_embeds.borrow_mut().clear();
-                self.audio_players.borrow_mut().clear();
+                self.release_audio_players(|_| true, cx);
                 self.external_subscriptions.clear();
                 self.dirty_externals.clear();
                 self.note_histories.clear();

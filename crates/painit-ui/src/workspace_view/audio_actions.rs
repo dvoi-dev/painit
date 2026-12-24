@@ -7,6 +7,30 @@
 use super::*;
 
 impl WorkspaceView {
+    /// Stops and removes the audio cards whose key matches `remove`.
+    pub(super) fn release_audio_players(
+        &mut self,
+        remove: impl Fn(&(NoteId, String)) -> bool,
+        cx: &mut Context<Self>,
+    ) {
+        let released: Vec<_> = {
+            let mut players = self.audio_players.borrow_mut();
+            let mut released = Vec::new();
+            players.retain(|key, view| {
+                if remove(key) {
+                    released.push(view.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            released
+        };
+        for player in released {
+            player.update(cx, |view, _| view.release());
+        }
+    }
+
     /// Starts recording audio for the active Markdown note.
     pub(super) fn start_audio_recording(&mut self, cx: &mut Context<Self>) {
         if self.block_for_overlay(cx) {

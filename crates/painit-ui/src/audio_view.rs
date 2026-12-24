@@ -80,7 +80,7 @@ impl AudioPlayerView {
         cx.notify();
     }
 
-    fn toggle(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle(&mut self, cx: &mut Context<Self>) {
         if self.playing {
             let _ = self.backend.stop_audio();
             self.playing = false;
@@ -102,6 +102,25 @@ impl AudioPlayerView {
             }
         }
         cx.notify();
+    }
+
+    /// Stops playback this card started before the view is dropped.
+    pub(crate) fn release(&mut self) {
+        if !self.playing {
+            return;
+        }
+        let playing = self
+            .backend
+            .audio_playback()
+            .ok()
+            .flatten()
+            .is_some_and(|status| status.path == self.path);
+        if playing {
+            let _ = self.backend.stop_audio();
+        }
+        self.playing = false;
+        self.elapsed = Duration::ZERO;
+        self.poll_task = None;
     }
 
     fn start_polling(&mut self, cx: &mut Context<Self>) {

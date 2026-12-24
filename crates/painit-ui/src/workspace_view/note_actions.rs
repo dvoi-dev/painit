@@ -244,9 +244,7 @@ impl WorkspaceView {
             self.base_embeds
                 .borrow_mut()
                 .retain(|(owner, _), _| owner != note);
-            self.audio_players
-                .borrow_mut()
-                .retain(|(owner, _), _| owner != note);
+            self.release_audio_players(|(owner, _)| owner == note, cx);
             self.pdf_views.remove(note);
             self.external_subscriptions.remove(note);
             self.dirty_externals.remove(note);
