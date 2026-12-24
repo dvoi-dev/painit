@@ -88,6 +88,6 @@ fn clearing_all_history_asks_for_confirmation_first(cx: &mut gpui::TestAppContex
         assert_eq!(memory.recovery_texts("b.md"), ["old"]);
         view.clear_recovery_history(cx);
         assert_eq!(view.overlay, Overlay::Recovery);
-        assert!(memory.recovery_texts("b.md").is_empty());
+        assert_eq!(memory.recovery_texts("b.md"), Vec::<String>::new());
     });
 }
