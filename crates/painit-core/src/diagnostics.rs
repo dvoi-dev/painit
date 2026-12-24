@@ -8,9 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::attachments::percent_decode;
 use crate::frontmatter::{parse_yaml, split_document};
 use crate::index::{ResolvedTarget, VaultIndex};
-use crate::markdown::{WikiLink, parse_wikilink_body};
+use crate::markdown::{FenceState, WikiLink, parse_wikilink_body};
 use crate::note::NoteId;
 
 /// Category of one vault health finding.
@@ -259,6 +260,12 @@ fn collect_used_attachments(index: &VaultIndex, id: &NoteId, used: &mut BTreeSet
             used.insert(path.clone());
         }
     }
+    // Markdown links and embeds, with their destinations decoded.
+    let owner_parent = id.as_str().rsplit_once('/').map(|(parent, _)| parent);
+    let file_links = index.note(id).map_or(&[][..], |note| note.file_links());
+    for target in file_links {
+        mark_attachment_target(index, owner_parent, target, used);
+    }
 }
 
 /// Collects attachment references from Markdown links, HTML attributes,
@@ -389,17 +396,9 @@ fn wikilink_targets(source: &str) -> Vec<String> {
 
 fn reference_definition_targets(source: &str) -> Vec<String> {
     let mut targets = Vec::new();
-    let mut fence: Option<(u8, usize)> = None;
+    let mut fences = FenceState::default();
     for line in source.lines() {
-        let trimmed = line.trim_start();
-        if let Some((marker, length)) = fence {
-            if is_closing_fence(trimmed, marker, length) {
-                fence = None;
-            }
-            continue;
-        }
-        if let Some(opened) = opening_fence(trimmed) {
-            fence = Some(opened);
+        if fences.consumes(line) {
             continue;
         }
         let Some(rest) = trimmed.strip_prefix('[') else {
@@ -513,13 +512,16 @@ fn mark_attachment_target(
     if path.is_empty() {
         return;
     }
-    let relative = resolve_relative_target(owner_parent, path);
-    for candidate in [Some(path.to_owned()), relative] {
-        if let Some(candidate) = candidate
-            && index.contains_attachment(&candidate)
-        {
-            used.insert(candidate);
-            return;
+    let decoded = percent_decode(path);
+    for spelling in [path, decoded.as_str()] {
+        let relative = resolve_relative_target(owner_parent, spelling);
+        for candidate in [Some(spelling.to_owned()), relative] {
+            if let Some(candidate) = candidate
+                && index.contains_attachment(&candidate)
+            {
+                used.insert(candidate);
+                return;
+            }
         }
     }
     // Canvas and wikilink references often use only the attachment file name.
@@ -538,19 +540,12 @@ fn mark_attachment_target(
 /// Extracts link destinations from inline Markdown links outside fenced code.
 fn markdown_link_targets(source: &str) -> Vec<String> {
     let mut targets = Vec::new();
-    let mut fence: Option<(u8, usize)> = None;
+    let mut fences = FenceState::default();
     for line in source.lines() {
+        if fences.consumes(line) {
+            continue;
+        }
         let trimmed = line.trim_start();
-        if let Some((marker, length)) = fence {
-            if is_closing_fence(trimmed, marker, length) {
-                fence = None;
-            }
-            continue;
-        }
-        if let Some(opened) = opening_fence(trimmed) {
-            fence = Some(opened);
-            continue;
-        }
         let bytes = line.as_bytes();
         let mut cursor = 0;
         while let Some(offset) = line[cursor..].find("](") {
@@ -596,7 +591,7 @@ fn normalize_markdown_destination(raw: &str) -> Option<String> {
         .split_once('#')
         .map_or(raw, |(path, _)| path)
         .replace('\\', "/");
-    if path.is_empty() || path.contains('%') {
+    if path.is_empty() {
         return None;
     }
     Some(path)
@@ -621,20 +616,6 @@ fn resolve_relative_target(note_parent: Option<&str>, target: &str) -> Option<St
         return None;
     }
     Some(segments.join("/"))
-}
-
-fn opening_fence(trimmed: &str) -> Option<(u8, usize)> {
-    let marker = *trimmed.as_bytes().first()?;
-    if marker != b'`' && marker != b'~' {
-        return None;
-    }
-    let length = trimmed.bytes().take_while(|byte| *byte == marker).count();
-    (length >= 3).then_some((marker, length))
-}
-
-fn is_closing_fence(trimmed: &str, marker: u8, length: usize) -> bool {
-    let count = trimmed.bytes().take_while(|byte| *byte == marker).count();
-    count >= length && trimmed[count..].trim().is_empty()
 }
 
 fn is_encrypted_note(path: &str) -> bool {
@@ -782,6 +763,39 @@ mod tests {
                 .map(|issue| issue.path.as_str()),
             Some("assets/unused.png")
         );
+    }
+
+    #[test]
+    fn percent_encoded_destinations_mark_attachments_as_used() {
+        let mut index = VaultIndex::new();
+        let mut contents = BTreeMap::new();
+        add_note(
+            &mut index,
+            &mut contents,
+            "notes/alpha.md",
+            "![](../my%20photo.png) [p](paper%20(1).pdf)\n<img src=\"a%20b.png\">\n\n\
+             [r]: ref%20file.pdf \"t\"\n",
+        );
+        for path in [
+            "my photo.png",
+            "notes/paper (1).pdf",
+            "notes/a b.png",
+            "notes/ref file.pdf",
+        ] {
+            assert!(index.insert_attachment(path));
+        }
+
+        let health = diagnose_vault(&index, &contents);
+        assert_eq!(health.count(DiagnosticKind::UnusedAttachment), 0);
+        // Without note bodies, only the indexed Markdown links are known.
+        let health = diagnose_vault(&index, &BTreeMap::new());
+        let unused: Vec<_> = health
+            .issues()
+            .iter()
+            .filter(|issue| issue.kind == DiagnosticKind::UnusedAttachment)
+            .map(|issue| issue.path.as_str())
+            .collect();
+        assert_eq!(unused, ["notes/a b.png"]);
     }
 
     #[test]
