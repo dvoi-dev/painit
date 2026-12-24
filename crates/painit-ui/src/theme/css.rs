@@ -365,6 +365,14 @@ impl Cascade {
         n
     }
 
+    /// Whether any declaration read so far sets the custom property `name`,
+    /// including its leading `--`.
+    pub fn declares(&self, name: &str) -> bool {
+        self.decls
+            .iter()
+            .any(|declaration| declaration.name == name)
+    }
+
     /// A value set on the body's own `style`, as Obsidian sets the accent
     /// channels: it outranks every sheet short of `!important`.
     pub fn declare_inline(&mut self, name: &str, value: &str) {

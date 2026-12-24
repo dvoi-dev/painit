@@ -219,12 +219,17 @@ impl Theme {
     /// Resolves the default dark cascade with `sheets` appended in order.
     fn from_sheets(sheets: &[String]) -> Self {
         let mut cascade = base_cascade().clone();
+        let mut sheet_cascade = Cascade::new();
         for sheet in sheets {
             cascade.add_css(sheet);
+            sheet_cascade.add_css(sheet);
         }
         let resolved = cascade.table(true).resolve_all();
-        Tokens::from_resolved(&resolved, base_tokens())
-            .map_or_else(|_| Self::fallback(), |tokens| Self::from_tokens(&tokens))
+        let sheet_on_accent = sheet_cascade.declares("--text-on-accent");
+        Tokens::from_resolved(&resolved, base_tokens()).map_or_else(
+            |_| Self::fallback(),
+            |tokens| Self::from_tokens_with(&tokens, sheet_on_accent),
+        )
     }
 }
 
@@ -333,13 +338,23 @@ fn token(definition: &ThemeDefinition, key: &str, fallback: Hsla) -> Hsla {
         .unwrap_or(fallback)
 }
 
-/// Zeroes the hue of a fully desaturated colour, so chains like
-/// `hsl(calc(var(--accent-h) - 3), 0%, 100%)` compare equal to plain white.
+/// Turns a fully desaturated colour's hue to zero so plain greys compare
+/// equal however they were spelled.
 fn neutral_hue(color: Hsla) -> Hsla {
     if color.s <= f32::EPSILON {
         Hsla { h: 0.0, ..color }
     } else {
         color
+    }
+}
+
+/// Picks the ink that stays readable on `accent`: near-black on light
+/// accents and white on dark ones.
+fn contrasting_ink(accent: Hsla) -> Hsla {
+    if relative_luminance(accent) > 0.179 {
+        rgb(0x11_11_11).into()
+    } else {
+        rgb(0xff_ff_ff).into()
     }
 }
 
@@ -352,6 +367,13 @@ impl Default for Theme {
 impl Theme {
     /// The registry's default dark tokens as the view palette.
     fn from_tokens(tokens: &Tokens) -> Self {
+        Self::from_tokens_with(tokens, false)
+    }
+
+    /// The registry tokens as the view palette. `sheet_on_accent` is true
+    /// when a CSS sheet declared `--text-on-accent`, which then wins over
+    /// the ink chosen from the accent's luminance.
+    fn from_tokens_with(tokens: &Tokens, sheet_on_accent: bool) -> Self {
         Self {
             background: tokens.background_primary,
             surface_lowest: tokens.color_base_05,
@@ -362,7 +384,11 @@ impl Theme {
             faint: tokens.text_faint,
             outline: tokens.background_modifier_border_focus,
             primary: neutral_hue(tokens.text_accent),
-            on_primary: rgb(0x11_11_11).into(),
+            on_primary: if sheet_on_accent {
+                tokens.text_on_accent
+            } else {
+                contrasting_ink(tokens.interactive_accent)
+            },
             primary_container: rgb(0x40_40_40).into(),
             on_primary_container: rgb(0xf5_f5_f5).into(),
             secondary: neutral_hue(tokens.text_accent),
@@ -736,6 +762,34 @@ mod tests {
         );
         let theme = Theme::from_definition(&definition);
         assert_eq!(theme.accent, hex("#483699"));
+    }
+
+    #[test]
+    fn css_on_accent_text_colour_wins_over_luminance() {
+        let declared = ThemeDefinition::cascading(
+            "Purple".to_owned(),
+            vec![
+                ".theme-dark { --interactive-accent: #483699; --text-on-accent: #ffffff; }"
+                    .to_owned(),
+            ],
+        );
+        let theme = Theme::from_definition(&declared);
+        assert_eq!(theme.accent, hex("#483699"));
+        assert_eq!(theme.on_primary, hex("#FFFFFF"));
+
+        let luminance = ThemeDefinition::cascading(
+            "Purple".to_owned(),
+            vec![".theme-dark { --interactive-accent: #483699; }".to_owned()],
+        );
+        let theme = Theme::from_definition(&luminance);
+        assert_eq!(theme.on_primary, hex("#FFFFFF"));
+
+        let light = ThemeDefinition::cascading(
+            "Light".to_owned(),
+            vec![".theme-dark { --interactive-accent: #F0F0F0; }".to_owned()],
+        );
+        let theme = Theme::from_definition(&light);
+        assert_eq!(theme.on_primary, hex("#111111"));
     }
 
     #[test]
