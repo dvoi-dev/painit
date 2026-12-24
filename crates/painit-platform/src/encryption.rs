@@ -3,8 +3,10 @@
 //! Encrypting a note writes its ciphertext to `<note>.md.age` atomically and
 //! removes the plaintext file, so only ciphertext stays in the vault and ends
 //! up in Git. The vault's X25519 identity (`AGE-SECRET-KEY-1...`) lives in the
-//! application configuration directory, keyed by the canonical vault path and
-//! never inside the vault. Ciphertexts are standard age files, so the `age`
+//! application configuration directory, never inside the vault. Its file is
+//! named after the vault path it was created for, and the vault records the
+//! public recipient, so the key is found again after the vault moves. An
+//! existing key file is never overwritten. Ciphertexts are standard age files, so the `age`
 //! and `rage` command line tools can decrypt them with the exported key.
 //!
 #![allow(
@@ -31,6 +33,12 @@ pub const ENCRYPTED_SUFFIX: &str = ".age";
 /// Directory under the application configuration directory that holds vault keys.
 pub const KEY_DIRECTORY: &str = "vault-keys";
 
+/// Vault-relative file that records the public `age1...` recipient in use.
+const RECIPIENT_FILE: &str = ".painit/encryption-recipient";
+
+/// Extension of the key files in [`KEY_DIRECTORY`].
+const KEY_EXTENSION: &str = "agekey";
+
 /// Returns the encrypted path for a plaintext vault-relative note path.
 #[must_use]
 pub fn encrypted_path_for(relative: &str) -> String {
@@ -51,7 +59,8 @@ fn has_suffix(name: &str, suffix: &str) -> bool {
         .is_some_and(|end| end.eq_ignore_ascii_case(suffix))
 }
 
-/// Returns the configuration-directory path of the key for `vault_root`.
+/// Returns the configuration-directory path at which a new key for `vault_root`
+/// is created. A moved vault keeps using the key file of its old path.
 #[must_use]
 pub fn key_file_path(config_dir: &Path, vault_root: &Path) -> PathBuf {
     let canonical = fs::canonicalize(vault_root).unwrap_or_else(|_| vault_root.to_path_buf());
@@ -62,7 +71,7 @@ pub fn key_file_path(config_dir: &Path, vault_root: &Path) -> PathBuf {
 }
 
 /// Returns the public `age1...` recipient for the vault, creating its key when
-/// no key exists yet.
+/// no key exists yet and no encrypted note depends on a missing one.
 ///
 /// # Errors
 ///
@@ -70,9 +79,8 @@ pub fn key_file_path(config_dir: &Path, vault_root: &Path) -> PathBuf {
 /// or parsed, and [`PlatformError::Io`] when it cannot be written.
 pub fn vault_recipient(config_dir: &Path, vault_root: &Path) -> Result<String, PlatformError> {
     let layout = VaultLayout::new(vault_root)?;
-    Ok(load_or_create_identity(config_dir, layout.root())?
-        .to_public()
-        .to_string())
+    let identity = encryption_identity(config_dir, &layout)?;
+    Ok(identity.to_public().to_string())
 }
 
 /// Encrypts one note and removes its plaintext file.
@@ -90,7 +98,7 @@ pub fn encrypt_note(
     relative: &str,
 ) -> Result<String, PlatformError> {
     let layout = VaultLayout::new(vault_root)?;
-    let identity = load_or_create_identity(config_dir, layout.root())?;
+    let identity = encryption_identity(config_dir, &layout)?;
     encrypt_note_with_identity(&layout, &identity, relative)
 }
 
@@ -109,8 +117,8 @@ pub fn decrypt_note(
     relative: &str,
 ) -> Result<String, PlatformError> {
     let layout = VaultLayout::new(vault_root)?;
-    let identity = read_identity(config_dir, layout.root())?;
-    decrypt_note_with_identity(&layout, &identity, relative)
+    let keys = LocalKeys::load(config_dir, layout.root())?;
+    decrypt_note_with_keys(&layout, &keys, relative)
 }
 
 /// Encrypts every Markdown note below `folder` (the whole vault for an empty
@@ -132,7 +140,7 @@ pub fn encrypt_folder(
     let layout = VaultLayout::new(vault_root)?;
     let directory = resolve_folder(&layout, folder)?;
     let scope = folder_scope(folder);
-    let identity = load_or_create_identity(config_dir, layout.root())?;
+    let identity = encryption_identity(config_dir, &layout)?;
     let mut encrypted = Vec::new();
     let mut candidates = collect_files(&layout, &directory, ".md")?;
     for path in collect_trash_files(&layout, ".md")? {
@@ -176,10 +184,10 @@ pub fn decrypt_folder(
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
-    let identity = read_identity(config_dir, layout.root())?;
+    let keys = LocalKeys::load(config_dir, layout.root())?;
     let mut restored = Vec::new();
     for path in candidates {
-        restored.push(decrypt_note_with_identity(&layout, &identity, &path)?);
+        restored.push(decrypt_note_with_keys(&layout, &keys, &path)?);
     }
     Ok(restored)
 }
@@ -191,35 +199,166 @@ pub fn decrypt_folder(
 ///
 /// Returns [`PlatformError::Io`] when the vault cannot be read.
 pub fn list_encrypted_notes(vault_root: &Path) -> Result<Vec<String>, PlatformError> {
-    let layout = VaultLayout::new(vault_root)?;
-    let mut files = collect_files(&layout, layout.root(), ".md.age")?;
-    files.extend(collect_trash_files(&layout, ".md.age")?);
+    encrypted_notes(&VaultLayout::new(vault_root)?)
+}
+
+fn encrypted_notes(layout: &VaultLayout) -> Result<Vec<String>, PlatformError> {
+    let mut files = collect_files(layout, layout.root(), ".md.age")?;
+    files.extend(collect_trash_files(layout, ".md.age")?);
     files.sort();
     files.dedup();
     Ok(files)
 }
 
-fn load_or_create_identity(config_dir: &Path, root: &Path) -> Result<Identity, PlatformError> {
-    let path = key_file_path(config_dir, root);
-    if path.is_file() {
-        return parse_identity_file(&path);
+/// The identities available on this machine.
+struct LocalKeys {
+    /// The key file named after the current vault path.
+    own_path: PathBuf,
+    own: Option<Identity>,
+    /// Keys named after other paths, among them this vault's before a move.
+    others: Vec<Identity>,
+}
+
+impl LocalKeys {
+    fn load(config_dir: &Path, root: &Path) -> Result<Self, PlatformError> {
+        let own_path = key_file_path(config_dir, root);
+        // A damaged key of this vault is an error, never a reason to replace it.
+        let own = if own_path.exists() {
+            Some(parse_identity_file(&own_path)?)
+        } else {
+            None
+        };
+        let directory = config_dir.join(KEY_DIRECTORY);
+        let mut paths = Vec::new();
+        match fs::read_dir(&directory) {
+            Ok(entries) => {
+                for entry in entries {
+                    let path = entry
+                        .map_err(|error| PlatformError::io("read vault key directory", &error))?
+                        .path();
+                    if path != own_path && path.extension().is_some_and(|end| end == KEY_EXTENSION)
+                    {
+                        paths.push(path);
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(PlatformError::io("read vault key directory", &error)),
+        }
+        paths.sort();
+        let others = paths
+            .iter()
+            .filter_map(|path| match parse_identity_file(path) {
+                Ok(identity) => Some(identity),
+                Err(error) => {
+                    tracing::warn!(%error, "skipping an unreadable encryption key");
+                    None
+                }
+            })
+            .collect();
+        Ok(Self {
+            own_path,
+            own,
+            others,
+        })
     }
-    let identity = generate_identity();
-    write_identity_file(&path, &identity)?;
+
+    fn all(&self) -> impl Iterator<Item = &Identity> {
+        self.own.iter().chain(&self.others)
+    }
+}
+
+/// Returns the identity to encrypt with and records its recipient in the vault.
+///
+/// A new key is only created when no encrypted note depends on a missing one.
+fn encryption_identity(config_dir: &Path, layout: &VaultLayout) -> Result<Identity, PlatformError> {
+    let recipient_path = resolve_file(layout, RECIPIENT_FILE)?;
+    let recorded = read_recipient(&recipient_path)?;
+    let keys = LocalKeys::load(config_dir, layout.root())?;
+    let matching = keys
+        .all()
+        .find(|key| recorded.as_deref() == Some(key.to_public().to_string().as_str()));
+    let identity = match matching {
+        Some(identity) => identity.clone(),
+        None => unrecorded_identity(layout, &keys, recorded.as_deref())?,
+    };
+    let recipient = identity.to_public().to_string();
+    if recorded.as_deref() != Some(recipient.as_str()) {
+        if let Some(parent) = recipient_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| PlatformError::io("create vault metadata folder", &error))?;
+        }
+        write_private(&recipient_path, format!("{recipient}\n").as_bytes())?;
+    }
     Ok(identity)
 }
 
-fn read_identity(config_dir: &Path, root: &Path) -> Result<Identity, PlatformError> {
-    let path = key_file_path(config_dir, root);
-    if !path.is_file() {
-        return Err(PlatformError::Encryption {
-            message: format!(
-                "no encryption key for this vault; expected `{}`",
-                path.display()
-            ),
-        });
+/// Picks the identity when no local key matches a recorded recipient.
+fn unrecorded_identity(
+    layout: &VaultLayout,
+    keys: &LocalKeys,
+    recorded: Option<&str>,
+) -> Result<Identity, PlatformError> {
+    let encrypted = encrypted_notes(layout)?;
+    if encrypted.is_empty() {
+        if let Some(identity) = &keys.own {
+            return Ok(identity.clone());
+        }
+        let identity = generate_identity();
+        write_identity_file(&keys.own_path, &identity)?;
+        return Ok(identity);
     }
-    parse_identity_file(&path)
+    // Vaults locked before the recipient was recorded: the notes name the key.
+    if recorded.is_none() {
+        for identity in keys.all() {
+            for relative in &encrypted {
+                let path = resolve_file(layout, relative)?;
+                if ensure_regular_file(&path, relative).is_ok()
+                    && fs::read(&path).is_ok_and(|bytes| opens(identity, &bytes))
+                {
+                    return Ok(identity.clone());
+                }
+            }
+        }
+        if let Some(identity) = &keys.own {
+            return Ok(identity.clone());
+        }
+    }
+    let wanted = recorded.map_or_else(String::new, |recipient| {
+        format!(" for the public key {recipient}")
+    });
+    Err(PlatformError::Encryption {
+        message: format!(
+            "no encryption key for this vault{wanted}, but it holds encrypted notes. \
+             Copy the key file that locked them into `{}` and try again; \
+             a new key was not created",
+            keys.own_path.parent().unwrap_or(&keys.own_path).display()
+        ),
+    })
+}
+
+fn read_recipient(path: &Path) -> Result<Option<String>, PlatformError> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(PlatformError::io("read vault recipient", &error)),
+    };
+    let line = text.trim();
+    let recipient = line
+        .parse::<Recipient>()
+        .map_err(|error| PlatformError::Encryption {
+            message: format!("invalid recipient in `{}`: {error}", path.display()),
+        })?;
+    Ok(Some(recipient.to_string()))
+}
+
+/// Whether `identity` can unwrap the header of the age file in `ciphertext`.
+fn opens(identity: &Identity, ciphertext: &[u8]) -> bool {
+    age::Decryptor::new(ciphertext).is_ok_and(|decryptor| {
+        decryptor
+            .decrypt(std::iter::once(identity as &dyn age::Identity))
+            .is_ok()
+    })
 }
 
 fn generate_identity() -> Identity {
@@ -264,8 +403,8 @@ fn write_identity_file(path: &Path, identity: &Identity) -> Result<(), PlatformE
         .map_err(|error| PlatformError::io("flush vault key", &error))?;
     restrict_permissions(temporary.path())?;
     temporary
-        .persist(path)
-        .map_err(|error| PlatformError::io("replace vault key", &error.error))?;
+        .persist_noclobber(path)
+        .map_err(|error| PlatformError::io("create vault key", &error.error))?;
     Ok(())
 }
 
@@ -322,9 +461,9 @@ fn encrypt_note_with_identity(
     Ok(target_relative)
 }
 
-fn decrypt_note_with_identity(
+fn decrypt_note_with_keys(
     layout: &VaultLayout,
-    identity: &Identity,
+    keys: &LocalKeys,
     relative: &str,
 ) -> Result<String, PlatformError> {
     let plain = relative
@@ -347,6 +486,21 @@ fn decrypt_note_with_identity(
     }
     let ciphertext =
         fs::read(&source).map_err(|error| PlatformError::io("read encrypted note", &error))?;
+    if let Err(error) = age::Decryptor::new(ciphertext.as_slice()) {
+        return Err(PlatformError::Encryption {
+            message: format!("`{relative}` is not a readable age file: {error}"),
+        });
+    }
+    // Each note names its own key, so a vault locked with several still opens.
+    let Some(identity) = keys.all().find(|key| opens(key, &ciphertext)) else {
+        return Err(PlatformError::Encryption {
+            message: format!(
+                "no encryption key for this vault opens `{relative}`; copy the key file \
+                 that locked it into `{}`",
+                keys.own_path.parent().unwrap_or(&keys.own_path).display()
+            ),
+        });
+    };
     let plaintext =
         age::decrypt(identity, &ciphertext).map_err(|error| PlatformError::Encryption {
             message: error.to_string(),
@@ -549,9 +703,9 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        ENCRYPTED_SUFFIX, decrypt_folder, decrypt_note, encrypt_folder, encrypt_note,
-        encrypted_path_for, is_encrypted_path, key_file_path, list_encrypted_notes,
-        vault_recipient,
+        ENCRYPTED_SUFFIX, KEY_DIRECTORY, RECIPIENT_FILE, decrypt_folder, decrypt_note,
+        encrypt_folder, encrypt_note, encrypted_path_for, generate_identity, is_encrypted_path,
+        key_file_path, list_encrypted_notes, vault_recipient, write_identity_file,
     };
 
     fn vault() -> (TempDir, TempDir) {
@@ -607,6 +761,123 @@ mod tests {
             list_encrypted_notes(workspace.path()).expect("list"),
             Vec::<String>::new()
         );
+    }
+
+    fn key_count(config: &Path) -> usize {
+        fs::read_dir(config.join(KEY_DIRECTORY)).map_or(0, Iterator::count)
+    }
+
+    /// Renames the vault folder, as a user tidying up would.
+    fn moved(workspace: &TempDir) -> (std::path::PathBuf, std::path::PathBuf) {
+        let (old, new) = (
+            workspace.path().join("Notes"),
+            workspace.path().join("notes-moved"),
+        );
+        fs::rename(&old, &new).expect("move vault");
+        (old, new)
+    }
+
+    #[test]
+    fn a_moved_vault_keeps_its_key_with_or_without_a_recorded_recipient() {
+        for recorded in [true, false] {
+            let (config, workspace) = vault();
+            let old = workspace.path().join("Notes");
+            write_note(&old, "One.md", "one\n");
+            write_note(&old, "Two.md", "two\n");
+            encrypt_note(config.path(), &old, "One.md").expect("encrypt");
+            let recipient = vault_recipient(config.path(), &old).expect("recipient");
+            if !recorded {
+                fs::remove_file(old.join(RECIPIENT_FILE)).expect("legacy vault");
+            }
+            let (_, new) = moved(&workspace);
+
+            encrypt_note(config.path(), &new, "Two.md").expect("encrypt after move");
+            assert_eq!(key_count(config.path()), 1, "no second key: {recorded}");
+            assert_eq!(
+                fs::read_to_string(new.join(RECIPIENT_FILE)).expect("recipient file"),
+                format!("{recipient}\n")
+            );
+            let restored = decrypt_folder(config.path(), &new, "").expect("decrypt all");
+            assert_eq!(restored, ["One.md", "Two.md"]);
+        }
+    }
+
+    #[test]
+    fn no_new_key_is_created_while_notes_need_a_missing_one() {
+        for recorded in [true, false] {
+            let (config, workspace) = vault();
+            write_note(workspace.path(), "Locked.md", "locked\n");
+            write_note(workspace.path(), "Open.md", "open\n");
+            encrypt_note(config.path(), workspace.path(), "Locked.md").expect("encrypt");
+            if !recorded {
+                fs::remove_file(workspace.path().join(RECIPIENT_FILE)).expect("legacy vault");
+            }
+
+            // Another machine, which has no key yet.
+            let other = TempDir::new().expect("other config");
+            let errors = [
+                encrypt_note(other.path(), workspace.path(), "Open.md").expect_err("note"),
+                encrypt_folder(other.path(), workspace.path(), "").expect_err("folder"),
+                vault_recipient(other.path(), workspace.path()).expect_err("recipient"),
+            ];
+            for error in errors {
+                assert!(error.to_string().contains("was not created"), "{error}");
+            }
+            assert_eq!(key_count(other.path()), 0);
+            assert!(workspace.path().join("Open.md").is_file());
+        }
+    }
+
+    #[test]
+    fn a_new_key_is_recorded_once_no_note_needs_the_old_one() {
+        let (config, workspace) = vault();
+        write_note(workspace.path(), "Note.md", "text\n");
+        let locked = encrypt_note(config.path(), workspace.path(), "Note.md").expect("encrypt");
+        decrypt_note(config.path(), workspace.path(), &locked).expect("decrypt");
+        let first = fs::read_to_string(workspace.path().join(RECIPIENT_FILE)).expect("first");
+
+        let other = TempDir::new().expect("other config");
+        let second = vault_recipient(other.path(), workspace.path()).expect("new key");
+        assert_ne!(first.trim(), second);
+        let recorded = fs::read_to_string(workspace.path().join(RECIPIENT_FILE)).expect("recorded");
+        assert_eq!(recorded, format!("{second}\n"));
+        assert!(!recorded.contains("SECRET"));
+    }
+
+    #[test]
+    fn a_vault_locked_with_two_keys_decrypts_completely() {
+        let (config, workspace) = vault();
+        let elsewhere = TempDir::new().expect("first location");
+        write_note(elsewhere.path(), "First.md", "first\n");
+        encrypt_note(config.path(), elsewhere.path(), "First.md").expect("first key");
+        write_note(workspace.path(), "Second.md", "second\n");
+        encrypt_note(config.path(), workspace.path(), "Second.md").expect("second key");
+        fs::rename(
+            elsewhere.path().join("First.md.age"),
+            workspace.path().join("First.md.age"),
+        )
+        .expect("merge vaults");
+
+        assert_eq!(key_count(config.path()), 2);
+        let restored = decrypt_folder(config.path(), workspace.path(), "").expect("decrypt all");
+        assert_eq!(restored, ["First.md", "Second.md"]);
+    }
+
+    #[test]
+    fn an_existing_key_file_is_never_overwritten() {
+        let (config, workspace) = vault();
+        let path = key_file_path(config.path(), workspace.path());
+        write_note(config.path(), "vault-keys/placeholder", "");
+        fs::write(&path, "damaged\n").expect("damaged key");
+        write_note(workspace.path(), "Note.md", "text\n");
+
+        let error = encrypt_note(config.path(), workspace.path(), "Note.md").expect_err("refuse");
+        assert!(
+            error.to_string().contains("invalid encryption key"),
+            "{error}"
+        );
+        write_identity_file(&path, &generate_identity()).expect_err("no clobber");
+        assert_eq!(fs::read_to_string(&path).expect("key"), "damaged\n");
     }
 
     #[test]

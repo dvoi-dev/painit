@@ -89,7 +89,7 @@ re-indexes.
 ### Keys and interoperability
 
 Each vault has one X25519 identity stored outside the vault in the application
-configuration directory:
+configuration directory. A new key file is named after the vault path:
 
 ```text
 ~/.config/painit/vault-keys/<sha256-of-vault-path>.agekey
@@ -97,6 +97,11 @@ configuration directory:
 
 On Unix the key file is created with `0600` permissions. The identity is never
 written into the vault, so copying or syncing the vault does not copy the key.
+The vault only records the public key in `.painit/encryption-recipient`. painit
+uses it to find the matching key after you rename or move the vault, so the key
+file can keep its old name. On another computer, copy the key file into
+`vault-keys/`. While the vault holds locked notes that no local key opens,
+painit refuses to encrypt instead of creating a second key.
 
 Because the files are standard age ciphertext, the `age` or `rage` command line
 tools can decrypt a locked note with that identity:

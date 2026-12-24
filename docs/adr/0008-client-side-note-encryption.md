@@ -49,9 +49,15 @@ The rest of the vault remains plain Markdown and is unaffected.
   and decrypted back to `P.md` when unlocked. The ciphertext is a standard age
   file (`age-encryption.org/v1`), decryptable by `age`/`rage` with the vault
   identity.
-- Each vault has one X25519 identity stored at
-  `<config_dir>/vault-keys/<sha256(canonical vault root)>.agekey` with mode
-  `0600` on Unix. The key never enters the vault or Git.
+- Each vault has one X25519 identity stored under `<config_dir>/vault-keys/`
+  with mode `0600` on Unix. A new key is named
+  `<sha256(canonical vault root)>.agekey`, and an existing key file is never
+  overwritten. The secret key never enters the vault or Git.
+- The vault records the public recipient in `.painit/encryption-recipient`, so
+  the matching key is found after the vault is renamed, moved, or synced
+  together with the key. A vault without this file is matched by its encrypted
+  notes. painit creates no new key while the vault holds encrypted notes and no
+  local key matches.
 - Locked files are non-Markdown attachments to the existing scanner, so they
   are naturally excluded from notes, search, backlinks, and diagnostics. The
   diagnostics check also ignores `.md.age` when reporting unused attachments.
