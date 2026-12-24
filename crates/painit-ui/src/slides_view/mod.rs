@@ -150,47 +150,30 @@ impl Deck {
 #[must_use]
 pub fn cut(source: &str) -> Vec<String> {
     let split = split_document(source);
-    let mut slides: Vec<Vec<String>> = vec![Vec::new()];
-    let mut fence: Option<(char, usize)> = None;
-    let mut previous_blank = true;
-    for raw in split.body.split('\n') {
-        let line = raw.strip_suffix('\r').unwrap_or(raw);
-        let indent = line
-            .len()
-            .saturating_sub(line.trim_start_matches(' ').len());
-        let trimmed = line.trim_start_matches(' ');
-        if let Some((marker, length)) = fence {
-            push_line(&mut slides, line);
-            if trimmed.starts_with(marker) {
-                let run = trimmed.chars().take_while(|ch| *ch == marker).count();
-                if run >= length {
-                    fence = None;
-                }
-            }
-            previous_blank = line.trim().is_empty();
+    let parsed = parse_markdown(source);
+    let body_start = source.len().saturating_sub(split.body.len());
+    let mut slides = Vec::new();
+    let mut start = body_start;
+    for &offset in parsed
+        .thematic_break_offsets()
+        .iter()
+        .take(MAX_SLIDES.saturating_sub(1))
+    {
+        if offset < start || offset > source.len() {
             continue;
         }
-        if let Some(open) = fence_start(trimmed) {
-            fence = Some(open);
-            push_line(&mut slides, line);
-            previous_blank = false;
-            continue;
+        if let Some(segment) = source.get(start..offset)
+            && !segment.trim().is_empty()
+        {
+            slides.push(segment.to_owned());
         }
-        if indent <= 3 && previous_blank && is_thematic_break(trimmed) && !starts_block(trimmed) {
-            if slides.len() < MAX_SLIDES {
-                slides.push(Vec::new());
-            }
-            previous_blank = true;
-            continue;
-        }
-        push_line(&mut slides, line);
-        previous_blank = line.trim().is_empty();
+        start = after_break_line(source, offset);
     }
-    let mut slides: Vec<String> = slides
-        .into_iter()
-        .map(|lines| lines.join("\n"))
-        .filter(|slide| !slide.trim().is_empty())
-        .collect();
+    if let Some(segment) = source.get(start..)
+        && !segment.trim().is_empty()
+    {
+        slides.push(segment.to_owned());
+    }
     if slides.is_empty() && split.frontmatter.is_some() {
         slides.push(String::new());
     }
@@ -203,34 +186,14 @@ pub fn stage_scale(width: f32, height: f32) -> f32 {
     (width * 0.96 / STAGE_WIDTH).min(height * 0.96 / STAGE_HEIGHT)
 }
 
-fn push_line(slides: &mut Vec<Vec<String>>, line: &str) {
-    match slides.last_mut() {
-        Some(slide) => slide.push(line.to_owned()),
-        None => slides.push(vec![line.to_owned()]),
-    }
-}
-
-fn fence_start(line: &str) -> Option<(char, usize)> {
-    for marker in ['`', '~'] {
-        let run = line.chars().take_while(|ch| *ch == marker).count();
-        if run >= 3 {
-            return Some((marker, run));
-        }
-    }
-    None
-}
-
-fn is_thematic_break(line: &str) -> bool {
-    let compact: String = line.chars().filter(|ch| !ch.is_whitespace()).collect();
-    let Some(first) = compact.chars().next() else {
-        return false;
-    };
-    matches!(first, '-' | '*' | '_') && compact.len() >= 3 && compact.chars().all(|ch| ch == first)
-}
-
-fn starts_block(line: &str) -> bool {
-    let trimmed = line.trim_start();
-    trimmed.starts_with('>') || trimmed.starts_with('|')
+/// The byte offset just past the line that starts at `offset`.
+fn after_break_line(source: &str, offset: usize) -> usize {
+    source
+        .get(offset..)
+        .and_then(|rest| rest.find('\n'))
+        .map_or(source.len(), |relative| {
+            offset.saturating_add(relative).saturating_add(1)
+        })
 }
 
 /// The presentation, drawn over the whole window while it is up.
@@ -537,6 +500,30 @@ mod tests {
     fn a_break_in_a_fence_or_a_quote_does_not_cut() {
         assert_eq!(heads("One\n\n```\n---\n```\n\nTwo\n"), [5]);
         assert_eq!(heads("One\n\n> a\n> ---\n> b\n\nTwo\n"), [5]);
+    }
+
+    #[test]
+    fn an_atx_heading_followed_by_a_rule_cuts() {
+        assert_eq!(heads("# One\n---\n# Two\n"), [1, 1]);
+        assert_eq!(
+            cut("# One\n---\n# Two\n"),
+            vec!["# One\n".to_owned(), "# Two\n".to_owned()]
+        );
+    }
+
+    #[test]
+    fn indented_fences_do_not_cut() {
+        assert_eq!(heads("One\n\n\t```\n\n---\n\n\t```\n\nTwo\n"), [5]);
+        assert_eq!(heads("One\n\n  ```\n  ---\n  ```\n\nTwo\n"), [5]);
+    }
+
+    #[test]
+    fn closing_fences_need_only_spaces_and_opening_length() {
+        assert_eq!(
+            heads("One\n\n```\n``` not a close\n\n---\n```\n\nTwo\n"),
+            [6]
+        );
+        assert_eq!(heads("One\n\n````\n---\n```\n---\n````\n\nTwo\n"), [7]);
     }
 
     #[test]

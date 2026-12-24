@@ -46,6 +46,42 @@ fn headings_and_rules_parse() {
 }
 
 #[test]
+fn top_level_thematic_break_offsets_follow_the_parser() {
+    let source = "# One\n---\n\nText\n---\n\n```\n---\n```\n\n<div>\n---\n</div>\n\n> ---\n";
+    let parsed = parse_markdown(source);
+    let breaks = parsed.thematic_break_offsets();
+    assert_eq!(breaks.len(), 1, "{parsed:?}");
+    assert_eq!(
+        breaks
+            .first()
+            .and_then(|offset| source.get(*offset..offset.saturating_add(3))),
+        Some("---")
+    );
+
+    let frontmatter = "---\ntitle: x\n---\n# One\n---\n";
+    let parsed = parse_markdown(frontmatter);
+    let heading = frontmatter.find("# One\n").unwrap_or_default();
+    assert_eq!(
+        parsed.thematic_break_offsets(),
+        &[heading.saturating_add("# One\n".len())]
+    );
+}
+
+#[test]
+fn closing_fences_follow_length_and_trailing_text_rules() {
+    let source = "````\n---\n```\n---\n````\n\n```\n``` not a close\n---\n```\n";
+    let parsed = parse_markdown(source);
+    assert!(parsed.thematic_break_offsets().is_empty(), "{parsed:?}");
+    assert!(
+        !parsed
+            .blocks()
+            .iter()
+            .any(|block| matches!(block, MarkdownBlock::HorizontalRule)),
+        "{parsed:?}"
+    );
+}
+
+#[test]
 fn list_markers_parse() {
     assert_eq!(list_marker("- item"), Some((ListMarker::Unordered, "item")));
     assert_eq!(
@@ -743,7 +779,7 @@ fn html_blocks_details_pre_div_and_table_parse() {
 
 #[test]
 fn nested_inline_html_tags_close_by_depth_and_keep_following_text() {
-    let bold = HtmlStyle {
+    let bold = || HtmlStyle {
         bold: true,
         ..HtmlStyle::default()
     };
@@ -751,11 +787,11 @@ fn nested_inline_html_tags_close_by_depth_and_keep_following_text() {
         parse_inlines("<b>outer <b>inner</b> tail</b> after"),
         vec![
             InlineSpan::Html {
-                style: bold.clone(),
+                style: bold(),
                 children: vec![
                     InlineSpan::Text("outer ".to_owned()),
                     InlineSpan::Html {
-                        style: bold.clone(),
+                        style: bold(),
                         children: vec![InlineSpan::Text("inner".to_owned())],
                     },
                     InlineSpan::Text(" tail".to_owned()),
@@ -803,24 +839,25 @@ fn nested_same_name_html_blocks_match_depth_and_keep_trailing_text() {
         ),
         "{parsed:?}"
     );
-    let paragraphs: Vec<_> = parsed
+    let paragraphs: Vec<&[InlineSpan]> = parsed
         .blocks()
         .iter()
         .filter_map(|block| match block {
-            MarkdownBlock::Paragraph { inlines } => Some(inlines),
+            MarkdownBlock::Paragraph { inlines } => Some(inlines.as_slice()),
             _ => None,
         })
         .collect();
+    let text = |value: &str| [InlineSpan::Text(value.to_owned())];
     assert!(
         paragraphs
             .iter()
-            .any(|inlines| inlines == &&vec![InlineSpan::Text("after".to_owned())]),
+            .any(|inlines| *inlines == &text("after")[..]),
         "{parsed:?}"
     );
     assert!(
         paragraphs
             .iter()
-            .any(|inlines| inlines == &&vec![InlineSpan::Text("later".to_owned())]),
+            .any(|inlines| *inlines == &text("later")[..]),
         "{parsed:?}"
     );
 }

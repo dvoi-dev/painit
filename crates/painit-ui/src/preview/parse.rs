@@ -11,6 +11,7 @@ pub fn parse_markdown(source: &str) -> ParsedMarkdown {
 pub fn parse_note(source: &str, options: ReadingOptions) -> ParsedMarkdown {
     let split = painit_core::split_document(source);
     let body = split.body;
+    let body_offset = source.len().saturating_sub(body.len());
     let line_base = usize::try_from(split.body_first_line)
         .unwrap_or(1)
         .saturating_sub(1);
@@ -19,11 +20,19 @@ pub fn parse_note(source: &str, options: ReadingOptions) -> ParsedMarkdown {
         .map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned())
         .collect();
     let lines = mask_comments(&raw);
+    let line_offsets = source_line_offsets(body, body_offset);
     let mut footnotes = Footnotes {
         line_breaks: options.line_breaks,
         ..Footnotes::default()
     };
-    let blocks = parse_blocks(&lines, &mut footnotes, line_base);
+    let mut thematic_breaks = Vec::new();
+    let blocks = parse_blocks(
+        &lines,
+        &mut footnotes,
+        line_base,
+        Some(&mut thematic_breaks),
+        Some(&line_offsets),
+    );
     let mut blocks = blocks;
     append_footnotes(&mut blocks, footnotes, line_base);
     if let Some(block) = property_block(source, split.frontmatter, options.properties) {
@@ -31,9 +40,21 @@ pub fn parse_note(source: &str, options: ReadingOptions) -> ParsedMarkdown {
     }
     ParsedMarkdown {
         blocks,
+        thematic_breaks,
         folded_callouts: Arc::new(Mutex::new(HashSet::new())),
         options,
     }
+}
+
+/// Byte offsets in `source` where each line of `body` starts.
+fn source_line_offsets(body: &str, body_offset: usize) -> Vec<usize> {
+    let mut offsets = vec![body_offset];
+    for (index, byte) in body.bytes().enumerate() {
+        if byte == b'\n' {
+            offsets.push(body_offset.saturating_add(index).saturating_add(1));
+        }
+    }
+    offsets
 }
 
 /// The frontmatter as a block above the note.
@@ -688,7 +709,7 @@ fn parse_html_blocks(
                 | "form"
         ) =>
         {
-            let collected = collect_html_block(lines, index, &name, len)?;
+            let collected = collect_html_block(lines, index, name, len)?;
             let inner = collected.html.get(len..collected.close_start)?;
             let body_lines: Vec<String> = inner.split('\n').map(ToOwned::to_owned).collect();
             let blocks =
@@ -705,7 +726,7 @@ fn parse_html_blocks(
                 .as_bytes()
                 .get(1)
                 .map_or(0, |digit| digit.saturating_sub(b'0'));
-            let collected = collect_html_block(lines, index, &name, len)?;
+            let collected = collect_html_block(lines, index, name, len)?;
             let inner = collected.html.get(len..collected.close_start)?;
             let inlines = parse_inlines_ctx(inner.trim(), footnotes);
             let mut out = vec![MarkdownBlock::Heading { level, inlines }];
@@ -840,7 +861,7 @@ fn parse_nested_blocks(
     line_base: usize,
 ) -> Vec<MarkdownBlock> {
     footnotes.nesting = footnotes.nesting.saturating_add(1);
-    let blocks = parse_blocks(lines, footnotes, line_base);
+    let blocks = parse_blocks(lines, footnotes, line_base, None, None);
     footnotes.nesting = footnotes.nesting.saturating_sub(1);
     blocks
 }
@@ -853,6 +874,8 @@ fn parse_blocks(
     lines: &[String],
     footnotes: &mut Footnotes,
     line_base: usize,
+    mut breaks: Option<&mut Vec<usize>>,
+    line_offsets: Option<&[usize]>,
 ) -> Vec<MarkdownBlock> {
     let mut blocks = Vec::new();
     let mut index = 0;
@@ -883,11 +906,11 @@ fn parse_blocks(
             continue;
         }
 
-        if let Some((marker, language)) = fence_start(trimmed) {
+        if let Some((marker, length, language)) = fence_start(trimmed) {
             let mut code = Vec::new();
             index = index.saturating_add(1);
             while let Some(next) = lines.get(index).map(String::as_str) {
-                if closes_fence(next, marker) {
+                if closes_fence(next, marker, length) {
                     index = index.saturating_add(1);
                     break;
                 }
@@ -916,6 +939,7 @@ fn parse_blocks(
         }
 
         if is_horizontal_rule(trimmed) {
+            record_thematic_break(&mut breaks, line_offsets, index);
             blocks.push(MarkdownBlock::HorizontalRule);
             index = index.saturating_add(1);
             continue;
@@ -1044,6 +1068,19 @@ fn parse_blocks(
     blocks
 }
 
+/// Records a top-level thematic break's source offset when recording is on.
+fn record_thematic_break(
+    breaks: &mut Option<&mut Vec<usize>>,
+    line_offsets: Option<&[usize]>,
+    index: usize,
+) {
+    if let Some(breaks) = breaks.as_deref_mut()
+        && let Some(offset) = line_offsets.and_then(|offsets| offsets.get(index))
+    {
+        breaks.push(*offset);
+    }
+}
+
 fn append_footnotes(blocks: &mut Vec<MarkdownBlock>, mut footnotes: Footnotes, line_base: usize) {
     if footnotes.definitions.is_empty() {
         return;
@@ -1063,7 +1100,7 @@ fn append_footnotes(blocks: &mut Vec<MarkdownBlock>, mut footnotes: Footnotes, l
             number,
             label,
             line: u32::try_from(line.saturating_add(1)).unwrap_or(u32::MAX),
-            blocks: parse_blocks(&lines, &mut footnotes, line_base),
+            blocks: parse_blocks(&lines, &mut footnotes, line_base, None, None),
         })
         .collect();
     blocks.push(MarkdownBlock::Footnotes { notes });
@@ -1072,18 +1109,18 @@ fn append_footnotes(blocks: &mut Vec<MarkdownBlock>, mut footnotes: Footnotes, l
 fn mask_comments(lines: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(lines.len());
     let mut in_comment = false;
-    let mut fence: Option<u8> = None;
+    let mut fence: Option<(u8, usize)> = None;
     for line in lines {
         let trimmed = line.trim();
-        if let Some(marker) = fence {
+        if let Some((marker, length)) = fence {
             out.push(line.clone());
-            if closes_fence(trimmed, marker) {
+            if closes_fence(trimmed, marker, length) {
                 fence = None;
             }
             continue;
         }
-        if let Some((marker, _)) = fence_start(trimmed) {
-            fence = Some(marker);
+        if let Some((marker, length, _)) = fence_start(trimmed) {
+            fence = Some((marker, length));
             out.push(line.clone());
             continue;
         }
@@ -2041,7 +2078,7 @@ fn math_block(lines: &[String], index: usize) -> Option<(String, usize)> {
     None
 }
 
-fn fence_start(line: &str) -> Option<(u8, Option<String>)> {
+fn fence_start(line: &str) -> Option<(u8, usize, Option<String>)> {
     let marker = *line.as_bytes().first()?;
     if marker != b'`' && marker != b'~' {
         return None;
@@ -2055,13 +2092,13 @@ fn fence_start(line: &str) -> Option<(u8, Option<String>)> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned);
-    Some((marker, language))
+    Some((marker, len, language))
 }
 
-fn closes_fence(line: &str, marker: u8) -> bool {
+fn closes_fence(line: &str, marker: u8, opening_len: usize) -> bool {
     let trimmed = line.trim();
     let len = trimmed.bytes().take_while(|byte| *byte == marker).count();
-    len >= 3
+    len >= opening_len
         && trimmed
             .get(len..)
             .is_some_and(|rest| rest.trim().is_empty())

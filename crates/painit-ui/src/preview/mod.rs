@@ -242,6 +242,8 @@ impl ReadingOptions {
 #[derive(Debug, Clone, Default)]
 pub struct ParsedMarkdown {
     blocks: Vec<MarkdownBlock>,
+    /// Byte offsets in the source where top-level thematic-break lines start.
+    thematic_breaks: Vec<usize>,
     /// Callouts whose fold state the reader flipped, by document ordinal.
     ///
     /// Interior mutability keeps the state with the cached parse, so a fold
@@ -255,6 +257,12 @@ impl ParsedMarkdown {
     #[must_use]
     pub fn blocks(&self) -> &[MarkdownBlock] {
         &self.blocks
+    }
+
+    /// Byte offsets in the source where top-level thematic-break lines start.
+    #[must_use]
+    pub fn thematic_break_offsets(&self) -> &[usize] {
+        &self.thematic_breaks
     }
 
     /// Returns the footnote definitions in the note, numbered by first

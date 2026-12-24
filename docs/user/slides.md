@@ -6,13 +6,14 @@ presentation** (`slides:start`).
 
 ## How slides are split
 
-The note is cut at its top-level thematic breaks: a line containing `---`,
-`***`, or `___` (with spaces and up to three leading spaces allowed) after a
-blank line. A break inside a fenced code block or a quote does not cut, a
-setext heading underline is a heading rather than a break, and empty
-leading or trailing blocks are dropped. Frontmatter is not shown on a slide.
-A note with only frontmatter renders as one blank slide. A presentation holds
-at most 2,000 slides.
+The note is cut at its top-level thematic breaks, following how the Markdown
+parser reads the note: a line containing `---`, `***`, or `___` (with spaces
+allowed) between top-level blocks, including directly after an ATX heading. A
+break inside a fenced code block, a quote, or an HTML block does not cut, a
+setext heading underline is a heading rather than a break, and empty leading
+or trailing blocks are dropped. Frontmatter is not shown on a slide. A note
+with only frontmatter renders as one blank slide. A presentation holds at most
+2,000 slides.
 
 Each slide is rendered with the Reading view's renderer on a 960 × 700 stage
 scaled to fit 96% of the window, with the vault's images and embedded notes. The presentation uses the current theme and
