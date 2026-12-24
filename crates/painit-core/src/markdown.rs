@@ -771,14 +771,19 @@ impl BodyScanner {
             if !line.is_empty() {
                 last_line = line_number;
             }
+            let mut underline = false;
             if self.context.last == LastLine::Paragraph
                 && !self.fences.is_open()
                 && self.block_comment.is_none()
                 && let Some(heading) = setext_heading(previous, line)
             {
                 self.headings.push(heading);
+                underline = true;
             }
             self.scan_line(line, line_number, bom_bytes);
+            if underline {
+                self.context.end_paragraph();
+            }
             previous = Some((line_number, line));
         }
         if let Some(state) = self.block_comment.take() {
@@ -802,6 +807,8 @@ impl BodyScanner {
         let mut indented_code = false;
         if resume.is_none() {
             if self.fences.consumes(line) {
+                // A fence ends any list item or quote paragraph.
+                self.context.lazy = false;
                 return;
             }
             indented_code = self.context.observe(line);
@@ -2069,14 +2076,14 @@ mod tests {
 
     #[test]
     fn setext_headings_after_paragraphs_are_kept() {
-        let source = "Title\n===\n- item\n\nSection\n   ---  \n# A\nB\n---\n";
+        let source = "Title\n===\n---\n- item\n```\n```\nAfter fence\n===\n- item\n\nSection\n   ---  \n# A\nB\n---\n";
         let document = Document::parse(source, "note");
         let texts: Vec<_> = document
             .headings
             .iter()
             .map(|heading| &heading.text)
             .collect();
-        assert_eq!(texts, ["Title", "Section", "A", "B"]);
+        assert_eq!(texts, ["Title", "After fence", "Section", "A", "B"]);
     }
 
     #[test]
