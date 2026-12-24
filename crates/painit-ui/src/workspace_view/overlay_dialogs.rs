@@ -73,6 +73,55 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    pub(super) fn render_confirm_clear_history(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        self.style_modal_card(div().id("confirm-clear-history-card"), 460.0)
+            .gap(px(12.0))
+            .p(px(22.0))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child("Clear all history?"),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child(
+                        "Every recovery snapshot of every note in this vault will be permanently deleted, not only those of this note.",
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
+                    .child(self.styled_button(
+                        "confirm-clear-history-cancel",
+                        "Cancel",
+                        ButtonTone::Secondary,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.overlay = Overlay::Recovery;
+                            this.pending_focus = Some(FocusTarget::Workspace);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.styled_button(
+                        "confirm-clear-history-yes",
+                        "Clear all history",
+                        ButtonTone::Danger,
+                        cx.listener(|this, _event, _window, cx| this.clear_recovery_history(cx)),
+                    )),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_confirm_replace_all(
         &self,
         request: ReplaceAllRequest,

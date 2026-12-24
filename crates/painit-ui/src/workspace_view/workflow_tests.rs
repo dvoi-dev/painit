@@ -75,3 +75,20 @@ fn property_names_are_never_overwritten_or_duplicated(cx: &mut gpui::TestAppCont
         });
     }
 }
+
+#[gpui::test]
+fn clearing_all_history_asks_for_confirmation_first(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace(cx, &[("a.md", "one\n")], VaultSettings::default());
+    memory
+        .save_recovery_snapshot(std::path::Path::new("/mock-vault"), "b.md", "old", 7)
+        .expect("snapshot");
+    let visual = cx.add_empty_window();
+    view.update(visual, |view, cx| {
+        view.open_recovery(cx);
+        view.overlay = Overlay::ConfirmClearHistory;
+        assert_eq!(memory.recovery_texts("b.md"), ["old"]);
+        view.clear_recovery_history(cx);
+        assert_eq!(view.overlay, Overlay::Recovery);
+        assert!(memory.recovery_texts("b.md").is_empty());
+    });
+}

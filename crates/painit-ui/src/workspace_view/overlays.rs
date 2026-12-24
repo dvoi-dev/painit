@@ -214,6 +214,7 @@ impl WorkspaceView {
             Overlay::ConfirmReplaceAll(request) => self.render_confirm_replace_all(request, cx),
             Overlay::ConfirmLinkEdit(edit) => self.render_confirm_link_edit(edit, cx),
             Overlay::Recovery => self.render_recovery(cx),
+            Overlay::ConfirmClearHistory => self.render_confirm_clear_history(cx),
             Overlay::Git => self.render_git(cx),
             Overlay::Workspaces => self.render_workspaces(cx),
             Overlay::ThemeBrowser => self.render_theme_browser(cx),
@@ -584,7 +585,9 @@ impl WorkspaceView {
                         "Clear all history",
                         ButtonTone::Danger,
                         cx.listener(|this, _event, _window, cx| {
-                            this.clear_recovery_history(cx);
+                            this.overlay = Overlay::ConfirmClearHistory;
+                            this.pending_focus = Some(FocusTarget::Workspace);
+                            cx.notify();
                         }),
                     ))
                     .child(

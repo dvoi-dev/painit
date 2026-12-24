@@ -58,6 +58,8 @@ pub(super) enum Overlay {
     /// A link from outside the app wants to change an existing note.
     ConfirmLinkEdit(crate::startup::LinkEdit),
     Recovery,
+    /// Every note's local history is about to be deleted.
+    ConfirmClearHistory,
     Git,
     Workspaces,
     ThemeBrowser,

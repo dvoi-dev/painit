@@ -631,6 +631,9 @@ impl WorkspaceView {
                 self.recovery_selection = 0;
                 self.recovery_preview.clear();
                 self.recovery_diff = None;
+                if self.overlay == Overlay::ConfirmClearHistory {
+                    self.overlay = Overlay::Recovery;
+                }
                 self.status = "Local history cleared".to_owned();
             }
             Err(error) => self.status = error.to_string(),
