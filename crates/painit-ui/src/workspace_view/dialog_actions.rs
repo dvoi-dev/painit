@@ -480,6 +480,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn save_external(&mut self, note: &NoteId, cx: &mut Context<Self>) -> bool {
+        let canvas = self.canvas_views.contains_key(note);
         let result = if let Some(view) = self.canvas_views.get(note).cloned() {
             let before = view
                 .read(cx)
@@ -521,6 +522,9 @@ impl WorkspaceView {
         };
         match result {
             Ok(()) => {
+                if canvas {
+                    self.session.invalidate_canvas_search(note);
+                }
                 self.set_note_tabs_dirty(note, TabDirty::Clean);
                 self.track_external_dirty(note, TabDirty::Clean);
                 self.status = "Saved".to_owned();
@@ -559,6 +563,9 @@ impl WorkspaceView {
         };
         match resolved {
             Ok(status) => {
+                if conflict.note.as_str().ends_with(".canvas") {
+                    self.session.invalidate_canvas_search(&conflict.note);
+                }
                 if resolution != ConflictResolution::KeepLocal {
                     view.update(cx, crate::canvas_view::CanvasView::reload_from_disk);
                 }

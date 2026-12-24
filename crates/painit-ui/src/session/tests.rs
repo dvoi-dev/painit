@@ -422,6 +422,7 @@ fn rename_folder_updates_notes_tabs_and_attachments() {
 struct MemoryVaultBackend {
     notes: Mutex<BTreeMap<NotePath, (String, painit_core::FileFingerprint)>>,
     attachments: Mutex<BTreeMap<String, String>>,
+    attachment_times: Mutex<BTreeMap<String, (u64, u64)>>,
     cache: Mutex<Option<painit_core::IndexCacheSnapshot>>,
     read_calls: Mutex<Vec<NotePath>>,
 }
@@ -450,6 +451,9 @@ impl MemoryVaultBackend {
             .lock()
             .unwrap()
             .insert(path.to_owned(), body.to_owned());
+        let mut times = self.attachment_times.lock().unwrap();
+        let next = times.get(path).map_or(1, |(modified, _)| modified + 1);
+        times.insert(path.to_owned(), (next, next));
     }
 }
 
@@ -541,6 +545,10 @@ impl UiBackend for MemoryVaultBackend {
         path: &str,
     ) -> Result<Option<String>, BackendError> {
         Ok(self.attachments.lock().unwrap().get(path).cloned())
+    }
+
+    fn file_times(&self, _root: &Path, path: &str) -> Option<(u64, u64)> {
+        self.attachment_times.lock().unwrap().get(path).copied()
     }
 
     fn write_note(
@@ -1325,6 +1333,68 @@ fn full_text_search_indexes_canvas_text_cards_and_frontmatter_properties() {
     assert_eq!(ids("file:board two"), vec!["Board.canvas".to_owned()]);
     let hits = session.search_full_text(&painit_core::FullTextQuery::new("tag:#project"));
     assert_eq!(hits, Vec::new());
+}
+
+#[test]
+fn full_text_search_refreshes_when_canvas_text_changes_on_disk() {
+    let backend = Arc::new(MemoryVaultBackend::default());
+    backend.insert_attachment(
+        "Board.canvas",
+        r#"{"nodes":[{"id":"a","type":"text","x":0,"y":0,"width":120,"height":40,"text":"arterial route"}]}"#,
+    );
+    let backend_dyn: Arc<dyn UiBackend> = backend.clone();
+    let snapshot = super::load_vault(backend_dyn.as_ref(), PathBuf::from("/memory-vault")).unwrap();
+    let mut session = Session::new(Arc::clone(&backend_dyn));
+    session.apply_snapshot(snapshot).unwrap();
+
+    let ids = |query: &str| -> Vec<String> {
+        session
+            .search_full_text(&painit_core::FullTextQuery::new(query))
+            .into_iter()
+            .map(|hit| hit.id.as_str().to_owned())
+            .collect()
+    };
+    assert_eq!(ids("arterial"), vec!["Board.canvas".to_owned()]);
+
+    backend.insert_attachment(
+        "Board.canvas",
+        r#"{"nodes":[{"id":"a","type":"text","x":0,"y":0,"width":120,"height":40,"text":"venous route"}]}"#,
+    );
+
+    assert_eq!(ids("venous"), vec!["Board.canvas".to_owned()]);
+    assert!(ids("arterial").is_empty());
+}
+
+#[test]
+fn invalidating_a_canvas_refreshes_its_search_cards() {
+    use super::test_support::{add_attachment, session_with};
+
+    let (backend, mut session) = session_with(&[], VaultSettings::default());
+    backend.seed_attachment(
+        "Board.canvas",
+        br#"{"nodes":[{"id":"a","type":"text","x":0,"y":0,"width":120,"height":40,"text":"arterial route"}]}"#,
+    );
+    add_attachment(&mut session, "Board.canvas");
+    let ids = |session: &Session, query: &str| -> Vec<String> {
+        session
+            .search_full_text(&painit_core::FullTextQuery::new(query))
+            .into_iter()
+            .map(|hit| hit.id.as_str().to_owned())
+            .collect()
+    };
+    assert_eq!(ids(&session, "arterial"), vec!["Board.canvas".to_owned()]);
+
+    backend.set_attachment_text(
+        "Board.canvas",
+        r#"{"nodes":[{"id":"a","type":"text","x":0,"y":0,"width":120,"height":40,"text":"venous route"}]}"#,
+    );
+
+    // This backend reports no file times, so only the explicit hook can tell
+    // the search cache the canvas moved.
+    session.invalidate_canvas_search(&NoteId::new("Board.canvas").expect("canvas id"));
+
+    assert_eq!(ids(&session, "venous"), vec!["Board.canvas".to_owned()]);
+    assert!(ids(&session, "arterial").is_empty());
 }
 
 #[test]

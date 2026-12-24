@@ -273,15 +273,50 @@ impl Session {
     /// Returns the prepared full-text index, rebuilding it when stale.
     pub(super) fn full_text_index(&self) -> Option<Ref<'_, SearchIndex>> {
         let context = self.vault.as_ref()?;
-        let generation = context.index.generation();
         let stale = {
             let cache = context.search.borrow();
-            cache.generation != generation
+            cache.generation != context.index.generation()
+                || cache.canvas_generation != context.canvas_generation
+                || self.canvases_changed_on_disk(context, &cache)
         };
         if stale {
             self.update_search_cache(context, &mut context.search.borrow_mut());
         }
         Some(Ref::map(context.search.borrow(), |cache| &cache.index))
+    }
+
+    /// Marks a canvas as changed so the next full-text query re-reads its text
+    /// cards, even when its file times cannot be read or did not move.
+    pub fn invalidate_canvas_search(&mut self, canvas: &NoteId) {
+        let Some(context) = self.vault.as_mut() else {
+            return;
+        };
+        context.search.borrow_mut().canvases.remove(canvas);
+        context.canvas_generation = context.canvas_generation.wrapping_add(1);
+    }
+
+    /// Returns whether any indexed canvas has file times that differ from the
+    /// ones its text cards were prepared from.
+    fn canvases_changed_on_disk(&self, context: &VaultContext, cache: &SearchCache) -> bool {
+        let root = context.vault.root();
+        for attachment in context.index.attachments() {
+            if !attachment.ends_with(".canvas") {
+                continue;
+            }
+            let Ok(id) = NoteId::new(attachment.to_owned()) else {
+                continue;
+            };
+            let Some(known) = cache.canvases.get(&id) else {
+                return true;
+            };
+            let Some(times) = self.backend.file_times(root, attachment) else {
+                continue;
+            };
+            if *known != Some(times) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Brings the full-text index up to date. Only notes whose text changed
@@ -360,6 +395,7 @@ impl Session {
             cache.notes.remove(&id);
         }
         cache.generation = context.index.generation();
+        cache.canvas_generation = context.canvas_generation;
     }
 
     /// Returns known tags and their note counts.

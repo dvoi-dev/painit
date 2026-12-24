@@ -67,6 +67,7 @@ impl Session {
             feed,
             settings: snapshot.settings,
             search: RefCell::new(SearchCache::default()),
+            canvas_generation: 0,
             cache_meta: snapshot.cache_meta,
             diagnostics,
         });

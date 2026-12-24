@@ -339,6 +339,9 @@ struct VaultContext {
     feed: Option<Arc<dyn ChangeFeed>>,
     settings: VaultSettings,
     search: RefCell<SearchCache>,
+    /// Bumped whenever a canvas is saved or reloaded so the search cache
+    /// re-reads its text cards.
+    canvas_generation: u64,
     cache_meta: BTreeMap<NoteId, NoteCacheMeta>,
     diagnostics: Vec<String>,
 }
@@ -347,6 +350,7 @@ struct VaultContext {
 #[derive(Debug, Default)]
 struct SearchCache {
     generation: u64,
+    canvas_generation: u64,
     index: SearchIndex,
     /// The text each prepared note had.
     notes: HashMap<NoteId, ContentDigest>,
