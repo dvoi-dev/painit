@@ -1138,3 +1138,34 @@ fn task_lines_match_the_source_in_every_container() {
         );
     }
 }
+
+#[test]
+fn table_cells_keep_backslashes_for_code_math_and_escapes() {
+    use super::split_table_row;
+
+    assert_eq!(
+        split_table_row(r"| $\frac{a}{b}$ | `C:\Users\me` | a \| b | \* |"),
+        [r" $\frac{a}{b}$ ", r" `C:\Users\me` ", " a | b ", r" \* "]
+    );
+    assert_eq!(split_table_row(r"| a \|"), [" a |"]);
+    assert_eq!(split_table_row(r"| a \\| b |"), [r" a \\", " b "]);
+    assert_eq!(split_table_row(r"a | b\"), ["a ", r" b\"]);
+
+    let parsed = parse_markdown(
+        "| m | c | e |\n| - | - | - |\n| $\\frac{a}{b}$ | `C:\\Users` | \\*x\\* |\n",
+    );
+    let Some(MarkdownBlock::Table { rows, .. }) = parsed.blocks().first() else {
+        panic!("{parsed:?}");
+    };
+    assert_eq!(
+        rows.first().cloned().unwrap_or_default(),
+        [
+            vec![InlineSpan::Math {
+                tex: r"\frac{a}{b}".to_owned(),
+                display: false,
+            }],
+            vec![InlineSpan::Code(r"C:\Users".to_owned())],
+            vec![InlineSpan::Text("*x*".to_owned())],
+        ]
+    );
+}

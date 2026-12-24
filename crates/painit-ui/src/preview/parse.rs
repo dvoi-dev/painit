@@ -1325,27 +1325,32 @@ fn parse_table_delimiter(line: &str) -> Option<Vec<TableAlignment>> {
     Some(out)
 }
 
+/// Splits a row at its unescaped pipes. Only `\|` is consumed here; every
+/// other backslash stays for the inline parser, code and math.
 #[must_use]
 pub(super) fn split_table_row(line: &str) -> Vec<String> {
     let line = line.trim();
     let line = line.strip_prefix('|').unwrap_or(line);
-    let line = line.strip_suffix('|').unwrap_or(line);
     let mut cells = Vec::new();
     let mut cell = String::new();
-    let mut escaped = false;
-    for ch in line.chars() {
-        if escaped {
-            cell.push(ch);
-            escaped = false;
-        } else if ch == '\\' {
-            escaped = true;
-        } else if ch == '|' {
-            cells.push(std::mem::take(&mut cell));
-        } else {
-            cell.push(ch);
+    let mut ends_with_pipe = false;
+    let mut chars = line.chars();
+    while let Some(ch) = chars.next() {
+        ends_with_pipe = ch == '|';
+        match ch {
+            '\\' => match chars.next() {
+                Some('|') => cell.push('|'),
+                Some(next) => cell.extend(['\\', next]),
+                None => cell.push('\\'),
+            },
+            '|' => cells.push(std::mem::take(&mut cell)),
+            _ => cell.push(ch),
         }
     }
-    cells.push(cell);
+    // The closing pipe of the row does not start another cell.
+    if !ends_with_pipe {
+        cells.push(cell);
+    }
     cells
 }
 
