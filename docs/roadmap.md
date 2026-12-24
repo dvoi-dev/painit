@@ -20,16 +20,11 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 - Graph: sidebar local graph from `workspace.json`
 - Command palette: pinned commands from `command-palette.json`
 - Command palette: recently run section
-- Tags pane: sort orders
-- Tags pane: search filter
-- Tags pane: hide/show nested tags toggle
 
 ## Windows & Workspace
 
 - Drag a tab between groups or onto a group's edge to split
-- Tab menu: Close others, Close tabs after, Close all
 - Open Settings in its own window (`settingsPopoutWindow`)
-- URI `?action=daily` support
 
 ## Canvas & Bases
 

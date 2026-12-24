@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Appearance applies `showRibbon` and `showViewHeader`, and hidden ribbon items from `workspace.json` are respected.
 - Bases tables support cell range selection (`Shift+arrows`, `Shift+click`, `Ctrl+A`), TSV copy/paste with typed property values, and `Delete` clearing a range ([Bases](docs/user/bases.md#selecting-and-copying-cells)).
 - The quick switcher lists unresolved link targets as **not created**, creates them on `Enter`, and creates the typed note name on `Shift+Enter` ([Search and commands](docs/user/search-and-commands.md#finding-a-note-quickly)).
+- `painit://open?vault=...&action=daily` opens today's daily note, creating it when missing ([Getting started](docs/user/getting-started.md#the-painit-folder)).
+- The tab context menu adds **Close tab**, **Close others**, **Close tabs after**, and **Close all** for the tab's pane, skipping pinned tabs.
+- The Tags pane filters tags as you type and orders them by name (A to Z or Z to A) or frequency (high or low), with a **Nested** toggle between the tag tree and a flat list of full paths; the choices persist in `workspace.json`.
 
 ### Fixed
 

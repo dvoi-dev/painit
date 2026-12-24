@@ -49,9 +49,13 @@ for example:
 
 ```text
 painit://open?vault=Notes&file=Ideas
+painit://open?vault=Notes&action=daily
 painit://search?vault=Notes&query=meeting
 painit://new?vault=Notes&file=Scratch&content=Hello
 ```
+
+`open` with `action=daily` opens today's daily note, creating it with the
+vault's Daily notes folder, format, and template when it does not exist yet.
 
 `new` writes Markdown notes only: it refuses other file types, `.git`,
 `.painit`, `.trash`, and symlinks. Add `&append`, `&prepend`, or `&overwrite`

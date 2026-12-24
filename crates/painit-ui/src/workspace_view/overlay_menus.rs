@@ -669,6 +669,12 @@ impl WorkspaceView {
                 }),
             ));
         }
+        if let Some(tab) = tab {
+            card = card.child(self.context_menu_divider());
+            for item in self.tab_close_menu_items(note, tab, cx) {
+                card = card.child(item);
+            }
+        }
         card.child(self.context_menu_divider())
             .child(self.context_menu_item(
                 "file-menu-delete",
@@ -812,6 +818,12 @@ impl WorkspaceView {
                 }),
             ));
         }
+        if let Some(tab) = tab {
+            card = card.child(self.context_menu_divider());
+            for item in self.tab_close_menu_items(note, tab, cx) {
+                card = card.child(item);
+            }
+        }
         card.into_any_element()
     }
 
@@ -828,7 +840,6 @@ impl WorkspaceView {
             } else {
                 "Pin tab"
             };
-            let close_note = note.clone();
             card = card
                 .child(self.context_menu_item(
                     "file-menu-pin",
@@ -840,18 +851,73 @@ impl WorkspaceView {
                         this.toggle_tab_pin(tab, cx);
                     }),
                 ))
-                .child(self.context_menu_item(
-                    "file-menu-close",
-                    IconName::X,
-                    "Close tab",
+                .child(self.context_menu_divider());
+            for item in self.tab_close_menu_items(note, tab, cx) {
+                card = card.child(item);
+            }
+        }
+        card.into_any_element()
+    }
+
+    /// The close actions in a tab's context menu. They act on the tab's pane.
+    fn tab_close_menu_items(
+        &self,
+        note: &NoteId,
+        tab: TabId,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let pane_tabs: Vec<TabId> = self
+            .pane_of_tab(tab)
+            .and_then(|pane_id| self.session.workspace().pane(pane_id))
+            .map(|pane| pane.tabs().iter().map(Tab::id).collect())
+            .unwrap_or_default();
+        let position = pane_tabs.iter().position(|id| *id == tab);
+        let close_note = note.clone();
+        let mut items = vec![self.context_menu_item(
+            "file-menu-close",
+            IconName::X,
+            "Close tab",
+            MenuItemTone::Normal,
+            cx.listener(move |this, _event, _window, cx| {
+                this.overlay = Overlay::None;
+                this.close_tab_from_menu(tab, &close_note, cx);
+            }),
+        )];
+        if pane_tabs.len() > 1 {
+            items.push(self.context_menu_item(
+                "file-menu-close-others",
+                IconName::X,
+                "Close others",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.close_other_tabs_for(tab, cx);
+                }),
+            ));
+            if position.is_some_and(|index| index.saturating_add(1) < pane_tabs.len()) {
+                items.push(self.context_menu_item(
+                    "file-menu-close-after",
+                    IconName::ChevronRight,
+                    "Close tabs after",
                     MenuItemTone::Normal,
                     cx.listener(move |this, _event, _window, cx| {
                         this.overlay = Overlay::None;
-                        this.close_tab(tab, &close_note, cx);
+                        this.close_tabs_after(tab, cx);
                     }),
                 ));
+            }
+            items.push(self.context_menu_item(
+                "file-menu-close-all",
+                IconName::X,
+                "Close all",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.close_all_tabs_in(tab, cx);
+                }),
+            ));
         }
-        card.into_any_element()
+        items
     }
 
     pub(super) fn render_sidebar_menu(

@@ -53,6 +53,13 @@ pub struct PaneState {
     /// The sort order, matching the Files view's names.
     #[serde(default, rename = "sortOrder", skip_serializing_if = "Option::is_none")]
     pub sort_order: Option<String>,
+    /// Whether the pane shows nested items, such as the Tags pane hierarchy.
+    #[serde(
+        default,
+        rename = "useHierarchy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub use_hierarchy: Option<bool>,
     /// Whether the filter field is on screen.
     #[serde(
         default,
@@ -255,6 +262,29 @@ mod tests {
         );
         let rendered = write_config(Some(text), &changed).unwrap();
         assert!(rendered.contains("\"document:Notes/A.md\""));
+    }
+
+    #[test]
+    fn tag_pane_state_round_trips_with_obsidian_keys() {
+        let text = concat!(
+            "{\n",
+            "  \"panes\": {\n",
+            "    \"tags\": {\n",
+            "      \"sortOrder\": \"frequency\",\n",
+            "      \"useHierarchy\": false,\n",
+            "      \"showSearch\": true,\n",
+            "      \"searchQuery\": \"com\"\n",
+            "    }\n",
+            "  }\n",
+            "}"
+        );
+        let config: WorkspaceConfig = parse_config(text).unwrap();
+        let pane = config.pane("tags").expect("tags pane");
+        assert_eq!(pane.sort_order.as_deref(), Some("frequency"));
+        assert_eq!(pane.use_hierarchy, Some(false));
+        assert_eq!(pane.show_search, Some(true));
+        assert_eq!(pane.search_query.as_deref(), Some("com"));
+        assert_eq!(write_config(Some(text), &config).unwrap(), text);
     }
 
     #[test]

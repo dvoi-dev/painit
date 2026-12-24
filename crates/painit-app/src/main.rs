@@ -124,6 +124,7 @@ fn run() -> anyhow::Result<()> {
         if let Some(uri_request) = uri::apply(&vault, &name, raw).map_err(anyhow::Error::msg)? {
             request.note = uri_request.note.or(request.note);
             request.search = uri_request.search.or(request.search);
+            request.daily = uri_request.daily || request.daily;
             request.edit = uri_request.edit;
         }
     }
@@ -209,6 +210,12 @@ fn forward_target(options: &args::Args, request: &StartupRequest) -> Option<Stri
             "painit://search?vault={}&query={}",
             uri::encode_component(vault.as_deref().unwrap_or_default()),
             uri::encode_component(query)
+        ));
+    }
+    if request.daily {
+        return Some(format!(
+            "painit://open?vault={}&action=daily",
+            uri::encode_component(vault.as_deref().unwrap_or_default())
         ));
     }
     request.vault.as_ref().map(|_| "activate".to_owned())

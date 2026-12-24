@@ -474,6 +474,11 @@ mod tests {
             .expect("resolves")
             .expect("a request");
         assert_eq!(request.search.as_deref(), Some("tag:p"));
+        let request = uri::apply(&vault, "Notes", "painit://open?action=daily")
+            .expect("resolves")
+            .expect("a request");
+        assert!(request.daily);
+        assert_eq!(request.note, None);
     }
 
     #[test]

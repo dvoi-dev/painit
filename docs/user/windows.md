@@ -17,6 +17,9 @@ note drafts, saving, conflicts, and external reloads.
 - Right-click any tab for **Move to new window**, **Move to main window**, or
   **Move to window N** to move it between existing windows. Moving a tab leaves
   its shared draft alone; unsaved edits arrive with it.
+- Right-click any tab for **Close tab**, **Close others**, **Close tabs
+  after**, or **Close all**. They act on the tab's pane (closing a split pane
+  when everything in it closes) and leave pinned tabs open.
 - Right-click a tab in a workspace window for **Split right** or
   **Split down**, or use `Ctrl+\` and `Ctrl+Shift+\`. Unfocused split panes draw
   a read-only copy of the note until you click them.

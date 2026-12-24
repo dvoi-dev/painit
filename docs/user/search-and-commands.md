@@ -189,7 +189,10 @@ active note:
 - **Plugins** appears when a plugin adds a panel.
 
 Click a group such as **Linked mentions** to fold it. The **Tags** pane lists
-every tag in the vault with its note count.
+every tag in the vault with its note count. Type in its filter field to narrow
+the list by tag path, sort by tag name (A to Z or Z to A) or frequency (high or
+low), and toggle **Nested** between the tag tree and a flat list of full tag
+paths. The choices are saved in `workspace.json`.
 
 Backlinks can also appear at the bottom of each note: turn on **Settings →
 Core plugins → Backlinks → Backlinks in document** (`backlinkInDocument` in

@@ -48,6 +48,13 @@ impl WorkspaceView {
             ..Default::default()
         };
         workspace.set_pane("outline", outline);
+        let tags = painit_core::settings::PaneState {
+            search_query: Some(self.tag_search.clone()),
+            sort_order: Some(self.tag_sort.as_str().to_owned()),
+            use_hierarchy: Some(self.tag_show_nested),
+            ..Default::default()
+        };
+        workspace.set_pane("tags", tags);
         workspace
             .panes
             .retain(|key, _| !key.starts_with("document:"));

@@ -52,6 +52,9 @@ impl WorkspaceView {
         request: crate::startup::StartupRequest,
         cx: &mut Context<Self>,
     ) {
+        if request.daily {
+            self.open_daily_note(0, cx);
+        }
         if let Some(note) = request.note {
             self.open_note_at_path(&note, cx);
         }
@@ -490,8 +493,19 @@ impl WorkspaceView {
         let query = self.outline_filter.clone();
         self.outline_filter_input
             .update(cx, |input, cx| input.load_content(query, cx));
+        let tags = workspace.and_then(|workspace| workspace.pane("tags"));
+        self.tag_search = tags
+            .and_then(|state| state.search_query.clone())
+            .unwrap_or_default();
+        self.tag_sort =
+            TagSortOrder::from_config(tags.and_then(|state| state.sort_order.as_deref()));
+        self.tag_show_nested = tags.and_then(|state| state.use_hierarchy).unwrap_or(true);
+        let tag_query = self.tag_search.clone();
+        self.tag_search_input
+            .update(cx, |input, cx| input.load_content(tag_query, cx));
         self.backlink_selection = None;
         self.property_edit = None;
+        self.tag_selection = None;
         self.sidebar_cache.backlinks.key = None;
         self.sidebar_cache.mentions = MentionCache::default();
         self.sidebar_cache.doc_backlinks.clear();
@@ -1020,6 +1034,7 @@ impl WorkspaceView {
             self.replace_input.clone(),
             self.backlink_filter_input.clone(),
             self.outline_filter_input.clone(),
+            self.tag_search_input.clone(),
             self.property_input.clone(),
         ] {
             input.update(cx, |area, cx| area.set_colors(input_colors, cx));

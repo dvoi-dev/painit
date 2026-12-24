@@ -36,9 +36,10 @@ use crate::backend::{AppUpdateInfo, BackendError, PluginTier, PluginToggle, UiBa
 use crate::declarative::{DeclarativeCallbacks, render_node};
 use crate::icons::{IconName, icon};
 use crate::panes::{
-    BookmarkRow, MentionMatch, MentionSection, OutlineEntry, PropertyRow, TagNode,
-    VaultPropertyEntry, bookmark_rows, line_context, link_for_mention, outline, property_rows,
-    tag_tree, unlinked_incoming_with_context, unlinked_outgoing_with_context,
+    BookmarkRow, MentionMatch, MentionSection, OutlineEntry, PropertyRow, TagNode, TagSortOrder,
+    VaultPropertyEntry, bookmark_rows, filter_tag_tree, flatten_tag_tree, line_context,
+    link_for_mention, outline, property_rows, sort_tag_tree, tag_tree,
+    unlinked_incoming_with_context, unlinked_outgoing_with_context,
 };
 use crate::preview::{
     EmbedResolver, FootnoteSummary, LinkHandler, ParsedMarkdown, parse_markdown,
@@ -589,6 +590,7 @@ pub struct WorkspaceView {
     search_input: Entity<TextArea>,
     backlink_filter_input: Entity<TextArea>,
     outline_filter_input: Entity<TextArea>,
+    tag_search_input: Entity<TextArea>,
     property_input: Entity<TextArea>,
     vault_replace_input: Entity<TextArea>,
     palette_input: Entity<TextArea>,
@@ -623,6 +625,12 @@ pub struct WorkspaceView {
     outline_show_search: bool,
     /// The text in the Outline pane's search filter field.
     outline_filter: String,
+    /// The text in the Tags pane's search filter field.
+    tag_search: String,
+    /// How the Tags pane orders its rows.
+    tag_sort: TagSortOrder,
+    /// Whether the Tags pane shows nested tags as a tree or a flat list.
+    tag_show_nested: bool,
     /// Scroll position of the outline pane list.
     outline_scroll: gpui::ScrollHandle,
     sidebar_tab: SidebarTab,
@@ -960,6 +968,11 @@ impl WorkspaceView {
             area.set_key_context("SearchInput");
             area
         });
+        let tag_search_input = cx.new(|cx| {
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "Filter tags…", input_colors);
+            area.set_key_context("SearchInput");
+            area
+        });
         let property_input = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::SingleLine, "Value", input_colors);
             area.set_key_context("DialogInput");
@@ -1067,6 +1080,20 @@ impl WorkspaceView {
             },
         ));
         subscriptions.push(cx.subscribe(
+            &tag_search_input,
+            |this: &mut Self, entity, event: &TextAreaEvent, cx| {
+                if let TextAreaEvent::Changed { .. } = event {
+                    let content = entity.read(cx).content().to_owned();
+                    if this.tag_search != content {
+                        this.tag_search = content;
+                        this.tag_selection = None;
+                        this.schedule_workspace_state_save(cx);
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
             &property_input,
             |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
                 if let TextAreaEvent::Submitted { content } = event {
@@ -1137,6 +1164,7 @@ impl WorkspaceView {
             search_input,
             backlink_filter_input,
             outline_filter_input,
+            tag_search_input,
             property_input,
             vault_replace_input,
             palette_input,
@@ -1163,6 +1191,9 @@ impl WorkspaceView {
             outline_auto_scroll: true,
             outline_show_search: false,
             outline_filter: String::new(),
+            tag_search: String::new(),
+            tag_sort: TagSortOrder::default(),
+            tag_show_nested: true,
             outline_scroll: gpui::ScrollHandle::new(),
             sidebar_tab: SidebarTab::Files,
             search_query: String::new(),

@@ -7,7 +7,7 @@
 //!
 //! - `open` - `vault` (a folder name), and either `file` (a note's name, the
 //!   way a wikilink names it, `.md` implied) or `path` (vault-relative, the
-//!   extension included);
+//!   extension included); `action=daily` opens today's daily note instead;
 //! - `new` - `vault`, the note as `name`/`file` or `path`, `content`, and the
 //!   flags `silent`, `append`, `prepend` and `overwrite`;
 //! - `search` - `vault` and `query`;
@@ -37,6 +37,11 @@ pub enum Uri {
         file: Option<String>,
         /// Vault-relative path, extension included.
         path: Option<String>,
+    },
+    /// Open today's daily note.
+    Daily {
+        /// Vault folder name, when the URI names one.
+        vault: Option<String>,
     },
     /// Create or update a note.
     New {
@@ -106,9 +111,10 @@ impl Uri {
     #[must_use]
     pub fn vault(&self) -> Option<&str> {
         match self {
-            Self::Open { vault, .. } | Self::New { vault, .. } | Self::Search { vault, .. } => {
-                vault.as_deref()
-            }
+            Self::Open { vault, .. }
+            | Self::Daily { vault }
+            | Self::New { vault, .. }
+            | Self::Search { vault, .. } => vault.as_deref(),
         }
     }
 }
@@ -139,10 +145,16 @@ pub fn parse(uri: &str) -> Result<Uri, String> {
     };
     let flag = |name: &str| params.iter().any(|(key, _)| key == name);
     Ok(match action.as_str() {
-        "open" => Uri::Open {
-            vault: get("vault"),
-            file: get("file"),
-            path: get("path"),
+        "open" => match get("action").as_deref() {
+            Some("daily") => Uri::Daily {
+                vault: get("vault"),
+            },
+            Some(other) => return Err(format!("unknown painit:// action parameter: {other}")),
+            None => Uri::Open {
+                vault: get("vault"),
+                file: get("file"),
+                path: get("path"),
+            },
         },
         "new" => {
             let mut flags = NewFlags::default();
@@ -288,6 +300,9 @@ pub fn apply(vault: &Path, vault_name: &str, raw: &str) -> Result<Option<Startup
                 None,
             )))
         }
+        Uri::Daily { .. } => Ok(Some(
+            StartupRequest::new(Some(vault.to_path_buf()), None, None).with_daily(),
+        )),
         Uri::New {
             name,
             path,
@@ -417,6 +432,21 @@ mod tests {
                 path: Some("Sub/Note.md".into()),
             }
         );
+    }
+
+    #[test]
+    fn open_action_daily_names_the_daily_note() {
+        assert_eq!(
+            parse("painit://open?vault=Notes&action=daily").expect("parses"),
+            Uri::Daily {
+                vault: Some("Notes".into()),
+            }
+        );
+        assert_eq!(
+            parse("obsidian://open?action=daily").expect("parses"),
+            Uri::Daily { vault: None }
+        );
+        assert!(parse("painit://open?action=weekly").is_err());
     }
 
     #[test]

@@ -139,10 +139,30 @@ impl WorkspaceView {
     }
 
     pub(super) fn close_tab(&mut self, tab: TabId, note: &NoteId, cx: &mut Context<Self>) {
+        self.close_tab_with_pin(tab, note, false, cx);
+    }
+
+    /// Closes a tab from its context menu, where a pinned tab may close too.
+    pub(super) fn close_tab_from_menu(
+        &mut self,
+        tab: TabId,
+        note: &NoteId,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_tab_with_pin(tab, note, true, cx);
+    }
+
+    fn close_tab_with_pin(
+        &mut self,
+        tab: TabId,
+        note: &NoteId,
+        allow_pinned: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.block_for_overlay(cx) {
             return;
         }
-        if self.pinned_tabs.contains(&tab) {
+        if !allow_pinned && self.pinned_tabs.contains(&tab) {
             self.status = "Unpin the tab before closing it".to_owned();
             cx.notify();
             return;
@@ -279,6 +299,88 @@ impl WorkspaceView {
             .filter(|tab| Some(*tab) != active)
             .collect();
         self.request_close_tabs(tabs, None, cx);
+    }
+
+    /// The pane hosting `tab`, when it is still open.
+    pub(super) fn pane_of_tab(&self, tab: TabId) -> Option<PaneId> {
+        self.session
+            .workspace()
+            .panes()
+            .into_iter()
+            .find(|pane| pane.tab(tab).is_some())
+            .map(super::Pane::id)
+    }
+
+    /// Closes every other tab in the pane hosting `tab`, leaving pinned tabs.
+    pub(super) fn close_other_tabs_for(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(pane_id) = self.pane_of_tab(tab) else {
+            return;
+        };
+        let tabs: Vec<TabId> = self
+            .session
+            .workspace()
+            .pane(pane_id)
+            .map(|pane| {
+                pane.tabs()
+                    .iter()
+                    .map(Tab::id)
+                    .filter(|other| *other != tab)
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.request_close_tabs(tabs, None, cx);
+    }
+
+    /// Closes every tab after `tab` in its pane's order, leaving pinned tabs.
+    pub(super) fn close_tabs_after(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(pane_id) = self.pane_of_tab(tab) else {
+            return;
+        };
+        let tabs: Vec<TabId> = self
+            .session
+            .workspace()
+            .pane(pane_id)
+            .map(|pane| {
+                let mut after = false;
+                pane.tabs()
+                    .iter()
+                    .map(Tab::id)
+                    .filter(|other| {
+                        if *other == tab {
+                            after = true;
+                            false
+                        } else {
+                            after
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.request_close_tabs(tabs, None, cx);
+    }
+
+    /// Closes every tab in the pane hosting `tab`, and the pane when split.
+    pub(super) fn close_all_tabs_in(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(pane_id) = self.pane_of_tab(tab) else {
+            return;
+        };
+        let tabs: Vec<TabId> = self
+            .session
+            .workspace()
+            .pane(pane_id)
+            .map(|pane| pane.tabs().iter().map(Tab::id).collect())
+            .unwrap_or_default();
+        let close_pane = (self.session.workspace().panes().len() > 1).then_some(pane_id);
+        self.request_close_tabs(tabs, close_pane, cx);
     }
 
     pub(super) fn close_focused_tab_group(&mut self, cx: &mut Context<Self>) {

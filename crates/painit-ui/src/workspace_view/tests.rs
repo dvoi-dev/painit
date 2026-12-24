@@ -1115,6 +1115,191 @@ fn outline_filter_state_persists(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn startup_request_daily_opens_todays_daily_note(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    use painit_core::settings::DailyNotesConfig;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::startup::StartupRequest;
+    use crate::workspace_view::{Overlay, WorkspaceView};
+
+    let settings = VaultSettings {
+        daily_notes: Some(DailyNotesConfig {
+            folder: Some("daily".to_owned()),
+            ..DailyNotesConfig::default()
+        }),
+        ..VaultSettings::default()
+    };
+    let (memory, session) = session_with(&[("note.md", "# Note\n")], settings);
+    memory.disable_watcher();
+    let backend: std::sync::Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.apply_startup_request(StartupRequest::new(None, None, None).with_daily(), cx);
+        let active = view.session.active_note().expect("daily note is open");
+        assert!(active.as_str().starts_with("daily/"), "{}", active.as_str());
+        assert!(active.as_str().ends_with(".md"), "{}", active.as_str());
+    });
+}
+
+#[gpui::test]
+fn tags_pane_filters_sorts_toggles_nesting_and_persists(cx: &mut gpui::TestAppContext) {
+    use crate::panes::TagSortOrder;
+    use crate::workspace_view::SidebarTab;
+
+    let (_memory, view) = workspace_with(
+        cx,
+        &[
+            ("alpha.md", "#rust #rust/async\n"),
+            ("beta.md", "#rust #rust/async #project/painit\n"),
+        ],
+    );
+    view.update(cx, |view, cx| {
+        view.left_visible = true;
+        view.sidebar_tab = SidebarTab::Tags;
+        view.refresh_sidebar_cache();
+
+        let names = |view: &super::WorkspaceView| -> Vec<(usize, String)> {
+            view.tag_rows()
+                .into_iter()
+                .map(|(depth, node)| (depth, node.full))
+                .collect()
+        };
+        assert_eq!(
+            names(view),
+            [
+                (0, "rust".to_owned()),
+                (1, "rust/async".to_owned()),
+                (0, "project".to_owned()),
+                (1, "project/painit".to_owned()),
+            ]
+        );
+
+        view.tag_sort = TagSortOrder::Alphabetical;
+        assert_eq!(
+            names(view),
+            [
+                (0, "project".to_owned()),
+                (1, "project/painit".to_owned()),
+                (0, "rust".to_owned()),
+                (1, "rust/async".to_owned()),
+            ]
+        );
+
+        view.tag_sort = TagSortOrder::Frequency;
+        view.tag_search = "#async".to_owned();
+        assert_eq!(
+            names(view),
+            [(0, "rust".to_owned()), (1, "rust/async".to_owned()),]
+        );
+
+        view.tag_search.clear();
+        view.tag_show_nested = false;
+        assert_eq!(
+            names(view),
+            [
+                (0, "rust".to_owned()),
+                (0, "rust/async".to_owned()),
+                (0, "project".to_owned()),
+                (0, "project/painit".to_owned()),
+            ]
+        );
+
+        view.tag_search = "missing".to_owned();
+        assert!(view.tag_rows().is_empty());
+
+        view.tag_search = "async".to_owned();
+        view.tag_sort = TagSortOrder::AlphabeticalReverse;
+        view.save_workspace_state(cx);
+        let workspace = view
+            .session
+            .vault_settings()
+            .and_then(|settings| settings.workspace.clone())
+            .expect("workspace state");
+        let pane = workspace.pane("tags").expect("tags pane");
+        assert_eq!(pane.search_query.as_deref(), Some("async"));
+        assert_eq!(pane.sort_order.as_deref(), Some("alphabeticalReverse"));
+        assert_eq!(pane.use_hierarchy, Some(false));
+    });
+}
+
+#[gpui::test]
+fn tab_menu_close_actions_scope_to_the_tab_pane(cx: &mut gpui::TestAppContext) {
+    use painit_core::TabId;
+
+    let (_memory, view) = workspace_with(
+        cx,
+        &[("a.md", "A"), ("b.md", "B"), ("c.md", "C"), ("d.md", "D")],
+    );
+    let pane_tabs = |view: &super::WorkspaceView| -> Vec<(TabId, String)> {
+        view.session
+            .workspace()
+            .focused_pane()
+            .expect("focused pane")
+            .tabs()
+            .iter()
+            .map(|tab| (tab.id(), tab.note().as_str().to_owned()))
+            .collect()
+    };
+    view.update(cx, |view, cx| {
+        for name in ["b.md", "c.md", "d.md"] {
+            let note = NoteId::new(name).expect("note id");
+            view.session.open_note(note).expect("open tab");
+        }
+        let tabs = pane_tabs(view);
+        assert_eq!(
+            tabs.iter()
+                .map(|(_, name)| name.as_str())
+                .collect::<Vec<_>>(),
+            ["a.md", "b.md", "c.md", "d.md"]
+        );
+
+        view.close_tabs_after(tabs[1].0, cx);
+        assert_eq!(
+            pane_tabs(view)
+                .iter()
+                .map(|(_, name)| name.clone())
+                .collect::<Vec<_>>(),
+            ["a.md", "b.md"]
+        );
+
+        for name in ["c.md", "d.md"] {
+            let note = NoteId::new(name).expect("note id");
+            view.session.open_note(note).expect("reopen tab");
+        }
+        let tabs = pane_tabs(view);
+        view.pinned_tabs.insert(tabs[2].0);
+        view.close_other_tabs_for(tabs[1].0, cx);
+        assert_eq!(
+            pane_tabs(view)
+                .iter()
+                .map(|(_, name)| name.clone())
+                .collect::<Vec<_>>(),
+            ["b.md", "c.md"],
+            "close others keeps the clicked tab and pinned tabs"
+        );
+
+        let tabs = pane_tabs(view);
+        view.close_all_tabs_in(tabs[0].0, cx);
+        assert_eq!(
+            pane_tabs(view)
+                .iter()
+                .map(|(_, name)| name.clone())
+                .collect::<Vec<_>>(),
+            ["c.md"],
+            "close all leaves a pinned tab open"
+        );
+    });
+}
+
+#[gpui::test]
 fn outline_collapse_and_expand_all_fold_headings(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext as _;
 

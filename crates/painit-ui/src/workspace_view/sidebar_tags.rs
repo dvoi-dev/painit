@@ -3,10 +3,163 @@
 use super::*;
 
 impl WorkspaceView {
+    /// The rows the Tags pane shows after filtering, sorting, and nesting.
+    ///
+    /// With nested tags on, the rows follow the tag tree. With them off, every
+    /// tag renders as a flat row showing its full path.
+    pub(super) fn tag_rows(&self) -> Vec<(usize, TagNode)> {
+        let query = self
+            .tag_search
+            .trim()
+            .trim_start_matches('#')
+            .to_lowercase();
+        let mut tree = filter_tag_tree(&self.sidebar_cache.tags.tree, &query);
+        if self.tag_show_nested {
+            sort_tag_tree(&mut tree, self.tag_sort);
+            flatten_tag_tree(&tree)
+        } else {
+            let mut flat: Vec<TagNode> = flatten_tag_tree(&tree)
+                .into_iter()
+                .map(|(_, mut node)| {
+                    node.name.clone_from(&node.full);
+                    node.children.clear();
+                    node
+                })
+                .collect();
+            sort_tag_tree(&mut flat, self.tag_sort);
+            flat.into_iter().map(|node| (0, node)).collect()
+        }
+    }
+
+    /// Sets the Tags pane sort order and persists it.
+    fn set_tag_sort(&mut self, order: TagSortOrder, cx: &mut Context<Self>) {
+        if self.tag_sort != order {
+            self.tag_sort = order;
+            self.tag_selection = None;
+            self.schedule_workspace_state_save(cx);
+            cx.notify();
+        }
+    }
+
+    /// Flips the Tags pane between the nested tree and a flat list.
+    fn toggle_tag_nested(&mut self, cx: &mut Context<Self>) {
+        self.tag_show_nested = !self.tag_show_nested;
+        self.tag_selection = None;
+        self.schedule_workspace_state_save(cx);
+        cx.notify();
+    }
+
+    /// Empties the Tags pane filter while keeping its field focused.
+    fn clear_tag_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tag_search_input
+            .update(cx, |input, cx| input.load_content("", cx));
+        self.tag_search.clear();
+        self.tag_selection = None;
+        let handle = self.tag_search_input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        self.schedule_workspace_state_save(cx);
+        cx.notify();
+    }
+
+    /// The Tags pane's filter field, sort chips, and nested-tags toggle.
+    pub(super) fn render_tag_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let has_query = !self.tag_search.is_empty();
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(theme.divider)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .px(px(8.0))
+                    .pt(px(6.0))
+                    .pb(px(4.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(self.recessed_input_well(self.tag_search_input.clone())),
+                    )
+                    .when(has_query, |row| {
+                        row.child(
+                            div()
+                                .id("tag-search-clear")
+                                .size(px(22.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(RADIUS_S))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(theme.hover))
+                                .on_click(cx.listener(|this, _event, window, cx| {
+                                    this.clear_tag_search(window, cx);
+                                }))
+                                .child(icon(IconName::X, 12.0, theme.muted)),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(2.0))
+                    .px(px(8.0))
+                    .pb(px(6.0))
+                    .child(self.pane_chip(
+                        "tags-sort-az",
+                        TagSortOrder::Alphabetical.short_label(),
+                        self.tag_sort == TagSortOrder::Alphabetical,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.set_tag_sort(TagSortOrder::Alphabetical, cx);
+                        }),
+                    ))
+                    .child(self.pane_chip(
+                        "tags-sort-za",
+                        TagSortOrder::AlphabeticalReverse.short_label(),
+                        self.tag_sort == TagSortOrder::AlphabeticalReverse,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.set_tag_sort(TagSortOrder::AlphabeticalReverse, cx);
+                        }),
+                    ))
+                    .child(self.pane_chip(
+                        "tags-sort-freq",
+                        TagSortOrder::Frequency.short_label(),
+                        self.tag_sort == TagSortOrder::Frequency,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.set_tag_sort(TagSortOrder::Frequency, cx);
+                        }),
+                    ))
+                    .child(self.pane_chip(
+                        "tags-sort-freq-reverse",
+                        TagSortOrder::FrequencyReverse.short_label(),
+                        self.tag_sort == TagSortOrder::FrequencyReverse,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.set_tag_sort(TagSortOrder::FrequencyReverse, cx);
+                        }),
+                    ))
+                    .child(div().flex_1())
+                    .child(self.pane_chip(
+                        "tags-nested",
+                        "Nested",
+                        self.tag_show_nested,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.toggle_tag_nested(cx);
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_tags(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let tree = &self.sidebar_cache.tags.tree;
-        let flat = Self::flatten_tag_nodes(tree);
+        let rows = self.tag_rows();
         let mut list = div()
             .id("tag-list")
             .track_focus(&self.tag_list_focus)
@@ -18,21 +171,34 @@ impl WorkspaceView {
             .flex()
             .flex_col()
             .flex_1()
+            .min_h(px(0.0))
             .overflow_y_scroll()
             .p(px(6.0))
             .gap(px(2.0));
-        if tree.is_empty() {
+        if rows.is_empty() {
+            let message = if self.tag_search.trim().is_empty() {
+                "No tags yet"
+            } else {
+                "No matching tags"
+            };
             list = list.child(
                 div()
                     .text_size(px(FONT_UI_SMALL))
                     .text_color(theme.muted)
-                    .child("No tags yet"),
+                    .child(message),
             );
         }
-        for (index, (depth, node)) in flat.into_iter().enumerate() {
-            list = list.child(self.render_tag_node(node, depth, index, cx));
+        for (index, (depth, node)) in rows.iter().enumerate() {
+            list = list.child(self.render_tag_node(node, *depth, index, cx));
         }
-        list.into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .child(self.render_tag_controls(cx))
+            .child(list)
+            .into_any_element()
     }
 
     /// Renders one row of the flattened tag tree.
@@ -116,19 +282,6 @@ impl WorkspaceView {
         .into_any_element()
     }
 
-    /// Flattens the tag tree depth-first in render order.
-    fn flatten_tag_nodes(nodes: &[TagNode]) -> Vec<(usize, &TagNode)> {
-        fn visit<'a>(nodes: &'a [TagNode], depth: usize, out: &mut Vec<(usize, &'a TagNode)>) {
-            for node in nodes {
-                out.push((depth, node));
-                visit(&node.children, depth.saturating_add(1), out);
-            }
-        }
-        let mut out = Vec::new();
-        visit(nodes, 0, &mut out);
-        out
-    }
-
     /// Applies a tag filter and moves focus to the search field.
     fn apply_tag_filter(&mut self, full: String) {
         self.tag_filter = Some(full);
@@ -140,7 +293,7 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
-        let len = Self::flatten_tag_nodes(&self.sidebar_cache.tags.tree).len();
+        let len = self.tag_rows().len();
         self.tag_selection = step_list_selection(self.tag_selection, len, step);
         // Each tag is a direct child of the list, so the row index is the
         // child index.
@@ -162,11 +315,11 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
-        let flat = Self::flatten_tag_nodes(&self.sidebar_cache.tags.tree);
+        let rows = self.tag_rows();
         let Some(full) = self
             .tag_selection
-            .filter(|index| *index < flat.len())
-            .and_then(|index| flat.get(index))
+            .filter(|index| *index < rows.len())
+            .and_then(|index| rows.get(index))
             .map(|(_, node)| node.full.clone())
         else {
             return;

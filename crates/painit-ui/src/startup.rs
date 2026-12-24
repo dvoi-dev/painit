@@ -68,6 +68,8 @@ pub struct StartupRequest {
     pub note: Option<String>,
     /// Search query to put in the Search pane.
     pub search: Option<String>,
+    /// Open today's daily note, creating it when it does not exist.
+    pub daily: bool,
     /// A change to an existing note, applied only after the user agrees.
     pub edit: Option<LinkEdit>,
 }
@@ -80,8 +82,16 @@ impl StartupRequest {
             vault,
             note,
             search,
+            daily: false,
             edit: None,
         }
+    }
+
+    /// Opens today's daily note.
+    #[must_use]
+    pub fn with_daily(mut self) -> Self {
+        self.daily = true;
+        self
     }
 
     /// Adds a change the user has to confirm.
@@ -94,7 +104,11 @@ impl StartupRequest {
     /// Whether the request asks for nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.vault.is_none() && self.note.is_none() && self.search.is_none() && self.edit.is_none()
+        self.vault.is_none()
+            && self.note.is_none()
+            && self.search.is_none()
+            && !self.daily
+            && self.edit.is_none()
     }
 
     /// Fills in the vault this request should open, keeping an existing one.

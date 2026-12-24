@@ -756,6 +756,55 @@ pub struct TagNode {
     pub children: Vec<TagNode>,
 }
 
+/// How the Tags pane orders its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TagSortOrder {
+    /// Tag names A to Z.
+    Alphabetical,
+    /// Tag names Z to A, the exact reverse of alphabetical.
+    AlphabeticalReverse,
+    /// Most-used tags first, ties broken A to Z.
+    #[default]
+    Frequency,
+    /// Least-used tags first, ties broken A to Z.
+    FrequencyReverse,
+}
+
+impl TagSortOrder {
+    /// The `workspace.json` spelling of the order.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Alphabetical => "alphabetical",
+            Self::AlphabeticalReverse => "alphabeticalReverse",
+            Self::Frequency => "frequency",
+            Self::FrequencyReverse => "frequencyReverse",
+        }
+    }
+
+    /// Reads a stored order, defaulting to name order.
+    #[must_use]
+    pub fn from_config(value: Option<&str>) -> Self {
+        match value {
+            Some("alphabetical") => Self::Alphabetical,
+            Some("alphabeticalReverse") => Self::AlphabeticalReverse,
+            Some("frequencyReverse") => Self::FrequencyReverse,
+            _ => Self::Frequency,
+        }
+    }
+
+    /// The short label the Tags pane shows on its sort chips.
+    #[must_use]
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Alphabetical => "A\u{2192}Z",
+            Self::AlphabeticalReverse => "Z\u{2192}A",
+            Self::Frequency => "Freq\u{2193}",
+            Self::FrequencyReverse => "Freq\u{2191}",
+        }
+    }
+}
+
 /// Builds a `/`-separated tag tree from `(tag, count)` pairs.
 #[must_use]
 pub fn tag_tree(tags: impl IntoIterator<Item = (String, usize)>) -> Vec<TagNode> {
@@ -769,6 +818,67 @@ pub fn tag_tree(tags: impl IntoIterator<Item = (String, usize)>) -> Vec<TagNode>
         root.insert(segments, count);
     }
     finish_tag_nodes("", roots)
+}
+
+/// Keeps the tags whose path contains `query`, along with their descendants
+/// and the ancestors needed to reach them. A leading `#` is ignored.
+#[must_use]
+pub fn filter_tag_tree(nodes: &[TagNode], query: &str) -> Vec<TagNode> {
+    let query = query.trim().trim_start_matches('#').to_lowercase();
+    if query.is_empty() {
+        return nodes.to_vec();
+    }
+    nodes
+        .iter()
+        .filter_map(|node| {
+            if node.full.to_lowercase().contains(&query)
+                || node.name.to_lowercase().contains(&query)
+            {
+                return Some(node.clone());
+            }
+            let children = filter_tag_tree(&node.children, &query);
+            (!children.is_empty()).then(|| TagNode {
+                name: node.name.clone(),
+                full: node.full.clone(),
+                count: node.count,
+                children,
+            })
+        })
+        .collect()
+}
+
+/// Orders a tag tree in place at every depth.
+pub fn sort_tag_tree(nodes: &mut [TagNode], order: TagSortOrder) {
+    for node in nodes.iter_mut() {
+        sort_tag_tree(&mut node.children, order);
+    }
+    nodes.sort_by(|left, right| {
+        let by_name = left
+            .name
+            .to_lowercase()
+            .cmp(&right.name.to_lowercase())
+            .then_with(|| left.name.cmp(&right.name));
+        match order {
+            TagSortOrder::Alphabetical => by_name,
+            TagSortOrder::AlphabeticalReverse => by_name.reverse(),
+            TagSortOrder::Frequency => right.count.cmp(&left.count).then(by_name),
+            TagSortOrder::FrequencyReverse => left.count.cmp(&right.count).then(by_name),
+        }
+    });
+}
+
+/// Flattens a tag tree depth-first for display.
+#[must_use]
+pub fn flatten_tag_tree(nodes: &[TagNode]) -> Vec<(usize, TagNode)> {
+    fn visit(nodes: &[TagNode], depth: usize, out: &mut Vec<(usize, TagNode)>) {
+        for node in nodes {
+            out.push((depth, node.clone()));
+            visit(&node.children, depth.saturating_add(1), out);
+        }
+    }
+    let mut out = Vec::new();
+    visit(nodes, 0, &mut out);
+    out
 }
 
 #[derive(Debug, Default)]
@@ -937,9 +1047,10 @@ mod tests {
     use painit_core::suggest::LinkFormat;
 
     use super::{
-        MentionFinder, all_properties, bookmark_key, bookmark_rows, context_text, line_context,
-        link_for_mention, outline, property_rows, tag_tree, unlinked_incoming,
-        unlinked_incoming_with_context, unlinked_outgoing_with_context,
+        MentionFinder, TagSortOrder, all_properties, bookmark_key, bookmark_rows, context_text,
+        filter_tag_tree, flatten_tag_tree, line_context, link_for_mention, outline, property_rows,
+        sort_tag_tree, tag_tree, unlinked_incoming, unlinked_incoming_with_context,
+        unlinked_outgoing_with_context,
     };
 
     fn id(path: &str) -> NoteId {
@@ -1028,6 +1139,50 @@ mod tests {
         assert_eq!(project.count, 3);
         assert_eq!(project.children[0].full, "project/painit");
         assert_eq!(tree.len(), 2);
+    }
+
+    #[test]
+    fn tag_tree_filters_keeps_ancestors_and_sorts_by_count() {
+        let mut tree = tag_tree([
+            ("project".to_owned(), 1),
+            ("project/painit".to_owned(), 2),
+            ("rust".to_owned(), 3),
+        ]);
+        let filtered = filter_tag_tree(&tree, "#painit");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].full, "project");
+        assert_eq!(filtered[0].children.len(), 1);
+        assert_eq!(filtered[0].children[0].full, "project/painit");
+        assert!(filter_tag_tree(&tree, "missing").is_empty());
+        assert_eq!(filter_tag_tree(&tree, "  ").len(), 2);
+
+        sort_tag_tree(&mut tree, TagSortOrder::Frequency);
+        assert_eq!(
+            tree.iter()
+                .map(|node| node.name.as_str())
+                .collect::<Vec<_>>(),
+            ["rust", "project"]
+        );
+        sort_tag_tree(&mut tree, TagSortOrder::FrequencyReverse);
+        assert_eq!(
+            tree.iter()
+                .map(|node| node.name.as_str())
+                .collect::<Vec<_>>(),
+            ["project", "rust"]
+        );
+        sort_tag_tree(&mut tree, TagSortOrder::Alphabetical);
+        assert_eq!(tree[0].name, "project");
+        sort_tag_tree(&mut tree, TagSortOrder::AlphabeticalReverse);
+        assert_eq!(tree[0].name, "rust");
+
+        sort_tag_tree(&mut tree, TagSortOrder::Alphabetical);
+        let flat = flatten_tag_tree(&tree);
+        assert_eq!(
+            flat.iter()
+                .map(|(depth, node)| (*depth, node.full.as_str()))
+                .collect::<Vec<_>>(),
+            [(0, "project"), (1, "project/painit"), (0, "rust")]
+        );
     }
 
     #[test]
