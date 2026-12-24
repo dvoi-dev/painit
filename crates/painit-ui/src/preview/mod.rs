@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Markdown reading view: parser and GPUI renderer.
 //!
 //! The parser consumes the same UTF-8 source the editor shows in source mode,
@@ -7,7 +6,7 @@
 //! UI-free [`ParsedMarkdown`] AST that [`render_parsed_markdown`] turns into
 //! styled GPUI views.
 //!
-//! The reading view follows Obsidian's rendered Markdown closely enough to be
+//! The reading view follows rendered Markdown rules closely enough to be
 //! useful rather than a subset:
 //!
 //! - **Blocks:** headings, paragraphs, horizontal rules, blockquotes,
@@ -84,7 +83,7 @@ const MAX_VISUAL_INDENT_LEVEL: u16 = 8;
 /// Pixels added per nested list indentation level.
 const INDENT_STEP_PX: f32 = 16.0;
 
-/// Embedded notes nest at most this deep; Obsidian stops at a similar depth.
+/// Embedded notes nest at most this deep.
 const MAX_EMBED_DEPTH: usize = 4;
 
 /// Callback invoked when a rendered wikilink or embed placeholder is clicked.
@@ -520,7 +519,7 @@ pub enum MarkdownBlock {
         type_name: String,
         /// Canonical type with aliases folded.
         callout_type: CalloutType,
-        /// Header title, or Obsidian's derived default when empty.
+        /// Header title, or the derived default when empty.
         title: String,
         /// `+` or `-` written after the type.
         fold: Option<CalloutFold>,
@@ -705,7 +704,7 @@ pub enum InlineSpan {
     Highlight {
         /// Highlighted text without the delimiters or colour emoji.
         text: String,
-        /// One of Obsidian's six highlight colours.
+        /// One of the six highlight colours.
         color: Option<HighlightColor>,
     },
     /// `#tag`.

@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! `hotkeys.json`: the user's key binding overrides.
 //!
 //! The file maps a command id to the bindings the user assigned. An empty list
@@ -20,8 +19,8 @@ pub struct Hotkey {
 
 /// `hotkeys.json`: command id to its user overrides.
 ///
-/// An empty list unbinds the command. Insertion order is kept, because Obsidian
-/// writes the file in the order the bindings were made.
+/// An empty list unbinds the command. Insertion order is kept, because the
+/// file is written in the order the bindings were made.
 pub type Hotkeys = IndexMap<String, Vec<Hotkey>>;
 
 #[cfg(test)]

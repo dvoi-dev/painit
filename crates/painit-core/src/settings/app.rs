@@ -1,9 +1,7 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! `app.json`: the Editor and Files and links settings.
 //!
-//! Obsidian writes the file sparsely, so every field is optional and unknown
-//! keys survive in [`AppConfig::extra`]. Serde field names are the exact keys
-//! Obsidian uses.
+//! The file is sparse, so every field is optional and unknown keys survive in
+//! [`AppConfig::extra`]. Serde field names are the exact keys the format uses.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -13,7 +11,7 @@ use serde_json::{Map, Value};
 /// Path rules exclude the file itself or anything below the folder they name.
 /// A rule wrapped in slashes is a regular expression matched anywhere in the
 /// vault-relative path. A rule that is not a valid regular expression matches
-/// nothing, as Obsidian does with an invalid pattern.
+/// nothing.
 #[derive(Debug, Clone, Default)]
 pub struct ExcludeRules {
     path_rules: Vec<String>,
@@ -63,7 +61,7 @@ impl ExcludeRules {
 /// `app.json`: Editor plus Files and links settings.
 ///
 /// Each field is `None` when the file does not mention its key, which is
-/// Obsidian's way of saying "use the default".
+/// how the file says "use the default".
 #[allow(
     clippy::struct_excessive_bools,
     reason = "mirrors Obsidian's app.json, one toggle per named key"
@@ -286,7 +284,7 @@ pub struct AppConfig {
     /// The Excluded files rules.
     ///
     /// The outer `None` means the key is missing; `Some(None)` is the `null`
-    /// Obsidian writes when the last rule is deleted, kept apart from a missing
+    /// the file writes when the last rule is deleted, kept apart from a missing
     /// key and from `[]` so each comes back as it was read.
     #[allow(
         clippy::option_option,
@@ -343,7 +341,7 @@ impl AppConfig {
             .unwrap_or(&[])
     }
 
-    /// Replaces the Excluded files rules the way Obsidian's settings do:
+    /// Replaces the Excluded files rules in the format's own way:
     /// deleting the last one leaves the key as `null`, not `[]`.
     pub fn set_ignore_filters(&mut self, filters: Vec<String>) {
         self.user_ignore_filters = Some((!filters.is_empty()).then_some(filters));
@@ -362,8 +360,8 @@ impl AppConfig {
         self.always_update_links.unwrap_or(true)
     }
 
-    /// What deleting a note or folder does, defaulting to the OS trash as
-    /// Obsidian does when `trashOption` is missing or unknown.
+    /// What deleting a note or folder does, defaulting to the OS trash when
+    /// `trashOption` is missing or unknown.
     #[must_use]
     pub fn trash(&self) -> TrashOption {
         TrashOption::parse(self.trash_option.as_deref())
@@ -383,7 +381,7 @@ pub enum TrashOption {
 }
 
 impl TrashOption {
-    /// Parses Obsidian's `trashOption` values, falling back to the OS trash.
+    /// Parses the `trashOption` values, falling back to the OS trash.
     #[must_use]
     pub fn parse(value: Option<&str>) -> Self {
         match value {
@@ -408,7 +406,7 @@ where
     Option::<T>::deserialize(deserializer).map(Some)
 }
 
-/// `app.json`'s `pdfExportSettings`, in the key order Obsidian writes.
+/// `app.json`'s `pdfExportSettings`, in the key order the format writes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PdfExportSettings {
     /// Whether the note name is printed.

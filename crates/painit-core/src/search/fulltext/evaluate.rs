@@ -545,7 +545,7 @@ fn compare_property(lhs: &str, rhs: &str) -> Option<PropertyCompare> {
 }
 
 /// The key as written on its own frontmatter line, so a property hit has a
-/// line to show and highlights the key, matching Obsidian's result rows.
+/// line to show and highlights the key, matching the result rows.
 fn property_key_range(content: &str, name: &str) -> Option<Range<usize>> {
     let split = crate::frontmatter::split_document(content);
     let _ = split.frontmatter?;

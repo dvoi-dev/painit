@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! JavaScript (`js`).
 //!
 //! Ported from Prism 1.29.0's `prism-clike.js`, `prism-javascript.js`, `prism-javadoclike.js`,

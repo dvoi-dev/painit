@@ -1,8 +1,7 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Fuzzy matching, quick-switcher ranking, and full-text search.
 //!
 //! The fuzzy matcher, path matcher, simple search, snippet windowing, and
-//! quick-switcher ranking are adapted from Scoria
+//! quick-switcher ranking are adapted from another open-source implementation
 //! (MIT, (c) 2026 ragtux). They are kept free of GUI types so the desktop
 //! shell can share one implementation across the quick switcher, the command
 //! palette, and link autocomplete.

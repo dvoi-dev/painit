@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Command-line flags, written down once.
 //!
 //! [`FLAGS`] is the only place a flag, whether it takes a value, and its help

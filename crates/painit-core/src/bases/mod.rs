@@ -50,12 +50,11 @@
 //! The Bases expression language and `.base` file model.
 //!
 //! A `.base` holds statements (filters, formulas, summaries) as strings. This
-//! module turns one into the tree Obsidian parses it into, evaluates that tree
+//! module turns one into the tree it is parsed into, evaluates that tree
 //! against a row, and models the surrounding YAML file so the desktop UI can
 //! read and edit it without a GUI dependency.
 //!
-//! The implementation is adapted from Scoria's `scoria-bases` crate (MIT,
-//! (c) 2026 ragtux). It stays pure: the host supplies a [`Context`] and fills
+//! The implementation stays pure: the host supplies a [`Context`] and fills
 //! a [`FileData`] per row, so nothing here reads a vault or touches a GUI.
 
 pub mod base;

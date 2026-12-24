@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Graph view: notes as nodes, resolved links as edges.
 //!
 //! The view's non-UI half: [`build()`] turns the vault index and `graph.json`

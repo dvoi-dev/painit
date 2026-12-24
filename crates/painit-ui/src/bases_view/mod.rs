@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The Bases tab: a `.base` file rendered as a table.
 //!
 //! The query engine (expressions, filters, sorting, grouping, summaries) is

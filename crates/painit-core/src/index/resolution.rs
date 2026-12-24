@@ -524,7 +524,7 @@ pub(super) fn sync_alias_keys(
     }
 }
 
-/// Extensions Obsidian tries when a wikilink omits one, in resolution order.
+/// Extensions tried when a wikilink omits one, in resolution order.
 const LINK_RESOLUTION_EXTENSIONS: &[&str] = &[
     "md", "canvas", "base", "pdf", "bmp", "png", "jpg", "jpeg", "gif", "svg", "webp", "avif",
     "mp3", "wav", "m4a", "3gp", "flac", "ogg", "oga", "opus", "mp4", "webm", "ogv", "mov", "mkv",
@@ -588,7 +588,7 @@ pub(super) enum ResolverKind {
     Attachment,
 }
 
-/// Path indexes implementing Obsidian's `getFirstLinkpathDest` rules.
+/// Path indexes implementing the link path resolution rules.
 #[derive(Debug, Default)]
 pub(super) struct LinkPathResolver {
     /// Original-case vault-relative paths.
@@ -797,7 +797,7 @@ fn matches_dot_extension(path_lower: &str, ext_lower: &str) -> bool {
         .is_some_and(|stem| stem.ends_with('.'))
 }
 
-/// Returns whether a path or extension is one Obsidian recognizes.
+/// Returns whether a path or extension is one the vault recognizes.
 fn has_known_extension(path_or_extension: &str) -> bool {
     let extension = path_or_extension
         .rsplit_once('.')

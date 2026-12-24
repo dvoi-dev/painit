@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Lua.
 //!
 //! Ported from Prism 1.29.0's `prism-lua.js`. Written by

@@ -1,7 +1,6 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! The moment.js date formats Obsidian's templates and daily notes take.
+//! The moment.js date formats templates and daily notes take.
 //!
-//! Obsidian formats a date with moment.js, so this is the subset a vault's
+//! Dates are formatted with moment.js, so this is the subset a vault's
 //! format strings actually use. Every token here was rendered by the running
 //! app against five fixed dates and is tested against that output.
 //!
@@ -205,7 +204,7 @@ fn ordinal(day: u32) -> String {
 mod tests {
     use super::*;
 
-    /// The five dates Obsidian rendered every token against.
+    /// The five dates every token is rendered against.
     fn dates() -> Vec<Stamp> {
         [
             (2026, 1, 1, 0, 5, 0),
@@ -226,7 +225,7 @@ mod tests {
         .collect()
     }
 
-    /// Renders `token` for all five dates, as Obsidian rendered it.
+    /// Renders `token` for all five dates.
     fn row(token: &str) -> Vec<String> {
         dates().iter().map(|date| format(token, date)).collect()
     }

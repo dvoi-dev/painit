@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Markup (`html`, `mathml`, `svg`).
 //!
 //! Ported from Prism 1.29.0's `prism-markup.js`, `prism-css.js`, `prism-javascript.js` and

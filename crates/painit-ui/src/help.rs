@@ -1,10 +1,9 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The Help card: what `app:open-help` shows, without a second window.
 //!
-//! Scoria opens a dedicated Help window with its mark, name and version over
-//! four rows. painit keeps the manual, source, and issue rows and a renderer
-//! here so the workspace can show it in a dialog, a popover, or a window of
-//! its own without this module owning window lifecycle or a `Workspace` weak
+//! A Help card shows its mark, name and version over a short row list. painit
+//! keeps the manual, source, and issue rows and a renderer here so the
+//! workspace can show it in a dialog, a popover, or a window of its own
+//! without this module owning window lifecycle or a `Workspace` weak
 //! entity. The rows are plain data; the renderer turns them into the theme's
 //! card and reports clicks to the caller, which decides whether a row opens a
 //! URL.
@@ -30,8 +29,8 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([gpui::KeyBinding::new("escape", Close, Some("Help"))]);
 }
 
-/// The project manual: painit's README, which is the closest equivalent to
-/// Obsidian's help site for a repository-first project.
+/// The project manual: painit's README, the help page for a repository-first
+/// project.
 pub const MANUAL_URL: &str = "https://github.com/dvoi-dev/painit#readme";
 /// The source repository.
 pub const SOURCE_URL: &str = "https://github.com/dvoi-dev/painit";
@@ -87,7 +86,7 @@ pub struct HelpRow {
     pub action: HelpAction,
 }
 
-/// The rows, in Obsidian's order: help first, the issue tracker last.
+/// The rows in display order: help first, the issue tracker last.
 pub const ROWS: &[HelpRow] = &[
     HelpRow {
         title: "Manual",

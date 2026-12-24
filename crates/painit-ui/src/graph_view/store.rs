@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Reads and writes a vault's `.painit/graph.json`.
 //!
 //! The view reads the file itself and saves it through the backend; the

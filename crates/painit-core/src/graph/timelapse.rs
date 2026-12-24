@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The graph timelapse, `graph:animate` ("Start graph timelapse animation"):
 //! the graph empties and its nodes come back a step at a time.
 //!
@@ -8,7 +7,7 @@
 //! together with the node after its linker, and edges are drawn between nodes
 //! already shown.
 //!
-//! Obsidian's steps are irregular (0.2 to 0.6 s) and repeat run to run, and
+//! The observed steps are irregular (0.2 to 0.6 s) and repeat run to run, and
 //! nothing observed explains them. This port uses one fixed step, [`STEP`],
 //! the mean of the observed intervals.
 

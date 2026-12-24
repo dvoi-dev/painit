@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! HCL.
 //!
 //! Ported from Prism 1.29.0's `prism-hcl.js`. Written by

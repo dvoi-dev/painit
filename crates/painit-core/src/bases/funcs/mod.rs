@@ -1,16 +1,15 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The function table.
 //!
 //! It is *not* the JavaScript prototype — `12.345.toFixed(2)` works although
 //! Number's prototype carries only `renderTo`, and `[3,1,2].length()` is
 //! refused although List's prototype has `length`. The table below is the one
-//! read off Obsidian two ways that agreed: the formula editor's completion
+//! read off in two ways that agreed: the formula editor's completion
 //! list per receiver, and a brute-force pass over candidate names.
 //!
 //! Every name is **case-insensitive**, so every family matches on the
 //! lowercased name. Values are not.
 //!
-//! The four refusals are Obsidian's own strings, and the view renders them as
+//! The four refusals are the observed strings, and the view renders them as
 //! the cell's content, so they are part of the behaviour:
 //!
 //! - `Cannot find function "N" on type T`

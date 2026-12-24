@@ -99,7 +99,6 @@ pub struct SwitcherItem {
 /// files additionally match their full path at a small penalty without a
 /// label highlight. Downranked candidates always come after every other
 /// match. A `limit` of `0` returns every row; otherwise the list is capped.
-// Adapted from Scoria (MIT, (c) 2026 ragtux).
 #[must_use]
 pub fn rank_switcher(
     candidates: &[SwitcherCandidate],

@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Nim.
 //!
 //! Ported from Prism 1.29.0's `prism-nim.js`. Written by

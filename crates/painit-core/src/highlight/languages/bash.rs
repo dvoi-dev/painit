@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Bash (`sh`, `shell`).
 //!
 //! Ported from Prism 1.29.0's `prism-bash.js`. Written by

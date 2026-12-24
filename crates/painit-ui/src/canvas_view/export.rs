@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Export as image (`canvas:export-as-image`): the canvas rasterised to a
 //! PNG without a window.
 //!

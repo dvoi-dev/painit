@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! MATLAB.
 //!
 //! Ported from Prism 1.29.0's `prism-matlab.js`. Written by

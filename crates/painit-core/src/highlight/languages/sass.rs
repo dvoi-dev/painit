@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Sass (Sass).
 //!
 //! Ported from Prism 1.29.0's `prism-css.js`, `prism-sass.js` and `prism-css-extras.js`,

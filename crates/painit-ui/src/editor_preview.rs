@@ -1,12 +1,11 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux).
 //! Live Preview display lines for the editor: the Markdown syntax hidden
 //! except on the caret line, and the rendered text the reader sees instead.
 //!
-//! Scoria's `editor.rs` builds a widget list for every line and then shapes
-//! the source in Source mode and the widgets in Live Preview. Painit produces
-//! the same result as a display string plus a byte map back to the source.
-//! Styling never goes away while editing: only the markers the selection
-//! touches come back, exactly as Obsidian reveals them.
+//! The editor builds a widget list for every line and then shapes the source
+//! in Source mode and the widgets in Live Preview. Painit produces the same
+//! result as a display string plus a byte map back to the source. Styling
+//! never goes away while editing: only the markers the selection touches come
+//! back.
 //!
 //! What a line means can depend on the lines above it (a fence, the YAML
 //! properties), so [`line_contexts`] classifies the whole buffer first and
@@ -51,8 +50,8 @@ impl Default for EditorChrome {
 }
 
 impl EditorChrome {
-    /// The toggles as `.painit/app.json` has them, with Obsidian's defaults
-    /// for a key the file lacks.
+    /// The toggles as `.painit/app.json` has them, with the defaults for a
+    /// key the file lacks.
     #[must_use]
     pub fn from_app(app: &AppConfig) -> Self {
         let default = Self::default();
@@ -1425,7 +1424,7 @@ fn is_escaped(text: &str, index: usize) -> bool {
 
 /// Whether a line's first strong character is right-to-left.
 ///
-/// This is the cheap first-strong rule from `scoria_text::bidi`, enough for
+/// This is the cheap first-strong rule for bidi text, enough for
 /// choosing the paragraph alignment without a full bidi pass here; gpui's
 /// shaper reorders the runs inside the line.
 #[must_use]

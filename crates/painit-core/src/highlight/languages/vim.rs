@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! vim.
 //!
 //! Ported from Prism 1.29.0's `prism-vim.js`. Written by

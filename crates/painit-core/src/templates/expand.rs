@@ -1,5 +1,4 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! Obsidian's template placeholders.
+//! Template placeholders.
 //!
 //! `{{date}}`, `{{time}}` and `{{title}}`, each with an optional `:format`
 //! taking a moment format. What expands and what stays literal was observed
@@ -8,8 +7,7 @@
 //! `{{DATE}}` does.
 //!
 //! Expansion is over the whole template, including inside fenced code, inline
-//! code, math and wikilinks: Obsidian makes no exception for any of them, so
-//! neither does this.
+//! code, math and wikilinks; no exception is made for any of them.
 
 use crate::templates::moment;
 use crate::templates::stamp::Stamp;
@@ -27,10 +25,10 @@ pub struct Context<'a> {
     pub title: &'a str,
 }
 
-/// Obsidian's default date format, for a `templates.json` that does not say.
+/// The default date format, for a `templates.json` that does not say.
 pub const DEFAULT_DATE_FORMAT: &str = "YYYY-MM-DD";
 
-/// Obsidian's default time format, for a `templates.json` that does not say.
+/// The default time format, for a `templates.json` that does not say.
 pub const DEFAULT_TIME_FORMAT: &str = "HH:mm";
 
 /// Returns `template` with its placeholders filled in.
@@ -79,7 +77,7 @@ fn placeholder(body: &str, cx: &Context<'_>) -> Option<String> {
         return None;
     }
     // An empty format on the placeholder falls back to the setting, and an
-    // empty setting to Obsidian's own default rather than to moment's: a vault
+    // empty setting to the built-in default rather than to moment's: a vault
     // with `"dateFormat": ""` still writes `2026-10-18`.
     let fallback = |format: Option<&str>, setting: &str, default: &'static str| {
         non_empty(format)
@@ -131,7 +129,7 @@ mod tests {
         }
     }
 
-    /// The whole template the probe expanded, and the bytes Obsidian wrote for
+    /// The whole template the probe expanded, and the bytes it produced for
     /// it. A line that stayed literal is as much of the observation as one that
     /// expanded.
     #[test]
@@ -177,8 +175,8 @@ mod tests {
 
     #[test]
     fn nothing_is_exempt_from_expansion() {
-        // Obsidian expands inside fenced code, indented code, tilde fences,
-        // math and wikilinks alike, so this does too.
+        // Expansion applies inside fenced code, indented code, tilde fences,
+        // math and wikilinks alike.
         let template = "```\nfenced {{date}} {{title}}\n```\n\
              \x20   indented {{date}}\n\
              ~~~\ntilde {{date}}\n~~~\n\

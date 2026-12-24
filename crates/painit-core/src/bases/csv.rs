@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! A resolved view as CSV, for *Export as CSV*.
 //!
 //! The shape is RFC 4180: a header row of the columns' display names, one
@@ -8,8 +7,8 @@
 //! Groups are flattened in view order, which is what `rows` already is, and a
 //! hidden group is therefore not exported.
 //!
-//! **The dialect is unobserved.** Obsidian's file dialog was never driven in
-//! any run, so nothing here is checked against bytes it wrote: the line end,
+//! **The dialect is unobserved.** The file dialog was never driven in any
+//! run, so nothing here is checked against bytes it wrote: the line end,
 //! the quoting rule, whether a group header gets a row of its own, and what a
 //! checkbox cell exports as (its text is empty, see [`crate::bases::cell`]) are all
 //! the plain RFC reading rather than a measurement.

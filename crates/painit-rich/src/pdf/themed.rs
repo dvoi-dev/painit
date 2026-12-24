@@ -1,11 +1,8 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! "Adapt to theme": a page recoloured for a dark theme.
 //!
-//! Observed in Obsidian 1.15.0's dark theme
-//! (`tools/obsidian-probe/results/2026-11-15-pdf-selection.json`, s07, the
-//! page canvas read back pixel by pixel): the page's own ground becomes the
-//! view's `--pdf-background` (`#1C1C1C`); every colour the content draws
-//! keeps its hue and saturation and has its HSL lightness turned over —
+//! In a dark theme the page's own ground becomes the view's
+//! `--pdf-background` (`#1C1C1C`); every colour the content draws keeps its
+//! hue and saturation and has its HSL lightness turned over —
 //! black text 255, grey `#666666` 153, the `#808080` fill 127, pure red and
 //! blue unchanged, `#008000` green `(127, 255, 127)`; and an image is left
 //! as it is. Turning lightness over with hue and saturation kept is adding

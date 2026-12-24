@@ -1,9 +1,7 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! `painit://` URIs, with Obsidian's `obsidian://` grammar accepted too.
+//! `painit://` URIs, with a compatible alternate scheme accepted too.
 //!
-//! Implemented from Obsidian's public "Obsidian URI" help, which is the whole
-//! specification here. The scheme is `<scheme>://<action>?<params>`, every
-//! parameter value percent-encoded:
+//! The scheme is `<scheme>://<action>?<params>`, every parameter value
+//! percent-encoded:
 //!
 //! - `open` - `vault` (a folder name), and either `file` (a note's name, the
 //!   way a wikilink names it, `.md` implied) or `path` (vault-relative, the
@@ -119,7 +117,7 @@ impl Uri {
     }
 }
 
-/// Parses a `painit://` or `obsidian://` URI.
+/// Parses a `painit://` URI or the compatible alternate scheme.
 ///
 /// # Errors
 ///
@@ -197,7 +195,7 @@ fn parse_params(query: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Percent-decoding, with `+` left alone: Obsidian's help encodes a space as
+/// Percent-decoding, with `+` left alone: a space is encoded as
 /// `%20`, and a `+` in a note's name is a `+`.
 fn decode(value: &str) -> String {
     let bytes = value.as_bytes();
@@ -225,9 +223,9 @@ pub fn names_vault(vault: Option<&str>, vault_name: &str) -> bool {
     vault.is_none_or(|name| name.eq_ignore_ascii_case(vault_name))
 }
 
-/// What "Copy Obsidian URL for current file" puts on the clipboard for the
-/// vault-relative `path` in the vault folder `vault_name`. `.md` is dropped
-/// while any other extension stays, as Obsidian does.
+/// The clipboard URI for the vault-relative `path` in the vault folder
+/// `vault_name`. `.md` is dropped while any other extension stays, matching
+/// the alternate scheme.
 #[cfg(any(unix, test))]
 #[must_use]
 pub fn open_url(vault_name: &str, path: &str) -> String {

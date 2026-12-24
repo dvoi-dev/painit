@@ -416,9 +416,9 @@ fn builtin_key_bindings() -> Vec<KeyBinding> {
             KeyBinding::new("cmd-backspace", DeleteToLineStart, None),
         ]);
     }
-    // Window zoom accelerators match Obsidian's View menu rather than
-    // hotkeys.json: Ctrl+= / Ctrl+- / Ctrl+0, and Cmd on macOS, act on the
-    // focused window. A canvas or graph keeps these keys for its own zoom.
+    // Window zoom accelerators match the View menu rather than hotkeys.json:
+    // Ctrl+= / Ctrl+- / Ctrl+0, and Cmd on macOS, act on the focused window.
+    // A canvas or graph keeps these keys for its own zoom.
     for context in ["Workspace", "WorkspaceWindow"] {
         bindings.extend([
             KeyBinding::new("ctrl-=", ZoomIn, Some(context)),

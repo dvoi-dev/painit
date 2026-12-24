@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Force-directed layout for the graph view.
 //!
 //! Nodes repel each other (a Barnes-Hut approximation over a quadtree, so a

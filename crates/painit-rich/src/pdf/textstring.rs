@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! PDF text strings (PDF 32000-1:2008 section 7.9.2.2): UTF-16 behind a byte order
 //! mark, UTF-8 behind one (PDF 2.0), otherwise PDFDocEncoding.
 

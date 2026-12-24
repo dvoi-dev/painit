@@ -1,15 +1,14 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux).
 //! Mermaid diagrams on screen: paints what `painit-rich` lays out.
 //!
-//! A ```` ```mermaid ```` fence is drawn as Obsidian 1.15 draws it with Pele:
-//! the diagram at its own size, left-aligned in the block, shrunk to the
-//! block's width when it is wider (Pele's `max-width: 100%; height: auto`),
+//! A ```` ```mermaid ```` fence is drawn with Pele: the diagram at its own
+//! size, left-aligned in the block, shrunk to the block's width when it is
+//! wider (Pele's `max-width: 100%; height: auto`),
 //! laid out again for the width the block gives it (Pele turns a wide `LR`
 //! diagram to run down and wraps long text to fit). Paths go through GPUI's
 //! tessellator, filled and stroked; text is shaped in the interface face
 //! (Inter, which is also what layout measured it in) and set from each run's
 //! anchor. A fence that does not lay out shows Pele's message in the
-//! monospace face at 0.8 em in `--text-error`, the way Obsidian shows it.
+//! monospace face at 0.8 em in `--text-error`.
 //!
 //! # Bounded work
 //!
@@ -47,7 +46,7 @@ use crate::theme::{FONT_TEXT, Theme};
 pub const FONT_FAMILY: &str = "Inter";
 
 /// The bottom gap an inline `<svg>` leaves under itself in its line box:
-/// Obsidian's block measured 6 px taller than its diagram, every case.
+/// Measured at 6 px taller than its diagram, every case.
 pub const BOTTOM_GAP: f32 = 6.;
 
 const INTER_REGULAR: &[u8] = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf");
@@ -86,9 +85,9 @@ pub fn register_fonts(cx: &mut App) {
 
 /// The diagram colours of a painit theme.
 ///
-/// Obsidian's `--mermaid-*` variables are the theme's own tokens. painit's
+/// The `--mermaid-*` variables are the theme's own tokens. painit's
 /// [`Theme`] exposes the semantic colours; the eight categorical series keep
-/// Obsidian's probe palette, picked for a light or dark background.
+/// the default palette, picked for a light or dark background.
 #[must_use]
 pub fn colors(theme: &Theme) -> painit_rich::mermaid::Theme {
     let background = rgba(theme.background);
@@ -149,7 +148,7 @@ pub fn block(source: &str, theme: &Theme, scale: f32) -> AnyElement {
     }
 }
 
-/// Pele's message as Obsidian shows it: `.pele-error`, the monospace face at
+/// Pele's error message: `.pele-error`, the monospace face at
 /// 0.8 em, `--mermaid-error`, lines kept and wrapped.
 fn error_card(message: &str, theme: &Theme, scale: f32) -> AnyElement {
     let size = FONT_TEXT * 0.8 * scale;

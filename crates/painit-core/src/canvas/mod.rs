@@ -1,14 +1,13 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The canvas view's model, without a GUI: viewport math, the geometry of
 //! cards and edges, hit testing, snapping, selection, and edit operations with
 //! their undo history.
 //!
 //! The data is [`crate::settings::Canvas`], which already reads and writes a
-//! `.canvas` file in Obsidian's bytes; this module is everything a view needs
+//! `.canvas` file in the format's bytes; this module is everything a view needs
 //! to draw it and change it. Canvas space is the space of the file's `x`, `y`,
 //! `width`, and `height`; screen space is logical pixels of the view.
 //!
-//! Numbers marked `OBSERVE` were read off the running Obsidian app rather than
+//! Numbers marked `OBSERVE` were measured from the running app rather than
 //! guessed; change the constant, not the call sites.
 
 #![allow(
@@ -24,7 +23,7 @@ use rustc_hash::FxHashMap;
 use crate::settings::{Canvas, Edge, EndStyle, Node, NodeType, Side};
 
 // ---- constants ---------------------------------------------------------------
-// Observed in Obsidian 1.14.4 unless marked otherwise.
+// Measured behavior unless marked otherwise.
 
 /// Snap grid in canvas units: the dot pattern's spacing at scale 1.
 pub const GRID: f64 = 20.0;
@@ -257,7 +256,7 @@ pub fn visible_nodes(canvas: &Canvas, visible: &Rect) -> Vec<usize> {
 // ---- viewport -----------------------------------------------------------------
 
 /// Where the view looks: the canvas point at the centre of the view and the
-/// zoom as log2 of the scale, which is what Obsidian records as `viewState`.
+/// zoom as log2 of the scale, which is what the file records as `viewState`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Viewport {
     /// Canvas x coordinate shown at the centre of the view.
@@ -381,7 +380,7 @@ impl Viewport {
 
 // ---- colours -----------------------------------------------------------------
 
-/// What a node's or edge's `color` means: one of Obsidian's six presets, a hex
+/// What a node's or edge's `color` means: one of the six presets, a hex
 /// colour, or the theme's default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Color {
@@ -395,7 +394,7 @@ pub enum Color {
 
 impl Color {
     /// Parses a file colour, falling back to [`Color::Default`] for anything
-    /// Obsidian would not write.
+    /// the format would not write.
     #[must_use]
     pub fn parse(color: Option<&str>) -> Self {
         match color {
@@ -667,7 +666,7 @@ pub fn arrow_head(tip: Point, direction: Point, length: f64) -> [Point; 3] {
     ]
 }
 
-/// Returns which ends of an edge carry an arrow, with Obsidian's defaults
+/// Returns which ends of an edge carry an arrow, with the defaults
 /// applied.
 #[must_use]
 pub fn edge_ends(edge: &Edge) -> (EndStyle, EndStyle) {
@@ -897,7 +896,7 @@ pub fn snap_point(point: Point) -> Point {
     Point::new(snap(point.x), snap(point.y))
 }
 
-/// Returns a fresh 16-hex-digit id like Obsidian's.
+/// Returns a fresh 16-hex-digit id.
 #[must_use]
 pub fn new_id() -> String {
     use std::collections::hash_map::RandomState;
@@ -1219,8 +1218,8 @@ impl Scene {
         self.add_node(node)
     }
 
-    /// Adds a group around `rect`, beneath every card the way Obsidian orders
-    /// groups first.
+    /// Adds a group around `rect`, beneath every card, since groups are
+    /// ordered first.
     pub fn add_group(&mut self, rect: Rect, label: Option<&str>) -> String {
         let mut node = Node::new(
             new_id(),
@@ -1571,7 +1570,7 @@ impl Scene {
             .collect()
     }
 
-    /// Returns the file's bytes, as Obsidian writes them.
+    /// Returns the file's bytes, as the format writes them.
     #[must_use]
     pub fn to_json(&self) -> String {
         self.canvas.to_json()

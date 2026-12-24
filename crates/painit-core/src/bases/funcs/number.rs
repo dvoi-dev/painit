@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Number and Boolean.
 //!
 //! | Receiver | Functions | Properties |
@@ -50,11 +49,10 @@ pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) 
             super::arity(name, args, 0, 0)?;
             Ok(Value::Number(n.floor()))
         }
-        // `round(digits)`: the one-argument form is in Obsidian's own
-        // fixture (`summaries: customMean: values.mean().round(2)`,
-        // `tools/obsidian-probe/results/2026-11-01-bases-ui.json`), which
-        // showed `3.71` for a mean of 3.714; the digits round the way the
-        // bare call does, at that decimal. **Unprobed**: its refusals.
+        // `round(digits)`: the one-argument form appears in a fixture
+        // (`summaries: customMean: values.mean().round(2)`), which showed
+        // `3.71` for a mean of 3.714; the digits round the way the bare call
+        // does, at that decimal. **Unprobed**: its refusals.
         "round" => {
             super::arity(name, args, 0, 1)?;
             if args.is_empty() {
@@ -107,8 +105,8 @@ fn round_half_up(n: f64) -> f64 {
 /// `unprobed` beyond `1.21.toFixed(3)` → `"1.210"`: the padding with a
 /// trailing zero is observed, and the rest follows that one reading —
 /// a half-way digit rounds away from zero (`2.5.toFixed(0)` → `"3"`), a
-/// precision outside 0..=100 is clamped rather than refused (Obsidian names no
-/// refusal for one), and a non-finite receiver prints the way it otherwise
+/// precision outside 0..=100 is clamped rather than refused (no refusal is
+/// named for one), and a non-finite receiver prints the way it otherwise
 /// prints.
 fn to_fixed(n: f64, precision: f64) -> String {
     if !n.is_finite() {

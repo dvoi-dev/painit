@@ -561,7 +561,7 @@ fn render_link(link: &WikiLink, row: &str, reach: &Reach) -> Option<String> {
             .is_ok_and(|old_path| displays_title_or_alias(link, &old_path))
     {
         // The link text was a title or alias, not a path or stem. Keep it as
-        // Obsidian does when the canonical target changes.
+        // written when the canonical target changes.
         rendered.push_str(if is_table_row(row) { "\\|" } else { "|" });
         rendered.push_str(link.target.trim());
     }

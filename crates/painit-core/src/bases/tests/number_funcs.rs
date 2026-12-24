@@ -1,9 +1,7 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Number and Boolean, against the observed run.
 //!
-//! Every case here is lifted from
-//! `tools/obsidian-probe/results/2026-10-25-bases-expr.json` (Obsidian 1.14.5,
-//! 2026-10-25) unless its row says otherwise: `e14-function-table` →
+//! Every case here is lifted from the 2026-10-25 probe run unless its row
+//! says otherwise: `e14-function-table` →
 //! `byType.Number` / `byType.Boolean` for the table and its refusals,
 //! `e06-values` for the values, `e08-methods` for the names that are *not*
 //! functions.

@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Elm.
 //!
 //! Ported from Prism 1.29.0's `prism-elm.js`. Written by

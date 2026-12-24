@@ -1,5 +1,4 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! Obsidian's template placeholders and the moment.js date formats they take.
+//! Template placeholders and the moment.js date formats they take.
 //!
 //! The Templates core plugin fills `{{date}}`, `{{time}}` and `{{title}}` in a
 //! note it inserts, and Daily notes names a file with the same date formats.

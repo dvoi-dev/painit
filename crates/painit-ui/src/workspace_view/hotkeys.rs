@@ -359,7 +359,7 @@ fn is_modifier_key(key: &str) -> bool {
     )
 }
 
-/// Maps a GPUI key name onto the `KeyboardEvent.key` name Obsidian stores.
+/// Maps a GPUI key name onto the `KeyboardEvent.key` name stored in `hotkeys.json`.
 fn obsidian_key_name(key: &str) -> Option<String> {
     let mapped = match key {
         "left" => "ArrowLeft",

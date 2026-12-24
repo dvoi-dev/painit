@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! SQL.
 //!
 //! Ported from Prism 1.29.0's `prism-sql.js`. Written by

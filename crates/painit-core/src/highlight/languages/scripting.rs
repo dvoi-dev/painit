@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Python and Rust.
 //!
 //! Ported from Prism's `components/prism-{python,rust}.js`.

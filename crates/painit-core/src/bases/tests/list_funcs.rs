@@ -1,12 +1,10 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! The List and Object function family, against Obsidian 1.14.5.
+//! The List and Object function family, against the observed answers.
 //!
-//! Every case below is lifted from the raw probe run
-//! `tools/obsidian-probe/results/2026-10-25-bases-expr.json` — steps
+//! Every case below is lifted from the raw probe run — steps
 //! `e14-function-table` (`byType.List`, `byType.Object`), `e04-lambda`,
 //! `e16-reduce-and-duration`, `e06-values`, `e11-cells` and
-//! `e17-case-and-namespaces` — with the expression and Obsidian's own rendered
-//! `str` (or its refusal) copied across unchanged.
+//! `e17-case-and-namespaces` — with the expression and the rendered `str`
+//! (or its refusal) copied across unchanged.
 //!
 //! **The expected text is the probe's `str`, not `toString()`.** They differ
 //! for a List: the cell renders `[3, 1, 2]` as `3,1,2` while
@@ -14,7 +12,7 @@
 //! cell's rendering so a case can be copied verbatim; `toString()` is checked
 //! as its own case.
 //!
-//! The fixtures are the probe's own: the frontmatter of its `Scoria.md`, in
+//! The fixtures are the probe's own: the frontmatter of its fixture note, in
 //! file order, as `e08-methods.byType.object.value.data` records it.
 
 use crate::bases::value::{DateValue, LinkValue};
@@ -64,7 +62,7 @@ fn strings(items: &[&str]) -> Value {
     Value::List(items.iter().map(|s| Value::str(*s)).collect())
 }
 
-/// `Scoria.md`, the note every value case was evaluated against.
+/// The fixture note every value case was evaluated against.
 fn ctx() -> SimpleContext {
     let mut props: IndexMap<String, Value> = IndexMap::new();
     props.insert("type".into(), Value::str("rock"));
@@ -473,9 +471,8 @@ fn unprobed_choices() {
         // the rest first-seen.
         ("[\"beta\", \"alpha\", \"beta\"].unique()", S("beta,alpha")),
         ("[2, \"2\", 1].unique()", S("1,2")),
-        // `Object.filter` binds `value`; `key` is Obsidian's own documented
-        // name for the other one and is not bound here — it needs a `key`
-        // field on `Scope`.
+        // `Object.filter` binds `value`; `key` is the documented name for the
+        // other one and is not bound here — it needs a `key` field on `Scope`.
         ("note.filter(value == \"rock\").keys()", S("type")),
         ("note.map(value).length", S("22")),
     ]);

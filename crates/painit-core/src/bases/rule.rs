@@ -1,5 +1,4 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! Obsidian's **structured filter rows**: a statement read as
+//! **Structured filter rows**: a statement read as
 //! *property · operator · value*, and the statement such a row writes back.
 //!
 //! The filter panel shows each statement of a `filters` group as a row of
@@ -12,12 +11,11 @@
 //! holds its statements verbatim, and a row only rewrites the one statement
 //! whose controls were edited.
 //!
-//! # Observed, Obsidian 1.14.5 (installer build 1.13.7)
+//! # Observed filter rows
 //!
-//! Read off the filter panel of `tools/obsidian-probe/bases-ui.mjs`'s fixture
-//! (`results/2026-11-01-bases-ui.json`, step `s05-filters`, key `operators`):
-//! the operator combobox of one row per property type, in the order the list
-//! shows them, and the row each fixture statement rendered as.
+//! Read off the filter panel: the operator combobox of one row per property
+//! type, in the order the list shows them, and the row each fixture statement
+//! rendered as.
 //!
 //! | Property type (icon) | Operators, in combobox order |
 //! | --- | --- |
@@ -54,8 +52,7 @@
 //! column and a property of unknown type take the text set too, which is the
 //! widest.
 //!
-//! The statement each operator writes is read from the function table in
-//! \[\[Specification#Observed Bases expression language, Obsidian 1.14.5 (installer build 1.13.7)\]\]
+//! The statement each operator writes is read from the function table
 //! rather than from a write: `startsWith`, `endsWith`, `isEmpty`, `contains`
 //! on the property; `containsAny` and `containsAll` **variadic**, one string
 //! per argument, which is how the evaluator observed them (a single array
@@ -650,7 +647,7 @@ fn call(
 // ---------------------------------------------------------------------------
 
 impl Rule {
-    /// The statement this row writes, in Obsidian's spelling: double-quoted
+    /// The statement this row writes, in the canonical spelling: double-quoted
     /// strings with `"` and `\` escaped, numbers as typed, bare `true` /
     /// `false`, one space around a comparison, a leading `!` for a negated
     /// call. A row without a value writes a placeholder — `""`, `0`,

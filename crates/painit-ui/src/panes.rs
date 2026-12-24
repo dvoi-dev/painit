@@ -1,10 +1,9 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Models for the backlinks, outline, tags, bookmarks, and properties panes.
 //!
-//! Scoria's panes (MIT, (c) 2026 ragtux) build these from a metadata cache and a
-//! regex-backed mention finder. painit already has the parsed index, so this
-//! module derives the same rows directly from [`VaultIndex`] and `Document`
-//! without a second cache. The mention finder scans Unicode-folded text with a
+//! These panes can be built from a metadata cache and a regex-backed mention
+//! finder. painit already has the parsed index, so this module derives the
+//! same rows directly from [`VaultIndex`] and `Document` without a second
+//! cache. The mention finder scans Unicode-folded text with a
 //! source-byte map instead of compiling a regex per vault, which keeps the
 //! whole-word, outside-link behavior while avoiding the `regex` dependency.
 
@@ -634,7 +633,7 @@ pub fn property_rows(frontmatter: &Frontmatter) -> Vec<PropertyRow> {
 
 /// Returns display rows for a note's frontmatter with `types.json` overrides.
 ///
-/// A known Obsidian type name on a key replaces the inferred kind; unknown
+/// A known type name on a key replaces the inferred kind; unknown
 /// names and keys not in the file keep the inferred kind.
 #[must_use]
 pub fn property_rows_with_types(
@@ -652,7 +651,7 @@ pub fn property_rows_with_types(
     rows
 }
 
-/// Maps an Obsidian `types.json` type name to the pane's kind label.
+/// Maps a `types.json` type name to the pane's kind label.
 #[must_use]
 pub const fn property_type_kind(name: &str) -> Option<&'static str> {
     match name.as_bytes() {

@@ -1,13 +1,12 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Copied rich text (`text/html`) as Markdown: what a paste writes when
-//! `autoConvertHtml` is on, held to Obsidian's own output.
+//! `autoConvertHtml` is on, held to the reference output.
 //!
 //! The HTML is parsed by html5ever, the WHATWG parser, so a browser's
 //! fragment (Chromium's `<meta charset='utf-8'>` and fragment markers, an
 //! unclosed `<li>`) is recovered the way the page itself was. That is HTML
 //! input, not Markdown: the Markdown parser is not involved.
 //!
-//! What Obsidian writes, in short:
+//! The output, in short:
 //!
 //! - Blocks (`p`, `div`, headings, lists, quotes, tables, `pre`, `hr`) are a
 //!   blank line apart, and the result is trimmed of leading newlines and
@@ -37,7 +36,7 @@
 use html5ever::tendril::TendrilSink;
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 
-/// Returns the Markdown Obsidian writes for the copied `html`.
+/// Returns the Markdown written for the copied `html`.
 #[must_use]
 pub fn to_markdown(html: &str) -> String {
     let dom =

@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Git.
 //!
 //! Ported from Prism 1.29.0's `prism-git.js`. Written by

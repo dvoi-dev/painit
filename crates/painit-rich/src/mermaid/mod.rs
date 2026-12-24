@@ -1,9 +1,8 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux).
 //! Mermaid diagrams laid out into a drawing list.
 //!
-//! Obsidian does not run Mermaid itself any more: since 1.15 it renders a
-//! ```` ```mermaid ```` fence with Pele, its own MIT-licensed Mermaid renderer
-//! (Pele 1.13.0 in Obsidian 1.15.1, `lib/pele.min.js`). painit lays the same
+//! A ```` ```mermaid ```` fence is rendered with Pele, an MIT-licensed
+//! Mermaid renderer (Pele 1.13.0, `lib/pele.min.js`).
+//! painit lays the same
 //! fence out with limu, a Rust port of Pele whose tests compare its numbers
 //! with Pele's own, and turns limu's scene into the drawing list here: filled
 //! and stroked paths and anchored text runs, in CSS pixels, with the colours
@@ -12,7 +11,7 @@
 //!
 //! Layout depends on the source, the width the note gives the diagram and the
 //! faces text is measured in; painting depends on the theme as well. Pele
-//! measures text in the face the diagram is drawn in, which in Obsidian is
+//! measures text in the face the diagram is drawn in, which by default is
 //! Inter, so layout here shapes text in whatever the host hands [`set_fonts`]
 //! and a painter sets each run in the same face from the run's anchor, as the
 //! browser sets an SVG `<text>` from its `text-anchor`.
@@ -22,7 +21,7 @@
 //! first-time layout is the only work a frame does and no note can grow it
 //! without limit.
 //!
-//! # Differences from Scoria
+//! # Differences from the reference implementation
 //!
 //! - The engine's error is the crate's shared [`RichError`], so every rich
 //!   block renders failures the same way.
@@ -102,11 +101,11 @@ impl Rgba {
     }
 }
 
-/// The colours a diagram is drawn in: Obsidian's `--mermaid-*` variables,
-/// which it hands Pele as `--pele-*`. Each is one of the theme's own
-/// variables (observed declarations, Obsidian 1.15.1):
+/// The colours a diagram is drawn in: the `--mermaid-*` variables,
+/// which are handed to Pele as `--pele-*`. Each is one of the theme's own
+/// variables:
 ///
-/// | field | variable | Obsidian's |
+/// | field | variable | Theme variable |
 /// | --- | --- | --- |
 /// | `background` | `--mermaid-background` | `--background-primary` |
 /// | `text` | `--mermaid-text-color` | `--text-normal` |
@@ -149,7 +148,7 @@ pub struct Theme {
 }
 
 impl Theme {
-    /// Obsidian's light base theme, as its computed variables read.
+    /// Light base theme, as its computed variables read.
     #[must_use]
     pub fn light() -> Theme {
         Theme {
@@ -177,7 +176,7 @@ impl Theme {
         }
     }
 
-    /// Obsidian's dark base theme.
+    /// Dark base theme.
     #[must_use]
     pub fn dark() -> Theme {
         Theme {
@@ -596,7 +595,7 @@ impl Canvas for List {
 }
 
 /// Whether a fence's info string is a Mermaid diagram: its first word is
-/// `mermaid`, as Obsidian's code block processor is registered for.
+/// `mermaid`, the info string a diagram fence uses.
 #[must_use]
 pub fn is_mermaid(language: Option<&str>) -> bool {
     language.is_some_and(|l| l.split_whitespace().next() == Some("mermaid"))

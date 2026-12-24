@@ -9,7 +9,7 @@ pub(super) enum SaveTrigger {
     Requested,
 }
 
-/// Delay after typing stops before an automatic save, matching Obsidian.
+/// Delay after typing stops before an automatic save.
 pub(super) const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(2);
 
 impl WorkspaceView {

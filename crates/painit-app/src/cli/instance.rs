@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! One window per vault: the handover a second `painit` makes.
 //!
 //! Each run that opens a vault binds a Unix socket named after that vault. A

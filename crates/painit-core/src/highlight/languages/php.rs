@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! PHP.
 //!
 //! Ported from Prism 1.29.0's `prism-markup.js`, `prism-markup-templating.js`, `prism-php.js`,

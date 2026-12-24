@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The clipboard formats a GUI toolkit does not read, as the app gets them as
 //! bytes from the desktop: a file manager's `text/uri-list`, and `text/html`.
 

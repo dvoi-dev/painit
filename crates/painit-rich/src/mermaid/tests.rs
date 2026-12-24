@@ -1,5 +1,4 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux).
-//! Unit tests for the Mermaid display list. The Obsidian geometry corpus is
+//! Unit tests for the Mermaid display list. The geometry corpus is
 //! not carried over yet: it needs Pele's observed fixtures and the Inter
 //! faces, which the host registers at startup.
 
@@ -19,7 +18,7 @@ fn only_a_mermaid_info_string_is_a_diagram() {
 #[test]
 fn errors_carry_peles_messages() {
     let t = Theme::light();
-    // Observed in Obsidian 1.15.1, byte for byte.
+    // Exact error text Pele produces, byte for byte.
     let e = render("notADiagram\n    A --> B", 700.0, &t).unwrap_err();
     assert_eq!(e.message, "No diagram type detected for the given text.");
     let e = render("", 700.0, &t).unwrap_err();

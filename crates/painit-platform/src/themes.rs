@@ -7,7 +7,7 @@
 //! `<snippets>/<name>.css` files. `appearance.json` selects the theme by its
 //! `cssTheme` id and the snippets by their `enabledCssSnippets` names.
 //!
-//! Nothing here reads `.obsidian/`; the vault's own `.painit/` directory is
+//! Nothing here reads any other configuration directory; the vault's own `.painit/` is
 //! the only source. Entry points are confined to the vault so a symlink cannot
 //! pull a file from outside it into the theme cascade.
 

@@ -1,7 +1,6 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Local file-recovery snapshots under `<vault>/.painit/recovery/`.
 //!
-//! Obsidian keeps its history in `IndexedDB`, outside the vault. painit keeps a
+//! Some apps keep history in `IndexedDB`, outside the vault. painit keeps a
 //! small JSON snapshot per save so history stays inside the vault's own
 //! metadata and survives a crash: one directory per note path, one file per
 //! snapshot, pruned to the configured history length.

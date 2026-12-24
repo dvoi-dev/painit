@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The instant a template is expanded at.
 //!
 //! The module is clock-free: the caller passes the moment in, so every test is

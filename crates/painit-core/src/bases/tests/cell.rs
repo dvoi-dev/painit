@@ -1,8 +1,6 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! What one cell renders as, and what text it shows.
 //!
-//! Every case is lifted from the CDP run of 2026-10-25
-//! (`tools/obsidian-probe/results/2026-10-25-bases-expr.json`). Step
+//! Every case is lifted from the CDP run of 2026-10-25. Step
 //! `e11-cells` is a table whose columns *are* the expressions, so a cell's
 //! `textContent` and its `data-property-type` are read off the real view;
 //! `e10-invalid` is `BadFormula.base`, the three places a statement can fail;
@@ -32,7 +30,7 @@ fn date(y: i16, m: i8, d: i8) -> Value {
     })
 }
 
-/// `Scoria.md`, with the frontmatter the probe seeded, opened under
+/// The fixture note, with the frontmatter the probe seeded, opened under
 /// `Main.base` — the base file `this` resolves to.
 fn row() -> SimpleContext {
     let mut properties: IndexMap<String, Value> = IndexMap::new();
@@ -330,7 +328,7 @@ fn the_types_whose_cell_is_their_to_string() {
     assert_eq!(cell::text_of(&a_day), "a day");
     assert_eq!(cell::of(Ok(a_day)).kind, CellKind::Text);
 
-    // `file("Scoria.md")` → "Scoria.md", the path.
+    // The row's file renders its path.
     let file = Value::File(Arc::new(FileData {
         name: "Scoria".into(),
         path: "Scoria.md".into(),

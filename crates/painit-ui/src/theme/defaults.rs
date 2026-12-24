@@ -1,12 +1,11 @@
-//! The default theme's declarations, recorded from Obsidian 1.14.5's theme
-//! registry (Alpha - probe-vault, 2026-11-02).
+//! The default theme's declarations, recorded from the app's default theme
+//! registry.
 //!
-//! Every entry is a custom property of Obsidian's default stylesheet as
-//! read off the running app, with the selector it was declared
-//! under, which `theme::css::Cascade` ranks as CSS does on the body.
-//! The chains are kept (`--text-muted` is `var(--color-base-70)`, not
-//! `#b3b3b3`) so an override of a base colour propagates as it does in
-//! Obsidian.
+//! Every entry is a custom property of the default stylesheet as read off
+//! the running app, with the selector it was declared under, which
+//! `theme::css::Cascade` ranks as CSS does on the body. The chains are kept
+//! (`--text-muted` is `var(--color-base-70)`, not `#b3b3b3`) so an override of
+//! a base colour propagates as it does there.
 
 /// Every declaration of the closure the scanner reads, as
 /// `(selector, property, value)`, in the sheet's order per property.
@@ -921,7 +920,7 @@ pub const DEFAULTS: &[(&str, &str, &str)] = &[
     ("body", "--vault-profile-font-weight", "var(--font-medium)"),
 ];
 
-/// What Obsidian computed for each registry token on `body`, dark theme:
+/// What the app computed for each registry token on `body`, dark theme:
 /// the resolver is held to these in `theme::tests`.
 #[cfg(test)]
 pub const OBSERVED_DARK: &[(&str, &str)] = &[

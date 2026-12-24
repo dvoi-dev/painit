@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Shell session (`sh-session`, `shellsession`).
 //!
 //! Ported from Prism 1.29.0's `prism-bash.js` and `prism-shell-session.js`,

@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Haskell (`hs`).
 //!
 //! Ported from Prism 1.29.0's `prism-haskell.js`. Written by

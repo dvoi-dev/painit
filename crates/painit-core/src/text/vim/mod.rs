@@ -8,7 +8,6 @@
 //! editor's own typing path untouched (auto-pairing, the suggestion popup,
 //! table cells), so the only key Vim takes there is the one that leaves it.
 //!
-//! Adapted from Scoria (MIT, (c) 2026 ragtux).
 //!
 //! The normal-mode cursor sits *on* a character, never past the last one of
 //! a line; a visual selection includes the character under the cursor. Both

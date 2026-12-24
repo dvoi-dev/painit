@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The text accepting a suggestion writes.
 //!
 //! A link's path part follows the vault's `newLinkFormat`, so this reuses
@@ -47,7 +46,7 @@ pub struct Insertion {
     pub consume: usize,
 }
 
-/// Obsidian encodes only spaces in a markdown link destination.
+/// Only spaces are encoded in a markdown link destination.
 fn encode(path: &str) -> String {
     path.replace(' ', "%20")
 }

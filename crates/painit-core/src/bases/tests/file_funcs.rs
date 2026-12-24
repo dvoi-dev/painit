@@ -1,13 +1,10 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! File and Link against Obsidian 1.14.5's own answers.
+//! File and Link against the observed answers.
 //!
-//! Every case marked *observed* is lifted from the CDP run of 2026-10-25
-//! (`tools/obsidian-probe/bases-expr.mjs`, raw results in
-//! `tools/obsidian-probe/results/2026-10-25-bases-expr.json`) — steps
-//! `e06-values`, `e08-methods`, `e14-function-table` and
-//! `e17-case-and-namespaces`. The row is that run's own row: the note
-//! `Scoria.md` at the root of the probe vault, whose frontmatter and body are
-//! the fixture in the probe script.
+//! Every case marked *observed* is lifted from the CDP run of 2026-10-25 —
+//! steps `e06-values`, `e08-methods`, `e14-function-table` and
+//! `e17-case-and-namespaces`. The row is that run's own row: the fixture note
+//! at the root of the probe vault, whose frontmatter and body are the fixture
+//! in the probe script.
 //!
 //! Two of the run's rendered strings are the *cell's* text rather than
 //! `toString()`, and the cell is not this crate's business: a List cell joins
@@ -20,12 +17,13 @@
 
 use crate::bases::{DateValue, FileData, LinkValue, SimpleContext, Value, eval_str};
 
-/// The run's row: `Scoria.md`, at the vault root.
+/// The run's row: the fixture note, at the vault root.
 ///
-/// `file.name` is `Scoria` and `file.path` is `Scoria.md`, so `name` is the
-/// display name with the `.md` dropped; `basename` was observed as `Scoria`
-/// too, and `fullname` is the file name with its extension — see the module
-/// header of `funcs::file` for the evidence and for what is `unprobed`.
+/// `file.name` is the display name and `file.path` is the file name with its
+/// extension, so `name` drops the `.md`; `basename` was observed as the
+/// display name too, and `fullname` is the file name with its extension — see
+/// the module header of `funcs::file` for the evidence and for what is
+/// `unprobed`.
 fn scoria() -> FileData {
     let mut file = FileData {
         name: "Scoria".into(),
@@ -38,7 +36,7 @@ fn scoria() -> FileData {
         ctime: Some(stamp("2026-10-25T15:28:44")),
         mtime: Some(stamp("2026-10-25T15:28:44")),
         // Merged from the `tags` property and the inline `#rock`, with the
-        // `#` Obsidian carries.
+        // `#` each tag carries.
         tags: vec!["#rock".into(), "#igneous/extrusive".into()],
         // The frontmatter `linkish: "[[Pumice]]"` and the body's `[[Pumice]]`
         // and `[[Basalt]]`: three, in the order the run rendered them.
@@ -144,7 +142,7 @@ fn vault() -> SimpleContext {
     ctx
 }
 
-/// What a cell shows: the value's `toString()`, or Obsidian's refusal, which
+/// What a cell shows: the value's `toString()`, or the refusal, which
 /// the view renders as the cell's content just the same.
 fn render(expr: &str, ctx: &SimpleContext) -> String {
     match eval_str(expr, ctx) {
@@ -272,7 +270,7 @@ fn hastag_is_the_one_case_insensitive_value_comparison() {
         ("file.hasTag(\"igneous/extrusive\")", "true"),
         ("file.hasTag(\"#IGNEOUS/Extrusive\")", "true"),
         // `unprobed`: a parent of a nested tag matches, as it does in
-        // Obsidian's search and in `search::fulltext::evaluate::tags_contain`.
+        // the vault search and in `search::fulltext::evaluate::tags_contain`.
         ("file.hasTag(\"igneous\")", "true"),
         ("file.hasTag(\"extrusive\")", "false"),
         ("file.hasTag(\"roc\")", "false"),
@@ -376,7 +374,7 @@ fn aslink_is_a_link_to_the_files_own_path() {
             display: None,
         })
     );
-    // Observed: the cell renders `Scoria.md`, which is a Link's text when it
+    // Observed: the cell renders the row's file, which is a Link's text when it
     // carries no alias. `toString()` is the wikilink.
     let Value::Link(l) = &value else {
         unreachable!("just asserted a Link")
@@ -581,8 +579,8 @@ fn a_row_without_a_file_answers_null() {
 #[test]
 fn this_is_the_base_file_and_its_name_keeps_the_extension() {
     // Observed, e11 and e17: `this.file.name` is `Main.base` where the row's
-    // own `file.name` is `Scoria`. That contrast is the whole evidence for
-    // what `name` holds — a file name with the `.md` dropped and any other
+    // own `file.name` is the display name. That contrast is the whole evidence
+    // for what `name` holds — a file name with the `.md` dropped and any other
     // extension kept.
     //
     // Only `this.file.*` is asserted here. What `this` itself is beyond that

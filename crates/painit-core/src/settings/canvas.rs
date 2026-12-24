@@ -1,11 +1,10 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! JSON Canvas 1.0 (`.canvas`), read and written the way Obsidian writes it.
+//! JSON Canvas 1.0 (`.canvas`), read and written as the format lays it out.
 //!
 //! Nodes are kept in file order because order is z-order: earlier nodes sit
 //! beneath later ones. Unknown fields survive in each type's `extra` map so
 //! plugin data is never lost.
 //!
-//! # What Obsidian writes
+//! # How files are written
 //!
 //! An edited save rebuilds every object from the model:
 //!
@@ -15,7 +14,7 @@
 //!   type's own keys (`text`; `file, subpath`; `url`; `label, background,
 //!   backgroundStyle`); for an edge `id, fromNode, fromSide, toNode, toSide,
 //!   fromEnd, toEnd, color, label`. A key already present is overwritten in
-//!   place, so a file Obsidian wrote comes back in the same order, and a node
+//!   place, so a file read from disk comes back in the same order, and a node
 //!   made in the app is written in exactly that fixed order.
 //! * The model owns `x, y, width, height, color` on every node, `label` and
 //!   `background` on a group as well (not `backgroundStyle`), and everything but
@@ -246,7 +245,7 @@ impl<'de> Deserialize<'de> for Canvas {
         D: serde::Deserializer<'de>,
     {
         let (fields, key_order): (CanvasFields, _) = object_with_order(deserializer)?;
-        // Obsidian loads the groups first and the rest in file order; a node
+        // The loader puts the groups first and the rest in file order; a node
         // made afterwards goes on the end. Nodes are then written in that order.
         let (groups, rest): (Vec<_>, Vec<_>) = fields
             .nodes
@@ -310,7 +309,7 @@ impl<'de> Deserialize<'de> for Edge {
     }
 }
 
-/// Builds an object the way Obsidian's `getData` does: the keys the file had, in
+/// Builds an object the way the reader does: the keys the file had, in
 /// file order, except the ones the model owns (`owned`); then the model's keys
 /// in their fixed order, each overwriting in place when the file already had it
 /// and appended otherwise.
@@ -357,8 +356,8 @@ fn num_value(value: f64) -> Value {
 }
 
 impl Node {
-    /// Creates a node made by this crate, written in the order Obsidian writes a
-    /// node it made itself.
+    /// Creates a node made by this crate, written in the order a newly made node
+    /// gets.
     #[must_use]
     pub fn new(
         id: impl Into<String>,
@@ -571,7 +570,7 @@ impl Canvas {
         object.map
     }
 
-    /// The bytes Obsidian would write for this canvas on an edited save: see the
+    /// The bytes an edited save produces for this canvas: see the
     /// module documentation. No trailing newline.
     #[must_use]
     pub fn to_json(&self) -> String {
@@ -622,7 +621,7 @@ impl PartialEq for Edge {
 
 // ---- the formatter ---------------------------------------------------------
 
-/// Formats a JSON value the way Obsidian formats a `.canvas` file: tab
+/// Formats a JSON value the way a `.canvas` file is formatted: tab
 /// indentation, no space after `:` or `,`, no trailing newline.
 ///
 /// A container is written on one line unless one of its values is `null`, an

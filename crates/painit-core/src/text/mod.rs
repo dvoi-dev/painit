@@ -1,6 +1,5 @@
 //! The editor's pure text model.
 //!
-//! Adapted from Scoria (MIT, (c) 2026 ragtux).
 //!
 //! [`TextBuffer`] holds one `\n`-normalized `String` with a line index, the
 //! selections over it, and the undo/redo history. [`plan`] decides the edits

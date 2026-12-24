@@ -1,6 +1,5 @@
 //! Fuzzy subsequence matching and literal search.
 //!
-//! Adapted from Scoria (MIT, (c) 2026 ragtux).
 
 use std::ops::Range;
 
@@ -55,7 +54,6 @@ const NO_SCORE: f64 = f64::NEG_INFINITY;
 /// case. The score rewards matches at the start of the candidate and at word
 /// starts, consecutive matches, and shorter candidates. An empty query
 /// matches everything with score `0.0`.
-// Adapted from Scoria (MIT, (c) 2026 ragtux).
 #[must_use]
 pub fn fuzzy_match(query: &str, candidate: &str) -> Option<FuzzyMatch> {
     let query_chars = normalize_query(query);
@@ -289,7 +287,6 @@ fn set_index(backtrack: &mut [Vec<usize>], row: usize, column: usize, value: usi
 /// Ranges that run into the hidden suffix are dropped, as are the parts of
 /// ranges that fall outside the label. When `label` is not a prefix of `path`
 /// the label is matched on its own.
-// Adapted from Scoria (MIT, (c) 2026 ragtux).
 #[must_use]
 pub fn fuzzy_match_path(query: &str, path: &str, label: &str) -> Option<FuzzyMatch> {
     if !path.starts_with(label) {
@@ -394,7 +391,6 @@ impl Literal {
 
 /// Every whitespace-separated token of `query` must be a case-insensitive
 /// substring of `candidate`; the first occurrence of each is returned.
-// Adapted from Scoria (MIT, (c) 2026 ragtux).
 #[must_use]
 pub fn simple_search(query: &str, candidate: &str) -> Option<Vec<Range<usize>>> {
     let text = FoldedText::new(candidate.to_owned());

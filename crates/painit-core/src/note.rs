@@ -235,7 +235,7 @@ impl NotePath {
     /// # Errors
     ///
     /// Returns [`VaultError::InvalidFileName`] when `stem` is not a valid
-    /// Obsidian file name, or [`VaultError::InvalidNotePath`] when the resulting
+    /// file name, or [`VaultError::InvalidNotePath`] when the resulting
     /// path is not valid.
     pub fn with_file_stem(&self, stem: &str) -> Result<Self, VaultError> {
         validate_file_name(stem)?;
@@ -279,9 +279,9 @@ impl<'de> Deserialize<'de> for NotePath {
     }
 }
 
-/// Validates one file or folder name using Obsidian's forbidden characters.
+/// Validates one file or folder name against the forbidden characters.
 ///
-/// Obsidian rejects `* " \\ / < > : | ?` in any name, along with control
+/// Rejects `* " \\ / < > : | ?` in any name, along with control
 /// characters, trailing dots or spaces, and Windows reserved device names.
 fn validate_name_component(component: &str) -> Result<(), &'static str> {
     if component.trim().is_empty() {
@@ -314,7 +314,7 @@ fn validate_name_component(component: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Returns whether `name` is a single file or folder name Obsidian accepts.
+/// Returns whether `name` is an acceptable single file or folder name.
 ///
 /// The forbidden characters are `* " \\ / < > : | ?`; control characters,
 /// trailing dots or spaces, and Windows reserved device names are rejected too.
@@ -323,12 +323,12 @@ pub fn is_valid_file_name(name: &str) -> bool {
     validate_name_component(name).is_ok()
 }
 
-/// Validates a single file or folder name against Obsidian's naming rules.
+/// Validates a single file or folder name against the naming rules.
 ///
 /// # Errors
 ///
 /// Returns [`VaultError::InvalidFileName`] when the name is empty, contains
-/// path separators or any of Obsidian's forbidden characters, ends with a dot
+/// path separators or any forbidden character, ends with a dot
 /// or space, or uses a Windows reserved device name.
 pub fn validate_file_name(name: &str) -> Result<(), VaultError> {
     validate_name_component(name).map_err(|reason| VaultError::InvalidFileName {

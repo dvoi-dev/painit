@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! C++ (`cilk`, `cilk-cpp`, `cilkcpp`).
 //!
 //! Ported from Prism 1.29.0's `prism-clike.js`, `prism-c.js`, `prism-cpp.js` and `prism-opencl.js`,

@@ -1,21 +1,19 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Media embed helpers shared by the reading view and the editor.
 //!
-//! Scoria's `media.rs` owns a full Chromium-style audio player; painit has no
-//! audio backend yet, so this module keeps the parts the reading view needs
-//! without pulling a codec or device dependency into `painit-ui`: the
-//! Obsidian size syntax (`![[pic.png|300]]`, `![[pic.png|300x200]]`), media
-//! kind from a file name, and the file-manager byte formatting used by the
-//! video card.
+//! A full Chromium-style audio player would pull a codec or device
+//! dependency into `painit-ui`; painit has no audio backend yet, so this
+//! module keeps only the parts the reading view needs: the embed size syntax
+//! (`![[pic.png|300]]`, `![[pic.png|300x200]]`), media kind from a file name,
+//! and the file-manager byte formatting used by the video card.
 
 /// The media an embed target names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKind {
-    /// A raster or vector image Obsidian draws inline.
+    /// A raster or vector image drawn inline.
     Image,
-    /// An audio file Obsidian plays with its `<audio controls>` player.
+    /// An audio file played with its `<audio controls>` player.
     Audio,
-    /// A video file Obsidian plays with `<video controls>`.
+    /// A video file played with `<video controls>`.
     Video,
     /// A PDF.
     Pdf,
@@ -23,15 +21,15 @@ pub enum MediaKind {
     Other,
 }
 
-/// Extensions Obsidian treats as images in an embed.
+/// Extensions treated as images in an embed.
 const IMAGE_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "ico", "tif", "tiff",
 ];
 
-/// Extensions Obsidian treats as audio.
+/// Extensions treated as audio.
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "3gp"];
 
-/// Extensions Obsidian treats as video.
+/// Extensions treated as video.
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "webm", "mov", "mkv", "avi", "m4v"];
 
 /// Returns the media kind for `target`, ignoring any `#subpath`.
@@ -63,8 +61,8 @@ pub fn is_remote(target: &str) -> bool {
 
 /// `200` or `200x100` as `(width, height)`.
 ///
-/// Only ASCII digits and a single `x` are accepted, matching Obsidian's size
-/// hint; anything else is alt text.
+/// Only ASCII digits and a single `x` are accepted as a size hint; anything
+/// else is alt text.
 #[must_use]
 pub fn size_hint(value: &str) -> Option<(f32, Option<f32>)> {
     let value = value.trim();

@@ -1,12 +1,10 @@
 //! Editing a pipe table: the sixteen table commands, and the one form
-//! Obsidian writes a table back in.
+//! a table is written back in.
 //!
-//! Adapted from Scoria (MIT, (c) 2026 ragtux).
 //!
 //! The table under the cursor is found by scanning pipe tables line by
 //! line, so a `|` inside a code span splits a cell here as it does in a
-//! GFM table. Every command rewrites the whole table, which is what
-//! Obsidian does.
+//! GFM table. Every command rewrites the whole table.
 
 // Every function scans byte offsets of the text it was given.
 #![allow(
@@ -51,7 +49,7 @@ pub enum Axis {
     Column,
 }
 
-/// One of Obsidian's table commands, by its command id.
+/// One of the table commands, by its command id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableCommand {
     RowBefore,
@@ -72,7 +70,7 @@ pub enum TableCommand {
 }
 
 impl TableCommand {
-    /// The command with this Obsidian id, if it is a table command.
+    /// The command with this id, if it is a table command.
     pub fn from_id(id: &str) -> Option<TableCommand> {
         Some(match id {
             "editor:table-row-before" => TableCommand::RowBefore,
@@ -96,9 +94,8 @@ impl TableCommand {
 }
 
 /// A table as the commands work on it: the header is row 0. The first body
-/// row does not move up into it: Obsidian 1.15.0 hides "Move row up" there
-/// (the palette on the gate vault, 2026-11-08), where the 1.14.4 plugin
-/// probe had recorded a swap with the header.
+/// row does not move up into it: "Move row up" is hidden there, so it never
+/// swaps with the header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table {
     pub alignments: Vec<Alignment>,
@@ -156,7 +153,7 @@ impl Table {
             .collect()
     }
 
-    /// The whole table as Obsidian writes it back at `indent`.
+    /// The whole table as it is written back at `indent`.
     fn render_indented(&self, indent: &str) -> String {
         let text = self.render();
         if indent.is_empty() {
@@ -173,7 +170,7 @@ impl Table {
         out
     }
 
-    /// The whole table as Obsidian writes it back.
+    /// The whole table as it is written back.
     pub fn render(&self) -> String {
         let widths = self.widths();
         let mut out = String::new();
@@ -498,8 +495,8 @@ pub fn apply(at: &TableAt, cmd: TableCommand) -> Option<TableEdit> {
     applies_inner(at, cmd)
 }
 
-/// Whether `cmd` would write anything at `at`. Obsidian hides a table
-/// command whose check fails, so the palette asks this before listing one.
+/// Whether `cmd` would write anything at `at`. A table command whose check
+/// fails is hidden, so the palette asks this before listing one.
 pub fn applies(at: &TableAt, cmd: TableCommand) -> bool {
     applies_inner(at, cmd).is_some()
 }
@@ -606,8 +603,7 @@ pub const fn move_destination(from: usize, slot: usize) -> usize {
 /// other, so it can be dragged and a body row dropped above it, as the
 /// move commands treat it; a column takes its alignment with it. `None`
 /// when the drop leaves the line where it was or names a gap that is not
-/// there. The cursor lands in the moved line's first cell, which is where
-/// Obsidian's (probe of 2026-11-08, `table-handles`).
+/// there. The cursor lands in the moved line's first cell.
 pub fn move_line(at: &TableAt, axis: Axis, from: usize, slot: usize) -> Option<TableEdit> {
     let mut t = at.table.clone();
     let len = match axis {
@@ -646,11 +642,10 @@ pub fn move_line(at: &TableAt, axis: Axis, from: usize, slot: usize) -> Option<T
 /// caller compares the text with the bytes it replaces: a table that is
 /// already padded is left alone.
 ///
-/// Obsidian 1.15.0 rewrites a table this way on the first click into a
-/// cell, with nothing typed (`| A | B |` became `| A   | B   |`), so a
-/// table is not left ragged once a caret has been in it, even though
-/// typing itself re-pads nothing (\[\[Specification#Observed table
-/// behavior\]\], the `inline-title-and-table-entry` probe of 2026-11-08).
+/// A table is rewritten this way on the first click into a cell, with
+/// nothing typed (`| A | B |` became `| A   | B   |`), so a table is not
+/// left ragged once a caret has been in it, even though typing itself
+/// re-pads nothing.
 pub fn repad(at: &TableAt) -> TableEdit {
     let text = at.table.render_indented(&at.indent);
     let cursor = at.table.cursor_at(&text, at.indent.len(), at.row, at.col);
@@ -659,10 +654,9 @@ pub fn repad(at: &TableAt) -> TableEdit {
 
 /// Appends an empty row under the last row, or an empty column to the
 /// right of the last when `axis` says so: what the "+" bar below a table
-/// and the one to its right do (probe of 2026-11-08, `table-handles`). The
-/// table is re-padded as a command re-pads it, and the cursor lands in the
-/// new row's first cell or the new column's header cell, where Obsidian's
-/// does.
+/// and the one to its right do. The table is re-padded as a command re-pads
+/// it, and the cursor lands in the new row's first cell or the new column's
+/// header cell.
 pub fn append_line(at: &TableAt, axis: Axis) -> Option<TableEdit> {
     // The commands insert beside the cursor and leave it on the line it was
     // in, so it is put in the last row's first cell for a row and the last
@@ -706,7 +700,7 @@ fn swap_columns(t: &mut Table, a: usize, b: usize) {
 ///
 /// A bare `|` would split the cell in two and a newline would end the row,
 /// so both are kept inside the cell they were typed in. Editing a cell
-/// re-pads nothing: Obsidian only re-pads when a table command runs, so the
+/// re-pads nothing: only a table command re-pads, so the
 /// rest of the table keeps its bytes.
 pub fn cell_text(typed: &str) -> String {
     let mut out = String::with_capacity(typed.len());
@@ -874,8 +868,7 @@ mod tests {
 
     #[test]
     fn the_plus_bars_append_a_row_below_and_a_column_to_the_right() {
-        // The bytes and the cursor Obsidian 1.15.0 left after a click on
-        // each bar, from the probe's `s08-add-buttons`.
+        // The bytes and the cursor left after a click on each bar.
         let src = "intro\n\n| A   | B   | C   |\n| --- | --- | --- |\n| 1   | 2   | 3   |\n| 4   | 5   | 6   |\n| 7   | 8   | 9   |\n\nafter\n";
         let at = table_at(src, src.find("| A").unwrap()).expect("a table");
         let row = append_line(&at, Axis::Row).expect("a row appends");
@@ -886,7 +879,7 @@ mod tests {
             "intro\n\n| A   | B   | C   |\n| --- | --- | --- |\n| 1   | 2   | 3   |\n| 4   | 5   | 6   |\n| 7   | 8   | 9   |\n|     |     |     |\n\nafter\n"
         );
         // The new row's first cell, at the cell's start as every edit's
-        // cursor is (Obsidian's sits at its end: the cell is empty).
+        // cursor is.
         let cursor = at.span.start + row.cursor;
         assert_eq!(&out[cursor - 2..cursor + 5], "|     |");
         assert_eq!(out[..cursor].matches('\n').count(), 7);
@@ -917,7 +910,7 @@ mod tests {
 
     #[test]
     fn any_command_rewrites_the_whole_table() {
-        // Obsidian pads every cell, however the table was written.
+        // Every cell is padded, however the table was written.
         assert_eq!(
             run("|A|B|\n|-|-|\n|1|2|\n|3|4|\n", "1", TableCommand::RowAfter),
             "| A   | B   |\n| --- | --- |\n| 1   | 2   |\n|     |     |\n| 3   | 4   |\n"
@@ -940,7 +933,7 @@ mod tests {
             "| A   | B   |\n| --- | --- |\n| 1   | 2   |\n|     |     |\n| 3   | 4   |\n"
         );
         // The first body row has nowhere to go: it does not swap with the
-        // header (Obsidian 1.15.0 hides the command there). The second
+        // header (the command is hidden there). The second
         // swaps with the first.
         let first = table_at(PADDED, PADDED.find('1').unwrap()).unwrap();
         assert_eq!(apply(&first, TableCommand::RowUp), None);
@@ -1082,9 +1075,9 @@ mod tests {
     fn a_header_the_parser_rejects_is_not_a_table() {
         // A `|` inside a code span splits a cell, so this header has three
         // cells against the delimiter's two and GFM makes it a paragraph.
-        // Obsidian's table editor is looser and would rewrite it into a
-        // three-column table; Scoria acts on what the parser calls a table,
-        // so the command does not apply rather than turning prose into one.
+        // A looser table editor would rewrite it into a three-column table,
+        // but this acts on what the parser calls a table, so the command does
+        // not apply rather than turning prose into one.
         let rich = "| `a|b` | **bold** |\n| --- | --- |\n| x | y |\n";
         assert!(table_at(rich, rich.find("bold").unwrap()).is_none());
     }

@@ -1,8 +1,7 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! What a view shows: a base's rows, its columns and each cell's value.
 //!
 //! This is the layer between [`crate::bases::base::Base`] — the file as
-//! Obsidian writes it — and whatever draws a table. It reads no vault: the
+//! the writer produces — and whatever draws a table. It reads no vault: the
 //! caller hands it one [`FileData`] per note, so the engine is testable in
 //! memory and the app's bridge (`painit_ui::bases_view`) is the only thing that
 //! knows about a cache.
@@ -12,8 +11,7 @@
 //! [`crate::bases::expr`] and must not, or a writer could route a statement
 //! through an AST and lose the file's own bytes.
 //!
-//! Three behaviours are observed and belong here rather than in the view (see
-//! \[\[Specification#Observed Bases write behavior, Obsidian 1.14.5 (installer build 1.13.7)\]\]):
+//! Three behaviours are observed and belong here rather than in the view:
 //!
 //! - A filter that fails — to parse or to evaluate — **silently empties the
 //!   view**: no rows, no banner, no notice.
@@ -38,8 +36,8 @@ use crate::bases::context::Context;
 use crate::bases::eval::{EvalError, Evaluator, matches_filter};
 use crate::bases::value::{FileData, Value};
 
-/// The view types Obsidian registers, read straight off
-/// `plugin.getRegistrations()` in the raw run: `table` (Table,
+/// The view types the application registers, read straight off
+/// `plugin.getRegistrations()`: `table` (Table,
 /// `lucide-table`), `cards` (Cards, `lucide-layout-grid`), `list` (List,
 /// `lucide-list`) and `kanban` (Kanban, `lucide-kanban-square`). Anything else
 /// is [`Table::unknown_kind`].
@@ -68,7 +66,7 @@ pub struct Column {
     /// What the header shows: `properties.<qualified id>.displayName` when
     /// the base gives one — and the key is the *qualified* id, so
     /// `properties.status` never lands where `properties['note.status']`
-    /// does — else Obsidian's own label for a `file.*` property (`file name`,
+    /// does — else the reference label for a `file.*` property (`file name`,
     /// `created time`), else the id's last segment.
     pub display: String,
     pub source: ColumnSource,
@@ -90,7 +88,7 @@ pub struct Row {
 /// A `groupBy` group, in the order the view shows them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Group {
-    /// The grouped property's rendered value; `None` is Obsidian's "no value
+    /// The grouped property's rendered value; `None` is the "no value
     /// for this property" group, which `groupOrder` may name as a null.
     pub key: Option<String>,
     pub rows: Vec<Row>,
@@ -116,7 +114,7 @@ pub struct Table {
     pub all_groups: Vec<Option<String>>,
     /// Set when `limit` cut rows off the end.
     pub limited: bool,
-    /// A view whose `type` is not one this build draws. Obsidian shows
+    /// A view whose `type` is not one this build draws. The view shows
     /// "Unknown view type: x" rather than rows, and the file still parses.
     pub unknown_kind: Option<String>,
 }
@@ -181,8 +179,8 @@ impl Context for RowContext<'_> {
 
 /// A property id, split into its namespace and the name inside it.
 ///
-/// Four spellings reach here, and all four were written by Obsidian itself in
-/// the raw run's `order` lists: `file.name`, `formula.ppu`, `note.status` and
+/// Four spellings reach here, and all four appear in observed `order` lists:
+/// `file.name`, `formula.ppu`, `note.status` and
 /// a bare `status`. A bare id is a frontmatter property, which is what the
 /// language says too — "a bare ident resolves to a frontmatter property, so
 /// `density` and `note.density` are the same value".
@@ -248,7 +246,7 @@ fn file_display(name: &str) -> String {
 
 /// One column, from a property id and the base's `properties` map.
 ///
-/// `displayName` wins; otherwise a `file.*` id takes Obsidian's own label for
+/// `displayName` wins; otherwise a `file.*` id takes the reference label for
 /// that file property and every other id takes its last segment — `status`
 /// for `note.status`, `ppu` for `formula.ppu`, `density` for a bare
 /// `density`, each of them observed as a rendered header.
@@ -308,8 +306,8 @@ pub fn value_of(source: &ColumnSource, ctx: &dyn Context) -> Result<Value, EvalE
 ///
 /// An empty group follows the conjunctions the UI names — "All the following
 /// are true", "Any of the following are true", "None of the following are
-/// true" — and so answers true, false and true. **Unprobed:** Obsidian's own
-/// UI cannot write an empty group, and none was in the fixtures.
+/// true" — and so answers true, false and true. **Unprobed:** the UI cannot
+/// write an empty group, and none was in the fixtures.
 pub fn passes(filters: Option<&Filter>, ctx: &dyn Context) -> bool {
     match filters {
         None => true,
@@ -337,7 +335,7 @@ pub fn columns(base: &Base, view: &View, rows: &[Arc<FileData>]) -> Vec<Column> 
 // Ordering
 // ---------------------------------------------------------------------------
 
-/// Whether a `sort` or `groupBy` direction is descending. Obsidian writes
+/// Whether a `sort` or `groupBy` direction is descending. The writer writes
 /// `ASC` and `DESC` and labels them "A → Z" and "Z → A"; an absent direction
 /// is ascending.
 fn descending(direction: Option<&str>) -> bool {
@@ -346,7 +344,7 @@ fn descending(direction: Option<&str>) -> bool {
 
 /// How two values order inside a sort or a group list.
 ///
-/// Values of one kind order the way Obsidian's own `<`/`>` orders them: strings
+/// Values of one kind order the way `<`/`>` orders them: strings
 /// lexicographically, dates by instant, numbers numerically. Two things that
 /// comparison leaves open are decided by [`crate::bases::value::sort_order`]:
 ///
@@ -433,10 +431,10 @@ fn group_order_keys(view: &View) -> Option<Vec<Option<String>>> {
 
 /// Splits the rows into groups and puts the groups in the view's order.
 ///
-/// A group's identity is its key's **rendered string**, which is how Obsidian
-/// counts distinctness elsewhere: "`[3,1,2].unique()` answers `1,2,3` while
+/// A group's identity is its key's **rendered string**, which is how
+/// distinctness is counted elsewhere: "`[3,1,2].unique()` answers `1,2,3` while
 /// `listish.unique()` answers `alpha,beta`, so distinctness is by rendered
-/// string". A null key is its own group — Obsidian's "no value" one — and is
+/// string". A null key is its own group — the "no value" one — and is
 /// the group a `groupOrder` null names.
 ///
 /// A `groupOrder` is a **whitelist**: with the key present, only the groups
@@ -532,12 +530,11 @@ fn default_view() -> View {
 
 /// The columns a view with no `order` key shows: `file.name` alone.
 ///
-/// **Observed** on a new, empty base
-/// (`tools/obsidian-probe/results/2026-11-01-bases-ui.json`, `s01` —
-/// `newFileBody`): its default view, which has no `order`, drew exactly one
-/// header, `file name`, over every file in the vault. A view written into the
-/// file without an `order` is taken to be the same case, since the default
-/// view is one; that reading is **unprobed**. The other half is observed too:
+/// **Observed** on a new, empty base: its default view, which has no `order`,
+/// drew exactly one header, `file name`, over every file in the vault. A view
+/// written into the file without an `order` is taken to be the same case,
+/// since the default view is one; that reading is **unprobed**. The other half
+/// is observed too:
 /// `order` is exactly the columns, so *Hide column* dropping `file.name` from
 /// `order` dropped it from the header row and from the copied TSV, and *Hide
 /// all* wrote `order: []` — nothing is forced into a view that has an `order`,

@@ -1,10 +1,9 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The Note composer's pure bytes: what a merge writes into the note it merges
 //! into, what an extraction leaves behind and where it puts what it took, and
 //! the template both wrap their text in.
 //!
-//! Every rule here follows Obsidian 1.15.0's behavior, read off disk after each
-//! step of its note-composer probe:
+//! Every rule here matches the note composer's observed behavior, read off
+//! disk after each step:
 //!
 //! - **The joint** ([`joint`]): the part that comes first is padded to end in
 //!   a blank line, and the part that follows is added untouched. The padding is

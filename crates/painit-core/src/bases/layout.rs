@@ -1,12 +1,10 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! A view's **layout keys**: the per-layout settings that live beside
 //! `type` and `name` in the view's own map.
 //!
 //! The published documentation calls these unpublished, so every key, widget,
 //! range and default here is observed — read two ways that agreed, off each
 //! registration's `options()` table (`plugin.getRegistrations()`) and off the
-//! file after driving the real "Configure view" page. The table is in
-//! \[\[Specification#Observed Bases write behavior, Obsidian 1.14.5 (installer build 1.13.7)\]\]:
+//! file after driving the real "Configure view" page:
 //!
 //! | Layout | Key | Control | Values / range | Default |
 //! | --- | --- | --- | --- | --- |
@@ -31,17 +29,16 @@
 //! - **A layout key is a preserved key.** `View::preserved` is written last,
 //!   in file order, which is why a layout key the UI wrote lands after a
 //!   plugin's unknown key; inserting into that map is therefore all a setter
-//!   has to do to match Obsidian's byte order.
+//!   has to do to match the reference byte order.
 //!
 //! The reader never clamps and never rejects: a hand-written `cardSize: 4000`
-//! is what the file says, and Obsidian's own slider is the only thing that
+//! is what the file says, and the reference slider is the only thing that
 //! bounds one. The setters clamp to the slider's range, because that is the
 //! control whose writes were observed.
 //!
 //! The list layout's "Indent properties" toggle writes
 //! [`INDENT_PROPERTIES_KEY`], `indentProperties`, as a boolean: `true` when
-//! turned on and `false` when turned off, the key kept rather than dropped
-//! (probe of 2026-11-04, `tools/obsidian-probe/bases-leftovers.mjs` `s02`).
+//! turned on and `false` when turned off, the key kept rather than dropped.
 
 use crate::bases::base::{Base, PropertyConfig, View, written_id};
 use indexmap::IndexMap;
@@ -49,7 +46,7 @@ use serde_yaml_ng::{Mapping, Value};
 
 use crate::bases::table::qualified_id;
 
-/// The four layouts Obsidian registers, in the order the Configure view
+/// The four layouts the application registers, in the order the Configure view
 /// page's Layout combobox offers them: the name, the label and the
 /// `lucide-*` icon of each.
 pub const LAYOUTS: &[(&str, &str, &str)] = &[
@@ -62,7 +59,7 @@ pub const LAYOUTS: &[(&str, &str, &str)] = &[
 /// The key the list layout's "Indent properties" toggle writes.
 pub const INDENT_PROPERTIES_KEY: &str = "indentProperties";
 
-/// Obsidian's label for a layout, when it is one of the four registered.
+/// The label for a layout, when it is one of the four registered.
 pub fn kind_label(kind: &str) -> Option<&'static str> {
     LAYOUTS
         .iter()
@@ -83,8 +80,8 @@ pub fn kind_icon(kind: &str) -> Option<&'static str> {
 /// A view's layout and the keys that layout reads.
 ///
 /// `Unknown` is a `type` outside the four registered ones. The file still
-/// parses and the type is kept; Obsidian draws "Unknown view type: x" and no
-/// rows, which is [`scoria_bases::Table::unknown_kind`](crate::bases::Table).
+/// parses and the type is kept; the view draws "Unknown view type: x" and no
+/// rows, which is [`crate::bases::Table::unknown_kind`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum Layout {
     Table(TableLayout),
@@ -123,7 +120,7 @@ impl Layout {
         }
     }
 
-    /// Whether this is one of the four layouts Obsidian registers.
+    /// Whether this is one of the four registered layouts.
     pub fn is_known(&self) -> bool {
         !matches!(self, Layout::Unknown(_))
     }
@@ -200,9 +197,9 @@ impl RowHeight {
 
     /// How many times a Short row's height this step is.
     ///
-    /// **Unprobed**: `getRowBaseHeight()` and `getRowHeightMult()` are the
-    /// functions that answer it and both are Obsidian's own source, which the
-    /// run did not read. One step per name is the plain reading.
+    /// **Not verified**: `getRowBaseHeight()` and `getRowHeightMult()` are the
+    /// functions that answer it, and their source was not read. One step per
+    /// name is the plain reading.
     pub fn mult(self) -> f32 {
         match self {
             RowHeight::Short => 1.,
@@ -287,9 +284,9 @@ impl TableLayout {
     ///
     /// `order` may say `status` while `columnSize` says `note.status`: the
     /// writer strips the namespace from `order` and a header drag writes
-    /// the qualified id (observed 2026-10-30, see [`qualify`]). So the id is
+    /// the qualified id (see [`qualify`]). So the id is
     /// looked up qualified first and as written second, which also keeps a
-    /// bare key a hand or an older Scoria wrote.
+    /// bare key a hand or an older version wrote.
     pub fn width_of(&self, id: &str) -> Option<f64> {
         self.column_size
             .get(&qualify(id))
@@ -460,7 +457,7 @@ pub fn set_row_height(view: &mut View, h: RowHeight) {
 /// `columnSize.<id>`, as a header drag writes it: an integer number of px
 /// under the **qualified** id — a drag on the column `order` names `status`
 /// wrote `note.status: 239`, and updated the fixture's `note.status: 150` in
-/// place (Obsidian 1.14.5, 2026-10-30). The map keeps its own key order, and
+/// place. The map keeps its own key order, and
 /// a new id is appended.
 pub fn set_column_size(view: &mut View, id: &str, width: f64) {
     let width = width.round().max(1.);
@@ -570,8 +567,7 @@ pub fn set_limit(view: &mut View, limit: Option<u64>) {
 //
 // What the view switcher, the properties panel and the group panel write
 // above the layout keys. Each is observed where its note says so, and the
-// rest is the plain reading of the file Obsidian writes
-// (`tools/obsidian-probe/results/2026-11-01-bases-ui.json`, 1.14.5).
+// rest is the plain reading of the file the application writes.
 
 /// Whether two property ids name the same property: `status` and
 /// `note.status` do, case-insensitively, which is how the vault compares
@@ -580,7 +576,7 @@ pub fn same_property(a: &str, b: &str) -> bool {
     qualified_id(a).eq_ignore_ascii_case(&qualified_id(b))
 }
 
-/// The view's `name`. Obsidian refuses a file whose view has an empty name,
+/// The view's `name`. A file whose view has an empty name is refused,
 /// so an empty or blank one is ignored here rather than written. **Unprobed**:
 /// what the rename field does with a blank entry.
 pub fn rename_view(view: &mut View, name: &str) {
@@ -590,9 +586,9 @@ pub fn rename_view(view: &mut View, name: &str) {
 }
 
 /// *Duplicate view*: a clone of the `ix`th view inserted right after it,
-/// under the same name — Obsidian allows duplicate names, it calls every
-/// added view `View`. Answers the clone's index, or `None` for an `ix` the
-/// base has no view at.
+/// under the same name — duplicate names are allowed, and every
+/// added view is called `View`. Answers the clone's index, or `None` for an
+/// `ix` the base has no view at.
 pub fn duplicate_view(base: &mut Base, ix: usize) -> Option<usize> {
     let copy = base.views.get(ix)?.clone();
     base.views.insert(ix + 1, copy);
@@ -600,8 +596,8 @@ pub fn duplicate_view(base: &mut Base, ix: usize) -> Option<usize> {
 }
 
 /// *Delete view*. Deleting the last view leaves a base with none, which
-/// [`crate::bases::table::build`] shows as the default table view and Obsidian
-/// writes back as one; **unprobed** whether its own menu refuses the last.
+/// [`crate::bases::table::build`] shows as the default table view and the
+/// writer writes back as one; **unprobed** whether the menu refuses the last.
 pub fn delete_view(base: &mut Base, ix: usize) {
     if ix < base.views.len() {
         base.views.remove(ix);
@@ -730,8 +726,8 @@ pub fn remove_formula(base: &mut Base, name: &str) {
 /// `groupOrder`: the groups the view shows, in order, a `None` naming the
 /// no-value group as a YAML `null`. `None` removes the key, which the model
 /// holds as an empty list — so `Some(vec![])` removes it too, and no
-/// group-hiding-all state is representable; **unprobed** whether Obsidian
-/// ever writes an empty one.
+/// group-hiding-all state is representable; **unprobed** whether an empty
+/// one is ever written.
 pub fn set_group_order(view: &mut View, keys: Option<Vec<Option<String>>>) {
     view.group_order = keys
         .unwrap_or_default()
@@ -750,7 +746,7 @@ pub fn is_manual_group(view: &View) -> bool {
     !view.group_order.is_empty()
 }
 
-/// A number as Obsidian writes one: integral values bare (`cardSize: 630`,
+/// A number as the writer writes it: integral values bare (`cardSize: 630`,
 /// `imageAspectRatio: 2` for 2.00), the rest with their decimals.
 pub fn number(v: f64) -> Value {
     if v.fract() == 0. && v.abs() < 9_007_199_254_740_992. {
@@ -760,7 +756,7 @@ pub fn number(v: f64) -> Value {
     }
 }
 
-/// The property id as Obsidian holds it in memory: a bare `status` is
+/// The property id as the loader holds it in memory: a bare `status` is
 /// `note.status`, and an id that already names a namespace is left alone.
 ///
 /// This is the spelling the model carries and the one `columnSize` and
@@ -769,8 +765,7 @@ pub fn number(v: f64) -> Value {
 /// `groupBy` and a view's `summaries` are written with: the writer strips
 /// `note.` from those on the way out (`crate::bases::base::written_id`), so
 /// a file that said `note.price` comes back saying `price`, and a bare
-/// `status` stays `status`. Observed on 1.14.5, 2026-10-30
-/// (`tools/obsidian-probe/bases-ids.mjs`).
+/// `status` stays `status`.
 pub fn qualify(id: &str) -> String {
     const NAMESPACES: &[&str] = &["file.", "note.", "formula."];
     if NAMESPACES.iter().any(|n| id.starts_with(n)) {

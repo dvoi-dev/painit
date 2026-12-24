@@ -1,6 +1,6 @@
 //! The picture a `![[Board.canvas]]` embed draws in a note.
 //!
-//! Obsidian embeds a canvas as a scaled outline of its groups, edges, and
+//! An embed draws a canvas as a scaled outline of its groups, edges, and
 //! cards rather than as a live canvas. `painit_core::canvas::minimap` computes
 //! the shapes and their view box; this module lays the picture out at the
 //! available width (up to [`EMBED_MAX_HEIGHT`]) and paints it in the reading

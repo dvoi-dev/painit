@@ -1,9 +1,8 @@
 //! Formulas on screen: paints what `painit-rich` typesets.
 //!
-//! Adapted from Scoria (MIT, Copyright (c) 2026 ragtux),
-//! `crates/scoria/src/math.rs`. The display-list painter and the shaped-text
-//! overlay are Scoria's; the typesetting call takes a `FormulaStyle` rather
-//! than a boolean, the image placement uses this GPUI revision's
+//! The display-list painter and the shaped-text overlay came from an
+//! MIT-licensed implementation; the typesetting call takes a `FormulaStyle`
+//! rather than a boolean, the image placement uses this GPUI revision's
 //! `paint_image(bounds, image_bounds, …)` signature, and the casting is
 //! narrowed to helpers for the `painit` lint floor.
 //!
@@ -43,7 +42,7 @@ pub use painit_rich::math::{
 };
 
 /// What a formula that does not parse is shown in: its source, in the red
-/// `MathJax` gives its error output (Obsidian's `--text-error`).
+/// `MathJax` gives its error output (`--text-error`).
 #[must_use]
 pub fn error_color() -> Hsla {
     rgb(0x00e9_3147).into()

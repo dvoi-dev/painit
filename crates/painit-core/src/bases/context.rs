@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! What a statement is evaluated against.
 //!
 //! A row's context is the note the row stands for, the base file the view
@@ -66,7 +65,7 @@ pub fn lookup_ci(map: &IndexMap<String, Value>, name: &str) -> Option<Value> {
 /// Looks a property up by name, walking dotted segments through nested
 /// objects when no top-level key carries the whole name.
 ///
-/// A literal key with a dot wins: Obsidian accepts `"a.b"` as a frontmatter
+/// A literal key with a dot wins: `"a.b"` is accepted as a frontmatter
 /// key and the property id `note.a.b` must keep finding it. Only when that
 /// key is absent does `a.b` mean the `b` entry of the `a` object.
 pub fn lookup_property(map: &IndexMap<String, Value>, name: &str) -> Option<Value> {

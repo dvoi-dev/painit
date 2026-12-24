@@ -3,13 +3,12 @@
 //! cascade that picks one value per property for the body of a page in
 //! one base theme.
 //!
-//! This is a property scanner, not a CSS engine (Scoria's `docs/scoria/Theming.md`,
-//! "The loader"). Every rule whose selector is anything else — a component,
-//! a descendant, a pseudo-element — is skipped without being understood,
-//! and so is every declaration whose property does not begin `--`. What is
-//! kept is exactly what a theme can change in Scoria: the value of a
-//! token. Refusing to grow a cascade beyond these five selectors is what
-//! keeps it small, and that refusal is deliberate.
+//! This is a property scanner, not a CSS engine. Every rule whose selector
+//! is anything else — a component, a descendant, a pseudo-element — is
+//! skipped without being understood, and so is every declaration whose
+//! property does not begin `--`. What is kept is exactly what a theme can
+//! change: the value of a token. Refusing to grow a cascade beyond these
+//! five selectors is what keeps it small, and that refusal is deliberate.
 //!
 //! The cascade is the one CSS applies to `<body class="theme-dark">`: a
 //! declaration on the body element (`body`, `.theme-dark`, `body.theme-dark`)
@@ -17,7 +16,7 @@
 //! the same element `!important` wins, then specificity, then order. That
 //! is why a theme declares `.theme-dark { --color-base-00: … }` rather than
 //! `body { … }`: the app's own `.theme-dark` rule would otherwise outrank
-//! it. Obsidian's defaults enter the same cascade first, so a theme's
+//! it. The default declarations enter the same cascade first, so a theme's
 //! rules stand in the order they do there.
 
 use std::collections::HashMap;
@@ -373,8 +372,8 @@ impl Cascade {
             .any(|declaration| declaration.name == name)
     }
 
-    /// A value set on the body's own `style`, as Obsidian sets the accent
-    /// channels: it outranks every sheet short of `!important`.
+    /// A value set on the body's own `style`, as the accent channels are set:
+    /// it outranks every sheet short of `!important`.
     pub fn declare_inline(&mut self, name: &str, value: &str) {
         let order = self.decls.len();
         self.decls.push(Declaration {

@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Systemd configuration file.
 //!
 //! Ported from Prism 1.29.0's `prism-systemd.js`. Written by

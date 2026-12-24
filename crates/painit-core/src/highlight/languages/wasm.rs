@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! WebAssembly.
 //!
 //! Ported from Prism 1.29.0's `prism-wasm.js`. Written by

@@ -1,8 +1,7 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The tokenize hooks a language registers with Prism, ported.
 //!
 //! Most of a Prism language is its grammar, but a few finish the job in a
-//! hook that runs round `tokenize`, and Obsidian runs them: what a
+//! hook that runs round `tokenize`, and this crate runs them: what a
 //! highlighted block shows is the grammar's tokens *after* the hooks. Three
 //! of them change what a block paints, and all three are here:
 //!

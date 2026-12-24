@@ -1,11 +1,9 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! What the vault offers for a query.
 //!
-//! The link suggester's list is Obsidian's `getLinkSuggestions()`: every note
-//! and every alias, and — unlike the quick switcher — no unresolved link
-//! targets. An empty query lists every file; a query is fuzzy matched. The tag
-//! suggester lists every tag, parent segments included, and the `#` of a
-//! heading query lists the target note's headings.
+//! The link suggester lists every note and every alias, and — unlike the quick
+//! switcher — no unresolved link targets. An empty query lists every file; a
+//! query is fuzzy matched. The tag suggester lists every tag, parent segments
+//! included, and the `#` of a heading query lists the target note's headings.
 
 use std::ops::Range;
 
@@ -17,7 +15,7 @@ use crate::search::fuzzy_match;
 use crate::suggest::links::{display_path, folder_of};
 use crate::suggest::trigger::{Kind, Triggered};
 
-/// Obsidian's limit on every suggester.
+/// The item limit on every suggester.
 pub const LIMIT: usize = 100;
 
 /// What the vault looks like to the suggester: the index and the note the link

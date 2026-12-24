@@ -304,7 +304,7 @@ pub(super) fn rank_command_entries(
 ) -> Vec<PaletteEntry> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
-        // With an empty query, Obsidian lists the pinned ids in the file's
+        // With an empty query, the palette lists the pinned ids in the file's
         // order, then this session's recent commands, then everything by
         // name. Unknown ids are ignored and a pinned recent command appears
         // once.
@@ -605,9 +605,9 @@ pub(super) fn encode_uri_component(value: &str) -> String {
     out
 }
 
-/// Builds the `Obsidian URL` copied by the file explorer for a vault path.
+/// Builds the vault URL copied by the file explorer for a vault path.
 ///
-/// `.md` is dropped while every other extension stays, as Obsidian does.
+/// `.md` is dropped while every other extension stays.
 pub(super) fn obsidian_open_url(vault_name: &str, path: &str) -> String {
     let file = path.strip_suffix(".md").unwrap_or(path);
     format!(

@@ -1,8 +1,7 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! `graph.json`: the graph view's filters, groups, display, and force
 //! settings.
 //!
-//! The file lives in a vault's `.painit/` directory and keeps Obsidian's
+//! The file lives in a vault's `.painit/` directory and keeps the same
 //! shapes, so a value read from an existing vault applies unchanged. Unknown
 //! keys, including the panel's `collapse-*` flags, are kept in `extra` so a
 //! write does not drop a setting this crate does not know.
@@ -56,7 +55,7 @@ pub struct GraphColorGroup {
 /// `graph.json`: the global graph's filters, groups, display, and force
 /// settings.
 ///
-/// Every field is optional because Obsidian writes the file sparsely: a key
+/// Every field is optional because the file is written sparsely: a key
 /// appears only once its value differs from the default.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GraphConfig {
@@ -67,7 +66,7 @@ pub struct GraphConfig {
     #[serde(default, rename = "showTags", skip_serializing_if = "Option::is_none")]
     pub show_tags: Option<bool>,
     /// Whether notes connect to folder nodes. A painit extension: folders are
-    /// not part of Obsidian's graph, so the key is unknown there and preserved
+    /// not part of the graph format, so the key is unknown there and preserved
     /// as-is.
     #[serde(
         default,
@@ -193,15 +192,15 @@ impl GraphConfig {
         self.show_orphans.unwrap_or(true)
     }
 
-    /// Returns whether a `collapse-*` panel section is collapsed. Obsidian
-    /// opens every section collapsed in a fresh vault.
+    /// Returns whether a `collapse-*` panel section is collapsed. Every section
+    /// opens collapsed in a fresh vault.
     #[must_use]
     pub fn collapsed(&self, key: &str) -> bool {
         self.extra.get(key).and_then(Value::as_bool).unwrap_or(true)
     }
 
-    /// Returns the config as the complete `graph.json` document Obsidian
-    /// writes, defaults included and in its key order.
+    /// Returns the config as the complete `graph.json` document, defaults
+    /// included and in its key order.
     #[must_use]
     pub fn full_document(&self) -> Value {
         let number = |value: Option<f32>, default: f32| value.unwrap_or(default);

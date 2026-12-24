@@ -112,7 +112,7 @@ impl CanvasView {
         self.scene.is_dirty()
     }
 
-    /// Writes the canvas through Obsidian's formatter.
+    /// Writes the canvas through the shared JSON formatter.
     ///
     /// # Errors
     ///

@@ -38,7 +38,6 @@ fn ceil_byte(text: &str, mut at: usize) -> usize {
 /// rewritten against the snippet. The line number is one-based. Every line
 /// also carries the non-blank lines directly above and below it, for the
 /// expandable ±1 line context in the Search pane.
-// Adapted from Scoria (MIT, (c) 2026 ragtux).
 #[must_use]
 pub fn match_lines(text: &str, ranges: &[Range<usize>]) -> Vec<MatchLine> {
     let entries: Vec<(usize, usize, &str)> = {

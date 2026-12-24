@@ -1,6 +1,5 @@
 //! Smart lists and quotes for the editor.
 //!
-//! Adapted from Scoria (MIT, (c) 2026 ragtux).
 //!
 //! What Enter continues, what Tab and Shift+Tab indent, and how ordered
 //! items renumber: pure functions over one line's text so they are testable

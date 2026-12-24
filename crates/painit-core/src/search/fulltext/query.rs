@@ -114,7 +114,7 @@ pub enum SearchExpr {
 }
 
 impl SearchExpr {
-    /// Renders the tree in Obsidian's "Explain search terms" format.
+    /// Renders the tree in the "Explain search terms" format.
     #[must_use]
     pub fn explain(&self) -> String {
         let mut out = String::new();
@@ -201,7 +201,7 @@ impl SearchExpr {
 }
 
 /// Parses a query string. Never fails: half-typed input is read as far as it
-/// goes, the way Obsidian's search field does while typing.
+/// goes, as the search field does while typing.
 #[must_use]
 pub fn parse_search(input: &str) -> SearchExpr {
     let mut parser = QueryParser {

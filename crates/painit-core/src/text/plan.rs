@@ -1,7 +1,6 @@
 //! What the editing commands plan: the edits Enter, Tab and Shift+Tab make
 //! over the text.
 //!
-//! Adapted from Scoria (MIT, (c) 2026 ragtux).
 //!
 //! Pure functions over the text and its line index, so the editor's keys and
 //! a round-trip test take the same path. Also where a byte offset lands

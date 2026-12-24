@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! List and Object.
 //!
 //! | Receiver | Functions | Properties |
@@ -155,7 +154,7 @@ pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) 
             Ok(Value::List(out))
         }
         // The five numeric summaries are over "the number values in the list",
-        // which is Obsidian's own wording in the completion list, so a
+        // which is the completion list's own wording, so a
         // non-number is skipped rather than coerced or refused. A list with no
         // number in it is **unprobed**; null is the reading `earliest()` and
         // `latest()` support, since they answer null for a list with no date.
@@ -251,8 +250,8 @@ pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) 
         // `sort()` — "Sorts list elements from smallest to largest."
         // `[3,1,2].sort()` is `1,2,3`. What a mixed list orders by is
         // **unprobed**: values group by kind and compare within it, the same
-        // order a view's `sort` uses. The sort is stable; whether Obsidian's
-        // is, is unprobed.
+        // order a view's `sort` uses. The sort is stable; whether the
+        // observed sort is, is unprobed.
         "sort" => {
             arity(name, args, 0, 0)?;
             let mut out = items;
@@ -321,12 +320,12 @@ pub fn call_object(
         // `file.properties.filter(/zz/)` renders as `[object Object]`.
         //
         // What the per-entry expression binds is only half settled.
-        // Obsidian's own completion text says "which uses the variables `key`
+        // The completion text says "which uses the variables `key`
         // and `value`" — `key`, not the List family's `index` — but no probe
         // ever bound one: the only try was a RegExp, which is truthy whatever
         // is in scope. So `key` and `value` are bound here, on the strength of
-        // that sentence alone, and `index` is not: it would claim a name
-        // Obsidian's own text does not use.
+        // that sentence alone, and `index` is not: it would claim a name the
+        // completion text does not use.
         "filter" => {
             arity(name, args, 1, 1)?;
             let mut out = IndexMap::new();
@@ -378,7 +377,7 @@ fn element(value: &Value, index: usize) -> Scope {
 }
 
 /// The frame `Object.filter` and `Object.map` run an entry under: `key` and
-/// `value`, which are the two names Obsidian's own completion text gives.
+/// `value`, which are the two names the completion text gives.
 fn entry(key: &str, value: &Value) -> Scope {
     Scope {
         value: Some(value.clone()),

@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! VB.Net.
 //!
 //! Ported from Prism 1.29.0's `prism-basic.js`, `prism-vbnet.js` and `prism-xml-doc.js`,

@@ -1,8 +1,7 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The Canvas plugin's settings as the view acts on them, and the snapping
 //! they switch: to the grid and to other cards.
 //!
-//! The config struct mirrors Obsidian's `canvas.json` keys so a vault's
+//! The config struct mirrors the `canvas.json` keys so a vault's
 //! `.painit/canvas.json` can be read directly. Every option takes effect at
 //! once in an open canvas, no reopening.
 
@@ -114,7 +113,7 @@ impl Axis {
 
 /// The keys of a vault's `.painit/canvas.json` that the view reads.
 ///
-/// Unknown keys are ignored and absent keys take Obsidian's defaults.
+/// Unknown keys are ignored and absent keys take the defaults.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CanvasConfig {
@@ -151,7 +150,7 @@ pub struct CanvasConfig {
 }
 
 impl CanvasConfig {
-    /// The file as Obsidian writes it: both snap keys are present, `true`
+    /// The file as it is written: both snap keys are present, `true`
     /// unless they were turned off.
     #[must_use]
     pub fn with_snap_keys(mut self) -> Self {
@@ -180,7 +179,7 @@ impl CanvasConfig {
         self
     }
 
-    /// Returns the config with `zoomBreakpoint` set as the number Obsidian
+    /// Returns the config with `zoomBreakpoint` set as the number the file
     /// writes (`0`, not `0.0`, when the value is whole).
     #[must_use]
     pub fn with_zoom_breakpoint(mut self, breakpoint: f64) -> Self {
@@ -198,7 +197,7 @@ pub enum SnapTarget {
     Objects,
 }
 
-/// A finite number as the JSON Obsidian writes, with whole numbers written
+/// A finite number as the JSON file stores it, with whole numbers written
 /// without a decimal point.
 fn js_number(value: f64) -> Option<Value> {
     if !value.is_finite() {
@@ -211,7 +210,7 @@ fn js_number(value: f64) -> Option<Value> {
         .map(Value::Number)
 }
 
-/// The options the view reads, with Obsidian's defaults for absent keys and
+/// The options the view reads, with the defaults for absent keys and
 /// for strings it does not know.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Options {
@@ -236,7 +235,7 @@ impl Default for Options {
 }
 
 impl Options {
-    /// Reads options from a `canvas.json` config, falling back to Obsidian's
+    /// Reads options from a `canvas.json` config, falling back to the
     /// defaults for absent keys and unknown strings.
     #[must_use]
     pub fn from_config(config: &CanvasConfig) -> Self {

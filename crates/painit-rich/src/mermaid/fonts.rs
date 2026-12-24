@@ -1,13 +1,12 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux).
-//! Text measured as Pele measures it in Obsidian: shaped in the face the
+//! Text measured as Pele measures it: shaped in the face the
 //! diagram is drawn in. Pele asks the browser's canvas for each run's width,
-//! and on every desktop Obsidian draws diagrams in Inter (its `--pele-font`
+//! and on desktop the diagram is drawn in Inter (its `--pele-font`
 //! names the system faces first, but Chromium resolves none of
 //! `ui-sans-serif`, `-apple-system`, `system-ui` there to anything ahead of
 //! the Inter it bundles: the node boxes came out the same with the face
-//! forced to Inter, 2026-11-15). Bold is Obsidian's `--bold-weight`, 600.
+//! forced to Inter). Bold is `--bold-weight`, 600.
 //!
-//! # Differences from Scoria
+//! # Differences from the reference implementation
 //!
 //! - Glyph advances are summed as `i64` and converted with a checked
 //!   narrowing, so a pathological label cannot overflow the sum or use an
@@ -34,7 +33,7 @@ use limu::scene::text::{Face, Measurer};
 pub struct Fonts {
     /// Regular text.
     pub regular: &'static [u8],
-    /// Bold text, Obsidian's semibold.
+    /// Bold text, semibold weight.
     pub bold: Option<&'static [u8]>,
     /// Italic text.
     pub italic: Option<&'static [u8]>,

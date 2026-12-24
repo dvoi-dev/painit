@@ -5,7 +5,7 @@ use super::*;
 use crate::backend::{ObsidianPluginManifest, PluginSummary};
 use painit_core::Capability;
 
-/// The location, author, and minimum Obsidian version of a manifest.
+/// The location, author, and minimum app version of a manifest.
 fn obsidian_manifest_details(manifest: &ObsidianPluginManifest) -> String {
     let mut parts = vec![format!(".obsidian/plugins/{}", manifest.folder)];
     if let Some(author) = &manifest.author {
@@ -803,8 +803,8 @@ impl WorkspaceView {
         pane.into_any_element()
     }
 
-    /// Lists Obsidian community plugin manifests found in `.obsidian/plugins/`.
-    /// The rows are informational: painit does not load Obsidian plugins.
+    /// Lists community plugin manifests found in the vault's plugin folder.
+    /// The rows are informational: painit does not load external plugins.
     fn render_obsidian_plugin_manifests(&self) -> AnyElement {
         let theme = self.theme;
         let manifests = self.session.obsidian_plugins();

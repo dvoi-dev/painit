@@ -1,8 +1,7 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The names a pasted or dropped attachment is saved under, before the
 //! attachment folder numbers a taken one.
 //!
-//! Observed in Obsidian 1.14.4 and later:
+//! Observed behavior:
 //!
 //! - An image on the system clipboard is always saved as a PNG named
 //!   `Pasted image ` plus the paste's **local** time as fourteen digits,
@@ -70,7 +69,7 @@ pub fn split_name(name: &str) -> (String, String) {
 /// Returns the vault-relative folder attachments are saved in for the
 /// configured `attachmentFolderPath` and the note receiving them.
 ///
-/// Obsidian's three forms are accepted: an empty value or `/` is the vault
+/// Three forms are accepted: an empty value or `/` is the vault
 /// root, a value starting with `./` is resolved next to the current note (and
 /// `./` alone is the note's own folder), and any other value is a vault-relative
 /// folder. Paths that would escape the vault are treated as the vault root.

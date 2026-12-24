@@ -103,7 +103,7 @@ pub struct WikiLink {
     /// Spans on the first line include the three-byte UTF-8 BOM when the note
     /// starts with one, so they can be applied directly to the raw content.
     pub span: LinkSpan,
-    /// Whether the link used Obsidian embed syntax (`![[...]]`).
+    /// Whether the link uses embed syntax (`![[...]]`).
     pub embed: bool,
 }
 
@@ -159,7 +159,7 @@ pub struct WikilinkParts {
 ///
 /// The first `|` ends the target, and the first `#` starts the subpath. A
 /// subpath beginning with `^` is a block reference; anything else is a
-/// `#`-separated heading path, matching Obsidian's link resolution.
+/// `#`-separated heading path.
 #[must_use]
 pub fn parse_wikilink_body(body: &str) -> WikilinkParts {
     let (raw_target, alias) = body
@@ -191,7 +191,7 @@ pub fn parse_wikilink_body(body: &str) -> WikilinkParts {
     }
 }
 
-/// Obsidian callout kinds, with aliases folded onto the canonical kind.
+/// Callout kinds, with aliases folded onto the canonical kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CalloutType {
     /// Default `note` callout.
@@ -246,7 +246,7 @@ impl CalloutType {
 
 /// Maps a written callout type and its aliases to a canonical kind.
 ///
-/// Unknown types fall back to [`CalloutType::Note`], as Obsidian does.
+/// Unknown types fall back to [`CalloutType::Note`].
 #[must_use]
 pub fn canonical_callout_type(name: &str) -> CalloutType {
     match name.to_ascii_lowercase().as_str() {
@@ -266,7 +266,7 @@ pub fn canonical_callout_type(name: &str) -> CalloutType {
     }
 }
 
-/// The title Obsidian shows for a header that carries none.
+/// The default title shown for a callout header that carries none.
 ///
 /// Each `-` becomes a space, the result is lowercased except for its first
 /// character, and underscores are left untouched: `bad-type-two` becomes
@@ -314,7 +314,7 @@ pub struct Callout {
 }
 
 impl Callout {
-    /// Returns the explicit title, or Obsidian's derived default title.
+    /// Returns the explicit title, or the derived default title.
     #[must_use]
     pub fn display_title(&self) -> Cow<'_, str> {
         if self.title.is_empty() {
@@ -325,7 +325,7 @@ impl Callout {
     }
 }
 
-/// One of Obsidian's six highlight colours, written as a leading emoji.
+/// One of the six highlight colours, written as a leading emoji.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HighlightColor {
     /// `🔴`

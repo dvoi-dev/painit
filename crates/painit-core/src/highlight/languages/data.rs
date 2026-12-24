@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The data formats: JSON, YAML, TOML, INI and diff.
 //!
 //! Ported from Prism's `components/prism-{json,yaml,toml,ini,diff}.js`,

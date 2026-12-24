@@ -1,16 +1,15 @@
 //! The window zoom: Chromium's page zoom done the way Chromium does it,
 //! as a device pixel ratio.
 //!
-//! Obsidian's `window:zoom-in`, `window:zoom-out` and `window:reset-zoom`
+//! The `window:zoom-in`, `window:zoom-out` and `window:reset-zoom` commands
 //! move the vault window's zoom level by 0.5 between −2.5 and +3, the
 //! factor being 1.2^level, and the window then reports
-//! `devicePixelRatio` = display scale × factor (see
-//! [[Specification#Window zoom]]). Scoria paints in logical pixels, some
-//! two thousand literals of them, and gpui keeps a window's scale factor
-//! to itself, so the zoom is applied one layer down: [`ZoomPlatform`]
-//! wraps the platform gpui is started on, and every window it opens is a
-//! [`ZoomWindow`] that reports the display's scale times the factor and a
-//! content size divided by it, and divides each pointer position by it on
+//! `devicePixelRatio` = display scale × factor. Painit paints in logical
+//! pixels, some two thousand literals of them, and gpui keeps a window's
+//! scale factor to itself, so the zoom is applied one layer down:
+//! [`ZoomPlatform`] wraps the platform gpui is started on, and every window it
+//! opens is a [`ZoomWindow`] that reports the display's scale times the factor
+//! and a content size divided by it, and divides each pointer position by it on
 //! the way in. gpui then lays out a smaller logical window and rasterizes
 //! everything, text included, at the larger scale: the whole window zooms,
 //! crisp, with no element knowing. A zoom change is
@@ -70,8 +69,8 @@ pub(crate) fn factor(level: f32) -> f32 {
 }
 
 /// The level one press of Zoom in (`+1`) or Zoom out (`-1`) leaves, from
-/// `level`: a half step, held inside the limits, the way Obsidian's
-/// twentieth press past a limit changed nothing.
+/// `level`: a half step, held inside the limits, the way a twentieth press
+/// past a limit changes nothing.
 pub(crate) fn stepped(level: f32, direction: i32) -> f32 {
     let step = match direction.signum() {
         1 => STEP,
@@ -804,7 +803,7 @@ impl PlatformWindow for ZoomWindow {
         mut callback: Box<dyn FnMut(Point<Pixels>) -> Option<gpui::NativeViewId>>,
     ) {
         // Taken to be a pointer position in the desktop's logical pixels,
-        // like an input event's, so divided the same way. Scoria embeds no
+        // like an input event's, so divided the same way. painit embeds no
         // native view, so nothing calls this yet.
         let state = self.state.clone();
         self.inner
@@ -946,7 +945,7 @@ impl PlatformWindow for ZoomWindow {
     // `set_exclusive_edge` (Linux, and only under gpui's own `wayland`
     // feature, which this crate cannot test for) is left at the trait's
     // default, which does nothing: a layer-shell window opened through the
-    // wrapper would not get its edge. Scoria opens none.
+    // wrapper would not get its edge. painit opens none.
     fn set_input_region(&self, region: Option<&[Bounds<Pixels>]>) {
         let f = self.factor();
         let grown: Option<Vec<Bounds<Pixels>>> =

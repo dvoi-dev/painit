@@ -748,7 +748,7 @@ impl bindings::painit::plugin::host::Host for PluginState {
     }
 }
 
-/// Resolves an Obsidian-style link against the vault's note paths.
+/// Resolves a wiki-style link against the vault's note paths.
 fn resolve_plugin_link(paths: &[String], link: &str, source: &str) -> Option<String> {
     let link = link.split('|').next().unwrap_or(link);
     let link = link.split('#').next().unwrap_or(link).trim();

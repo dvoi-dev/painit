@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 #![allow(
     clippy::field_reassign_with_default,
     clippy::float_cmp,

@@ -1,8 +1,7 @@
 //! Undo and redo of a Bases table's cell edits: a paste, a Delete, a typed
 //! cell, a checkbox, or a group drag.
 //!
-//! Adapted from Scoria's `scoria::bases::undo` (MIT, (c) 2026 ragtux). The
-//! table keeps its own history apart from any note's: one step per action
+//! The table keeps its own history apart from any note's: one step per action
 //! however many notes it wrote, with the step's selection put back with it,
 //! and a new action dropping the redo side.
 //!
@@ -104,8 +103,8 @@ pub fn revert(on_disk: &str, from: &str, to: &str) -> Option<String> {
     (out != on_disk).then_some(out)
 }
 
-/// The frontmatter as keys and values in file order: what Obsidian compares
-/// before it takes a step back. No block is no values.
+/// The frontmatter as keys and values in file order, compared before a step
+/// is taken back. No block is no values.
 fn values(text: &str) -> Vec<(String, Value)> {
     note_properties(text)
         .map(|properties| {

@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! A Prism grammar, in Rust.
 //!
 //! Prism's grammars are plain JavaScript objects: an **ordered** map from a

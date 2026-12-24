@@ -1,19 +1,16 @@
 //! The token registry: every value the shell paints from, keyed by the CSS
-//! custom property Obsidian paints the same surface from.
+//! custom property the same surface is painted from.
 //!
-//! The names are Obsidian's (Scoria's `docs/scoria/Theming.md`, "The registry: use
-//! Obsidian's variable names"): a community theme's `--nav-item-color` lands
-//! on [`Tokens::nav_item_color`] by a dictionary lookup, and the default
-//! values in `defaults.rs` are the declarations the app's own stylesheet was
-//! observed to carry, chains included, so a theme that overrides
-//! `--color-base-70` moves `--text-muted` and everything downstream the way
-//! it does in Obsidian.
+//! The names match the CSS variable names a theme uses: a community theme's
+//! `--nav-item-color` lands on [`Tokens::nav_item_color`] by a dictionary
+//! lookup, and the default values in `defaults.rs` are the declarations the
+//! app's own stylesheet was observed to carry, chains included, so a theme
+//! that overrides `--color-base-70` moves `--text-muted` and everything
+//! downstream with it.
 //!
-//! Which surface reads which token was probed, not guessed:
-//! `tools/obsidian-probe/theme-registry.mjs` records, per surface element,
-//! the cascade-winning declaration of each painted property
-//! (`results/2026-11-02-theme-registry.json`), and the table in the
-//! Specification ("Observed theme tokens") is the condensed record.
+//! Which surface reads which token was probed, not guessed: per surface
+//! element, the cascade-winning declaration of each painted property is
+//! recorded in the observed theme tokens table.
 
 use gpui::Hsla;
 
@@ -178,9 +175,9 @@ macro_rules! tokens {
     };
 }
 
-// Grouped as Obsidian's CSS variable reference groups them; a comment names
-// the surfaces the probe saw read the token where that is not obvious from
-// the name.
+// Grouped as a CSS variable reference groups them; a comment names the
+// surfaces the probe saw read the token where that is not obvious from the
+// name.
 tokens! {
     // ---- Colors: base palette --------------------------------------------
     Color color_base_00 = "--color-base-00";

@@ -1,6 +1,6 @@
 //! CSS values for the theme registry: the subset of the value grammar that
-//! Obsidian's custom properties are written in, parsed once and resolved
-//! against a table of other properties.
+//! custom properties are written in, parsed once and resolved against a
+//! table of other properties.
 //!
 //! A theme is a table of `--name: value` declarations, and a value is a
 //! literal (`#1c1c1c`, `13px`, `0.85`), a reference (`var(--text-muted)`, with
@@ -8,13 +8,12 @@
 //! `color-mix(in oklch, …)`), `calc()` arithmetic, a keyword (`inherit`,
 //! `transparent`, `none`), a shorthand sequence (`1px solid transparent`) or
 //! a comma list (shadow layers). Nothing here is a cascade: a selector never
-//! appears, only names and values, which is the whole reason this stays small
-//! (see Scoria's `docs/scoria/Theming.md`, "The loader").
+//! appears, only names and values, which is the whole reason this stays small.
 //!
 //! Resolution follows the CSS rules that matter for these values: a `var()`
 //! substitutes the referenced property's value (or its fallback when the
 //! property is missing); `calc()` adds like units and scales by unitless
-//! numbers; `hsl()` takes `calc()` channels, as Obsidian's accent shades do;
+//! numbers; `hsl()` takes `calc()` channels, as accent shades do;
 //! `color-mix(in oklch, C p%, transparent)` is `C` at alpha `p`, the form every
 //! wash in the default theme uses, and a mix of two opaque colours interpolates
 //! in OKLCH.
@@ -1249,9 +1248,9 @@ mod tests {
         assert_eq!(t.resolve_all().get("--a"), Some(&Value::Invalid));
     }
 
-    /// Obsidian's accent shades: `hsl()` with `calc()` channels. The dark
-    /// theme's `--text-accent` is `--color-accent-1`, which `theme.rs` has
-    /// carried as `hsla(255/360, 0.8976, 0.759)` since the first probe.
+    /// Accent shades: `hsl()` with `calc()` channels. The dark theme's
+    /// `--text-accent` is `--color-accent-1`, which `theme.rs` carries as
+    /// `hsla(255/360, 0.8976, 0.759)`.
     #[test]
     fn hsl_takes_calc_channels() {
         let t = table(&[

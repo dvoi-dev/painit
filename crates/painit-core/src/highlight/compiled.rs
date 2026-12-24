@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! A grammar with its regexes compiled, memoised per grammar.
 //!
 //! The grammars in [`crate::highlight::languages`] are pure data, because a `static`

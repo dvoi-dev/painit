@@ -1,6 +1,6 @@
 //! Catalog editor formatting commands and their `TextArea` operations.
 //!
-//! `painit_core::commands` owns the Obsidian command ids and names;
+//! `painit_core::commands` owns the command ids and names;
 //! `painit_core::text` owns the byte-level edits. This module maps the ids the
 //! desktop shell implements onto the matching editor operations so the Command
 //! Palette and hotkeys use one source of truth.
@@ -82,7 +82,7 @@ impl EditorCommand {
     }
 }
 
-/// Returns the editor command an Obsidian command id names, if implemented.
+/// Returns the editor command a command id names, if implemented.
 #[allow(
     clippy::redundant_pub_crate,
     reason = "re-exported crate-wide from the workspace view module"

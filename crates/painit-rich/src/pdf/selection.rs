@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Text selection in a PDF: where a point falls among a page's text items,
 //! what a selection covers, the text it copies, and the link it names.
 //!

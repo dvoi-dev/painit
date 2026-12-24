@@ -413,7 +413,7 @@ struct PasteSource {
 ///
 /// In multi-line Smart mode a single-line `http://` or `https://` URL pasted
 /// over a non-empty single-line selection becomes a Markdown link around that
-/// selection, matching Obsidian. All other pastes insert the clipboard text
+/// selection. All other pastes insert the clipboard text
 /// unchanged.
 #[must_use]
 pub fn paste_replacement(
@@ -1459,7 +1459,7 @@ impl TextArea {
         self.after_core_edit(changed.into(), cx);
     }
 
-    /// Runs one of Obsidian's table commands at the caret.
+    /// Runs one of the table commands at the caret.
     pub fn table_command(
         &mut self,
         command: painit_core::text::TableCommand,

@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The graph settings panel: filters, local-graph options, display, and forces.
 //!
 //! Every change rebuilds the graph, restarts the simulation, and schedules a

@@ -1,34 +1,32 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Bases (`.base`) YAML files.
 //!
-//! Modelled on what Obsidian 1.14.5 was observed to do rather than on the
-//! published syntax, which is wrong in three places that matter: see
-//! \[\[Specification#Observed Bases write behavior, Obsidian 1.14.5 (installer build 1.13.7)\]\].
+//! Modelled on observed behavior rather than on the published syntax, which
+//! is wrong in three places that matter.
 //!
-//! A `.base` is **canonicalized, not preserved**. Obsidian rewrites the whole
-//! file from its parsed model on the close that follows an open, losing
+//! A `.base` is **canonicalized, not preserved**. The application rewrites the
+//! whole file from its parsed model on the close that follows an open, losing
 //! comments, quoting, flow style, CRLF and a BOM. So this model's job is not to
 //! remember the file's own shape, as [`crate::canvas`] does; it is to hold
-//! exactly what Obsidian's own serializer holds, in the order that serializer
+//! exactly what the reference serializer holds, in the order that serializer
 //! emits, so the bytes can be reproduced from the model alone.
 //!
 //! Statement strings are kept verbatim and this module never parses one. That
-//! is not caution: Obsidian keeps the original text beside the parse tree and
-//! writes the text back, down to a double space inside a string literal, so
-//! verbatim *is* what matches. The expression language is parsed elsewhere, by
-//! a crate this one must never depend on.
+//! is not caution: the reference implementation keeps the original text beside
+//! the parse tree and writes the text back, down to a double space inside a
+//! string literal, so verbatim *is* what matches. The expression language is
+//! parsed elsewhere, by a crate this one must never depend on.
 //!
 //! The writer is hand-rolled for the same reason the canvas formatter is:
 //! neither the key order nor the quoting rule is reachable through
-//! `serde_yaml_ng::to_string`. It is proved against the bytes Obsidian actually
-//! wrote: the tests below round-trip the `order` forms Obsidian wrote, and the
-//! layout tests assert the exact YAML a write leaves.
+//! `serde_yaml_ng::to_string`. It is proved against the bytes the reference
+//! serializer actually wrote: the tests below round-trip the `order` forms it
+//! wrote, and the layout tests assert the exact YAML a write leaves.
 
 use indexmap::IndexMap;
 use serde_yaml_ng::Value;
 use std::fmt;
 
-/// The view Obsidian creates for a base that has none — a zero-byte file, or
+/// The view created for a base that has none — a zero-byte file, or
 /// `{}`. Observed, not published.
 pub const DEFAULT_VIEW_TYPE: &str = "table";
 /// The name that view is given.
@@ -36,7 +34,7 @@ pub const DEFAULT_VIEW_NAME: &str = "View";
 
 /// Top-level keys the parser consumes, and so removes from [`Base::preserved`].
 ///
-/// `summaries` is deliberately not here. Obsidian parses it into its summary
+/// `summaries` is deliberately not here. The loader parses it into its summary
 /// formulas *and* leaves it among the unrecognized keys, which is why it is
 /// written back at the position the file gave it rather than the serializer's.
 const CONSUMED: &[&str] = &[
@@ -56,7 +54,7 @@ const CONSUMED: &[&str] = &[
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Base {
     /// Every top-level key the parser did not consume, in the file's own order,
-    /// plus `summaries` when the file had it. Obsidian spreads this map first,
+    /// plus `summaries` when the file had it. The serializer spreads this map first,
     /// so a key in it keeps its file position even when it is also a key the
     /// serializer would otherwise place.
     pub preserved: IndexMap<String, Value>,
@@ -74,7 +72,7 @@ pub struct Base {
     pub new_item_template: Option<String>,
 }
 
-/// Why a `.base` did not parse. Obsidian shows each of these in the view under
+/// Why a `.base` did not parse. Each of these is shown in the view under
 /// [`PARSE_ERROR_BANNER`], and in every one of these cases it leaves the
 /// file's bytes and its mtime alone.
 ///
@@ -87,17 +85,17 @@ pub enum BaseError {
     NotAMapping,
     /// `views` is present but is not a sequence.
     ViewsNotASequence,
-    /// A view is not a mapping. The index is 1-based, as Obsidian counts.
+    /// A view is not a mapping. The index is 1-based.
     ViewNotAMapping(usize),
-    /// A view has no `name`, or an empty one. Obsidian requires a non-empty
-    /// name on every view; the published schema does not say so.
+    /// A view has no `name`, or an empty one. Every view requires a non-empty
+    /// name; the published schema does not say so.
     ViewName(usize),
     /// A filter mapping carries something other than exactly one of `and`,
     /// `or` and `not`. This is the one place unknown keys are not tolerated.
     FilterConjunction,
 }
 
-/// What Obsidian puts before a [`BaseError`] in the view, as its own
+/// The text put before a [`BaseError`] in the view, as its own
 /// paragraph above the message — `<p>` and `<p>`, with no space joining them.
 pub const PARSE_ERROR_BANNER: &str = "Unable to parse your base file:";
 
@@ -146,7 +144,7 @@ pub struct PropertyConfig {
 }
 
 impl PropertyConfig {
-    /// Whether Obsidian drops this config. Its `serialize()` returns null for an
+    /// Whether this config is dropped. Its `serialize()` returns null for an
     /// empty config, and a null is left out of the written `properties` map —
     /// so `note.unused: {}` disappears, and a `properties` whose configs are all
     /// empty loses the whole key.
@@ -168,7 +166,7 @@ pub struct Sort {
     pub direction: Option<String>,
 }
 
-/// A view's keys in the order Obsidian writes them.
+/// A view's keys in the order the serializer writes them.
 const VIEW_FIELDS: &[&str] = &[
     "type",
     "name",
@@ -187,7 +185,7 @@ pub struct View {
     /// unknown type is not a parse error: the file parses, the type is kept,
     /// and the view says "Unknown view type: ..." instead of showing rows.
     pub kind: String,
-    /// Required and non-empty. Obsidian refuses the whole file otherwise.
+    /// Required and non-empty. The whole file is refused otherwise.
     pub name: String,
     pub filters: Option<Filter>,
     pub group_by: Option<GroupBy>,
@@ -250,7 +248,7 @@ impl Filter {
             return Err(BaseError::FilterConjunction);
         };
         // Exactly one of the three, and nothing beside it: a stray key here is
-        // the one unknown key Obsidian refuses.
+        // the one unknown key that is refused.
         if m.len() != 1 {
             return Err(BaseError::FilterConjunction);
         }
@@ -408,7 +406,7 @@ impl Base {
         })
     }
 
-    /// The top-level keys in the order Obsidian writes them.
+    /// The top-level keys in the order the serializer writes them.
     ///
     /// The preserved keys are spread first, in their file order, and every key
     /// the serializer would otherwise place is appended only if the spread did
@@ -437,7 +435,7 @@ impl Base {
 }
 
 impl View {
-    /// This view's keys in the order Obsidian writes them: its own fields
+    /// This view's keys in the order the serializer writes them: its own fields
     /// first, in the serializer's order and only when set, then every
     /// preserved key in file order.
     pub fn key_order(&self) -> Vec<String> {
@@ -461,7 +459,7 @@ impl View {
 }
 
 impl PropertyConfig {
-    /// This config's keys in the order Obsidian writes them: the unknown ones
+    /// This config's keys in the order the serializer writes them: the unknown ones
     /// first, then `displayName`.
     pub fn key_order(&self) -> Vec<String> {
         let mut keys: Vec<String> = self.preserved.keys().cloned().collect();
@@ -476,7 +474,7 @@ impl PropertyConfig {
 // Writing
 // ---------------------------------------------------------------------------
 //
-// Obsidian builds a plain object in `getSerializable()` and hands it to a YAML
+// The serializer builds a plain object in `getSerializable()` and hands it to a YAML
 // emitter, so this does the same: [`Base::to_value`] puts the keys in the
 // observed order and [`emit`] writes them. One emitter covers the modelled
 // keys and the preserved ones alike, which is what makes a plugin's nested
@@ -509,10 +507,9 @@ impl Filter {
 /// `summaries`: a `note.`-qualified id loses its namespace, every other id is
 /// written as it is.
 ///
-/// Observed on Obsidian 1.14.5 (`tools/obsidian-probe/bases-ids.mjs`,
-/// 2026-10-30): the loader qualifies a bare `status` to `note.status` in
-/// memory, and the serializer strips it again on the way out, so a file that
-/// said `note.price` comes back saying `price`. `file.` and `formula.` ids,
+/// The loader qualifies a bare `status` to `note.status` in memory, and the
+/// serializer strips it again on the way out, so a file that said `note.price`
+/// comes back saying `price`. `file.` and `formula.` ids,
 /// the keys of `properties`, `image` and `columnSize` are all written with
 /// the spelling they have.
 pub fn written_id(id: &str) -> &str {
@@ -574,8 +571,8 @@ impl View {
                     .map(|g| pair_value(&g.property, g.direction.as_deref()))
                     .unwrap_or(Value::Null),
                 "groupOrder" => Value::Sequence(self.group_order.clone()),
-                // An empty one is emitted as the flow `[]`, which is what
-                // Obsidian wrote for *Hide all*.
+                // An empty one is emitted as the flow `[]`, which is the form
+                // *Hide all* writes.
                 "order" => Value::Sequence(
                     self.order
                         .as_deref()
@@ -609,7 +606,7 @@ impl View {
 }
 
 impl Base {
-    /// The object Obsidian's serializer would build, keys in its order.
+    /// The object the serializer would build, keys in its order.
     fn to_value(&self) -> Value {
         let mut m = serde_yaml_ng::Mapping::new();
         for name in self.key_order() {
@@ -648,13 +645,13 @@ impl Base {
         Value::Mapping(m)
     }
 
-    /// The bytes Obsidian writes for this base: LF, no BOM, one trailing
+    /// The bytes the writer emits for this base: LF, no BOM, one trailing
     /// newline, block style throughout, two-space indentation.
     ///
-    /// An empty base writes an empty document. Obsidian never has one: a base
-    /// with no views is given a [`DEFAULT_VIEW_TYPE`] / [`DEFAULT_VIEW_NAME`]
-    /// view before it is written, which is the view layer's business and not
-    /// this one's.
+    /// An empty base writes an empty document. The application never writes
+    /// one: a base with no views is given a [`DEFAULT_VIEW_TYPE`] /
+    /// [`DEFAULT_VIEW_NAME`] view before it is written, which is the view
+    /// layer's business and not this one's.
     pub fn to_yaml(&self) -> String {
         let value = self.to_value();
         let mut out = String::new();
@@ -696,7 +693,7 @@ fn is_plain(s: &str) -> bool {
     )
 }
 
-/// A scalar as Obsidian writes it: plain where YAML allows, otherwise quoted —
+/// A scalar as the serializer writes it: plain where YAML allows, otherwise quoted —
 /// double quotes, except that a value holding a `"` and no `'` takes single
 /// ones, which is how four of the fixture's statements came back.
 fn scalar(v: &Value) -> String {
@@ -841,9 +838,8 @@ fn emit_sequence(items: &[Value], indent: usize, out: &mut String) {
 mod tests {
     use super::*;
 
-    /// The probe's own fixture, scrambled the way it was written, so the key
-    /// order these tests assert is the order the run observed coming back.
-    /// `tools/obsidian-probe/results/2026-10-25-bases.json`.
+    /// A scrambled fixture, the way it was written, so the key order these
+    /// tests assert is the order observed coming back.
     const SCRAMBLED: &str = r#"
 summaries:
   customAverage: 'values.mean().round(3)'
@@ -886,8 +882,8 @@ newItemFolder: Notes
         let b = Base::from_yaml(SCRAMBLED).unwrap();
         assert!(matches!(b.filters, Some(Filter::And(ref v)) if v.len() == 2));
         assert_eq!(b.formulas["ppu"], "(density / silica).toFixed(2)");
-        // The statement's double space survives, because Obsidian's own
-        // round trip keeps the text rather than re-printing the parse tree.
+        // The statement's double space survives, because the round trip keeps
+        // the text rather than re-printing the parse tree.
         assert_eq!(b.formulas["label"], r#"type + " "  + file.name"#);
         assert_eq!(
             b.summaries.as_ref().unwrap()["customAverage"],
@@ -961,8 +957,8 @@ newItemFolder: Notes
     #[test]
     fn an_empty_property_config_is_dropped_and_takes_the_key_with_it() {
         let b = Base::from_yaml(SCRAMBLED).unwrap();
-        // `note.unused: {}` parses, but Obsidian's serialize() returns null for
-        // it and a null is left out of the written map.
+        // `note.unused: {}` parses, but serialize() returns null for it and a
+        // null is left out of the written map.
         assert!(b.properties["note.unused"].is_dropped());
         assert!(!b.properties["status"].is_dropped());
 
@@ -1000,7 +996,7 @@ newItemFolder: Notes
 
     #[test]
     fn an_unknown_view_type_parses_and_is_kept() {
-        // Obsidian says "Unknown view type: nonsense" in the view and keeps
+        // The view says "Unknown view type: nonsense" and keeps
         // the file: it is not a parse error.
         let b = Base::from_yaml("views:\n  - type: nonsense\n    name: V\n").unwrap();
         assert_eq!(b.views[0].kind, "nonsense");

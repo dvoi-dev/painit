@@ -1,10 +1,7 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! Column summaries: the options Obsidian offers a column and what each one
+//! Column summaries: the options a column offers and what each one
 //! computes over the column's values.
 //!
-//! **Observed** (`tools/obsidian-probe/results/2026-11-01-bases-ui.json`,
-//! `s08` `submenus`/`summaryMenus`, `s18` `footer`/`footerMenu`, `s24`
-//! `formulaHeaderSub`): the Summarize page lists, **alphabetically without
+//! **Observed**: the Summarize page lists, **alphabetically without
 //! regard to case**, the built-in summaries that apply to the column's values
 //! together with the base's own `summaries` formulas, each with its value
 //! computed over the column. A number column (and a formula that yields
@@ -111,7 +108,7 @@ pub struct SummaryOption {
 }
 
 /// The options a column of `class` offers, with the base's `custom`
-/// summaries among them, in Obsidian's case-insensitive alphabetical order.
+/// summaries among them, in case-insensitive alphabetical order.
 pub fn options(class: ValueClass, custom: &[String]) -> Vec<SummaryOption> {
     let mut out: Vec<SummaryOption> = BUILTIN
         .iter()

@@ -1,8 +1,7 @@
 //! Auto-pairing of brackets, quotes and Markdown markers while typing.
 //!
-//! The rules are the ones observed in Obsidian and recorded by Scoria's
-//! probes: a bracket closes when the character ahead is whitespace, the end of
-//! the line or a closing bracket; a quote or Markdown marker needs that and
+//! The rules: a bracket closes when the character ahead is whitespace, the end
+//! of the line or a closing bracket; a quote or Markdown marker needs that and
 //! whitespace or the start of the text behind. No context suppresses pairing.
 //! Stepping over a closer is provenance-tracked: only a closer the editor
 //! itself planted is skipped, which is the buffer's bookkeeping rather than
@@ -12,7 +11,7 @@ use std::ops::Range;
 
 use crate::text::buffer::prev_grapheme_boundary;
 
-/// Obsidian's two `app.json` auto-pair toggles. Both default to enabled.
+/// The two `app.json` auto-pair toggles. Both default to enabled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pairing {
     /// `autoPairBrackets`: `(`, `[`, `{`, `"` and `'`.

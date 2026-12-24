@@ -8,7 +8,7 @@ pub(super) struct FolderTreeNode {
     pub(super) files: Vec<FileTreeLeaf>,
 }
 
-/// The six file-explorer sort orders, matching Obsidian's File explorer menu.
+/// The six file-explorer sort orders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum FileSortOrder {
     /// File name, A to Z.

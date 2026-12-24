@@ -1,10 +1,9 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! painit's per-vault settings in the `.painit` directory and the JSON Canvas format.
 //!
-//! Settings live in `.painit/`, never in `.obsidian/`. The file formats
-//! (`app.json`, `hotkeys.json`, ...) follow Obsidian's shapes so values map
-//! one-to-one. Obsidian writes every configuration file sparsely: a key appears only once
-//! its value differs from the default, so every typed field here is optional
+//! Settings live in `.painit/`, never in another app's hidden directory.
+//! The file formats (`app.json`, `hotkeys.json`, ...) keep the usual JSON
+//! shapes so values map one-to-one. Configuration files are sparse: a key appears
+//! only once its value differs from the default, so every typed field here is optional
 //! and unknown keys are kept in an `extra` map. Reading and writing stay pure:
 //! this module parses text, merges values, and renders JSON, while
 //! `painit-platform` owns the files. That keeps the formats testable headlessly
@@ -59,7 +58,7 @@ pub use types::{PROPERTY_TYPES, TypesConfig};
 pub use workspace::{BacklinkConfig, PaneState, WorkspaceConfig};
 
 /// Name of the per-vault settings directory. painit keeps its own settings
-/// separate from Obsidian's `.obsidian` directory.
+/// separate from other tools' configuration directories.
 pub const DEFAULT_CONFIG_DIR: &str = ".painit";
 
 /// File name of `app.json` inside the configuration directory.
@@ -111,13 +110,13 @@ pub const COMMAND_PALETTE_FILE: &str = "command-palette.json";
 pub const SWITCHER_FILE: &str = "switcher.json";
 
 /// File name of `types.json` inside the configuration directory: property
-/// names mapped to Obsidian property types.
+/// names mapped to property types.
 pub const TYPES_FILE: &str = "types.json";
 
 /// Extension of a JSON Canvas file, without the leading dot.
 pub const CANVAS_EXTENSION: &str = "canvas";
 
-/// Errors raised while reading or writing Obsidian configuration documents.
+/// Errors raised while reading or writing configuration documents.
 #[derive(Debug, Error)]
 pub enum ConfigError {
     /// The document is not valid JSON, or a value could not be rendered.
@@ -134,7 +133,7 @@ pub enum ConfigError {
 
 /// Reads one configuration document from text.
 ///
-/// Obsidian treats every configuration file as optional, so callers use
+/// Every configuration file is optional, so callers use
 /// [`parse_config_or_default`] when a missing file means "all defaults".
 ///
 /// # Errors
@@ -156,7 +155,7 @@ pub fn parse_config_or_default<T: DeserializeOwned + Default>(
     text.map_or_else(|| Ok(T::default()), parse_config)
 }
 
-/// Renders a configuration value the way Obsidian writes these files: two-space
+/// Renders a configuration value the way these files are written: two-space
 /// indentation and no trailing newline.
 ///
 /// # Errors
@@ -175,7 +174,7 @@ pub fn render_config<T: Serialize>(value: &T) -> Result<String, ConfigError> {
 /// keeps the old node and its position; a key it changed takes the new value in
 /// the old key's place; a key only `fresh` has is appended. A key only `old` has
 /// stays: either the type does not model it, or it skips serializing it when
-/// empty, and neither is a reason to drop what Obsidian wrote.
+/// empty, and neither is a reason to drop what the file had.
 #[must_use]
 pub fn merge_config(old: Value, fresh: Value) -> Value {
     match (old, fresh) {
@@ -206,7 +205,7 @@ pub fn merge_config(old: Value, fresh: Value) -> Value {
 /// Whether a configuration value means what the file already says.
 ///
 /// Numbers compare at `f32`, the narrowest width a configuration field uses: it
-/// makes Obsidian's `1` equal to serde's `1.0`, and a `centerStrength` read into
+/// makes a file's `1` equal to serde's `1.0`, and a `centerStrength` read into
 /// an `f32` and written back equal to the `f64` digits the file carries. The
 /// comparison only decides whether to keep the file's bytes, so a value that
 /// differs beyond `f32` is written out rather than lost.
@@ -232,7 +231,7 @@ fn same_config_value(old: &Value, new: &Value) -> bool {
     }
 }
 
-/// Narrows a configuration number to the width Obsidian's fields use.
+/// Narrows a configuration number to the width configuration fields use.
 #[allow(
     clippy::cast_possible_truncation,
     reason = "the f32 comparison only decides whether to keep the file's bytes"

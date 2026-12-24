@@ -51,7 +51,7 @@ pub enum VaultError {
         /// Static explanation of the violated invariant.
         reason: &'static str,
     },
-    /// A file or folder name violated Obsidian's naming rules.
+    /// A file or folder name violated the naming rules.
     #[error("invalid name `{name}`: {reason}")]
     InvalidFileName {
         /// The rejected file or folder name or path.

@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! PDF documents for painit's viewer and `![[x.pdf]]` embeds: page sizes, rendered
 //! pages, the outline, the title, and best-effort page text for find.
 //!

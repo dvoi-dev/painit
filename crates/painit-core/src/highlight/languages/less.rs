@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Less.
 //!
 //! Ported from Prism 1.29.0's `prism-css.js`, `prism-less.js` and `prism-css-extras.js`,

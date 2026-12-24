@@ -1,6 +1,6 @@
-//! End-to-end Obsidian-compatibility tests over the fixture vault.
+//! End-to-end compatibility tests over the fixture vault.
 //!
-//! The vault under `tests/fixtures/vault-obsidian-compat` is copied into a
+//! The fixture vault is copied into a
 //! temporary directory before anything writes, so the tracked fixtures stay
 //! byte-stable. Each test exercises a cross-crate flow rather than a pure
 //! function already covered by crate-local unit tests:

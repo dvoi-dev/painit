@@ -1,13 +1,10 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! A page's text as positioned items, numbered the way a `#selection=` link
 //! counts them.
 //!
-//! Obsidian's PDF view is pdf.js, and the `selection=a,b,c,d` of a link it
-//! copies is "item `a`, character `b`" to "item `c`, character `d`" in
-//! pdf.js's `getTextContent()` items, marked content left out
-//! (`tools/obsidian-probe/results/2026-11-15-pdf-selection.json`, steps s01
-//! and s02). So the items here are cut where pdf.js cuts them, as observed on
-//! the probe's two files (`tests/fixtures/probe-items.json`):
+//! The `selection=a,b,c,d` of a copied link is "item `a`, character `b`" to
+//! "item `c`, character `d`" in pdf.js's `getTextContent()` items, marked
+//! content left out. So the items here are cut where pdf.js cuts them, as
+//! checked against the two probe files (`tests/fixtures/probe-items.json`):
 //!
 //! - glyphs of one font at one size on one line run together, one text-show
 //!   operator or several (`(Hello) Tj ( world) Tj` is the one item

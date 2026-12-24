@@ -1,15 +1,14 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! `core-plugins.json`: which core plugins are enabled.
 //!
-//! Current Obsidian builds write a map of plugin id to enabled; older builds
+//! Current builds write a map of plugin id to enabled; older builds
 //! wrote an array of enabled ids. Both are accepted. The map keeps the file's
-//! order, because Obsidian writes plugins in its own registration order rather
+//! order, because plugins are written in registration order rather
 //! than alphabetically.
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-/// `core-plugins.json`, in either shape Obsidian has written.
+/// `core-plugins.json`, in either shape found on disk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum CorePlugins {
@@ -46,7 +45,7 @@ impl CorePlugins {
     }
 }
 
-/// A core plugin as Obsidian's Core plugins tab lists it, and whether a fresh
+/// A core plugin as the Core plugins tab lists it, and whether a fresh
 /// vault has it on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CorePlugin {
@@ -60,7 +59,7 @@ pub struct CorePlugin {
     pub default_on: bool,
 }
 
-/// The core plugins in the order Obsidian's Core plugins tab shows them.
+/// The core plugins in the order the Core plugins tab shows them.
 pub const CORE_PLUGINS: &[CorePlugin] = &[
     CorePlugin {
         id: "audio-recorder",

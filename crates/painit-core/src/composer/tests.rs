@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 #![allow(
     clippy::indexing_slicing,
     reason = "tests use fixed fixtures and compare exact probe bytes"

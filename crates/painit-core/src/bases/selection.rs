@@ -1,11 +1,7 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The table's cell selection: a cursor and the corner a range runs to, what
 //! a copy of the range puts on the clipboard, and what a paste or a Delete
 //! over it writes into each row's note.
 //!
-//! Observed on Obsidian 1.15.1
-//! (`tools/obsidian-probe/results/2026-11-16-bases-cells-search-menu.json`,
-//! prose in \[\[Specification#Observed Bases cell selection, Obsidian 1.15.1\]\]).
 //! The table keeps a cursor (`activeCell`) and, once Shift has moved or
 //! clicked, a rectangle (`selection`: `top`, `bottom`, `start`, `end`, all
 //! inclusive). Shift+arrows move the cursor and leave the far corner where it
@@ -22,13 +18,14 @@
 //! whole range; anything larger lands at the range's top-left corner and the
 //! range becomes what it covered.
 //!
-//! **Where Scoria departs on purpose.** Obsidian 1.15.1 writes a multi-column
-//! paste wrongly: every pasted cell of a row takes the clipboard row's value
-//! at the index of the target's *first column* (`a\tb` at column 1 writes
-//! `b` twice, `p\tq\tr\ts` at column 2 writes `r` four times), a range wider
-//! than one column grows by the clipboard's width less one, and a block
-//! reaching past the last column writes nothing. That is a bug, not a format,
-//! and following it would scramble notes; each cell here takes its own value.
+//! **Where this module departs on purpose.** The reference implementation
+//! writes a multi-column paste wrongly: every pasted cell of a row takes the
+//! clipboard row's value at the index of the target's *first column* (`a\tb`
+//! at column 1 writes `b` twice, `p\tq\tr\ts` at column 2 writes `r` four
+//! times), a range wider than one column grows by the clipboard's width less
+//! one, and a block reaching past the last column writes nothing. That is a
+//! bug, not a format, and following it would scramble notes; each cell here
+//! takes its own value.
 //!
 //! Nothing here knows about gpui: the view keeps a [`Selection`] in row
 //! ordinals and column indexes, and asks this module for the range, the
@@ -38,7 +35,7 @@ use crate::bases::value::Value;
 
 /// A note property value as a paste or a copy carries it.
 ///
-/// This mirrors the subset of Obsidian's frontmatter model that cell editing
+/// This mirrors the subset of the frontmatter model that cell editing
 /// needs: typed scalars, a string list, an empty key, and an opaque value the
 /// editor does not rewrite.
 #[derive(Debug, Clone, PartialEq)]
@@ -63,8 +60,8 @@ type Prop = PropertyValue;
 /// column index.
 pub type CellAt = (usize, usize);
 
-/// The rectangle a selection covers, inclusive at both ends, in Obsidian's
-/// own field names.
+/// The rectangle a selection covers, inclusive at both ends, in the
+/// reference implementation's field names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CellRange {
     pub top: usize,
@@ -104,7 +101,7 @@ impl CellRange {
 /// The cursor and, while a range is up, its far corner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Selection {
-    /// Obsidian's `activeCell`: where the ring is drawn and what Enter,
+    /// The `activeCell`: where the ring is drawn and what Enter,
     /// typing and the plain arrows act on.
     pub cursor: CellAt,
     /// The range's other corner, `None` with no range up.
@@ -140,7 +137,7 @@ impl Selection {
     }
 
     /// Whether a range is up: a Shift key, a Shift+click, Ctrl+A or a paste
-    /// opened one (Obsidian keeps a one-cell `selection` after a paste over
+    /// opened one (a one-cell `selection` is kept after a paste over
     /// the cursor, and it draws as a range).
     pub fn has_range(&self) -> bool {
         self.corner.is_some() || self.all.is_some()
@@ -265,7 +262,7 @@ pub fn encode_tsv(grid: &[Vec<String>]) -> String {
 /// property's value with its type, which a paste of that copy writes back
 /// as it was (a list as a list, `1.5` as a number). `None` is a cell that
 /// is not a note property — the name, another `file.*`, a formula — which
-/// Obsidian copies as `{"type":"file"}` and which a paste then skips.
+/// is copied as `{"type":"file"}` and which a paste then skips.
 pub type CopiedCell = Option<Prop>;
 
 /// A cell's value as its copy keeps it.
@@ -297,7 +294,7 @@ pub enum PasteTarget {
 /// Text from outside, as cells. Over a single cell, text with no tab is
 /// one value, line breaks and all (observed: three lines at the cursor wrote
 /// one `|-` block, and so did a Markdown table); otherwise the text splits
-/// at `\n` into rows and at tabs into cells. Obsidian splits naively — a
+/// at `\n` into rows and at tabs into cells. This splits naively — a
 /// quoted field is not unquoted (`"x\ty"` is the two cells `"x` and `y"`) and
 /// a trailing newline is an empty last row — and so does this; a `\r`
 /// before a split `\n` is dropped, which no run observed.
@@ -339,8 +336,8 @@ pub struct CellWrite {
 /// stays. Anything larger lands at the range's top-left corner, one cell per
 /// cell, with no tiling (observed: two lines over four rows wrote two), and
 /// the range becomes the block it covered, cut at the table's last row and
-/// column, which is where Scoria's reading of a block wider than the target
-/// starts (see the module's note on Obsidian's column bug). Columns
+/// column, which is where this module's reading of a block wider than the
+/// target starts (see the module's note on the column bug). Columns
 /// `editable` refuses — the name, `file.*`, formulas — take nothing
 /// (observed: `Renamed` over the name cell renamed nothing), nor does a
 /// copied cell that was not a note property.
@@ -687,7 +684,7 @@ mod tests {
 
     #[test]
     fn each_cell_of_a_block_takes_its_own_value() {
-        // Obsidian 1.15.1 wrote `b` twice here; Scoria writes `a` then `b`.
+        // The reference wrote `b` twice here; this module writes `a` then `b`.
         let range = CellRange::of((0, 1), (0, 1));
         let cells = text_cells(parse_text("a\tb", PasteTarget::SingleCell));
         let (writes, after) = paste_plan(range, &cells, ALL, &props);

@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! `.painit/bookmarks.json`, the Bookmarks core plugin's file.
 //!
 //! The file is `{"items": [...]}`, two-space indented, no trailing newline,
@@ -6,7 +5,7 @@
 //! (Unix milliseconds) and then what its type needs. An item is kept as the
 //! JSON object it was read as, so an item this crate did not touch is written
 //! back key for key, unknown keys included; only items this crate makes are
-//! laid out here, in the order Obsidian writes them.
+//! laid out here, in the order the format writes them.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
@@ -57,7 +56,7 @@ impl Bookmark {
         b.with_title(title)
     }
 
-    /// The graph with its whole option set, as Obsidian saves it: the title
+    /// The graph with its whole option set, as the format saves it: the title
     /// is always written (`Untitled Graph` when the field was left alone).
     #[must_use]
     pub fn graph(title: &str, options: Value, ctime: i64) -> Self {
@@ -180,7 +179,7 @@ impl Bookmark {
         self.kind() == "file" && self.path() == Some(path) && self.subpath().is_none()
     }
 
-    /// What the pane shows: the title when one was given, else what Obsidian
+    /// What the pane shows: the title when one was given, else what the format
     /// falls back to — `Note`, `Note#Heading`, `Note#^id`, the query, the
     /// folder path, the url.
     #[must_use]
@@ -245,7 +244,7 @@ impl Bookmarks {
         Value::Object(object)
     }
 
-    /// The bytes Obsidian writes: two-space indented, no trailing newline.
+    /// The bytes the format writes: two-space indented, no trailing newline.
     #[must_use]
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(&self.to_value())
@@ -268,7 +267,7 @@ impl Bookmarks {
     }
 
     /// Takes out the plain file bookmark of `path` that was added last
-    /// (the one Obsidian's lookup by path lands on), wherever it sits.
+    /// (the one a lookup by path lands on), wherever it sits.
     /// Returns whether one was found.
     #[must_use]
     pub fn remove_last_file(&mut self, path: &str) -> bool {
@@ -401,11 +400,10 @@ impl Bookmarks {
 
     /// Follows a rename: every `file` and `folder` item whose path is `from`,
     /// or lies inside it when `from` is a folder, takes the new path, its
-    /// subpath, title and key order untouched. What Obsidian 1.15.0 wrote
-    /// for a note renamed and moved, its heading and block bookmarks, a
-    /// folder renamed and moved with a note inside it in a group, and an
-    /// attachment (`tools/obsidian-probe/results/2026-11-07-bookmarks-rename.json`);
-    /// a delete it left alone. Returns whether anything changed.
+    /// subpath, title and key order untouched. Covers a note renamed and moved,
+    /// its heading and block bookmarks, a folder renamed and moved with a note
+    /// inside it in a group, and an attachment; a delete is left alone. Returns
+    /// whether anything changed.
     pub fn rename_path(&mut self, from: &str, to: &str) -> bool {
         fn walk(items: &mut [Bookmark], from: &str, to: &str) -> bool {
             let mut changed = false;
@@ -481,7 +479,7 @@ impl<'de> Deserialize<'de> for Bookmarks {
 mod tests {
     use super::*;
 
-    /// The file Obsidian wrote on 2026-10-20 after the probe's commands,
+    /// The file captured on 2026-10-20 after the probe's commands,
     /// key order and all.
     const OBSERVED: &str = r##"{
   "items": [
@@ -623,7 +621,7 @@ mod tests {
     }
 
     /// A title typed on the row lands after `path` on an item that had
-    /// none, which is the order Obsidian wrote for `Beta.md` renamed on its
+    /// none, which is the order written for `Beta.md` renamed on its
     /// row, and replaces a group's title where it stands.
     #[test]
     fn a_title_set_on_a_row_goes_last_or_stays_in_place() {

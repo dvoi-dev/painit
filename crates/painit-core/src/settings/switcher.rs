@@ -1,6 +1,6 @@
 //! `switcher.json`: the Quick switcher core plugin's options.
 //!
-//! The document follows Obsidian's sparse JSON shape: a missing key means the
+//! The document follows the sparse JSON shape: a missing key means the
 //! default, and unknown keys survive in the `extra` map.
 
 use serde::{Deserialize, Serialize};
@@ -40,7 +40,7 @@ impl SwitcherConfig {
     /// What a vault with no `switcher.json` starts with.
     ///
     /// A file that exists is taken as it stands: keys it lacks read as off,
-    /// including `showAttachments`, matching Obsidian's sparse file behavior.
+    /// including `showAttachments`, matching a sparse file's behavior.
     #[must_use]
     pub fn defaults() -> Self {
         Self {

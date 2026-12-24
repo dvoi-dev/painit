@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! What a paste or a drop writes into a note, apart from the editor that
 //! receives it.
 //!

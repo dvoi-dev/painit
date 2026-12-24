@@ -1,18 +1,14 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The evaluator's own rules, as against the function families: operators,
 //! coercion, null, the namespaces and the magic idents.
 //!
 //! Every case here is an observation from the CDP run of 2026-10-25
-//! (`tools/obsidian-probe/results/2026-10-25-bases-expr.json`, steps
-//! `e06-values`, `e09-globals`, `e17-case-and-namespaces`) or from the reading
-//! of it in
-//! \[\[Specification#Observed Bases expression language, Obsidian 1.14.5 (installer build 1.13.7)\]\].
+//! (steps `e06-values`, `e09-globals`, `e17-case-and-namespaces`).
 
 use crate::bases::{FileData, LinkValue, SimpleContext, Value, eval_str, matches_filter};
 use indexmap::IndexMap;
 
-/// The run's own row: `Scoria.md` at the vault root, with the frontmatter the
-/// probe seeded.
+/// The run's own row: the fixture note at the vault root, with the frontmatter
+/// the probe seeded.
 fn row() -> SimpleContext {
     let mut properties = IndexMap::new();
     properties.insert("density".into(), Value::Number(2.4));

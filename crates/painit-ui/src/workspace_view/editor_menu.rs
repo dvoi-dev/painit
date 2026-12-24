@@ -1,4 +1,4 @@
-//! Obsidian-style editor and preview right-click context menus.
+//! Editor and preview right-click context menus.
 //!
 //! The overlay state lives in [`WorkspaceView`]; this module owns the menu
 //! geometry helpers and the rendered main card, flyout submenus, and compact

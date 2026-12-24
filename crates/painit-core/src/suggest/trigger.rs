@@ -1,7 +1,6 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! What the text before the cursor asks for.
 //!
-//! Obsidian scans back from the cursor on the cursor's line only, and nothing
+//! The scan runs back from the cursor on the cursor's line only, and nothing
 //! suppresses it: a `[[` inside a code span, a fenced block, a `%%comment%%` or
 //! frontmatter all open the link suggester. That is why this is a scan over one
 //! line and not a parse.
@@ -54,7 +53,7 @@ pub struct Triggered<'a> {
 /// Returns what `line` asks for with the cursor at byte column `col`, if
 /// anything.
 ///
-/// The link suggester is tried first because Obsidian's is first in
+/// The link suggester is tried first because it is first in
 /// `editorSuggest.suggests` and the manager takes the first that fires, so
 /// `[[Alpha #` is a link query and not a tag.
 #[must_use]
@@ -167,7 +166,7 @@ mod tests {
             Some((Kind::Link, "[[Alpha|disp", "Alpha|disp"))
         );
         assert_eq!(at_end("[[al "), Some((Kind::Link, "[[al ", "al ")));
-        // Obsidian takes the last `[[` of a run.
+        // The scan takes the last `[[` of a run.
         assert_eq!(at_end("[[[al"), Some((Kind::Link, "[[al", "al")));
     }
 

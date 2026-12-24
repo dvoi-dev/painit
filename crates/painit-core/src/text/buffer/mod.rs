@@ -1,7 +1,6 @@
 //! The buffer: the text, its line index, the selections over it and the
 //! undo history.
 //!
-//! Adapted from Scoria (MIT, (c) 2026 ragtux).
 //!
 //! There is one method per thing the editor's keys do to them.
 //! The editor view owns a [`TextBuffer`] and adds the window work around it
@@ -2088,7 +2087,7 @@ impl TextBuffer {
     }
 
     /// One of the six insert-block commands at the primary caret; the
-    /// selection is ignored, as Obsidian ignores it.
+    /// selection is ignored.
     pub fn insert_block(&mut self, kind: format::BlockInsert) -> bool {
         let (edits, selection) =
             format::block_insert_plan(&self.text, &self.line_starts, self.head, kind);
@@ -2235,8 +2234,8 @@ impl TextBuffer {
         table::table_at(&self.text, self.head).is_some_and(|at| table::applies(&at, cmd))
     }
 
-    /// Runs a table command at the cursor. The whole table is rewritten, as
-    /// Obsidian rewrites it, and the cursor stays in the cell it was in.
+    /// Runs a table command at the cursor. The whole table is rewritten, and
+    /// the cursor stays in the cell it was in.
     pub fn table_command(&mut self, cmd: table::TableCommand) -> bool {
         let Some(at) = table::table_at(&self.text, self.head) else {
             return false;

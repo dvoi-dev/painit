@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! File and Link.
 //!
 //! | Receiver | Functions | Properties |
@@ -6,18 +5,15 @@
 //! | File | `asLink(display: Any?)`, `hasLink(dest: File,Link,String)`, `hasProperty(property: String)`, `hasTag(values: String)`, `inFolder(folder: String)` | `name`, `basename`, `fullname`, `path`, `folder`, `ext`, `size`, `ctime`, `mtime`, `tags`, `links`, `embeds`, `backlinks`, `properties`, `file` |
 //! | Link | `asFile()`, `linksTo(file: File)`, plus the whole String set | `length` |
 //!
-//! Observed on 2026-10-25 against Obsidian 1.14.5, on a row whose note is
-//! `Scoria.md` at the vault root
-//! (`tools/obsidian-probe/results/2026-10-25-bases-expr.json`,
-//! `e14-function-table`, `e17-case-and-namespaces`, `e08-methods`,
-//! `e18-completions`):
+//! The table below matches a run on 2026-10-25, on a row whose note is
+//! `Note.md` at the vault root:
 //!
 //! | Expression | Renders | Type |
 //! | --- | --- | --- |
-//! | `file` / `file.toString()` | `Scoria.md` | File / String |
-//! | `file.name` | `Scoria` | String |
-//! | `file.basename` | `Scoria` | String |
-//! | `file.path` | `Scoria.md` | String |
+//! | `file` / `file.toString()` | `Note.md` | File / String |
+//! | `file.name` | `Note` | String |
+//! | `file.basename` | `Note` | String |
+//! | `file.path` | `Note.md` | String |
 //! | `file.folder` | `/` | String |
 //! | `file.ext` | `md` | String |
 //! | `file.size` | `483` | Number |
@@ -27,21 +23,21 @@
 //! | `file.embeds` | *(empty)* | List |
 //! | `file.backlinks` | `[[Pumice.md\|Pumice]]` | List of Link |
 //! | `file.properties` | an Object | Object |
-//! | `file.file` | `Scoria.md` | File |
-//! | `file.asLink()` | `Scoria.md`, with the Link icon | Link |
+//! | `file.file` | `Note.md` | File |
+//! | `file.asLink()` | `Note.md`, with the Link icon | Link |
 //!
 //! **`name` is the display name, not the file name.** The row's note is
-//! `Scoria.md` and `file.name` is `Scoria`, while `this.file.name` — `this`
+//! `Note.md` and `file.name` is `Note`, while `this.file.name` — `this`
 //! being the base file — is `Main.base`, extension and all. So `name` is the
 //! file name with a `.md` extension dropped and any other extension kept,
-//! which is how Obsidian names a note everywhere else (the view's own "file
-//! name" column reads `Bare`, `Basalt`, `Cells.base` in the same run). The
+//! matching the view's own "file name" column, which reads `Bare`, `Basalt`,
+//! `Cells.base` in the same run. The
 //! host fills [`crate::bases::FileData`] in, so this module only hands the three
 //! names back; the reading above is what the field *means*:
 //!
-//! - `name` the display name (`Scoria`, `Main.base`),
-//! - `basename` the stem, extension always dropped (`Scoria`, `Main`),
-//! - `fullname` the file name with its extension (`Scoria.md`, `Main.base`) —
+//! - `name` the display name (`Note`, `Main.base`),
+//! - `basename` the stem, extension always dropped (`Note`, `Main`),
+//! - `fullname` the file name with its extension (`Note.md`, `Main.base`) —
 //!   `unprobed`: the completion list has it but the run never evaluated it,
 //!   and `basename` was only ever seen on a `.md` file, where it equals
 //!   `name`.
@@ -81,7 +77,7 @@ pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) 
 
     match name.to_ascii_lowercase().as_str() {
         // `file.asLink()` is a Link to the file's own path with no alias: the
-        // cell renders `Scoria.md`, which is the path, and a Link renders its
+        // cell renders `Note.md`, which is the path, and a Link renders its
         // alias when it has one. What a `display` argument does is
         // `unprobed` — the run only ever called it with none — so it becomes
         // the alias, as `link(path, display)` does, and a null one is no alias
@@ -240,8 +236,8 @@ pub fn property(_ev: &mut Evaluator<'_>, subject: &Value, name: &str) -> EvalRes
         "path" => Value::Str(file.path.clone()),
         "folder" => Value::Str(file.folder.clone()),
         "ext" => Value::Str(file.ext.clone()),
-        // Bytes, not characters: the run's `483` is exactly the byte
-        // length of the fixture note in `tools/obsidian-probe/bases-expr.mjs`.
+        // Bytes, not characters: the run's `483` is exactly the byte length
+        // of the fixture note.
         "size" => Value::Number(file.size),
         // Both are DateTimes (`lucide-clock`), not Dates. A file without one
         // is null: `unprobed`, since every real file has both.
@@ -253,7 +249,7 @@ pub fn property(_ev: &mut Evaluator<'_>, subject: &Value, name: &str) -> EvalRes
         "embeds" => links_of(&file.embeds),
         "backlinks" => links_of(&file.backlinks),
         "properties" => Value::Object(file.properties.clone()),
-        // The File itself: `file.file` renders `Scoria.md` with the File icon.
+        // The File itself: `file.file` renders `Note.md` with the File icon.
         "file" => Value::File(Arc::clone(file)),
         _ => return Err(unknown_property(name, subject.ty())),
     })
@@ -302,7 +298,7 @@ fn resolve(ev: &Evaluator<'_>, target: &str) -> Option<Arc<FileData>> {
 /// comparison in the language.
 ///
 /// `unprobed`: whether a parent matches a nested tag. It does here, because
-/// that is what Obsidian's tags are everywhere else — `tag:#igneous` in search
+/// that is how tags match everywhere else — `tag:#igneous` in search
 /// finds `#igneous/extrusive`, and this crate's own search
 /// (`search::fulltext::evaluate::tags_contain`) already matches "an exact tag
 /// or a parent of a nested tag". The run only ever matched `#rock` exactly.

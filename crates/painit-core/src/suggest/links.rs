@@ -1,11 +1,10 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Link paths, in the shapes `app.json` asks for.
 //!
 //! `newLinkFormat` chooses how much of a file's vault path a link writes:
 //! `shortest` whenever the basename resolves to the same file, `relative` by
 //! climbing from the source's folder, or `absolute` as the full vault path.
-//! This mirrors Obsidian's `fileToLinktext`, which is also what the note
-//! composer uses, so the two kinds of link cannot drift apart.
+//! The note composer uses the same rules, so the two kinds of link cannot drift
+//! apart.
 
 use crate::index::VaultIndex;
 use crate::note::NotePath;
@@ -23,8 +22,8 @@ pub enum LinkFormat {
 }
 
 impl LinkFormat {
-    /// Parses the config value; `None` and unknown strings are Obsidian's
-    /// default, `shortest`.
+    /// Parses the config value; `None` and unknown strings give the default,
+    /// `shortest`.
     #[must_use]
     pub fn from_config(value: Option<&str>) -> Self {
         match value {
@@ -36,7 +35,7 @@ impl LinkFormat {
 }
 
 /// Returns the file name without folder or extension (`Sub/Note.md` -> `Note`,
-/// `pic.png` -> `pic`), Obsidian's `TFile.basename`.
+/// `pic.png` -> `pic`).
 #[must_use]
 pub fn basename(path: &str) -> &str {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -85,9 +84,9 @@ fn relative_path(folder: &str, path: &str) -> String {
     out.join("/")
 }
 
-/// Returns the path part of a link to `target` written in `source`, as
-/// Obsidian's `fileToLinktext` generates it: without `.md` for notes, with the
-/// extension for everything else, in the given format.
+/// Returns the path part of a link to `target` written in `source`: without
+/// `.md` for notes, with the extension for everything else, in the given
+/// format.
 #[must_use]
 pub fn link_path(
     index: &VaultIndex,

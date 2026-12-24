@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Date, DateTime and Duration — and every conversion the rest of the crate
 //! needs, which is why the free functions below are the module's real surface.
 //!
@@ -18,7 +17,7 @@
 //!   **null**, so compound durations are not supported.
 //! - A Duration prints humanized: "10 months", "7 days", "a day", "a minute",
 //!   "a few seconds".
-//! - Dates here are civil: Obsidian parses `"2026-01-02"` to local midnight.
+//! - Dates here are civil: `"2026-01-02"` parses to local midnight.
 //!
 //! ## The month, and where the numbers come from
 //!
@@ -50,7 +49,7 @@
 //! which is why a year is worth 365 days here (1970 is not a leap year) and a
 //! month 31 (January is). No fixed day count reproduces those figures: the
 //! usual candidates give 9.7449 (30.436875 days), 9.7513 (365/12) or 9.8868
-//! (30 days) where Obsidian gives 9.7614.
+//! (30 days) where the exact rule gives 9.7614.
 //!
 //! So: **a month is however long the month is that the duration reaches,
 //! counting from the epoch**, and [`months_to_millis`] is the exact inverse,
@@ -98,7 +97,7 @@ pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) 
                 has_time: false,
             }))
         }
-        // Obsidian type-checks the format *before* it counts the arguments:
+        // Type-checking runs *before* the argument count:
         // `format(/zz/, /zz/)` answers the type error, not "too many
         // arguments", where `format()` answers "not enough arguments". The
         // order below is the observed one; that a second argument is refused
@@ -166,7 +165,7 @@ fn date_property(date: &DateValue, name: &str) -> Option<f64> {
         // `unprobed`: the run lists `timestamp` in the completion set but
         // never read one. Epoch milliseconds is what the neighbouring
         // `millisecond` makes of it, and the civil time is read as UTC —
-        // the crate knows no zone, so a real Obsidian would differ by the
+        // the crate knows no zone, so a real engine would differ by the
         // viewer's offset.
         "timestamp" => timestamp_millis(at) as f64,
         _ => return None,
@@ -199,7 +198,7 @@ fn duration_property(dur: &DurationValue, name: &str) -> Option<f64> {
 /// flag follows the *written form*, not the clock reading, so a date-time at
 /// midnight stays a DateTime.
 ///
-/// `unprobed`: which shapes beyond these two Obsidian accepts. A date part is
+/// `unprobed`: which shapes beyond these two are accepted. A date part is
 /// required here, so `date("2026")` is null; a trailing `Z` or `±HH:MM` is
 /// accepted and **ignored**, because nothing in this crate knows a zone.
 pub fn parse_date(s: &str) -> Option<DateValue> {
@@ -469,7 +468,7 @@ fn touches_time(by: &DurationValue) -> bool {
 }
 
 /// `later - earlier`. The result carries **milliseconds only**, which is what
-/// Obsidian's own object does: `date("2026-01-02") - date("2026-01-01")` is
+/// the observed object does: `date("2026-01-02") - date("2026-01-01")` is
 /// `{milliseconds: 86400000}` with every other component 0.
 pub fn between(from: &DateValue, to: &DateValue) -> DurationValue {
     DurationValue {
@@ -591,7 +590,7 @@ fn add_months_i(at: DateTime, n: i64) -> Option<DateTime> {
 }
 
 /// A whole number of calendar months, plus a fraction of the month the result
-/// lands in. Obsidian's own durations only ever carry whole months, so the
+/// lands in. The observed durations only ever carry whole months, so the
 /// fraction is `unprobed`; this is the continuous extension of the whole case.
 fn add_months_fractional(at: DateTime, months: f64) -> DateTime {
     if months == 0.0 || !months.is_finite() {

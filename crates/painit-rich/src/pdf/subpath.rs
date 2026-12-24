@@ -1,6 +1,5 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The subpath of a PDF link: `[[x.pdf#page=3&height=400]]`, and the
-//! `selection=a,b,c,d` of one Obsidian copied from a selection.
+//! `selection=a,b,c,d` of a link copied from a selection.
 
 /// A `selection=` range: from character `start_offset` of text item
 /// `start_item` to character `end_offset` of item `end_item`, on the link's

@@ -1,8 +1,7 @@
-//! What Obsidian's formatting commands write: the `**`/`*`/`==` toggles,
+//! What the formatting commands write: the `**`/`*`/`==` toggles,
 //! the heading and list prefixes, the link shapes, moving a line and
 //! deleting a paragraph.
 //!
-//! Adapted from Scoria (MIT, (c) 2026 ragtux).
 //!
 //! Pure functions over the text the way [`crate::text::lists`] and
 //! [`crate::text::plan`] are: each returns the edits in pre-edit coordinates, so
@@ -309,7 +308,7 @@ pub fn checklist_plan(
 /// first, the marker kept as written and a custom status discarded on the
 /// first press. Over a selection (blank lines ignored) a line that is not
 /// a list item pulls every line back to a bullet with it; otherwise each
-/// line advances one step. Obsidian's own output oscillates for a
+/// line advances one step. The naive rule oscillates for a
 /// selection of list lines that differ only in their checkbox; this is
 /// the converging rule instead.
 pub fn cycle_checklist_plan(
@@ -758,9 +757,8 @@ pub fn line_prefix_plan(
     let mut edits = Vec::new();
     // Numbering runs per depth: an item follows its previous sibling at its
     // depth and one with none restarts at 1, so `- a` / `- b` / `\t- c` /
-    // `- d` becomes `1.` / `2.` / `\t1.` / `3.` — the bytes Obsidian 1.15.0
-    // wrote on the gate vault's day 6 (the smart-list rule, see
-    // `lists::renumber_block`). The stack holds (indent width, last number).
+    // `- d` becomes `1.` / `2.` / `\t1.` / `3.` — the smart-list rule, see
+    // `lists::renumber_block`. The stack holds (indent width, last number).
     let mut depths: Vec<(usize, usize)> = Vec::new();
     for l in touched {
         let lt = line_text(text, line_starts, l);
@@ -952,8 +950,7 @@ pub fn link_insertion(inner: &str, kind: LinkSyntax) -> (String, usize) {
 /// text already joined to it after a space, and the selection it leaves,
 /// relative to the start of the insertion. With nothing selected the caret
 /// sits before the closing `]]`; with text selected the whole of `inner`
-/// stays selected, the caret at its end (Obsidian 1.15.0, 2026-11-09,
-/// `s05-insert-link` and `s07-insert-link-selection`).
+/// stays selected, the caret at its end.
 pub fn unique_link_insertion(inner: &str, selected: usize) -> (String, Range<usize>) {
     let end = 2 + inner.len();
     let start = if selected == 0 { end } else { 2 };
@@ -1113,7 +1110,7 @@ mod tests {
         assert_eq!(all("a\n- b\n"), "- a\n- b\n");
         assert_eq!(all("a\n- [ ] b\n"), "- a\n- b\n");
         assert_eq!(all("a\n- b\n- [ ] c\n"), "- a\n- b\n- c\n");
-        // Scoria's converging rule where Obsidian oscillates: each list
+        // The converging rule where line-by-line toggling oscillates: each list
         // line advances on its own.
         assert_eq!(all("- a\n- [ ] b\n"), "- [ ] a\n- [x] b\n");
         assert_eq!(all("- a\n\n- [x] b\n"), "- [ ] a\n\n- b\n");
@@ -1308,8 +1305,7 @@ mod tests {
             apply(text, line_prefix_plan(text, &s, 0..2, LinePrefix::Ordered)),
             "1. one\n2. two\n"
         );
-        // Per depth, as Obsidian 1.15.0 wrote on the gate vault (day 6): a
-        // nested item restarts at 1 and takes no top-level number.
+        // Per depth: a nested item restarts at 1 and takes no top-level number.
         let text = "- a\n- b\n\t- c\n- d\n";
         let s = starts(text);
         assert_eq!(
@@ -1319,10 +1315,9 @@ mod tests {
     }
 
     /// The second press over lines the first made numbered leaves bare
-    /// lines, their indentation kept, and a third numbers them again:
-    /// Obsidian 1.15.0 on `- a`, `\t- b`, `\t- c`, `- d` (probe of
-    /// 2026-11-09, `gate-leftovers` step s02). The bullets are not
-    /// remembered, so the toggle does not round-trip; undo does.
+    /// lines, their indentation kept, and a third numbers them again; for
+    /// `- a`, `\t- b`, `\t- c`, `- d` the bullets are not remembered, so the
+    /// toggle does not round-trip; undo does.
     #[test]
     fn numbered_list_second_press_leaves_bare_lines() {
         let text = "- a\n\t- b\n\t- c\n- d\n";

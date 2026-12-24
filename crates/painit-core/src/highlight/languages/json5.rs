@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! JSON5.
 //!
 //! Ported from Prism 1.29.0's `prism-json.js` and `prism-json5.js`,

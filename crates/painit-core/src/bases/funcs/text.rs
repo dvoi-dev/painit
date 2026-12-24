@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! String and RegExp.
 //!
 //! Observed set, from the completion list and the brute-force pass:
@@ -32,8 +31,8 @@
 //! does not compile is treated here as one that **matches nothing** —
 //! `matches()` is false, `replace()` returns the subject unchanged and
 //! `split()` returns the whole subject as one element — rather than raising an
-//! error text Obsidian never shows in a cell. `unprobed`, and a divergence:
-//! Obsidian would have matched.
+//! error text that is never shown in a cell. `unprobed`, and a divergence:
+//! JavaScript would have matched.
 
 use fancy_regex::{NoExpand, Regex, RegexBuilder};
 
@@ -43,8 +42,8 @@ use crate::bases::value::{RegexpValue, Type, Value};
 
 use super::{not_enough, too_many, type_error, unknown_function, want_number, want_string};
 
-/// The longest string `repeat()` will build. A memory guard with no counterpart
-/// in Obsidian, which builds the string until V8 refuses; `unprobed`.
+/// The longest string `repeat()` will build. A memory guard; without it the
+/// string builds until V8 refuses. `unprobed`.
 pub(super) const MAX_REPEAT_BYTES: usize = 1 << 20;
 
 pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) -> EvalResult {

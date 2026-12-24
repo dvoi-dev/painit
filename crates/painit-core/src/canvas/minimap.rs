@@ -1,6 +1,5 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The picture a canvas embedded in a note is drawn as: `![[Board.canvas]]`
-//! is not a live canvas in Obsidian but a scaled picture of the cards'
+//! is not a live canvas but a scaled picture of the cards'
 //! outlines and the edges between them.
 //!
 //! An embed's `viewBox` is the cards' bounding box grown by 5% of its longer

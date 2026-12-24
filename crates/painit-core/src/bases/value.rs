@@ -1,14 +1,12 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The value model.
 //!
-//! Obsidian's own values are objects `{icon, data}` whose `icon` is the type
+//! The reference values are objects `{icon, data}` whose `icon` is the type
 //! tag — `lucide-text` String, `lucide-binary` Number, `lucide-check-square`
 //! Boolean, and so on — and the names in its error messages are String,
 //! Number, Boolean, List, Date, Object, Link, File, RegExp, Duration and
-//! Formulas. Both are observed; see
-//! \[\[Specification#Observed Bases expression language, Obsidian 1.14.5 (installer build 1.13.7)\]\].
+//! Formulas. Both are observed.
 //!
-//! Dates are *civil* here: Obsidian parses `"2026-01-02"` to local midnight and
+//! Dates are *civil* here: `"2026-01-02"` parses to local midnight and
 //! prints a DateTime back in local time, so a naive date-time plus a `has_time`
 //! flag is what the observations actually pin down. Nothing in this crate knows
 //! a time zone.
@@ -20,7 +18,7 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 use jiff::civil::DateTime;
 
-/// A type tag, as Obsidian names it in an error message.
+/// A type tag, as it is named in an error message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
     Null,
@@ -41,7 +39,7 @@ pub enum Type {
 }
 
 impl Type {
-    /// The name Obsidian uses for this type in `Cannot find function "x" on
+    /// The name used for this type in `Cannot find function "x" on
     /// type T` and in `Expected X, given Y`.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -51,7 +49,7 @@ impl Type {
             Type::Boolean => "Boolean",
             Type::List => "List",
             Type::Object => "Object",
-            // Obsidian's value carries `time: true|false` on one Date class and
+            // The reference value carries `time: true|false` on one Date class and
             // names both "Date" in an error.
             Type::Date | Type::DateTime => "Date",
             Type::Duration => "Duration",
@@ -67,7 +65,7 @@ impl Type {
         }
     }
 
-    /// The `lucide-*` icon Obsidian tags a value of this type with. The view
+    /// The `lucide-*` icon a value of this type is tagged with. The view
     /// reads it; nothing in evaluation does.
     pub fn icon(self) -> &'static str {
         match self {
@@ -92,7 +90,7 @@ impl Type {
     }
 }
 
-/// A date or a date-time. `has_time` is Obsidian's own `time` flag: `today()`
+/// A date or a date-time. `has_time` is the reference `time` flag: `today()`
 /// is a Date and `now()` a DateTime, and the flag is what `date()` drops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DateValue {
@@ -100,7 +98,7 @@ pub struct DateValue {
     pub has_time: bool,
 }
 
-/// A duration, held as the components Obsidian's own object carries. Its
+/// A duration, held as the components the reference object carries. Its
 /// *properties* are fractional totals rather than these components — see
 /// `funcs::time`, which owns every conversion.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -129,8 +127,8 @@ impl LinkValue {
     }
 }
 
-/// A regular expression literal. The pattern is kept as written: Obsidian
-/// holds a live `RegExp` and its literal cannot be read back out of one.
+/// A regular expression literal. The pattern is kept as written: a live
+/// `RegExp` cannot be read back out as a literal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegexpValue {
     pub pattern: String,
@@ -165,7 +163,7 @@ pub struct FileData {
     pub size: f64,
     pub ctime: Option<DateValue>,
     pub mtime: Option<DateValue>,
-    /// With their `#`, as Obsidian carries them.
+    /// With their `#`, as carried in the model.
     pub tags: Vec<String>,
     pub links: Vec<LinkValue>,
     pub embeds: Vec<LinkValue>,
@@ -223,7 +221,7 @@ impl Value {
         }
     }
 
-    /// The `lucide-*` tag Obsidian gives this value. Almost always the
+    /// The `lucide-*` tag given to this value. Almost always the
     /// type's own, but a rendered value's tag depends on its kind:
     /// `icon("rock")` and `image("pic.png")` are both `lucide-image`.
     pub fn icon(&self) -> &'static str {
@@ -366,7 +364,7 @@ fn json_of_object(map: &IndexMap<String, Value>) -> String {
     format!("{{{}}}", parts.join(","))
 }
 
-/// Obsidian stringifies every *value* before serializing the map, so an
+/// Every *value* is stringified before serializing the map, so an
 /// Object's JSON carries no JSON types but null: `file.properties.toString()`
 /// is `{"density":"1.21","flag":"true","nums":"3, 1, 2"}` — the number, the
 /// boolean and the list all quoted.

@@ -107,7 +107,7 @@ impl WorkspaceView {
         self.copy_path_text(relative.to_owned(), "vault path", cx);
     }
 
-    /// Copies `relative` as an Obsidian URL.
+    /// Copies `relative` as a vault URL.
     pub(super) fn copy_obsidian_url(&mut self, relative: &str, cx: &mut Context<Self>) {
         let Some(vault) = self.session.vault().map(|vault| vault.name().to_owned()) else {
             self.status = "Open a vault first".to_owned();

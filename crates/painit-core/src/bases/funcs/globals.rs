@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The sixteen globals. The completion list is the whole set, and a name
 //! outside it fails with `Cannot find function "N"` — **no type suffix**,
 //! unlike a method.
@@ -90,7 +89,7 @@ pub fn call(ev: &mut Evaluator<'_>, name: &str, args: &[Expr]) -> EvalResult {
     }
 }
 
-/// A global that does not exist. Obsidian names no type here.
+/// A global that does not exist. No type is named here.
 pub fn unknown_global(name: &str) -> EvalError {
     EvalError::new(format!("Cannot find function \"{name}\""))
 }
@@ -362,8 +361,8 @@ impl Extreme {
 /// numbers". With no arguments at all both answer null.
 ///
 /// `unprobed` past `min(1, 2)` → 1, `max(1, 2)` → 2 and the empty call: what a
-/// non-number argument does is not observed, and Obsidian names no parameter
-/// to refuse, so a value with no number in it is passed over rather than
+/// non-number argument does is not observed, and no parameter is named to
+/// refuse, so a value with no number in it is passed over rather than
 /// refused. The coercion is the one the comparison operators use, so `"3"`
 /// counts as 3 the way `"3" > 2` does.
 fn min_max(ev: &mut Evaluator<'_>, args: &[Expr], extreme: Extreme) -> EvalResult {

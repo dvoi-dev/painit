@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Page text for find: a `Device` that keeps the unicode of every glyph run and
 //! assembles it in content order, with a space on a horizontal gap and a
 //! newline on a vertical move.

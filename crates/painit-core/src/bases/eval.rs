@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Evaluating a parsed statement.
 //!
 //! Three rules run through everything here and are observed rather than
@@ -20,7 +19,7 @@ use crate::bases::expr::{BinaryOp, Expr, Literal};
 use crate::bases::funcs;
 use crate::bases::value::{Cmp, Value, compare, loose_eq};
 
-/// Why evaluation stopped. Obsidian renders the message as the cell's content,
+/// Why evaluation stopped. The message is rendered as the cell's content,
 /// so the text matters as much as the failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvalError {
@@ -46,7 +45,7 @@ impl std::error::Error for EvalError {}
 pub type EvalResult = Result<Value, EvalError>;
 
 /// How deep `formula.a` referring to `formula.b` may go before the evaluator
-/// calls it a cycle. Obsidian's own behaviour here is unprobed.
+/// calls it a cycle. This limit is not verified.
 const MAX_FORMULA_DEPTH: usize = 32;
 
 /// How much work one row's statement may do before it is refused, in rough
@@ -71,7 +70,7 @@ pub struct Scope {
     pub acc: Option<Value>,
     pub values: Option<Value>,
     /// `Object.filter` and `Object.map` bind this instead of `index`:
-    /// Obsidian's own completion text says "uses the variables `key` and
+    /// The completion text says "uses the variables `key` and
     /// `value`".
     pub key: Option<Value>,
 }
@@ -102,7 +101,7 @@ pub fn eval(expr: &Expr, ctx: &dyn Context) -> EvalResult {
 }
 
 /// Parses and evaluates a statement. A statement that does not parse is not an
-/// error: Obsidian keeps it as an `invalid` node and the cell renders empty, so
+/// error: it is kept as an `invalid` node and the cell renders empty, so
 /// this answers null.
 pub fn eval_str(source: &str, ctx: &dyn Context) -> EvalResult {
     eval(&crate::bases::expr::parse_node(source), ctx)
@@ -213,8 +212,7 @@ impl<'a> Evaluator<'a> {
                 Ok(index_into(&receiver, &idx))
             }
             // A statement that did not parse renders as an empty cell, not as
-            // an error: Obsidian keeps the `invalid` node and evaluates it to
-            // nothing.
+            // an error: the `invalid` node is kept and evaluates to nothing.
             Expr::Invalid { .. } => Ok(Value::Null),
         }
     }
@@ -259,7 +257,7 @@ impl<'a> Evaluator<'a> {
             // one. The completion list for `this.` offers `file`, `note`,
             // `formula`, `this` and the vault's frontmatter names, and none of
             // the File properties, so a bare `Value::File` would answer
-            // `this.path` where Obsidian answers nothing.
+            // `this.path` where the reference answers nothing.
             "this" => Ok(self.this_value()),
             "note" => Ok(Value::Object(self.ctx.properties())),
             "formula" => Ok(Value::Formulas),

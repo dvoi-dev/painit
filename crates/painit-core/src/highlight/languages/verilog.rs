@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Verilog.
 //!
 //! Ported from Prism 1.29.0's `prism-verilog.js`. Written by

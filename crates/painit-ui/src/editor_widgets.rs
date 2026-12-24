@@ -1,16 +1,15 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux).
 //! Live Preview block widgets: Mermaid diagrams, display math, media embeds,
 //! callouts and tables drawn in place of their source when the caret is
 //! elsewhere.
 //!
-//! Scoria's editor builds a widget list for every line and shapes the source in
+//! The editor builds a widget list for every line and shapes the source in
 //! Source mode and the widgets in Live Preview. painit paints editor rows by
 //! hand, so this module supplies the other half: a source scan that finds the
-//! blocks Obsidian renders, a row layout that collapses a block to one row of
-//! the widget's height, and an element for each widget. The text area paints
-//! the rows and lets GPUI paint the widget children above them.
+//! blocks that render as widgets, a row layout that collapses a block to one
+//! row of the widget's height, and an element for each widget. The text area
+//! paints the rows and lets GPUI paint the widget children above them.
 //!
-//! The scan matches Obsidian's block widgets: ```` ```mermaid ```` and
+//! The scan matches the block widget set: ```` ```mermaid ```` and
 //! ```` ```math ```` fences, `$$…$$` display math, a lone `![[…]]` or
 //! `![…](…)` image/embed, a `> [!type]` callout, and a pipe table. A block is
 //! a widget only while the caret is outside it: the line holding the caret

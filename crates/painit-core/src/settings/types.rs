@@ -1,8 +1,8 @@
-//! `types.json`: property names mapped to Obsidian property types.
+//! `types.json`: property names mapped to property types.
 //!
-//! The document follows Obsidian's shape: a `types` object maps each property
+//! The document follows the usual shape: a `types` object maps each property
 //! name to a registered type name, and unknown top-level keys survive in
-//! `extra`. The map keeps insertion order because Obsidian writes the file
+//! `extra`. The map keeps insertion order because the file is written
 //! that way, seeded with `aliases`, `cssclasses`, and `tags` before any key
 //! the user assigns.
 
@@ -10,7 +10,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// The type names Obsidian registers and `types.json` can carry.
+/// The type names that can appear in `types.json`.
 pub const PROPERTY_TYPES: &[&str] = &[
     "text",
     "multitext",
@@ -25,7 +25,7 @@ pub const PROPERTY_TYPES: &[&str] = &[
     "property",
 ];
 
-/// `types.json`: property name to Obsidian type name.
+/// `types.json`: property name to type name.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypesConfig {
     /// Property name to type name, in the file's order.
@@ -37,8 +37,8 @@ pub struct TypesConfig {
 }
 
 impl TypesConfig {
-    /// The entries Obsidian adds to `types.json` whenever it writes the file
-    /// and finds them missing.
+    /// The entries added to `types.json` whenever the file is written without
+    /// them.
     pub const DEFAULTS: [(&'static str, &'static str); 3] = [
         ("aliases", "aliases"),
         ("cssclasses", "multitext"),
@@ -55,7 +55,7 @@ impl TypesConfig {
             .filter(|name| PROPERTY_TYPES.contains(name))
     }
 
-    /// Appends the missing built-in entries in Obsidian's order.
+    /// Appends the missing built-in entries in the default order.
     pub fn seed_defaults(&mut self) {
         for (key, kind) in Self::DEFAULTS {
             if !self.types.contains_key(key) {

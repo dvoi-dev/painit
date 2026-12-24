@@ -1,8 +1,7 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! Dates and durations, against the 2026-10-25 Obsidian 1.14.5 probe run.
+//! Dates and durations, against the 2026-10-25 probe run.
 //!
 //! Every case here is lifted from
-//! `tools/obsidian-probe/results/2026-10-25-bases-expr.json` — steps
+//! the 2026-10-25 probe run — steps
 //! `e06-values`, `e07-durations`, `e09-globals`, `e14-function-table`,
 //! `e16-reduce-and-duration` and `e18-completions`. The clock is pinned to the
 //! run's own, so nothing here races a real one.
@@ -14,7 +13,7 @@
 //!   at UTC−6 in January and UTC−5 in October, so its `now() - when` is
 //!   3600000 ms shorter than the same two civil times are apart. Where that
 //!   matters the duration is built from the recorded millisecond count
-//!   directly, which is the figure Obsidian's own value object carries.
+//!   directly, which is the figure the recorded value object carries.
 //! - Each of the eight Duration property reads in `e14` re-evaluated `now()`,
 //!   so each landed on its own millisecond. Those are recovered below and
 //!   replayed one by one; see the table in `funcs::time`.
@@ -79,8 +78,8 @@ fn context() -> SimpleContext {
     SimpleContext::new().with_file(file).with_now(probe_now())
 }
 
-/// What a cell shows: the value's own `toString()`, or the refusal Obsidian
-/// renders in its place.
+/// What a cell shows: the value's own `toString()`, or the refusal
+/// rendered in its place.
 fn show(source: &str) -> String {
     match eval_str(source, &context()) {
         Ok(value) => value.to_string(),
@@ -333,8 +332,8 @@ fn date_arithmetic_and_comparison() {
         ("stamp.minute", "4"),
         ("stamp.second", "5"),
         ("stamp.millisecond", "0"),
-        // Obsidian type-checks `format`'s parameter before it counts the
-        // arguments: `e14` recorded all three of these.
+        // Type-checking of `format`'s parameter runs before the count:
+        // `e14` recorded all three of these.
         (
             "stamp.format()",
             "Cannot call function \"format\", not enough arguments.",

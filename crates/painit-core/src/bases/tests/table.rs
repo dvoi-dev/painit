@@ -1,10 +1,7 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! The table engine against Obsidian 1.14.5's own rendered views.
+//! The table engine against the recorded rendered views.
 //!
-//! Every case marked *observed* is lifted from the CDP runs of 2026-10-25
-//! (`tools/obsidian-probe/bases.mjs` and `bases-expr.mjs`, raw results in
-//! `tools/obsidian-probe/results/2026-10-25-bases.json` and
-//! `…-bases-expr.json`): the rendered header row of `s06-column-resize`, the
+//! Every case marked *observed* is lifted from the CDP runs of 2026-10-25: the
+//! rendered header row of `s06-column-resize`, the
 //! properties panel of `s20-panels-table`, the copied TSV of
 //! `s23-header-and-results`, the registrations of `s01-registrations`, and
 //! `e10-invalid`/`e11-cells` on the expression vault.
@@ -62,7 +59,7 @@ fn base(yaml: &str) -> Base {
     Base::from_yaml(yaml).expect("the fixture parses")
 }
 
-/// The run's own fixture, as Obsidian wrote it back at the moment the table
+/// The run's own fixture, as written back at the moment the table
 /// was copied to the clipboard (`s23-header-and-results`, `limitText`).
 const FIXTURE: &str = r#"summaries:
   customAverage: values.mean().round(3)
@@ -774,8 +771,8 @@ fn a_group_order_entry_with_no_rows_is_skipped() {
     assert_eq!(keys, [Some("x")]);
 }
 
-/// A group's identity is its key's rendered string, which is how Obsidian
-/// counts distinctness elsewhere ("`[3,1,2].unique()` answers `1,2,3`"), and a
+/// A group's identity is its key's rendered string, which is how distinctness
+/// is counted elsewhere ("`[3,1,2].unique()` answers `1,2,3`"), and a
 /// `groupOrder` number names a numeric group.
 #[test]
 fn a_numeric_group_key_renders_the_way_a_cell_does() {

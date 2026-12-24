@@ -1,13 +1,10 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! The parser against Obsidian 1.14.5's own parse trees.
+//! The parser against the recorded parse trees.
 //!
-//! The CDP run captured the tree Obsidian built for every statement it was
-//! given (`tools/obsidian-probe/bases-expr.mjs`, raw run in
-//! `tools/obsidian-probe/results/2026-10-25-bases-expr.json`): patching
-//! `evaluateFormula` on the prototype hands back what `MQ.parse` produced, and
-//! a parsed statement is plain JSON. `obsidian_trees.tsv` is every one of
-//! those that parsed, rendered to a one-line shape, and `obsidian_rejects.txt`
-//! is every one Obsidian marked `invalid`.
+//! The CDP run captured the tree built for every statement it was given:
+//! patching `evaluateFormula` on the prototype hands back what `MQ.parse`
+//! produced, and a parsed statement is plain JSON. The parse-tree fixture is
+//! every one of those that parsed, rendered to a one-line shape, and the
+//! reject fixture is every one marked `invalid`.
 //!
 //! This is the ratchet: it holds the parser to a recorded tree per statement
 //! rather than to the precedence table in the specification, which is itself
@@ -52,7 +49,7 @@ fn shape(e: &Expr) -> String {
     }
 }
 
-/// `BinaryOp::as_str` has to spell the operator the way Obsidian's tree does,
+/// `BinaryOp::as_str` has to spell the operator the way the recorded tree does,
 /// or every shape below would differ for a reason that is not the parser's.
 #[test]
 fn the_operator_spellings_are_obsidians() {

@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! F#.
 //!
 //! Ported from Prism 1.29.0's `prism-clike.js`, `prism-fsharp.js` and `prism-xml-doc.js`,

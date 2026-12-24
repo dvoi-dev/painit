@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The document outline: `/Outlines` → `/First`/`/Next` chains, each item's
 //! `/Dest` or `/A` GoTo action resolved to a page index.
 

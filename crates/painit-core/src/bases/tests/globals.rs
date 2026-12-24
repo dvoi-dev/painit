@@ -1,8 +1,7 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The sixteen globals, against the observed run.
 //!
-//! Every case here is lifted from the 2026-10-25 Bases expression run on
-//! Obsidian 1.14.5 unless its row says otherwise: `e09-globals` for the values,
+//! Every case here is lifted from the 2026-10-25 Bases expression run,
+//! unless its row says otherwise: `e09-globals` for the values,
 //! `e15-globals-table` for every global's tries and every refusal,
 //! `e07-durations` for `date()` and `duration()`, `e18-completions` for the
 //! set itself.
@@ -311,8 +310,8 @@ fn link_builds_a_link() {
 }
 
 /// `e09-globals`: `file()` resolves a path against the vault. The probe's
-/// `file("Scoria.md")` answered a File tagged `lucide-file` whose string is
-/// the path.
+/// call on the fixture note answered a File tagged `lucide-file` whose string
+/// is the path.
 #[test]
 fn file_resolves_a_path() {
     renders("file(\"Scoria.md\")", "Scoria.md");
@@ -426,8 +425,8 @@ mod needs_time {
         renders("duration(\"1 week\")", "7 days");
     }
 
-    /// `e07-durations`: a compound duration is null — Obsidian supports one
-    /// unit at a time.
+    /// `e07-durations`: a compound duration is null — only one
+    /// unit at a time is supported.
     #[test]
     fn a_compound_duration_is_null() {
         renders("duration(\"1y 2M 3d\")", "null");

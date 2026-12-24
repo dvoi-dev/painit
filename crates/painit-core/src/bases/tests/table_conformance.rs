@@ -1,19 +1,15 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! What a Bases table shows, held to what Obsidian 1.14.5 was observed to do.
+//! What a Bases table shows, held to what was observed.
 //!
 //! Every test here names its evidence, and the evidence is the raw probe run
-//! rather than the reading of it: `tools/obsidian-probe/results/`
-//! `2026-10-25-bases.json` (the format and write-back run, step names `sNN-*`)
-//! and `2026-10-25-bases-expr.json` (the expression run, `eNN-*`, whose
-//! `e11-cells` step is whole cells rendered in a real table and whose
-//! `e10-invalid` step is the three places a statement can fail). Where the raw
-//! run and
-//! \[\[Specification#Observed Bases write behavior, Obsidian 1.14.5 (installer build 1.13.7)\]\]
+//! rather than the reading of it: one format and write-back run (step names
+//! `sNN-*`) and one expression run (`eNN-*`, whose `e11-cells` step is whole
+//! cells rendered in a real table and whose `e10-invalid` step is the three
+//! places a statement can fail). Where the raw run and the specification
 //! disagree the run wins, and the test says so.
 //!
 //! The fixtures are the probe's own. `BadFilter.base`, `BadFormula.base` and
-//! `Cells.base` are quoted byte for byte from `tools/obsidian-probe/
-//! bases-expr.mjs`, and the vault they ran against is [`probe_vault`]: four
+//! `Cells.base` are quoted byte for byte from the probe script, and the vault
+//! they ran against is [`probe_vault`]: four
 //! notes and the five `.base` files, which are rows of the table too. That is
 //! why the run says "9 results".
 //!
@@ -56,7 +52,7 @@ fn date(y: i16, m: i8, d: i8) -> Value {
 }
 
 /// One row's file. `file.name` is the file name with a `.md` dropped and any
-/// other extension kept — observed: `Scoria`, but `Main.base`.
+/// other extension kept — observed: the fixture note's name, but `Main.base`.
 fn file(path: &str, tags: &[&str], pairs: Vec<(&str, Value)>) -> Arc<FileData> {
     let (folder, full) = match path.rsplit_once('/') {
         Some((folder, full)) => (folder.to_string(), full.to_string()),
@@ -90,7 +86,7 @@ fn file(path: &str, tags: &[&str], pairs: Vec<(&str, Value)>) -> Arc<FileData> {
 
 /// The vault `e10-invalid` and `e11-cells` ran against, in the order the
 /// rendered table listed it: the four notes and the five `.base` files, nine
-/// rows in all ("9 results"). Seeded in `tools/obsidian-probe/bases-expr.mjs`.
+/// rows in all ("9 results"). Seeded in the probe script.
 fn probe_vault() -> Vec<Arc<FileData>> {
     let mut files: Vec<Arc<FileData>> = vec![
         file("BadFilter.base", &[], vec![]),
@@ -126,7 +122,7 @@ fn probe_vault() -> Vec<Arc<FileData>> {
     files
 }
 
-/// `Scoria.md`, the probe's one note with a property of every type. Its
+/// The fixture note, the probe's one note with a property of every type. Its
 /// frontmatter is quoted from `bases-expr.mjs`; only the properties the cell
 /// tests read are filled in.
 fn scoria_note() -> Arc<FileData> {
@@ -334,7 +330,7 @@ fn serde_json_string(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// The `Scoria.md` row of a cells base — the row `e11-cells` read.
+/// The fixture note's row of a cells base — the row `e11-cells` read.
 fn scoria_row(exprs: &[(&str, &str)]) -> Vec<crate::bases::Cell> {
     let base = cells_base(exprs);
     let table = table::build(&base, 0, &env(vec![scoria_note()]));
@@ -441,9 +437,9 @@ fn an_empty_base_file_is_one_default_table_view() {
 #[test]
 fn a_view_with_no_sort_keeps_the_order_it_was_given() {
     // e11-cells rendered its nine rows as BadFilter.base, BadFormula.base,
-    // BadSummary.base, Bare, Basalt, Cells.base, Main.base, Pumice, Scoria —
-    // the vault's own order, with no `sort` in the view at all. The engine
-    // must not invent one: whoever fills `Env::files` decides.
+    // BadSummary.base, Bare, Basalt, Cells.base, Main.base, Pumice and the
+    // fixture note — the vault's own order, with no `sort` in the view at all.
+    // The engine must not invent one: whoever fills `Env::files` decides.
     let table = table::build(
         &base("views:\n  - type: table\n    name: V\n    order:\n      - file.name\n"),
         0,
@@ -529,8 +525,8 @@ fn sort_follows_the_property_and_the_direction() {
 fn a_second_sort_entry_breaks_the_first_ones_ties() {
     // `sort` is a list, and s23-header-and-results left a real two-entry one
     // behind: `[{property: file.name, direction: DESC}, {property: status,
-    // direction: DESC}]`. Basalt and Scoria are both `todo`; `density` is
-    // what separates them.
+    // direction: DESC}]`. Basalt and the fixture note are both `todo`;
+    // `density` is what separates them.
     let rocks = vec![
         scoria_note(),
         probe_vault()[4].clone(),

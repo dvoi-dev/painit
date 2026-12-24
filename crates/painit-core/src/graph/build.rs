@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Builds graph nodes and edges from the vault index.
 //!
 //! The global graph shows every note, attachment, tag, and unresolved link its
@@ -85,8 +84,8 @@ impl Graph {
     }
 }
 
-/// The local graph's own options, which Obsidian keeps in the leaf rather
-/// than `graph.json`.
+/// The local graph's own options, kept in the leaf rather than in
+/// `graph.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalOptions {
     /// How many hops out from the center the walk goes.
@@ -485,7 +484,7 @@ fn folder_of(path: &str) -> Option<&str> {
 /// a link into it only with Incoming links on; each node keeps the depth it
 /// was first reached at.
 ///
-/// Edges keep the rule transcribed from Obsidian's behavior: with Neighbor
+/// Edges follow the same rule: with Neighbor
 /// links on, every edge between two kept nodes; with it off, only an edge
 /// between a node at depth `d` and one at depth `d + 1`, an edge the walk
 /// itself could have crossed. That hides links between two neighbors of the

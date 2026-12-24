@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! PDF cream: the full viewer tab and the inline `![[x.pdf#page=N]]` embed.
 //!
 //! Both views wrap [`painit_rich::pdf::Document`]. Parsing and rasterizing run
@@ -6,7 +5,7 @@
 //! UI thread; a page is rendered once per page/zoom pair and then scaled by
 //! GPUI. Failures become an inline error card, never a crash.
 //!
-//! The viewer follows Obsidian's PDF appearance: pages are drawn on white in
+//! The viewer follows the default PDF appearance: pages are drawn on white in
 //! the light theme and recoloured for the dark theme with
 //! [`painit_rich::pdf::Theming`], which keeps hue and saturation and turns
 //! lightness over. The outline lists the document's bookmarks.
@@ -839,7 +838,7 @@ impl PdfView {
         }
     }
 
-    /// The selected text with Obsidian's line breaks, for copying.
+    /// The selected text with its original line breaks, for copying.
     fn selected_text(&self) -> Option<String> {
         let (page, selection) = self.selection?;
         if self.items_page != Some(page) {
@@ -2381,7 +2380,7 @@ fn load_embed(
 
 /// The most entries a vault-wide bare-name lookup will inspect before giving
 /// up. An embed resolves to the exact path when one is written, so the walk is
-/// only for Obsidian-style `![[name.pdf]]` links.
+/// only for `![[name.pdf]]`-style links.
 const MAX_VAULT_SCAN: usize = 20_000;
 
 /// Resolves `name` against `root`: an exact vault-relative path first, then a

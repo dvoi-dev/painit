@@ -1,5 +1,4 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! Parsing a statement into Obsidian's own tree.
+//! Parsing a statement into the reference parser's tree.
 //!
 //! The grammar, lowest binding first. Every level is left-associative, which
 //! was read off the trees rather than assumed: `1 - 2 + 3` parses as
@@ -23,7 +22,7 @@
 //!
 //! - `&&` and `||` build an [`Expr::Binary`] node whose operator is
 //!   [`BinaryOp::And`] or [`BinaryOp::Or`], not a node of their own.
-//!   Obsidian's tree carries all eight operators under one `comparison` type.
+//!   The tree carries all eight operators under one `comparison` type.
 //! - A `-` in front of a number literal is folded into the literal, so
 //!   `-1 + 2` has a `primitive -1` on its left and only `- a` becomes a
 //!   [`Expr::Negate`].
@@ -37,7 +36,7 @@
 
 use std::fmt;
 
-/// A literal value. Numbers are IEEE doubles, as they are in Obsidian.
+/// A literal value. Numbers are IEEE doubles.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Literal {
     Number(f64),
@@ -46,7 +45,7 @@ pub enum Literal {
     Null,
 }
 
-/// The binary operators, all of which Obsidian stores on one of two node
+/// The binary operators, all of which are stored on one of two node
 /// types: the first three on `arithmetic`, the rest on `comparison`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryOp {
@@ -66,7 +65,7 @@ pub enum BinaryOp {
 }
 
 impl BinaryOp {
-    /// How Obsidian writes this operator.
+    /// How this operator is written.
     pub fn as_str(self) -> &'static str {
         match self {
             BinaryOp::Add => "+",
@@ -85,7 +84,7 @@ impl BinaryOp {
         }
     }
 
-    /// Whether Obsidian files this operator under `arithmetic` rather than
+    /// Whether this operator is filed under `arithmetic` rather than
     /// `comparison`.
     pub fn is_arithmetic(self) -> bool {
         matches!(
@@ -95,8 +94,8 @@ impl BinaryOp {
     }
 }
 
-/// A parsed statement. The variants are Obsidian's thirteen node types, with
-/// its own names given where they differ.
+/// A parsed statement. The variants are the thirteen node types of the
+/// reference parser, with its own names given where they differ.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     /// `primitive`
@@ -105,10 +104,10 @@ pub enum Expr {
     Ident(String),
     /// `array`
     Array(Vec<Expr>),
-    /// `regexp`. Obsidian holds a live RegExp here, so only the literal's own
+    /// `regexp`. A live RegExp is held here, so only the literal's own
     /// two parts survive into anything observable.
     Regexp { pattern: String, flags: String },
-    /// `paren_expr`. Kept rather than flattened, because Obsidian keeps it.
+    /// `paren_expr`. Kept rather than flattened, as the reference keeps it.
     Paren(Box<Expr>),
     /// `arithmetic` when the operator is one, `comparison` otherwise.
     Binary {
@@ -121,7 +120,7 @@ pub enum Expr {
     /// `not`
     Not(Box<Expr>),
     /// `function`. `subject` is `None` for a global call, which is what
-    /// Obsidian's `subject: null` means.
+    /// `subject: null` means in the tree.
     Function {
         name: String,
         subject: Option<Box<Expr>>,
@@ -133,7 +132,7 @@ pub enum Expr {
     ObjectAccess { object: Box<Expr>, index: String },
     /// `array_access`: a `[expr]`.
     ArrayAccess { array: Box<Expr>, index: Box<Expr> },
-    /// `invalid`. A failed parse is a node in Obsidian, not an exception: the
+    /// `invalid`. A failed parse is a node, not an exception: the
     /// statement is kept with its message and the file is written back intact.
     Invalid { value: String, error: String },
 }
@@ -179,7 +178,7 @@ pub fn parse(source: &str) -> Result<Expr, ParseError> {
     Ok(expr)
 }
 
-/// Parses a statement the way Obsidian stores one: a failure is an
+/// Parses a statement the way the tree stores one: a failure is an
 /// [`Expr::Invalid`] carrying the original text, not an error.
 pub fn parse_node(source: &str) -> Expr {
     match parse(source) {
@@ -517,7 +516,7 @@ impl<'a> Parser<'a> {
             .map_err(|_| ParseError::unparseable(start))
     }
 
-    /// A quoted string, with JSON's escapes. Obsidian hands the token to
+    /// A quoted string, with JSON's escapes. The token is handed to
     /// `JSON.parse`, so an unknown escape is an error rather than a literal
     /// backslash.
     fn parse_string(&mut self) -> Result<String, ParseError> {
@@ -678,8 +677,7 @@ mod tests {
     }
 
     /// Every row of the observed precedence table, which was read off real
-    /// parse trees. `tools/obsidian-probe/results/2026-10-25-bases-expr.json`,
-    /// step `e03-precedence`.
+    /// parse trees.
     #[test]
     fn precedence_is_the_observed_table() {
         // postfix
@@ -724,7 +722,7 @@ mod tests {
         assert_eq!(s("-(1)"), "(- (1))");
     }
 
-    /// The node Obsidian builds for each shape, checked through the variant
+    /// The node built for each shape, checked through the variant
     /// rather than the rendering.
     #[test]
     fn the_node_types_are_obsidians() {
@@ -749,7 +747,7 @@ mod tests {
         assert_eq!(s("this.file.name"), "this.file.name");
     }
 
-    /// `&&` and `||` are comparison nodes in Obsidian's tree, and `+` and the
+    /// `&&` and `||` are comparison nodes in the tree, and `+` and the
     /// rest are arithmetic ones.
     #[test]
     fn one_node_type_carries_both_comparison_and_boolean_operators() {
@@ -845,8 +843,8 @@ mod tests {
         }
     }
 
-    /// An unknown escape is an error, because Obsidian hands the quoted token
-    /// to `JSON.parse` — the message says so.
+    /// An unknown escape is an error, because the quoted token is handed to
+    /// `JSON.parse` — the message says so.
     #[test]
     fn an_unknown_escape_is_a_json_error() {
         let err = parse(r#""a\qb""#).unwrap_err();

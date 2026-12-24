@@ -16,10 +16,10 @@
 //! only what it paints. Modules keep their own result and item types; they
 //! share [`RichError`] so the UI can render every failure the same way.
 //!
-//! # Adapted from Scoria
+//! # Engine ports
 //!
-//! The engine ports follow Scoria (MIT, Copyright (c) 2026 ragtux). Each
-//! module carries the attribution header and the differences from the source.
+//! Each module documents the differences from the source engine it is ported
+//! from.
 
 #![forbid(unsafe_code)]
 

@@ -1,6 +1,6 @@
 //! `command-palette.json`: the Command palette core plugin's options.
 //!
-//! The document follows Obsidian's sparse JSON shape: a missing key means the
+//! The document follows the sparse JSON shape: a missing key means the
 //! default, and unknown keys survive in the `extra` map.
 
 use serde::{Deserialize, Serialize};

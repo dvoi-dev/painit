@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The crate over the committed fixtures: `pages.pdf` (typst, five pages, an
 //! outline, a landscape third page), `rotated.pdf` and `blank.pdf` (hand-written;
 //! see `fixtures/README.md`).

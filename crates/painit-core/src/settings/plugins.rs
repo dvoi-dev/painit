@@ -1,12 +1,11 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Core-plugin option files: Daily notes, Unique note creator, File recovery,
 //! and Workspaces.
 //!
-//! Each document follows Obsidian's sparse JSON shape: a missing key means the
+//! Each document follows the sparse JSON shape: a missing key means the
 //! default, and keys painit does not model survive in `extra`.
 //!
-//! The snapshot contents themselves are not in `file-recovery.json`; Obsidian
-//! keeps its history in `IndexedDB`. painit stores snapshots as JSON files under
+//! The snapshot contents themselves are not in `file-recovery.json`; the app
+//! keeps that history in `IndexedDB`. painit stores snapshots as JSON files under
 //! `<vault>/.painit/recovery/` instead, while this module models only the
 //! plugin's two options.
 
@@ -52,7 +51,7 @@ pub struct DailyNotesConfig {
 }
 
 impl DailyNotesConfig {
-    /// The configured format, or Obsidian's default when empty or absent.
+    /// The configured format, or the default when empty or absent.
     #[must_use]
     pub fn format(&self) -> &str {
         self.format
@@ -92,7 +91,7 @@ pub struct ZkPrefixerConfig {
 }
 
 impl ZkPrefixerConfig {
-    /// The configured format, or Obsidian's default when empty or absent.
+    /// The configured format, or the default when empty or absent.
     #[must_use]
     pub fn format(&self) -> &str {
         self.format
@@ -146,7 +145,7 @@ impl TemplatesConfig {
         self.folder.as_deref().unwrap_or_default()
     }
 
-    /// The configured date format, or Obsidian's default when empty or absent.
+    /// The configured date format, or the default when empty or absent.
     #[must_use]
     pub fn date_format(&self) -> &str {
         self.date_format
@@ -155,7 +154,7 @@ impl TemplatesConfig {
             .unwrap_or(TEMPLATES_DEFAULT_DATE_FORMAT)
     }
 
-    /// The configured time format, or Obsidian's default when empty or absent.
+    /// The configured time format, or the default when empty or absent.
     #[must_use]
     pub fn time_format(&self) -> &str {
         self.time_format
@@ -184,7 +183,7 @@ pub struct FileRecoveryConfig {
 }
 
 impl FileRecoveryConfig {
-    /// The snapshot interval in minutes, or Obsidian's default.
+    /// The snapshot interval in minutes, or the default.
     #[must_use]
     pub fn interval_minutes(&self) -> f64 {
         self.interval_minutes
@@ -194,7 +193,7 @@ impl FileRecoveryConfig {
             .unwrap_or(5.0)
     }
 
-    /// The history length in days, or Obsidian's default.
+    /// The history length in days, or the default.
     #[must_use]
     pub fn keep_days(&self) -> u32 {
         self.keep_days
@@ -208,7 +207,7 @@ impl FileRecoveryConfig {
 
 /// `workspaces.json`: named workspace layouts.
 ///
-/// Each layout is kept as raw JSON because it mirrors Obsidian's workspace
+/// Each layout is kept as raw JSON because it mirrors the workspace
 /// tree, which carries more shape than painit's split-pane model needs to
 /// model; painit stores its own compact layout object under the same name.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

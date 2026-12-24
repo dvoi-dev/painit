@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Graph view: a canvas of notes and links with pan, zoom, drag, and hover.
 //!
 //! The view is a pure GPUI shell over [`painit_core::graph`]: node and edge

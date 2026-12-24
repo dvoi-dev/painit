@@ -1,6 +1,6 @@
 use super::*;
 
-/// The six Search result sort orders, matching Obsidian's dropdown.
+/// The six Search result sort orders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum SearchSortOrder {
     /// File name, A to Z.
@@ -167,7 +167,7 @@ pub(super) fn copy_search_text(
         .join("\n")
 }
 
-/// Orders results the way Obsidian's Search dropdown does.
+/// Orders results the way the Search dropdown does.
 pub(super) fn sort_search_results(
     results: &mut [SearchResult],
     order: SearchSortOrder,
@@ -193,9 +193,8 @@ pub(super) fn sort_search_results(
     }
 }
 
-/// Compares two note names the way Obsidian's numeric locale collation does:
+/// Compares two note names with numeric locale collation:
 /// punctuation before digits before letters, digit runs by value, case last.
-// Adapted from Scoria (MIT, (c) 2026 ragtux).
 pub(super) fn search_natural_cmp(left: &str, right: &str) -> std::cmp::Ordering {
     let mut left_chars = left.chars().peekable();
     let mut right_chars = right.chars().peekable();

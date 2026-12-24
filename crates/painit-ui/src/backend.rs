@@ -25,7 +25,7 @@ use thiserror::Error;
 
 /// Per-vault configuration loaded from `<vault>/.painit/`.
 ///
-/// The documents follow Obsidian's shapes, but painit always reads and writes
+/// The documents follow the standard settings shapes, but painit always reads and writes
 /// them from its own metadata directory. Every typed document is sparse: a
 /// missing key means the default, and unknown keys are preserved.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -120,7 +120,7 @@ pub struct DownloadedFile {
 }
 
 impl VaultSettings {
-    /// The Daily notes options, or Obsidian's defaults when the file is absent.
+    /// The Daily notes options, or the defaults when the file is absent.
     #[must_use]
     pub fn daily_notes(&self) -> DailyNotesConfig {
         self.daily_notes.clone().unwrap_or_default()
@@ -144,19 +144,19 @@ impl VaultSettings {
         self.workspaces.clone().unwrap_or_default()
     }
 
-    /// The Templates plugin options, or Obsidian's defaults when the file is absent.
+    /// The Templates plugin options, or the defaults when the file is absent.
     #[must_use]
     pub fn templates(&self) -> TemplatesConfig {
         self.templates.clone().unwrap_or_default()
     }
 
-    /// The Backlinks plugin options, or Obsidian's defaults when the file is absent.
+    /// The Backlinks plugin options, or the defaults when the file is absent.
     #[must_use]
     pub fn backlink(&self) -> BacklinkConfig {
         self.backlink.clone().unwrap_or_default()
     }
 
-    /// The Quick switcher options, using Obsidian's defaults when the file is
+    /// The Quick switcher options, using the defaults when the file is
     /// absent.
     #[must_use]
     pub fn switcher(&self) -> SwitcherConfig {
@@ -440,10 +440,10 @@ impl PluginCatalog {
     }
 }
 
-/// One Obsidian community plugin manifest, listed read-only in Settings.
+/// One community plugin manifest, listed read-only in Settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObsidianPluginManifest {
-    /// The plugin folder under `.obsidian/plugins/`.
+    /// The plugin folder under the vault's plugin directory.
     pub folder: String,
     /// The manifest id, or the folder when the manifest omits it.
     pub id: String,
@@ -451,7 +451,7 @@ pub struct ObsidianPluginManifest {
     pub name: String,
     /// The manifest version, empty when omitted.
     pub version: String,
-    /// Minimum Obsidian version the plugin asks for.
+    /// Minimum host app version the plugin asks for.
     pub min_app_version: Option<String>,
     /// The manifest description.
     pub description: Option<String>,
@@ -1218,8 +1218,8 @@ pub trait UiBackend: Send + Sync + 'static {
     /// enabled state persisted for `vault_root` when one is open.
     fn discover_plugins(&self, vault_root: Option<&Path>, roots: &[PathBuf]) -> PluginCatalog;
 
-    /// Lists Obsidian community plugin manifests under the vault's
-    /// `.obsidian/plugins/` for read-only display in Settings.
+    /// Lists community plugin manifests under the vault's plugin directory
+    /// for read-only display in Settings.
     fn obsidian_plugin_manifests(&self, _vault_root: Option<&Path>) -> Vec<ObsidianPluginManifest> {
         Vec::new()
     }

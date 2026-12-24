@@ -1,16 +1,13 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! The evaluator against Obsidian 1.14.5's own values.
+//! The evaluator against the recorded values.
 //!
-//! The sibling of `obsidian_trees.rs`. That one holds the parser to the tree
-//! Obsidian built for each statement; this one holds the evaluator to what
-//! Obsidian's own evaluation *answered* for each statement, lifted out of the
-//! same CDP run (`tools/obsidian-probe/bases-expr.mjs`, raw run in
-//! `tools/obsidian-probe/results/2026-10-25-bases-expr.json`, 2026-10-25).
+//! The sibling of the parse-tree test module. That one holds the parser to the
+//! tree built for each statement; this one holds the evaluator to what the
+//! evaluation *answered* for each statement, lifted out of the same CDP run.
 //! Where the specification and the run disagree, the run wins.
 //!
 //! # The fixture
 //!
-//! `obsidian_values.tsv` is one statement per line, sorted and deduplicated:
+//! The values fixture is one statement per line, sorted and deduplicated:
 //!
 //! ```text
 //! <statement> \t <outcome>
@@ -21,10 +18,10 @@
 //!
 //! ```text
 //! lucide-binary "12.3"     a value: its type tag, then what it rendered as
-//! error "Cannot find function \"sum\""   a refusal, in Obsidian's own words
+//! error "Cannot find function \"sum\""   a refusal, in the recorded words
 //! ```
 //!
-//! The type tag is Obsidian's `icon` and is recorded for **every** value, not
+//! The type tag is the recorded `icon` and is recorded for **every** value, not
 //! only where it disambiguates, because it often is the only difference: the
 //! Number `12.3` and the String `12.3` that `12.3.toFixed(1)` returns render
 //! identically and are told apart by `lucide-binary` against `lucide-text`.
@@ -32,10 +29,10 @@
 //! # What "rendered as" means
 //!
 //! Not quite `toString()`. The probe read a value as
-//! `String(value.data !== undefined ? value.data : value)`, and Obsidian
-//! carries a String, Number, Boolean, List, Object, Tags and a rendered
-//! icon/image as `{icon, data}` while a Date, Duration, RegExp, Formulas and
-//! null have no `data`. So for most types the probe read `toString()`, but
+//! `String(value.data !== undefined ? value.data : value)`, and a String,
+//! Number, Boolean, List, Object, Tags and a rendered icon/image are carried
+//! as `{icon, data}` while a Date, Duration, RegExp, Formulas and null have no
+//! `data`. So for most types the probe read `toString()`, but
 //! for a List it read JavaScript's `Array.prototype.toString` over the
 //! elements — `","` between elements, each element its own `toString()` — and
 //! for an Object it read the useless `[object Object]`. [`rendered`] below
@@ -45,14 +42,14 @@
 //! The distinction is observable in the fixture itself:
 //! `file.properties.values()` is a List whose elements are Lists, and it
 //! rendered as `...,alpha, beta, alpha,3, 1, 2,...` — the outer join is `","`
-//! and the inner one is Obsidian's own `List.toString()`, `", "`.
+//! and the inner one is the observed `List.toString()`, `", "`.
 //!
 //! # The row
 //!
-//! Every statement was evaluated against one row of one view: `Scoria.md` in
-//! the probe's fixture vault, shown by `Main.base`. [`scoria_row`] reproduces
-//! that note's frontmatter, and `now` is pinned to the instant the run's clock
-//! read, so nothing here is a clock race.
+//! Every statement was evaluated against one row of one view: the fixture note
+//! in the probe's fixture vault, shown by `Main.base`. The row helper below
+//! reproduces that note's frontmatter, and `now` is pinned to the instant the
+//! run's clock read, so nothing here is a clock race.
 //!
 //! # What is left out, and why
 //!
@@ -72,7 +69,7 @@
 //!   totals of `(now() - when)` are all out. What survives is coarser than the
 //!   run's own span: `today()`, `now().date()`, `now() - when` as a humanized
 //!   duration. `file.ctime` also reads the run's clock, but it is the fixture
-//!   vault's own mtime and [`scoria_row`] pins it, so it stays.
+//!   vault's own mtime and the row helper pins it, so it stays.
 //! - **A key that is a label rather than a statement.** This is the trap the
 //!   parser's extractor hit. `e11-cells.exprs` is keyed by a column name
 //!   (`cStr`, `cNum`) and `e10-invalid`'s formulas by a formula name
@@ -162,9 +159,9 @@ fn strs(items: &[&str]) -> Value {
     Value::List(items.iter().map(|s| Value::Str(s.to_string())).collect())
 }
 
-/// A note of the probe's fixture vault. `name` is Obsidian's own: the path
+/// A note of the probe's fixture vault. `name` is the display name: the path
 /// without a `.md` extension, which is why the base file below is called
-/// `Main.base` and this one `Scoria`.
+/// `Main.base` and the row's file just its stem.
 fn note(path: &str, properties: &[(&str, Value)]) -> FileData {
     let (basename, ext) = path.rsplit_once('.').unwrap_or((path, ""));
     let mut file = FileData {
@@ -184,9 +181,9 @@ fn note(path: &str, properties: &[(&str, Value)]) -> FileData {
     file
 }
 
-/// `Scoria.md`, the row every statement was evaluated against. The frontmatter
-/// is the probe's, in file order; `file.size` and the tag list are what the run
-/// read back out of Obsidian.
+/// The fixture note, the row every statement was evaluated against. The
+/// frontmatter is the probe's, in file order; `file.size` and the tag list are
+/// what the run read back.
 fn scoria_row() -> FileData {
     let mut file = note(
         "Scoria.md",
@@ -228,7 +225,7 @@ fn scoria_row() -> FileData {
     file.size = 483.0;
     file.tags = vec!["#rock".into(), "#igneous/extrusive".into()];
     // Observed through `file.links`: a link carries the text it was written
-    // with as its display, and `Scoria.md` links to Pumice twice and Basalt
+    // with as its display, and the row's file links to Pumice twice and Basalt
     // once.
     file.links = vec![
         displayed("Pumice", "Pumice"),

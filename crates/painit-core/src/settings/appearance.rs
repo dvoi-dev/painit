@@ -1,7 +1,6 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! `appearance.json`: theme, fonts, and interface options.
 //!
-//! The file is sparse like every other Obsidian configuration file: each field
+//! The file is sparse like every other configuration file: each field
 //! is `None` when the key is absent, and unknown keys stay in
 //! [`AppearanceConfig::extra`].
 
@@ -15,7 +14,7 @@ use serde_json::{Map, Value};
 )]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppearanceConfig {
-    /// `obsidian` (dark), `moonstone` (light), or `system`.
+    /// A dark theme name, `moonstone` (light), or `system`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
     /// Installed community theme name, empty for the default theme.

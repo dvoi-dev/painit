@@ -1,5 +1,4 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! CSS, with the `css-extras` component Obsidian loads over it.
+//! CSS, with the `css-extras` component loaded over it.
 //!
 //! Ported from Prism's `components/prism-css.js` and
 //! `components/prism-css-extras.js`. The extras component replaces

@@ -104,7 +104,7 @@ pub(super) enum CoreCommand {
     Editor(EditorCommand),
 }
 
-/// Maps an Obsidian command id to the workspace command painit implements.
+/// Maps a command id to the workspace command painit implements.
 pub(super) fn core_command_for(command: &str) -> Option<CoreCommand> {
     if command == "app:open-help" {
         return Some(CoreCommand::Help);

@@ -1,6 +1,4 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! Command ids, names, and default hotkeys, mirroring Obsidian's command
-//! registry.
+//! Command ids, names, and default hotkeys of the command registry.
 //!
 //! Ids are the exact strings a vault's `.painit/hotkeys.json` uses, so a
 //! binding map written by an existing vault applies unchanged; names are the
@@ -20,10 +18,10 @@ use crate::settings::{CORE_PLUGINS, Hotkey, Hotkeys};
 /// Every known command id, one per line, `#` comments allowed.
 pub const COMMAND_IDS: &str = include_str!("data/commands.txt");
 
-/// `id<TAB>name` per line in Obsidian's registration order.
+/// `id<TAB>name` per line in registration order.
 pub const COMMAND_NAMES: &str = include_str!("data/names.txt");
 
-/// Default bindings observed in Obsidian 1.14.4.
+/// Default bindings.
 ///
 /// `Mod` is Ctrl on Windows and Linux and Cmd on macOS; macOS-only alternates
 /// are omitted here.
@@ -47,7 +45,7 @@ pub fn default_hotkeys() -> BTreeMap<&'static str, Vec<Hotkey>> {
     bind("editor:toggle-bold", &["Mod"], "B");
     bind("editor:toggle-italics", &["Mod"], "I");
     bind("editor:toggle-comments", &["Mod"], "/");
-    // Obsidian registers this one with a lowercase key.
+    // This one is registered with a lowercase key.
     bind("editor:toggle-checklist-status", &["Mod"], "l");
     bind("editor:delete-paragraph", &["Mod"], "D");
     bind("editor:follow-link", &["Alt"], "Enter");
@@ -106,13 +104,13 @@ fn hotkey(modifiers: &[&str], key: &str) -> Hotkey {
 pub struct Command {
     /// Stable command id, as it appears in `hotkeys.json`.
     pub id: String,
-    /// The palette name; the id itself when Obsidian does not register the
-    /// command on desktop.
+    /// The palette name; the id itself when the command is not registered
+    /// on desktop.
     pub name: String,
     /// Effective bindings: the user's `hotkeys.json` entry when present (an
     /// empty list unbinds), else the defaults.
     pub hotkeys: Vec<Hotkey>,
-    /// The bindings observed in Obsidian 1.14.4.
+    /// The built-in default bindings.
     pub default_hotkeys: Vec<Hotkey>,
     /// `hotkeys.json` has an entry for this command.
     pub custom: bool,
@@ -143,7 +141,7 @@ impl CommandRegistry {
         Self::default()
     }
 
-    /// Seeds the registry with every known id in Obsidian's registration order
+    /// Seeds the registry with every known id in registration order
     /// (named commands first, the rest after them), with default hotkeys.
     #[must_use]
     pub fn with_known_ids() -> Self {
@@ -254,7 +252,7 @@ impl CommandRegistry {
     /// Drops every command that belongs to a core plugin `enabled` says is
     /// off, so the palette does not list it and no key is bound to it.
     ///
-    /// Turning a plugin off in Obsidian takes its commands with it; this is
+    /// Turning a plugin off takes its commands with it; this is
     /// how the same toggle reaches the palette and the hotkeys at once.
     pub fn retain_enabled(&mut self, enabled: impl Fn(&str) -> bool) {
         self.commands
@@ -331,7 +329,7 @@ pub fn known_names() -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
-/// Returns the label Obsidian shows for a binding, e.g. `Ctrl + Shift + F` or
+/// Returns the display label for a binding, e.g. `Ctrl + Shift + F` or
 /// `Ctrl + Alt + ←`. `Mod` is Ctrl everywhere but macOS.
 #[must_use]
 pub fn hotkey_label(hotkey: &Hotkey) -> String {
@@ -440,13 +438,13 @@ const fn platform_modifier_keystroke() -> &'static str {
 ///
 /// An id's prefix is its plugin's own id almost everywhere (`graph:open` is the
 /// Graph view plugin's), so the prefix is what this looks up in
-/// [`CORE_PLUGINS`]. The exceptions are the two prefixes Obsidian spells
+/// [`CORE_PLUGINS`]. The exceptions are the two prefixes spelled
 /// differently from the plugin, and the ids that belong to the app rather than
 /// to a plugin (`app:`, `editor:`, `workspace:`, `markdown:` and the rest),
 /// which answer `None` and are never taken away.
 #[must_use]
 pub fn plugin_of(id: &str) -> Option<&'static str> {
-    // Obsidian's oldest core plugins register ids with no prefix at all. There
+    // The oldest core plugins register ids with no prefix at all. There
     // are seven of them and they are named here, because nothing in the id
     // says which plugin it came from.
     let unprefixed = match id {
@@ -716,7 +714,7 @@ mod tests {
 
     #[test]
     fn labels_and_keystrokes() {
-        // `Mod` is Obsidian's platform modifier: Cmd on macOS, Ctrl everywhere
+        // `Mod` is the platform modifier: Cmd on macOS, Ctrl everywhere
         // else. A literal `Ctrl` stays Ctrl on every platform, because on macOS
         // the two are different keys.
         let (modifier_label, modifier_keystroke) = if cfg!(target_os = "macos") {
@@ -776,11 +774,11 @@ mod tests {
         assert_eq!(plugin_of("graph:open"), Some("graph"));
         assert_eq!(plugin_of("daily-notes:goto-prev"), Some("daily-notes"));
         assert_eq!(plugin_of("file-explorer:new-file"), Some("file-explorer"));
-        // The one prefix Obsidian spells differently from the plugin.
+        // The one prefix spelled differently from the plugin.
         assert_eq!(plugin_of("outgoing-links:open"), Some("outgoing-link"));
         // The app's own commands belong to no plugin and never go away.
         assert_eq!(plugin_of("app:go-back"), None);
-        // The seven Obsidian registers with no prefix at all.
+        // The seven registered with no prefix at all.
         assert_eq!(plugin_of("daily-notes"), Some("daily-notes"));
         assert_eq!(plugin_of("insert-template"), Some("templates"));
         assert_eq!(plugin_of("insert-current-date"), Some("templates"));

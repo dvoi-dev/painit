@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! OCaml.
 //!
 //! Ported from Prism 1.29.0's `prism-ocaml.js`. Written by

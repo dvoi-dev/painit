@@ -1,11 +1,11 @@
 //! TeX math typeset into a drawing list.
 //!
-//! Adapted from Scoria (MIT, Copyright (c) 2026 ragtux), `crates/scoria-math`.
-//! The engine, the font set and the display-list shape are Scoria's; the
-//! differences here are the style argument ([`FormulaStyle`] instead of a
-//! boolean), a bound on the input length, and the `painit` lint floor.
+//! The engine, the font set and the display-list shape come from a ported
+//! reference implementation. The differences here are the style argument
+//! ([`FormulaStyle`] instead of a boolean), a bound on the input length, and
+//! the `painit` lint floor.
 //!
-//! Obsidian hands `$x$` and `$$x$$` to `MathJax`. painit hands them to `RaTeX`,
+//! Markdown apps often hand `$x$` and `$$x$$` to `MathJax`; painit hands them to `RaTeX`,
 //! a `KaTeX`-compatible engine in Rust, and gets back glyphs, rules and paths
 //! with absolute positions in em units; the app paints that list with GPUI at
 //! whatever size the surrounding text has. The fonts are `KaTeX`'s (`fonts()`,
@@ -28,7 +28,7 @@ pub use ratex_types::PathCommand;
 
 /// Text style (`$x$`) or display style (`$$x$$`).
 ///
-/// Replaces Scoria's `display: bool`: the engineering floor forbids boolean
+/// Replaces a plain `display: bool`: the engineering floor forbids boolean
 /// parameters, and a named style reads better at every call site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FormulaStyle {

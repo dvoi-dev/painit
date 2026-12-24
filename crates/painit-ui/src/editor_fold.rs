@@ -1,12 +1,11 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux).
 //! Heading and list folding for the editor.
 //!
-//! Scoria's `fold.rs` parses the note and keeps a fold record outside the
-//! vault. Painit already has a line-oriented text model, so this module reads
-//! the same rules straight from the lines: a heading folds through the line
-//! before the next heading of the same or a higher level, and a list item
-//! folds through the lines indented under it. Folds live only in memory for
-//! now; persisting them alongside the tab is a separate step.
+//! A fold is derived from the note's lines rather than kept as a fold record
+//! outside the vault. Painit already has a line-oriented text model, so this
+//! module reads the same rules straight from the lines: a heading folds through
+//! the line before the next heading of the same or a higher level, and a list
+//! item folds through the lines indented under it. Folds live only in memory
+//! for now; persisting them alongside the tab is a separate step.
 
 use painit_core::settings::AppConfig;
 use std::collections::{BTreeMap, BTreeSet};

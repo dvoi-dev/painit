@@ -1,10 +1,8 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The ported Prism grammars, and the names a fence's info string may use.
 //!
-//! Scoria's crate ports Prism's whole language set. This port now keeps every
-//! grammar Scoria ships; [`LANGUAGES`] is the list. Grammars are pure data,
-//! keyed in Prism's declaration order, and a name with no grammar renders
-//! plain, which is what Obsidian does too.
+//! This port keeps every grammar Prism ships; [`LANGUAGES`] is the list.
+//! Grammars are pure data, keyed in Prism's declaration order, and a name
+//! with no grammar renders plain.
 
 pub mod apacheconf;
 pub mod arduino;
@@ -92,8 +90,8 @@ use crate::highlight::grammar::Grammar;
 /// Every language this port highlights, by the name Prism registers it under,
 /// with the aliases Prism gives it.
 ///
-/// A fence whose language is not here renders plain, which is what Obsidian
-/// does for a name Prism has no grammar for.
+/// A fence whose language is not here renders plain; the same holds for a
+/// name Prism has no grammar for.
 pub static LANGUAGES: &[(&str, &[&str], &Grammar)] = &[
     ("apacheconf", &[], &apacheconf::APACHECONF),
     ("arduino", &["ino"], &arduino::ARDUINO),
@@ -188,8 +186,7 @@ pub static LANGUAGES: &[(&str, &[&str], &Grammar)] = &[
 ];
 
 /// Returns the grammar for a language name, or `None` when nothing is ported
-/// for it. The name is matched as Obsidian resolves it: lowercased, and the
-/// aliases count.
+/// for it. The name is matched after lowercasing, and the aliases count.
 #[must_use]
 pub fn grammar(name: &str) -> Option<&'static Grammar> {
     resolve(name).map(|(_, grammar)| grammar)

@@ -1,16 +1,15 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Frontmatter properties: a typed value model and surgical edits to the YAML
 //! block, used by the note composer.
 //!
-//! Obsidian rewrites the whole properties block whenever anything in it
-//! changes, which deletes YAML comments, turns flow sequences into block
-//! sequences, and drops blank lines inside the block. This module does not:
+//! Rewriting the whole properties block whenever anything in it changes would
+//! delete YAML comments, turn flow sequences into block sequences, and drop
+//! blank lines inside the block. This module does not rewrite the block:
 //! [`plan`] returns byte ranges covering only the entries that actually
 //! change, so comments, flow lists, blank lines, indentation, and quoting
 //! elsewhere in the block keep their bytes.
 //!
-//! The form written here is Obsidian's canonical form, which is idempotent
-//! under its serializer, so a vault edited in both apps converges instead of
+//! The form written here is the canonical form, which is idempotent
+//! under the serializer, so a vault edited in both apps converges instead of
 //! ping-ponging.
 
 use std::ops::Range;
@@ -346,7 +345,7 @@ fn from_yaml(value: &Yaml, entry: &str) -> Value {
 
 // ---------------------------------------------------------------- rendering
 
-/// Renders `key: value` as Obsidian writes it, with `newline` between lines
+/// Renders `key: value` in canonical form, with `newline` between lines
 /// and no trailing newline.
 #[must_use]
 pub fn render_entry(key: &str, value: &Value, newline: &str) -> String {

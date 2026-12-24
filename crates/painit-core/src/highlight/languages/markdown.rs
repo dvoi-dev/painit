@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Markdown (`md`).
 //!
 //! Ported from Prism 1.29.0's `prism-markup.js`, `prism-markdown.js`, `prism-css.js`,

@@ -1,13 +1,11 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! What one cell shows.
 //!
-//! Obsidian tags a rendered cell with `data-property-type="text|number|
-//! checkbox"`, which is the *rendered* type and not the value's own: a
-//! boolean renders as a **disabled checkbox**, so the cell's text is empty
-//! even when the value is `true`. A statement that failed to parse renders
-//! empty; one whose evaluation failed renders the refusal as the cell's
-//! content. All three are observed — see
-//! \[\[Specification#Observed Bases write behavior, Obsidian 1.14.5 (installer build 1.13.7)\]\].
+//! A rendered cell carries `data-property-type="text|number|checkbox"`,
+//! which is the *rendered* type and not the value's own: a boolean renders as
+//! a **disabled checkbox**, so the cell's text is empty even when the value is
+//! `true`. A statement that failed to parse renders empty; one whose
+//! evaluation failed renders the refusal as the cell's content. All three are
+//! observed.
 //!
 //! **A cell's text is not always `toString()`.** The one trap in the raw run
 //! is that a step's `str` is `String(value.data)` rather than `toString()`, and
@@ -22,7 +20,7 @@
 use crate::bases::eval::EvalError;
 use crate::bases::value::Value;
 
-/// What a cell renders as: Obsidian's own `data-property-type`.
+/// What a cell renders as: the cell's own `data-property-type`.
 ///
 /// Exactly three tags were ever seen on a base's cells across the whole run
 /// (`text`, `number`, `checkbox`), although the note properties panel — a
@@ -135,9 +133,10 @@ pub fn kind_of(value: &Value) -> CellKind {
 /// Object is the same question and goes the other way: `String(value.data)`
 /// on one is the useless `[object Object]`, plainly an artifact of reading a
 /// raw map through `String`, so an Object renders as its `toString()`, the
-/// JSON Obsidian builds. And `icon()`, `image()` and `html()` answer a value
-/// the view *renders* rather than writes; this hands back the source, and a
-/// view that can do better should read [`Cell::value`] instead.
+/// JSON the value's own serializer builds. And `icon()`, `image()` and
+/// `html()` answer a value the view *renders* rather than writes; this hands
+/// back the source, and a view that can do better should read [`Cell::value`]
+/// instead.
 pub fn text_of(value: &Value) -> String {
     match value {
         // Both empty, and for different reasons: a boolean is a disabled

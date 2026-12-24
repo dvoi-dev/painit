@@ -1,11 +1,10 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The canvas tab: paints a `.canvas` file and edits it.
 //!
 //! The viewport math, geometry, hit testing, snapping, selection, and edit
 //! history live in `painit_core::canvas`; this module is the GPUI glue. It
 //! draws the dot grid, groups, edges, cards, selection, and minimap, turns
 //! mouse and keyboard input into operations on the [`Scene`], and writes the
-//! file back with Obsidian's own JSON formatting through
+//! file back with the canvas JSON formatting through
 //! [`painit_core::settings::Canvas::to_json`].
 
 #![allow(
@@ -92,7 +91,7 @@ const MINIMAP_MARGIN: f32 = 12.0;
 const CONTROL_BUTTON: f32 = 30.0;
 const CONTROL_MARGIN: f32 = 10.0;
 const CONTROL_GAP: f32 = 2.0;
-/// The `zoomBreakpoint` slider's range and step, as Obsidian's Canvas tab.
+/// The `zoomBreakpoint` slider's range and step, as the Canvas settings tab.
 const ZOOM_BREAKPOINT_MIN: f64 = -0.7;
 const ZOOM_BREAKPOINT_MAX: f64 = 2.39;
 const ZOOM_BREAKPOINT_STEP: f64 = 0.1;

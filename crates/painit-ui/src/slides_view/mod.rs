@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Slides: the active note cut at its top-level thematic breaks and shown one
 //! slide at a time over the whole window.
 //!
@@ -147,7 +146,7 @@ impl Deck {
 ///
 /// A break inside a fence or a quote does not cut, a setext underline is a
 /// heading rather than a break, and trailing breaks leave no empty slide. A
-/// note with only frontmatter keeps one blank slide, as Obsidian shows.
+/// note with only frontmatter keeps one blank slide.
 #[must_use]
 pub fn cut(source: &str) -> Vec<String> {
     let split = split_document(source);

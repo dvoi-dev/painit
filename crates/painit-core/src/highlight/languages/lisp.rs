@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Lisp (`elisp`, `emacs`, `emacs-lisp`).
 //!
 //! Ported from Prism 1.29.0's `prism-lisp.js`. Written by

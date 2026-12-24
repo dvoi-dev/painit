@@ -221,7 +221,7 @@ pub struct VaultSnapshot {
     pub index: VaultIndex,
     /// Discovered plugin catalog for the vault and global plugin roots.
     pub plugins: PluginCatalog,
-    /// Obsidian community plugin manifests listed read-only in Settings.
+    /// Community plugin manifests listed read-only in Settings.
     pub obsidian_plugins: Vec<ObsidianPluginManifest>,
     /// Configuration loaded from `<vault>/.painit/`.
     pub settings: VaultSettings,
@@ -498,8 +498,8 @@ impl Session {
         &self.plugins
     }
 
-    /// Returns the Obsidian community plugin manifests found in the vault,
-    /// listed read-only in Settings.
+    /// Returns the community plugin manifests found in the vault, listed
+    /// read-only in Settings.
     #[must_use]
     pub fn obsidian_plugins(&self) -> &[ObsidianPluginManifest] {
         &self.obsidian_plugins

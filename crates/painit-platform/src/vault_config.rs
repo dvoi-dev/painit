@@ -1,7 +1,6 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Per-vault `.painit` configuration: loading and merge-preserving writes.
 //!
-//! Every document lives in `<vault>/.painit/`, never in `.obsidian/`. The
+//! Every document lives in `<vault>/.painit/`, never in another config directory. The
 //! formats and merge rules come from [`painit_core::settings`]; this module owns
 //! only the filesystem side, so parse and render behaviour stays testable
 //! headlessly in `painit-core`.

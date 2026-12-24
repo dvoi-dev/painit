@@ -1,15 +1,13 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Prism's tokenizer, ported.
 //!
-//! Obsidian highlights a rendered code block with Prism.js, so a theme
+//! A rendered code block is highlighted with Prism.js, so a theme
 //! addresses `.token.keyword` and the token *names* are the compatibility
-//! surface (see Scoria's `docs/scoria/Theming.md`). Matching the names without
-//! matching the algorithm would not do: Prism's output depends on the order
-//! its grammar's keys are declared in, on a greedy pattern's right to reach
-//! across tokens already matched, and on the rematch that follows when one
-//! does. This is a port of `matchGrammar` from Prism's
-//! `components/prism-core.js`, so a grammar ported from the same source
-//! produces the same tokens.
+//! surface. Matching the names without matching the algorithm would not do:
+//! Prism's output depends on the order its grammar's keys are declared in, on
+//! a greedy pattern's right to reach across tokens already matched, and on the
+//! rematch that follows when one does. This is a port of `matchGrammar` from
+//! Prism's `components/prism-core.js`, so a grammar ported from the same
+//! source produces the same tokens.
 //!
 //! Two structural differences, neither of which changes the output.
 //!

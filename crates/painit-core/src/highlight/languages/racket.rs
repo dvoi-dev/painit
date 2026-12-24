@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Racket (`rkt`).
 //!
 //! Ported from Prism 1.29.0's `prism-scheme.js` and `prism-racket.js`,

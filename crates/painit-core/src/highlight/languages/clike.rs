@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The C-like family: `clike` itself and the languages Prism derives from
 //! it with `extend`, `insertBefore` and `delete`.
 //!

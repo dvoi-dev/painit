@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! The editor autocomplete popover.
 //!
 //! The suggestion rows and the trigger analysis come from

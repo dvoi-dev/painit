@@ -1,10 +1,8 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! The String and RegExp function family, against Obsidian 1.14.5.
+//! The String and RegExp function family, against the observed answers.
 //!
-//! Every case in [`observed`] is lifted verbatim from the raw probe run
-//! `tools/obsidian-probe/results/2026-10-25-bases-expr.json` — the `str` a
-//! try rendered, or the `err` Obsidian refused it with — under the run's own
-//! seeds: `String` is `"Frothed basalt"`, `Link` is `linkish` (a link to
+//! Every case in [`observed`] is lifted verbatim from the raw probe run — the
+//! `str` a try rendered, or the `err` it was refused with — under the run's
+//! own seeds: `String` is `"Frothed basalt"`, `Link` is `linkish` (a link to
 //! `Pumice`, so its text is 6 characters) and `RegExp` is `/ba(s)alt/`.
 //!
 //! The cases in [`chosen`] are the ones the probe settled nothing about: they
@@ -314,7 +312,7 @@ fn chosen() {
             "Type error in \"replace\", parameter \"pattern\". Expected String,RegExp, given Number.",
         ),
         // fancy-regex supports look-around, like JavaScript's RegExp, so a
-        // look-behind compiles and matches; the original Scoria port used
+        // look-behind compiles and matches; an earlier port used
         // Rust's linear-time regex, where this pattern matched nothing.
         (
             r#""Frothed basalt".replace(/(?<=x)y/, "!")"#,

@@ -1,7 +1,7 @@
 //! `backlink.json` and `workspace.json`: the Backlinks plugin option and
 //! persisted per-pane UI state.
 //!
-//! Both documents follow Obsidian's sparse JSON shape: a missing key means
+//! Both documents follow the sparse JSON shape: a missing key means
 //! the default, and unknown keys survive in each type's `extra` map.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -125,11 +125,11 @@ impl WorkspaceConfig {
 
     /// Returns the command ids hidden from the left ribbon.
     ///
-    /// Obsidian keeps ribbon customisation in `workspace.json`: a
+    /// Ribbon customisation lives in `workspace.json`: a
     /// `left-ribbon` pane (or top-level key) carries `hiddenItems`, whose keys
     /// are command ids the user removed from the ribbon. Both a map of
     /// `id -> true` and a list of ids are accepted so files written by
-    /// different Obsidian versions still round-trip into the rail state.
+    /// different file versions still round-trip into the rail state.
     #[must_use]
     pub fn ribbon_hidden_items(&self) -> BTreeSet<String> {
         let mut hidden = BTreeSet::new();

@@ -775,7 +775,7 @@ impl VaultIndex {
 
     /// Resolves a wikilink body such as `Note#Heading|Alias` to an indexed note.
     ///
-    /// The path part follows Obsidian's `getFirstLinkpathDest` rules: exact
+    /// The path part follows the vault's link-resolution rules: exact
     /// paths first, then extensions, then the shortest matching path with the
     /// vault root and the source folder preferred. Titles and aliases are a
     /// fallback for targets that name no file path. Ambiguous notes are
@@ -1397,7 +1397,7 @@ impl VaultIndex {
         entry.resolved = resolve_links_for_entry(&lookup, &mut targets_bundle, entry);
     }
 
-    /// Resolves a raw target using Obsidian path rules, then title/alias keys.
+    /// Resolves a raw target using vault path rules, then title/alias keys.
     fn resolve_from(&self, target: &str, source_path: &str) -> Option<ResolvedTarget> {
         let lookup = LinkLookup {
             notes: &self.notes,

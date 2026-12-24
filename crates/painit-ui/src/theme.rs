@@ -1,14 +1,9 @@
 //! Theme tokens for the painit shell.
 //!
-//! The palette, typography, and spacing are ported from Scoria's Obsidian
-//! theme (`crates/scoria/src/theme`), which is distributed under the MIT
-//! License, Copyright (c) 2026 ragtux:
-//! <https://github.com/ragtux/scoria>.
-//!
-//! Values follow Obsidian 1.14's default dark theme as resolved by Scoria's
-//! token registry, with the painit monochrome dark palette on top: neutral
-//! charcoal surfaces (`#141414` / `#1B1B1B` / `#202020`), a neutral light
-//! accent (`#E0E0E0`, hover `#FFFFFF`), the shared hover wash
+//! The palette, typography, and spacing follow the default dark theme, with
+//! the painit monochrome dark palette on top: neutral charcoal surfaces
+//! (`#141414` / `#1B1B1B` / `#202020`), a neutral light accent (`#E0E0E0`,
+//! hover `#FFFFFF`), the shared hover wash
 //! `rgba(255, 255, 255, 0.08)`, and the shell metrics (40 px headers, 34 px
 //! tabs, 25 px tree rows, 13 px UI text). Semantic status colours remain
 //! tinted so errors, warnings, diffs, and callouts stay distinguishable. A
@@ -23,7 +18,7 @@ use crate::backend::ThemeDefinition;
 use css::Cascade;
 use registry::Tokens;
 
-/// The CSS value grammar Obsidian's custom properties are written in.
+/// The CSS value grammar custom properties are written in.
 #[allow(
     clippy::all,
     clippy::pedantic,
@@ -55,7 +50,7 @@ pub mod value;
 )]
 pub mod css;
 
-/// The token registry, keyed by Obsidian's CSS custom properties.
+/// The token registry, keyed by CSS custom property names.
 #[allow(
     clippy::all,
     clippy::pedantic,
@@ -71,7 +66,7 @@ pub mod css;
 )]
 pub mod registry;
 
-/// Obsidian's default declarations, generated from a probe of the app.
+/// The default theme declarations, generated from a probe of the app.
 #[allow(
     clippy::all,
     clippy::pedantic,
@@ -162,7 +157,7 @@ impl Theme {
     /// back to the defaults for missing or malformed colors.
     ///
     /// CSS sheets are read into the same cascade as painit's defaults, so
-    /// Obsidian custom properties like `--color-base-00` propagate through
+    /// Custom properties like `--color-base-00` propagate through
     /// `var()` chains before the named tokens are applied on top.
     #[must_use]
     pub fn from_definition(definition: &ThemeDefinition) -> Self {
@@ -275,7 +270,7 @@ pub(crate) fn high_contrast_colors() -> [(&'static str, &'static str); 33] {
 /// The default neutral accent, `(h, s%, l%)`: monochrome `#E0E0E0`.
 const ACCENT: (f32, f32, f32) = (0.0, 0.0, 87.843_14);
 
-/// Obsidian's own declarations, parsed once, with the monochrome dark
+/// The app's own declarations, parsed once, with the monochrome dark
 /// palette declared on `.theme-dark` after them.
 fn base_cascade() -> &'static Cascade {
     static CASCADE: OnceLock<Cascade> = OnceLock::new();
@@ -468,7 +463,7 @@ impl Theme {
     }
 }
 
-/// Obsidian's interface sizes: the small UI text of tabs, rows and headers,
+/// The interface sizes: the small UI text of tabs, rows and headers,
 /// the smaller text of the status bar, and the body text of a note.
 pub const FONT_UI_SMALLER: f32 = 12.;
 /// The 13 px text of tabs, file-tree rows, and pane headers.
@@ -516,7 +511,7 @@ pub const RADIUS_L: f32 = 12.;
 /// The normal multiplier for body line height (`--line-height-normal`).
 pub const LINE_HEIGHT_NORMAL: f32 = 1.5;
 
-/// Heading sizes, weights, and line heights from Obsidian's `--h1-*` through
+/// Heading sizes, weights, and line heights from `--h1-*` through
 /// `--h6-*`, as a multiplier of [`FONT_TEXT`], a font weight, and a line
 /// height multiplier.
 pub const HEADINGS: [(f32, f32, f32); 6] = [

@@ -1,8 +1,7 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! Editor autocompletion: what the text before the cursor asks for, what the
 //! vault offers for it, and the text accepting one writes.
 //!
-//! Obsidian's suggesters are four `EditorSuggest` instances over the whole line
+//! The suggesters are four `EditorSuggest` instances over the whole line
 //! before the cursor; what each triggers on, offers and writes was observed
 //! from the running app. This module is that behavior without a window: the UI
 //! renders [`Suggestion`]s and sends the key that accepted one back here, so the

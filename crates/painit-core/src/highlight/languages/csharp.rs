@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! C# (`cs`, `dotnet`).
 //!
 //! Ported from Prism 1.29.0's `prism-clike.js`, `prism-csharp.js` and `prism-xml-doc.js`,

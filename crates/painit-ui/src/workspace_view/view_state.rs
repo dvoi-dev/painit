@@ -80,7 +80,7 @@ pub(super) struct ReplaceAllRequest {
 /// Cascading submenu opened from a file or folder context menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MenuSubmenu {
-    /// Copy as Obsidian URL, vault path, or system path.
+    /// Copy as a vault URL, vault path, or system path.
     CopyPath,
     /// The six file-explorer sort orders.
     SortOrder,

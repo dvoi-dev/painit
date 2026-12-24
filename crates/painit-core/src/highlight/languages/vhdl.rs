@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! VHDL.
 //!
 //! Ported from Prism 1.29.0's `prism-vhdl.js`. Written by

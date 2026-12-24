@@ -1,4 +1,3 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux).
 //! Unit tests for the Live Preview widget scan and row layout.
 
 use super::*;

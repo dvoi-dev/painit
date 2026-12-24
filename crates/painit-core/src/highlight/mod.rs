@@ -1,15 +1,13 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
-//! Syntax highlighting for fenced code, compatible with Obsidian's.
+//! Syntax highlighting for fenced code, keeping Prism's token names.
 //!
-//! Obsidian highlights a rendered code block with Prism.js, so a community
+//! A rendered code block is highlighted with Prism.js, so a community
 //! theme styles `.token.keyword` and the **token names are the compatibility
 //! surface**. This module is a port of Prism rather than a wrapper round
 //! another highlighter: [`engine`] is its tokenizer and [`languages`] its
 //! grammars, ported from the same upstream source.
 //!
 //! A language with no ported grammar comes back as no spans at all, which
-//! renders the block plain — what Obsidian does for a fence whose language
-//! Prism has not got.
+//! renders the block plain, as a fence whose language Prism has not got.
 
 pub mod compiled;
 pub mod engine;
@@ -23,7 +21,7 @@ pub use languages::{LANGUAGES, grammar as grammar_for, resolve};
 /// Returns the language a fence's info string names: its first word,
 /// lowercased.
 ///
-/// Obsidian takes the first word and lowercases it, and a word holding
+/// Resolution takes the first word and lowercases it, and a word holding
 /// anything but `[A-Za-z0-9_-]` does not resolve at all — `c#` and `C++` are
 /// `language-none`.
 #[must_use]
@@ -42,8 +40,8 @@ pub fn language_of(info: Option<&str>) -> Option<String> {
 /// Returns `code` tokenized as the language `name` resolves to, or `None` when
 /// no grammar is ported for the name.
 ///
-/// Scoria's PHP, JSX and fenced-Markdown post-tokenize hooks run after the
-/// grammar, so the returned tokens are what Obsidian paints.
+/// The PHP, JSX and fenced-Markdown post-tokenize hooks run after the
+/// grammar, so the returned tokens are what is painted.
 #[must_use]
 pub fn tokenize_language(code: &str, name: &str) -> Option<Vec<Node>> {
     hooks::tokenize_language(code, name)
@@ -51,11 +49,11 @@ pub fn tokenize_language(code: &str, name: &str) -> Option<Vec<Node>> {
 
 /// Returns every token span in `code`, for the fence's info string.
 ///
-/// The info string is resolved the way Obsidian resolves it (the first word,
-/// lowercased), and a name no grammar is ported for gives no spans. Spans are
-/// flat and in painting order: a nested token comes after the one that holds
-/// it, so a painter applying them in sequence ends on the innermost, which is
-/// how the cascade resolves a nested span.
+/// The info string is resolved as its first word, lowercased, and a name no
+/// grammar is ported for gives no spans. Spans are flat and in painting order:
+/// a nested token comes after the one that holds it, so a painter applying
+/// them in sequence ends on the innermost, which is how the cascade resolves a
+/// nested span.
 #[must_use]
 pub fn highlight(code: &str, info: Option<&str>) -> Vec<Span> {
     language_of(info)

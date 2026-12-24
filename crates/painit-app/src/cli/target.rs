@@ -1,11 +1,10 @@
-// Adapted from Scoria (MIT, (c) 2026 ragtux)
 //! What a path argument names: a vault, or a file in one.
 //!
 //! A folder argument is a vault. A file is what a file manager hands over
 //! (the desktop entry claims `text/markdown`) or what shell completion
 //! produces, so the app opens the vault that holds the note and then the note.
 //! The vault of a file is the nearest folder above it with a `.painit` in it,
-//! Obsidian's `.obsidian` accepted too; failing that, the file's own folder,
+//! a legacy config directory accepted too; failing that, the file's own folder,
 //! since any folder is a vault and that is the answer a person opening a loose
 //! note wants.
 

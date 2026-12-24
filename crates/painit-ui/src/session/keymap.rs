@@ -1,6 +1,6 @@
 //! Runtime keybinding overrides from enabled declarative keymap plugins.
 //!
-//! A keymap plugin declares Obsidian-style chords such as `<C-s>` against the
+//! A keymap plugin declares editor-style chords such as `<C-s>` against the
 //! bindable core command ids. Those ids differ from painit's command ids, so
 //! each binding is mapped to the equivalent vault command before the command
 //! registry is rebuilt. Bindings apply in memory only and are never written

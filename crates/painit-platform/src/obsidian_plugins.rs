@@ -1,24 +1,24 @@
-//! Read-only listing of Obsidian community plugin manifests.
+//! Read-only listing of community plugin manifests.
 //!
-//! painit runs its own plugin host, so Obsidian plugins are not loaded. Their
-//! manifests under `<vault>/.obsidian/plugins/*/manifest.json` are listed in
-//! Settings for reference, without changing anything in the vault.
+//! painit runs its own plugin host, so third-party community plugins are not
+//! loaded. Their manifests under the vault's plugin directory (`*/manifest.json`)
+//! are listed in Settings for reference, without changing anything in the vault.
 
 use std::fs;
 use std::path::Path;
 
 use serde_json::Value;
 
-/// Directory holding Obsidian community plugins inside a vault.
+/// Directory holding community plugin manifests inside a vault.
 pub const OBSIDIAN_PLUGINS_DIRECTORY: &str = ".obsidian/plugins";
 
-/// Largest `manifest.json` read for one Obsidian plugin.
+/// Largest `manifest.json` read for one community plugin.
 const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 
-/// One Obsidian community plugin manifest, as Settings lists it.
+/// One community plugin manifest, as Settings lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObsidianPluginManifest {
-    /// The plugin folder name under `.obsidian/plugins/`.
+    /// The plugin folder name under the plugin directory.
     pub folder: String,
     /// The manifest `id`, or the folder name when the manifest omits it.
     pub id: String,
@@ -26,7 +26,7 @@ pub struct ObsidianPluginManifest {
     pub name: String,
     /// The manifest `version`, empty when omitted.
     pub version: String,
-    /// Minimum Obsidian version the plugin asks for.
+    /// Minimum app version the plugin asks for.
     pub min_app_version: Option<String>,
     /// The manifest description.
     pub description: Option<String>,
@@ -38,7 +38,7 @@ pub struct ObsidianPluginManifest {
     pub is_desktop_only: bool,
 }
 
-/// Lists the Obsidian plugin manifests in `vault_root/.obsidian/plugins/`.
+/// Lists the community plugin manifests in `vault_root`'s plugin directory.
 ///
 /// The list is sorted by display name (case-insensitively) then folder. A
 /// missing directory, malformed manifest, or non-directory entry is skipped.
