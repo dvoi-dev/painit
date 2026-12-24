@@ -7,7 +7,10 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, FontWeight, ParentElement, SharedString, Styled, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, FontWeight, ParentElement, ScrollHandle, SharedString, Styled, div,
+    prelude::*, px,
+};
 use painit_core::NoteId;
 use painit_core::slash::Command;
 
@@ -43,6 +46,7 @@ pub struct SlashRow {
 pub struct SlashPopover {
     rows: Vec<SlashRow>,
     selected: usize,
+    scroll: ScrollHandle,
 }
 
 impl SlashPopover {
@@ -57,10 +61,12 @@ impl SlashPopover {
         rows.truncate(VISIBLE_ROWS);
         if rows == self.rows {
             self.selected = self.selected.min(rows.len().saturating_sub(1));
+            self.scroll.scroll_to_item(self.selected);
             return;
         }
         self.rows = rows;
         self.selected = 0;
+        self.scroll.scroll_to_item(self.selected);
     }
 
     /// Removes every row.
@@ -96,6 +102,7 @@ impl SlashPopover {
         let current = i64::try_from(self.selected).unwrap_or(0);
         let next = (current + i64::from(delta)).rem_euclid(len);
         self.selected = usize::try_from(next).unwrap_or(0);
+        self.scroll.scroll_to_item(self.selected);
     }
 
     /// Renders the menu; `on_accept` receives the clicked row index.
@@ -107,6 +114,7 @@ impl SlashPopover {
             .flex_col()
             .max_h(px(240.0))
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .bg(theme.surface_high)
             .border_1()
             .border_color(theme.border)
@@ -211,5 +219,63 @@ mod tests {
         assert_eq!(popover.selected(), 0);
         popover.clear();
         assert!(popover.is_empty());
+    }
+
+    #[gpui::test]
+    fn keyboard_selection_scrolls_the_list(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, IntoElement, Render, Window, div, prelude::*, px};
+
+        use crate::theme::Theme;
+
+        struct View {
+            popover: SlashPopover,
+        }
+
+        impl Render for View {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div().w(px(320.0)).h(px(600.0)).child(
+                    self.popover
+                        .render(&Theme::default(), std::rc::Rc::new(|_, _| {})),
+                )
+            }
+        }
+
+        let (view, visual) = cx.add_window_view(|_window, _cx| {
+            let mut popover = SlashPopover::new();
+            popover.set_rows((0..VISIBLE_ROWS).map(|_| row("row")).collect());
+            View { popover }
+        });
+        let initial = view.read_with(&*visual, |view, _| view.popover.scroll.offset().y);
+        visual.update(|_window, cx| {
+            view.update(cx, |view, cx| {
+                view.popover.select(-1);
+                cx.notify();
+            });
+        });
+        visual.run_until_parked();
+        let scrolled = view.read_with(&*visual, |view, _| {
+            assert_eq!(view.popover.selected(), VISIBLE_ROWS - 1);
+            let offset = view.popover.scroll.offset().y;
+            assert!(offset < initial, "the last row scrolls into view");
+            offset
+        });
+        visual.update(|_window, cx| {
+            view.update(cx, |view, cx| {
+                view.popover.select(1);
+                cx.notify();
+            });
+        });
+        visual.run_until_parked();
+        view.read_with(&*visual, |view, _| {
+            assert_eq!(view.popover.selected(), 0);
+            assert!(
+                view.popover.scroll.offset().y > scrolled,
+                "wrapping back scrolls up"
+            );
+        });
     }
 }

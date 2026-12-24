@@ -8,7 +8,10 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, FontWeight, ParentElement, SharedString, Styled, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, FontWeight, ParentElement, ScrollHandle, SharedString, Styled, div,
+    prelude::*, px,
+};
 use painit_core::suggest::Suggestion;
 
 use crate::theme::{FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_M, RADIUS_S, Theme};
@@ -21,6 +24,7 @@ pub const VISIBLE_ROWS: usize = 10;
 pub struct SuggestPopover {
     rows: Vec<Suggestion>,
     selected: usize,
+    scroll: ScrollHandle,
 }
 
 impl SuggestPopover {
@@ -35,10 +39,12 @@ impl SuggestPopover {
         rows.truncate(VISIBLE_ROWS);
         if rows == self.rows {
             self.selected = self.selected.min(rows.len().saturating_sub(1));
+            self.scroll.scroll_to_item(self.selected);
             return;
         }
         self.rows = rows;
         self.selected = 0;
+        self.scroll.scroll_to_item(self.selected);
     }
 
     /// Removes every row.
@@ -74,6 +80,7 @@ impl SuggestPopover {
         let current = i64::try_from(self.selected).unwrap_or(0);
         let next = (current + i64::from(delta)).rem_euclid(len);
         self.selected = usize::try_from(next).unwrap_or(0);
+        self.scroll.scroll_to_item(self.selected);
     }
 
     /// Renders the popover; `on_accept` receives the clicked row index.
@@ -85,6 +92,7 @@ impl SuggestPopover {
             .flex_col()
             .max_h(px(180.0))
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .bg(theme.surface_high)
             .border_1()
             .border_color(theme.border)
@@ -131,6 +139,76 @@ impl SuggestPopover {
             list = list.child(row);
         }
         list.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use gpui::{Context, IntoElement, Render, Window, div, prelude::*, px};
+    use painit_core::suggest::{Item, Suggestion};
+
+    use super::{SuggestPopover, VISIBLE_ROWS};
+    use crate::theme::Theme;
+
+    struct View {
+        popover: SuggestPopover,
+    }
+
+    impl Render for View {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(320.0))
+                .h(px(600.0))
+                .child(self.popover.render(&Theme::default(), Rc::new(|_, _| {})))
+        }
+    }
+
+    #[gpui::test]
+    fn keyboard_selection_scrolls_the_list(cx: &mut gpui::TestAppContext) {
+        let (view, visual) = cx.add_window_view(|_window, _cx| {
+            let mut popover = SuggestPopover::new();
+            popover.set_rows(
+                (0..VISIBLE_ROWS)
+                    .map(|index| Suggestion {
+                        item: Item::Literal,
+                        label: format!("item {index}"),
+                        detail: None,
+                        ranges: Vec::new(),
+                    })
+                    .collect(),
+            );
+            View { popover }
+        });
+        let initial = view.read_with(&*visual, |view, _| view.popover.scroll.offset().y);
+        visual.update(|_window, cx| {
+            view.update(cx, |view, cx| {
+                view.popover.select(-1);
+                cx.notify();
+            });
+        });
+        visual.run_until_parked();
+        let scrolled = view.read_with(&*visual, |view, _| {
+            assert_eq!(view.popover.selected(), VISIBLE_ROWS - 1);
+            let offset = view.popover.scroll.offset().y;
+            assert!(offset < initial, "the last row scrolls into view");
+            offset
+        });
+        visual.update(|_window, cx| {
+            view.update(cx, |view, cx| {
+                view.popover.select(1);
+                cx.notify();
+            });
+        });
+        visual.run_until_parked();
+        view.read_with(&*visual, |view, _| {
+            assert_eq!(view.popover.selected(), 0);
+            assert!(
+                view.popover.scroll.offset().y > scrolled,
+                "wrapping back scrolls up"
+            );
+        });
     }
 }
 
