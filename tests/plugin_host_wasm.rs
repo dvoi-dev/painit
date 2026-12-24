@@ -140,6 +140,29 @@ fn sample_plugin_registers_commands_renders_panels_and_handles_hooks() {
 }
 
 #[test]
+fn sample_plugin_saves_and_loads_its_data_json() {
+    let host = PluginHost::new().expect("plugin host should initialize");
+    let (directory, descriptor) = sample_plugin();
+    let mut plugin = load_plugin(
+        &host,
+        &descriptor,
+        sample_capabilities(),
+        PluginLimits::default(),
+    );
+
+    plugin.init().expect("init should succeed");
+    assert_eq!(
+        fs::read_to_string(directory.path().join("data.json")).expect("data file should exist"),
+        "{\"count\":1}"
+    );
+    assert_eq!(
+        plugin.notes().get("data.md").map(String::as_str),
+        Some("{\"count\":1}"),
+        "the plugin should read back the JSON it saved"
+    );
+}
+
+#[test]
 fn unapproved_vault_write_is_denied_and_quarantines_the_plugin() {
     let host = PluginHost::new().expect("plugin host should initialize");
     let (_directory, descriptor) = sample_plugin();

@@ -327,6 +327,7 @@ pub(crate) struct PluginState {
     logs: Vec<PluginLog>,
     commands: CommandRegistry,
     notes: BTreeMap<String, String>,
+    data_path: Option<PathBuf>,
     retained_bytes: usize,
     denied: Option<Capability>,
     diagnostics: Vec<String>,
@@ -345,6 +346,7 @@ impl std::fmt::Debug for PluginState {
             .field("logs", &self.logs)
             .field("commands", &self.commands)
             .field("notes", &self.notes)
+            .field("data_path", &self.data_path)
             .field("retained_bytes", &self.retained_bytes)
             .field("denied", &self.denied)
             .finish_non_exhaustive()
@@ -352,7 +354,12 @@ impl std::fmt::Debug for PluginState {
 }
 
 impl PluginState {
-    fn new(plugin_id: PluginId, granted: CapabilitySet, limiter: StoreLimits) -> Self {
+    fn new(
+        plugin_id: PluginId,
+        granted: CapabilitySet,
+        limiter: StoreLimits,
+        data_path: Option<PathBuf>,
+    ) -> Self {
         Self {
             plugin_id,
             granted,
@@ -360,6 +367,7 @@ impl PluginState {
             logs: Vec::new(),
             commands: CommandRegistry::new(),
             notes: BTreeMap::new(),
+            data_path,
             retained_bytes: 0,
             denied: None,
             diagnostics: Vec::new(),
@@ -583,6 +591,55 @@ impl bindings::painit::plugin::host::Host for PluginState {
         }
         results
     }
+
+    fn load_data(&mut self) -> Option<String> {
+        if !self.take_host_op() {
+            return None;
+        }
+        let path = self.data_path.clone()?;
+        match crate::io::read_bounded_string(&path, crate::io::DATA_MAX_BYTES) {
+            Ok(mut text) => {
+                if text.starts_with('\u{feff}') {
+                    text.drain(..'\u{feff}'.len_utf8());
+                }
+                Some(text)
+            }
+            Err(PluginHostError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                None
+            }
+            Err(error) => {
+                self.record_diagnostic(format!("plugin data could not be read: {error}"));
+                None
+            }
+        }
+    }
+
+    fn save_data(&mut self, json: String) -> u32 {
+        if !self.take_host_op() {
+            return STATUS_INVALID;
+        }
+        if u64::try_from(json.len()).unwrap_or(u64::MAX) > crate::io::DATA_MAX_BYTES {
+            self.record_diagnostic("plugin data exceeds the byte limit");
+            return STATUS_INVALID;
+        }
+        if serde_json::from_str::<serde_json::Value>(&json).is_err() {
+            self.record_diagnostic("plugin data is not valid JSON");
+            return STATUS_INVALID;
+        }
+        let Some(path) = self.data_path.clone() else {
+            self.record_diagnostic("plugin data storage is unavailable");
+            return STATUS_INVALID;
+        };
+        match crate::io::write_plugin_data(&path, json.as_bytes()) {
+            Ok(()) => STATUS_OK,
+            Err(error) => {
+                self.record_diagnostic(format!("plugin data could not be saved: {error}"));
+                STATUS_INVALID
+            }
+        }
+    }
 }
 
 /// One instantiated, sandboxed plugin.
@@ -652,7 +709,12 @@ impl WasmPlugin {
             .tables(MAX_TABLES)
             .table_elements(limits.max_table_elements)
             .build();
-        let mut state = PluginState::new(plugin_id.clone(), grant.granted, limiter);
+        let mut state = PluginState::new(
+            plugin_id.clone(),
+            grant.granted,
+            limiter,
+            Some(descriptor.directory().join("data.json")),
+        );
         state.configure_budgets(
             limits.max_host_ops_per_call,
             limits.max_query_scan_bytes_per_call,
@@ -1155,6 +1217,17 @@ mod tests {
             plugin,
             CapabilitySet::new(capabilities.iter().copied()),
             StoreLimitsBuilder::new().build(),
+            None,
+        )
+    }
+
+    fn plugin_state_with_data(path: std::path::PathBuf) -> PluginState {
+        let plugin = PluginId::new("com.example.test").expect("valid plugin id");
+        PluginState::new(
+            plugin,
+            CapabilitySet::default(),
+            StoreLimitsBuilder::new().build(),
+            Some(path),
         )
     }
 
@@ -1265,6 +1338,39 @@ mod tests {
 
         assert!(rejected > 0);
         assert!(state.retained_bytes <= MAX_PLUGIN_RETAINED_BYTES);
+    }
+
+    #[test]
+    fn plugin_data_roundtrips_through_data_json() {
+        use super::bindings::painit::plugin::host::Host as _;
+
+        let directory = tempfile::TempDir::new().expect("temporary plugin directory");
+        let path = directory.path().join("data.json");
+        let mut state = plugin_state_with_data(path.clone());
+
+        assert_eq!(state.load_data(), None);
+        assert_eq!(state.save_data("{".into()), STATUS_INVALID);
+        assert_eq!(state.load_data(), None);
+        assert_eq!(state.save_data("{\"count\":1}".into()), STATUS_OK);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("data file should exist"),
+            "{\"count\":1}"
+        );
+        assert_eq!(state.load_data(), Some("{\"count\":1}".into()));
+
+        std::fs::write(&path, "\u{feff}{\"count\":2}").expect("data file should write");
+        assert_eq!(state.load_data(), Some("{\"count\":2}".into()));
+
+        let directory_as_data = directory.path().join("blocked");
+        std::fs::create_dir(&directory_as_data).expect("blocked directory should create");
+        let mut blocked = plugin_state_with_data(directory_as_data);
+        assert_eq!(blocked.save_data("{\"ok\":true}".into()), STATUS_INVALID);
+        assert!(
+            blocked
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.contains("could not be saved"))
+        );
     }
 
     #[test]

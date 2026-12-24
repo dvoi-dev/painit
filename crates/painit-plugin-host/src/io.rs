@@ -22,6 +22,9 @@ pub(crate) const WASM_MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// Maximum size of one CSS stylesheet declared in a plugin manifest.
 pub(crate) const STYLE_MAX_BYTES: u64 = 512 * 1024;
 
+/// Maximum size of a plugin's own `data.json` file.
+pub(crate) const DATA_MAX_BYTES: u64 = 1024 * 1024;
+
 fn not_a_file(path: &Path) -> PluginHostError {
     PluginHostError::Io {
         path: path.to_path_buf(),
@@ -91,6 +94,73 @@ pub(crate) fn read_bounded_string(path: &Path, max_bytes: u64) -> Result<String,
         path: path.to_path_buf(),
         source: io::Error::new(io::ErrorKind::InvalidData, error),
     })
+}
+
+/// Writes `bytes` to a regular, non-symlink file, replacing it atomically when
+/// possible.
+///
+/// # Errors
+///
+/// Returns [`PluginHostError::FileTooLarge`] when the bytes exceed
+/// [`DATA_MAX_BYTES`] and [`PluginHostError::Io`] for symlinks, directories, or
+/// write failures.
+pub(crate) fn write_plugin_data(path: &Path, bytes: &[u8]) -> Result<(), PluginHostError> {
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > DATA_MAX_BYTES {
+        return Err(PluginHostError::FileTooLarge {
+            path: path.to_path_buf(),
+            max_bytes: DATA_MAX_BYTES,
+        });
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_file() {
+                return Err(not_a_file(path));
+            }
+            if let Ok(existing) = read_bounded_bytes(path, DATA_MAX_BYTES)
+                && existing == bytes
+            {
+                return Ok(());
+            }
+        }
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(PluginHostError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    }
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or_else(|| PluginHostError::Io {
+            path: path.to_path_buf(),
+            source: io::Error::new(io::ErrorKind::InvalidInput, "plugin data has no parent"),
+        })?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("data.json");
+    let temporary = parent.join(format!(".{file_name}.{}.tmp", std::process::id()));
+    if let Err(source) = std::fs::write(&temporary, bytes) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(PluginHostError::Io {
+            path: path.to_path_buf(),
+            source,
+        });
+    }
+    if std::fs::rename(&temporary, path).is_err() {
+        // Windows cannot atomically replace an existing file.
+        let _ = std::fs::remove_file(path);
+        if let Err(source) = std::fs::rename(&temporary, path) {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(PluginHostError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Wasm plugins can read and replace their own `data.json` through the `load-data` and `save-data` host imports ([Plugin SDK](docs/plugin-sdk.md#webassembly-plugins)).
 - The Appearance Themes section opens a **Theme browser** modal listing the default theme, installed `.painit/themes/` CSS themes, and declarative theme plugins, with one-click selection or enable ([Themes and CSS snippets](docs/user/themes.md)).
 - Declarative plugin manifests can declare `styles = ["styles.css"]`; enabled plugins append those CSS sheets to the theme cascade after vault themes and snippets ([Plugins](docs/user/plugins.md#declarative-extensions), [Plugin SDK](docs/plugin-sdk.md#declarative-plugins)).
 - **Settings → Community plugins** installs and updates plugins from a local folder through **Choose folder…** and each plugin row's **Update** button ([Plugins](docs/user/plugins.md#installing-and-updating)).

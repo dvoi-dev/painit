@@ -23,6 +23,14 @@ interface host {
   /// Query the search index and return matching note paths. Requires
   /// `index:query`.
   query-index: func(query: string) -> list<string>;
+
+  /// Read the plugin's own `data.json` as UTF-8 text, or none when the file
+  /// does not exist. A byte order mark is removed from the returned text.
+  load-data: func() -> option<string>;
+
+  /// Replace the plugin's own `data.json` with `json`, which must parse as
+  /// JSON. Returns `0` on success.
+  save-data: func(json: string) -> u32;
 }
 
 world plugin {

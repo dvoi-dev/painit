@@ -15,6 +15,10 @@
         (func (param "command-id" string) (param "title" string) (result u32)))
       (export "write-note"
         (func (param "path" string) (param "content" string) (result u32)))
+      (export "load-data"
+        (func (result (option string))))
+      (export "save-data"
+        (func (param "json" string) (result u32)))
     )
   )
   (import "painit:plugin/host@1.0.0" (instance $host (type $host-ty)))
@@ -50,10 +54,21 @@
   (alias export $host "write-note" (func $host-write))
   (core func $lower-write
     (canon lower (func $host-write) (memory $memory) string-encoding=utf8))
+  (alias export $host "load-data" (func $host-load))
+  (core func $lower-load
+    (canon lower (func $host-load)
+      (memory $memory)
+      (realloc $realloc)
+      string-encoding=utf8))
+  (alias export $host "save-data" (func $host-save))
+  (core func $lower-save
+    (canon lower (func $host-save) (memory $memory) string-encoding=utf8))
   (core instance $host-core
     (export "log" (func $lower-log))
     (export "register-command" (func $lower-register))
     (export "write-note" (func $lower-write))
+    (export "load-data" (func $lower-load))
+    (export "save-data" (func $lower-save))
   )
 
   (core module $guest
@@ -66,6 +81,10 @@
       (func $register (param i32 i32 i32 i32) (result i32)))
     (import "painit:plugin/host@1.0.0" "write-note"
       (func $write-note (param i32 i32 i32 i32) (result i32)))
+    (import "painit:plugin/host@1.0.0" "load-data"
+      (func $load-data (param i32)))
+    (import "painit:plugin/host@1.0.0" "save-data"
+      (func $save-data (param i32 i32) (result i32)))
 
     (data (i32.const 0) "ready")
     (data (i32.const 8) "greet")
@@ -79,6 +98,8 @@
     (data (i32.const 160) "{\"id\":\"panel\",\"title\":\"Sample\",\"root\":{\"type\":\"stack\",\"direction\":\"vertical\",\"children\":[{\"type\":\"text\",\"text\":\"Hello\",\"role\":\"body\"},{\"type\":\"button\",\"label\":\"Run\",\"action\":\"com.example.sample:greet\"}]}}")
     (data (i32.const 600) "trap")
     (data (i32.const 640) "spin")
+    (data (i32.const 700) "{\"count\":1}")
+    (data (i32.const 712) "data.md")
 
     (func (export "init") (result i32)
       (call $log (i32.const 1) (i32.const 0) (i32.const 5))
@@ -89,6 +110,15 @@
       (call $write-note
         (i32.const 32) (i32.const 8)
         (i32.const 48) (i32.const 2))
+      (drop (call $save-data (i32.const 700) (i32.const 11)))
+      (drop (call $load-data (i32.const 720)))
+      (if (i32.ne (i32.load8_u (i32.const 720)) (i32.const 0))
+        (then
+          (drop
+            (call $write-note
+              (i32.const 712) (i32.const 7)
+              (i32.load (i32.const 724)) (i32.load (i32.const 728))))))
+      (i32.const 0)
     )
 
     ;; Compares `len` bytes at `ptr` with the same bytes at `data`.

@@ -86,7 +86,14 @@ A plugin exports:
 - `transform-markdown(source: string) -> string`, used by the Reading view;
 - `on-lifecycle(event: string) -> u32`;
 - and may call the host imports `log`, `register-command`, `read-note`,
-  `write-note`, and `query-index` when its capability set allows them.
+  `write-note`, and `query-index` when its capability set allows them, plus
+  `load-data` and `save-data` for its own `data.json`.
+
+`load-data` returns the plugin folder's `data.json` as UTF-8 text without a
+byte order mark, or none when the file is absent. `save-data` validates that
+its argument parses as JSON, writes it to that same file (at most 1 MiB), and
+returns `0` on success. The file is the plugin's private storage; no
+capability is required because it lives in the plugin's own folder.
 
 A manifest declares the module entry and the capabilities it requests:
 
