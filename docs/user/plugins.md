@@ -3,6 +3,8 @@
 painit supports two plugin tiers: zero-code declarative extensions and
 sandboxed WebAssembly components. Both are discovered from per-vault and
 per-user plugin folders and are managed from **Settings → Community plugins**.
+The [plugin SDK authoring guide](../plugin-sdk.md) covers writing, building,
+and testing both tiers, with a working example in `examples/plugins/`.
 
 ## Where plugins live
 

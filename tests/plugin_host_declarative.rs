@@ -296,3 +296,19 @@ capabilities = []
         PluginHostError::InvalidManifest { field: "id", .. }
     ));
 }
+
+#[test]
+fn the_example_snippets_plugin_loads() {
+    let host = PluginHost::new().expect("plugin host should initialize");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/plugins/journal-snippets/plugin.toml");
+    let descriptor = load_descriptor(&path).expect("example manifest should validate");
+    let extension = host
+        .load_declarative(&descriptor)
+        .expect("example snippet pack should load");
+    let DeclarativeExtension::Snippets(pack) = extension else {
+        panic!("expected a snippets extension");
+    };
+    assert_eq!(pack.snippets.len(), 3);
+    assert_eq!(pack.snippets[0].trigger, ";todo");
+}

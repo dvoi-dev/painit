@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added a [plugin SDK authoring guide](docs/plugin-sdk.md) and a working example declarative snippets plugin in `examples/plugins/journal-snippets`.
 - File recovery snapshots canvases, shows each snapshot as a line diff against the current file, and adds **Clear all history** ([File recovery](docs/user/file-recovery.md)).
 - `userIgnoreFilters` accepts `/regex/` rules matched against vault-relative paths ([Getting started](docs/user/getting-started.md#the-painit-folder)).
 - Named workspace layouts save tabs, splits, stacked tabs, and pinned tabs in `.painit/workspaces.json` with a manager modal and the `workspaces:*` commands ([Workspace windows](docs/user/windows.md#saved-workspace-layouts)).

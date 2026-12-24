@@ -1,0 +1,9 @@
+id = "com.example.journal-snippets"
+name = "Journal Snippets"
+version = "1.0.0"
+api_version = 1
+description = "Markdown snippet pack for journal entries."
+tier = "declarative"
+kind = "snippets"
+entry_point = "snippets.toml"
+capabilities = []

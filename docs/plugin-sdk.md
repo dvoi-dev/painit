@@ -1,0 +1,125 @@
+# Plugin SDK authoring guide
+
+painit plugins extend one vault or the whole user account without changing the
+app. This guide covers the two plugin tiers, the files a plugin consists of,
+and how to build and try an example.
+
+## Plugin folder layout
+
+Every plugin is a directory with a `plugin.toml` manifest and its entry file
+beside it. Put it in one of the plugin roots:
+
+- `<vault>/.painit/plugins/<id>/` for a vault-local plugin, or
+- `$XDG_DATA_HOME/painit/plugins/<id>/` (usually
+  `~/.local/share/painit/plugins/<id>/`) for a user-wide plugin, overridable
+  with `PAINIT_PLUGIN_DIR`.
+
+A plugin is enabled per vault through `.painit/community-plugins.json` (or the
+Settings plugin manager). Manifest changes are detected on rediscovery; a
+changed Wasm plugin asks for permission again when its capabilities changed.
+
+## Declarative plugins
+
+Declarative plugins run no code. They are validated data files for themes,
+keymaps, and Markdown snippets. Start with the working example in
+[`examples/plugins/journal-snippets`](../examples/plugins/journal-snippets):
+
+```toml
+# plugin.toml
+id = "com.example.journal-snippets"
+name = "Journal Snippets"
+version = "1.0.0"
+api_version = 1
+description = "Markdown snippet pack for journal entries."
+tier = "declarative"
+kind = "snippets"
+entry_point = "snippets.toml"
+capabilities = []
+```
+
+```toml
+# snippets.toml
+[[snippets]]
+trigger = ";todo"
+body = "- [ ] "
+description = "Insert an open task"
+```
+
+`kind` selects the entry format:
+
+| Kind | Entry | Runs in painit today |
+| --- | --- | --- |
+| `theme` | TOML with `name` and a `[colors]` map of color tokens | Applied when enabled and no CSS theme is selected |
+| `keymap` | JSON with a `bindings` list of `command` and `keys` chords | Applied to the command registry when enabled; user `hotkeys.json` overrides win |
+| `snippets` | TOML with a `[[snippets]]` array of `trigger`, `body`, and optional `description` | Listed in Settings; not yet inserted by the editor |
+
+Keymaps require the `keymap:override` capability. Their command ids are the
+bindable core ids such as `editor:save`, `workspace:new-tab`, and
+`core:open-vault`; painit maps them to its own command ids and ignores bindings
+it does not implement. Chords use `<C-s>` for Mod, `<S-…>` for Shift, `<A-…>`
+for Alt, and `<M-…>` for Meta, with key names such as `<C-S-z>` or
+`<A-Left>`. The fixture in
+[`tests/fixtures/plugins/keymap`](../tests/fixtures/plugins/keymap) is a
+minimal keymap pack.
+
+## WebAssembly plugins
+
+Wasm plugins are Component Model modules executed in a capability-gated
+`wasmtime` sandbox. The contract is the WIT file in
+[`crates/painit-plugin-host/wit/painit-plugin.wit`](../crates/painit-plugin-host/wit/painit-plugin.wit).
+A plugin exports:
+
+- `init() -> u32` called once after instantiation and capability approval;
+- `run-command(command-id: string) -> u32`;
+- `render-panel() -> string`, returning a JSON declarative UI tree;
+- `transform-markdown(source: string) -> string`, used by the Reading view;
+- `on-lifecycle(event: string) -> u32`;
+- and may call the host imports `log`, `register-command`, `read-note`,
+  `write-note`, and `query-index` when its capability set allows them.
+
+A manifest declares the module entry and the capabilities it requests:
+
+```toml
+id = "com.example.hello"
+name = "Hello"
+version = "1.0.0"
+api_version = 1
+tier = "wasm"
+entry_point = "component.wasm"
+capabilities = ["commands:register", "ui:panel"]
+```
+
+The component must be a `wasm32-wasip2`/Component Model module built against
+the WIT world. The host instantiates it with fuel, memory, and epoch limits;
+a trap or exhausted fuel quarantines the plugin and reports a diagnostic
+instead of taking down the window. Capabilities are approved per user and
+plugin, and a vault alone cannot start a plugin that runs code.
+
+A compact hand-written component that exercises command registration, a panel,
+Markdown transform, lifecycle events, traps, and fuel exhaustion lives in
+[`tests/fixtures/wasm/sample`](../tests/fixtures/wasm/sample). Use it as a
+worked reference when debugging the host contract; for a real plugin, build a
+Rust `cdylib`/`wasm32-wasip2` crate with `cargo component` or `wasm-tools
+component new` and copy the resulting `.wasm` beside `plugin.toml`.
+
+## Trying a plugin
+
+1. Copy `examples/plugins/journal-snippets/` into
+   `<vault>/.painit/plugins/journal-snippets/`.
+2. Run **Reload app** or reopen the vault; the plugin appears in
+   **Settings → Community plugins** with its name, version, and details.
+3. Enable it and open Settings again if the vault's plugin list was not
+   refreshed. Declarative packs are enabled without asking for permission;
+   Wasm plugins show their requested capabilities before they start.
+
+## Testing your plugin
+
+The plugin host's integration tests show the expected shapes:
+
+- `tests/plugin_host_declarative.rs` for theme, keymap, and snippet packs;
+- `tests/plugin_host_wasm.rs` for the component contract and limits;
+- `tests/plugin_host_discovery.rs` for folder discovery and diagnostics.
+
+Run `cargo test -p painit-plugin-host` after changing a plugin, and
+`cargo test -p painit-plugin-host --test plugin_host_wasm` for component
+changes.

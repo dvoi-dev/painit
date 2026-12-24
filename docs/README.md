@@ -4,6 +4,7 @@
 | --- | --- |
 | [user/](user/README.md) | User guide |
 | [roadmap.md](roadmap.md) | Plain list of features still to come |
+| [plugin-sdk.md](plugin-sdk.md) | Plugin SDK: declarative and Wasm plugin authoring guide |
 | [architecture/overview.md](architecture/overview.md) | Crates, responsibilities, and allowed dependencies |
 | [adr/](adr/README.md) | Architecture decisions |
 | [rules/workflow-and-git.md](rules/workflow-and-git.md) | Commits, versioning, releases |
