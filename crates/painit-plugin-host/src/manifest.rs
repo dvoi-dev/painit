@@ -69,6 +69,7 @@ pub struct PluginDescriptor {
     declarative_kind: Option<DeclarativeKind>,
     directory: PathBuf,
     entry_point: Option<PathBuf>,
+    style_paths: Vec<PathBuf>,
     manifest_digest: ContentDigest,
 }
 
@@ -101,6 +102,49 @@ impl PluginDescriptor {
     #[must_use]
     pub fn entry_point(&self) -> Option<&Path> {
         self.entry_point.as_deref()
+    }
+
+    /// Returns the validated `.css` style files declared by the manifest.
+    #[must_use]
+    pub fn style_paths(&self) -> &[PathBuf] {
+        &self.style_paths
+    }
+
+    /// Reads every declared style file as bounded UTF-8 CSS text.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] when a style path was swapped to a symlink
+    /// outside the plugin directory, is missing, or exceeds the style size
+    /// limit.
+    pub fn read_style_sheets(&self) -> Result<Vec<String>, PluginHostError> {
+        let mut sheets = Vec::with_capacity(self.style_paths.len());
+        for style in &self.style_paths {
+            let canonical = fs::canonicalize(style).map_err(|source| {
+                if source.kind() == std::io::ErrorKind::NotFound {
+                    PluginHostError::EntryPointMissing {
+                        plugin: self.id().to_string(),
+                        entry: style.to_string_lossy().into_owned(),
+                    }
+                } else {
+                    PluginHostError::Io {
+                        path: style.clone(),
+                        source,
+                    }
+                }
+            })?;
+            if !canonical.starts_with(&self.directory) {
+                return Err(PluginHostError::EntryPointEscape {
+                    plugin: self.id().to_string(),
+                    entry: style.to_string_lossy().into_owned(),
+                });
+            }
+            sheets.push(crate::io::read_bounded_string(
+                &canonical,
+                crate::io::STYLE_MAX_BYTES,
+            )?);
+        }
+        Ok(sheets)
     }
 
     /// Returns the digest of the manifest file as it was read.
@@ -175,6 +219,8 @@ struct ManifestFile {
     kind: Option<DeclarativeKind>,
     #[serde(default)]
     entry_point: Option<String>,
+    #[serde(default)]
+    styles: Vec<String>,
 }
 
 /// Discovers plugins directly under each root.
@@ -188,6 +234,9 @@ const MAX_ENTRIES_PER_ROOT: usize = 512;
 
 /// Maximum plugins returned by one discovery pass.
 const MAX_DISCOVERED_PLUGINS: usize = 256;
+
+/// Maximum number of CSS style files one manifest may declare.
+const MAX_STYLE_FILES: usize = 32;
 
 #[must_use]
 pub fn discover(roots: &[PathBuf]) -> DiscoveryReport {
@@ -388,14 +437,57 @@ pub fn load_descriptor(manifest_path: &Path) -> Result<PluginDescriptor, PluginH
         }
     };
 
+    let style_paths = validate_styles(&raw.styles, &canonical_directory, &manifest.id, raw.tier)?;
+
     Ok(PluginDescriptor {
         manifest,
         tier: raw.tier,
         declarative_kind: raw.kind,
         directory: canonical_directory,
         entry_point: entry,
+        style_paths,
         manifest_digest: ContentDigest::of(text.as_bytes()),
     })
+}
+
+/// Validates `styles` entries: declarative-only, bounded count, confined
+/// `.css` files inside the plugin directory.
+fn validate_styles(
+    styles: &[String],
+    directory: &Path,
+    plugin: &PluginId,
+    tier: PluginTier,
+) -> Result<Vec<PathBuf>, PluginHostError> {
+    if styles.is_empty() {
+        return Ok(Vec::new());
+    }
+    if tier != PluginTier::Declarative {
+        return Err(PluginHostError::InvalidManifest {
+            plugin: plugin.to_string(),
+            field: "styles",
+            reason: "only declarative plugins may declare CSS styles".to_owned(),
+        });
+    }
+    if styles.len() > MAX_STYLE_FILES {
+        return Err(PluginHostError::InvalidManifest {
+            plugin: plugin.to_string(),
+            field: "styles",
+            reason: format!("a plugin may declare at most {MAX_STYLE_FILES} CSS styles"),
+        });
+    }
+    let mut paths = Vec::with_capacity(styles.len());
+    for style in styles {
+        let path = validate_entry(directory, plugin, style)?;
+        if !has_extension(&path, "css") {
+            return Err(PluginHostError::InvalidManifest {
+                plugin: plugin.to_string(),
+                field: "styles",
+                reason: format!("style `{style}` must be a `.css` file"),
+            });
+        }
+        paths.push(path);
+    }
+    Ok(paths)
 }
 
 /// Rejects absolute or parent-escaping entry points and confines the result to

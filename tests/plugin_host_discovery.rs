@@ -130,6 +130,73 @@ fn single_plugin_directory_can_be_used_as_a_root() {
     assert_eq!(report.plugins()[0].id().as_str(), "com.example.nord");
 }
 
+#[test]
+fn declarative_styles_are_confined_and_read() {
+    let directory = TempDir::new().expect("temporary directory");
+    let plugin = directory.path().join("styled");
+    fs::create_dir(&plugin).expect("plugin directory");
+    fs::write(
+        plugin.join("plugin.toml"),
+        r#"
+id = "com.example.styled"
+name = "Styled"
+version = "1.0.0"
+api_version = 1
+tier = "declarative"
+kind = "theme"
+entry_point = "theme.toml"
+styles = ["styles.css"]
+"#,
+    )
+    .expect("manifest");
+    fs::write(
+        plugin.join("theme.toml"),
+        "name = \"Styled\"\n[colors]\nbackground = \"#101010\"\n",
+    )
+    .expect("theme");
+    fs::write(
+        plugin.join("styles.css"),
+        ".theme-dark { --background-primary: #101010; }",
+    )
+    .expect("style");
+
+    let descriptor =
+        load_descriptor(&plugin.join("plugin.toml")).expect("styled manifest validates");
+    assert_eq!(descriptor.style_paths().len(), 1);
+    assert_eq!(
+        descriptor.read_style_sheets().expect("read styles"),
+        [".theme-dark { --background-primary: #101010; }".to_owned()]
+    );
+
+    fs::write(
+        plugin.join("plugin.toml"),
+        r#"
+id = "com.example.styled"
+name = "Styled"
+version = "1.0.0"
+api_version = 1
+tier = "declarative"
+kind = "theme"
+entry_point = "theme.toml"
+styles = ["theme.toml"]
+"#,
+    )
+    .expect("non-css manifest");
+    assert!(matches!(
+        load_descriptor(&plugin.join("plugin.toml")),
+        Err(PluginHostError::InvalidManifest {
+            field: "styles",
+            ..
+        })
+    ));
+
+    fs::write(plugin.join("plugin.toml"), "id = \"com.example.styled\"\nname = \"Styled\"\nversion = \"1.0.0\"\napi_version = 1\ntier = \"declarative\"\nkind = \"theme\"\nentry_point = \"theme.toml\"\nstyles = [\"../outside.css\"]\n").expect("escaping manifest");
+    assert!(matches!(
+        load_descriptor(&plugin.join("plugin.toml")),
+        Err(PluginHostError::EntryPointEscape { .. })
+    ));
+}
+
 fn write_declarative_plugin(directory: &Path, id: &str) {
     fs::create_dir_all(directory).expect("plugin directory should be created");
     fs::write(

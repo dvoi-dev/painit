@@ -303,14 +303,20 @@ impl Session {
     }
 
     pub(super) fn refresh_theme(&mut self) {
-        let mut definition = self
-            .vault_theme_definition()
-            .or_else(|| {
-                self.plugins
-                    .active_theme()
-                    .and_then(|plugin| self.backend.theme_for(&plugin.id).ok())
-            })
-            .unwrap_or_default();
+        let plugin_sheets = self.backend.plugin_css_sheets();
+        let themed = self.vault_theme_definition().or_else(|| {
+            self.plugins
+                .active_theme()
+                .and_then(|plugin| self.backend.theme_for(&plugin.id).ok())
+        });
+        let mut definition = match themed {
+            Some(mut definition) => {
+                definition.sheets.extend(plugin_sheets);
+                definition
+            }
+            None if plugin_sheets.is_empty() => ThemeDefinition::default(),
+            None => ThemeDefinition::cascading("Plugin styles".to_owned(), plugin_sheets),
+        };
         if let Some(accent) = self
             .vault_settings()
             .and_then(|settings| settings.appearance.accent_color.as_deref())

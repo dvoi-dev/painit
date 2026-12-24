@@ -63,6 +63,7 @@ capabilities = []
 | `tier` | `declarative` for themes, keymaps, and snippets, or `wasm` for a WebAssembly component |
 | `kind` | For declarative plugins: `theme`, `keymap`, or `snippets` |
 | `entry_point` | The theme, keymap, snippets, or `.wasm` file inside the plugin folder |
+| `styles` | Optional `.css` files in the plugin folder applied while the plugin is enabled |
 
 Capabilities are opt-in: a plugin receives nothing it does not declare, and
 a Wasm plugin's requested capabilities are granted only when you enable it
@@ -97,6 +98,11 @@ the plugin host; no plugin code runs.
   `.painit/hotkeys.json` still wins.
 - **Snippets (`kind = "snippets"`):** a TOML pack of Markdown snippet
   `trigger` and `body` entries, with an optional `description`.
+
+Any declarative plugin can declare `styles = ["styles.css"]` in `plugin.toml`.
+The CSS files are validated inside the plugin folder and applied to the theme
+cascade while the plugin is enabled, after vault theme and snippet sheets in
+plugin id order.
 
 Declarative themes are applied when enabled. Keymap and snippet packs are
 validated and listed in **Settings → Community plugins** with their entries;

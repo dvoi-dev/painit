@@ -46,6 +46,7 @@ pub(crate) struct MemoryBackend {
     pub(crate) note_on_watch: Mutex<Option<String>>,
     pub(super) vault_themes: Mutex<BTreeMap<String, (String, String)>>,
     pub(super) css_snippets: Mutex<BTreeMap<String, String>>,
+    pub(super) plugin_css: Mutex<Vec<String>>,
     pub(super) recovery: Mutex<Vec<(String, String)>>,
     pub(super) audio_playing: Mutex<Option<(String, Duration, Option<Duration>)>>,
     pub(super) audio_recording: AtomicBool,
@@ -82,6 +83,11 @@ impl MemoryBackend {
     /// Configures what `install_plugin` returns in tests.
     pub(crate) fn set_plugin_install(&self, installed: PluginInstall) {
         *self.plugin_install.lock().unwrap() = Some(installed);
+    }
+
+    /// Configures the CSS sheets that `plugin_css_sheets` returns in tests.
+    pub(crate) fn set_plugin_css(&self, sheets: Vec<String>) {
+        *self.plugin_css.lock().unwrap() = sheets;
     }
 
     /// Stops the instant no-op watcher from spinning `run_until_parked` loops
@@ -681,6 +687,10 @@ impl UiBackend for MemoryBackend {
 
     fn theme_for(&self, _id: &PluginId) -> Result<ThemeDefinition, BackendError> {
         Err(BackendError::Unsupported { feature: "themes" })
+    }
+
+    fn plugin_css_sheets(&self) -> Vec<String> {
+        self.plugin_css.lock().unwrap().clone()
     }
 
     fn keymap_for(&self, id: &PluginId) -> Result<Vec<PluginKeyBinding>, BackendError> {

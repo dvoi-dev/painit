@@ -1085,6 +1085,34 @@ impl UiBackend for DesktopBackend {
         }
     }
 
+    fn plugin_css_sheets(&self) -> Vec<String> {
+        let mut descriptors: Vec<PluginDescriptor> = {
+            let runtime = self.runtime();
+            runtime
+                .enabled
+                .iter()
+                .filter_map(|id| runtime.descriptors.get(id).cloned())
+                .filter(|descriptor| {
+                    descriptor.tier() == HostTier::Declarative
+                        && !descriptor.style_paths().is_empty()
+                })
+                .collect()
+        };
+        descriptors.sort_by(|left, right| left.id().as_str().cmp(right.id().as_str()));
+        let mut sheets = Vec::new();
+        for descriptor in descriptors {
+            match descriptor.read_style_sheets() {
+                Ok(mut read) => sheets.append(&mut read),
+                Err(error) => tracing::warn!(
+                    plugin = %descriptor.id(),
+                    %error,
+                    "could not read plugin CSS styles"
+                ),
+            }
+        }
+        sheets
+    }
+
     fn keymap_for(&self, id: &PluginId) -> Result<Vec<PluginKeyBinding>, BackendError> {
         let runtime = self.runtime();
         let extension = runtime
@@ -1643,6 +1671,48 @@ mod tests {
             .install_plugin(None, &source, None)
             .expect_err("no vault is rejected");
         assert!(missing.to_string().contains("Open a vault"), "{missing}");
+    }
+
+    #[test]
+    fn enabled_declarative_plugin_css_styles_are_read() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let root = workspace.path().join("vault");
+        painit_platform::VaultLayout::create(&root).expect("create vault");
+        let directory = root.join(".painit/plugins/styled");
+        fs::create_dir_all(&directory).expect("plugin directory");
+        fs::write(
+            directory.join("plugin.toml"),
+            "id = \"com.example.styled\"\nname = \"Styled\"\nversion = \"1.0.0\"\napi_version = 1\ntier = \"declarative\"\nkind = \"theme\"\nentry_point = \"theme.toml\"\nstyles = [\"styles.css\"]\n",
+        )
+        .expect("manifest");
+        fs::write(
+            directory.join("theme.toml"),
+            "name = \"Styled\"\n[colors]\nbackground = \"#101010\"\n",
+        )
+        .expect("theme");
+        fs::write(
+            directory.join("styles.css"),
+            ".theme-dark { --background-primary: #101010; }",
+        )
+        .expect("style");
+        let backend = plugin_backend(workspace.path());
+        backend.discover_plugins(Some(&root), &backend.plugin_roots(Some(&root)));
+        let id = PluginId::new("com.example.styled").expect("plugin id");
+        assert_eq!(
+            backend.plugin_css_sheets(),
+            [".theme-dark { --background-primary: #101010; }".to_owned()]
+        );
+        backend
+            .set_plugin_enabled(Some(&root), &id, PluginToggle::Disable)
+            .expect("disable plugin");
+        assert_eq!(backend.plugin_css_sheets(), Vec::<String>::new());
+        backend
+            .set_plugin_enabled(Some(&root), &id, PluginToggle::Enable)
+            .expect("enable plugin");
+        assert_eq!(
+            backend.plugin_css_sheets(),
+            [".theme-dark { --background-primary: #101010; }".to_owned()]
+        );
     }
 
     #[test]

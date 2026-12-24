@@ -1545,6 +1545,21 @@ fn vault_theme_and_snippets_resolve_into_the_active_theme() {
 }
 
 #[test]
+fn plugin_css_sheets_apply_without_a_selected_theme() {
+    use super::test_support::session_with;
+    use crate::theme::{Theme, parse_color};
+
+    let (backend, mut session) =
+        session_with(&[("alpha.md", "# Alpha\n")], VaultSettings::default());
+    backend.set_plugin_css(vec![".theme-dark { --color-base-00: #2e3440; }".to_owned()]);
+    session.refresh_theme();
+    assert_eq!(session.theme().name, "Plugin styles");
+    assert_eq!(session.theme().sheets.len(), 1);
+    let theme = Theme::from_definition(session.theme());
+    assert_eq!(theme.background, parse_color("#2E3440").unwrap());
+}
+
+#[test]
 fn accent_color_overrides_active_theme_and_resets_cleanly() {
     use super::test_support::session_with;
     use crate::theme::{Theme, parse_color};

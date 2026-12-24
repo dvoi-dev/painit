@@ -19,6 +19,9 @@ pub(crate) const DECLARATIVE_MAX_BYTES: u64 = 1024 * 1024;
 /// Maximum size of a compiled Wasm component.
 pub(crate) const WASM_MAX_BYTES: u64 = 32 * 1024 * 1024;
 
+/// Maximum size of one CSS stylesheet declared in a plugin manifest.
+pub(crate) const STYLE_MAX_BYTES: u64 = 512 * 1024;
+
 fn not_a_file(path: &Path) -> PluginHostError {
     PluginHostError::Io {
         path: path.to_path_buf(),

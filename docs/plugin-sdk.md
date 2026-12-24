@@ -37,6 +37,17 @@ entry_point = "snippets.toml"
 capabilities = []
 ```
 
+Declarative plugins can also declare CSS stylesheets beside the manifest:
+
+```toml
+styles = ["styles.css"]
+```
+
+Each path is a relative `.css` file inside the plugin folder, at most 32 per
+plugin and 512 KiB each. While the plugin is enabled, its styles are appended
+to the theme cascade after `.painit/themes/` and enabled `.painit/snippets/`
+sheets, in plugin id order.
+
 ```toml
 # snippets.toml
 [[snippets]]

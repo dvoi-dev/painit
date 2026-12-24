@@ -1285,6 +1285,12 @@ pub trait UiBackend: Send + Sync + 'static {
     /// Returns [`BackendError`] when the plugin is not a theme or cannot be loaded.
     fn theme_for(&self, id: &PluginId) -> Result<ThemeDefinition, BackendError>;
 
+    /// Reads CSS styles declared by enabled declarative plugins, in plugin id
+    /// order, appended after vault theme and snippet sheets.
+    fn plugin_css_sheets(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Resolves the keybinding overrides declared by an enabled declarative
     /// keymap plugin.
     ///

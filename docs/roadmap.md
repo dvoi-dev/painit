@@ -16,7 +16,7 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 ## Plugins & Themes
 
-- Theme browser and CSS snippets loaded from plugin manifests
+- Theme browser
 
 ## Quality, Performance & Linux Release
 
