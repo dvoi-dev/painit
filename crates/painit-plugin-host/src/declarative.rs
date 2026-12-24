@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use painit_core::{Capability, CapabilitySet, CommandId};
+use painit_core::{Capability, CapabilitySet, CommandId, ContentDigest};
 use serde::{Deserialize, Serialize};
 
 use crate::error::PluginHostError;
@@ -324,7 +324,9 @@ impl DeclarativeExtension {
     clippy::redundant_pub_crate,
     reason = "the loader is intentionally crate-internal but used by the host module"
 )]
-pub(crate) fn load(descriptor: &PluginDescriptor) -> Result<DeclarativeExtension, PluginHostError> {
+pub(crate) fn load(
+    descriptor: &PluginDescriptor,
+) -> Result<(DeclarativeExtension, ContentDigest), PluginHostError> {
     let plugin = descriptor.id();
     let kind =
         descriptor
@@ -341,7 +343,12 @@ pub(crate) fn load(descriptor: &PluginDescriptor) -> Result<DeclarativeExtension
             field: "entry_point",
             tier: "declarative",
         })?;
-    let text = crate::io::read_bounded_string(entry, crate::io::DECLARATIVE_MAX_BYTES)?;
+    let bytes = crate::io::read_bounded_bytes(entry, crate::io::DECLARATIVE_MAX_BYTES)?;
+    let digest = ContentDigest::of(&bytes);
+    let text = String::from_utf8(bytes).map_err(|error| PluginHostError::Io {
+        path: entry.to_path_buf(),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+    })?;
 
     let extension = match kind {
         DeclarativeKind::Theme => {
@@ -360,7 +367,7 @@ pub(crate) fn load(descriptor: &PluginDescriptor) -> Result<DeclarativeExtension
             DeclarativeExtension::Snippets(snippets)
         }
     };
-    Ok(extension)
+    Ok((extension, digest))
 }
 
 /// Parses `text` according to the entry point's file extension.

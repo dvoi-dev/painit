@@ -75,12 +75,39 @@ impl std::fmt::Debug for DesktopBackend {
 struct PluginRuntime {
     descriptors: BTreeMap<PluginId, PluginDescriptor>,
     declarative: BTreeMap<PluginId, DeclarativeExtension>,
+    /// Entry-file digest of each loaded declarative extension.
+    declarative_digests: BTreeMap<PluginId, ContentDigest>,
     wasm: BTreeMap<PluginId, Arc<Mutex<WasmPlugin>>>,
+    /// Manifest and entry-file digest of each loaded Wasm package.
+    wasm_digests: BTreeMap<PluginId, ContentDigest>,
     /// The vault each loaded Wasm plugin was given, so switching vaults
     /// restarts it against the new root.
     wasm_roots: BTreeMap<PluginId, Option<PathBuf>>,
     enabled: BTreeSet<PluginId>,
     diagnostics: BTreeMap<PluginId, Vec<String>>,
+}
+
+/// One discovery or load failure recorded while refreshing the plugin catalog.
+type PluginFailure = (PluginId, String);
+
+/// A declarative extension loaded during discovery with its entry digest.
+type LoadedDeclarative = (PluginId, DeclarativeExtension, ContentDigest);
+
+/// A Wasm plugin restored during discovery with its package digest.
+type RestoredWasm = (PluginId, WasmPlugin, ContentDigest);
+
+/// Removes one plugin's loaded Wasm and declarative state from the runtime.
+fn remove_loaded_plugin(runtime: &mut PluginRuntime, id: &PluginId) {
+    remove_loaded_wasm(runtime, id);
+    runtime.declarative.remove(id);
+    runtime.declarative_digests.remove(id);
+}
+
+/// Removes one plugin's loaded Wasm state from the runtime.
+fn remove_loaded_wasm(runtime: &mut PluginRuntime, id: &PluginId) {
+    runtime.wasm.remove(id);
+    runtime.wasm_roots.remove(id);
+    runtime.wasm_digests.remove(id);
 }
 
 /// Platform-backed vault access for Wasm plugin imports.
@@ -297,6 +324,182 @@ impl DesktopBackend {
             Err(poisoned) => poisoned.into_inner(),
         };
         vaults.get(root).cloned()
+    }
+
+    /// Drops loaded instances whose descriptor, vault root, or entry file no
+    /// longer matches, returning the digests of the Wasm instances still loaded.
+    fn reconcile_plugin_instances(
+        &self,
+        descriptors: &BTreeMap<PluginId, PluginDescriptor>,
+        vault_root: Option<&Path>,
+    ) -> Vec<(PluginId, ContentDigest)> {
+        let mut runtime = self.runtime();
+        let stale: Vec<PluginId> = runtime
+            .descriptors
+            .iter()
+            .filter(|(id, loaded)| descriptors.get(*id) != Some(*loaded))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in stale {
+            remove_loaded_plugin(&mut runtime, &id);
+            runtime.diagnostics.remove(&id);
+        }
+        let relocated: Vec<PluginId> = runtime
+            .wasm_roots
+            .iter()
+            .filter(|(id, loaded_root)| {
+                runtime.wasm.contains_key(*id) && loaded_root.as_deref() != vault_root
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in relocated {
+            remove_loaded_wasm(&mut runtime, &id);
+        }
+        runtime
+            .wasm_digests
+            .iter()
+            .filter(|(id, _)| runtime.wasm.contains_key(*id))
+            .map(|(id, digest)| (id.clone(), *digest))
+            .collect()
+    }
+
+    /// Drops loaded Wasm instances whose entry file changed, so restoration can
+    /// reload them or ask the user again.
+    fn drop_replaced_wasm(
+        &self,
+        descriptors: &BTreeMap<PluginId, PluginDescriptor>,
+        loaded_wasm_digests: Vec<(PluginId, ContentDigest)>,
+    ) -> Vec<PluginFailure> {
+        let mut failures = Vec::new();
+        let mut replaced = Vec::new();
+        for (id, loaded_digest) in loaded_wasm_digests {
+            let Some(descriptor) = descriptors.get(&id) else {
+                continue;
+            };
+            match WasmPackage::read(descriptor) {
+                Ok(package) if package.digest() == loaded_digest => {}
+                Ok(_) => replaced.push(id),
+                Err(error) => {
+                    failures.push((id.clone(), error.to_string()));
+                    replaced.push(id);
+                }
+            }
+        }
+        if !replaced.is_empty() {
+            let mut runtime = self.runtime();
+            for id in replaced {
+                remove_loaded_wasm(&mut runtime, &id);
+            }
+        }
+        failures
+    }
+
+    /// Loads declarative packs that are not loaded or whose entry file changed.
+    fn load_changed_declarative(
+        &self,
+        descriptors: &BTreeMap<PluginId, PluginDescriptor>,
+    ) -> (Vec<LoadedDeclarative>, Vec<PluginFailure>) {
+        let declarative_checks: Vec<(PluginDescriptor, Option<ContentDigest>)> = {
+            let runtime = self.runtime();
+            descriptors
+                .values()
+                .filter(|descriptor| descriptor.tier() == HostTier::Declarative)
+                .map(|descriptor| {
+                    let loaded = runtime.declarative_digests.get(descriptor.id()).copied();
+                    (descriptor.clone(), loaded)
+                })
+                .collect()
+        };
+        let mut pending = Vec::new();
+        let mut stale_declarative = Vec::new();
+        for (descriptor, loaded_digest) in declarative_checks {
+            let unchanged = loaded_digest.is_some_and(|loaded| {
+                descriptor
+                    .entry_digest()
+                    .is_ok_and(|current| current == loaded)
+            });
+            if !unchanged {
+                if loaded_digest.is_some() {
+                    stale_declarative.push(descriptor.id().clone());
+                }
+                pending.push(descriptor);
+            }
+        }
+        if !stale_declarative.is_empty() {
+            let mut runtime = self.runtime();
+            for id in stale_declarative {
+                runtime.declarative.remove(&id);
+                runtime.declarative_digests.remove(&id);
+            }
+        }
+        let mut loaded = Vec::new();
+        let mut failures = Vec::new();
+        for descriptor in pending {
+            match self.plugin_host.load_declarative_with_digest(&descriptor) {
+                Ok((extension, digest)) => {
+                    loaded.push((descriptor.id().clone(), extension, digest));
+                }
+                Err(error) => failures.push((descriptor.id().clone(), error.to_string())),
+            }
+        }
+        (loaded, failures)
+    }
+
+    /// Restores Wasm plugins the vault's `community-plugins.json` still enables.
+    fn restore_wasm_plugins(
+        &self,
+        vault_root: Option<&Path>,
+        descriptors: &BTreeMap<PluginId, PluginDescriptor>,
+        persisted: Option<&BTreeSet<PluginId>>,
+        extra_diagnostics: &mut Vec<String>,
+    ) -> (BTreeSet<PluginId>, Vec<RestoredWasm>, Vec<PluginFailure>) {
+        let wasm_restore: Vec<PluginDescriptor> = {
+            let runtime = self.runtime();
+            persisted.map_or_else(Vec::new, |enabled| {
+                descriptors
+                    .values()
+                    .filter(|descriptor| {
+                        descriptor.tier() == HostTier::Wasm
+                            && enabled.contains(descriptor.id())
+                            && !runtime.wasm.contains_key(descriptor.id())
+                    })
+                    .cloned()
+                    .collect()
+            })
+        };
+        let permissions = if wasm_restore.is_empty() {
+            PluginPermissions::default()
+        } else {
+            self.plugin_permissions().unwrap_or_else(|error| {
+                extra_diagnostics.push(format!("plugin permissions: {error}"));
+                PluginPermissions::default()
+            })
+        };
+        let mut waiting = BTreeSet::new();
+        let mut restored_wasm = Vec::new();
+        let mut failures = Vec::new();
+        for descriptor in wasm_restore {
+            let id = descriptor.id().clone();
+            // The vault only lists what it wants. The user decides (ADR-0011).
+            let package = match WasmPackage::read(&descriptor) {
+                Ok(package) => package,
+                Err(error) => {
+                    failures.push((id, error.to_string()));
+                    continue;
+                }
+            };
+            let permission = permission_for(&descriptor, &package);
+            if !permissions.allow(&permission) {
+                waiting.insert(id);
+                continue;
+            }
+            let digest = permission.digest;
+            match self.start_wasm(&package, &permission, vault_root) {
+                Ok(plugin) => restored_wasm.push((id, plugin, digest)),
+                Err(error) => failures.push((id, error.to_string())),
+            }
+        }
+        (waiting, restored_wasm, failures)
     }
 
     fn initialize_vault(root: &Path) -> Result<(), BackendError> {
@@ -774,102 +977,17 @@ impl UiBackend for DesktopBackend {
 
         // A plugin with the same id can come from another vault or another
         // version. Its loaded code must not outlive its descriptor.
-        {
-            let mut runtime = self.runtime();
-            let stale: Vec<PluginId> = runtime
-                .descriptors
-                .iter()
-                .filter(|(id, loaded)| descriptors.get(*id) != Some(*loaded))
-                .map(|(id, _)| id.clone())
-                .collect();
-            for id in stale {
-                runtime.wasm.remove(&id);
-                runtime.wasm_roots.remove(&id);
-                runtime.declarative.remove(&id);
-                runtime.diagnostics.remove(&id);
-            }
-            let relocated: Vec<PluginId> = runtime
-                .wasm_roots
-                .iter()
-                .filter(|(id, loaded_root)| {
-                    runtime.wasm.contains_key(*id) && loaded_root.as_deref() != vault_root
-                })
-                .map(|(id, _)| id.clone())
-                .collect();
-            for id in relocated {
-                runtime.wasm.remove(&id);
-                runtime.wasm_roots.remove(&id);
-            }
-        }
-
-        // Load declarative packs outside the runtime lock: this performs disk
-        // I/O and JSON/TOML parsing.
-        let pending: Vec<PluginDescriptor> = {
-            let runtime = self.runtime();
-            descriptors
-                .values()
-                .filter(|descriptor| {
-                    descriptor.tier() == HostTier::Declarative
-                        && !runtime.declarative.contains_key(descriptor.id())
-                })
-                .cloned()
-                .collect()
-        };
-        let mut loaded = Vec::new();
-        let mut failures = Vec::new();
-        for descriptor in pending {
-            match self.plugin_host.load_declarative(&descriptor) {
-                Ok(extension) => loaded.push((descriptor.id().clone(), extension)),
-                Err(error) => failures.push((descriptor.id().clone(), error.to_string())),
-            }
-        }
-
-        // Restore Wasm plugins the vault's community-plugins.json still has
-        // enabled, outside the runtime lock just like declarative loading.
-        let wasm_restore: Vec<PluginDescriptor> = {
-            let runtime = self.runtime();
-            persisted.as_ref().map_or_else(Vec::new, |enabled| {
-                descriptors
-                    .values()
-                    .filter(|descriptor| {
-                        descriptor.tier() == HostTier::Wasm
-                            && enabled.contains(descriptor.id())
-                            && !runtime.wasm.contains_key(descriptor.id())
-                    })
-                    .cloned()
-                    .collect()
-            })
-        };
-        let permissions = if wasm_restore.is_empty() {
-            PluginPermissions::default()
-        } else {
-            self.plugin_permissions().unwrap_or_else(|error| {
-                extra_diagnostics.push(format!("plugin permissions: {error}"));
-                PluginPermissions::default()
-            })
-        };
-        let mut waiting = BTreeSet::new();
-        let mut restored_wasm = Vec::new();
-        for descriptor in wasm_restore {
-            let id = descriptor.id().clone();
-            // The vault only lists what it wants. The user decides (ADR-0011).
-            let package = match WasmPackage::read(&descriptor) {
-                Ok(package) => package,
-                Err(error) => {
-                    failures.push((id, error.to_string()));
-                    continue;
-                }
-            };
-            let permission = permission_for(&descriptor, &package);
-            if !permissions.allow(&permission) {
-                waiting.insert(id);
-                continue;
-            }
-            match self.start_wasm(&package, &permission, vault_root) {
-                Ok(plugin) => restored_wasm.push((id, plugin)),
-                Err(error) => failures.push((id, error.to_string())),
-            }
-        }
+        let loaded_wasm_digests = self.reconcile_plugin_instances(&descriptors, vault_root);
+        let mut failures = self.drop_replaced_wasm(&descriptors, loaded_wasm_digests);
+        let (loaded, declarative_failures) = self.load_changed_declarative(&descriptors);
+        failures.extend(declarative_failures);
+        let (waiting, restored_wasm, wasm_failures) = self.restore_wasm_plugins(
+            vault_root,
+            &descriptors,
+            persisted.as_ref(),
+            &mut extra_diagnostics,
+        );
+        failures.extend(wasm_failures);
 
         let mut runtime = self.runtime();
         runtime
@@ -880,20 +998,32 @@ impl UiBackend for DesktopBackend {
             .wasm_roots
             .retain(|id, _| descriptors.contains_key(id));
         runtime
+            .wasm_digests
+            .retain(|id, _| descriptors.contains_key(id));
+        runtime
             .declarative
+            .retain(|id, _| descriptors.contains_key(id));
+        runtime
+            .declarative_digests
             .retain(|id, _| descriptors.contains_key(id));
         runtime
             .diagnostics
             .retain(|id, _| descriptors.contains_key(id));
 
-        for (id, extension) in loaded {
-            runtime.declarative.insert(id, extension);
+        for (id, extension, digest) in loaded {
+            runtime.declarative.insert(id.clone(), extension);
+            runtime.declarative_digests.insert(id.clone(), digest);
+            runtime.diagnostics.remove(&id);
         }
-        for (id, plugin) in restored_wasm {
+        for (id, plugin, digest) in restored_wasm {
             runtime
                 .wasm_roots
                 .insert(id.clone(), vault_root.map(Path::to_path_buf));
-            runtime.wasm.insert(id, Arc::new(Mutex::new(plugin)));
+            runtime.wasm_digests.insert(id.clone(), digest);
+            runtime
+                .wasm
+                .insert(id.clone(), Arc::new(Mutex::new(plugin)));
+            runtime.diagnostics.remove(&id);
         }
         for (id, message) in failures {
             let diagnostics = runtime.diagnostics.entry(id).or_default();
@@ -1045,27 +1175,38 @@ impl UiBackend for DesktopBackend {
             PluginToggle::Disable => {
                 let mut runtime = self.runtime();
                 runtime.enabled.remove(id);
-                runtime.wasm.remove(id);
-                runtime.wasm_roots.remove(id);
+                remove_loaded_plugin(&mut runtime, id);
             }
             PluginToggle::Enable => match descriptor.tier() {
                 HostTier::Declarative => {
-                    let already_loaded = {
+                    let current_digest =
+                        descriptor
+                            .entry_digest()
+                            .map_err(|error| BackendError::Plugin {
+                                plugin: id.clone(),
+                                message: error.to_string(),
+                            })?;
+                    let needs_load = {
                         let runtime = self.runtime();
-                        runtime.declarative.contains_key(id)
+                        !runtime.declarative.contains_key(id)
+                            || runtime.declarative_digests.get(id) != Some(&current_digest)
                     };
-                    if !already_loaded {
-                        let extension =
-                            self.plugin_host
-                                .load_declarative(&descriptor)
-                                .map_err(|error| BackendError::Plugin {
-                                    plugin: id.clone(),
-                                    message: error.to_string(),
-                                })?;
+                    if needs_load {
+                        let (extension, digest) = self
+                            .plugin_host
+                            .load_declarative_with_digest(&descriptor)
+                            .map_err(|error| BackendError::Plugin {
+                                plugin: id.clone(),
+                                message: error.to_string(),
+                            })?;
                         let mut runtime = self.runtime();
                         runtime.declarative.insert(id.clone(), extension);
+                        runtime.declarative_digests.insert(id.clone(), digest);
+                        runtime.diagnostics.remove(id);
                     }
-                    self.runtime().enabled.insert(id.clone());
+                    let mut runtime = self.runtime();
+                    runtime.enabled.insert(id.clone());
+                    runtime.diagnostics.remove(id);
                 }
                 HostTier::Wasm => {
                     let needs_load = {
@@ -1083,6 +1224,7 @@ impl UiBackend for DesktopBackend {
                         let package = WasmPackage::read(&descriptor)
                             .map_err(|error| plugin_error(error.to_string()))?;
                         let permission = permission_for(&descriptor, &package);
+                        let digest = permission.digest;
                         let plugin = self
                             .start_wasm(&package, &permission, vault_root)
                             .map_err(|error| plugin_error(error.to_string()))?;
@@ -1094,11 +1236,15 @@ impl UiBackend for DesktopBackend {
                         runtime
                             .wasm_roots
                             .insert(id.clone(), vault_root.map(Path::to_path_buf));
+                        runtime.wasm_digests.insert(id.clone(), digest);
                         runtime
                             .wasm
                             .insert(id.clone(), Arc::new(Mutex::new(plugin)));
+                        runtime.diagnostics.remove(id);
                     }
-                    self.runtime().enabled.insert(id.clone());
+                    let mut runtime = self.runtime();
+                    runtime.enabled.insert(id.clone());
+                    runtime.diagnostics.remove(id);
                 }
             },
         }
@@ -2039,6 +2185,117 @@ mod tests {
     }
 
     #[test]
+    fn declarative_plugin_reloads_when_its_entry_file_changes() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let root = workspace.path().join("vault");
+        write_theme_pack(&root, "#111111");
+        let backend = plugin_backend(workspace.path());
+        let id = PluginId::new("com.example.nord").expect("plugin id");
+        let roots = backend.plugin_roots(Some(&root));
+        backend.discover_plugins(Some(&root), &roots);
+        assert_eq!(
+            backend
+                .theme_for(&id)
+                .expect("loaded theme")
+                .color("background"),
+            Some("#111111")
+        );
+
+        let entry = root.join(".painit/plugins/nord/theme.toml");
+        fs::write(
+            &entry,
+            "name = \"Nord\"\n[colors]\nbackground = \"#222222\"\n",
+        )
+        .expect("change theme");
+        backend.discover_plugins(Some(&root), &roots);
+        assert_eq!(
+            backend
+                .theme_for(&id)
+                .expect("reloaded theme")
+                .color("background"),
+            Some("#222222"),
+            "a changed entry file is reloaded even when the manifest is unchanged"
+        );
+
+        backend
+            .set_plugin_enabled(Some(&root), &id, PluginToggle::Disable)
+            .expect("disable plugin");
+        assert!(
+            backend.theme_for(&id).is_err(),
+            "disabling drops the loaded declarative extension"
+        );
+        fs::write(
+            &entry,
+            "name = \"Nord\"\n[colors]\nbackground = \"#333333\"\n",
+        )
+        .expect("change theme while disabled");
+        backend
+            .set_plugin_enabled(Some(&root), &id, PluginToggle::Enable)
+            .expect("enable plugin");
+        assert_eq!(
+            backend
+                .theme_for(&id)
+                .expect("enabled theme")
+                .color("background"),
+            Some("#333333"),
+            "enabling after disable loads the latest entry file"
+        );
+    }
+
+    #[test]
+    fn declarative_plugin_diagnostics_clear_after_a_successful_load() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let root = workspace.path().join("vault");
+        painit_platform::VaultLayout::create(&root).expect("create vault");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins/theme");
+        let directory = root.join(".painit/plugins/nord");
+        fs::create_dir_all(&directory).expect("plugin directory");
+        fs::copy(fixture.join("plugin.toml"), directory.join("plugin.toml"))
+            .expect("copy manifest");
+        let entry = directory.join("theme.toml");
+        fs::write(
+            &entry,
+            "name = \"Nord\"\n[colors]\nbackground = \"not-a-color\"\n",
+        )
+        .expect("write invalid theme");
+        let backend = plugin_backend(workspace.path());
+        let id = PluginId::new("com.example.nord").expect("plugin id");
+        let roots = backend.plugin_roots(Some(&root));
+        let catalog = backend.discover_plugins(Some(&root), &roots);
+        let plugin = catalog.plugin(&id).expect("plugin discovered");
+        assert!(
+            plugin
+                .diagnostics
+                .iter()
+                .any(|message| message.contains("hexadecimal")),
+            "{:?}",
+            plugin.diagnostics
+        );
+
+        fs::write(
+            &entry,
+            "name = \"Nord\"\n[colors]\nbackground = \"#123456\"\n",
+        )
+        .expect("write valid theme");
+        let catalog = backend.discover_plugins(Some(&root), &roots);
+        let plugin = catalog.plugin(&id).expect("plugin discovered");
+        assert!(
+            plugin.diagnostics.is_empty(),
+            "a successful reload clears old load diagnostics: {:?}",
+            plugin.diagnostics
+        );
+        assert!(
+            plugin
+                .details
+                .iter()
+                .any(|detail| detail.contains("#123456")),
+            "{:?}",
+            plugin.details
+        );
+    }
+
+    #[test]
     fn a_wasm_plugin_transforms_markdown() {
         let workspace = TempDir::new().expect("temporary workspace");
         let root = workspace.path().join("vault");
@@ -2235,6 +2492,15 @@ mod tests {
         directory
     }
 
+    /// Replaces the Wasm program with a different valid component.
+    fn replace_wasm_program(directory: &Path) {
+        let program = directory.join("component.wasm");
+        let mut bytes = std::fs::read(&program).expect("program");
+        // An empty custom section: still valid, but not the same file.
+        bytes.extend_from_slice(&[0, 2, 1, b'x']);
+        std::fs::write(&program, bytes).expect("change program");
+    }
+
     /// Whether the sample plugin runs, and whether it waits for the user.
     fn sample_state(backend: &DesktopBackend, root: &Path) -> (bool, bool) {
         let catalog = backend.discover_plugins(Some(root), &backend.plugin_roots(Some(root)));
@@ -2273,11 +2539,7 @@ mod tests {
         assert_eq!(sample_state(&start(), &root), (false, true));
         std::fs::write(&manifest, text).expect("restore manifest");
         assert_eq!(sample_state(&start(), &root), (true, false));
-        let program = directory.join("component.wasm");
-        let mut bytes = std::fs::read(&program).expect("program");
-        // An empty custom section: still valid, but not the same file.
-        bytes.extend_from_slice(&[0, 2, 1, b'x']);
-        std::fs::write(&program, bytes).expect("change program");
+        replace_wasm_program(&directory);
         let backend = start();
         assert_eq!(sample_state(&backend, &root), (false, true));
 
@@ -2286,6 +2548,84 @@ mod tests {
             .set_plugin_enabled(Some(&root), &id, PluginToggle::Disable)
             .expect("turn off");
         assert_eq!(sample_state(&backend, &root), (false, false));
+    }
+
+    #[test]
+    fn replaced_wasm_plugin_asks_for_permission_again_until_enabled() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let data = workspace.path().join("data");
+        let root = workspace.path().join("vault");
+        let directory = write_wasm_plugin(&root);
+        let backend = plugin_backend(workspace.path()).with_data_dir(data);
+        let id = PluginId::new("com.example.sample").expect("plugin id");
+        backend.discover_plugins(Some(&root), &backend.plugin_roots(Some(&root)));
+        backend
+            .set_plugin_enabled(Some(&root), &id, PluginToggle::Enable)
+            .expect("enable plugin");
+        assert_eq!(
+            backend.transform_markdown("hi").expect("transform"),
+            "transformed"
+        );
+
+        replace_wasm_program(&directory);
+        assert_eq!(
+            sample_state(&backend, &root),
+            (false, true),
+            "a replaced program stops until the user allows the new file"
+        );
+        assert_eq!(
+            backend.transform_markdown("hi").expect("transform"),
+            "hi",
+            "the replaced plugin must not keep running its old code"
+        );
+
+        backend
+            .set_plugin_enabled(Some(&root), &id, PluginToggle::Enable)
+            .expect("allow replacement");
+        assert_eq!(sample_state(&backend, &root), (true, false));
+        assert_eq!(
+            backend.transform_markdown("hi").expect("transform"),
+            "transformed"
+        );
+    }
+
+    #[test]
+    fn replaced_wasm_plugin_reloads_when_the_new_file_is_already_allowed() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let data = workspace.path().join("data");
+        let root = workspace.path().join("vault");
+        let directory = write_wasm_plugin(&root);
+        let backend = plugin_backend(workspace.path()).with_data_dir(data.clone());
+        let id = PluginId::new("com.example.sample").expect("plugin id");
+        backend.discover_plugins(Some(&root), &backend.plugin_roots(Some(&root)));
+        backend
+            .set_plugin_enabled(Some(&root), &id, PluginToggle::Enable)
+            .expect("enable original plugin");
+        assert_eq!(
+            backend.transform_markdown("hi").expect("transform"),
+            "transformed"
+        );
+
+        let other = workspace.path().join("other");
+        let other_directory = write_wasm_plugin(&other);
+        replace_wasm_program(&other_directory);
+        let other_backend = plugin_backend(workspace.path()).with_data_dir(data);
+        other_backend.discover_plugins(Some(&other), &other_backend.plugin_roots(Some(&other)));
+        other_backend
+            .set_plugin_enabled(Some(&other), &id, PluginToggle::Enable)
+            .expect("allow replacement bytes in another vault");
+
+        replace_wasm_program(&directory);
+        let catalog = backend.discover_plugins(Some(&root), &backend.plugin_roots(Some(&root)));
+        let plugin = catalog.plugin(&id).expect("plugin discovered");
+        assert!(
+            plugin.enabled && !plugin.needs_permission,
+            "an allowed replacement reloads without asking again"
+        );
+        assert_eq!(
+            backend.transform_markdown("hi").expect("transform"),
+            "transformed"
+        );
     }
 
     #[test]

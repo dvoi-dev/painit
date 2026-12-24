@@ -153,6 +153,49 @@ impl PluginDescriptor {
         self.manifest_digest
     }
 
+    /// Reads the declared entry point and returns the digest of its bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] when the descriptor has no entry point, the
+    /// entry is missing, escaped the plugin directory, or exceeds the size
+    /// limit for its tier.
+    pub fn entry_digest(&self) -> Result<ContentDigest, PluginHostError> {
+        let plugin = self.id();
+        let entry = self
+            .entry_point()
+            .ok_or_else(|| PluginHostError::MissingManifestField {
+                plugin: plugin.to_string(),
+                field: "entry_point",
+                tier: self.tier.as_str(),
+            })?;
+        let canonical = fs::canonicalize(entry).map_err(|source| {
+            if source.kind() == std::io::ErrorKind::NotFound {
+                PluginHostError::EntryPointMissing {
+                    plugin: plugin.to_string(),
+                    entry: entry.to_string_lossy().into_owned(),
+                }
+            } else {
+                PluginHostError::Io {
+                    path: entry.to_path_buf(),
+                    source,
+                }
+            }
+        })?;
+        if !canonical.starts_with(&self.directory) {
+            return Err(PluginHostError::EntryPointEscape {
+                plugin: plugin.to_string(),
+                entry: entry.to_string_lossy().into_owned(),
+            });
+        }
+        let max_bytes = match self.tier {
+            PluginTier::Declarative => crate::io::DECLARATIVE_MAX_BYTES,
+            PluginTier::Wasm => crate::io::WASM_MAX_BYTES,
+        };
+        let bytes = crate::io::read_bounded_bytes(&canonical, max_bytes)?;
+        Ok(ContentDigest::of(&bytes))
+    }
+
     /// Returns the plugin identifier.
     #[must_use]
     pub const fn id(&self) -> &PluginId {

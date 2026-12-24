@@ -359,6 +359,21 @@ impl PluginHost {
         &self,
         descriptor: &PluginDescriptor,
     ) -> Result<DeclarativeExtension, PluginHostError> {
+        self.load_declarative_with_digest(descriptor)
+            .map(|(extension, _digest)| extension)
+    }
+
+    /// Loads and validates a Tier 1 declarative extension and returns the
+    /// digest of the entry file bytes that were parsed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] when the descriptor is not declarative, the
+    /// file cannot be parsed, or the typed extension is invalid.
+    pub fn load_declarative_with_digest(
+        &self,
+        descriptor: &PluginDescriptor,
+    ) -> Result<(DeclarativeExtension, ContentDigest), PluginHostError> {
         if descriptor.tier() != PluginTier::Declarative {
             return Err(PluginHostError::InvalidManifest {
                 plugin: descriptor.id().to_string(),
