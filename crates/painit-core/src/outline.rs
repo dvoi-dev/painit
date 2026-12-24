@@ -2,10 +2,10 @@
 //!
 //! Line numbers are one-based source lines, matching the outline pane's
 //! entries. A section runs from its heading through the line before the next
-//! heading of the same or a higher level. Headings inside fenced code blocks
-//! are ignored.
+//! heading of the same or a higher level. Headings are those the outline
+//! lists, from [`Document::parse`]; a setext section starts at its text line.
 
-use crate::lint::heading_level;
+use crate::markdown::Document;
 
 /// Where a moved section lands relative to the target heading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +45,10 @@ pub fn move_section(
     if from == target {
         return None;
     }
+    // A leading BOM stays first, wherever the first section goes.
+    let (bom, source) = source
+        .strip_prefix('\u{feff}')
+        .map_or(("", source), |rest| ("\u{feff}", rest));
     let trailing_newline = source.ends_with('\n');
     let mut lines: Vec<String> = source
         .split('\n')
@@ -146,7 +150,7 @@ pub fn move_section(
         result.push(String::new());
         result.extend(after);
     }
-    let mut text = result.join("\n");
+    let mut text = format!("{bom}{}", result.join("\n"));
     if trailing_newline {
         text.push('\n');
     }
@@ -154,24 +158,17 @@ pub fn move_section(
     Some(SectionMove { text, heading_line })
 }
 
-/// Heading level per line, with fenced code block contents ignored.
+/// Heading level per line, as the outline sees it.
 fn heading_levels(lines: &[String]) -> Vec<Option<u8>> {
-    let mut out = Vec::with_capacity(lines.len());
-    let mut fence: Option<(u8, usize)> = None;
-    for line in lines {
-        if let Some((marker, length)) = fence {
-            out.push(None);
-            if closes_fence(line, marker, length) {
-                fence = None;
-            }
-            continue;
+    let mut out = vec![None; lines.len()];
+    for heading in Document::parse(&lines.join("\n"), "").headings {
+        let index = usize::try_from(heading.line).ok();
+        if let Some(slot) = index
+            .and_then(|line| line.checked_sub(1))
+            .and_then(|index| out.get_mut(index))
+        {
+            *slot = Some(heading.level.number());
         }
-        if let Some((marker, length)) = opens_fence(line) {
-            fence = Some((marker, length));
-            out.push(None);
-            continue;
-        }
-        out.push(heading_level(line));
     }
     out
 }
@@ -187,37 +184,6 @@ fn section_end(levels: &[Option<u8>], start: usize, level: u8) -> Option<usize> 
         index = index.saturating_add(1);
     }
     Some(levels.len())
-}
-
-fn opens_fence(line: &str) -> Option<(u8, usize)> {
-    let trimmed = line.trim_start_matches(' ');
-    if line.len().saturating_sub(trimmed.len()) > 3 {
-        return None;
-    }
-    let bytes = trimmed.as_bytes();
-    let marker = *bytes.first()?;
-    if marker != b'`' && marker != b'~' {
-        return None;
-    }
-    let length = bytes.iter().take_while(|byte| **byte == marker).count();
-    if length < 3 {
-        return None;
-    }
-    let rest = trimmed.get(length..)?;
-    if marker == b'`' && rest.contains('`') {
-        return None;
-    }
-    Some((marker, length))
-}
-
-fn closes_fence(line: &str, marker: u8, length: usize) -> bool {
-    let trimmed = line.trim_start_matches(' ').trim_end();
-    let bytes = trimmed.as_bytes();
-    if bytes.first().copied() != Some(marker) {
-        return false;
-    }
-    let run = bytes.iter().take_while(|byte| **byte == marker).count();
-    run >= length && run == bytes.len()
 }
 
 #[cfg(test)]
@@ -278,5 +244,32 @@ mod tests {
                 .text
                 .starts_with("# B\n\nb1\n\n# A\n\n```md\n# fake\n```\n\na1\n")
         );
+    }
+
+    #[test]
+    fn setext_headings_bound_sections_and_can_be_moved() {
+        let doc = "# A\na\n\nB\n=\nb\n\n# C\nc\n";
+        let moved = move_section(doc, 1, 8, SectionPlacement::After).expect("A moves");
+        assert_eq!(moved.text, "B\n=\nb\n\n# C\nc\n\n# A\na\n");
+        let moved = move_section(doc, 4, 1, SectionPlacement::Before).expect("B moves");
+        assert_eq!(moved.text, "B\n=\nb\n\n# A\na\n\n# C\nc\n");
+    }
+
+    #[test]
+    fn headings_inside_comments_do_not_split_sections() {
+        let doc = "# A\n\n%%\n# hidden\n%%\n\n> ```\n> # quoted\n> ```\n\n# B\n";
+        assert!(move_section(doc, 4, 1, SectionPlacement::Before).is_none());
+        let moved = move_section(doc, 11, 1, SectionPlacement::Before).expect("B moves");
+        assert_eq!(
+            moved.text,
+            "# B\n\n# A\n\n%%\n# hidden\n%%\n\n> ```\n> # quoted\n> ```\n"
+        );
+    }
+
+    #[test]
+    fn a_byte_order_mark_stays_at_the_start() {
+        let moved =
+            move_section("\u{feff}# A\n\n# B\n", 3, 1, SectionPlacement::Before).expect("B moves");
+        assert_eq!(moved.text, "\u{feff}# B\n\n# A\n");
     }
 }
