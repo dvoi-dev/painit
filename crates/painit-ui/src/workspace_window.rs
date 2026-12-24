@@ -519,6 +519,11 @@ impl WorkspaceWindowView {
 
     /// Applies a state snapshot pushed by the main window.
     pub(crate) fn apply_state(&mut self, state: WorkspaceWindowState, cx: &mut Context<Self>) {
+        let was_dirty = self
+            .state
+            .focused_pane()
+            .is_some_and(|pane| pane.active_dirty);
+        let is_dirty = state.focused_pane().is_some_and(|pane| pane.active_dirty);
         let previous_tab = self.loaded_tab;
         let previous_note = self.loaded_note.clone();
         let active = state.focused_pane().map(|pane| {
@@ -534,6 +539,9 @@ impl WorkspaceWindowView {
             .as_ref()
             .map_or_else(String::new, |(_, _, content)| content.clone());
         self.state = state;
+        if self.prompt.is_none() {
+            self.status = status_after_state(&self.status, was_dirty, is_dirty);
+        }
         let tab_changed = previous_tab != next_tab || previous_note != next_note;
         if tab_changed {
             if let Some(outgoing) = previous_note {
@@ -2503,6 +2511,20 @@ pub(crate) fn window_geometry(window: &Window) -> WindowGeometry {
     }
 }
 
+/// The status line after the focused pane's dirty flag moves from
+/// `was_dirty` to `is_dirty`.
+fn status_after_state(status: &str, was_dirty: bool, is_dirty: bool) -> String {
+    if is_dirty {
+        "Unsaved changes".to_owned()
+    } else if was_dirty {
+        "Saved".to_owned()
+    } else if status == "Unsaved changes" {
+        "Ready".to_owned()
+    } else {
+        status.to_owned()
+    }
+}
+
 /// Converts a recorded logical-pixel coordinate to GPUI pixels.
 #[allow(
     clippy::cast_precision_loss,
@@ -2708,6 +2730,35 @@ mod tests {
             .split(SplitAxis::Horizontal, None)
             .expect("second pane");
         assert!(state.pane(missing).is_none());
+    }
+
+    #[test]
+    fn active_dirty_transitions_update_the_status() {
+        assert_eq!(
+            super::status_after_state("Unsaved changes", true, false),
+            "Saved"
+        );
+        assert_eq!(
+            super::status_after_state("Ready", true, false),
+            "Saved",
+            "an autosave is reported as saved even after another status"
+        );
+        assert_eq!(
+            super::status_after_state("Ready", false, true),
+            "Unsaved changes"
+        );
+        assert_eq!(
+            super::status_after_state("Unsaved changes", true, true),
+            "Unsaved changes"
+        );
+        assert_eq!(
+            super::status_after_state("Unsaved changes", false, false),
+            "Ready"
+        );
+        assert_eq!(
+            super::status_after_state("Note opened", false, false),
+            "Note opened"
+        );
     }
 
     #[test]
