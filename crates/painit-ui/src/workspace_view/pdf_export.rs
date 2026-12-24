@@ -1,4 +1,5 @@
-//! `workspace:export-pdf`: writes the active Markdown note as a PDF beside it.
+//! `workspace:export-pdf`: writes the active Markdown note as a PDF beside it,
+//! under a free name so no existing file is replaced.
 
 use super::*;
 
@@ -52,18 +53,18 @@ impl WorkspaceView {
             .session
             .vault_settings()
             .and_then(|settings| settings.app.pdf_export_settings.clone());
-        let target = format!(
-            "{}.pdf",
-            note_path.strip_suffix(".md").unwrap_or(&note_path)
-        );
-        self.status = format!("Exporting {target}…");
+        let stem = note_path
+            .strip_suffix(".md")
+            .unwrap_or(&note_path)
+            .to_owned();
+        self.status = format!("Exporting {stem}.pdf…");
         let task = cx.background_spawn(async move {
             painit_core::export_note_pdf_with_report(&title, &content, settings.as_ref())
         });
         cx.spawn(async move |this, cx| {
             let export = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.finish_pdf_export(&root, &target, &export, cx);
+                this.finish_pdf_export(&root, &stem, &export, cx);
             });
         })
         .detach();
@@ -73,25 +74,23 @@ impl WorkspaceView {
     fn finish_pdf_export(
         &mut self,
         root: &std::path::Path,
-        target: &str,
+        stem: &str,
         export: &painit_core::PdfExport,
         cx: &mut Context<Self>,
     ) {
-        let bytes = export.bytes.as_slice();
-        let result = if self.vault_path_is_taken(target) {
-            self.backend.replace_file(root, target, bytes)
-        } else {
-            self.session
-                .create_vault_file(target, bytes)
-                .map_err(|error| BackendError::InvalidRequest {
-                    message: error.to_string(),
-                })
-        };
-        match result {
+        if self.session.vault_root() != Some(root) {
+            "Could not export PDF: the vault changed".clone_into(&mut self.status);
+            cx.notify();
+            return;
+        }
+        let target = painit_core::paste::unique_name(stem, "pdf", |candidate| {
+            self.vault_path_is_taken(candidate)
+        });
+        match self.session.create_vault_file(&target, &export.bytes) {
             Ok(()) => {
                 self.refresh_embed_sources(cx);
                 self.sidebar_cache.file_tree.key = None;
-                self.status = exported_status(target, export);
+                self.status = exported_status(&target, export);
             }
             Err(error) => self.status = format!("Could not export PDF: {error}"),
         }

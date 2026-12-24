@@ -91,3 +91,21 @@ fn clearing_all_history_asks_for_confirmation_first(cx: &mut gpui::TestAppContex
         assert_eq!(memory.recovery_texts("b.md"), Vec::<String>::new());
     });
 }
+
+#[gpui::test]
+fn pdf_export_never_replaces_an_existing_file(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace(cx, &[("paper.md", "# Notes\n")], VaultSettings::default());
+    view.update(cx, |view, _| {
+        view.session
+            .create_vault_file("paper.pdf", b"downloaded")
+            .expect("seed pdf");
+    });
+    view.update(cx, WorkspaceView::export_active_pdf);
+    cx.run_until_parked();
+    assert_eq!(memory.attachment("paper.pdf").expect("kept"), b"downloaded");
+    let export = memory.attachment("paper 1.pdf").expect("export");
+    assert!(export.starts_with(b"%PDF"));
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.status, "Exported paper 1.pdf");
+    });
+}
