@@ -618,25 +618,37 @@ fn non_empty_line(text: &str) -> Vec<String> {
     }
 }
 
+/// What the next line needs to know about the last one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LastLine {
+    Blank,
+    /// A setext underline may follow.
+    Paragraph,
+    IndentedCode,
+    Other,
+}
+
 /// Block structure carried from line to line.
 struct BlockContext {
-    /// Whether a setext underline may follow the last line.
-    paragraph: bool,
+    last: LastLine,
     /// Whether unindented lines continue a list item or quote.
     lazy: bool,
-    after_blank: bool,
     in_list: bool,
-    indented_code: bool,
 }
 
 impl BlockContext {
     const fn new() -> Self {
         Self {
-            paragraph: false,
+            last: LastLine::Blank,
             lazy: false,
-            after_blank: true,
             in_list: false,
-            indented_code: false,
+        }
+    }
+
+    /// Stops a setext underline from applying to the last line.
+    fn end_paragraph(&mut self) {
+        if self.last == LastLine::Paragraph {
+            self.last = LastLine::Other;
         }
     }
 
@@ -645,22 +657,23 @@ impl BlockContext {
     fn observe(&mut self, line: &str) -> bool {
         if line.trim().is_empty() {
             self.lazy = false;
-            self.after_blank = true;
+            self.last = LastLine::Blank;
             return false;
         }
         let (indent, trimmed) = leading_indent(line);
         let indented = indent > MAX_HEADING_INDENT;
+        let after_blank = self.last == LastLine::Blank;
         let thematic = !indented && is_thematic_break(trimmed);
-        let list_item = !thematic && is_list_item(trimmed) && (!indented || self.in_list);
         let heading = heading_at(line, 0).is_some();
-        if list_item {
+        let mut indented_code = false;
+        if !thematic && is_list_item(trimmed) && (!indented || self.in_list) {
             self.lazy = true;
             self.in_list = true;
-            self.indented_code = false;
         } else {
-            self.indented_code =
-                indented && !self.in_list && (self.after_blank || self.indented_code);
-            if self.after_blank && indent == 0 {
+            indented_code = indented
+                && !self.in_list
+                && matches!(self.last, LastLine::Blank | LastLine::IndentedCode);
+            if after_blank && indent == 0 {
                 self.in_list = false;
             }
             if thematic || heading {
@@ -669,13 +682,14 @@ impl BlockContext {
                 self.lazy = true;
             }
         }
-        self.paragraph = !self.lazy
-            && !thematic
-            && !heading
-            && !self.indented_code
-            && !(indented && self.in_list);
-        self.after_blank = false;
-        self.indented_code
+        self.last = if indented_code {
+            LastLine::IndentedCode
+        } else if self.lazy || thematic || heading || (indented && self.in_list) {
+            LastLine::Other
+        } else {
+            LastLine::Paragraph
+        };
+        indented_code
     }
 }
 
@@ -757,7 +771,7 @@ impl BodyScanner {
             if !line.is_empty() {
                 last_line = line_number;
             }
-            if self.context.paragraph
+            if self.context.last == LastLine::Paragraph
                 && !self.fences.is_open()
                 && self.block_comment.is_none()
                 && let Some(heading) = setext_heading(previous, line)
@@ -784,7 +798,7 @@ impl BodyScanner {
             CommentProgress::Inside => return,
             CommentProgress::Closed(end) => Some(end),
         };
-        self.context.paragraph = false;
+        self.context.end_paragraph();
         let mut indented_code = false;
         if resume.is_none() {
             if self.fences.consumes(line) {
