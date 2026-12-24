@@ -13,8 +13,9 @@ use std::time::Duration;
 pub use painit_core::VaultWindowState;
 use painit_core::git::{FileDiff, GitCommit, GitStatus};
 use painit_core::settings::{
-    AppConfig, AppearanceConfig, BacklinkConfig, Bookmarks, CorePlugins, DailyNotesConfig,
-    FileRecoveryConfig, Hotkeys, TemplatesConfig, WorkspaceConfig, Workspaces, ZkPrefixerConfig,
+    AppConfig, AppearanceConfig, BacklinkConfig, Bookmarks, CommandPaletteConfig, CorePlugins,
+    DailyNotesConfig, FileRecoveryConfig, Hotkeys, TemplatesConfig, WorkspaceConfig, Workspaces,
+    ZkPrefixerConfig,
 };
 use painit_core::{
     CapabilitySet, CommandId, ContentDigest, IndexCacheSnapshot, NoteContent, NoteFileMetadata,
@@ -53,6 +54,8 @@ pub struct VaultSettings {
     pub backlink: Option<BacklinkConfig>,
     /// `workspace.json`: persisted per-pane UI state.
     pub workspace: Option<WorkspaceConfig>,
+    /// `command-palette.json`, or `None` when the file is absent.
+    pub command_palette: Option<CommandPaletteConfig>,
     /// Non-fatal configuration diagnostics, one per unreadable document.
     pub diagnostics: Vec<String>,
 }

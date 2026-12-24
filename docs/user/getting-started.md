@@ -120,6 +120,7 @@ model are preserved when it saves.
 | `hotkeys.json` | Per-command key overrides |
 | `core-plugins.json` | Which core plugins are enabled |
 | `bookmarks.json` | Bookmarks pane items |
+| `command-palette.json` | Pinned command ids (`pinned`, in display order) |
 | `daily-notes.json` | Daily note folder, format, and template |
 | `zk-prefixer.json` | Unique note prefix settings |
 | `file-recovery.json` | Local snapshot interval and retention |

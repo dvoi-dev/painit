@@ -197,6 +197,10 @@ pub(super) struct PaletteEntry {
     pub(super) detail: String,
     pub(super) action: PaletteAction,
     pub(super) ranges: Vec<Range<usize>>,
+    /// The command id for command entries; `None` for notes.
+    pub(super) command_id: Option<String>,
+    /// Whether `command-palette.json` pins this command.
+    pub(super) pinned: bool,
 }
 
 /// Action selected in the Command Palette.

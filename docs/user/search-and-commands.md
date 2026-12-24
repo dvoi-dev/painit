@@ -108,7 +108,10 @@ in all files** (`global-search:open`) opens the Search pane itself.
 
 Press `Mod+P`. The palette lists the commands painit supports, with each
 command's first key binding on the right, plus commands contributed by enabled
-plugins. Type to filter, use `Up`/`Down`, and press `Enter` to run.
+plugins. With an empty query, commands pinned in `.painit/command-palette.json`
+come first in that file's order (marked **PINNED**), then the commands you ran
+in this session, most recent first, then the rest by name. Type to filter, use
+`Up`/`Down`, and press `Enter` to run.
 
 Useful entries include:
 

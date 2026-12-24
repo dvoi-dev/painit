@@ -648,6 +648,8 @@ pub struct WorkspaceView {
     search_copy_prefix: SearchListPrefix,
     palette_selection: usize,
     palette_scroll: gpui::ScrollHandle,
+    /// Command ids the palette ran this session, most recent first.
+    recent_commands: Vec<String>,
     /// The index state the embeds in Live Preview were read for.
     live_embeds_key: Option<IndexCacheKey>,
     backlink_times: RefCell<BacklinkTimes>,
@@ -1209,6 +1211,7 @@ impl WorkspaceView {
             search_copy_prefix: SearchListPrefix::default(),
             palette_selection: 0,
             palette_scroll: gpui::ScrollHandle::new(),
+            recent_commands: Vec::new(),
             live_embeds_key: None,
             backlink_times: RefCell::default(),
             suggest_popover: SuggestPopover::new(),

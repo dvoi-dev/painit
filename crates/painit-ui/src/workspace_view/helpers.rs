@@ -284,12 +284,46 @@ pub(super) fn highlighted_text(
         .into_any_element()
 }
 
-/// Decorates each matching palette entry with its fuzzy score once, sorts by
-/// score descending (then title ascending), and strips the scores.
-pub(super) fn rank_command_entries(query: &str, entries: Vec<PaletteEntry>) -> Vec<PaletteEntry> {
+/// Orders command entries: with an empty query, pinned ids in file order, then
+/// recent ids, then by name; otherwise decorates each fuzzy match with its
+/// score, sorts by score descending (then title ascending), and strips the
+/// scores.
+pub(super) fn rank_command_entries(
+    query: &str,
+    entries: Vec<PaletteEntry>,
+    pinned: &[String],
+    recent: &[String],
+) -> Vec<PaletteEntry> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
-        return entries;
+        // With an empty query, Obsidian lists the pinned ids in the file's
+        // order, then this session's recent commands, then everything by
+        // name. Unknown ids are ignored and a pinned recent command appears
+        // once.
+        let mut remaining: Vec<Option<PaletteEntry>> = entries.into_iter().map(Some).collect();
+        let mut ordered = Vec::with_capacity(remaining.len());
+        for id in pinned.iter().chain(recent) {
+            let Some(index) = remaining.iter().position(|entry| {
+                entry
+                    .as_ref()
+                    .and_then(|entry| entry.command_id.as_deref())
+                    .is_some_and(|command| command == id)
+            }) else {
+                continue;
+            };
+            if let Some(entry) = remaining.get_mut(index).and_then(Option::take) {
+                ordered.push(entry);
+            }
+        }
+        let mut rest: Vec<PaletteEntry> = remaining.into_iter().flatten().collect();
+        rest.sort_by(|left, right| {
+            left.title
+                .to_lowercase()
+                .cmp(&right.title.to_lowercase())
+                .then_with(|| left.title.cmp(&right.title))
+        });
+        ordered.extend(rest);
+        return ordered;
     }
     let mut scored: Vec<(f64, PaletteEntry)> = entries
         .into_iter()

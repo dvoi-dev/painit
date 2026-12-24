@@ -73,6 +73,8 @@ impl WorkspaceView {
                         detail: "not created".to_owned(),
                         action: PaletteAction::CreateNote(item.path),
                         ranges: item.ranges,
+                        command_id: None,
+                        pinned: false,
                     }),
                     SwitcherKind::File | SwitcherKind::Alias => {
                         let path = NotePath::parse(item.path.as_str()).ok()?;
@@ -82,11 +84,18 @@ impl WorkspaceView {
                             detail: item.path,
                             action: PaletteAction::OpenNote(note),
                             ranges: item.ranges,
+                            command_id: None,
+                            pinned: false,
                         })
                     }
                 })
                 .collect(),
             PaletteMode::Commands => {
+                let pinned: Vec<String> = self
+                    .session
+                    .vault_settings()
+                    .and_then(|settings| settings.command_palette.as_ref())
+                    .map_or_else(Vec::new, |config| config.pinned.clone());
                 let mut entries: Vec<PaletteEntry> = self
                     .session
                     .commands()
@@ -98,11 +107,14 @@ impl WorkspaceView {
                             .first()
                             .map(painit_core::commands::hotkey_label)
                             .unwrap_or_default();
+                        let pinned = pinned.iter().any(|id| id == &command.id);
                         Some(PaletteEntry {
                             title: command.name.clone(),
                             detail,
                             action: PaletteAction::Core(action),
                             ranges: Vec::new(),
+                            command_id: Some(command.id.clone()),
+                            pinned,
                         })
                     })
                     .collect();
@@ -114,6 +126,8 @@ impl WorkspaceView {
                     .filter(|plugin| plugin.enabled)
                 {
                     for command in &plugin.commands {
+                        let command_id = command.id.as_str().to_owned();
+                        let pinned_entry = pinned.iter().any(|id| id == &command_id);
                         entries.push(PaletteEntry {
                             title: command.title.clone(),
                             detail: format!("{} · {}", plugin.name, command.id.as_str()),
@@ -122,10 +136,12 @@ impl WorkspaceView {
                                 command: command.id.clone(),
                             },
                             ranges: Vec::new(),
+                            command_id: Some(command_id),
+                            pinned: pinned_entry,
                         });
                     }
                 }
-                rank_command_entries(query, entries)
+                rank_command_entries(query, entries, &pinned, &self.recent_commands)
             }
         }
     }
@@ -142,6 +158,7 @@ impl WorkspaceView {
         };
         if let Some(entry) = entry {
             self.overlay = Overlay::None;
+            self.record_recent_command(entry.command_id);
             self.execute_action(entry.action, cx);
         }
     }
@@ -150,8 +167,19 @@ impl WorkspaceView {
         let entry = self.ensure_palette_entries(cx).get(index).cloned();
         if let Some(entry) = entry {
             self.overlay = Overlay::None;
+            self.record_recent_command(entry.command_id);
             self.execute_action(entry.action, cx);
         }
+    }
+
+    /// Records a command the palette ran, most recent first, up to 20 entries.
+    fn record_recent_command(&mut self, command_id: Option<String>) {
+        let Some(id) = command_id else {
+            return;
+        };
+        self.recent_commands.retain(|existing| existing != &id);
+        self.recent_commands.insert(0, id);
+        self.recent_commands.truncate(20);
     }
 
     /// Creates the note named by the quick switcher query on Shift+Enter.

@@ -120,11 +120,27 @@ impl WorkspaceView {
                         } else {
                             theme.foreground
                         })
-                        .child(palette_highlighted_text(
-                            &entry.title,
-                            &entry.ranges,
-                            &theme,
-                        )),
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .when(entry.pinned, |row| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(px(10.0))
+                                            .text_color(theme.outline)
+                                            .child("PINNED"),
+                                    )
+                                })
+                                .child(palette_highlighted_text(
+                                    &entry.title,
+                                    &entry.ranges,
+                                    &theme,
+                                )),
+                        ),
                 );
             if !entry.detail.is_empty() {
                 if detail_is_shortcut {

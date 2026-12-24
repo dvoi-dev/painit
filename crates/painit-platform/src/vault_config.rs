@@ -19,11 +19,12 @@ use std::path::{Path, PathBuf};
 use painit_core::PluginId;
 use painit_core::settings::{
     APP_CONFIG_FILE, APPEARANCE_CONFIG_FILE, AppConfig, AppearanceConfig, BACKLINK_FILE,
-    BOOKMARKS_FILE, BacklinkConfig, Bookmarks, COMMUNITY_PLUGINS_FILE, CORE_PLUGINS_FILE,
-    ConfigError, CorePlugins, DAILY_NOTES_FILE, DailyNotesConfig, FILE_RECOVERY_FILE,
-    FileRecoveryConfig, HOTKEYS_FILE, Hotkey, Hotkeys, TEMPLATES_FILE, TemplatesConfig,
-    WORKSPACE_FILE, WORKSPACES_FILE, WorkspaceConfig, Workspaces, ZK_PREFIXER_FILE,
-    ZkPrefixerConfig, parse_config, parse_config_or_default, replace_config, write_config,
+    BOOKMARKS_FILE, BacklinkConfig, Bookmarks, COMMAND_PALETTE_FILE, COMMUNITY_PLUGINS_FILE,
+    CORE_PLUGINS_FILE, CommandPaletteConfig, ConfigError, CorePlugins, DAILY_NOTES_FILE,
+    DailyNotesConfig, FILE_RECOVERY_FILE, FileRecoveryConfig, HOTKEYS_FILE, Hotkey, Hotkeys,
+    TEMPLATES_FILE, TemplatesConfig, WORKSPACE_FILE, WORKSPACES_FILE, WorkspaceConfig, Workspaces,
+    ZK_PREFIXER_FILE, ZkPrefixerConfig, parse_config, parse_config_or_default, replace_config,
+    write_config,
 };
 
 use crate::error::PlatformError;
@@ -56,6 +57,8 @@ pub struct VaultConfig {
     pub backlink: Option<BacklinkConfig>,
     /// `workspace.json`: persisted per-pane UI state.
     pub workspace: Option<WorkspaceConfig>,
+    /// `command-palette.json`, or `None` when the file is absent.
+    pub command_palette: Option<CommandPaletteConfig>,
     /// Non-fatal parse diagnostics, one per unreadable document.
     pub diagnostics: Vec<String>,
 }
@@ -98,6 +101,11 @@ pub fn load_vault_config(root: &Path) -> Result<VaultConfig, PlatformError> {
         load_optional_document::<BacklinkConfig>(&directory, BACKLINK_FILE, &mut diagnostics);
     let workspace =
         load_optional_document::<WorkspaceConfig>(&directory, WORKSPACE_FILE, &mut diagnostics);
+    let command_palette = load_optional_document::<CommandPaletteConfig>(
+        &directory,
+        COMMAND_PALETTE_FILE,
+        &mut diagnostics,
+    );
 
     Ok(VaultConfig {
         app,
@@ -112,6 +120,7 @@ pub fn load_vault_config(root: &Path) -> Result<VaultConfig, PlatformError> {
         templates,
         backlink,
         workspace,
+        command_palette,
         diagnostics,
     })
 }
@@ -345,6 +354,19 @@ pub fn write_workspace_config(root: &Path, config: &WorkspaceConfig) -> Result<(
     write_merged(root, WORKSPACE_FILE, config)
 }
 
+/// Writes `command-palette.json`, merging into the document already on disk.
+///
+/// # Errors
+///
+/// Returns an error when the vault metadata directory cannot be created or the
+/// file cannot be rendered or replaced.
+pub fn write_command_palette_config(
+    root: &Path,
+    config: &CommandPaletteConfig,
+) -> Result<(), PlatformError> {
+    write_merged(root, COMMAND_PALETTE_FILE, config)
+}
+
 /// Writes every document in `config`.
 ///
 /// # Errors
@@ -379,6 +401,9 @@ pub fn write_vault_config(root: &Path, config: &VaultConfig) -> Result<(), Platf
     }
     if let Some(workspace) = &config.workspace {
         write_workspace_config(root, workspace)?;
+    }
+    if let Some(palette) = &config.command_palette {
+        write_command_palette_config(root, palette)?;
     }
     Ok(())
 }
@@ -740,5 +765,28 @@ mod tests {
         assert_eq!(pane.sort_order.as_deref(), Some("alphabeticalReverse"));
         assert!(directory.path().join(".painit/backlink.json").is_file());
         assert!(directory.path().join(".painit/workspace.json").is_file());
+    }
+
+    #[test]
+    fn command_palette_document_round_trips() {
+        let directory = vault();
+        let missing = load_vault_config(directory.path()).expect("load empty config");
+        assert!(missing.command_palette.is_none());
+
+        let config = painit_core::settings::CommandPaletteConfig {
+            pinned: vec!["editor:save-file".to_owned(), "workspace:close".to_owned()],
+            ..painit_core::settings::CommandPaletteConfig::default()
+        };
+        super::write_command_palette_config(directory.path(), &config)
+            .expect("write command palette");
+        let loaded = load_vault_config(directory.path()).expect("load written config");
+        let palette = loaded.command_palette.expect("command palette config");
+        assert_eq!(palette.pinned, ["editor:save-file", "workspace:close"]);
+        assert!(
+            directory
+                .path()
+                .join(".painit/command-palette.json")
+                .is_file()
+        );
     }
 }

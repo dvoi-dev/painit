@@ -28,6 +28,7 @@ mod app;
 mod appearance;
 mod bookmarks;
 mod canvas;
+mod command_palette;
 mod core_plugins;
 mod hotkeys;
 mod plugins;
@@ -42,6 +43,7 @@ pub use app::{AppConfig, ExcludeRules, PdfExportSettings, TrashOption};
 pub use appearance::AppearanceConfig;
 pub use bookmarks::{Bookmark, Bookmarks};
 pub use canvas::{BackgroundStyle, Canvas, Edge, EndStyle, Node, NodeType, Side, format_json};
+pub use command_palette::CommandPaletteConfig;
 pub use core_plugins::{CORE_PLUGINS, CorePlugin, CorePlugins};
 pub use hotkeys::{Hotkey, Hotkeys};
 pub use plugins::{
@@ -95,6 +97,10 @@ pub const WORKSPACE_FILE: &str = "workspace.json";
 /// File name of `community-plugins.json` inside the configuration directory:
 /// the IDs of enabled community plugins, as an array.
 pub const COMMUNITY_PLUGINS_FILE: &str = "community-plugins.json";
+
+/// File name of `command-palette.json` inside the configuration directory:
+/// the pinned command ids, in display order.
+pub const COMMAND_PALETTE_FILE: &str = "command-palette.json";
 
 /// Extension of a JSON Canvas file, without the leading dot.
 pub const CANVAS_EXTENSION: &str = "canvas";

@@ -18,8 +18,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 - Linked tabs (Link with tab and Unlink tab)
 - Graph: link graph tabs to note tabs
 - Graph: sidebar local graph from `workspace.json`
-- Command palette: pinned commands from `command-palette.json`
-- Command palette: recently run section
 
 ## Windows & Workspace
 

@@ -279,21 +279,27 @@ fn command_ranking_scores_detail_matches_and_sorts_deterministically() {
             detail: "Ctrl+E".to_owned(),
             action: PaletteAction::Core(CoreCommand::TogglePreview),
             ranges: Vec::new(),
+            command_id: Some("markdown:toggle-preview".to_owned()),
+            pinned: false,
         },
         PaletteEntry {
             title: "Note: Save".to_owned(),
             detail: "Ctrl+S".to_owned(),
             action: PaletteAction::Core(CoreCommand::SaveNote),
             ranges: Vec::new(),
+            command_id: Some("editor:save-file".to_owned()),
+            pinned: false,
         },
         PaletteEntry {
             title: "Pane: Split down".to_owned(),
             detail: "Ctrl+Shift+\\".to_owned(),
             action: PaletteAction::Core(CoreCommand::SplitDown),
             ranges: Vec::new(),
+            command_id: Some("workspace:split-horizontal".to_owned()),
+            pinned: false,
         },
     ];
-    let ranked = rank_command_entries("ctrl+s", entries);
+    let ranked = rank_command_entries("ctrl+s", entries, &[], &[]);
     assert_eq!(ranked.len(), 2);
     assert_eq!(
         ranked.first().map(|entry| entry.title.as_str()),
@@ -303,6 +309,36 @@ fn command_ranking_scores_detail_matches_and_sorts_deterministically() {
         ranked.get(1).map(|entry| entry.title.as_str()),
         Some("Pane: Split down")
     );
+}
+
+#[test]
+fn command_ranking_orders_pinned_then_recent_then_name() {
+    let entry = |id: &str, title: &str| PaletteEntry {
+        title: title.to_owned(),
+        detail: String::new(),
+        action: PaletteAction::Core(CoreCommand::SaveNote),
+        ranges: Vec::new(),
+        command_id: Some(id.to_owned()),
+        pinned: id == "c",
+    };
+    let entries = vec![
+        entry("a", "Alpha"),
+        entry("b", "Beta"),
+        entry("c", "Pinned"),
+        entry("d", "Delta"),
+    ];
+    let pinned = vec!["c".to_owned(), "missing".to_owned()];
+    let recent = vec!["d".to_owned(), "c".to_owned(), "a".to_owned()];
+    let ordered = rank_command_entries("", entries, &pinned, &recent);
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|entry| entry.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Pinned", "Delta", "Alpha", "Beta"]
+    );
+    assert!(ordered[0].pinned);
+    assert!(!ordered[1].pinned);
 }
 
 #[test]
@@ -1111,6 +1147,81 @@ fn outline_filter_state_persists(cx: &mut gpui::TestAppContext) {
         let pane = workspace.pane("outline").expect("outline pane");
         assert_eq!(pane.show_search, Some(true));
         assert_eq!(pane.search_query.as_deref(), Some("note"));
+    });
+}
+
+#[gpui::test]
+fn command_palette_pins_and_recent_commands_come_first(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    use painit_core::settings::CommandPaletteConfig;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::{Overlay, PaletteMode, WorkspaceView};
+
+    let settings = VaultSettings {
+        command_palette: Some(CommandPaletteConfig {
+            pinned: vec!["editor:save-file".to_owned(), "workspace:close".to_owned()],
+            ..CommandPaletteConfig::default()
+        }),
+        ..VaultSettings::default()
+    };
+    let (memory, mut session) = session_with(&[("note.md", "# Note\n")], settings);
+    memory.disable_watcher();
+    let note = NoteId::new("note.md").expect("note id");
+    let _tab = session.open_note(note).expect("open note");
+    let backend: std::sync::Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.open_palette(PaletteMode::Commands, cx);
+        let entries = view.ensure_palette_entries(cx).to_vec();
+        assert_eq!(
+            entries
+                .iter()
+                .take(2)
+                .map(|entry| entry.command_id.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("editor:save-file"), Some("workspace:close")]
+        );
+        assert!(entries[0].pinned && entries[1].pinned);
+        let rest_titles: Vec<String> = entries
+            .iter()
+            .skip(2)
+            .map(|entry| entry.title.clone())
+            .collect();
+        let mut sorted = rest_titles.clone();
+        sorted.sort_by(|left, right| {
+            left.to_lowercase()
+                .cmp(&right.to_lowercase())
+                .then_with(|| left.cmp(right))
+        });
+        assert_eq!(rest_titles, sorted);
+
+        let index = entries
+            .iter()
+            .position(|entry| entry.command_id.as_deref() == Some("app:toggle-left-sidebar"))
+            .expect("toggle left sidebar command");
+        let left_before = view.left_visible;
+        view.execute_palette_index(index, cx);
+        assert_eq!(
+            view.recent_commands.first().map(String::as_str),
+            Some("app:toggle-left-sidebar")
+        );
+        assert_ne!(view.left_visible, left_before);
+
+        view.open_palette(PaletteMode::Commands, cx);
+        let entries = view.ensure_palette_entries(cx).to_vec();
+        assert_eq!(
+            entries.get(2).and_then(|entry| entry.command_id.as_deref()),
+            Some("app:toggle-left-sidebar"),
+            "recent commands follow pinned commands"
+        );
     });
 }
 
