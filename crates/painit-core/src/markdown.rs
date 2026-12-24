@@ -1359,6 +1359,9 @@ pub fn markdown_links(source: &str) -> Vec<MarkdownLink> {
             continue;
         }
         let line = line.strip_suffix('\r').unwrap_or(line);
+        // A BOM would hide a fence or definition on the first line.
+        let bom = if number == 1 { split.bom_bytes } else { 0 };
+        let line = line.get(bom..).unwrap_or(line);
         if fences.consumes(line) || !line.contains(']') {
             continue;
         }
@@ -1383,7 +1386,10 @@ pub fn markdown_links(source: &str) -> Vec<MarkdownLink> {
                 links.push(MarkdownLink {
                     line: number,
                     path: crate::attachments::percent_decode(raw),
-                    span,
+                    span: LinkSpan {
+                        start: span.start.saturating_add(bom),
+                        end: span.end.saturating_add(bom),
+                    },
                     bracketed,
                 });
             }
@@ -2094,6 +2100,21 @@ mod tests {
             ]
         );
         assert_eq!(parse_wikilink_body("a\\|b").alias.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn a_bom_does_not_hide_a_fence_or_definition_on_the_first_line() {
+        let fenced = "\u{feff}```\ncode\n```\n[pic](img.png)\n";
+        assert_eq!(Document::parse(fenced, "note").file_links, ["img.png"]);
+        for source in ["\u{feff}[pic](img.png)\n", "\u{feff}[ref]: img.png\n"] {
+            let links = super::markdown_links(source);
+            let link = links.first().expect("link");
+            assert_eq!(
+                source.get(link.span.start..link.span.end),
+                Some("img.png"),
+                "{source:?}"
+            );
+        }
     }
 
     #[test]
