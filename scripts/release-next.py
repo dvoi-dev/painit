@@ -480,6 +480,16 @@ def update_changelog(
         if line.strip()
     }
     generated = generated_highlights(commits)
+    if not preamble and not generated and not any(lines for _, lines in manual_sections):
+        # The release is justified by changed paths although every commit is
+        # typed docs, ci, test, or style: list those commits instead.
+        changed = [
+            commit_highlight(commit)
+            for commit in commits
+            if not commit.subject.startswith("chore(release):")
+        ]
+        if changed:
+            generated = {"Changed": changed}
 
     order: list[str] = []
     content: dict[str, list[str]] = {}
@@ -882,8 +892,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "App-affecting changes: "
                         + ("no" if is_docs_ci_test_only(paths) else "yes")
                     )
-            print(f"No release due: {message}")
-            return 0
+                print(f"No release due: {message}")
+                return 0
+            # Fail loudly: periodic runs cannot recover from this by themselves.
+            raise ReleaseError(message)
 
         commits = commits_between(mirror, tag_sha, head_sha)
         paths = changed_paths_between(mirror, tag_sha, head_sha)
@@ -1017,8 +1029,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"painit {target}",
                 ],
             )
-            git(worktree, ["push", "origin", "HEAD:refs/heads/main"])
-            git(worktree, ["push", "origin", f"refs/tags/{target.tag()}"])
+            # One atomic push: main must never carry a release without its tag.
+            git(
+                worktree,
+                [
+                    "push",
+                    "--atomic",
+                    "origin",
+                    "HEAD:refs/heads/main",
+                    f"refs/tags/{target.tag()}",
+                ],
+            )
             print(f"Released {target.tag()} ({bump})")
             print(f"Tag: {target.tag()} -> chore(release): {target.tag()}")
             return 0

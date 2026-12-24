@@ -262,6 +262,40 @@ class ChangelogTests(unittest.TestCase):
         with self.assertRaises(release_next.ReleaseError):
             release_next.update_changelog(changelog, Version(0, 11, 0), "2026-12-21", [])
 
+    def test_path_justified_release_lists_otherwise_skipped_commits(self) -> None:
+        changelog = "# Changelog\n\n## [Unreleased]\n\n## [0.10.0] - 2026-12-20\n"
+        for subject in (
+            "ci: tighten repository checks",
+            "style: cargo fmt",
+            "docs: explain the flag",
+            "test: cover the parser",
+        ):
+            with self.subTest(subject=subject):
+                commits = [
+                    commit(subject, sha="555555555555"),
+                    commit("chore(release): v0.10.0", sha="444444444444"),
+                ]
+                decision = release_next.decide_release(
+                    Version(0, 10, 0), commits, ["scripts/check-repo.sh"]
+                )
+                self.assertIsInstance(decision, release_next.ReleaseDecision)
+                updated = release_next.update_changelog(
+                    changelog, decision.version, "2026-12-21", commits
+                )
+                self.assertIn("### Changed", updated)
+                self.assertIn("(5555555)", updated)
+                self.assertNotIn("4444444", updated)
+
+    def test_skipped_types_stay_hidden_next_to_a_listed_change(self) -> None:
+        changelog = "# Changelog\n\n## [Unreleased]\n\n## [0.10.0] - 2026-12-20\n"
+        updated = release_next.update_changelog(
+            changelog,
+            Version(0, 10, 1),
+            "2026-12-21",
+            [commit("fix: keep caret"), commit("style: cargo fmt", sha="555555555555")],
+        )
+        self.assertNotIn("cargo fmt", updated)
+
 
 class HelpersTests(unittest.TestCase):
     def test_parse_log_reads_subject_and_body(self) -> None:
@@ -309,72 +343,78 @@ class PublishIdentityTests(unittest.TestCase):
         )
         return result.stdout.strip()
 
+    def build_remote(self, tmp: Path) -> tuple[Path, Path]:
+        """A local origin one feat commit past v0.10.0, and its clone."""
+        self.tmp = tmp
+        origin = tmp / "origin.git"
+        work = tmp / "work"
+        self.git("init", "--bare", "--initial-branch=main", str(origin))
+        self.git("init", "--initial-branch=main", str(work))
+        self.git("remote", "add", "origin", str(origin), cwd=work)
+
+        dependencies = "\n".join(
+            f'{name} = {{ version = "0.10.0", path = "crates/{name}" }}'
+            for name in release_next.DEPENDENCY_NAMES
+        )
+        (work / "Cargo.toml").write_text(
+            '[workspace.package]\nversion = "0.10.0"\n\n'
+            f"[workspace.dependencies]\n{dependencies}\n",
+            encoding="utf-8",
+        )
+        packages = "\n".join(
+            f'[[package]]\nname = "{name}"\nversion = "0.10.0"\n'
+            for name in release_next.PACKAGE_NAMES
+        )
+        (work / "Cargo.lock").write_text(f"version = 4\n\n{packages}", encoding="utf-8")
+        (work / "CHANGELOG.md").write_text(
+            "# Changelog\n\n## [Unreleased]\n\n## [0.10.0] - 2026-12-20\n",
+            encoding="utf-8",
+        )
+        setup = [
+            "-c",
+            "user.name=Setup",
+            "-c",
+            "user.email=setup@example.com",
+        ]
+        self.git("add", "-A", cwd=work)
+        self.git(*setup, "commit", "-m", "chore: initial", cwd=work)
+        self.git(*setup, "tag", "-a", "v0.10.0", "-m", "painit 0.10.0", cwd=work)
+        self.git("push", "origin", "main", "v0.10.0", cwd=work)
+
+        (work / "feature.txt").write_text("feature\n", encoding="utf-8")
+        self.git("add", "feature.txt", cwd=work)
+        self.git(*setup, "commit", "-m", "feat(core): add a feature", cwd=work)
+        self.git("push", "origin", "main", cwd=work)
+        return origin, work
+
+    def release(self, tmp: Path, origin: Path, *args: str) -> tuple[int, str]:
+        output = io.StringIO()
+        env = {
+            "PAINIT_RELEASE_HOME": str(tmp / "release-home"),
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+        }
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(
+                release_next,
+                "owner_identity",
+                return_value=("Owner Name", "owner@example.com"),
+            ),
+            mock.patch.object(release_next, "ci_state", return_value=("green", "test")),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(output),
+        ):
+            code = release_next.main(["--repo-url", str(origin), *args])
+        return code, output.getvalue()
+
     def test_publish_creates_annotated_tag_without_ambient_identity(self) -> None:
-        tmp: Path | None = None
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
-            self.tmp = tmp
-            origin = tmp / "origin.git"
-            work = tmp / "work"
-            self.git("init", "--bare", "--initial-branch=main", str(origin))
-            self.git("init", "--initial-branch=main", str(work))
-            self.git("remote", "add", "origin", str(origin), cwd=work)
+            origin, _ = self.build_remote(tmp)
+            code, output = self.release(tmp, origin)
 
-            dependencies = "\n".join(
-                f'{name} = {{ version = "0.10.0", path = "crates/{name}" }}'
-                for name in release_next.DEPENDENCY_NAMES
-            )
-            (work / "Cargo.toml").write_text(
-                '[workspace.package]\nversion = "0.10.0"\n\n'
-                f"[workspace.dependencies]\n{dependencies}\n",
-                encoding="utf-8",
-            )
-            packages = "\n".join(
-                f'[[package]]\nname = "{name}"\nversion = "0.10.0"\n'
-                for name in release_next.PACKAGE_NAMES
-            )
-            (work / "Cargo.lock").write_text(f"version = 4\n\n{packages}", encoding="utf-8")
-            (work / "CHANGELOG.md").write_text(
-                "# Changelog\n\n## [Unreleased]\n\n## [0.10.0] - 2026-12-20\n",
-                encoding="utf-8",
-            )
-            setup = [
-                "-c",
-                "user.name=Setup",
-                "-c",
-                "user.email=setup@example.com",
-            ]
-            self.git("add", "-A", cwd=work)
-            self.git(*setup, "commit", "-m", "chore: initial", cwd=work)
-            self.git(*setup, "tag", "-a", "v0.10.0", "-m", "painit 0.10.0", cwd=work)
-            self.git("push", "origin", "main", "v0.10.0", cwd=work)
-
-            (work / "feature.txt").write_text("feature\n", encoding="utf-8")
-            self.git("add", "feature.txt", cwd=work)
-            self.git(*setup, "commit", "-m", "feat(core): add a feature", cwd=work)
-            self.git("push", "origin", "main", cwd=work)
-
-            output = io.StringIO()
-            env = {
-                "PAINIT_RELEASE_HOME": str(tmp / "release-home"),
-                "GIT_CONFIG_GLOBAL": "/dev/null",
-                "GIT_CONFIG_NOSYSTEM": "1",
-            }
-            with (
-                mock.patch.dict(os.environ, env),
-                mock.patch.object(
-                    release_next,
-                    "owner_identity",
-                    return_value=("Owner Name", "owner@example.com"),
-                ),
-                mock.patch.object(
-                    release_next, "ci_state", return_value=("green", "test")
-                ),
-                contextlib.redirect_stdout(output),
-            ):
-                code = release_next.main(["--repo-url", str(origin)])
-
-            self.assertEqual(code, 0, output.getvalue())
+            self.assertEqual(code, 0, output)
             self.assertEqual(
                 self.git("--git-dir", str(origin), "cat-file", "-t", "v0.10.1"),
                 "tag",
@@ -397,6 +437,53 @@ class PublishIdentityTests(unittest.TestCase):
                 'version = "0.10.1"',
                 self.git("--git-dir", str(origin), "show", "main:Cargo.toml"),
             )
+
+    def test_rejected_tag_leaves_main_untouched_and_is_retried(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            origin, _ = self.build_remote(tmp)
+            before = self.git("--git-dir", str(origin), "rev-parse", "main")
+            hook = origin / "hooks" / "update"
+            hook.write_text(
+                '#!/bin/sh\ncase "$1" in refs/tags/*) exit 1 ;; esac\n', encoding="utf-8"
+            )
+            hook.chmod(0o755)
+
+            code, output = self.release(tmp, origin)
+
+            self.assertEqual(code, 1, output)
+            self.assertEqual(self.git("--git-dir", str(origin), "rev-parse", "main"), before)
+
+            hook.unlink()
+            code, output = self.release(tmp, origin)
+            self.assertEqual(code, 0, output)
+            self.assertEqual(
+                self.git("--git-dir", str(origin), "cat-file", "-t", "v0.10.1"), "tag"
+            )
+
+    def test_untagged_workspace_version_fails_outside_inspection(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            origin, work = self.build_remote(tmp)
+            manifest = work / "Cargo.toml"
+            manifest.write_text(
+                manifest.read_text(encoding="utf-8").replace("0.10.0", "0.10.1"),
+                encoding="utf-8",
+            )
+            self.git(
+                "-c", "user.name=Setup", "-c", "user.email=setup@example.com",
+                "commit", "-am", "chore(release): v0.10.1", cwd=work,
+            )
+            self.git("push", "origin", "main", cwd=work)
+
+            code, output = self.release(tmp, origin)
+            self.assertEqual(code, 1, output)
+            self.assertIn("ahead of latest tag", output)
+            for flag in ("--status", "--dry-run"):
+                with self.subTest(flag=flag):
+                    code, output = self.release(tmp, origin, flag)
+                    self.assertEqual(code, 0, output)
+                    self.assertIn("No release due", output)
 
 
 if __name__ == "__main__":
