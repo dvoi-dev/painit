@@ -161,9 +161,9 @@ impl Session {
         }
         let mut conflict = None;
         if let Some(mut draft) = context.drafts.remove(&old_id) {
-            if draft.is_modified() {
+            if draft.is_modified() && draft.digest != note.digest() {
                 conflict = Some((draft.digest, note.digest()));
-            } else {
+            } else if !draft.is_modified() {
                 draft.reload(content);
             }
             context.drafts.insert(new_id.clone(), draft);

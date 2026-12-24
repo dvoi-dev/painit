@@ -1481,6 +1481,30 @@ fn renamed_notes_move_without_opening_tabs() {
 }
 
 #[test]
+fn renaming_a_dirty_note_with_identical_content_moves_the_draft_without_a_conflict() {
+    use super::test_support::session_with;
+    use painit_core::VaultChange;
+
+    let (backend, mut session) = session_with(&[("a.md", "# A\n")], VaultSettings::default());
+    let old = NoteId::new("a.md").unwrap();
+    let new = NoteId::new("sub/a.md").unwrap();
+    session.open_note(old.clone()).unwrap();
+    session.set_note_content(&old, "# A\n\nUnsaved\n".to_owned());
+    let from = NotePath::parse("a.md").unwrap();
+    let to = NotePath::parse("sub/a.md").unwrap();
+    backend
+        .rename_note(Path::new("/mock-vault"), &from, &to)
+        .unwrap();
+
+    let update = session.apply_external_changes(vec![VaultChange::Renamed { from, to }]);
+
+    assert!(update.conflicts.is_empty(), "{:?}", update.conflicts);
+    assert_eq!(session.note_content(&new), Some("# A\n\nUnsaved\n"));
+    assert!(session.is_dirty(&new));
+    assert_eq!(session.active_note(), Some(&new));
+}
+
+#[test]
 fn renaming_a_note_updates_the_draft_that_links_to_itself() {
     use super::test_support::session_with;
 
