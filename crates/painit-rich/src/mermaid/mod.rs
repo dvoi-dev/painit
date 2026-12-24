@@ -400,20 +400,20 @@ pub struct TextSpan {
 /// diagram or does not parse.
 pub fn render(source: &str, max_width: f64, theme: &Theme) -> Result {
     let natural = layout(source, f64::INFINITY, theme);
-    match narrowed(&natural, max_width) {
-        Some(width) => layout(source, width, theme),
-        None => natural,
+    if let Some(width) = narrowed(&natural, max_width) {
+        return layout(source, width, theme);
     }
+    natural
 }
 
 /// What [`render`] would return, if that needs no layout.
 #[must_use]
 pub fn cached(source: &str, max_width: f64, theme: &Theme) -> Option<Result> {
     let natural = lookup(&key(source, f64::INFINITY, theme))?;
-    match narrowed(&natural, max_width) {
-        Some(width) => lookup(&key(source, width, theme)),
-        None => Some(natural),
+    if let Some(width) = narrowed(&natural, max_width) {
+        return lookup(&key(source, width, theme));
     }
+    Some(natural)
 }
 
 /// The width a diagram has to be laid out again for, or `None` when its own
