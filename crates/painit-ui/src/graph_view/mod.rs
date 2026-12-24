@@ -25,7 +25,7 @@ use gpui::{
     size,
 };
 use painit_core::graph::{
-    Forces, GraphColor, GraphConfig, GraphSource, Layout, LocalOptions, Node, NodeKind, STEP,
+    Body, Forces, GraphColor, GraphConfig, GraphSource, Layout, LocalOptions, Node, NodeKind, STEP,
     build_source, schedule, shown_at,
 };
 
@@ -44,6 +44,9 @@ const HEADER_HEIGHT: f32 = 52.0;
 /// Panel width plus its right margin, kept in step with `panel.rs`.
 const PANEL_WIDTH: f32 = 264.0;
 const PANEL_MARGIN: f32 = 12.0;
+
+/// Looks up one file's creation time in Unix milliseconds. It may block.
+pub type CreatedLookup = Arc<dyn Fn(&str) -> Option<u64> + Send + Sync>;
 
 /// Something the graph view asks the workspace to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,6 +182,12 @@ pub struct GraphView {
         reason = "the handle keeps the timelapse task alive; it is never read"
     )]
     timelapse_task: Option<Task<()>>,
+    /// Creation times already looked up, by vault path.
+    created: HashMap<String, Option<u64>>,
+    /// Whether a background lookup of creation times is running.
+    times_pending: bool,
+    /// Start the timelapse once the pending creation times arrive.
+    timelapse_requested: bool,
 }
 
 impl std::fmt::Debug for GraphView {
@@ -292,6 +301,9 @@ impl GraphView {
             camera: Camera::Auto,
             timelapse: None,
             timelapse_task: None,
+            created: HashMap::new(),
+            times_pending: false,
+            timelapse_requested: false,
         };
         view.reindex();
         view.rebuild_layout(cx);
@@ -313,12 +325,60 @@ impl GraphView {
     }
 
     /// Replaces the vault snapshot the graph is built from and rebuilds it.
-    pub fn set_source(&mut self, source: GraphSource, cx: &mut Context<Self>) {
+    pub fn set_source(&mut self, mut source: GraphSource, cx: &mut Context<Self>) {
+        source.set_created_times(|path| self.created.get(path).copied().flatten());
         if self.source == source {
             return;
         }
         self.source = source;
         self.rebuild(cx);
+    }
+
+    /// Looks up the creation times not known yet on a background thread.
+    pub fn load_created_times(&mut self, lookup: CreatedLookup, cx: &mut Context<Self>) {
+        if self.times_pending {
+            return;
+        }
+        let missing: Vec<String> = self
+            .source
+            .notes
+            .iter()
+            .map(|note| &note.path)
+            .chain(&self.source.attachments)
+            .filter(|path| !self.created.contains_key(path.as_str()))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        self.times_pending = true;
+        let task = cx.background_spawn({
+            let lookup = Arc::clone(&lookup);
+            async move {
+                missing
+                    .into_iter()
+                    .map(|path| {
+                        let time = lookup(&path);
+                        (path, time)
+                    })
+                    .collect::<Vec<_>>()
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let times = task.await;
+            let _ = this.update(cx, |view, cx| {
+                view.times_pending = false;
+                view.created.extend(times);
+                view.source
+                    .set_created_times(|path| view.created.get(path).copied().flatten());
+                // The source may have gained files while this ran.
+                view.load_created_times(lookup, cx);
+                if !view.times_pending && std::mem::take(&mut view.timelapse_requested) {
+                    view.start_timelapse(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Moves the local graph centre to the note the user last opened.
@@ -386,31 +446,110 @@ impl GraphView {
     }
 
     /// Rebuilds nodes and edges for the current filters and local scope.
+    ///
+    /// Nodes that stay keep their place, and the simulation is only reheated
+    /// when the nodes or links differ.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        self.timelapse = None;
-        self.timelapse_task = None;
         let graph = build_source(
             &self.source,
             &self.config,
             self.local.as_deref(),
             self.local_options,
         );
+        let unmoved = graph.nodes.len() == self.nodes.len()
+            && graph
+                .nodes
+                .iter()
+                .zip(self.nodes.iter())
+                .all(|(next, old)| next.id == old.id)
+            && graph.edges == *self.edges;
+        if unmoved {
+            self.nodes = Arc::new(graph.nodes);
+            self.neighbors = Arc::new(graph.neighbors);
+            self.apply_forces(cx);
+            cx.notify();
+            return;
+        }
+        let same_topology = edge_ids(&self.nodes, &self.edges)
+            == edge_ids(&graph.nodes, &graph.edges)
+            && graph.nodes.len() == self.nodes.len()
+            && graph
+                .nodes
+                .iter()
+                .all(|node| self.index.contains_key(&node.id));
+        let (placed, alpha) = {
+            let layout = lock_layout(&self.layout);
+            let placed: HashMap<String, Body> = self
+                .nodes
+                .iter()
+                .zip(&layout.bodies)
+                .map(|(node, body)| (node.id.clone(), body.clone()))
+                .collect();
+            (placed, layout.alpha)
+        };
+        self.timelapse = None;
+        self.timelapse_task = None;
         self.nodes = Arc::new(graph.nodes);
         self.edges = Arc::new(graph.edges);
         self.neighbors = Arc::new(graph.neighbors);
         self.hovered = None;
         self.drag = None;
         self.reindex();
-        self.rebuild_layout(cx);
+
+        let mut layout = self.new_layout();
+        for (index, (node, body)) in self.nodes.iter().zip(&mut layout.bodies).enumerate() {
+            if let Some(old) = placed.get(&node.id) {
+                body.clone_from(old);
+                body.pinned = false;
+            } else if let Some(near) = self.neighbors.get(index).and_then(|neighbors| {
+                neighbors
+                    .iter()
+                    .find_map(|&other| placed.get(&self.nodes.get(other)?.id))
+            }) {
+                // Beside a neighbor, offset by the spiral so two newcomers
+                // never start on the same point.
+                body.x = near.x + body.x.clamp(-20.0, 20.0) + 1.0;
+                body.y = near.y + body.y.clamp(-20.0, 20.0) + 1.0;
+            }
+        }
+        if !placed.is_empty() {
+            layout.alpha = alpha;
+            if !same_topology {
+                layout.reheat();
+            }
+        }
+        self.run_layout(layout, cx);
+    }
+
+    /// Takes over changed force settings without moving any node.
+    fn apply_forces(&mut self, cx: &mut Context<Self>) {
+        let forces = Forces::from_config(&self.config);
+        {
+            let mut layout = lock_layout(&self.layout);
+            if layout.forces == forces {
+                return;
+            }
+            layout.forces = forces;
+            layout.reheat();
+        }
+        self.start_simulation(cx);
+    }
+
+    fn new_layout(&self) -> Layout {
+        Layout::new(
+            self.nodes.len(),
+            self.edges.as_ref().clone(),
+            Forces::from_config(&self.config),
+        )
     }
 
     fn rebuild_layout(&mut self, cx: &mut Context<Self>) {
-        let forces = Forces::from_config(&self.config);
-        self.layout = Arc::new(Mutex::new(Layout::new(
-            self.nodes.len(),
-            self.edges.as_ref().clone(),
-            forces,
-        )));
+        let layout = self.new_layout();
+        self.run_layout(layout, cx);
+    }
+
+    fn run_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
+        self.layout = Arc::new(Mutex::new(layout));
         self.simulation = SimulationState::Idle;
         self.start_simulation(cx);
         if self.camera.is_auto() {
@@ -711,6 +850,11 @@ impl GraphView {
 
     /// Starts the graph timelapse animation over the current nodes and edges.
     pub fn start_timelapse(&mut self, cx: &mut Context<Self>) {
+        // The order of appearance follows the creation times.
+        if self.times_pending {
+            self.timelapse_requested = true;
+            return;
+        }
         let note_times: HashMap<&str, Option<u64>> = self
             .source
             .notes
@@ -1464,6 +1608,16 @@ fn arrowhead(
 }
 
 /// Locks a layout, recovering the guard if a panicking painter poisoned it.
+/// The links as sorted pairs of node ids.
+fn edge_ids<'a>(nodes: &'a [Node], edges: &[(usize, usize)]) -> Vec<(&'a str, &'a str)> {
+    let mut pairs: Vec<_> = edges
+        .iter()
+        .filter_map(|&(from, to)| Some((nodes.get(from)?.id.as_str(), nodes.get(to)?.id.as_str())))
+        .collect();
+    pairs.sort_unstable();
+    pairs
+}
+
 fn lock_layout(layout: &Arc<Mutex<Layout>>) -> std::sync::MutexGuard<'_, Layout> {
     match layout.lock() {
         Ok(guard) => guard,
@@ -1482,9 +1636,12 @@ fn count_as_f32(value: usize) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{PanelState, arrowhead};
-    use gpui::{point, px};
-    use painit_core::graph::GraphConfig;
+    use std::sync::{Arc, Mutex};
+
+    use super::{CreatedLookup, GraphView, PanelState, arrowhead, lock_layout};
+    use crate::theme::Theme;
+    use gpui::{AppContext as _, point, px};
+    use painit_core::graph::{GraphConfig, GraphSource};
 
     #[test]
     fn an_arrowhead_sits_on_the_target_rim_and_faces_the_edge() {
@@ -1520,5 +1677,78 @@ mod tests {
             ..GraphConfig::default()
         };
         assert_eq!(PanelState::from_config(&closed), PanelState::Closed);
+    }
+
+    fn source(notes: &[(&str, &str)]) -> GraphSource {
+        let mut index = painit_core::VaultIndex::new();
+        for (path, body) in notes {
+            let path = painit_core::NotePath::parse(path).expect("path");
+            let document = painit_core::Document::parse(body, path.title());
+            let note = painit_core::Note::new(path, painit_core::NoteContent::new(*body));
+            index.upsert_note(&note, &document).expect("indexed");
+        }
+        GraphSource::capture(&index)
+    }
+
+    fn positions(view: &GraphView) -> Vec<(String, f32, f32)> {
+        let layout = lock_layout(&view.layout);
+        view.nodes
+            .iter()
+            .zip(&layout.bodies)
+            .map(|(node, body)| (node.id.clone(), body.x, body.y))
+            .collect()
+    }
+
+    #[gpui::test]
+    fn an_edit_keeps_the_layout_and_a_new_link_keeps_positions(cx: &mut gpui::TestAppContext) {
+        let first = source(&[("a.md", "[[b]]"), ("b.md", "x"), ("c.md", "y")]);
+        let edited = source(&[("a.md", "[[b]] more"), ("b.md", "x"), ("c.md", "y")]);
+        let linked = source(&[("a.md", "[[b]] [[c]]"), ("b.md", "x"), ("c.md", "y")]);
+        let view = cx.new(|cx| GraphView::new(cx, first, None, None, Theme::default()));
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            let before = positions(view);
+            let layout = Arc::clone(&view.layout);
+            view.start_timelapse(cx);
+            view.set_source(edited, cx);
+            assert!(Arc::ptr_eq(&layout, &view.layout));
+            assert!(view.timelapse.is_some());
+            assert_eq!(positions(view), before);
+
+            lock_layout(&view.layout).alpha = 0.0;
+            view.set_source(linked, cx);
+            assert_eq!(view.edges.len(), 2);
+            assert_eq!(positions(view), before);
+            assert!(lock_layout(&view.layout).alpha > 0.0, "reheated");
+        });
+    }
+
+    #[gpui::test]
+    fn creation_times_are_looked_up_once_off_the_caller(cx: &mut gpui::TestAppContext) {
+        let first = source(&[("a.md", "x")]);
+        let view = cx.new(|cx| GraphView::new(cx, first.clone(), None, None, Theme::default()));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let lookup: CreatedLookup = Arc::new({
+            let asked = Arc::clone(&asked);
+            move |path: &str| {
+                asked.lock().expect("lock").push(path.to_owned());
+                Some(7)
+            }
+        });
+        view.update(cx, |view, cx| {
+            view.load_created_times(Arc::clone(&lookup), cx);
+            assert!(asked.lock().expect("lock").is_empty());
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.set_source(first, cx);
+            view.load_created_times(lookup, cx);
+            assert_eq!(
+                view.source.notes.first().and_then(|n| n.created_ms),
+                Some(7)
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(*asked.lock().expect("lock"), ["a.md"]);
     }
 }

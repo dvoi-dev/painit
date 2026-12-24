@@ -184,6 +184,16 @@ impl WorkspaceView {
         self.set_graph_current_path(next, cx);
     }
 
+    /// The open vault's file creation times, for a graph to read off the UI
+    /// thread.
+    fn created_lookup(&self) -> Option<crate::graph_view::CreatedLookup> {
+        let root = self.session.vault_root()?.to_path_buf();
+        let backend = Arc::clone(&self.backend);
+        Some(Arc::new(move |path: &str| {
+            backend.file_times(&root, path).map(|(_, created)| created)
+        }))
+    }
+
     /// Creates a graph entity for every graph tab and keeps its vault
     /// snapshot and theme in sync.
     pub(super) fn ensure_graph_views(&mut self, cx: &mut Context<Self>) {
@@ -216,13 +226,6 @@ impl WorkspaceView {
         };
         let mut source = GraphSource::capture(index);
         source.exclude(|path| self.session.is_excluded(path));
-        if let Some(root) = self.session.vault_root() {
-            let root = root.to_path_buf();
-            let backend = Arc::clone(&self.backend);
-            source.set_created_times(|path| {
-                backend.file_times(&root, path).map(|(_, created)| created)
-            });
-        }
         let stale_current = self.graph_current.as_deref().is_some_and(|current| {
             !source.notes.iter().any(|note| note.path == current)
                 && !source.attachments.iter().any(|path| path == current)
@@ -233,12 +236,16 @@ impl WorkspaceView {
         if source_changed || stale_current {
             for entry in self.graph_views.values() {
                 let source = source.clone();
+                let lookup = self.created_lookup();
                 entry.entity.update(cx, |view, cx| {
                     if stale_current {
                         view.set_current(None, cx);
                     }
                     if source_changed {
                         view.set_source(source, cx);
+                    }
+                    if let Some(lookup) = lookup {
+                        view.load_created_times(lookup, cx);
                     }
                 });
             }
@@ -265,6 +272,7 @@ impl WorkspaceView {
             self.graph_current.clone_from(&current);
         }
         let theme = self.theme;
+        let lookup = self.created_lookup();
         for (pane_id, tab_id) in missing {
             let entity = cx.new(|cx| {
                 crate::graph_view::GraphView::new(
@@ -275,6 +283,9 @@ impl WorkspaceView {
                     theme,
                 )
             });
+            if let Some(lookup) = lookup.clone() {
+                entity.update(cx, |view, cx| view.load_created_times(lookup, cx));
+            }
             let subscription = cx.subscribe(
                 &entity,
                 move |this: &mut Self,
@@ -434,13 +445,6 @@ impl WorkspaceView {
         if self.local_graph_view.is_none() || source_changed {
             let mut source = GraphSource::capture(index);
             source.exclude(|path| self.session.is_excluded(path));
-            if let Some(root) = self.session.vault_root() {
-                let root = root.to_path_buf();
-                let backend = Arc::clone(&self.backend);
-                source.set_created_times(|path| {
-                    backend.file_times(&root, path).map(|(_, created)| created)
-                });
-            }
             if let Some(entity) = self.local_graph_view.clone() {
                 entity.update(cx, |view, cx| view.set_source(source, cx));
             } else {
@@ -473,6 +477,10 @@ impl WorkspaceView {
                 );
                 self.local_graph_view = Some(entity);
                 self.local_graph_subscription = Some(subscription);
+            }
+            if let Some((entity, lookup)) = self.local_graph_view.clone().zip(self.created_lookup())
+            {
+                entity.update(cx, |view, cx| view.load_created_times(lookup, cx));
             }
             self.local_graph_source_key = Some(source_key);
         }
