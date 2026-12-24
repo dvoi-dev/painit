@@ -786,8 +786,48 @@ impl WorkspaceView {
     }
 
     pub(super) fn queue_conflict(&mut self, conflict: ConflictNotice, cx: &mut Context<Self>) {
+        let mut index = 0;
+        while let Some(queued) = self.pending_conflicts.get(index) {
+            if self.conflict_note_is_live(&queued.note, cx) {
+                index += 1;
+            } else {
+                let _stale = self.pending_conflicts.remove(index);
+            }
+        }
+        if !self.conflict_note_is_live(&conflict.note, cx) {
+            self.show_next_conflict(cx);
+            return;
+        }
+        self.pending_conflicts
+            .retain(|queued| queued.note != conflict.note);
+        if let Some(current) = self.conflict.as_mut()
+            && current.note == conflict.note
+        {
+            *current = conflict;
+            self.overlay = Overlay::Conflict;
+            self.pending_focus = Some(FocusTarget::Conflict);
+            cx.notify();
+            return;
+        }
         self.pending_conflicts.push_back(conflict);
         self.show_next_conflict(cx);
+    }
+
+    /// Returns whether a conflict still has a draft or indexed note to resolve.
+    fn conflict_note_is_live(&self, note: &NoteId, cx: &App) -> bool {
+        self.session.is_dirty(note)
+            || self
+                .session
+                .index()
+                .is_some_and(|index| index.contains(note))
+            || self
+                .canvas_views
+                .get(note)
+                .is_some_and(|view| view.read(cx).is_dirty())
+            || self
+                .bases_views
+                .get(note)
+                .is_some_and(|view| view.read(cx).is_dirty())
     }
 
     pub(super) fn block_for_conflict(&mut self, cx: &mut Context<Self>) -> bool {

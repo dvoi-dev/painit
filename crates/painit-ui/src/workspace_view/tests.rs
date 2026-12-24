@@ -176,6 +176,73 @@ fn git_commands_open_the_git_manager_modal() {
     );
 }
 
+#[gpui::test]
+fn queued_conflicts_collapse_per_note_and_drop_stale_ones(cx: &mut gpui::TestAppContext) {
+    use crate::session::{ConflictKind, ConflictNotice};
+    use painit_core::ContentDigest;
+
+    let notice = |note: &NoteId, kind: ConflictKind, observed: &[u8]| ConflictNotice {
+        note: note.clone(),
+        path: note.as_str().to_owned(),
+        kind,
+        expected: ContentDigest::of(b"old"),
+        observed: ContentDigest::of(observed),
+    };
+    let (_memory, view) = workspace_with(cx, &[("a.md", "a\n"), ("b.md", "b\n")]);
+    let a = NoteId::new("a.md").expect("a");
+    let b = NoteId::new("b.md").expect("b");
+    view.update(cx, |view, cx| {
+        view.session.set_note_content(&a, "a edited\n".to_owned());
+        view.session.set_note_content(&b, "b edited\n".to_owned());
+
+        view.queue_conflict(notice(&a, ConflictKind::Modified, b"one"), cx);
+        assert_eq!(
+            view.conflict,
+            Some(notice(&a, ConflictKind::Modified, b"one"))
+        );
+        // A later change to the shown note replaces the notice in place.
+        view.queue_conflict(notice(&a, ConflictKind::Deleted, b"two"), cx);
+        assert_eq!(
+            view.conflict,
+            Some(notice(&a, ConflictKind::Deleted, b"two"))
+        );
+        assert!(view.pending_conflicts.is_empty());
+
+        // A second note waits once, with the newest kind and digests.
+        view.queue_conflict(notice(&b, ConflictKind::Modified, b"first"), cx);
+        view.queue_conflict(notice(&b, ConflictKind::Deleted, b"second"), cx);
+        assert_eq!(view.pending_conflicts.len(), 1);
+        assert_eq!(
+            view.pending_conflicts.front(),
+            Some(&notice(&b, ConflictKind::Deleted, b"second"))
+        );
+
+        // Resolving the first dialog and discarding the queued note drops its
+        // notice: it has neither a dirty draft nor an index entry.
+        view.session.discard_draft(&b);
+        let removed =
+            view.session
+                .apply_external_changes(vec![painit_core::VaultChange::Removed {
+                    path: NotePath::parse("b.md").expect("path"),
+                }]);
+        assert!(removed.removed.contains(&b));
+        view.queue_conflict(notice(&a, ConflictKind::Modified, b"three"), cx);
+        assert!(view.pending_conflicts.is_empty());
+        assert_eq!(
+            view.conflict,
+            Some(notice(&a, ConflictKind::Modified, b"three"))
+        );
+        // An incoming notice for a note that is gone is not queued either.
+        let gone = NoteId::new("gone.md").expect("gone");
+        view.queue_conflict(notice(&gone, ConflictKind::Modified, b"gone"), cx);
+        assert!(view.pending_conflicts.is_empty());
+        assert_eq!(
+            view.conflict,
+            Some(notice(&a, ConflictKind::Modified, b"three"))
+        );
+    });
+}
+
 #[test]
 fn audio_pdf_and_tab_close_commands_map_to_core_actions() {
     assert_eq!(

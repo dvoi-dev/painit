@@ -46,6 +46,13 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
+        if !self.flush_pending_edits(cx) {
+            if self.conflict.is_none() {
+                self.status = "Save changes before using Git".to_owned();
+            }
+            cx.notify();
+            return;
+        }
         self.refresh_git_state(cx);
         self.overlay = Overlay::Git;
         self.pending_focus = Some(match focus {
@@ -228,6 +235,16 @@ impl WorkspaceView {
         if message.trim().is_empty() {
             self.status = "Enter a commit message".to_owned();
             self.pending_focus = Some(FocusTarget::GitCommit);
+            cx.notify();
+            return;
+        }
+        if !self.flush_pending_edits(cx) {
+            if self.conflict.is_none() {
+                self.status = "Changes could not be saved before committing".to_owned();
+            }
+            if matches!(self.overlay, Overlay::Git) {
+                self.pending_focus = Some(FocusTarget::GitCommit);
+            }
             cx.notify();
             return;
         }

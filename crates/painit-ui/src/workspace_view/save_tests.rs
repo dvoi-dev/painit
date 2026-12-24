@@ -168,3 +168,81 @@ fn text_typed_while_a_vault_loads_is_saved(cx: &mut TestAppContext) {
     });
     assert_eq!(on_disk(&backend, "a.md"), "typed\n");
 }
+
+#[gpui::test]
+fn renaming_a_dirty_note_saves_it_first(cx: &mut TestAppContext) {
+    let (view, backend) = setup(cx, &[("a.md", "body\n")]);
+    view.update(cx, |view, cx| {
+        view.editor
+            .clone()
+            .update(cx, |editor, cx| editor.insert_text("typed ", cx));
+        view.rename_note(
+            &NoteId::new("a.md").unwrap(),
+            NotePath::parse("b.md").unwrap(),
+            cx,
+        );
+        assert_eq!(view.status, "Renamed note to b.md");
+    });
+    assert_eq!(on_disk(&backend, "b.md"), "typed body\n");
+    assert!(
+        backend
+            .read_note(Path::new("/mock-vault"), &NotePath::parse("a.md").unwrap())
+            .is_err()
+    );
+}
+
+#[gpui::test]
+fn deleting_a_dirty_note_saves_it_first(cx: &mut TestAppContext) {
+    let (view, backend) = setup(cx, &[("a.md", "body\n")]);
+    view.update(cx, |view, cx| {
+        view.editor
+            .clone()
+            .update(cx, |editor, cx| editor.insert_text("typed ", cx));
+        view.delete_note(&NoteId::new("a.md").unwrap(), cx);
+        assert_eq!(view.status, "Deleted a.md");
+    });
+    assert!(
+        backend
+            .read_note(Path::new("/mock-vault"), &NotePath::parse("a.md").unwrap())
+            .is_err()
+    );
+}
+
+#[gpui::test]
+fn renaming_a_folder_with_a_dirty_note_saves_it_first(cx: &mut TestAppContext) {
+    let (view, backend) = setup(cx, &[("notes/a.md", "body\n")]);
+    view.update(cx, |view, cx| {
+        view.editor
+            .clone()
+            .update(cx, |editor, cx| editor.insert_text("typed ", cx));
+        view.rename_folder("notes", "archive", cx);
+        assert_eq!(view.status, "Renamed folder notes to archive");
+    });
+    assert_eq!(on_disk(&backend, "archive/a.md"), "typed body\n");
+}
+
+#[gpui::test]
+fn opening_and_committing_git_flushes_pending_edits(cx: &mut TestAppContext) {
+    let (view, backend) = setup(cx, &[("a.md", "body\n")]);
+    view.update(cx, |view, cx| {
+        view.editor
+            .clone()
+            .update(cx, |editor, cx| editor.insert_text("typed ", cx));
+        view.open_git(cx);
+        assert_eq!(view.overlay, Overlay::Git);
+    });
+    assert_eq!(on_disk(&backend, "a.md"), "typed body\n");
+
+    view.update(cx, |view, cx| {
+        view.editor.clone().update(cx, |editor, cx| {
+            let end = editor.content().len();
+            editor.set_selection(end, end, cx);
+            editor.insert_text("more ", cx);
+        });
+        view.git_message_input
+            .clone()
+            .update(cx, |input, cx| input.load_content("Update", cx));
+        view.submit_git_commit(cx);
+    });
+    assert_eq!(on_disk(&backend, "a.md"), "typed body\nmore ");
+}

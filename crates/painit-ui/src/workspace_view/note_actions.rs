@@ -969,6 +969,10 @@ impl WorkspaceView {
 
     pub(super) fn rename_note(&mut self, note: &NoteId, path: NotePath, cx: &mut Context<Self>) {
         self.commit_active_preedit(cx);
+        if !self.flush_pending_edits(cx) {
+            cx.notify();
+            return;
+        }
         match self.session.rename_note(note, path) {
             Ok(new_id) => {
                 self.preview_cache.remove(note);
@@ -1052,6 +1056,10 @@ impl WorkspaceView {
 
     pub(super) fn delete_note(&mut self, note: &NoteId, cx: &mut Context<Self>) {
         self.commit_active_preedit(cx);
+        if !self.flush_pending_edits(cx) {
+            cx.notify();
+            return;
+        }
         match self.session.delete_note(note) {
             Ok(path) => {
                 self.note_histories.remove(note);
@@ -1079,6 +1087,10 @@ impl WorkspaceView {
 
     pub(super) fn delete_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
         self.commit_active_preedit(cx);
+        if !self.flush_pending_edits(cx) {
+            cx.notify();
+            return;
+        }
         let normalized = folder.trim_matches('/');
         let prefix = format!("{normalized}/");
         match self.session.delete_folder(normalized) {
@@ -1126,6 +1138,10 @@ impl WorkspaceView {
 
     pub(super) fn rename_folder(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
         self.commit_active_preedit(cx);
+        if !self.flush_pending_edits(cx) {
+            cx.notify();
+            return;
+        }
         let from_norm = from.trim_matches('/');
         let to_norm = to.trim_matches('/');
         let from_prefix = format!("{from_norm}/");

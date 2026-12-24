@@ -262,26 +262,16 @@ impl WorkspaceView {
                 expected,
                 observed,
             }) => {
-                let already_queued = self
-                    .conflict
-                    .as_ref()
-                    .is_some_and(|notice| notice.note == *note)
-                    || self
-                        .pending_conflicts
-                        .iter()
-                        .any(|notice| notice.note == *note);
-                if !already_queued {
-                    self.queue_conflict(
-                        ConflictNotice {
-                            note: note.clone(),
-                            path: path.as_str().to_owned(),
-                            kind,
-                            expected,
-                            observed,
-                        },
-                        cx,
-                    );
-                }
+                self.queue_conflict(
+                    ConflictNotice {
+                        note: note.clone(),
+                        path: path.as_str().to_owned(),
+                        kind,
+                        expected,
+                        observed,
+                    },
+                    cx,
+                );
                 let message = match kind {
                     ConflictKind::Modified => {
                         "The note changed on disk. Resolve the conflict in the main window."
