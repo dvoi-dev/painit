@@ -18,7 +18,7 @@
     reason = "GPUI coordinates are f32 pixels while canvas geometry is f64, and the theme is a small Copy palette; every cast is bounded by the visible viewport"
 )]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use gpui::{

@@ -164,6 +164,13 @@ impl CanvasView {
         for node in &self.scene.canvas.nodes {
             node_by_id.entry(node.id.as_str()).or_insert(node);
         }
+        let selected_edges: HashSet<&str> = self
+            .scene
+            .selection
+            .edges
+            .iter()
+            .map(String::as_str)
+            .collect();
         for edge in &self.scene.canvas.edges {
             let (Some(from), Some(to)) = (
                 node_by_id.get(edge.from_node.as_str()).copied(),
@@ -182,7 +189,7 @@ impl CanvasView {
             if !path.bounds().inflate(ARROW).intersects(&visible) {
                 continue;
             }
-            let selected = self.scene.selection.has_edge(&edge.id);
+            let selected = selected_edges.contains(edge.id.as_str());
             let color = edge
                 .color
                 .as_deref()
@@ -518,10 +525,20 @@ impl CanvasView {
     }
 
     pub(super) fn paint_selection(&self, window: &mut Window, theme: Theme) {
+        if self.scene.selection.nodes.is_empty() {
+            return;
+        }
         let scale = self.scale();
         let ring = px((SELECTION_RING * scale).max(1.5) as f32);
+        // Resolve the selected ids once instead of scanning the node list for
+        // each selected node.
+        let mut node_by_id: HashMap<&str, &Node> =
+            HashMap::with_capacity(self.scene.canvas.nodes.len());
+        for node in &self.scene.canvas.nodes {
+            node_by_id.entry(node.id.as_str()).or_insert(node);
+        }
         for id in &self.scene.selection.nodes {
-            let Some(node) = self.scene.node(id) else {
+            let Some(node) = node_by_id.get(id.as_str()).copied() else {
                 continue;
             };
             let frame = self.frame_bounds(node);
