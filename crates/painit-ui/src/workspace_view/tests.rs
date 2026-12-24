@@ -3259,6 +3259,52 @@ fn preview_parses_wasm_transformed_markdown_and_cache_tracks_plugins(
 }
 
 #[gpui::test]
+fn preview_applies_wasm_code_block_renderers(cx: &mut gpui::TestAppContext) {
+    use crate::backend::PluginCatalog;
+
+    let (memory, view) = workspace_with(cx, &[("alpha.md", "```sample\nraw\n```\n")]);
+    let alpha = NoteId::new("alpha.md").expect("alpha");
+    view.update(cx, |view, _cx| {
+        let tab = view
+            .session
+            .workspace()
+            .focused_tab()
+            .expect("alpha tab")
+            .id();
+        view.session
+            .workspace_mut()
+            .tab_mut(tab)
+            .expect("alpha tab")
+            .set_view(ViewMode::Preview);
+        memory
+            .set_code_block_transform(Some("# Alpha\n\nsee[^cb]\n\n[^cb]: code block rendered\n"));
+        view.refresh_preview_cache();
+        let summaries = view
+            .preview_cache
+            .get(&alpha)
+            .expect("cached preview")
+            .parsed
+            .footnote_summaries();
+        assert!(
+            summaries
+                .iter()
+                .any(|summary| summary.text.contains("code block rendered")),
+            "{summaries:?}"
+        );
+        memory.set_code_block_transform(None);
+        view.session.apply_plugin_catalog(PluginCatalog::default());
+        view.refresh_preview_cache();
+        let summaries = view
+            .preview_cache
+            .get(&alpha)
+            .expect("cached preview")
+            .parsed
+            .footnote_summaries();
+        assert!(summaries.is_empty(), "{summaries:?}");
+    });
+}
+
+#[gpui::test]
 fn dragging_tabs_moves_them_and_splits_pane_edges(cx: &mut gpui::TestAppContext) {
     let (_memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n"), ("beta.md", "# Beta\n")]);
     view.update(cx, |view, cx| {

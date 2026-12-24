@@ -487,7 +487,11 @@ impl WorkspaceView {
                     || cached.plugins != plugins
             });
             if needs_parse && let Some(content) = self.session.note_content(&note) {
-                let transformed = self.transformed_markdown(content);
+                let source_path = self
+                    .session
+                    .note_path(&note)
+                    .map(|path| path.as_str().to_owned());
+                let transformed = self.transformed_markdown(content, source_path.as_deref());
                 let parsed = parse_note(&transformed, options);
                 self.preview_cache.insert(
                     note,
@@ -504,10 +508,23 @@ impl WorkspaceView {
 
     /// Applies enabled Wasm Markdown transforms to `source`, falling back to
     /// the original text when a plugin fails.
-    pub(crate) fn transformed_markdown(&self, source: &str) -> String {
-        self.backend
+    pub(crate) fn transformed_markdown(&self, source: &str, source_path: Option<&str>) -> String {
+        let transformed = self
+            .backend
             .transform_markdown(source)
-            .unwrap_or_else(|_| source.to_owned())
+            .unwrap_or_else(|_| source.to_owned());
+        self.backend
+            .render_code_blocks(&transformed, source_path)
+            .unwrap_or(transformed)
+    }
+
+    /// Applies Markdown transforms and code block renderers for `note`.
+    pub(crate) fn transformed_markdown_for_note(&self, source: &str, note: &NoteId) -> String {
+        let path = self
+            .session
+            .note_path(note)
+            .map(|path| path.as_str().to_owned());
+        self.transformed_markdown(source, path.as_deref())
     }
 
     /// The value of a switch in Settings.

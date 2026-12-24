@@ -54,6 +54,7 @@ pub(crate) struct MemoryBackend {
     pub(super) plugin_keymaps: Mutex<BTreeMap<String, Vec<PluginKeyBinding>>>,
     pub(super) plugin_install: Mutex<Option<PluginInstall>>,
     pub(super) markdown_transform: Mutex<Option<String>>,
+    pub(super) code_block_transform: Mutex<Option<String>>,
     pub(super) plugin_notices: Mutex<Vec<String>>,
     pub(super) plugin_command_checks: Mutex<BTreeMap<String, bool>>,
 }
@@ -225,6 +226,11 @@ impl MemoryBackend {
 
     pub(crate) fn set_markdown_transform(&self, output: Option<&str>) {
         *self.markdown_transform.lock().unwrap() = output.map(str::to_owned);
+    }
+
+    /// Configures what `render_code_blocks` returns in tests.
+    pub(crate) fn set_code_block_transform(&self, output: Option<&str>) {
+        *self.code_block_transform.lock().unwrap() = output.map(str::to_owned);
     }
 }
 
@@ -740,6 +746,19 @@ impl UiBackend for MemoryBackend {
     fn transform_markdown(&self, source: &str) -> Result<String, BackendError> {
         Ok(self
             .markdown_transform
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| source.to_owned()))
+    }
+
+    fn render_code_blocks(
+        &self,
+        source: &str,
+        _source_path: Option<&str>,
+    ) -> Result<String, BackendError> {
+        Ok(self
+            .code_block_transform
             .lock()
             .unwrap()
             .clone()

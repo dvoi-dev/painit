@@ -1201,6 +1201,55 @@ impl UiBackend for DesktopBackend {
         Ok(text)
     }
 
+    fn render_code_blocks(
+        &self,
+        source: &str,
+        source_path: Option<&str>,
+    ) -> Result<String, BackendError> {
+        let handles: Vec<(PluginId, Arc<Mutex<WasmPlugin>>)> = {
+            let runtime = self.runtime();
+            let mut handles: Vec<_> = runtime
+                .wasm
+                .iter()
+                .filter(|(_, handle)| {
+                    handle.lock().is_ok_and(|plugin| {
+                        plugin
+                            .manifest()
+                            .requests(painit_core::Capability::MarkdownTransform)
+                    })
+                })
+                .map(|(id, handle)| (id.clone(), Arc::clone(handle)))
+                .collect();
+            handles.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
+            handles
+        };
+        let path = source_path.unwrap_or("");
+        let mut text = source.to_owned();
+        for (id, handle) in handles {
+            let mut plugin = Self::lock_wasm(&id, &handle)?;
+            let languages = match plugin.code_block_languages() {
+                Ok(languages) if languages.is_empty() => continue,
+                Ok(languages) => languages,
+                Err(error) => {
+                    tracing::warn!(
+                        plugin = %id,
+                        %error,
+                        "could not query plugin code block languages"
+                    );
+                    continue;
+                }
+            };
+            text = apply_code_block_renderers(&text, &languages, |language, source| {
+                match plugin.process_code_block(language, source, path) {
+                    Ok(Ok(markdown)) => Ok(markdown),
+                    Ok(Err(message)) => Err(message),
+                    Err(error) => Err(error.to_string()),
+                }
+            });
+        }
+        Ok(text)
+    }
+
     fn list_vault_themes(&self, root: &Path) -> Result<Vec<VaultTheme>, BackendError> {
         painit_platform::list_vault_themes(root)
             .map(|themes| {
@@ -1292,6 +1341,119 @@ impl ChangeFeed for WatcherFeed {
 
     fn reseed_known_notes(&self, notes: &[NotePath]) {
         self.watcher.reseed_known_notes(notes.iter().cloned());
+    }
+}
+
+/// Replaces fenced blocks of claimed languages with each plugin's Markdown.
+fn apply_code_block_renderers(
+    source: &str,
+    languages: &[String],
+    mut render: impl FnMut(&str, &str) -> Result<String, String>,
+) -> String {
+    let lines: Vec<&str> = source.split('\n').collect();
+    let mut out = String::with_capacity(source.len());
+    let mut index = 0;
+    while let Some(line) = lines.get(index) {
+        let trimmed = line.trim_start();
+        if let Some((marker, marker_len, info)) = code_fence_open(trimmed)
+            && let Some(end) =
+                find_code_fence_close(&lines, index.saturating_add(1), marker, marker_len)
+        {
+            let language = info.split_whitespace().next().unwrap_or_default();
+            if languages
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(language))
+            {
+                let block = lines
+                    .get(index.saturating_add(1)..end)
+                    .unwrap_or_default()
+                    .join("\n");
+                match render(language, &block) {
+                    Ok(markdown) => {
+                        out.push_str(markdown.trim_end_matches('\n'));
+                        if end.saturating_add(1) < lines.len() {
+                            out.push('\n');
+                        }
+                        index = end.saturating_add(1);
+                        continue;
+                    }
+                    Err(message) => {
+                        out.push_str("> **Plugin error:** ");
+                        out.push_str(
+                            message
+                                .lines()
+                                .next()
+                                .unwrap_or("code block renderer failed"),
+                        );
+                        out.push_str("\n\n");
+                        push_source_lines(&mut out, &lines, index, end);
+                        if end.saturating_add(1) < lines.len() {
+                            out.push('\n');
+                        }
+                        index = end.saturating_add(1);
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push_str(line);
+        if index.saturating_add(1) < lines.len() {
+            out.push('\n');
+        }
+        index = index.saturating_add(1);
+    }
+    out
+}
+
+fn code_fence_open(line: &str) -> Option<(char, usize, &str)> {
+    let marker = line.chars().next()?;
+    if marker != '`' && marker != '~' {
+        return None;
+    }
+    let count = line.chars().take_while(|ch| *ch == marker).count();
+    if count < 3 {
+        return None;
+    }
+    let info = line.get(count..)?.trim();
+    if marker == '`' && info.contains('`') {
+        return None;
+    }
+    Some((marker, count, info))
+}
+
+fn find_code_fence_close(
+    lines: &[&str],
+    start: usize,
+    marker: char,
+    marker_len: usize,
+) -> Option<usize> {
+    let mut index = start;
+    while let Some(line) = lines.get(index) {
+        let trimmed = line.trim_start();
+        let count = trimmed.chars().take_while(|ch| *ch == marker).count();
+        if count >= marker_len
+            && trimmed
+                .get(count..)
+                .is_some_and(|rest| rest.trim().is_empty())
+        {
+            return Some(index);
+        }
+        index = index.saturating_add(1);
+    }
+    None
+}
+
+fn push_source_lines(out: &mut String, lines: &[&str], start: usize, end: usize) {
+    let mut index = start;
+    while index <= end {
+        let Some(line) = lines.get(index) else {
+            break;
+        };
+        if index > start {
+            out.push('\n');
+        }
+        out.push_str(line);
+        index = index.saturating_add(1);
     }
 }
 
@@ -1778,6 +1940,48 @@ mod tests {
             backend.transform_markdown("hi").expect("transform"),
             "transformed"
         );
+    }
+
+    #[test]
+    fn a_wasm_plugin_renders_fenced_code_blocks() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let root = workspace.path().join("vault");
+        let data = workspace.path().join("data");
+        let backend = plugin_backend(workspace.path()).with_data_dir(data);
+        write_wasm_plugin(&root);
+        let id = PluginId::new("com.example.sample").expect("plugin id");
+        backend.discover_plugins(Some(&root), &backend.plugin_roots(Some(&root)));
+        backend
+            .set_plugin_enabled(Some(&root), &id, PluginToggle::Enable)
+            .expect("enable plugin");
+        let rendered = backend
+            .render_code_blocks(
+                "```sample\nabc\n```\n\n```other\nraw\n```\n",
+                Some("note.md"),
+            )
+            .expect("render code blocks");
+        assert_eq!(rendered.trim_end(), "processed block\n\n```other\nraw\n```");
+    }
+
+    #[test]
+    fn code_block_renderer_errors_keep_the_source_block() {
+        let languages = vec!["note".to_owned()];
+        let rendered = super::apply_code_block_renderers(
+            "before\n```note\nbody\n```\nafter",
+            &languages,
+            |language, source| {
+                assert_eq!(language, "note");
+                assert_eq!(source, "body");
+                Err("bad block".to_owned())
+            },
+        );
+        assert!(rendered.starts_with("before\n"), "{rendered}");
+        assert!(
+            rendered.contains("> **Plugin error:** bad block"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("```note\nbody\n```"), "{rendered}");
+        assert!(rendered.ends_with("\nafter"), "{rendered}");
     }
 
     #[test]

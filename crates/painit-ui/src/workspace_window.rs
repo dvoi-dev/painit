@@ -1562,7 +1562,9 @@ impl WorkspaceWindowView {
             if stale {
                 let transformed = self
                     .workspace
-                    .read_with(cx, |workspace, _| workspace.transformed_markdown(content))
+                    .read_with(cx, |workspace, _| {
+                        workspace.transformed_markdown_for_note(content, note)
+                    })
                     .unwrap_or_else(|_| content.to_owned());
                 let parsed = parse_note(&transformed, self.options.reading);
                 *cache = Some((note.clone(), content.to_owned(), parsed));

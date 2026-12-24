@@ -127,7 +127,10 @@ vault access currently works on an in-memory copy of the vault. Enabled plugins
 with `markdown:transform` transform the Reading view's Markdown in plugin id
 order after each note revision or plugin catalog change; the editor and the
 saved note bytes are never changed by a transform, and a failing plugin leaves
-the preview on the original Markdown.
+the preview on the original Markdown. A transform plugin can also claim fence
+languages with `code-blocks` and replace those fenced blocks with returned
+Markdown through `process`; a returned error keeps the original block under a
+visible plugin-error quote.
 
 Each plugin runs with per-call fuel, a lifetime fuel budget, memory and table
 caps, host-call limits, and a 50 ms epoch watchdog. A trap, exhausted fuel,

@@ -110,6 +110,8 @@
     (data (i32.const 712) "data.md")
     (data (i32.const 736) "data ready")
     (data (i32.const 752) "off")
+    (data (i32.const 872) "sample")
+    (data (i32.const 900) "processed block")
 
     (func (export "init") (result i32)
       (call $log (i32.const 1) (i32.const 0) (i32.const 5))
@@ -186,6 +188,21 @@
       (i32.const 544)
     )
 
+    (func (export "code-blocks") (result i32)
+      (i32.store (i32.const 880) (i32.const 872))
+      (i32.store (i32.const 884) (i32.const 6))
+      (i32.store (i32.const 560) (i32.const 880))
+      (i32.store (i32.const 564) (i32.const 1))
+      (i32.const 560)
+    )
+
+    (func (export "process") (param i32 i32 i32 i32 i32 i32) (result i32)
+      (i32.store8 (i32.const 920) (i32.const 0))
+      (i32.store (i32.const 924) (i32.const 900))
+      (i32.store (i32.const 928) (i32.const 15))
+      (i32.const 920)
+    )
+
     (func (export "on-lifecycle") (param i32 i32) (result i32)
       (i32.const 0)
     )
@@ -252,6 +269,26 @@
       (realloc $realloc)
       string-encoding=utf8))
   (export "transform-markdown" (func $transform))
+
+  (alias core export $guest-inst "code-blocks" (core func $code-blocks-core))
+  (type $code-blocks-ty (func (result (list string))))
+  (func $code-blocks (type $code-blocks-ty)
+    (canon lift (core func $code-blocks-core)
+      (memory $memory)
+      (realloc $realloc)
+      string-encoding=utf8))
+  (export "code-blocks" (func $code-blocks))
+
+  (alias core export $guest-inst "process" (core func $process-core))
+  (type $process-ty
+    (func (param "language" string) (param "source" string) (param "source-path" string)
+      (result (result string (error string)))))
+  (func $process (type $process-ty)
+    (canon lift (core func $process-core)
+      (memory $memory)
+      (realloc $realloc)
+      string-encoding=utf8))
+  (export "process" (func $process))
 
   (alias core export $guest-inst "on-lifecycle" (core func $lifecycle-core))
   (type $lifecycle-ty (func (param "event" string) (result u32)))

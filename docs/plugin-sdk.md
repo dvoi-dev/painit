@@ -87,6 +87,8 @@ A plugin exports:
   note path;
 - `render-panel() -> string`, returning a JSON declarative UI tree;
 - `transform-markdown(source: string) -> string`, used by the Reading view;
+- `code-blocks() -> list<string>` and `process(language, source, source-path) -> result<string, string>`,
+  rendering fenced code blocks whose language the plugin claims (`markdown:transform` required);
 - `on-lifecycle(event: string) -> u32`;
 - and may call the host imports `log`, `register-command`, `read-note`,
   `write-note`, `query-index`, and `resolve-link` when its capability set

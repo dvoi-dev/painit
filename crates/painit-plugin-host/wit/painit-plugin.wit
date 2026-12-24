@@ -63,6 +63,14 @@ world plugin {
   /// Transform Markdown source before it is displayed or saved.
   export transform-markdown: func(source: string) -> string;
 
+  /// Fence languages this plugin renders. Requires `markdown:transform`.
+  export code-blocks: func() -> list<string>;
+
+  /// Render one fenced block as Markdown to draw in its place, or return an
+  /// error message to keep the block with its source. Requires
+  /// `markdown:transform`.
+  export process: func(language: string, source: string, source-path: string) -> result<string, string>;
+
   /// Receive a typed lifecycle event serialized by the host. Note-bearing
   /// events require `vault:read`.
   export on-lifecycle: func(event: string) -> u32;

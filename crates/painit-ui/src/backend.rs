@@ -1335,6 +1335,20 @@ pub trait UiBackend: Send + Sync + 'static {
         Ok(source.to_owned())
     }
 
+    /// Applies enabled Wasm plugins' fenced code block renderers in plugin id
+    /// order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when a plugin traps or exceeds its limits.
+    fn render_code_blocks(
+        &self,
+        source: &str,
+        _source_path: Option<&str>,
+    ) -> Result<String, BackendError> {
+        Ok(source.to_owned())
+    }
+
     /// Lists the CSS themes installed in `<vault>/.painit/themes/`.
     ///
     /// # Errors

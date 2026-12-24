@@ -1034,6 +1034,83 @@ impl WasmPlugin {
         Ok(output)
     }
 
+    /// Returns the fenced code block languages this plugin renders.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] when `markdown:transform` is not granted or
+    /// the plugin is quarantined, traps, or reports a capability violation.
+    pub fn code_block_languages(&mut self) -> Result<Vec<String>, PluginHostError> {
+        self.require_capability(Capability::MarkdownTransform)?;
+        let languages = self.invoke("code-blocks", |store, bindings| {
+            bindings.call_code_blocks(store)
+        })?;
+        let mut checked = Vec::new();
+        for language in languages {
+            if language.len() > MAX_PLUGIN_STRING_BYTES {
+                return Err(PluginHostError::OversizedInput {
+                    plugin: self.plugin_id.clone(),
+                    kind: "code-block language",
+                    found: language.len(),
+                    max: MAX_PLUGIN_STRING_BYTES,
+                });
+            }
+            if !language.trim().is_empty() && !checked.contains(&language) {
+                checked.push(language);
+                if checked.len() >= MAX_PLUGIN_COMMANDS {
+                    break;
+                }
+            }
+        }
+        Ok(checked)
+    }
+
+    /// Renders one fenced code block through the plugin's `process` export.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] when `markdown:transform` is not granted,
+    /// the source exceeds the note limit, or the plugin is quarantined, traps,
+    /// or reports a capability violation. A plugin-level error message is
+    /// returned as `Ok(Err(message))`.
+    pub fn process_code_block(
+        &mut self,
+        language: &str,
+        source: &str,
+        source_path: &str,
+    ) -> Result<Result<String, String>, PluginHostError> {
+        self.require_capability(Capability::MarkdownTransform)?;
+        ensure_input_size(
+            &self.plugin_id,
+            "code block",
+            source.len(),
+            MAX_PLUGIN_NOTE_BYTES,
+        )?;
+        let outcome = self.invoke("process", |store, bindings| {
+            bindings.call_process(store, language, source, source_path)
+        })?;
+        match outcome {
+            Ok(markdown) => {
+                ensure_output_size(
+                    &self.plugin_id,
+                    "code block",
+                    markdown.len(),
+                    MAX_PLUGIN_MARKDOWN_BYTES,
+                )?;
+                Ok(Ok(markdown))
+            }
+            Err(message) => {
+                if message.len() > MAX_PLUGIN_STRING_BYTES {
+                    Ok(Err(
+                        "plugin code block error exceeds the byte limit".to_owned()
+                    ))
+                } else {
+                    Ok(Err(message))
+                }
+            }
+        }
+    }
+
     /// Calls the plugin's `on-lifecycle` export with a typed event.
     ///
     /// # Errors

@@ -188,6 +188,30 @@ fn sample_plugin_reports_command_checks() {
 }
 
 #[test]
+fn sample_plugin_renders_code_blocks() {
+    let host = PluginHost::new().expect("plugin host should initialize");
+    let (_directory, descriptor) = sample_plugin();
+    let mut plugin = load_plugin(
+        &host,
+        &descriptor,
+        sample_capabilities(),
+        PluginLimits::default(),
+    );
+
+    plugin.init().expect("init should succeed");
+    assert_eq!(
+        plugin.code_block_languages().expect("languages"),
+        ["sample"]
+    );
+    assert_eq!(
+        plugin
+            .process_code_block("sample", "abc", "note.md")
+            .expect("process"),
+        Ok("processed block".to_owned())
+    );
+}
+
+#[test]
 fn unapproved_vault_write_is_denied_and_quarantines_the_plugin() {
     let host = PluginHost::new().expect("plugin host should initialize");
     let (_directory, descriptor) = sample_plugin();
