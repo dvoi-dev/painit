@@ -419,70 +419,36 @@ impl WorkspaceView {
         match kind {
             ExternalKind::Canvas => {
                 if !self.canvas_views.contains_key(&note) {
-                    let event_note = note.clone();
                     let entity = cx.new(|cx| {
                         crate::canvas_view::CanvasView::new(cx, file_path.clone(), files.clone())
                     });
-                    let subscription = cx.subscribe(
-                        &entity,
-                        move |this: &mut Self,
-                              _entity,
-                              event: &crate::canvas_view::CanvasEvent,
-                              cx: &mut Context<Self>| match event {
-                            crate::canvas_view::CanvasEvent::Dirty(dirty) => {
-                                let change = TabDirty::from(*dirty);
-                                this.set_note_tabs_dirty(&event_note, change);
-                                this.track_external_dirty(&event_note, change);
-                                if change.is_dirty() {
-                                    this.schedule_autosave(cx);
-                                }
-                                cx.notify();
-                            }
-                            crate::canvas_view::CanvasEvent::RequestSave => {
-                                let _saved = this.save_external(&event_note, cx);
-                            }
-                            crate::canvas_view::CanvasEvent::Close => {
-                                this.close_tab(tab, &event_note, cx);
-                            }
+                    let subscription =
+                        super::external_folders::subscribe_canvas(cx, &entity, note.clone(), tab);
+                    self.canvas_views.insert(note.clone(), entity);
+                    self.external_subscriptions.insert(
+                        note.clone(),
+                        ExternalSubscription {
+                            tab,
+                            _subscription: subscription,
                         },
                     );
-                    self.canvas_views.insert(note.clone(), entity);
-                    self.external_subscriptions
-                        .insert(note.clone(), subscription);
                 }
             }
             ExternalKind::Bases => {
                 if !self.bases_views.contains_key(&note) {
-                    let event_note = note.clone();
                     let entity = cx.new(|cx| {
                         crate::bases_view::BasesView::new(cx, file_path.clone(), files.clone())
                     });
-                    let subscription = cx.subscribe(
-                        &entity,
-                        move |this: &mut Self,
-                              _entity,
-                              event: &crate::bases_view::BasesEvent,
-                              cx: &mut Context<Self>| match event {
-                            crate::bases_view::BasesEvent::Dirty(dirty) => {
-                                let change = TabDirty::from(*dirty);
-                                this.set_note_tabs_dirty(&event_note, change);
-                                this.track_external_dirty(&event_note, change);
-                                if change.is_dirty() {
-                                    this.schedule_autosave(cx);
-                                }
-                                cx.notify();
-                            }
-                            crate::bases_view::BasesEvent::RequestSave => {
-                                let _saved = this.save_external(&event_note, cx);
-                            }
-                            crate::bases_view::BasesEvent::Close => {
-                                this.close_tab(tab, &event_note, cx);
-                            }
+                    let subscription =
+                        super::external_folders::subscribe_bases(cx, &entity, note.clone(), tab);
+                    self.bases_views.insert(note.clone(), entity);
+                    self.external_subscriptions.insert(
+                        note.clone(),
+                        ExternalSubscription {
+                            tab,
+                            _subscription: subscription,
                         },
                     );
-                    self.bases_views.insert(note.clone(), entity);
-                    self.external_subscriptions
-                        .insert(note.clone(), subscription);
                 }
             }
             ExternalKind::Pdf => {

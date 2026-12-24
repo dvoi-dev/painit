@@ -1102,6 +1102,7 @@ impl WorkspaceView {
                     .retain(|note, _| !note.as_str().starts_with(&prefix));
                 self.preview_cache
                     .retain(|note, _| !note.as_str().starts_with(&prefix));
+                self.close_external_folder(&prefix, cx);
                 self.remove_graph_current_folder(&prefix, cx);
                 if self
                     .loaded_note
@@ -1166,6 +1167,7 @@ impl WorkspaceView {
                 self.folder_state_version = self.folder_state_version.wrapping_add(1);
                 remap_note_map(&mut self.preview_cache, &from_prefix, &to_prefix);
                 remap_note_map(&mut self.note_histories, &from_prefix, &to_prefix);
+                self.remap_external_folder(&from_prefix, &to_prefix, cx);
                 self.remap_graph_current_folder(&from_prefix, &to_prefix, cx);
                 if let Some(loaded) = self.loaded_note.as_ref()
                     && let Some(next_id) = remap_folder_note_id(loaded, &from_prefix, &to_prefix)

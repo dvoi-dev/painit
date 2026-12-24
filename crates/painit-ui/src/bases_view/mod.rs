@@ -255,6 +255,13 @@ impl BasesView {
         &self.path
     }
 
+    /// Points the view at the file's new path after a vault rename.
+    pub(crate) fn set_path(&mut self, path: impl AsRef<Path>, cx: &mut Context<Self>) {
+        self.path = resolve_path(path.as_ref(), self.files.root());
+        self.rebuild_table(cx);
+        cx.notify();
+    }
+
     /// Edits are written to the vault immediately, so the tab is never dirty.
     #[must_use]
     pub fn is_dirty(&self) -> bool {

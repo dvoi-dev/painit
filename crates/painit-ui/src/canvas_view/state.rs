@@ -99,6 +99,13 @@ impl CanvasView {
         &self.path
     }
 
+    /// Points the view at the file's new path after a vault rename.
+    pub(crate) fn set_path(&mut self, path: impl AsRef<Path>, cx: &mut Context<Self>) {
+        self.path = resolve_path(path.as_ref(), self.files.root());
+        self.previews.clear();
+        cx.notify();
+    }
+
     /// Returns whether the canvas differs from the bytes last read or written.
     #[must_use]
     pub fn is_dirty(&self) -> bool {

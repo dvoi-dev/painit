@@ -70,6 +70,7 @@ mod dialog_actions;
 mod document_backlinks;
 mod editor_commands;
 mod editor_menu;
+mod external_folders;
 mod file_tree;
 mod git_actions;
 mod graph_actions;
@@ -795,7 +796,7 @@ pub struct WorkspaceView {
     /// The note a running audio recording will attach to.
     audio_recording_note: Option<NoteId>,
     pdf_views: HashMap<NoteId, Entity<crate::rich::pdf_view::PdfView>>,
-    external_subscriptions: HashMap<NoteId, Subscription>,
+    external_subscriptions: HashMap<NoteId, ExternalSubscription>,
     dirty_externals: BTreeSet<NoteId>,
     pinned_tabs: BTreeSet<TabId>,
     /// The tab waiting for a click on its link partner, when picking.
@@ -839,6 +840,13 @@ pub struct WorkspaceView {
 struct PopoutWindow {
     note: NoteId,
     handle: gpui::WindowHandle<crate::popout::PopoutView>,
+}
+
+/// Keeps a canvas or Bases view's event subscription alive and remembers the
+/// tab it was opened from, so a folder rename can resubscribe it.
+struct ExternalSubscription {
+    tab: TabId,
+    _subscription: Subscription,
 }
 
 /// One graph tab's GPUI entity and its workspace subscription.

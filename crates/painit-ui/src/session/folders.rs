@@ -1,6 +1,6 @@
 use super::{
     BTreeSet, BackendError, ConflictError, Document, Draft, DraftRetention, Note, NoteContent,
-    NoteId, NotePath, NoteUpdate, Path, RenamePlan, Session, SessionError, TabId,
+    NoteId, NotePath, NoteUpdate, Path, RenamePlan, Session, SessionError, Tab, TabId,
     notes_linking_into, notes_linking_to, plan_folder_move, plan_rename,
 };
 
@@ -156,6 +156,15 @@ impl Session {
                 let _closed = self.workspace.close_tab(tab);
             }
         }
+        let tabs: Vec<TabId> = self
+            .workspace
+            .tabs()
+            .filter(|tab| tab.note().as_str().starts_with(&prefix))
+            .map(Tab::id)
+            .collect();
+        for tab in tabs {
+            let _closed = self.workspace.close_tab(tab);
+        }
         let removed_count = affected_notes.len();
         self.status = format!("Deleted folder {normalized}");
         Ok(removed_count)
@@ -280,6 +289,18 @@ impl Session {
         self.commit_note_updates(outside.iter())?;
         for (old_id, new_id, title) in &remapped_tabs {
             let _retargeted = self.workspace.retarget_tabs(old_id, new_id, title);
+        }
+        let external_tabs: Vec<(NoteId, NoteId, String)> = self
+            .workspace
+            .tabs()
+            .filter_map(|tab| {
+                let rest = tab.note().as_str().strip_prefix(&from_prefix)?;
+                let next = NoteId::new(format!("{to_prefix}{rest}")).ok()?;
+                Some((tab.note().clone(), next, tab.title().to_owned()))
+            })
+            .collect();
+        for (old_id, new_id, title) in external_tabs {
+            let _retargeted = self.workspace.retarget_tabs(&old_id, &new_id, &title);
         }
         self.status = format!("Renamed folder {from_norm} to {to_norm}");
         Ok(moved_count)

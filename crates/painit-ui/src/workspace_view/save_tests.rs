@@ -239,6 +239,83 @@ fn renaming_a_folder_with_a_dirty_note_saves_it_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn folder_rename_remaps_and_folder_delete_closes_external_tabs(cx: &mut TestAppContext) {
+    let (view, _backend) = setup(cx, &[("notes/a.md", "body\n")]);
+    let canvas = NoteId::new("notes/Board.canvas").expect("canvas id");
+    let base = NoteId::new("notes/Tasks.base").expect("base id");
+    let pdf = NoteId::new("notes/Paper.pdf").expect("pdf id");
+    view.update(cx, |view, cx| {
+        view.open_external_in_new_tab("notes/Board.canvas".into(), cx);
+        view.open_external_in_new_tab("notes/Tasks.base".into(), cx);
+        view.open_external_in_new_tab("notes/Paper.pdf".into(), cx);
+        assert!(view.canvas_views.contains_key(&canvas));
+        assert!(view.bases_views.contains_key(&base));
+        assert!(view.pdf_views.contains_key(&pdf));
+        assert_eq!(view.external_subscriptions.len(), 2);
+    });
+
+    view.update(cx, |view, cx| view.rename_folder("notes", "archive", cx));
+    let moved_canvas = NoteId::new("archive/Board.canvas").expect("moved canvas");
+    let moved_base = NoteId::new("archive/Tasks.base").expect("moved base");
+    let moved_pdf = NoteId::new("archive/Paper.pdf").expect("moved pdf");
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.status, "Renamed folder notes to archive");
+        assert!(view.canvas_views.contains_key(&moved_canvas));
+        assert!(!view.canvas_views.contains_key(&canvas));
+        assert_eq!(
+            view.canvas_views
+                .get(&moved_canvas)
+                .expect("moved canvas view")
+                .read(cx)
+                .path(),
+            Path::new("/mock-vault/archive/Board.canvas")
+        );
+        assert!(view.bases_views.contains_key(&moved_base));
+        assert!(!view.bases_views.contains_key(&base));
+        assert_eq!(
+            view.bases_views
+                .get(&moved_base)
+                .expect("moved bases view")
+                .read(cx)
+                .path(),
+            Path::new("/mock-vault/archive/Tasks.base")
+        );
+        assert!(view.pdf_views.contains_key(&moved_pdf));
+        assert!(!view.pdf_views.contains_key(&pdf));
+        assert_eq!(
+            view.pdf_views
+                .get(&moved_pdf)
+                .expect("moved pdf view")
+                .read(cx)
+                .path(),
+            Path::new("/mock-vault/archive/Paper.pdf")
+        );
+        assert!(view.external_subscriptions.contains_key(&moved_canvas));
+        assert!(view.external_subscriptions.contains_key(&moved_base));
+        assert!(!view.external_subscriptions.contains_key(&canvas));
+        assert!(!view.external_subscriptions.contains_key(&base));
+        for moved in [&moved_canvas, &moved_base, &moved_pdf] {
+            assert_eq!(view.session.workspace().find_tabs_by_note(moved).len(), 1);
+        }
+        for old in [&canvas, &base, &pdf] {
+            assert_eq!(view.session.workspace().find_tabs_by_note(old).len(), 0);
+        }
+    });
+
+    view.update(cx, |view, cx| view.delete_folder("archive", cx));
+    view.read_with(cx, |view, _| {
+        assert!(view.canvas_views.is_empty());
+        assert!(view.bases_views.is_empty());
+        assert!(view.pdf_views.is_empty());
+        assert!(view.external_subscriptions.is_empty());
+        assert!(view.dirty_externals.is_empty());
+        for moved in [&moved_canvas, &moved_base, &moved_pdf] {
+            assert_eq!(view.session.workspace().find_tabs_by_note(moved).len(), 0);
+        }
+    });
+}
+
+#[gpui::test]
 fn opening_and_committing_git_flushes_pending_edits(cx: &mut TestAppContext) {
     let (view, backend) = setup(cx, &[("a.md", "body\n")]);
     view.update(cx, |view, cx| {

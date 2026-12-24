@@ -578,6 +578,12 @@ impl PdfView {
         &self.path
     }
 
+    /// Points the view at the file's new path after a vault rename.
+    pub(crate) fn set_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.path = path;
+        self.reload(cx);
+    }
+
     /// Moves to page `page`, zero-based, clamped to the document.
     pub fn goto_page(&mut self, page: usize, cx: &mut Context<Self>) {
         if self.document.is_none() {
