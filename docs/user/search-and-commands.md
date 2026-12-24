@@ -113,6 +113,9 @@ come first in that file's order (marked **PINNED**), then the commands you ran
 in this session, most recent first, then the rest by name. Type to filter, use
 `Up`/`Down`, and press `Enter` to run.
 
+**Settings → Command palette** lists every command with a pin toggle that
+adds or removes its id in `.painit/command-palette.json`.
+
 Useful entries include:
 
 - **Open vault**, **Open settings**, **Toggle left sidebar**, **Toggle right

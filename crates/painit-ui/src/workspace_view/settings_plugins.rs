@@ -105,6 +105,113 @@ impl WorkspaceView {
         )
     }
 
+    /// The Command palette plugin's own options tab, matching `command-palette.json`.
+    pub(super) fn render_command_palette_plugin_settings(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let pinned = self
+            .session
+            .vault_settings()
+            .and_then(|settings| settings.command_palette.as_ref())
+            .map_or_else(Vec::new, |config| config.pinned.clone());
+        let mut commands: Vec<(String, String, String)> = self
+            .session
+            .commands()
+            .named()
+            .map(|command| (command.id.clone(), command.name.clone(), command.id.clone()))
+            .collect();
+        for plugin in self
+            .session
+            .plugins()
+            .plugins
+            .iter()
+            .filter(|plugin| plugin.enabled)
+        {
+            for command in &plugin.commands {
+                let id = command.id.as_str().to_owned();
+                if commands.iter().any(|(existing, _, _)| existing == &id) {
+                    continue;
+                }
+                commands.push((
+                    id.clone(),
+                    command.title.clone(),
+                    format!("{} · {id}", plugin.name),
+                ));
+            }
+        }
+        for id in &pinned {
+            if !commands.iter().any(|(existing, _, _)| existing == id) {
+                commands.push((id.clone(), id.clone(), "Pinned command".to_owned()));
+            }
+        }
+        let total = commands.len();
+        let rows: Vec<AnyElement> = commands
+            .into_iter()
+            .enumerate()
+            .map(|(index, (id, name, detail))| {
+                let is_pinned = pinned.iter().any(|pinned_id| pinned_id == &id);
+                let toggle_id = SharedString::from(format!("command-palette-pin-{id}"));
+                let toggle_command = id.clone();
+                div()
+                    .id(SharedString::from(format!("command-palette-row-{id}")))
+                    .w_full()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.0))
+                    .py(px(9.0))
+                    .px(px(14.0))
+                    .hover(|style| style.bg(theme.hover))
+                    .when(edge_for(index, total).has_divider(), |row| {
+                        row.border_b_1().border_color(theme.divider)
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .min_w(px(0.0))
+                                    .text_size(px(FONT_UI_SMALL))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .min_w(px(0.0))
+                                    .text_size(px(FONT_UI_SMALLER))
+                                    .text_color(theme.muted)
+                                    .child(detail),
+                            ),
+                    )
+                    .child(self.render_toggle_switch(
+                        toggle_id,
+                        OnOff::from(is_pinned),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.toggle_pinned_command(&toggle_command, cx);
+                        }),
+                    ))
+                    .into_any_element()
+            })
+            .collect();
+        self.settings_card(
+            Some((
+                "Pinned commands",
+                Some("Pin commands to show them first in the Command palette"),
+                None,
+            )),
+            rows,
+        )
+    }
+
     pub(super) fn render_core_plugin_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let settings = self

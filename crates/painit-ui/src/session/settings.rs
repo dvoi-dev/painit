@@ -1,4 +1,4 @@
-use painit_core::settings::{BacklinkConfig, ExcludeRules, WorkspaceConfig};
+use painit_core::settings::{BacklinkConfig, CommandPaletteConfig, ExcludeRules, WorkspaceConfig};
 
 use super::{
     AppearanceConfig, CORE_PLUGINS, CommandRegistry, CorePlugins, Session, SessionError,
@@ -191,6 +191,24 @@ impl Session {
             .cloned()
             .ok_or(SessionError::NoVault)?;
         settings.backlink = Some(backlink);
+        self.save_settings_silently(settings)
+    }
+
+    /// Updates the Command palette plugin options without changing the status.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] without an open vault and
+    /// [`SessionError::Backend`] when the write fails.
+    pub fn update_command_palette_config(
+        &mut self,
+        command_palette: CommandPaletteConfig,
+    ) -> Result<(), SessionError> {
+        let mut settings = self
+            .vault_settings()
+            .cloned()
+            .ok_or(SessionError::NoVault)?;
+        settings.command_palette = Some(command_palette);
         self.save_settings_silently(settings)
     }
 

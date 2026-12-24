@@ -61,6 +61,33 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Pins or unpins a command in the Command palette plugin options.
+    pub(super) fn toggle_pinned_command(&mut self, command: &str, cx: &mut Context<Self>) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change the command palette".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut config = settings.command_palette.unwrap_or_default();
+        let was_pinned = config.is_pinned(command);
+        if was_pinned {
+            config.pinned.retain(|pinned| pinned != command);
+        } else {
+            config.pinned.push(command.to_owned());
+        }
+        match self.session.update_command_palette_config(config) {
+            Ok(()) => {
+                self.status = if was_pinned {
+                    format!("Unpinned {command}")
+                } else {
+                    format!("Pinned {command}")
+                };
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
     pub(super) fn set_app_toggle(&mut self, toggle: AppToggle, cx: &mut Context<Self>) {
         let Some(settings) = self.session.vault_settings().cloned() else {
             self.status = "Open a vault to change settings".to_owned();

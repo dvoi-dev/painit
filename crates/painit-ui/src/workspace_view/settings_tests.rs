@@ -251,10 +251,49 @@ fn plugin_option_tabs_render_their_cards(cx: &mut TestAppContext) {
 
     let (view, _) = setup(cx, &[("a.md", "a\n")]);
     view.update(cx, |view, cx| {
-        for tab in [SettingsTab::Backlinks, SettingsTab::Templates] {
+        for tab in [
+            SettingsTab::Backlinks,
+            SettingsTab::CommandPalette,
+            SettingsTab::Templates,
+        ] {
             view.open_settings(cx);
             view.settings_tab = tab;
             let _ = view.render_settings(cx);
         }
     });
+}
+
+#[gpui::test]
+fn command_palette_tab_pins_and_unpins_commands(cx: &mut TestAppContext) {
+    use super::SettingsTab;
+
+    let (view, _) = setup(cx, &[("a.md", "a\n")]);
+    view.update(cx, |view, cx| {
+        view.open_settings(cx);
+        view.settings_tab = SettingsTab::CommandPalette;
+        view.toggle_pinned_command("editor:save-file", cx);
+        view.toggle_pinned_command("workspace:close", cx);
+        let _ = view.render_settings(cx);
+    });
+    let pinned = view.read_with(cx, |view, _| {
+        view.session
+            .vault_settings()
+            .and_then(|settings| settings.command_palette.clone())
+            .expect("command palette config is stored")
+            .pinned
+    });
+    assert_eq!(pinned, ["editor:save-file", "workspace:close"]);
+
+    view.update(cx, |view, cx| {
+        view.toggle_pinned_command("editor:save-file", cx);
+        let _ = view.render_settings(cx);
+    });
+    let pinned = view.read_with(cx, |view, _| {
+        view.session
+            .vault_settings()
+            .and_then(|settings| settings.command_palette.clone())
+            .expect("command palette config is stored")
+            .pinned
+    });
+    assert_eq!(pinned, ["workspace:close"]);
 }
