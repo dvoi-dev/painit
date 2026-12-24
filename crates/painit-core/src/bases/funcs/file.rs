@@ -64,7 +64,7 @@ use std::sync::Arc;
 
 use crate::bases::eval::{EvalError, EvalResult, Evaluator};
 use crate::bases::expr::Expr;
-use crate::bases::value::{FileData, LinkValue, Value};
+use crate::bases::value::{LinkValue, Value};
 
 use super::{
     arity, not_enough, too_many, type_error, unknown_function, unknown_property, want_string,
@@ -115,12 +115,14 @@ pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) 
                 return Err(not_enough(name));
             }
             let given = ev.eval_args(args)?;
-            let want = dest_key(ev, name, &given[0])?;
+            let want = dest_key(ev, name, &given[0], &file.path)?;
             if args.len() > 1 {
                 return Err(too_many(name));
             }
             Ok(Value::Bool(
-                file.links.iter().any(|l| link_key(ev, &l.path) == want),
+                file.links
+                    .iter()
+                    .any(|l| link_key(ev, &l.path, &file.path) == want),
             ))
         }
 
@@ -196,7 +198,9 @@ pub fn call_link(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Ex
         // leaves room for.
         "asfile" => {
             arity(name, args, 0, 0)?;
-            Ok(resolve(ev, &link.path)
+            Ok(ev
+                .context()
+                .lookup_file(head(&link.path))
                 .map(Value::File)
                 .unwrap_or(Value::Null))
         }
@@ -217,7 +221,9 @@ pub fn call_link(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Ex
             if args.len() > 1 {
                 return Err(too_many(name));
             }
-            Ok(Value::Bool(link_key(ev, &link.path) == want))
+            let source = ev.context().file().map(|f| f.path.clone());
+            let key = link_key(ev, &link.path, source.as_deref().unwrap_or(""));
+            Ok(Value::Bool(key == want))
         }
 
         _ => super::text::call(ev, subject, name, args),
@@ -262,11 +268,16 @@ fn links_of(links: &[LinkValue]) -> Value {
 /// `hasLink`'s `dest`, as a comparable key. A File, a Link or a String is
 /// accepted and anything else is the observed type error, which names `File`
 /// however many types the signature lists.
-fn dest_key(ev: &Evaluator<'_>, name: &str, dest: &Value) -> Result<String, EvalError> {
+fn dest_key(
+    ev: &Evaluator<'_>,
+    name: &str,
+    dest: &Value,
+    source: &str,
+) -> Result<String, EvalError> {
     match dest {
         Value::File(f) => Ok(path_key(&f.path)),
-        Value::Link(l) => Ok(link_key(ev, &l.path)),
-        Value::Str(s) => Ok(link_key(ev, s)),
+        Value::Link(l) => Ok(link_key(ev, &l.path, source)),
+        Value::Str(s) => Ok(link_key(ev, s, source)),
         other => Err(type_error(name, "dest", "File", other.ty())),
     }
 }
@@ -274,10 +285,10 @@ fn dest_key(ev: &Evaluator<'_>, name: &str, dest: &Value) -> Result<String, Eval
 /// The key a link target compares by: the resolved file's path when the host
 /// resolves it, the written target otherwise. A subpath (`Note#Heading`) and
 /// an alias tail are cut off first, and the comparison is case-insensitive,
-/// as every vault path comparison is.
-fn link_key(ev: &Evaluator<'_>, target: &str) -> String {
-    let head = target.split(['#', '|']).next().unwrap_or(target).trim();
-    match ev.context().lookup_file(head) {
+/// as every vault path comparison is. `source` is the note the link is in.
+fn link_key(ev: &Evaluator<'_>, target: &str, source: &str) -> String {
+    let head = head(target);
+    match ev.context().lookup_link(head, source) {
         Some(f) => path_key(&f.path),
         None => path_key(head),
     }
@@ -287,10 +298,9 @@ fn path_key(path: &str) -> String {
     path.trim().to_lowercase()
 }
 
-/// A file resolved from a link target, for `asFile()`.
-fn resolve(ev: &Evaluator<'_>, target: &str) -> Option<Arc<FileData>> {
-    let head = target.split(['#', '|']).next().unwrap_or(target).trim();
-    ev.context().lookup_file(head)
+/// A link target without its subpath or alias.
+fn head(target: &str) -> &str {
+    target.split(['#', '|']).next().unwrap_or(target).trim()
 }
 
 /// Whether one of the file's tags answers `hasTag(want)`. The `#` is optional

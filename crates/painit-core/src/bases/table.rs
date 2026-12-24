@@ -25,7 +25,9 @@
 //! only decides *which* statement each cell evaluates and in what order the
 //! rows come out.
 
+use std::cell::Cell as Counter;
 use std::cmp::Ordering;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 use crate::bases::base::{Base, DEFAULT_VIEW_NAME, DEFAULT_VIEW_TYPE, Filter, GroupBy, Sort, View};
@@ -34,7 +36,8 @@ use jiff::civil::DateTime;
 use crate::bases::cell::Cell;
 use crate::bases::context::Context;
 use crate::bases::eval::{EvalError, Evaluator, matches_filter};
-use crate::bases::value::{FileData, Value};
+use crate::bases::lookup::FileLookup;
+use crate::bases::value::{FileData, TooLarge, Value, weigh};
 
 /// The view types the application registers, read straight off
 /// `plugin.getRegistrations()`: `table` (Table,
@@ -136,6 +139,10 @@ pub struct RowContext<'a> {
     pub env: &'a Env,
     pub file: Arc<FileData>,
     pub base: &'a Base,
+    /// `env.files`, indexed once per build.
+    pub lookup: &'a FileLookup,
+    /// The state of the build's `random()` generator.
+    pub rng: &'a Counter<u64>,
 }
 
 impl Context for RowContext<'_> {
@@ -156,16 +163,21 @@ impl Context for RowContext<'_> {
     }
 
     fn lookup_file(&self, path: &str) -> Option<Arc<FileData>> {
-        let want = path.trim();
-        self.env
-            .files
-            .iter()
-            .find(|f| {
-                f.path.eq_ignore_ascii_case(want)
-                    || f.name.eq_ignore_ascii_case(want)
-                    || f.basename.eq_ignore_ascii_case(want)
-            })
-            .cloned()
+        self.lookup.get(path, &self.file.path)
+    }
+
+    fn lookup_link(&self, target: &str, source: &str) -> Option<Arc<FileData>> {
+        self.lookup.get(target, source)
+    }
+
+    fn random(&self) -> f64 {
+        // SplitMix64, keeping the 53 bits a double holds.
+        let state = self.rng.get().wrapping_add(0x9E37_79B9_7F4A_7C15);
+        self.rng.set(state);
+        let mut x = (state ^ (state >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        x ^= x >> 31;
+        (x >> 11) as f64 / (1_u64 << 53) as f64
     }
 
     fn now(&self) -> DateTime {
@@ -279,7 +291,7 @@ pub fn column(base: &Base, id: &str) -> Column {
 /// dash in it is a perfectly good frontmatter key and not a parseable
 /// expression, so routing `Property` through `eval_str` would lose it.
 pub fn value_of(source: &ColumnSource, ctx: &dyn Context) -> Result<Value, EvalError> {
-    match source {
+    let value = match source {
         // "A bare ident resolves to a frontmatter property"; a missing one is
         // null, not an error.
         ColumnSource::Property(name) => Ok(ctx.property(name).unwrap_or(Value::Null)),
@@ -293,7 +305,29 @@ pub fn value_of(source: &ColumnSource, ctx: &dyn Context) -> Result<Value, EvalE
             }
         },
         ColumnSource::Formula(name) => Evaluator::new(ctx).formula(name),
+    }?;
+    // A property read straight from frontmatter has not been through the
+    // evaluator's bounds.
+    match weigh(&value, 1, MAX_TABLE_SIZE) {
+        Ok(_) => Ok(value),
+        Err(TooLarge::Deep) => Err(EvalError::new("This value is nested too deeply")),
+        Err(TooLarge::Big) => Err(EvalError::new("This value is too large")),
     }
+}
+
+/// How much all the values one table keeps may weigh. A formula's own budget
+/// is per cell, which a large vault multiplies.
+const MAX_TABLE_SIZE: usize = 128 * 1024 * 1024;
+
+/// Counts a value the table will keep against what is `left` of
+/// [`MAX_TABLE_SIZE`].
+fn retain(left: &mut usize, answer: Result<Value, EvalError>) -> Result<Value, EvalError> {
+    let value = answer?;
+    let Ok(size) = weigh(&value, std::mem::size_of::<Value>(), *left) else {
+        return Err(EvalError::new("This table holds too much data"));
+    };
+    *left -= size;
+    Ok(value)
 }
 
 /// Whether a row passes a view's filters: the view's own, and the base's,
@@ -620,6 +654,8 @@ pub fn build(base: &Base, view_ix: usize, env: &Env) -> Table {
         };
     }
 
+    let lookup = FileLookup::new(&env.files);
+    let rng = Counter::new(RandomState::new().hash_one(env.now));
     let passing: Vec<Arc<FileData>> = env
         .files
         .iter()
@@ -628,6 +664,8 @@ pub fn build(base: &Base, view_ix: usize, env: &Env) -> Table {
                 env,
                 file: Arc::clone(file),
                 base,
+                lookup: &lookup,
+                rng: &rng,
             };
             passes(base.filters.as_ref(), &ctx) && passes(view.filters.as_ref(), &ctx)
         })
@@ -644,6 +682,7 @@ pub fn build(base: &Base, view_ix: usize, env: &Env) -> Table {
     let sort_sources: Vec<ColumnSource> =
         view.sort.iter().map(|s| source_of(&s.property)).collect();
 
+    let mut left = MAX_TABLE_SIZE;
     let mut keyed: Vec<Keyed> = passing
         .into_iter()
         .map(|file| {
@@ -651,24 +690,38 @@ pub fn build(base: &Base, view_ix: usize, env: &Env) -> Table {
                 env,
                 file: Arc::clone(&file),
                 base,
+                lookup: &lookup,
+                rng: &rng,
             };
-            let cells = columns
+            let cells: Vec<Cell> = columns
                 .iter()
-                .map(|col| crate::bases::cell::of(value_of(&col.source, &ctx)))
+                .map(|col| crate::bases::cell::of(retain(&mut left, value_of(&col.source, &ctx))))
                 .collect();
+            // A key that is also a column reads the cell's value, so that a
+            // row sorts by what it shows even when the formula is `random()`.
+            let mut key_of = |source: &ColumnSource| {
+                let shown = columns.iter().position(|col| col.source == *source);
+                let answer = match shown.and_then(|ix| cells.get(ix)) {
+                    Some(cell) => Ok(cell.value.clone()),
+                    None => value_of(source, &ctx),
+                };
+                retain(&mut left, answer)
+            };
+            // A sort or group key that refuses is null here: it orders, it
+            // does not empty the view the way a filter does.
+            let sort_keys = sort_sources
+                .iter()
+                .map(|s| key_of(s).unwrap_or(Value::Null))
+                .collect();
+            let group_key = group_source
+                .as_ref()
+                .map(|s| key_of(s).unwrap_or(Value::Null));
             let image = image_source
                 .as_ref()
-                .map(|s| crate::bases::cell::of(value_of(s, &ctx)));
+                .map(|s| crate::bases::cell::of(key_of(s)));
             Keyed {
-                // A sort or group key that refuses is null here: it orders,
-                // it does not empty the view the way a filter does.
-                sort_keys: sort_sources
-                    .iter()
-                    .map(|s| value_of(s, &ctx).unwrap_or(Value::Null))
-                    .collect(),
-                group_key: group_source
-                    .as_ref()
-                    .map(|s| value_of(s, &ctx).unwrap_or(Value::Null)),
+                sort_keys,
+                group_key,
                 row: Row { file, cells, image },
             }
         })

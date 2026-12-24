@@ -331,6 +331,74 @@ impl fmt::Display for Value {
     }
 }
 
+/// How deeply lists and objects may nest inside one another. Cloning, dropping,
+/// printing and comparing a value all recurse once per level.
+pub(crate) const MAX_VALUE_DEPTH: usize = 64;
+
+/// Why [`weigh`] refused a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TooLarge {
+    Deep,
+    Big,
+}
+
+/// The size of a value and everything in it, in rough bytes: `node` for each
+/// value plus its text. Stops as soon as the value nests past
+/// [`MAX_VALUE_DEPTH`] or is bigger than `limit`.
+pub(crate) fn weigh(value: &Value, node: usize, limit: usize) -> Result<usize, TooLarge> {
+    let mut total = 0;
+    add_weight(value, node, limit, 0, 1, &mut total)?;
+    Ok(total)
+}
+
+/// `scale` counts escaping: an object prints what is not an object as a quoted
+/// JSON string, which can double its length each time.
+fn add_weight(
+    value: &Value,
+    node: usize,
+    limit: usize,
+    depth: usize,
+    scale: usize,
+    total: &mut usize,
+) -> Result<(), TooLarge> {
+    let bytes = match value {
+        Value::Str(text) | Value::Relative(text) => text.len(),
+        Value::Link(l) => l.path.len() + l.display.as_ref().map_or(0, String::len),
+        Value::File(file) => file.path.len(),
+        Value::Regexp(r) => r.pattern.len() + r.flags.len(),
+        Value::Rendered(r) => r.source.len(),
+        Value::Tags(tags) => tags.iter().map(|tag| tag.len() + node).sum(),
+        Value::Object(map) => map.keys().map(String::len).sum(),
+        _ => 0,
+    };
+    *total = total.saturating_add(node.saturating_add(bytes).saturating_mul(scale));
+    if *total > limit {
+        return Err(TooLarge::Big);
+    }
+    let nests = matches!(value, Value::List(_) | Value::Object(_));
+    if nests && depth >= MAX_VALUE_DEPTH {
+        return Err(TooLarge::Deep);
+    }
+    match value {
+        Value::List(items) => {
+            for item in items {
+                add_weight(item, node, limit, depth + 1, scale, total)?;
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values() {
+                let scale = match item {
+                    Value::Object(_) | Value::Null => scale,
+                    _ => scale.saturating_mul(2),
+                };
+                add_weight(item, node, limit, depth + 1, scale, total)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// A number as JavaScript prints one: `0.1 + 0.2` is `0.30000000000000004`,
 /// `1 / 0` is `Infinity`, `0 / 0` is `NaN`. Rust's own shortest round-trip
 /// formatting agrees with V8's for every finite value in the observed set.

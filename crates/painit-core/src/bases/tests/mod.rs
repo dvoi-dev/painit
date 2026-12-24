@@ -15,6 +15,7 @@ mod cell;
 mod core_eval;
 mod file_funcs;
 mod globals;
+mod hardening;
 mod list_funcs;
 mod number_funcs;
 mod obsidian_trees;

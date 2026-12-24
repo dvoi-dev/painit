@@ -65,6 +65,7 @@ pub mod eval;
 pub mod expr;
 pub mod funcs;
 pub mod layout;
+pub mod lookup;
 mod num;
 pub mod rule;
 pub mod selection;

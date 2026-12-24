@@ -10,6 +10,7 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 use jiff::civil::DateTime;
 
+use crate::bases::lookup::FileLookup;
 use crate::bases::value::{FileData, Value};
 
 /// The host's side of evaluation.
@@ -28,6 +29,13 @@ pub trait Context {
     /// A file for a path or a link target, for `file()` and `asFile()`.
     fn lookup_file(&self, path: &str) -> Option<Arc<FileData>>;
 
+    /// A file for a link written in the note at `source`, which relative and
+    /// folder-qualified targets resolve from.
+    fn lookup_link(&self, target: &str, source: &str) -> Option<Arc<FileData>> {
+        let _ = source;
+        self.lookup_file(target)
+    }
+
     /// `now()`. Injectable so a test is not a clock race.
     fn now(&self) -> DateTime;
 
@@ -44,22 +52,26 @@ pub trait Context {
             .unwrap_or_default()
     }
 
-    /// One frontmatter property, case-insensitively.
+    /// One property of the row file's frontmatter, case-insensitively,
+    /// without copying the rest of it.
     fn property(&self, name: &str) -> Option<Value> {
-        let props = self.properties();
-        lookup_property(&props, name)
+        lookup_property(&self.file()?.properties, name)
     }
 }
 
 /// A case-insensitive lookup in a property map. Every *name* in the language is
 /// case-insensitive; values are not.
 pub fn lookup_ci(map: &IndexMap<String, Value>, name: &str) -> Option<Value> {
+    find_ci(map, name).cloned()
+}
+
+fn find_ci<'a>(map: &'a IndexMap<String, Value>, name: &str) -> Option<&'a Value> {
     if let Some(v) = map.get(name) {
-        return Some(v.clone());
+        return Some(v);
     }
     map.iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(name))
-        .map(|(_, v)| v.clone())
+        .map(|(_, v)| v)
 }
 
 /// Looks a property up by name, walking dotted segments through nested
@@ -69,18 +81,18 @@ pub fn lookup_ci(map: &IndexMap<String, Value>, name: &str) -> Option<Value> {
 /// key and the property id `note.a.b` must keep finding it. Only when that
 /// key is absent does `a.b` mean the `b` entry of the `a` object.
 pub fn lookup_property(map: &IndexMap<String, Value>, name: &str) -> Option<Value> {
-    if let Some(value) = lookup_ci(map, name) {
-        return Some(value);
+    if let Some(value) = find_ci(map, name) {
+        return Some(value.clone());
     }
     let (first, rest) = name.split_once('.')?;
-    let mut value = lookup_ci(map, first)?;
+    let mut value = find_ci(map, first)?;
     for segment in rest.split('.') {
         let Value::Object(entries) = value else {
             return None;
         };
-        value = lookup_ci(&entries, segment)?;
+        value = find_ci(entries, segment)?;
     }
-    Some(value)
+    Some(value.clone())
 }
 
 /// A context built from values in memory: what a test uses, and what the view
@@ -139,23 +151,12 @@ impl Context for SimpleContext {
     }
 
     fn lookup_file(&self, path: &str) -> Option<Arc<FileData>> {
-        let want = path.trim();
-        self.files
-            .iter()
-            .find(|f| {
-                f.path.eq_ignore_ascii_case(want)
-                    || f.name.eq_ignore_ascii_case(want)
-                    || f.basename.eq_ignore_ascii_case(want)
-            })
-            .cloned()
-            .or_else(|| {
-                self.file
-                    .iter()
-                    .find(|f| {
-                        f.path.eq_ignore_ascii_case(want) || f.name.eq_ignore_ascii_case(want)
-                    })
-                    .cloned()
-            })
+        let source = self.file.as_ref().map_or("", |f| f.path.as_str());
+        self.lookup_link(path, source)
+    }
+
+    fn lookup_link(&self, target: &str, source: &str) -> Option<Arc<FileData>> {
+        FileLookup::new(self.files.iter().chain(&self.file)).get(target, source)
     }
 
     fn now(&self) -> DateTime {

@@ -14,10 +14,10 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use crate::bases::context::Context;
+use crate::bases::context::{Context, lookup_ci};
 use crate::bases::expr::{BinaryOp, Expr, Literal};
 use crate::bases::funcs;
-use crate::bases::value::{Cmp, Value, compare, loose_eq};
+use crate::bases::value::{Cmp, TooLarge, Value, compare, loose_eq, weigh};
 
 /// Why evaluation stopped. The message is rendered as the cell's content,
 /// so the text matters as much as the failure.
@@ -49,7 +49,8 @@ pub type EvalResult = Result<Value, EvalError>;
 const MAX_FORMULA_DEPTH: usize = 32;
 
 /// How much work one row's statement may do before it is refused, in rough
-/// units of one byte produced. Formulas that each use another one twice, or
+/// units of one byte produced, counting everything inside a list or an object.
+/// Formulas that each use another one twice, or
 /// text that keeps doubling, would otherwise never finish.
 const MAX_WORK: usize = 64 * 1024 * 1024;
 
@@ -144,18 +145,22 @@ impl<'a> Evaluator<'a> {
         Ok(value)
     }
 
-    /// Adds a produced value to the row's [`MAX_WORK`].
+    /// Adds a produced value to the row's [`MAX_WORK`] and refuses one that
+    /// nests too deeply. Every value a statement builds passes through here,
+    /// one level at a time, so none can grow past either bound.
     fn charge(&mut self, value: &Value) -> Result<(), EvalError> {
-        let size = match value {
-            Value::Str(text) => text.len(),
-            Value::List(items) => items.len().saturating_mul(NODE_WORK),
-            _ => 0,
-        };
-        self.work = self.work.saturating_add(size).saturating_add(NODE_WORK);
-        if self.work > MAX_WORK {
-            return Err(EvalError::new("This formula takes too long to evaluate"));
+        match weigh(value, NODE_WORK, MAX_WORK.saturating_sub(self.work)) {
+            Ok(size) => {
+                self.work += size;
+                Ok(())
+            }
+            Err(TooLarge::Deep) => Err(EvalError::new("This value is nested too deeply")),
+            Err(TooLarge::Big) => {
+                // Spent: nothing after this may succeed either.
+                self.work = MAX_WORK;
+                Err(EvalError::new("This formula takes too long to evaluate"))
+            }
         }
-        Ok(())
     }
 
     fn eval_node(&mut self, expr: &Expr) -> EvalResult {
@@ -203,6 +208,12 @@ impl<'a> Evaluator<'a> {
                 None => funcs::globals::call(self, name, args),
             },
             Expr::ObjectAccess { object, index } => {
+                // `note.x` reads one property without copying all of them.
+                if matches!(&**object, Expr::Ident(name) if name.eq_ignore_ascii_case("note"))
+                    && let Some(file) = self.ctx.file()
+                {
+                    return Ok(lookup_ci(&file.properties, index).unwrap_or(Value::Null));
+                }
                 let receiver = self.eval(object)?;
                 funcs::property(self, &receiver, index)
             }
@@ -394,7 +405,7 @@ fn index_into(receiver: &Value, index: &Value) -> Value {
             _ => Value::Null,
         },
         Value::Object(map) => match index {
-            Value::Str(key) => crate::bases::context::lookup_ci(map, key).unwrap_or(Value::Null),
+            Value::Str(key) => lookup_ci(map, key).unwrap_or(Value::Null),
             _ => Value::Null,
         },
         _ => Value::Null,
