@@ -20,6 +20,11 @@ note drafts, saving, conflicts, and external reloads.
 - Right-click any tab for **Close tab**, **Close others**, **Close tabs
   after**, or **Close all**. They act on the tab's pane (closing a split pane
   when everything in it closes) and leave pinned tabs open.
+- Right-click a tab and choose **Link with tab...**, then click the tab to
+  link it with. Linked tabs in different split panes follow each other when
+  either one opens another note, and draw a link icon before their title;
+  **Unlink tab** removes the link. Closing a tab of a pair dissolves the link,
+  and `Esc` cancels a pending pick.
 - Right-click a tab in a workspace window for **Split right** or
   **Split down**, or use `Ctrl+\` and `Ctrl+Shift+\`. Unfocused split panes draw
   a read-only copy of the note until you click them.

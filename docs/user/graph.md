@@ -22,6 +22,9 @@ workspace. `Esc` closes the tab.
 - The **local graph** centres on the note you were viewing when you opened the
   graph and shows only its neighbourhood; the depth is set in the Local graph
   section of the settings popover.
+- **Linked graph tabs:** use **Link with tab...** on a graph tab and click a
+  note tab to keep the graph local around that note tab. The graph follows the
+  note tab as it opens other notes; **Unlink tab** detaches it.
 - Clicking a note node opens that note in a tab. Hovering a node highlights its
   immediate neighbourhood, draws attention halos, and dims the rest.
 - Drag a node to pin it where you put it; the force simulation keeps the rest

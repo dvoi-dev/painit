@@ -5,8 +5,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 ## Panes & Navigation
 
 - Linked views (Backlinks, Outgoing links, File properties, Outline, local graph) beside a note
-- Linked tabs (Link with tab and Unlink tab)
-- Graph: link graph tabs to note tabs
 - Graph: sidebar local graph from `workspace.json`
 
 ## Windows & Workspace

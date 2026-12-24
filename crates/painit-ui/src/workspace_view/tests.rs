@@ -2969,3 +2969,121 @@ fn canvas_cards_appear_as_backlinks_and_open_their_canvas(cx: &mut gpui::TestApp
         assert!(view.canvas_views.contains_key(&canvas_note));
     });
 }
+
+#[gpui::test]
+fn linked_tabs_follow_navigation_across_panes_and_unlink(cx: &mut gpui::TestAppContext) {
+    let (_memory, view) = workspace_with(
+        cx,
+        &[
+            ("alpha.md", "# Alpha\n"),
+            ("beta.md", "# Beta\n"),
+            ("gamma.md", "# Gamma\n"),
+        ],
+    );
+    view.update(cx, |view, cx| {
+        let first = view
+            .session
+            .workspace()
+            .focused_tab()
+            .expect("alpha tab")
+            .id();
+        let alpha = NoteId::new("alpha.md").expect("alpha");
+        let beta = NoteId::new("beta.md").expect("beta");
+        let gamma = NoteId::new("gamma.md").expect("gamma");
+        view.split_pane(SplitAxis::Horizontal, cx);
+        view.open_note(beta, cx);
+        let second = view
+            .session
+            .workspace()
+            .focused_tab()
+            .expect("beta tab")
+            .id();
+        view.begin_linking_tab(first, cx);
+        view.finish_linking_tab(second, cx);
+        let link = view
+            .session
+            .workspace()
+            .tab(first)
+            .and_then(|tab| tab.link().map(str::to_owned))
+            .expect("linked");
+        assert_eq!(
+            view.session
+                .workspace()
+                .tab(second)
+                .and_then(|tab| tab.link()),
+            Some(link.as_str())
+        );
+
+        view.activate_tab(first, alpha, cx);
+        view.open_note(gamma.clone(), cx);
+        assert_eq!(
+            view.session.workspace().tab(first).map(|tab| tab.note()),
+            Some(&gamma)
+        );
+        assert_eq!(
+            view.session.workspace().tab(second).map(|tab| tab.note()),
+            Some(&gamma)
+        );
+
+        view.unlink_tab_action(first, cx);
+        assert!(
+            view.session
+                .workspace()
+                .tab(first)
+                .and_then(|tab| tab.link())
+                .is_none()
+        );
+        assert!(
+            view.session
+                .workspace()
+                .tab(second)
+                .and_then(|tab| tab.link())
+                .is_none()
+        );
+    });
+}
+
+#[gpui::test]
+fn a_linked_graph_tab_follows_its_note_tab(cx: &mut gpui::TestAppContext) {
+    let (_memory, view) =
+        workspace_with(cx, &[("alpha.md", "# Alpha\n"), ("beta.md", "[[alpha]]\n")]);
+    view.update(cx, |view, cx| {
+        let note_tab = view
+            .session
+            .workspace()
+            .focused_tab()
+            .expect("alpha tab")
+            .id();
+        let alpha = NoteId::new("alpha.md").expect("alpha");
+        let beta = NoteId::new("beta.md").expect("beta");
+        view.split_pane(SplitAxis::Horizontal, cx);
+        view.open_graph(cx);
+        let graph_tab = view
+            .session
+            .workspace()
+            .focused_tab()
+            .expect("graph tab")
+            .id();
+        view.begin_linking_tab(graph_tab, cx);
+        view.finish_linking_tab(note_tab, cx);
+        view.ensure_graph_views(cx);
+        let entity = view
+            .graph_views
+            .values()
+            .next()
+            .expect("graph view")
+            .entity
+            .clone();
+        let (path, local) = entity.read_with(cx, |view, _| {
+            (view.current_path().map(str::to_owned), view.local_mode())
+        });
+        assert_eq!(path.as_deref(), Some("alpha.md"));
+        assert!(local);
+
+        view.activate_tab(note_tab, alpha, cx);
+        view.open_note(beta, cx);
+        view.ensure_graph_views(cx);
+        let path = entity.read_with(cx, |view, _| view.current_path().map(str::to_owned));
+        assert_eq!(path.as_deref(), Some("beta.md"));
+    });
+}

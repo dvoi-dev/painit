@@ -314,6 +314,11 @@ impl WorkspaceView {
             self.cancel_inline_rename(cx);
             return;
         }
+        if self.linking_source.take().is_some() {
+            self.status = "Tab linking cancelled".to_owned();
+            cx.notify();
+            return;
+        }
         if matches!(self.overlay, Overlay::Conflict) {
             self.pending_focus = Some(FocusTarget::Conflict);
             self.status = "Choose how to resolve the external edit".to_owned();

@@ -424,6 +424,7 @@ impl WorkspaceView {
             let menu_note = note.clone();
             let close_note = note.clone();
             let pinned = self.pinned_tabs.contains(&tab_id);
+            let linked = tab.link().is_some();
             let dirty = tab.is_dirty();
             let mut pill = div()
                 .id(SharedString::from(format!("tab-{}", tab_id.value())))
@@ -441,7 +442,11 @@ impl WorkspaceView {
                 .text_size(px(FONT_UI_SMALL))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _event, _window, cx| {
-                    this.activate_tab(tab_id, note.clone(), cx);
+                    if this.linking_source.is_some() {
+                        this.finish_linking_tab(tab_id, cx);
+                    } else {
+                        this.activate_tab(tab_id, note.clone(), cx);
+                    }
                 }))
                 .on_mouse_down(
                     gpui::MouseButton::Right,
@@ -531,6 +536,9 @@ impl WorkspaceView {
                         theme.muted
                     },
                 ));
+            }
+            if linked {
+                pill = pill.child(icon(IconName::Link, 12.0, theme.accent));
             }
             let title = div()
                 .min_w(px(0.0))

@@ -756,6 +756,8 @@ pub struct WorkspaceView {
     external_subscriptions: HashMap<NoteId, Subscription>,
     dirty_externals: BTreeSet<NoteId>,
     pinned_tabs: BTreeSet<TabId>,
+    /// The tab waiting for a click on its link partner, when picking.
+    linking_source: Option<TabId>,
     stacked_tabs: bool,
     settings_tab: SettingsTab,
     update_state: UpdateState,
@@ -1292,6 +1294,7 @@ impl WorkspaceView {
             external_subscriptions: HashMap::new(),
             dirty_externals: BTreeSet::new(),
             pinned_tabs: BTreeSet::new(),
+            linking_source: None,
             stacked_tabs: false,
             settings_tab: SettingsTab::General,
             update_state: UpdateState::Idle,

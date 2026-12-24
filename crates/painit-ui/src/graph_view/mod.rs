@@ -337,6 +337,18 @@ impl GraphView {
         cx.notify();
     }
 
+    /// The note the local graph centres on, or `None` for the global graph.
+    #[must_use]
+    pub fn current_path(&self) -> Option<&str> {
+        self.current.as_deref()
+    }
+
+    /// Whether the graph shows the local neighbourhood of [`Self::current_path`].
+    #[must_use]
+    pub fn local_mode(&self) -> bool {
+        self.local.is_some()
+    }
+
     fn set_panel(&mut self, state: PanelState, cx: &mut Context<Self>) {
         if state == PanelState::Closed {
             self.cancel_value_edit(cx);

@@ -514,17 +514,20 @@ impl WorkspaceView {
             } else {
                 "Pin tab"
             };
+            card = card.child(self.context_menu_item(
+                "file-menu-pin",
+                IconName::Pin,
+                label,
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.toggle_tab_pin(tab, cx);
+                }),
+            ));
+            for item in self.tab_link_menu_items(tab, cx) {
+                card = card.child(item);
+            }
             card = card
-                .child(self.context_menu_item(
-                    "file-menu-pin",
-                    IconName::Pin,
-                    label,
-                    MenuItemTone::Normal,
-                    cx.listener(move |this, _event, _window, cx| {
-                        this.overlay = Overlay::None;
-                        this.toggle_tab_pin(tab, cx);
-                    }),
-                ))
                 .child(self.context_menu_divider())
                 .child(self.context_menu_item(
                     "file-menu-move-new-window",
@@ -711,17 +714,20 @@ impl WorkspaceView {
             } else {
                 "Pin tab"
             };
+            card = card.child(self.context_menu_item(
+                "file-menu-pin",
+                IconName::Pin,
+                label,
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.toggle_tab_pin(tab, cx);
+                }),
+            ));
+            for item in self.tab_link_menu_items(tab, cx) {
+                card = card.child(item);
+            }
             card = card
-                .child(self.context_menu_item(
-                    "file-menu-pin",
-                    IconName::Pin,
-                    label,
-                    MenuItemTone::Normal,
-                    cx.listener(move |this, _event, _window, cx| {
-                        this.overlay = Overlay::None;
-                        this.toggle_tab_pin(tab, cx);
-                    }),
-                ))
                 .child(self.context_menu_divider())
                 .child(self.context_menu_item(
                     "file-menu-move-new-window",
@@ -840,23 +846,57 @@ impl WorkspaceView {
             } else {
                 "Pin tab"
             };
-            card = card
-                .child(self.context_menu_item(
-                    "file-menu-pin",
-                    IconName::Pin,
-                    label,
-                    MenuItemTone::Normal,
-                    cx.listener(move |this, _event, _window, cx| {
-                        this.overlay = Overlay::None;
-                        this.toggle_tab_pin(tab, cx);
-                    }),
-                ))
-                .child(self.context_menu_divider());
+            card = card.child(self.context_menu_item(
+                "file-menu-pin",
+                IconName::Pin,
+                label,
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.toggle_tab_pin(tab, cx);
+                }),
+            ));
+            for item in self.tab_link_menu_items(tab, cx) {
+                card = card.child(item);
+            }
+            card = card.child(self.context_menu_divider());
             for item in self.tab_close_menu_items(note, tab, cx) {
                 card = card.child(item);
             }
         }
         card.into_any_element()
+    }
+
+    /// "Link with tab..." or "Unlink tab", depending on the tab's state.
+    fn tab_link_menu_items(&self, tab: TabId, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let linked = self
+            .session
+            .workspace()
+            .tab(tab)
+            .and_then(Tab::link)
+            .is_some();
+        if linked {
+            vec![self.context_menu_item(
+                "file-menu-unlink-tab",
+                IconName::Link,
+                "Unlink tab",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.overlay = Overlay::None;
+                    this.unlink_tab_action(tab, cx);
+                }),
+            )]
+        } else {
+            vec![self.context_menu_item(
+                "file-menu-link-tab",
+                IconName::Link,
+                "Link with tab...",
+                MenuItemTone::Normal,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.begin_linking_tab(tab, cx);
+                }),
+            )]
+        }
     }
 
     /// The close actions in a tab's context menu. They act on the tab's pane.

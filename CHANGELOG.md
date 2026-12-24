@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Settings → Templates** edits the template folder and the `{{date}}` and `{{time}}` formats in `.painit/templates.json` ([Editing](docs/user/editing.md#slash-commands)).
 - Settings lists **Backlinks** and **Templates** as their own plugin option tabs; the Backlinks tab toggles `backlinkInDocument` ([Search and commands](docs/user/search-and-commands.md#backlinks)).
 - Enabled declarative keymap plugins apply their chord bindings to the command registry at runtime, mapped to painit command ids and overridden by user hotkeys ([Plugins](docs/user/plugins.md)).
+- Tabs link to one another from the tab menu (**Link with tab...**, **Unlink tab**): linked note tabs in different panes follow each other's navigation, and a linked graph tab stays local around its note tab ([Workspace windows](docs/user/windows.md), [Graph view](docs/user/graph.md)).
 - The PDF viewer offers one-page, two-page odd, and two-page even spreads from a toolbar button, drawing paired pages side by side and stepping one row at a time ([PDF](docs/user/pdf.md)).
 - PDF links with `#page=N&selection=a,b,c,d` open the page and highlight the selected text; applying a subpath to an already open PDF updates its page and highlight ([PDF](docs/user/pdf.md)).
 

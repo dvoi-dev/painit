@@ -662,6 +662,81 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Starts picking the tab to link with `source`.
+    pub(super) fn begin_linking_tab(&mut self, source: TabId, cx: &mut Context<Self>) {
+        self.linking_source = Some(source);
+        self.overlay = Overlay::None;
+        self.pending_focus = Some(FocusTarget::Workspace);
+        self.status = "Click a tab to link with".to_owned();
+        cx.notify();
+    }
+
+    /// Links the picked source tab with the clicked `target` tab.
+    pub(super) fn finish_linking_tab(&mut self, target: TabId, cx: &mut Context<Self>) {
+        let Some(source) = self.linking_source.take() else {
+            return;
+        };
+        if source == target {
+            self.status = "Choose another tab".to_owned();
+            cx.notify();
+            return;
+        }
+        match self.session.workspace_mut().link_tabs(source, target) {
+            Ok(()) => {
+                self.status = "Tabs linked".to_owned();
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    /// Removes `tab` from its link.
+    pub(super) fn unlink_tab_action(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        match self.session.workspace_mut().unlink_tab(tab) {
+            Ok(()) => self.status = "Tab unlinked".to_owned(),
+            Err(error) => self.status = error.to_string(),
+        }
+        self.linking_source = None;
+        cx.notify();
+    }
+
+    /// Navigates every linked note tab to the note `leader` opened.
+    pub(super) fn follow_linked_tabs(&mut self, leader: TabId, note: &NoteId) {
+        if is_graph_view_note(note) {
+            return;
+        }
+        let Some(link) = self
+            .session
+            .workspace()
+            .tab(leader)
+            .and_then(|tab| tab.link().map(str::to_owned))
+        else {
+            return;
+        };
+        let Some(title) = self.session.note_title(note).map(str::to_owned) else {
+            return;
+        };
+        let followers: Vec<TabId> = self
+            .session
+            .workspace()
+            .tabs()
+            .filter(|tab| {
+                tab.id() != leader
+                    && self.pane_of_tab(tab.id()) != self.pane_of_tab(leader)
+                    && tab.link() == Some(link.as_str())
+                    && !is_graph_view_note(tab.note())
+                    && tab.note() != note
+            })
+            .map(Tab::id)
+            .collect();
+        for id in followers {
+            if let Some(tab) = self.session.workspace_mut().tab_mut(id) {
+                tab.navigate_to(note.clone(), title.clone());
+            }
+        }
+    }
+
     pub(super) fn save_workspace(&mut self, cx: &mut Context<Self>) {
         if self.block_for_overlay(cx) {
             return;

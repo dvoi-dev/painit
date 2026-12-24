@@ -102,6 +102,7 @@ pub struct Tab {
     dirty: DirtyState,
     view: ViewMode,
     cursor: Option<CursorPosition>,
+    link: Option<String>,
 }
 
 impl Tab {
@@ -139,6 +140,17 @@ impl Tab {
     #[must_use]
     pub const fn cursor(&self) -> Option<CursorPosition> {
         self.cursor
+    }
+
+    /// Returns the link id shared with other linked tabs, when any.
+    #[must_use]
+    pub fn link(&self) -> Option<&str> {
+        self.link.as_deref()
+    }
+
+    /// Sets or clears the tab's link id.
+    pub fn set_link(&mut self, link: Option<String>) {
+        self.link = link;
     }
 
     /// Updates the display title.
@@ -365,6 +377,7 @@ pub struct Workspace {
     focused: PaneId,
     next_pane: u64,
     next_tab: u64,
+    next_link: u64,
     history: EditHistory<WorkspaceState>,
 }
 
@@ -388,6 +401,7 @@ impl Workspace {
             focused: PaneId(1),
             next_pane: 2,
             next_tab: 1,
+            next_link: 1,
             history: EditHistory::new(history_limit),
         }
     }
@@ -562,6 +576,7 @@ impl Workspace {
             dirty: DirtyState::Clean,
             view: ViewMode::Source,
             cursor: None,
+            link: None,
         };
 
         let Some(pane) = find_pane_mut(&mut self.root, pane_id) else {
@@ -661,7 +676,108 @@ impl Workspace {
             pane.active = neighbour.map(Tab::id);
         }
         pane.tabs.retain(|candidate| candidate.id != tab);
+        let removed_link = removed.link().map(str::to_owned);
+        if let Some(link) = removed_link {
+            self.clear_lone_link(&link, None);
+        }
         Ok(removed)
+    }
+
+    /// Links `source` with `target`, so both share one link id.
+    ///
+    /// When either tab already belongs to a link, the old link is dissolved
+    /// first: the source takes the target's link, and the target takes a fresh
+    /// one when it had none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::TabNotFound`] when either tab does not exist.
+    pub fn link_tabs(&mut self, source: TabId, target: TabId) -> Result<(), WorkspaceError> {
+        if self.tab(source).is_none() {
+            return Err(WorkspaceError::TabNotFound(source));
+        }
+        if self.tab(target).is_none() {
+            return Err(WorkspaceError::TabNotFound(target));
+        }
+        if source == target {
+            return Ok(());
+        }
+        let target_link = self
+            .tab(target)
+            .and_then(|tab| tab.link().map(str::to_owned));
+        let link = target_link.unwrap_or_else(|| {
+            let id = format!("link-{}", self.next_link);
+            self.next_link = self.next_link.saturating_add(1);
+            id
+        });
+        if self
+            .tab(source)
+            .is_some_and(|tab| tab.link() == Some(link.as_str()))
+        {
+            return Ok(());
+        }
+        self.checkpoint();
+        let source_link = self
+            .tab(source)
+            .and_then(|tab| tab.link().map(str::to_owned));
+        if let Some(source_link) = source_link
+            && source_link != link
+        {
+            if let Some(tab) = self.tab_mut(source) {
+                tab.set_link(None);
+            }
+            self.clear_lone_link(&source_link, None);
+        }
+        for id in [source, target] {
+            if let Some(tab) = self.tab_mut(id) {
+                tab.set_link(Some(link.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes `tab` from its link, dissolving the link when only one tab
+    /// remains.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::TabNotFound`] when `tab` does not exist.
+    pub fn unlink_tab(&mut self, tab: TabId) -> Result<(), WorkspaceError> {
+        let Some(link) = self.tab(tab).and_then(|tab| tab.link().map(str::to_owned)) else {
+            if self.tab(tab).is_none() {
+                return Err(WorkspaceError::TabNotFound(tab));
+            }
+            return Ok(());
+        };
+        self.checkpoint();
+        if let Some(tab) = self.tab_mut(tab) {
+            tab.set_link(None);
+        }
+        self.clear_lone_link(&link, None);
+        Ok(())
+    }
+
+    /// Clears a link id from its only remaining tab, when one is left.
+    fn clear_lone_link(&mut self, link: &str, excluding: Option<TabId>) {
+        let remaining: Vec<TabId> = self
+            .tabs()
+            .filter(|tab| Some(tab.id()) != excluding && tab.link() == Some(link))
+            .map(Tab::id)
+            .collect();
+        if remaining.len() == 1
+            && let Some(last) = self.tab_mut(remaining[0])
+        {
+            last.set_link(None);
+        }
+    }
+
+    /// Returns every tab sharing `link`, in layout order.
+    #[must_use]
+    pub fn link_members(&self, link: &str) -> Vec<TabId> {
+        self.tabs()
+            .filter(|tab| tab.link() == Some(link))
+            .map(Tab::id)
+            .collect()
     }
 
     /// Splits the focused pane and optionally opens a note in the new pane.
@@ -698,6 +814,7 @@ impl Workspace {
                 dirty: DirtyState::Clean,
                 view: ViewMode::Source,
                 cursor: None,
+                link: None,
             });
             new_pane.active = Some(tab_id);
         }
@@ -1504,5 +1621,40 @@ mod tests {
             Err(WorkspaceError::PaneNotFound(_))
         ));
         assert_eq!(target.tab_count(), 0);
+    }
+
+    #[test]
+    fn linked_tabs_share_a_link_and_dissolve_when_one_is_left() {
+        let mut workspace = Workspace::new();
+        let first = workspace
+            .open_note(note("alpha.md"), "Alpha")
+            .expect("open alpha");
+        let second = workspace
+            .open_note(note("beta.md"), "Beta")
+            .expect("open beta");
+
+        workspace.link_tabs(first, second).expect("link tabs");
+        let link = workspace
+            .tab(first)
+            .and_then(|tab| tab.link().map(str::to_owned))
+            .expect("first linked");
+        assert_eq!(
+            workspace.tab(second).and_then(Tab::link),
+            Some(link.as_str())
+        );
+        assert_eq!(workspace.link_members(&link), [first, second]);
+
+        workspace.unlink_tab(second).expect("unlink beta");
+        assert!(workspace.tab(first).and_then(Tab::link).is_none());
+        assert!(workspace.tab(second).and_then(Tab::link).is_none());
+
+        workspace.link_tabs(first, second).expect("link again");
+        let link = workspace
+            .tab(first)
+            .and_then(|tab| tab.link().map(str::to_owned))
+            .expect("linked again");
+        workspace.close_tab(first).expect("close alpha");
+        assert!(workspace.tab(second).and_then(Tab::link).is_none());
+        assert_eq!(workspace.link_members(&link), Vec::new());
     }
 }

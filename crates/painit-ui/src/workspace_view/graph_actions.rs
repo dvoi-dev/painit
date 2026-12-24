@@ -207,6 +207,7 @@ impl WorkspaceView {
             .copied()
             .filter(|key| !self.graph_views.contains_key(key))
             .collect();
+        self.sync_linked_graph_tabs(cx);
         if !source_changed && missing.is_empty() {
             return;
         }
@@ -307,6 +308,56 @@ impl WorkspaceView {
                     _subscription: subscription,
                 },
             );
+        }
+        self.sync_linked_graph_tabs(cx);
+    }
+
+    /// The note path a linked graph tab should centre on: the note shown by
+    /// another tab in the same link.
+    fn linked_graph_note(&self, tab_id: TabId) -> Option<String> {
+        let link = self
+            .session
+            .workspace()
+            .tab(tab_id)?
+            .link()
+            .map(str::to_owned)?;
+        for id in self.session.workspace().link_members(&link) {
+            if id == tab_id {
+                continue;
+            }
+            let Some(tab) = self.session.workspace().tab(id) else {
+                continue;
+            };
+            if is_graph_view_note(tab.note()) {
+                continue;
+            }
+            if let Some(path) = self.session.note_path(tab.note()) {
+                return Some(path.as_str().to_owned());
+            }
+        }
+        None
+    }
+
+    /// Pushes each linked graph tab's note to its view and keeps it local.
+    fn sync_linked_graph_tabs(&mut self, cx: &mut Context<Self>) {
+        let linked: Vec<(TabId, String)> = self
+            .graph_views
+            .keys()
+            .filter_map(|(_, tab_id)| self.linked_graph_note(*tab_id).map(|path| (*tab_id, path)))
+            .collect();
+        for (tab_id, path) in linked {
+            let Some(entry) = self
+                .graph_views
+                .iter()
+                .find(|((_, id), _)| *id == tab_id)
+                .map(|(_, entry)| entry.entity.clone())
+            else {
+                continue;
+            };
+            entry.update(cx, |view, cx| {
+                view.set_current(Some(path), cx);
+                view.set_local_mode(true, cx);
+            });
         }
     }
 

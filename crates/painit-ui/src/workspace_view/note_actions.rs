@@ -38,6 +38,7 @@ impl WorkspaceView {
             Ok(tab) => {
                 self.apply_default_view(tab);
                 self.return_to_tab(behind, tab);
+                self.follow_linked_tabs(tab, &selection);
                 self.file_selection = Some(selection);
                 self.overlay = Overlay::None;
                 self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
