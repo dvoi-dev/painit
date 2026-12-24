@@ -13,6 +13,7 @@ use std::ops::Range;
 
 use painit_core::{
     Bookmark, Document, Frontmatter, MetadataValue, NoteContent, NoteId, VaultIndex,
+    settings::TypesConfig,
 };
 
 /// The most unlinked mentions one section lists.
@@ -631,6 +632,41 @@ pub fn property_rows(frontmatter: &Frontmatter) -> Vec<PropertyRow> {
     rows
 }
 
+/// Returns display rows for a note's frontmatter with `types.json` overrides.
+///
+/// A known Obsidian type name on a key replaces the inferred kind; unknown
+/// names and keys not in the file keep the inferred kind.
+#[must_use]
+pub fn property_rows_with_types(
+    frontmatter: &Frontmatter,
+    types: Option<&TypesConfig>,
+) -> Vec<PropertyRow> {
+    let mut rows = property_rows(frontmatter);
+    if let Some(types) = types {
+        for row in &mut rows {
+            if let Some(kind) = types.property_type(&row.key).and_then(property_type_kind) {
+                row.kind = kind;
+            }
+        }
+    }
+    rows
+}
+
+/// Maps an Obsidian `types.json` type name to the pane's kind label.
+#[must_use]
+pub const fn property_type_kind(name: &str) -> Option<&'static str> {
+    match name.as_bytes() {
+        b"text" | b"file" | b"folder" | b"property" => Some("text"),
+        b"multitext" | b"aliases" => Some("list"),
+        b"number" => Some("number"),
+        b"checkbox" => Some("bool"),
+        b"date" => Some("date"),
+        b"datetime" => Some("datetime"),
+        b"tags" => Some("tags"),
+        _ => None,
+    }
+}
+
 /// Renders a metadata value compactly.
 fn metadata_text(value: &MetadataValue) -> String {
     match value {
@@ -681,6 +717,16 @@ pub struct VaultPropertyEntry {
 /// frequency high to low, then key case-insensitively.
 #[must_use]
 pub fn all_properties(index: &VaultIndex) -> Vec<VaultPropertyEntry> {
+    all_properties_with_types(index, None)
+}
+
+/// Aggregates every frontmatter property key in the vault like
+/// [`all_properties`], applying `types.json` overrides to each key's kind.
+#[must_use]
+pub fn all_properties_with_types(
+    index: &VaultIndex,
+    types: Option<&TypesConfig>,
+) -> Vec<VaultPropertyEntry> {
     let mut rows: Vec<(String, VaultPropertyEntry)> = Vec::new();
     let mut at: BTreeMap<String, usize> = BTreeMap::new();
     let mut insert = |key: &str, kind: &'static str| {
@@ -729,6 +775,13 @@ pub fn all_properties(index: &VaultIndex) -> Vec<VaultPropertyEntry> {
         }
     }
     let mut out: Vec<VaultPropertyEntry> = rows.into_iter().map(|(_, entry)| entry).collect();
+    if let Some(types) = types {
+        for entry in &mut out {
+            if let Some(kind) = types.property_type(&entry.key).and_then(property_type_kind) {
+                entry.kind = kind;
+            }
+        }
+    }
     out.sort_by(|left, right| {
         right
             .count
@@ -1047,9 +1100,10 @@ mod tests {
     use painit_core::suggest::LinkFormat;
 
     use super::{
-        MentionFinder, TagSortOrder, all_properties, bookmark_key, bookmark_rows, context_text,
-        filter_tag_tree, flatten_tag_tree, line_context, link_for_mention, outline, property_rows,
-        sort_tag_tree, tag_tree, unlinked_incoming, unlinked_incoming_with_context,
+        MentionFinder, TagSortOrder, all_properties, all_properties_with_types, bookmark_key,
+        bookmark_rows, context_text, filter_tag_tree, flatten_tag_tree, line_context,
+        link_for_mention, outline, property_rows, property_rows_with_types, sort_tag_tree,
+        tag_tree, unlinked_incoming, unlinked_incoming_with_context,
         unlinked_outgoing_with_context,
     };
 
@@ -1123,6 +1177,58 @@ mod tests {
         let keys: Vec<&str> = rows.iter().map(|row| row.key.as_str()).collect();
         assert_eq!(keys, ["title", "aliases", "tags", "rating"]);
         assert_eq!(rows[3].kind, "number");
+    }
+
+    #[test]
+    fn types_json_overrides_inferred_property_kinds() {
+        use painit_core::settings::TypesConfig;
+
+        let frontmatter = Frontmatter {
+            title: Some("Title".to_owned()),
+            aliases: vec!["Alias".to_owned()],
+            tags: vec!["rust".to_owned()],
+            metadata: std::collections::BTreeMap::from([
+                ("draft".to_owned(), MetadataValue::String("42".to_owned())),
+                (
+                    "published".to_owned(),
+                    MetadataValue::String("2026-01-01".to_owned()),
+                ),
+                ("rating".to_owned(), MetadataValue::Integer(5)),
+                ("topics".to_owned(), MetadataValue::String("a".to_owned())),
+            ]),
+        };
+        let mut types = TypesConfig::default();
+        for (key, kind) in [
+            ("aliases", "aliases"),
+            ("draft", "text"),
+            ("published", "date"),
+            ("rating", "checkbox"),
+            ("topics", "multitext"),
+        ] {
+            types.types.insert(key.to_owned(), kind.to_owned());
+        }
+        let rows = property_rows_with_types(&frontmatter, Some(&types));
+        let kinds: std::collections::BTreeMap<&str, &str> = rows
+            .iter()
+            .map(|row| (row.key.as_str(), row.kind))
+            .collect();
+        assert_eq!(kinds["aliases"], "list");
+        assert_eq!(kinds["draft"], "text");
+        assert_eq!(kinds["published"], "date");
+        assert_eq!(kinds["rating"], "bool");
+        assert_eq!(kinds["topics"], "list");
+        assert_eq!(kinds["title"], "text");
+
+        let mut unknown = TypesConfig::default();
+        unknown
+            .types
+            .insert("rating".to_owned(), "rainbow".to_owned());
+        let rows = property_rows_with_types(&frontmatter, Some(&unknown));
+        let rating = rows
+            .iter()
+            .find(|row| row.key == "rating")
+            .expect("rating row");
+        assert_eq!(rating.kind, "number");
     }
 
     #[test]
@@ -1299,6 +1405,27 @@ mod tests {
                 ("title", 1, "text"),
             ]
         );
+    }
+
+    #[test]
+    fn types_json_overrides_all_properties_kinds() {
+        use painit_core::settings::TypesConfig;
+
+        let index = index_with(&[("A.md", "---\nrating: 5\nstatus: done\n---\nbody\n")]);
+        let mut types = TypesConfig::default();
+        types
+            .types
+            .insert("rating".to_owned(), "checkbox".to_owned());
+        types
+            .types
+            .insert("status".to_owned(), "multitext".to_owned());
+        let entries = all_properties_with_types(&index, Some(&types));
+        let kinds: std::collections::BTreeMap<&str, &str> = entries
+            .iter()
+            .map(|entry| (entry.key.as_str(), entry.kind))
+            .collect();
+        assert_eq!(kinds["rating"], "bool");
+        assert_eq!(kinds["status"], "list");
     }
 
     #[test]

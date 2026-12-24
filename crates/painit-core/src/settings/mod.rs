@@ -32,6 +32,7 @@ mod command_palette;
 mod core_plugins;
 mod hotkeys;
 mod plugins;
+mod types;
 mod workspace;
 
 use serde::Serialize;
@@ -52,6 +53,7 @@ pub use plugins::{
     TEMPLATES_DEFAULT_TIME_FORMAT, TemplatesConfig, Workspaces, ZK_PREFIXER_DEFAULT_FORMAT,
     ZkPrefixerConfig,
 };
+pub use types::{PROPERTY_TYPES, TypesConfig};
 pub use workspace::{BacklinkConfig, PaneState, WorkspaceConfig};
 
 /// Name of the per-vault settings directory. painit keeps its own settings
@@ -101,6 +103,10 @@ pub const COMMUNITY_PLUGINS_FILE: &str = "community-plugins.json";
 /// File name of `command-palette.json` inside the configuration directory:
 /// the pinned command ids, in display order.
 pub const COMMAND_PALETTE_FILE: &str = "command-palette.json";
+
+/// File name of `types.json` inside the configuration directory: property
+/// names mapped to Obsidian property types.
+pub const TYPES_FILE: &str = "types.json";
 
 /// Extension of a JSON Canvas file, without the leading dot.
 pub const CANVAS_EXTENSION: &str = "canvas";

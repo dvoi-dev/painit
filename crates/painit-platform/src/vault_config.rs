@@ -22,9 +22,9 @@ use painit_core::settings::{
     BOOKMARKS_FILE, BacklinkConfig, Bookmarks, COMMAND_PALETTE_FILE, COMMUNITY_PLUGINS_FILE,
     CORE_PLUGINS_FILE, CommandPaletteConfig, ConfigError, CorePlugins, DAILY_NOTES_FILE,
     DailyNotesConfig, FILE_RECOVERY_FILE, FileRecoveryConfig, HOTKEYS_FILE, Hotkey, Hotkeys,
-    TEMPLATES_FILE, TemplatesConfig, WORKSPACE_FILE, WORKSPACES_FILE, WorkspaceConfig, Workspaces,
-    ZK_PREFIXER_FILE, ZkPrefixerConfig, parse_config, parse_config_or_default, replace_config,
-    write_config,
+    TEMPLATES_FILE, TYPES_FILE, TemplatesConfig, TypesConfig, WORKSPACE_FILE, WORKSPACES_FILE,
+    WorkspaceConfig, Workspaces, ZK_PREFIXER_FILE, ZkPrefixerConfig, parse_config,
+    parse_config_or_default, replace_config, write_config,
 };
 
 use crate::error::PlatformError;
@@ -59,6 +59,8 @@ pub struct VaultConfig {
     pub workspace: Option<WorkspaceConfig>,
     /// `command-palette.json`, or `None` when the file is absent.
     pub command_palette: Option<CommandPaletteConfig>,
+    /// `types.json`, or `None` when the file is absent.
+    pub types: Option<TypesConfig>,
     /// Non-fatal parse diagnostics, one per unreadable document.
     pub diagnostics: Vec<String>,
 }
@@ -106,6 +108,7 @@ pub fn load_vault_config(root: &Path) -> Result<VaultConfig, PlatformError> {
         COMMAND_PALETTE_FILE,
         &mut diagnostics,
     );
+    let types = load_optional_document::<TypesConfig>(&directory, TYPES_FILE, &mut diagnostics);
 
     Ok(VaultConfig {
         app,
@@ -121,6 +124,7 @@ pub fn load_vault_config(root: &Path) -> Result<VaultConfig, PlatformError> {
         backlink,
         workspace,
         command_palette,
+        types,
         diagnostics,
     })
 }
@@ -367,6 +371,16 @@ pub fn write_command_palette_config(
     write_merged(root, COMMAND_PALETTE_FILE, config)
 }
 
+/// Writes `types.json`, merging into the document already on disk.
+///
+/// # Errors
+///
+/// Returns an error when the vault metadata directory cannot be created or the
+/// file cannot be rendered or replaced.
+pub fn write_types_config(root: &Path, config: &TypesConfig) -> Result<(), PlatformError> {
+    write_merged(root, TYPES_FILE, config)
+}
+
 /// Writes every document in `config`.
 ///
 /// # Errors
@@ -404,6 +418,9 @@ pub fn write_vault_config(root: &Path, config: &VaultConfig) -> Result<(), Platf
     }
     if let Some(palette) = &config.command_palette {
         write_command_palette_config(root, palette)?;
+    }
+    if let Some(types) = &config.types {
+        write_types_config(root, types)?;
     }
     Ok(())
 }
@@ -788,5 +805,24 @@ mod tests {
                 .join(".painit/command-palette.json")
                 .is_file()
         );
+    }
+
+    #[test]
+    fn types_document_round_trips() {
+        let directory = vault();
+        let missing = load_vault_config(directory.path()).expect("load empty config");
+        assert!(missing.types.is_none());
+
+        let mut config = painit_core::settings::TypesConfig::default();
+        config.types.insert("status".to_owned(), "date".to_owned());
+        config
+            .types
+            .insert("draft".to_owned(), "checkbox".to_owned());
+        super::write_types_config(directory.path(), &config).expect("write types");
+        let loaded = load_vault_config(directory.path()).expect("load written config");
+        let types = loaded.types.expect("types config");
+        assert_eq!(types.property_type("status"), Some("date"));
+        assert_eq!(types.property_type("draft"), Some("checkbox"));
+        assert!(directory.path().join(".painit/types.json").is_file());
     }
 }

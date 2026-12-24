@@ -333,6 +333,12 @@ table (`visible`), the YAML (`source`), or nothing (`hidden`, the default). The
 **All properties** pane lists every property key across the vault with its type
 and note count.
 
+Property types set in `.painit/types.json` override the inferred type in the
+**Properties** and **All properties** panes. The file uses Obsidian's shape,
+mapping property names to registered type names such as `text`, `multitext`,
+`number`, `checkbox`, `date`, `datetime`, `tags`, and `aliases`; unknown type
+names fall back to inference.
+
 ## Saving and conflicts
 
 - `Mod+S` saves the active note immediately; otherwise edits autosave two

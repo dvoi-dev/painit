@@ -97,8 +97,8 @@ pub use vault_config::{
     write_appearance_config, write_backlink_config, write_bookmarks_config,
     write_command_palette_config, write_community_plugins, write_core_plugins_config,
     write_daily_notes_config, write_file_recovery_config, write_hotkeys_config,
-    write_templates_config, write_vault_config, write_workspace_config, write_workspaces_config,
-    write_zk_prefixer_config,
+    write_templates_config, write_types_config, write_vault_config, write_workspace_config,
+    write_workspaces_config, write_zk_prefixer_config,
 };
 pub use watcher::{VaultWatcher, WatcherOptions};
 pub use window_state::{

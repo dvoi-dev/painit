@@ -38,7 +38,7 @@ use crate::icons::{IconName, icon};
 use crate::panes::{
     BookmarkRow, MentionMatch, MentionSection, OutlineEntry, PropertyRow, TagNode, TagSortOrder,
     VaultPropertyEntry, bookmark_rows, filter_tag_tree, flatten_tag_tree, line_context,
-    link_for_mention, outline, property_rows, sort_tag_tree, tag_tree,
+    link_for_mention, outline, property_rows, property_rows_with_types, sort_tag_tree, tag_tree,
     unlinked_incoming_with_context, unlinked_outgoing_with_context,
 };
 use crate::preview::{

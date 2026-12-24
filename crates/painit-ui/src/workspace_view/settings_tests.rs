@@ -159,3 +159,61 @@ fn reading_view_follows_the_settings_and_keeps_its_look_without_them() {
         }
     );
 }
+
+#[gpui::test]
+fn types_json_kinds_reach_the_property_panes(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    use painit_core::settings::TypesConfig;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::{Overlay, WorkspaceView};
+
+    let mut types = TypesConfig::default();
+    types
+        .types
+        .insert("rating".to_owned(), "checkbox".to_owned());
+    types
+        .types
+        .insert("status".to_owned(), "multitext".to_owned());
+    let settings = VaultSettings {
+        types: Some(types),
+        ..VaultSettings::default()
+    };
+    let (memory, mut session) = session_with(
+        &[("note.md", "---\nrating: 5\nstatus: done\n---\nbody\n")],
+        settings,
+    );
+    memory.disable_watcher();
+    let note = NoteId::new("note.md").unwrap();
+    let _tab = session.open_note(note).unwrap();
+    let backend: std::sync::Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view.right_visible = true;
+        view.note_pane = super::NotePane::Properties;
+        view.refresh_sidebar_cache();
+        view
+    });
+    view.read_with(cx, |view, _| {
+        let rows = &view.pane_document.as_ref().expect("pane document").rows;
+        let kinds: std::collections::BTreeMap<&str, &str> = rows
+            .iter()
+            .map(|row| (row.key.as_str(), row.kind))
+            .collect();
+        assert_eq!(kinds["rating"], "bool");
+        assert_eq!(kinds["status"], "list");
+    });
+    view.update(cx, |view, _| {
+        let entries = view.session.all_properties();
+        let kinds: std::collections::BTreeMap<&str, &str> = entries
+            .iter()
+            .map(|entry| (entry.key.as_str(), entry.kind))
+            .collect();
+        assert_eq!(kinds["rating"], "bool");
+        assert_eq!(kinds["status"], "list");
+    });
+}

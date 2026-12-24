@@ -384,6 +384,7 @@ impl UiBackend for DesktopBackend {
                 backlink: config.backlink,
                 workspace: config.workspace,
                 command_palette: config.command_palette,
+                types: config.types,
                 diagnostics: config.diagnostics,
             },
             Err(error) => VaultSettings {
@@ -412,6 +413,7 @@ impl UiBackend for DesktopBackend {
             backlink: settings.backlink.clone(),
             workspace: settings.workspace.clone(),
             command_palette: settings.command_palette.clone(),
+            types: settings.types.clone(),
             diagnostics: Vec::new(),
         };
         painit_platform::write_vault_config(root, &config).map_err(platform_error)

@@ -198,10 +198,14 @@ impl WorkspaceView {
                         .note_title(note)
                         .unwrap_or_else(|| note.as_str());
                     let document = painit_core::Document::parse(content, title);
+                    let types = self
+                        .session
+                        .vault_settings()
+                        .and_then(|settings| settings.types.as_ref());
                     self.pane_document = Some(PaneDocument {
                         note: note.clone(),
                         revision,
-                        rows: property_rows(&document.frontmatter),
+                        rows: property_rows_with_types(&document.frontmatter, types),
                         outline: outline(&document),
                     });
                 }

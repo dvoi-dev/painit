@@ -128,6 +128,7 @@ model are preserved when it saves.
 | `templates.json` | Template folder (`folder`), `dateFormat`, and `timeFormat` |
 | `backlink.json` | Backlinks plugin options (`backlinkInDocument`) |
 | `workspace.json` | Persisted per-pane state such as Backlinks sort, filter, context, and folds, plus hidden ribbon items |
+| `types.json` | Property types (`types`, Obsidian's registered names) overriding inferred kinds in the Properties and All properties panes |
 
 Derived index caches live outside the vault in your OS cache directory so `.painit/` stays clean for Git and file sync; deleting the cache directory is safe because painit rebuilds it automatically on the next open.
 

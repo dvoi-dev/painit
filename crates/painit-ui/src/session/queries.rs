@@ -30,8 +30,11 @@ impl Session {
     /// frontmatter keys from the All properties pane.
     pub fn all_properties(&mut self) -> Vec<crate::panes::VaultPropertyEntry> {
         self.ensure_all_bodies_loaded();
+        let types = self
+            .vault_settings()
+            .and_then(|settings| settings.types.as_ref());
         self.vault.as_ref().map_or_else(Vec::new, |context| {
-            crate::panes::all_properties(&context.index)
+            crate::panes::all_properties_with_types(&context.index, types)
         })
     }
 

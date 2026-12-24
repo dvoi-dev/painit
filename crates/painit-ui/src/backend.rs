@@ -56,6 +56,8 @@ pub struct VaultSettings {
     pub workspace: Option<WorkspaceConfig>,
     /// `command-palette.json`, or `None` when the file is absent.
     pub command_palette: Option<CommandPaletteConfig>,
+    /// `types.json`, or `None` when the file is absent.
+    pub types: Option<painit_core::settings::TypesConfig>,
     /// Non-fatal configuration diagnostics, one per unreadable document.
     pub diagnostics: Vec<String>,
 }
