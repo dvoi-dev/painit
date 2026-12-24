@@ -25,17 +25,23 @@
               theme is a small Copy palette passed by value like every other painit view"
 )]
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, FocusHandle, Focusable, ImageSource, IntoElement, KeyDownEvent,
-    ParentElement, Render, RenderImage, SharedString, Styled, Window, div, img, prelude::*, px,
+    AnyElement, App, Bounds, Context, DispatchPhase, FocusHandle, Focusable, HitboxBehavior,
+    ImageSource, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, SharedString, Styled, Window,
+    canvas, div, img, point, prelude::*, px,
 };
 use painit_rich::pdf::{
-    Bitmap, Document, OutlineItem, PageSize, Selection, Theming, parse_subpath,
+    Bitmap, Document, OutlineItem, PageSize, Selection, TextItem, TextPos, Theming, copy_text,
+    hit as pdf_hit, link_selection, page_ranges, parse_subpath, quote, resolve_selection,
+    selected_text, word_at,
 };
 
 use crate::preview::{InlineSpan, MarkdownBlock, ParsedMarkdown};
@@ -56,6 +62,10 @@ const OUTLINE_WIDTH: f32 = 210.0;
 const PAGES_WIDTH: f32 = 140.0;
 /// Width a page thumbnail is scaled to in the sidebar.
 const THUMBNAIL_WIDTH: f32 = 98.0;
+/// Width of the selection menu in logical pixels.
+const SELECTION_MENU_WIDTH: f32 = 176.0;
+/// Height of the selection menu's three rows.
+const SELECTION_MENU_HEIGHT: f32 = 96.0;
 /// Tallest an inline embed may draw, matching the reading view's image cap.
 const EMBED_MAX_HEIGHT: f32 = 420.0;
 /// Rendered embed pages kept for reuse. A long note with many embeds must not
@@ -455,6 +465,18 @@ pub struct PdfView {
     highlight_rects: Vec<[f32; 4]>,
     /// Counts highlight passes, so an older result is dropped.
     highlight_generation: u64,
+    /// Text items for the page currently showing.
+    items: Arc<Vec<TextItem>>,
+    /// The page `items` belongs to.
+    items_page: Option<usize>,
+    /// Counts text item loads, so an older result is dropped.
+    items_generation: u64,
+    /// The page image's window bounds, updated on paint for pointer mapping.
+    page_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    /// The start of a pointer drag selection.
+    selection_anchor: Option<TextPos>,
+    /// Where the selection menu is drawn, relative to the page.
+    selection_menu: Option<Point<Pixels>>,
 }
 
 impl std::fmt::Debug for PdfView {
@@ -520,6 +542,12 @@ impl PdfView {
             selection,
             highlight_rects: Vec::new(),
             highlight_generation: 0,
+            items: Arc::new(Vec::new()),
+            items_page: None,
+            items_generation: 0,
+            page_bounds: Rc::new(RefCell::new(None)),
+            selection_anchor: None,
+            selection_menu: None,
         };
         view.reload(cx);
         view
@@ -565,6 +593,11 @@ impl PdfView {
         self.second_image = None;
         self.second_rendered_key = None;
         self.second_pending_key = None;
+        self.items_page = None;
+        self.items = Arc::new(Vec::new());
+        self.selection_anchor = None;
+        self.selection_menu = None;
+        self.ensure_items(cx);
         self.status = None;
         cx.notify();
     }
@@ -572,6 +605,8 @@ impl PdfView {
     /// Applies a PDF link subpath: its page and any `selection=` highlight.
     pub fn apply_subpath(&mut self, subpath: &str, cx: &mut Context<Self>) {
         let parsed = parse_subpath(subpath);
+        self.selection_anchor = None;
+        self.selection_menu = None;
         if let Some(page) = parsed.page {
             self.goto_page(page, cx);
         }
@@ -613,6 +648,259 @@ impl PdfView {
         cx.notify();
     }
 
+    /// Loads the current page's text items for hit testing and selection.
+    fn ensure_items(&mut self, cx: &mut Context<Self>) {
+        if self.loading || self.items_page == Some(self.page) {
+            return;
+        }
+        let Some(document) = self.document.clone() else {
+            return;
+        };
+        let page = self.page;
+        self.items_page = Some(page);
+        self.items = Arc::new(Vec::new());
+        self.items_generation = self.items_generation.wrapping_add(1);
+        let generation = self.items_generation;
+        cx.spawn(async move |this, cx| {
+            let items = cx
+                .background_spawn(async move { document.text_items(page).unwrap_or_default() })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.items_generation == generation && view.page == page {
+                    view.items = Arc::new(items);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A window position as points on the primary page image.
+    fn page_point(&self, position: Point<Pixels>) -> Option<(f32, f32)> {
+        let bounds = (*self.page_bounds.borrow())?;
+        if bounds.size.width <= px(0.0) || bounds.size.height <= px(0.0) || self.zoom <= 0.0 {
+            return None;
+        }
+        let x = f32::from(position.x - bounds.origin.x) / self.zoom;
+        let y = f32::from(position.y - bounds.origin.y) / self.zoom;
+        Some((x, y))
+    }
+
+    /// Whether a window position lies on the open selection menu.
+    fn over_selection_menu(&self, position: Point<Pixels>) -> bool {
+        let Some(menu) = self.selection_menu else {
+            return false;
+        };
+        let Some(bounds) = *self.page_bounds.borrow() else {
+            return false;
+        };
+        let local_x = f32::from(position.x - bounds.origin.x);
+        let local_y = f32::from(position.y - bounds.origin.y);
+        let menu_x = f32::from(menu.x);
+        let menu_y = f32::from(menu.y);
+        local_x >= menu_x
+            && local_x <= menu_x + SELECTION_MENU_WIDTH
+            && local_y >= menu_y
+            && local_y <= menu_y + SELECTION_MENU_HEIGHT
+    }
+
+    fn selection_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button == MouseButton::Right {
+            if self.selection.is_some()
+                && self.page_point(event.position).is_some()
+                && let Some(bounds) = *self.page_bounds.borrow()
+            {
+                let page_width = self
+                    .sizes
+                    .get(self.page)
+                    .map_or(0.0, |size| size.width * self.zoom);
+                let page_height = self
+                    .sizes
+                    .get(self.page)
+                    .map_or(0.0, |size| size.height * self.zoom);
+                let raw_x = f32::from(event.position.x - bounds.origin.x);
+                let raw_y = f32::from(event.position.y - bounds.origin.y);
+                let menu_x = raw_x.clamp(0.0, (page_width - SELECTION_MENU_WIDTH).max(0.0));
+                let menu_y = raw_y.clamp(0.0, (page_height - SELECTION_MENU_HEIGHT).max(0.0));
+                self.selection_menu = Some(point(px(menu_x), px(menu_y)));
+            } else {
+                self.selection_menu = None;
+            }
+            cx.notify();
+            return;
+        }
+        if event.button != MouseButton::Left {
+            return;
+        }
+        if self.over_selection_menu(event.position) {
+            return;
+        }
+        if self.selection_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.items_page != Some(self.page) {
+            return;
+        }
+        window.focus(&self.focus, cx);
+        let Some((x, y)) = self.page_point(event.position) else {
+            return;
+        };
+        let Some((item_index, offset)) = pdf_hit(&self.items, x, y) else {
+            return;
+        };
+        if event.click_count >= 2
+            && let Some(item) = self.items.get(item_index)
+        {
+            let (from, to) = word_at(item, offset);
+            let start = TextPos {
+                page: self.page,
+                item: item_index,
+                offset: from,
+            };
+            let end = TextPos {
+                page: self.page,
+                item: item_index,
+                offset: to,
+            };
+            if let Some(selection) = link_selection(&self.items, start, end) {
+                self.selection = Some((self.page, selection));
+                self.highlight_rects = selection_rects_from_items(&self.items, selection);
+            }
+            self.selection_anchor = None;
+            cx.notify();
+            return;
+        }
+        self.selection_anchor = Some(TextPos {
+            page: self.page,
+            item: item_index,
+            offset,
+        });
+        self.selection = None;
+        self.highlight_rects.clear();
+        cx.notify();
+    }
+
+    fn selection_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(anchor) = self.selection_anchor else {
+            return;
+        };
+        if self.items_page != Some(anchor.page) {
+            return;
+        }
+        let Some((x, y)) = self.page_point(event.position) else {
+            return;
+        };
+        let Some((item_index, offset)) = pdf_hit(&self.items, x, y) else {
+            return;
+        };
+        let focus = TextPos {
+            page: anchor.page,
+            item: item_index,
+            offset,
+        };
+        let (start, end) = if anchor <= focus {
+            (anchor, focus)
+        } else {
+            (focus, anchor)
+        };
+        if start == end {
+            if self.selection.take().is_some() {
+                self.highlight_rects.clear();
+                cx.notify();
+            }
+            return;
+        }
+        if let Some(selection) = link_selection(&self.items, start, end) {
+            if self.selection != Some((self.page, selection)) {
+                self.selection = Some((self.page, selection));
+                self.highlight_rects = selection_rects_from_items(&self.items, selection);
+                cx.notify();
+            }
+        }
+    }
+
+    fn selection_mouse_up(&mut self, cx: &mut Context<Self>) {
+        if self.selection_anchor.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The selected text with Obsidian's line breaks, for copying.
+    fn selected_text(&self) -> Option<String> {
+        let (page, selection) = self.selection?;
+        if self.items_page != Some(page) {
+            return None;
+        }
+        let (start, end) = resolve_selection(&self.items, page, selection)?;
+        let items = Arc::clone(&self.items);
+        Some(selected_text(start, end, &|candidate| {
+            (candidate == page).then(|| Arc::clone(&items))
+        }))
+    }
+
+    /// The wikilink a selection names, or `None` when it cannot have one.
+    fn selected_link(&self) -> Option<String> {
+        let (page, selection) = self.selection?;
+        if self.items_page != Some(page) {
+            return None;
+        }
+        let (start, end) = resolve_selection(&self.items, page, selection)?;
+        let link = link_selection(&self.items, start, end)?;
+        let file_name = self.path.file_name()?.to_string_lossy();
+        let stem = file_name
+            .strip_suffix(".pdf")
+            .or_else(|| file_name.strip_suffix(".PDF"))
+            .unwrap_or(&file_name);
+        let number = page.saturating_add(1);
+        Some(format!(
+            "[[{file_name}#page={number}&selection={}|{stem}, page {number}]]",
+            link.to_value()
+        ))
+    }
+
+    /// What Copy writes: the selected text with line breaks as spaces.
+    fn selection_copy_text(&self) -> Option<String> {
+        Some(copy_text(&self.selected_text()?))
+    }
+
+    /// What Copy as quote writes: the copied text, a blank line, and the link.
+    fn selection_quote_text(&self) -> Option<String> {
+        let text = self.selected_text()?;
+        let link = self.selected_link()?;
+        Some(quote(&text, &link))
+    }
+
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.selection_copy_text() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+        self.selection_menu = None;
+        cx.notify();
+    }
+
+    fn copy_as_quote(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.selection_quote_text() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+        self.selection_menu = None;
+        cx.notify();
+    }
+
+    fn copy_selection_link(&mut self, cx: &mut Context<Self>) {
+        if let Some(link) = self.selected_link() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+        }
+        self.selection_menu = None;
+        cx.notify();
+    }
+
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
@@ -627,6 +915,10 @@ impl PdfView {
         self.second_image = None;
         self.second_rendered_key = None;
         self.second_pending_key = None;
+        self.items_page = None;
+        self.items = Arc::new(Vec::new());
+        self.selection_anchor = None;
+        self.selection_menu = None;
         let path = self.path.clone();
         let page = self.page;
         let scale = self.zoom;
@@ -673,6 +965,10 @@ impl PdfView {
                 self.second_image = None;
                 self.second_rendered_key = None;
                 self.second_pending_key = None;
+                self.items_page = None;
+                self.items = Arc::new(Vec::new());
+                self.selection_anchor = None;
+                self.selection_menu = None;
                 self.status = (!rendered).then(|| "This page could not be rendered".to_owned());
                 if self.find_open && !self.find_query.trim().is_empty() {
                     self.spawn_find(cx);
@@ -685,6 +981,7 @@ impl PdfView {
                 if self.selection.is_some() {
                     self.spawn_highlight(cx);
                 }
+                self.ensure_items(cx);
             }
             Err(LoadFailure::Encrypted) => {
                 self.locked = Some(attempted);
@@ -703,6 +1000,10 @@ impl PdfView {
                 self.second_image = None;
                 self.second_rendered_key = None;
                 self.second_pending_key = None;
+                self.items_page = None;
+                self.items = Arc::new(Vec::new());
+                self.selection_anchor = None;
+                self.selection_menu = None;
             }
             Err(LoadFailure::Message(message)) => {
                 self.error = Some(message);
@@ -715,6 +1016,10 @@ impl PdfView {
                 self.second_image = None;
                 self.second_rendered_key = None;
                 self.second_pending_key = None;
+                self.items_page = None;
+                self.items = Arc::new(Vec::new());
+                self.selection_anchor = None;
+                self.selection_menu = None;
             }
         }
         cx.notify();
@@ -895,6 +1200,16 @@ impl PdfView {
         if command && keystroke.key == "f" {
             self.find_open = true;
             self.spawn_find(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if command && keystroke.key == "c" && self.selection.is_some() {
+            self.copy_selection(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if keystroke.key == "escape" && self.selection_menu.take().is_some() {
+            cx.notify();
             cx.stop_propagation();
             return;
         }
@@ -1454,19 +1769,115 @@ impl PdfView {
             .into_any_element()
     }
 
-    fn render_page(&self) -> AnyElement {
+    fn render_selection_layer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let bounds_cell = Rc::clone(&self.page_bounds);
+        let entity = cx.entity();
+        canvas(
+            move |bounds, window, _cx| {
+                *bounds_cell.borrow_mut() = Some(bounds);
+                window.insert_hitbox(bounds, HitboxBehavior::Normal)
+            },
+            move |_bounds, hitbox, window, _cx| {
+                let down = entity.clone();
+                let target = hitbox.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && target.is_hovered(window) {
+                        down.update(cx, |view, cx| {
+                            view.selection_mouse_down(event, window, cx);
+                        });
+                    }
+                });
+                let moved = entity.clone();
+                let target = hitbox.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        moved.update(cx, |view, cx| {
+                            if target.is_hovered(window) || view.selection_anchor.is_some() {
+                                view.selection_mouse_move(event, cx);
+                            }
+                        });
+                    }
+                });
+                let up = entity.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
+                    if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                        up.update(cx, |view, cx| view.selection_mouse_up(cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
+    }
+
+    fn selection_menu_row(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        action: fn(&mut Self, &mut Context<Self>),
+    ) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .id(id)
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(RADIUS_S))
+            .text_size(px(FONT_UI_SMALLER))
+            .text_color(theme.foreground)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover))
+            .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
+            .child(label)
+            .into_any_element()
+    }
+
+    fn render_selection_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let Some(position) = self.selection_menu else {
+            return div().into_any_element();
+        };
+        div()
+            .id("pdf-selection-menu")
+            .absolute()
+            .left(position.x)
+            .top(position.y)
+            .w(px(SELECTION_MENU_WIDTH))
+            .flex()
+            .flex_col()
+            .p(px(4.0))
+            .rounded(px(RADIUS_S))
+            .bg(theme.panel)
+            .border_1()
+            .border_color(theme.border)
+            .child(self.selection_menu_row("pdf-selection-copy", "Copy", cx, Self::copy_selection))
+            .child(self.selection_menu_row(
+                "pdf-selection-quote",
+                "Copy as quote",
+                cx,
+                Self::copy_as_quote,
+            ))
+            .child(self.selection_menu_row(
+                "pdf-selection-link",
+                "Copy link to selection",
+                cx,
+                Self::copy_selection_link,
+            ))
+            .into_any_element()
+    }
+
+    fn render_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         if let Some(image) = &self.image {
             let (width, height) = self
                 .sizes
                 .get(self.page)
                 .map_or((0.0, 0.0), |size| (size.width, size.height));
-            let mut row = div()
-                .flex()
-                .flex_row()
-                .items_start()
-                .justify_center()
-                .gap(px(8.0))
+            let mut primary = div()
+                .relative()
+                .w(px(width * self.zoom))
+                .h(px(height * self.zoom))
                 .child(page_image_element(
                     image,
                     width,
@@ -1478,7 +1889,18 @@ impl PdfView {
                         .then_some(self.highlight_rects.as_slice())
                         .unwrap_or(&[]),
                     theme.accent.opacity(0.4),
-                ));
+                ))
+                .child(self.render_selection_layer(cx));
+            if self.selection_menu.is_some() {
+                primary = primary.child(self.render_selection_menu(cx));
+            }
+            let mut row = div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .justify_center()
+                .gap(px(8.0))
+                .child(primary);
             if let Some(partner) = self.spread_partner(self.page) {
                 let (partner_width, partner_height) = self
                     .sizes
@@ -1589,7 +2011,7 @@ impl PdfView {
         } else if !self.outline.iter().all(|item| item.page.is_none()) {
             body = body.child(self.render_outline(cx));
         }
-        body.child(self.render_page()).into_any_element()
+        body.child(self.render_page(cx)).into_any_element()
     }
 
     /// The prompt a PDF encrypted with a user password shows in place of pages.
@@ -2043,23 +2465,18 @@ fn selection_rects(document: &Document, page: usize, selection: Selection) -> Ve
     let Some(items) = document.text_items(page) else {
         return Vec::new();
     };
-    if selection.start_item > selection.end_item {
+    selection_rects_from_items(&items, selection)
+}
+
+/// The highlight boxes for `selection` among `items`, in page points.
+fn selection_rects_from_items(items: &[TextItem], selection: Selection) -> Vec<[f32; 4]> {
+    let Some((start, end)) = resolve_selection(items, 0, selection) else {
         return Vec::new();
-    }
+    };
     let mut rects = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        if index < selection.start_item || index > selection.end_item {
+    for (index, from, to) in page_ranges(items, 0, start, end) {
+        let Some(item) = items.get(index) else {
             continue;
-        }
-        let from = if index == selection.start_item {
-            item.char_index(selection.start_offset)
-        } else {
-            0
-        };
-        let to = if index == selection.end_item {
-            item.char_index(selection.end_offset)
-        } else {
-            item.len()
         };
         let Some((left, right)) = item.span(from, to) else {
             continue;
@@ -2612,5 +3029,67 @@ mod tests {
 
         view.update(cx, |view, cx| view.apply_subpath("page=2", cx));
         view.read_with(cx, |view, _| assert_eq!(view.page, 1));
+    }
+
+    #[gpui::test]
+    fn pdf_selection_copies_text_quote_and_link(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        use painit_rich::pdf::{Selection, TextPos, link_selection};
+        use std::sync::Arc;
+
+        let fixture = pages_fixture();
+        let root = fixture.parent().expect("fixtures folder").to_path_buf();
+        let view = cx.new(|cx| PdfView::new(cx, fixture, root));
+        cx.run_until_parked();
+        view.update(cx, |view, _| {
+            assert_eq!(view.items_page, Some(0));
+            let items = Arc::clone(&view.items);
+            let (index, item) = items
+                .iter()
+                .enumerate()
+                .find(|(_, item)| item.text.contains("This is page one."))
+                .expect("page one item");
+            let chars: Vec<char> = item.text.chars().collect();
+            let start = chars
+                .windows(4)
+                .position(|window| window == ['p', 'a', 'g', 'e'])
+                .expect("word page");
+            let from = TextPos {
+                page: 0,
+                item: index,
+                offset: start,
+            };
+            let to = TextPos {
+                page: 0,
+                item: index,
+                offset: start + 4,
+            };
+            let selection = link_selection(&items, from, to).expect("selection");
+            view.selection = Some((0, selection));
+            view.highlight_rects = super::selection_rects_from_items(&items, selection);
+            assert_eq!(view.selected_text().as_deref(), Some("page"));
+            assert_eq!(view.selection_copy_text().as_deref(), Some("page"));
+            let link = format!(
+                "[[pages.pdf#page=1&selection={}|pages, page 1]]",
+                selection.to_value()
+            );
+            assert_eq!(view.selected_link(), Some(link.clone()));
+            assert_eq!(
+                view.selection_quote_text(),
+                Some(format!("> page\n\n{link}"))
+            );
+
+            view.selection = Some((
+                0,
+                Selection {
+                    start_item: 999,
+                    start_offset: 0,
+                    end_item: 999,
+                    end_offset: 4,
+                },
+            ));
+            assert_eq!(view.selected_text(), None);
+            assert_eq!(view.selected_link(), None);
+        });
     }
 }

@@ -2,11 +2,6 @@
 
 Features and work still to come, grouped by area. Remove an entry in the PR that finishes it.
 
-## PDF
-
-- PDF text selection and copy
-- Copy as quote and Copy link to selection
-
 ## Panes & Navigation
 
 - Linked views (Backlinks, Outgoing links, File properties, Outline, local graph) beside a note

@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Property types in `.painit/types.json` override the inferred kinds shown in the Properties and All properties panes, following Obsidian's registered type names ([Editing](docs/user/editing.md#frontmatter-and-properties)).
 - The PDF viewer has a **Pages** sidebar with thumbnails rendered in the background; clicking a thumbnail jumps to the page ([PDF](docs/user/pdf.md)).
 - Canvas note cards and text-card links appear in a note's Backlinks pane under Linked mentions, and clicking them opens the canvas tab ([Canvas](docs/user/canvas.md)).
+- The PDF viewer selects text by dragging or double-clicking a word and copies it with `Ctrl+C`, **Copy as quote**, or **Copy link to selection** from a right-click menu ([PDF](docs/user/pdf.md)).
 - The PDF viewer offers one-page, two-page odd, and two-page even spreads from a toolbar button, drawing paired pages side by side and stepping one row at a time ([PDF](docs/user/pdf.md)).
 - PDF links with `#page=N&selection=a,b,c,d` open the page and highlight the selected text; applying a subpath to an already open PDF updates its page and highlight ([PDF](docs/user/pdf.md)).
 

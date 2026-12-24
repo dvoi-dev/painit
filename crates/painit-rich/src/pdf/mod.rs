@@ -38,6 +38,7 @@
 
 mod items;
 mod outline;
+mod selection;
 mod subpath;
 mod text;
 mod textstring;
@@ -59,6 +60,10 @@ use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, Tar
 use hayro::{RenderCache, RenderSettings, render_into};
 
 pub use items::TextItem;
+pub use selection::{
+    TextPos, copy_text, hit, link_selection, page_ranges, quote, resolve_selection, selected_text,
+    word_at,
+};
 pub use subpath::{Selection, Subpath, parse_subpath};
 pub use themed::{Theming, invert_lightness};
 

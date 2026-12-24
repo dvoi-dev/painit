@@ -34,6 +34,8 @@ password says **Invalid password** and clears the field for another try.
 | Find | `Ctrl+F`/`Cmd+F`, or the **Find** toolbar button |
 | Page sidebar | The **Pages** toolbar button shows page thumbnails; click a thumbnail to jump to that page |
 | Spreads | The **1 page** / **2 pages** toolbar button cycles one page, two pages (odd), and two pages (even) |
+| Select text | Drag across the page; double-click selects a word |
+| Copy selection | `Ctrl+C`/`Cmd+C`, or right-click and choose **Copy** |
 
 The find bar searches the document's text in the background, ignoring case,
 and shows the current match out of the total. Press `Enter` (or **›**) for the
@@ -51,6 +53,13 @@ pages are drawn side by side and the previous/next buttons move a whole row at
 a time. The spread choice applies to the current viewer tab.
 
 The viewer's zoom range is 25% to 500% in 1.25× steps from the buttons.
+
+Selecting text draws a translucent highlight over the chosen text items. Right
+clicking a selection opens a menu with **Copy**, **Copy as quote** (the text
+as a Markdown quote followed by a link to the selection), and **Copy link to
+selection** (`[[file.pdf#page=N&selection=a,b,c,d|file, page N]]`), the same
+subpath links accepted by the viewer. `Escape` closes the menu, and `Ctrl+C`
+or `Cmd+C` copies the selected text as plain text.
 
 ## Links to a page or selection
 
