@@ -14,3 +14,5 @@ pub mod mermaid;
 
 /// PDF embeds: painting rasterized pages from `painit-rich::pdf`.
 pub mod pdf_view;
+
+mod pdf_render;

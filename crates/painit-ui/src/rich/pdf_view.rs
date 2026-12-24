@@ -28,6 +28,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -45,6 +46,8 @@ use painit_rich::pdf::{
 
 use crate::preview::{InlineSpan, MarkdownBlock, ParsedMarkdown};
 use crate::theme::{FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_M, RADIUS_S, Theme};
+
+use super::pdf_render::{RENDER_DEADLINE, RenderQueue, render_thumbnail_pages};
 
 /// Smallest logical zoom for the viewer, as a share of one pixel per point.
 const MIN_ZOOM: f32 = 0.25;
@@ -75,6 +78,15 @@ const MAX_EMBED_CACHE: usize = 24;
 const EMBED_IN_USE: Duration = Duration::from_secs(10);
 /// Above this lightness the page keeps its white ground and is not recoloured.
 const DARK_THEME_THRESHOLD: f32 = 0.5;
+/// Shown when a render outlives [`RENDER_DEADLINE`]; the slot stays busy
+/// until the rasterizer really returns.
+const RENDER_TIMEOUT: &str = "This page took too long to render";
+/// Shown when the rasterizer gives up on a page.
+const RENDER_FAILED: &str = "This page could not be rendered";
+/// The embed card's lowercase rendering failure.
+const EMBED_RENDER_FAILED: &str = "this page could not be rendered";
+/// The embed card's lowercase deadline message.
+const EMBED_RENDER_TIMEOUT: &str = "this page took too long to render";
 
 /// How many pages a viewer row shows, matching pdf.js's spread modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -155,6 +167,9 @@ struct CachedEmbed {
     image: Option<Arc<RenderImage>>,
     error: Option<String>,
     loading: bool,
+    /// Identifies the current load, so an older completion or deadline cannot
+    /// touch a newer load of the same page.
+    attempt: u64,
 }
 
 /// Where an embedded page comes from: an already-resolved file or a vault and
@@ -208,6 +223,76 @@ fn evict_embed(cache: &mut HashMap<String, CachedEmbed>, now: Instant) {
 fn embed_cache() -> &'static Mutex<HashMap<String, CachedEmbed>> {
     static CACHE: OnceLock<Mutex<HashMap<String, CachedEmbed>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Marks `key` loading and returns its attempt number, or `None` when a
+/// load is already running or the page already failed.
+fn begin_embed(
+    cache: &mut HashMap<String, CachedEmbed>,
+    key: String,
+    page: usize,
+    now: Instant,
+) -> Option<u64> {
+    evict_embed(cache, now);
+    let entry = cache.entry(key).or_insert_with(|| CachedEmbed {
+        used: now,
+        page,
+        size: None,
+        image: None,
+        error: None,
+        loading: false,
+        attempt: 0,
+    });
+    entry.used = now;
+    if entry.loading || entry.error.is_some() {
+        return None;
+    }
+    entry.attempt = entry.attempt.wrapping_add(1);
+    entry.loading = true;
+    Some(entry.attempt)
+}
+
+/// Records the real end of `attempt`; stale attempts are ignored. Returns
+/// whether the cache changed.
+fn finish_embed(
+    cache: &mut HashMap<String, CachedEmbed>,
+    key: &str,
+    attempt: u64,
+    loaded: Result<LoadedEmbed, String>,
+) -> bool {
+    let Some(entry) = cache.get_mut(key) else {
+        return false;
+    };
+    if !entry.loading || entry.attempt != attempt {
+        return false;
+    }
+    match loaded {
+        Ok(loaded) => {
+            entry.page = loaded.page;
+            entry.size = loaded.size;
+            entry.image = loaded.image;
+            entry.error = entry
+                .image
+                .is_none()
+                .then(|| EMBED_RENDER_FAILED.to_owned());
+        }
+        Err(message) => entry.error = Some(message),
+    }
+    entry.loading = false;
+    true
+}
+
+/// Shows the deadline error for a load that is still running. The slot stays
+/// busy: hayro cannot be stopped, and only [`finish_embed`] frees `loading`.
+fn timeout_embed(cache: &mut HashMap<String, CachedEmbed>, key: &str, attempt: u64) -> bool {
+    let Some(entry) = cache.get_mut(key) else {
+        return false;
+    };
+    if !entry.loading || entry.attempt != attempt || entry.error.is_some() {
+        return false;
+    }
+    entry.error = Some(EMBED_RENDER_TIMEOUT.to_owned());
+    true
 }
 
 /// Renders `![[path#page=N]]` for a resolver that cannot create entities.
@@ -278,23 +363,11 @@ fn embed_view(key: String, source: EmbedSource, target: &str, theme: Theme) -> A
         {
             return Some(Ok(image));
         }
-        let start = embed_cache().lock().is_ok_and(|mut cache| {
-            evict_embed(&mut cache, Instant::now());
-            let entry = cache.entry(key.clone()).or_insert_with(|| CachedEmbed {
-                used: Instant::now(),
-                page,
-                size: None,
-                image: None,
-                error: None,
-                loading: false,
-            });
-            if entry.loading || entry.error.is_some() {
-                return false;
-            }
-            entry.loading = true;
-            true
-        });
-        if start {
+        let attempt = embed_cache()
+            .lock()
+            .ok()
+            .and_then(|mut cache| begin_embed(&mut cache, key.clone(), page, Instant::now()));
+        if let Some(attempt) = attempt {
             let view = window.current_view();
             let task_key = key.clone();
             let task_source = source.clone();
@@ -303,24 +376,23 @@ fn embed_view(key: String, source: EmbedSource, target: &str, theme: Theme) -> A
                     let loaded = cx
                         .background_spawn(async move { load_embed(task_source, page, theming) })
                         .await;
-                    if let Ok(mut cache) = embed_cache().lock()
-                        && let Some(entry) = cache.get_mut(&task_key)
-                    {
-                        match loaded {
-                            Ok(loaded) => {
-                                entry.page = loaded.page;
-                                entry.size = loaded.size;
-                                entry.image = loaded.image;
-                                entry.error = entry
-                                    .image
-                                    .is_none()
-                                    .then_some("this page could not be rendered".to_owned());
-                            }
-                            Err(message) => entry.error = Some(message),
-                        }
-                        entry.loading = false;
-                    }
+                    let _ = embed_cache().lock().is_ok_and(|mut cache| {
+                        finish_embed(&mut cache, &task_key, attempt, loaded)
+                    });
                     cx.update(|_, cx| cx.notify(view)).ok();
+                })
+                .detach();
+
+            let timeout_key = key.clone();
+            window
+                .spawn(cx, async move |cx| {
+                    cx.background_executor().timer(RENDER_DEADLINE).await;
+                    let timed_out = embed_cache()
+                        .lock()
+                        .is_ok_and(|mut cache| timeout_embed(&mut cache, &timeout_key, attempt));
+                    if timed_out {
+                        cx.update(|_, cx| cx.notify(view)).ok();
+                    }
                 })
                 .detach();
         }
@@ -408,6 +480,57 @@ fn embed_message(theme: Theme, message: String, height: f32) -> AnyElement {
         .into_any_element()
 }
 
+/// What one page render draws, and the state that makes its result current.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RenderKey {
+    page: usize,
+    scale: u32,
+    theming: Option<Theming>,
+    generation: u64,
+}
+
+impl RenderKey {
+    fn new(page: usize, scale: f32, theming: Option<Theming>, generation: u64) -> Self {
+        Self {
+            page,
+            scale: scale.to_bits(),
+            theming,
+            generation,
+        }
+    }
+}
+
+/// Which page of a spread row a render request is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RenderTarget {
+    Primary,
+    Partner,
+}
+
+/// One render request given to the viewer's single render slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RenderRequest {
+    target: RenderTarget,
+    key: RenderKey,
+}
+
+/// One background thumbnail pass and the flag that stops it between pages.
+#[derive(Debug)]
+struct ThumbnailPass {
+    generation: u64,
+    cancel: Arc<AtomicBool>,
+}
+
+impl ThumbnailPass {
+    fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
 /// The full PDF viewer tab.
 pub struct PdfView {
     path: PathBuf,
@@ -421,8 +544,10 @@ pub struct PdfView {
     page_count: usize,
     zoom: f32,
     image: Option<Arc<RenderImage>>,
-    rendered_key: Option<(usize, u32)>,
-    pending_key: Option<(usize, u32)>,
+    rendered_key: Option<RenderKey>,
+    render_queue: RenderQueue<RenderRequest>,
+    render_epoch: u64,
+    device_scale: f32,
     generation: u64,
     loading: bool,
     error: Option<String>,
@@ -449,16 +574,18 @@ pub struct PdfView {
     pages_open: bool,
     /// Rendered thumbnails by zero-based page.
     thumbnails: HashMap<usize, Arc<RenderImage>>,
-    /// Whether a thumbnail pass is running.
-    thumbnail_loading: bool,
+    /// The thumbnail pass occupying the slot, if any.
+    thumbnail_pass: Option<ThumbnailPass>,
+    /// A thumbnail pass was requested while another is still winding down.
+    thumbnail_pending: bool,
     /// Counts thumbnail passes, so an older result is dropped.
     thumbnail_generation: u64,
     /// How pages are paired into rows.
     spread: SpreadMode,
     /// The second page of the current spread row.
     second_image: Option<Arc<RenderImage>>,
-    second_rendered_key: Option<(usize, u32)>,
-    second_pending_key: Option<(usize, u32)>,
+    second_rendered_key: Option<RenderKey>,
+    second_status: Option<String>,
     /// The page and range a `selection=` link marks.
     selection: Option<(usize, Selection)>,
     /// Selection highlight boxes in page points.
@@ -517,7 +644,9 @@ impl PdfView {
             zoom: 1.0,
             image: None,
             rendered_key: None,
-            pending_key: None,
+            render_queue: RenderQueue::new(),
+            render_epoch: 0,
+            device_scale: 1.0,
             generation: 0,
             loading: true,
             error: None,
@@ -533,12 +662,13 @@ impl PdfView {
             find_loading: false,
             pages_open: false,
             thumbnails: HashMap::new(),
-            thumbnail_loading: false,
+            thumbnail_pass: None,
+            thumbnail_pending: false,
             thumbnail_generation: 0,
             spread: SpreadMode::Single,
             second_image: None,
             second_rendered_key: None,
-            second_pending_key: None,
+            second_status: None,
             selection,
             highlight_rects: Vec::new(),
             highlight_generation: 0,
@@ -560,11 +690,11 @@ impl PdfView {
         }
         self.theme = theme;
         self.rendered_key = None;
+        self.render_queue.clear_queued();
         self.second_image = None;
         self.second_rendered_key = None;
-        self.second_pending_key = None;
-        self.thumbnails.clear();
-        self.thumbnail_loading = false;
+        self.second_status = None;
+        self.reset_thumbnails();
         if self.pages_open {
             self.load_thumbnails(cx);
         }
@@ -595,10 +725,10 @@ impl PdfView {
         self.page = page;
         self.image = None;
         self.rendered_key = None;
-        self.pending_key = None;
+        self.render_queue.clear_queued();
         self.second_image = None;
         self.second_rendered_key = None;
-        self.second_pending_key = None;
+        self.second_status = None;
         self.items_page = None;
         self.items = Arc::new(Vec::new());
         self.selection_anchor = None;
@@ -915,26 +1045,19 @@ impl PdfView {
         self.error = None;
         self.status = None;
         self.locked = None;
-        self.thumbnails.clear();
-        self.thumbnail_loading = false;
-        self.thumbnail_generation = self.thumbnail_generation.wrapping_add(1);
-        self.second_image = None;
-        self.second_rendered_key = None;
-        self.second_pending_key = None;
+        self.reset_thumbnails();
+        self.clear_second();
+        self.render_queue.clear_queued();
         self.items_page = None;
         self.items = Arc::new(Vec::new());
         self.selection_anchor = None;
         self.selection_menu = None;
         let path = self.path.clone();
         let page = self.page;
-        let scale = self.zoom;
-        let theming = theming_for(&self.theme);
         let password = self.password.clone();
         cx.spawn(async move |this, cx| {
             let loaded = cx
-                .background_spawn(
-                    async move { load_document(path, page, scale, theming, password) },
-                )
+                .background_spawn(async move { load_document(path, page, password) })
                 .await;
             this.update(cx, |view, cx| {
                 if view.generation == generation {
@@ -964,23 +1087,20 @@ impl PdfView {
                 self.sizes = loaded.sizes;
                 self.outline = loaded.outline;
                 self.title = loaded.title;
-                let rendered = loaded.image.is_some();
                 self.document = Some(loaded.document);
-                self.image = loaded.image;
-                self.rendered_key = rendered.then_some((loaded.page, loaded.scale.to_bits()));
-                self.second_image = None;
-                self.second_rendered_key = None;
-                self.second_pending_key = None;
+                self.image = None;
+                self.rendered_key = None;
+                self.render_queue.clear_queued();
+                self.clear_second();
                 self.items_page = None;
                 self.items = Arc::new(Vec::new());
                 self.selection_anchor = None;
                 self.selection_menu = None;
-                self.status = (!rendered).then(|| "This page could not be rendered".to_owned());
+                self.status = None;
                 if self.find_open && !self.find_query.trim().is_empty() {
                     self.spawn_find(cx);
                 }
-                self.thumbnails.clear();
-                self.thumbnail_loading = false;
+                self.reset_thumbnails();
                 if self.pages_open {
                     self.load_thumbnails(cx);
                 }
@@ -994,6 +1114,8 @@ impl PdfView {
                 self.password.clear();
                 self.document = None;
                 self.image = None;
+                self.rendered_key = None;
+                self.render_queue.clear_queued();
                 self.sizes.clear();
                 self.outline.clear();
                 self.title = None;
@@ -1001,11 +1123,8 @@ impl PdfView {
                 self.error = None;
                 self.status = None;
                 self.focus_password = true;
-                self.thumbnails.clear();
-                self.thumbnail_loading = false;
-                self.second_image = None;
-                self.second_rendered_key = None;
-                self.second_pending_key = None;
+                self.reset_thumbnails();
+                self.clear_second();
                 self.items_page = None;
                 self.items = Arc::new(Vec::new());
                 self.selection_anchor = None;
@@ -1015,13 +1134,12 @@ impl PdfView {
                 self.error = Some(message);
                 self.document = None;
                 self.image = None;
+                self.rendered_key = None;
+                self.render_queue.clear_queued();
                 self.find_matches.clear();
                 self.find_loading = false;
-                self.thumbnails.clear();
-                self.thumbnail_loading = false;
-                self.second_image = None;
-                self.second_rendered_key = None;
-                self.second_pending_key = None;
+                self.reset_thumbnails();
+                self.clear_second();
                 self.items_page = None;
                 self.items = Arc::new(Vec::new());
                 self.selection_anchor = None;
@@ -1032,86 +1150,210 @@ impl PdfView {
     }
 
     fn ensure_render(&mut self, device_scale: f32, cx: &mut Context<Self>) {
+        self.device_scale = device_scale;
         let Some(document) = self.document.clone() else {
             return;
         };
         if self.loading {
             return;
         }
-        let scale = (self.zoom * device_scale).clamp(MIN_ZOOM, MAX_ZOOM * 2.0);
-        let key = (self.page, scale.to_bits());
-        if self.rendered_key != Some(key) && self.pending_key != Some(key) {
-            self.pending_key = Some(key);
-            let page = self.page;
-            let theming = theming_for(&self.theme);
-            let primary = Arc::clone(&document);
-            cx.spawn(async move |this, cx| {
-                let bitmap = cx
-                    .background_spawn(async move { primary.render_with(page, scale, theming) })
-                    .await;
-                let image = bitmap
-                    .as_ref()
-                    .and_then(|bitmap| bitmap_to_image(bitmap).ok());
-                this.update(cx, |view, cx| {
-                    if view.pending_key == Some(key) {
-                        view.pending_key = None;
-                        view.rendered_key = Some(key);
-                        if view.page == page {
-                            view.image = image;
-                            if view.image.is_none() && view.error.is_none() {
-                                view.status = Some("This page could not be rendered".to_owned());
-                            }
-                        }
-                    }
-                    cx.notify();
-                })
-                .ok();
-            })
-            .detach();
+        let key = self.key_for(self.page, device_scale);
+        let primary = RenderRequest {
+            target: RenderTarget::Primary,
+            key,
+        };
+        if self.rendered_key != Some(key) {
+            self.request_render(primary, &document, cx);
         }
-        self.ensure_partner_render(&document, scale, cx);
+        let primary_covered =
+            self.rendered_key == Some(key) || self.render_queue.is_in_flight(&primary);
+        if primary_covered {
+            self.ensure_partner_render(&document, device_scale, cx);
+        } else if self.spread_partner(self.page).is_none() {
+            self.clear_second();
+        }
     }
 
     /// Renders the second page of the current spread row, if any.
     fn ensure_partner_render(
         &mut self,
         document: &Arc<Document>,
-        scale: f32,
+        device_scale: f32,
         cx: &mut Context<Self>,
     ) {
         let Some(partner) = self.spread_partner(self.page) else {
-            self.second_image = None;
-            self.second_rendered_key = None;
-            self.second_pending_key = None;
+            self.clear_second();
             return;
         };
-        let key = (partner, scale.to_bits());
-        if self.second_rendered_key == Some(key) || self.second_pending_key == Some(key) {
+        let key = self.key_for(partner, device_scale);
+        if self.second_rendered_key == Some(key) {
+            self.second_status = None;
             return;
         }
-        self.second_pending_key = Some(key);
-        let document = Arc::clone(document);
-        let theming = theming_for(&self.theme);
-        cx.spawn(async move |this, cx| {
-            let bitmap = cx
-                .background_spawn(async move { document.render_with(partner, scale, theming) })
-                .await;
-            let image = bitmap
-                .as_ref()
-                .and_then(|bitmap| bitmap_to_image(bitmap).ok());
-            this.update(cx, |view, cx| {
-                if view.second_pending_key == Some(key) {
-                    view.second_pending_key = None;
-                    view.second_rendered_key = Some(key);
-                    if view.spread_partner(view.page) == Some(partner) {
-                        view.second_image = image;
+        let request = RenderRequest {
+            target: RenderTarget::Partner,
+            key,
+        };
+        self.request_render(request, document, cx);
+    }
+
+    /// The scale used for rendering at `device_scale`.
+    fn render_scale(&self, device_scale: f32) -> f32 {
+        (self.zoom * device_scale).clamp(MIN_ZOOM, MAX_ZOOM * 2.0)
+    }
+
+    /// The key a current render of `page` would have.
+    fn key_for(&self, page: usize, device_scale: f32) -> RenderKey {
+        RenderKey::new(
+            page,
+            self.render_scale(device_scale),
+            theming_for(&self.theme),
+            self.generation,
+        )
+    }
+
+    /// Whether `request` still describes what the view wants on screen.
+    fn request_is_current(&self, request: RenderRequest) -> bool {
+        if self.loading {
+            return false;
+        }
+        let key = self.key_for(self.page, self.device_scale);
+        match request.target {
+            RenderTarget::Primary => request.key == key,
+            RenderTarget::Partner => self.spread_partner(self.page).is_some_and(|partner| {
+                request.key
+                    == RenderKey {
+                        page: partner,
+                        ..key
                     }
-                }
-                cx.notify();
+            }),
+        }
+    }
+
+    fn clear_second(&mut self) {
+        self.second_image = None;
+        self.second_rendered_key = None;
+        self.second_status = None;
+    }
+
+    /// Starts `request` at once or keeps it as the latest waiting request.
+    fn request_render(
+        &mut self,
+        request: RenderRequest,
+        document: &Arc<Document>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(started) = self.render_queue.request(request) {
+            self.start_render(started, Arc::clone(document), cx);
+        }
+    }
+
+    /// Spawns the render and its deadline. The deadline never stops hayro;
+    /// only [`PdfView::finish_render`] frees the render slot.
+    fn start_render(
+        &mut self,
+        request: RenderRequest,
+        document: Arc<Document>,
+        cx: &mut Context<Self>,
+    ) {
+        self.render_epoch = self.render_epoch.wrapping_add(1);
+        let epoch = self.render_epoch;
+        let page = request.key.page;
+        let scale = f32::from_bits(request.key.scale);
+        let theming = request.key.theming;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RENDER_DEADLINE).await;
+            this.update(cx, |view, cx| view.render_deadline(epoch, request, cx))
+                .ok();
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let image = cx
+                .background_spawn(async move {
+                    document
+                        .render_with(page, scale, theming)
+                        .and_then(|bitmap| bitmap_to_image(&bitmap).ok())
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                view.finish_render(epoch, request, image, cx);
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Shows the deadline error card; the slot stays busy until the render
+    /// really ends and returns a result.
+    fn render_deadline(&mut self, epoch: u64, request: RenderRequest, cx: &mut Context<Self>) {
+        if self.render_epoch != epoch || !self.render_queue.is_in_flight(&request) {
+            return;
+        }
+        if !self.request_is_current(request) {
+            return;
+        }
+        match request.target {
+            RenderTarget::Primary => {
+                self.image = None;
+                self.status = Some(RENDER_TIMEOUT.to_owned());
+            }
+            RenderTarget::Partner => {
+                self.second_image = None;
+                self.second_status = Some(RENDER_TIMEOUT.to_owned());
+            }
+        }
+        cx.notify();
+    }
+
+    /// Applies the real end of a render, which is the only place the slot is
+    /// freed, then starts the latest waiting request if there is one.
+    fn finish_render(
+        &mut self,
+        epoch: u64,
+        request: RenderRequest,
+        image: Option<Arc<RenderImage>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.render_epoch != epoch || !self.render_queue.is_in_flight(&request) {
+            return;
+        }
+        let next = self.render_queue.finish(&request);
+        if self.request_is_current(request) {
+            match request.target {
+                RenderTarget::Primary => {
+                    self.rendered_key = Some(request.key);
+                    self.image = image;
+                    self.status = if self.image.is_none() && self.error.is_none() {
+                        Some(RENDER_FAILED.to_owned())
+                    } else {
+                        None
+                    };
+                }
+                RenderTarget::Partner => {
+                    self.second_rendered_key = Some(request.key);
+                    self.second_image = image;
+                    self.second_status = self
+                        .second_image
+                        .is_none()
+                        .then(|| RENDER_FAILED.to_owned());
+                }
+            }
+        }
+        let mut started = false;
+        if let Some(next) = next {
+            if self.request_is_current(next)
+                && let Some(document) = self.document.clone()
+            {
+                self.start_render(next, document, cx);
+                started = true;
+            } else {
+                let _ = self.render_queue.finish(&next);
+            }
+        }
+        if !started {
+            self.ensure_render(self.device_scale, cx);
+        }
+        cx.notify();
     }
 
     /// The pages of the row that holds `page`.
@@ -1142,9 +1384,8 @@ impl PdfView {
             return;
         }
         self.spread = spread;
-        self.second_image = None;
-        self.second_rendered_key = None;
-        self.second_pending_key = None;
+        self.clear_second();
+        self.render_queue.clear_queued();
         cx.notify();
     }
 
@@ -1189,9 +1430,8 @@ impl PdfView {
         }
         self.zoom = zoom;
         self.rendered_key = None;
-        self.second_rendered_key = None;
-        self.second_pending_key = None;
-        self.second_image = None;
+        self.clear_second();
+        self.render_queue.clear_queued();
         cx.notify();
     }
 
@@ -1285,17 +1525,38 @@ impl PdfView {
         self.pages_open = !self.pages_open;
         if self.pages_open {
             self.load_thumbnails(cx);
+        } else {
+            self.thumbnail_pending = false;
+            if let Some(pass) = &self.thumbnail_pass {
+                pass.cancel();
+            }
         }
         cx.notify();
     }
 
+    /// Forgets rendered thumbnails and asks any running pass to stop at its
+    /// next page. The pass stays on the slot until it really returns.
+    fn reset_thumbnails(&mut self) {
+        self.thumbnails.clear();
+        self.thumbnail_generation = self.thumbnail_generation.wrapping_add(1);
+        self.thumbnail_pending = false;
+        if let Some(pass) = &self.thumbnail_pass {
+            pass.cancel();
+        }
+    }
+
     /// Renders every page's thumbnail on a background task.
     fn load_thumbnails(&mut self, cx: &mut Context<Self>) {
-        if !self.pages_open
-            || self.thumbnail_loading
-            || self.page_count == 0
-            || self.thumbnails.len() == self.page_count
-        {
+        if !self.pages_open || self.page_count == 0 || self.thumbnails.len() == self.page_count {
+            self.thumbnail_pending = false;
+            return;
+        }
+        if let Some(pass) = &self.thumbnail_pass {
+            if pass.generation == self.thumbnail_generation && !pass.is_cancelled() {
+                return;
+            }
+            pass.cancel();
+            self.thumbnail_pending = true;
             return;
         }
         let Some(document) = self.document.clone() else {
@@ -1303,31 +1564,41 @@ impl PdfView {
         };
         let sizes = self.sizes.clone();
         let theming = theming_for(&self.theme);
-        self.thumbnail_generation = self.thumbnail_generation.wrapping_add(1);
         let generation = self.thumbnail_generation;
-        self.thumbnail_loading = true;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.thumbnail_pass = Some(ThumbnailPass {
+            generation,
+            cancel: Arc::clone(&cancel),
+        });
+        self.thumbnail_pending = false;
         cx.spawn(async move |this, cx| {
+            let render_cancel = Arc::clone(&cancel);
             let thumbnails = cx
                 .background_spawn(async move {
-                    let mut thumbnails = Vec::new();
-                    for (page, size) in sizes.iter().enumerate() {
-                        let scale = (THUMBNAIL_WIDTH / size.width.max(1.0)).clamp(0.05, 1.0);
-                        let Some(bitmap) = document.render_with(page, scale, theming) else {
-                            continue;
-                        };
-                        if let Ok(image) = bitmap_to_image(&bitmap) {
-                            thumbnails.push((page, image));
-                        }
-                    }
-                    thumbnails
+                    render_thumbnail_pages(
+                        &sizes,
+                        THUMBNAIL_WIDTH,
+                        &render_cancel,
+                        |page, scale| {
+                            let bitmap = document.render_with(page, scale, theming)?;
+                            bitmap_to_image(&bitmap).ok()
+                        },
+                    )
                 })
                 .await;
             this.update(cx, |view, cx| {
-                view.thumbnail_loading = false;
-                if view.thumbnail_generation != generation || !view.pages_open {
-                    return;
+                view.thumbnail_pass = None;
+                if !cancel.load(Ordering::Relaxed)
+                    && view.thumbnail_generation == generation
+                    && view.pages_open
+                {
+                    view.thumbnails = thumbnails.into_iter().collect();
                 }
-                view.thumbnails = thumbnails.into_iter().collect();
+                let restart = view.thumbnail_pending && view.pages_open;
+                view.thumbnail_pending = false;
+                if restart {
+                    view.load_thumbnails(cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -1920,6 +2191,10 @@ impl PdfView {
                     .map_or((0.0, 0.0), |size| (size.width, size.height));
                 let second = self.second_image.as_ref().map_or_else(
                     || {
+                        let message = self
+                            .second_status
+                            .clone()
+                            .unwrap_or_else(|| "Rendering page…".to_owned());
                         div()
                             .w(px(partner_width * self.zoom))
                             .h(px(partner_height * self.zoom))
@@ -1930,7 +2205,7 @@ impl PdfView {
                             .bg(theme.panel_alt)
                             .text_size(px(FONT_UI_SMALLER))
                             .text_color(theme.muted)
-                            .child("Rendering page…")
+                            .child(SharedString::from(message))
                             .into_any_element()
                     },
                     |image| {
@@ -2140,6 +2415,8 @@ pub struct PdfEmbedView {
     size: Option<PageSize>,
     error: Option<String>,
     generation: u64,
+    render_queue: RenderQueue<u64>,
+    render_epoch: u64,
 }
 
 impl std::fmt::Debug for PdfEmbedView {
@@ -2172,6 +2449,8 @@ impl PdfEmbedView {
             size: None,
             error: None,
             generation: 0,
+            render_queue: RenderQueue::new(),
+            render_epoch: 0,
         };
         view.reload(cx);
         view
@@ -2189,28 +2468,65 @@ impl PdfEmbedView {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
+        self.error = None;
+        let request = self.generation;
+        if let Some(started) = self.render_queue.request(request) {
+            self.start_render(started, cx);
+        }
+        cx.notify();
+    }
+
+    /// Spawns the embed render and its deadline. Only the real end returns
+    /// the slot, because the deadline cannot stop hayro.
+    fn start_render(&mut self, request: u64, cx: &mut Context<Self>) {
+        self.render_epoch = self.render_epoch.wrapping_add(1);
+        let epoch = self.render_epoch;
         let path = self.path.clone();
         let page = self.page;
         let theming = theming_for(&self.theme);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RENDER_DEADLINE).await;
+            this.update(cx, |view, cx| {
+                if view.render_epoch == epoch
+                    && view.render_queue.is_in_flight(&request)
+                    && view.generation == request
+                {
+                    view.image = None;
+                    view.error = Some("This PDF page took too long to render".to_owned());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_spawn(async move { load_embed(EmbedSource::File(path), page, theming) })
                 .await;
             this.update(cx, |view, cx| {
-                if view.generation != generation {
+                if view.render_epoch != epoch || !view.render_queue.is_in_flight(&request) {
                     return;
                 }
-                match loaded {
-                    Ok(loaded) => {
-                        let rendered = loaded.image.is_some();
-                        view.page = loaded.page;
-                        view.size = loaded.size;
-                        view.image = loaded.image;
-                        view.error =
-                            (!rendered).then_some("This PDF page could not be rendered".to_owned());
+                let next = view.render_queue.finish(&request);
+                if view.generation == request {
+                    match loaded {
+                        Ok(loaded) => {
+                            let rendered = loaded.image.is_some();
+                            view.page = loaded.page;
+                            view.size = loaded.size;
+                            view.image = loaded.image;
+                            view.error = (!rendered)
+                                .then_some("This PDF page could not be rendered".to_owned());
+                        }
+                        Err(message) => view.error = Some(message),
                     }
-                    Err(message) => view.error = Some(message),
+                }
+                if let Some(next) = next {
+                    if view.generation == next {
+                        view.start_render(next, cx);
+                    } else {
+                        let _ = view.render_queue.finish(&next);
+                    }
                 }
                 cx.notify();
             })
@@ -2295,15 +2611,13 @@ struct Loaded {
     outline: Vec<OutlineItem>,
     title: Option<String>,
     page: usize,
-    image: Option<Arc<RenderImage>>,
-    scale: f32,
 }
 
 /// Why a viewer could not load a PDF.
 enum LoadFailure {
     /// The file needs a user password.
     Encrypted,
-    /// Any other read, parse, or render error.
+    /// Any other read or parse error.
     Message(String),
 }
 
@@ -2313,13 +2627,7 @@ struct LoadedEmbed {
     image: Option<Arc<RenderImage>>,
 }
 
-fn load_document(
-    path: PathBuf,
-    page: usize,
-    scale: f32,
-    theming: Option<Theming>,
-    password: String,
-) -> Result<Loaded, LoadFailure> {
+fn load_document(path: PathBuf, page: usize, password: String) -> Result<Loaded, LoadFailure> {
     let bytes = std::fs::read(&path).map_err(|error| {
         LoadFailure::Message(format!("could not read {}: {error}", path.display()))
     })?;
@@ -2329,17 +2637,12 @@ fn load_document(
     })?;
     let sizes = document.sizes();
     let page = page.min(sizes.len().saturating_sub(1));
-    let image = document
-        .render_with(page, scale, theming)
-        .and_then(|bitmap| bitmap_to_image(&bitmap).ok());
     Ok(Loaded {
         sizes,
         outline: document.outline(),
         title: document.title(),
         document: Arc::new(document),
         page,
-        image,
-        scale,
     })
 }
 
@@ -2628,6 +2931,7 @@ mod tests {
             image: None,
             error: None,
             loading: false,
+            attempt: 0,
         };
         let start = Instant::now();
         let later = start + Duration::from_mins(1);
@@ -2738,14 +3042,67 @@ mod tests {
     fn a_locked_pdf_reports_encryption_until_the_password_opens_it() {
         let fixture = locked_fixture();
         assert!(matches!(
-            load_document(fixture.clone(), 0, 1.0, None, String::new()),
+            load_document(fixture.clone(), 0, String::new()),
             Err(LoadFailure::Encrypted)
         ));
         assert!(matches!(
-            load_document(fixture.clone(), 0, 1.0, None, "wrong".to_owned()),
+            load_document(fixture.clone(), 0, "wrong".to_owned()),
             Err(LoadFailure::Encrypted)
         ));
-        assert!(load_document(fixture, 0, 1.0, None, "secret".to_owned()).is_ok());
+        assert!(load_document(fixture, 0, "secret".to_owned()).is_ok());
+    }
+
+    #[test]
+    fn embed_deadline_keeps_the_slot_and_a_late_result_replaces_the_error() {
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        let mut cache = HashMap::new();
+        let start = Instant::now();
+        let attempt =
+            super::begin_embed(&mut cache, "k".to_owned(), 0, start).expect("first load starts");
+        assert_eq!(
+            super::begin_embed(&mut cache, "k".to_owned(), 0, start),
+            None,
+            "a second request does not start another render"
+        );
+        assert!(super::timeout_embed(&mut cache, "k", attempt));
+        {
+            let entry = cache.get("k").expect("entry");
+            assert!(entry.loading, "the slot stays busy after the deadline");
+            assert_eq!(entry.error.as_deref(), Some(super::EMBED_RENDER_TIMEOUT));
+        }
+        assert!(
+            !super::timeout_embed(&mut cache, "k", attempt),
+            "the deadline only shows one error"
+        );
+        assert!(!super::finish_embed(
+            &mut cache,
+            "k",
+            attempt + 1,
+            Err("stale".to_owned())
+        ));
+        let image = Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::new(1, 1),
+        )]));
+        assert!(super::finish_embed(
+            &mut cache,
+            "k",
+            attempt,
+            Ok(super::LoadedEmbed {
+                page: 0,
+                size: None,
+                image: Some(image),
+            })
+        ));
+        let entry = cache.get("k").expect("entry");
+        assert!(!entry.loading);
+        assert!(
+            entry.error.is_none(),
+            "a late success clears the deadline card"
+        );
+        assert!(entry.image.is_some());
     }
 
     #[gpui::test]
@@ -3109,6 +3466,89 @@ mod tests {
             ));
             assert_eq!(view.selected_text(), None);
             assert_eq!(view.selected_link(), None);
+        });
+    }
+
+    #[gpui::test]
+    fn a_timed_out_render_shows_an_error_and_frees_the_slot_only_when_it_ends(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+
+        let fixture = pages_fixture();
+        let root = fixture.parent().expect("fixtures folder").to_path_buf();
+        let view = cx.new(|cx| PdfView::new(cx, fixture, root));
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.set_zoom(2.0, cx);
+            view.ensure_render(1.0, cx);
+        });
+        let (epoch, request) = view.read_with(cx, |view, _| {
+            let request = *view.render_queue.in_flight().expect("a render started");
+            (view.render_epoch, request)
+        });
+        view.update(cx, |view, cx| view.render_deadline(epoch, request, cx));
+        view.read_with(cx, |view, _| {
+            assert!(view.image.is_none());
+            assert_eq!(view.status.as_deref(), Some(super::RENDER_TIMEOUT));
+            assert!(
+                view.render_queue.is_in_flight(&request),
+                "the deadline keeps the slot busy"
+            );
+        });
+
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(
+                view.image.is_some(),
+                "the late render clears the deadline card"
+            );
+            assert!(view.status.is_none());
+            assert!(view.render_queue.in_flight().is_none());
+            assert_eq!(
+                view.rendered_key.map(|key| key.scale),
+                Some(2.0f32.to_bits())
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn rapid_zoom_keeps_one_render_and_only_the_latest_request(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let fixture = pages_fixture();
+        let root = fixture.parent().expect("fixtures folder").to_path_buf();
+        let view = cx.new(|cx| PdfView::new(cx, fixture, root));
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.set_zoom(2.0, cx);
+            view.ensure_render(1.0, cx);
+            view.set_zoom(3.0, cx);
+            view.ensure_render(1.0, cx);
+            view.set_zoom(4.0, cx);
+            view.ensure_render(1.0, cx);
+        });
+        view.read_with(cx, |view, _| {
+            let in_flight = view.render_queue.in_flight().expect("a render started");
+            assert_eq!(in_flight.key.page, 0);
+            assert_eq!(in_flight.key.scale, 2.0f32.to_bits());
+            assert_eq!(
+                view.render_queue.queued().map(|queued| queued.key.scale),
+                Some(4.0f32.to_bits()),
+                "the newest zoom replaces the middle request"
+            );
+            assert_eq!(view.render_epoch, 1);
+        });
+
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(view.image.is_some());
+            assert_eq!(
+                view.rendered_key.map(|key| key.scale),
+                Some(4.0f32.to_bits())
+            );
+            assert!(view.render_queue.in_flight().is_none());
+            assert!(view.render_queue.queued().is_none());
         });
     }
 }

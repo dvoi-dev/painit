@@ -97,6 +97,45 @@ pub(crate) fn image_areas(
     device.areas
 }
 
+/// Pixels whose centre falls inside any image box, indexed row-major. Marking
+/// the boxes costs `O(pixels + image area)` instead of testing every image
+/// box at every pixel.
+pub(crate) fn image_mask(width: u32, height: u32, images: &[[f32; 4]]) -> Vec<bool> {
+    let total = (width as usize) * (height as usize);
+    let mut mask = vec![false; total];
+    if total == 0 {
+        return mask;
+    }
+    for area in images {
+        if area.iter().any(|value| value.is_nan()) {
+            continue;
+        }
+        let columns = pixel_span(area[0], area[2], width);
+        let rows = pixel_span(area[1], area[3], height);
+        let (Some(columns), Some(rows)) = (columns, rows) else {
+            continue;
+        };
+        let width = width as usize;
+        for row in rows {
+            let start = row as usize * width + columns.start as usize;
+            let end = start + (columns.end - columns.start) as usize;
+            mask[start..end].fill(true);
+        }
+    }
+    mask
+}
+
+/// The pixel indices whose centres (`index + 0.5`) lie in `[start, end]`.
+fn pixel_span(start: f32, end: f32, len: u32) -> Option<std::ops::Range<u32>> {
+    if start.is_nan() || end.is_nan() {
+        return None;
+    }
+    let len = len as f32;
+    let first = (start - 0.5).ceil().clamp(0.0, len) as u32;
+    let last = ((end - 0.5).floor() + 1.0).clamp(0.0, len) as u32;
+    (first < last).then_some(first..last)
+}
+
 /// A page rendered over transparency, recoloured and laid on the ground.
 pub(crate) fn recolour(
     pixmap: &Pixmap,
@@ -107,6 +146,7 @@ pub(crate) fn recolour(
 ) -> Bitmap {
     let bg = theming.background.map(u32::from);
     let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    let mask = image_mask(width, height, images);
     for (ix, pixel) in pixmap.data().iter().enumerate() {
         let a = u32::from(pixel.a);
         if a == 0 {
@@ -115,13 +155,7 @@ pub(crate) fn recolour(
         }
         let straight =
             [pixel.r, pixel.g, pixel.b].map(|c| ((u32::from(c) * 255 + a / 2) / a).min(255) as u8);
-        let (x, y) = (
-            (ix as u32 % width) as f32 + 0.5,
-            (ix as u32 / width) as f32 + 0.5,
-        );
-        let in_image = images
-            .iter()
-            .any(|b| x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]);
+        let in_image = mask.get(ix).copied().unwrap_or(false);
         let colour = if in_image {
             straight
         } else {
@@ -144,7 +178,10 @@ pub(crate) fn recolour(
 
 #[cfg(test)]
 mod tests {
-    use super::invert_lightness;
+    use super::{image_mask, invert_lightness, recolour};
+    use crate::pdf::Theming;
+    use hayro::vello_cpu::Pixmap;
+    use hayro::vello_cpu::color::PremulRgba8;
 
     #[test]
     fn lightness_turns_over_as_observed() {
@@ -154,5 +191,67 @@ mod tests {
         assert_eq!(invert_lightness([255, 0, 0]), [255, 0, 0]);
         assert_eq!(invert_lightness([0, 0, 255]), [0, 0, 255]);
         assert_eq!(invert_lightness([0, 128, 0]), [127, 255, 127]);
+    }
+
+    #[test]
+    fn image_mask_marks_pixel_centres_inside_boxes() {
+        let mask = image_mask(6, 4, &[[0.5, 0.5, 2.5, 1.5]]);
+        for y in 0..4 {
+            for x in 0..6 {
+                let inside = (0..=2).contains(&x) && (0..=1).contains(&y);
+                assert_eq!(mask[y * 6 + x], inside, "pixel ({x}, {y})");
+            }
+        }
+
+        assert!(
+            image_mask(6, 4, &[[f32::NAN, 0.0, 2.0, 1.0]])
+                .iter()
+                .all(|bit| !bit)
+        );
+        assert!(
+            image_mask(6, 4, &[[-10.0, -10.0, -1.0, -1.0]])
+                .iter()
+                .all(|bit| !bit)
+        );
+        assert!(
+            image_mask(
+                6,
+                4,
+                &[[
+                    f32::NEG_INFINITY,
+                    f32::NEG_INFINITY,
+                    f32::INFINITY,
+                    f32::INFINITY
+                ]]
+            )
+            .iter()
+            .all(|bit| *bit)
+        );
+    }
+
+    #[test]
+    fn recolour_leaves_image_pixels_and_inverts_the_rest() {
+        let mut pixmap = Pixmap::new(4, 1);
+        for pixel in pixmap.data_mut() {
+            *pixel = PremulRgba8 {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 255,
+            };
+        }
+        let bitmap = recolour(
+            &pixmap,
+            4,
+            1,
+            Theming {
+                background: [0, 0, 0],
+            },
+            &[[1.0, 0.0, 2.5, 1.0]],
+        );
+        assert_eq!(&bitmap.rgba[0..4], &[0, 0, 0, 255]);
+        assert_eq!(&bitmap.rgba[4..8], &[255, 255, 255, 255]);
+        assert_eq!(&bitmap.rgba[8..12], &[255, 255, 255, 255]);
+        assert_eq!(&bitmap.rgba[12..16], &[0, 0, 0, 255]);
     }
 }
