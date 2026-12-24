@@ -62,7 +62,7 @@ use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Span};
 
-use crate::bases::eval::{EvalResult, Evaluator};
+use crate::bases::eval::{EvalError, EvalResult, Evaluator};
 use crate::bases::expr::Expr;
 use crate::bases::value::{DateValue, DurationValue, Value, js_number};
 
@@ -110,6 +110,9 @@ pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) 
             let pattern = want_string(name, "format", &arg)?;
             if args.len() > 1 {
                 return Err(too_many(name));
+            }
+            if pattern.len() > MAX_FORMAT_BYTES {
+                return Err(EvalError::new("The format pattern is too long"));
             }
             Ok(Value::Str(format_moment(date, &pattern)))
         }
@@ -697,6 +700,9 @@ const TOKENS: [&str; 51] = [
     "S", "A", "a", "X", "x", "Z",
 ];
 
+/// The longest pattern `format()` accepts.
+const MAX_FORMAT_BYTES: usize = 4096;
+
 /// `format(format: String)` — "Returns the date formatted as specified by a
 /// Moment.js format string."
 ///
@@ -714,14 +720,17 @@ pub fn format_moment(date: &DateValue, pattern: &str) -> String {
     let chars: Vec<char> = pattern.chars().collect();
     let mut out = String::with_capacity(pattern.len() + 8);
     let mut i = 0;
+    // Once one search for `]` has failed, no later one can succeed.
+    let mut may_close = true;
     while i < chars.len() {
-        if chars[i] == '[' {
+        if chars[i] == '[' && may_close {
             // An escape runs to the next `]`; an unclosed one is literal text.
             if let Some(end) = chars[i + 1..].iter().position(|c| *c == ']') {
                 out.extend(&chars[i + 1..i + 1 + end]);
                 i += end + 2;
                 continue;
             }
+            may_close = false;
         }
         let rest = &chars[i..];
         let token = TOKENS
