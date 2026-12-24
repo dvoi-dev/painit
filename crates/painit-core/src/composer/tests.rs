@@ -3,7 +3,7 @@
     reason = "tests use fixed fixtures and compare exact probe bytes"
 )]
 
-use super::properties::Value;
+use super::properties::{Value, note_properties};
 use super::*;
 use crate::index::VaultIndex;
 use crate::markdown::Document;
@@ -485,5 +485,32 @@ fn a_list_clash_takes_the_union_and_a_scalar_clash_the_source() {
             .get("tags")
             .map(|property| property.value.clone()),
         Some(Value::List(vec!["a".into()]))
+    );
+}
+
+#[test]
+fn a_target_ending_at_its_closing_fence_keeps_it_on_its_own_line() {
+    for (source, place) in [
+        ("Body", Placement::Append),
+        ("Body", Placement::Prepend),
+        ("---\nb: 2\n---\nBody", Placement::Append),
+        ("---\nb: 2\n---\nBody", Placement::Prepend),
+    ] {
+        let merged = merge_notes("---\na: 1\n---", source, place, &identity);
+        assert!(merged.ends_with("---\nBody"), "{merged:?}");
+        assert!(note_properties(&merged).is_some_and(|props| props.get("a").is_some()));
+    }
+    let crlf = merge_notes("---\r\na: 1\r\n---", "Body", Placement::Append, &identity);
+    assert_eq!(crlf, "---\r\na: 1\r\n---\r\nBody");
+}
+
+#[test]
+fn merged_numbers_keep_their_written_text() {
+    let source = "---\nversion: 1.10\nid: 12345678901234567890\nbig: 12345678901234567891\n---\n";
+    let target = "---\nversion: 2\nbig: 12345678901234567890\n---\n";
+    let merged = merge_notes(target, source, Placement::Append, &identity);
+    assert_eq!(
+        merged,
+        "---\nversion: 1.10\nbig: 12345678901234567891\nid: 12345678901234567890\n---\n"
     );
 }

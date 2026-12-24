@@ -30,7 +30,7 @@ use crate::suggest::links::basename;
 use crate::suggest::{Kind, Options as LinkOptions, file_link};
 use crate::templates::{Stamp, format};
 
-use properties::{Change, Properties, Value, apply, note_properties, plan};
+use properties::{Change, Properties, Property, Value, apply, note_properties, plan};
 
 // ------------------------------------------------------------------ strings
 
@@ -172,26 +172,66 @@ fn items(value: &Value) -> Vec<String> {
     }
 }
 
+/// Returns the text written after `entry`'s key on its own line.
+fn written_scalar(text: &str, entry: &Property) -> Option<String> {
+    let rest = text.get(entry.key_span.end..entry.span.end)?;
+    let value = rest.strip_prefix(':')?.trim();
+    let value = value.split(" #").next().unwrap_or(value).trim_end();
+    (!value.is_empty() && !value.contains('\n')).then(|| value.to_owned())
+}
+
+/// Returns the items of a clashing entry, a number as it was written.
+fn entry_items(text: &str, entry: &Property) -> Vec<String> {
+    match (&entry.value, written_scalar(text, entry)) {
+        (Value::Number(_), Some(written)) => vec![written],
+        (value, _) => items(value),
+    }
+}
+
 /// Returns `target`, a whole note, with `source`'s frontmatter merged into its
 /// own.
+///
+/// A value taken from the source is copied as written: rendering it again from
+/// its parsed form would turn `1.10` into `1.1` and round a long id.
 #[must_use]
-fn merge_blocks(target: &str, target_props: &Properties, source_props: &Properties) -> String {
+fn merge_blocks(
+    target: &str,
+    target_props: &Properties,
+    source: &str,
+    source_props: &Properties,
+) -> String {
     let mut changes = Vec::new();
     for entry in &source_props.entries {
-        let value = match target_props.get(&entry.key) {
+        let existing = target_props.get(&entry.key);
+        let value = match existing {
             Some(existing)
                 if matches!(existing.value, Value::List(_))
                     || matches!(entry.value, Value::List(_)) =>
             {
-                let mut union = items(&existing.value);
-                for item in items(&entry.value) {
+                let mut union = entry_items(target, existing);
+                for item in entry_items(source, entry) {
                     if !union.contains(&item) {
                         union.push(item);
                     }
                 }
                 Value::List(union)
             }
-            _ => entry.value.clone(),
+            // Numbers that differ only past `f64` precision compare equal, so
+            // they are always copied; `plan` drops an edit that changes nothing.
+            Some(existing)
+                if existing.value == entry.value && !matches!(entry.value, Value::Number(_)) =>
+            {
+                continue;
+            }
+            _ => source.get(entry.span.clone()).map_or_else(
+                || entry.value.clone(),
+                |raw| {
+                    Value::Other(
+                        raw.replace("\r\n", "\n")
+                            .replace('\n', &target_props.newline),
+                    )
+                },
+            ),
         };
         changes.push(Change::Set {
             key: entry.key.clone(),
@@ -220,7 +260,7 @@ pub fn merge_notes(
     let source_body = wrap(source_body);
     let (head, target_body) = match (&target_props, &source_props) {
         (Some(target_props), Some(source_props)) => {
-            let merged = merge_blocks(target, target_props, source_props);
+            let merged = merge_blocks(target, target_props, source, source_props);
             let end = note_properties(&merged).map_or(0, |properties| properties.block.end);
             (
                 merged.get(..end).unwrap_or_default().to_owned(),
@@ -259,6 +299,15 @@ pub fn merge_notes(
         Placement::Append => joint(&target_body, &source_body),
         Placement::Prepend => joint(&source_body, &target_body),
     };
+    // A closing fence at the very end of the target has no newline to keep the
+    // body off its line.
+    let newline = target_props
+        .as_ref()
+        .or(source_props.as_ref())
+        .map_or("\n", |properties| properties.newline.as_str());
+    if !head.is_empty() && !head.ends_with('\n') && !body.is_empty() {
+        return format!("{head}{newline}{body}");
+    }
     head + &body
 }
 
