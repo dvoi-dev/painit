@@ -215,6 +215,7 @@ impl WorkspaceView {
             Overlay::ConfirmLinkEdit(edit) => self.render_confirm_link_edit(edit, cx),
             Overlay::Recovery => self.render_recovery(cx),
             Overlay::Git => self.render_git(cx),
+            Overlay::Workspaces => self.render_workspaces(cx),
             Overlay::Help => self.render_help(cx),
             Overlay::Diagnostics => self.render_diagnostics(cx),
             Overlay::EncryptedFiles => self.render_encrypted_files(cx),
@@ -417,7 +418,7 @@ impl WorkspaceView {
             }
             list = list.child(row);
         }
-        let preview = div()
+        let mut preview = div()
             .id("recovery-preview")
             .flex()
             .flex_col()
@@ -432,8 +433,80 @@ impl WorkspaceView {
             .overflow_y_scroll()
             .font_family(crate::fonts::mono())
             .text_size(px(FONT_UI_SMALLER))
-            .text_color(theme.foreground)
-            .child(self.recovery_preview.clone());
+            .text_color(theme.foreground);
+        if let Some(diff) = &self.recovery_diff {
+            if diff.hunks.is_empty() {
+                preview = preview.child(
+                    div()
+                        .text_color(theme.muted)
+                        .child("No changes from the current file"),
+                );
+            } else {
+                for hunk in &diff.hunks {
+                    preview = preview.child(
+                        div()
+                            .px(px(4.0))
+                            .py(px(2.0))
+                            .bg(theme.surface_highest)
+                            .text_color(theme.primary)
+                            .child(hunk.header()),
+                    );
+                    for line in &hunk.lines {
+                        let (background, foreground, marker) = match line.kind {
+                            painit_core::git::DiffLineKind::Added => (
+                                theme.success.opacity(0.12),
+                                theme.success,
+                                line.kind.marker(),
+                            ),
+                            painit_core::git::DiffLineKind::Removed => {
+                                (theme.danger.opacity(0.12), theme.danger, line.kind.marker())
+                            }
+                            painit_core::git::DiffLineKind::Context => {
+                                (theme.surface_lowest, theme.muted, line.kind.marker())
+                            }
+                        };
+                        preview = preview.child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_row()
+                                .bg(background)
+                                .text_color(foreground)
+                                .child(
+                                    div()
+                                        .w(px(34.0))
+                                        .flex_shrink_0()
+                                        .pr(px(6.0))
+                                        .text_right()
+                                        .text_color(theme.outline)
+                                        .child(
+                                            line.old_line.map_or_else(String::new, |number| {
+                                                number.to_string()
+                                            }),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(34.0))
+                                        .flex_shrink_0()
+                                        .pr(px(6.0))
+                                        .text_right()
+                                        .text_color(theme.outline)
+                                        .child(
+                                            line.new_line.map_or_else(String::new, |number| {
+                                                number.to_string()
+                                            }),
+                                        ),
+                                )
+                                .child(div().w(px(12.0)).flex_shrink_0().child(marker.to_string()))
+                                .child(line.text.clone()),
+                        );
+                    }
+                }
+            }
+        } else {
+            preview = preview.child(self.recovery_preview.clone());
+        }
         self.style_modal_card(div().id("recovery-card"), 860.0)
             .gap(px(10.0))
             .h(px(560.0))
@@ -500,22 +573,191 @@ impl WorkspaceView {
                 div()
                     .flex()
                     .flex_row()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .pt(px(10.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
+                    .child(self.styled_button(
+                        "recovery-clear",
+                        "Clear all history",
+                        ButtonTone::Danger,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.clear_recovery_history(cx);
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(8.0))
+                            .child(self.styled_button(
+                                "recovery-delete",
+                                "Delete snapshot",
+                                ButtonTone::Danger,
+                                cx.listener(|this, _event, _window, cx| this.delete_recovery(cx)),
+                            ))
+                            .child(self.styled_button(
+                                "recovery-restore",
+                                "Restore",
+                                ButtonTone::Primary,
+                                cx.listener(|this, _event, _window, cx| this.restore_recovery(cx)),
+                            )),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_workspaces(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let saved = self
+            .session
+            .vault_settings()
+            .and_then(|settings| settings.workspaces.clone())
+            .unwrap_or_default();
+        let active = saved.active.clone();
+        let names: Vec<String> = saved.workspaces.keys().cloned().collect();
+        let mut list = div()
+            .id("workspaces-list")
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .max_h(px(360.0))
+            .overflow_y_scroll();
+        if names.is_empty() {
+            list = list.child(
+                div()
+                    .py(px(14.0))
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child("No saved workspace layouts yet. Save the current layout to keep its tabs and splits."),
+            );
+        }
+        for name in names {
+            let is_active = active.as_deref() == Some(name.as_str());
+            let load_name = name.clone();
+            let delete_name = name.clone();
+            let mut title = div()
+                .min_w(px(0.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .text_size(px(FONT_UI_SMALL))
+                .font_weight(if is_active {
+                    gpui::FontWeight::SEMIBOLD
+                } else {
+                    gpui::FontWeight::NORMAL
+                })
+                .text_color(if is_active {
+                    theme.primary
+                } else {
+                    theme.foreground
+                })
+                .child(name.clone());
+            if is_active {
+                title = title.child(
+                    div()
+                        .px(px(6.0))
+                        .py(px(1.0))
+                        .rounded(px(RADIUS_S))
+                        .bg(theme.secondary_container)
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.muted)
+                        .child("active"),
+                );
+            }
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("workspace-row-{name}")))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(RADIUS_S))
+                    .bg(if is_active {
+                        theme.secondary_container
+                    } else {
+                        theme.surface_lowest
+                    })
+                    .border_1()
+                    .border_color(if is_active {
+                        theme.border_focus
+                    } else {
+                        theme.border
+                    })
+                    .child(title)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .child(self.styled_button(
+                                SharedString::from(format!("workspace-load-{name}")),
+                                "Load",
+                                ButtonTone::Secondary,
+                                cx.listener(move |this, _event, _window, cx| {
+                                    this.load_workspace_named(&load_name, cx);
+                                }),
+                            ))
+                            .child(self.styled_button(
+                                SharedString::from(format!("workspace-delete-{name}")),
+                                "Delete",
+                                ButtonTone::Danger,
+                                cx.listener(move |this, _event, _window, cx| {
+                                    this.delete_workspace_named(&delete_name, cx);
+                                }),
+                            )),
+                    ),
+            );
+        }
+        self.style_modal_card(div().id("workspaces-card"), 560.0)
+            .gap(px(12.0))
+            .p(px(20.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child("Workspace layouts"),
+                    )
+                    .child(self.styled_button(
+                        "workspaces-close",
+                        "Close",
+                        ButtonTone::Secondary,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.overlay = Overlay::None;
+                            this.pending_focus = Some(this.note_focus_target());
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
                     .justify_end()
                     .gap(px(8.0))
                     .pt(px(10.0))
                     .border_t_1()
                     .border_color(theme.divider)
                     .child(self.styled_button(
-                        "recovery-delete",
-                        "Delete snapshot",
-                        ButtonTone::Danger,
-                        cx.listener(|this, _event, _window, cx| this.delete_recovery(cx)),
-                    ))
-                    .child(self.styled_button(
-                        "recovery-restore",
-                        "Restore",
+                        "workspaces-save",
+                        "Save current layout…",
                         ButtonTone::Primary,
-                        cx.listener(|this, _event, _window, cx| this.restore_recovery(cx)),
+                        cx.listener(|this, _event, _window, cx| {
+                            this.open_dialog(DialogMode::SaveWorkspace, cx);
+                        }),
                     )),
             )
             .into_any_element()

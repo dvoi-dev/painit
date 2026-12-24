@@ -7,9 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- File recovery snapshots canvases, shows each snapshot as a line diff against the current file, and adds **Clear all history** ([File recovery](docs/user/file-recovery.md)).
+- `userIgnoreFilters` accepts `/regex/` rules matched against vault-relative paths ([Getting started](docs/user/getting-started.md#the-painit-folder)).
+- Named workspace layouts save tabs, splits, stacked tabs, and pinned tabs in `.painit/workspaces.json` with a manager modal and the `workspaces:*` commands ([Workspace windows](docs/user/windows.md#saved-workspace-layouts)).
+- **Export to PDF** (`workspace:export-pdf`) writes a paginated PDF beside the active note and honors `pdfExportSettings`; close-others and tab-group commands, `graph:animate`, and `graph:open-local` are wired in the palette.
+- Reading view plays audio embeds in a player card, and the Audio recorder core plugin saves recordings as WAV attachments in the active note.
+- Appearance applies `showRibbon` and `showViewHeader`, and hidden ribbon items from `workspace.json` are respected.
+
 ### Changed
 
 - license: switch the project from Apache-2.0 to MIT
+
+### Removed
+
+- Removed the test-only sandbox vault from the Help menu and command catalog.
 
 ## [0.16.2] - 2026-12-23
 

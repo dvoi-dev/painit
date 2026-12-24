@@ -70,6 +70,17 @@ pub struct RecoverySnapshot {
     pub size: usize,
 }
 
+/// Where one audio file currently plays, and how far along it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioPlaybackStatus {
+    /// Absolute path of the playing file.
+    pub path: PathBuf,
+    /// Time since playback started, capped at the file's duration when known.
+    pub elapsed: Duration,
+    /// Length of the file when the container header states it.
+    pub duration: Option<Duration>,
+}
+
 /// What a check for a newer painit release found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppUpdateInfo {
@@ -830,6 +841,74 @@ pub trait UiBackend: Send + Sync + 'static {
         _id: &str,
     ) -> Result<(), BackendError> {
         Ok(())
+    }
+
+    /// Deletes the local history of every file in the vault.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the history cannot be cleared.
+    fn clear_recovery_history(&self, _root: &Path) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    /// Starts playing the audio file at `path`, stopping any earlier playback.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when no audio player is available or the
+    /// player cannot start.
+    fn play_audio(&self, _path: &Path) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported {
+            feature: "audio playback",
+        })
+    }
+
+    /// Stops the current audio playback, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the player cannot be stopped.
+    fn stop_audio(&self) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    /// Returns the playing file and elapsed position, or `None` when stopped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the player cannot be polled.
+    fn audio_playback(&self) -> Result<Option<AudioPlaybackStatus>, BackendError> {
+        Ok(None)
+    }
+
+    /// Starts recording audio into a temporary file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when no recording tool is available or it
+    /// cannot start.
+    fn start_audio_recording(&self) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported {
+            feature: "audio recording",
+        })
+    }
+
+    /// Stops the recording and returns the captured WAV bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when no recording is in progress or the
+    /// recording cannot be read.
+    fn stop_audio_recording(&self) -> Result<Vec<u8>, BackendError> {
+        Err(BackendError::Unsupported {
+            feature: "audio recording",
+        })
+    }
+
+    /// Returns whether an audio recording is in progress.
+    fn audio_recording(&self) -> bool {
+        false
     }
 
     /// Creates a folder inside the open vault.

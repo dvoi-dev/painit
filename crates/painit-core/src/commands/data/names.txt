@@ -72,7 +72,6 @@ app:migrate-frontmatter	Format converter: Frontmatter migration
 app:show-debug-info	Show debug info
 app:increase-font-size	Increase font size
 app:decrease-font-size	Decrease font size
-app:open-sandbox-vault	Open sandbox vault
 app:open-file	Open file from outside the vault...
 window:toggle-always-on-top	Toggle window always on top
 window:zoom-in	Zoom in

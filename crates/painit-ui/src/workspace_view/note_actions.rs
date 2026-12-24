@@ -1,6 +1,6 @@
 use super::autosave::SaveTrigger;
 use super::{
-    AppToggle, ClosedTabKind, ConflictKind, ConflictNotice, ConflictResolution, Context,
+    App, AppToggle, ClosedTabKind, ConflictKind, ConflictNotice, ConflictResolution, Context,
     EditorSyncMode, FocusTarget, NoteId, NotePath, OpenTarget, Overlay, PaneId, SaveMode,
     SaveOutcome, Tab, TabId, TextArea, UnsavedAction, ViewMode, WorkspaceView, is_graph_view_note,
     remap_folder_entry, remap_folder_note_id, remap_note_map, with_toggled_task,
@@ -223,6 +223,9 @@ impl WorkspaceView {
             self.base_embeds
                 .borrow_mut()
                 .retain(|(owner, _), _| owner != note);
+            self.audio_players
+                .borrow_mut()
+                .retain(|(owner, _), _| owner != note);
             self.pdf_views.remove(note);
             self.external_subscriptions.remove(note);
             self.dirty_externals.remove(note);
@@ -240,6 +243,232 @@ impl WorkspaceView {
             }
         }
         self.sync_file_selection();
+    }
+
+    pub(super) fn close_other_tabs(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(active) = self.session.workspace().focused_tab().map(Tab::id) else {
+            self.status = "No tab is focused".to_owned();
+            cx.notify();
+            return;
+        };
+        let tabs: Vec<TabId> = self
+            .session
+            .workspace()
+            .tabs()
+            .map(Tab::id)
+            .filter(|tab| *tab != active)
+            .collect();
+        self.request_close_tabs(tabs, None, cx);
+    }
+
+    pub(super) fn close_other_tabs_in_group(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(pane) = self.session.workspace().focused_pane() else {
+            return;
+        };
+        let active = pane.active_tab().map(Tab::id);
+        let tabs: Vec<TabId> = pane
+            .tabs()
+            .iter()
+            .map(Tab::id)
+            .filter(|tab| Some(*tab) != active)
+            .collect();
+        self.request_close_tabs(tabs, None, cx);
+    }
+
+    pub(super) fn close_focused_tab_group(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(pane) = self.session.workspace().focused_pane() else {
+            return;
+        };
+        let pane_id = pane.id();
+        let tabs: Vec<TabId> = pane.tabs().iter().map(Tab::id).collect();
+        let close_pane = (self.session.workspace().panes().len() > 1).then_some(pane_id);
+        self.request_close_tabs(tabs, close_pane, cx);
+    }
+
+    fn request_close_tabs(
+        &mut self,
+        tabs: Vec<TabId>,
+        close_pane: Option<PaneId>,
+        cx: &mut Context<Self>,
+    ) {
+        let tabs: Vec<TabId> = tabs
+            .into_iter()
+            .filter(|tab| {
+                !self.pinned_tabs.contains(tab) && self.session.workspace().tab(*tab).is_some()
+            })
+            .collect();
+        if tabs.is_empty() {
+            self.status = "No tabs to close".to_owned();
+            cx.notify();
+            return;
+        }
+        let close_pane = close_pane.filter(|pane_id| {
+            self.session
+                .workspace()
+                .pane(*pane_id)
+                .is_some_and(|pane| pane.tabs().iter().all(|tab| tabs.contains(&tab.id())))
+        });
+        self.save_and_close_tabs(tabs, close_pane, cx);
+    }
+
+    fn tabs_needing_save(&self, tabs: &[TabId], cx: &App) -> Vec<NoteId> {
+        let mut notes: Vec<NoteId> = Vec::new();
+        for tab in tabs {
+            let Some(note) = self
+                .session
+                .workspace()
+                .tab(*tab)
+                .map(|tab| tab.note().clone())
+            else {
+                continue;
+            };
+            if notes.contains(&note) {
+                continue;
+            }
+            let remaining = self
+                .session
+                .workspace()
+                .tabs()
+                .filter(|other| other.note() == &note && !tabs.contains(&other.id()))
+                .count();
+            if remaining > 0 || self.has_open_popout(&note) || self.note_open_in_windows(&note) {
+                continue;
+            }
+            let external_dirty = self
+                .canvas_views
+                .get(&note)
+                .is_some_and(|view| view.read(cx).is_dirty())
+                || self
+                    .bases_views
+                    .get(&note)
+                    .is_some_and(|view| view.read(cx).is_dirty());
+            if external_dirty || self.session.is_dirty(&note) {
+                notes.push(note);
+            }
+        }
+        notes
+    }
+
+    pub(super) fn save_and_close_tabs(
+        &mut self,
+        tabs: Vec<TabId>,
+        close_pane: Option<PaneId>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.loaded_tab.is_some_and(|tab| tabs.contains(&tab)) {
+            self.commit_active_preedit(cx);
+        }
+        for note in self.tabs_needing_save(&tabs, cx) {
+            let saved =
+                if self.canvas_views.contains_key(&note) || self.bases_views.contains_key(&note) {
+                    self.save_external(&note, cx)
+                } else if self.session.active_note() == Some(&note) {
+                    self.save_active_unlocked(SaveTrigger::Requested, cx)
+                } else {
+                    self.save_note_draft(&note, SaveTrigger::Requested, cx)
+                };
+            if !saved {
+                if self.conflict.is_none() {
+                    self.overlay =
+                        Overlay::ConfirmUnsaved(UnsavedAction::CloseTabs { tabs, close_pane });
+                    self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
+                    self.status = "Save changes before closing?".to_owned();
+                }
+                cx.notify();
+                return;
+            }
+        }
+        self.finish_close_tabs(tabs, close_pane, cx);
+    }
+
+    pub(super) fn finish_close_tabs(
+        &mut self,
+        tabs: Vec<TabId>,
+        close_pane: Option<PaneId>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut closed = Vec::new();
+        for tab in tabs {
+            let Some(note) = self
+                .session
+                .workspace()
+                .tab(tab)
+                .map(|tab| tab.note().clone())
+            else {
+                continue;
+            };
+            let closed_kind = if self.loaded_tab == Some(tab) {
+                ClosedTabKind::Active
+            } else {
+                ClosedTabKind::Background
+            };
+            let open_elsewhere = self.has_open_popout(&note) || self.note_open_in_windows(&note);
+            let result = if open_elsewhere {
+                self.session
+                    .close_tab_with(tab, crate::session::DraftRetention::Keep)
+            } else {
+                self.session.close_tab(tab)
+            };
+            match result {
+                Ok(()) => {
+                    self.pinned_tabs.remove(&tab);
+                    closed.push((note, closed_kind));
+                }
+                Err(error) => self.status = error.to_string(),
+            }
+        }
+        let mut failed = false;
+        for (note, closed_kind) in closed {
+            self.finish_close_tab(&note, closed_kind, cx);
+        }
+        if let Some(pane) = close_pane
+            && self.session.workspace().panes().len() > 1
+            && let Err(error) = self.session.workspace_mut().close_pane(pane)
+        {
+            self.status = error.to_string();
+            failed = true;
+        }
+        if !failed {
+            self.status = "Tabs closed".to_owned();
+        }
+        cx.notify();
+    }
+
+    /// Notes whose last open copy is among `tabs`.
+    pub(super) fn notes_closed_by_tabs(&self, tabs: &[TabId]) -> Vec<NoteId> {
+        let mut notes: Vec<NoteId> = Vec::new();
+        for tab in tabs {
+            let Some(note) = self
+                .session
+                .workspace()
+                .tab(*tab)
+                .map(|tab| tab.note().clone())
+            else {
+                continue;
+            };
+            if notes.contains(&note) {
+                continue;
+            }
+            let remaining = self
+                .session
+                .workspace()
+                .tabs()
+                .filter(|other| other.note() == &note && !tabs.contains(&other.id()))
+                .count();
+            if remaining == 0 && !self.has_open_popout(&note) && !self.note_open_in_windows(&note) {
+                notes.push(note);
+            }
+        }
+        notes
     }
 
     pub(super) fn save_active(&mut self, cx: &mut Context<Self>) {

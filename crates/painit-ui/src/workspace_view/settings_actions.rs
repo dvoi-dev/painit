@@ -3,6 +3,44 @@
 use super::*;
 
 impl WorkspaceView {
+    pub(super) fn set_appearance_toggle(
+        &mut self,
+        toggle: super::settings_appearance::AppearanceToggle,
+        state: OnOff,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to change appearance settings".to_owned();
+            cx.notify();
+            return;
+        };
+        let appearance = match toggle {
+            super::settings_appearance::AppearanceToggle::ShowViewHeader => {
+                painit_core::AppearanceConfig {
+                    show_view_header: Some(state.is_on()),
+                    ..settings.appearance.clone()
+                }
+            }
+            super::settings_appearance::AppearanceToggle::ShowRibbon => {
+                painit_core::AppearanceConfig {
+                    show_ribbon: Some(state.is_on()),
+                    ..settings.appearance.clone()
+                }
+            }
+        };
+        match self.session.update_appearance(appearance) {
+            Ok(()) => {
+                self.status = if state.is_on() {
+                    format!("Enabled {}", toggle.label())
+                } else {
+                    format!("Disabled {}", toggle.label())
+                };
+            }
+            Err(error) => self.status = format!("Could not save appearance: {error}"),
+        }
+        cx.notify();
+    }
+
     pub(super) fn set_backlinks_in_document(&mut self, state: OnOff, cx: &mut Context<Self>) {
         let mut config = self
             .session

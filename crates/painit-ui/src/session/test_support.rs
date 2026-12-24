@@ -18,9 +18,9 @@ use painit_core::{
 };
 
 use crate::backend::{
-    AppUpdateInfo, AppUpdateInstalled, BackendError, ChangeFeed, DownloadedFile, PluginCatalog,
-    PluginToggle, ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan, VaultSettings,
-    VaultTheme, VaultWindowState,
+    AppUpdateInfo, AppUpdateInstalled, AudioPlaybackStatus, BackendError, ChangeFeed,
+    DownloadedFile, PluginCatalog, PluginToggle, RecoverySnapshot, ThemeDefinition, UiBackend,
+    VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme, VaultWindowState,
 };
 use crate::session::{Session, VaultSnapshot};
 
@@ -46,6 +46,9 @@ pub(crate) struct MemoryBackend {
     pub(super) vault_themes: Mutex<BTreeMap<String, (String, String)>>,
     pub(super) css_snippets: Mutex<BTreeMap<String, String>>,
     pub(super) recovery: Mutex<Vec<(String, String)>>,
+    pub(super) audio_playing: Mutex<Option<(String, Duration, Option<Duration>)>>,
+    pub(super) audio_recording: AtomicBool,
+    pub(super) audio_recording_data: Mutex<Vec<u8>>,
 }
 
 impl MemoryBackend {
@@ -95,6 +98,10 @@ impl MemoryBackend {
 
     pub(crate) fn attachment_paths(&self) -> Vec<String> {
         self.attachments.lock().unwrap().keys().cloned().collect()
+    }
+
+    pub(crate) fn set_audio_recording_data(&self, data: &[u8]) {
+        *self.audio_recording_data.lock().unwrap() = data.to_vec();
     }
 
     pub(crate) fn created_folders(&self) -> Vec<String> {
@@ -405,6 +412,119 @@ impl UiBackend for MemoryBackend {
             .unwrap()
             .push((path.to_owned(), content.to_owned()));
         Ok(())
+    }
+
+    fn list_recovery_snapshots(
+        &self,
+        _root: &Path,
+        path: &str,
+    ) -> Result<Vec<RecoverySnapshot>, BackendError> {
+        let entries = self.recovery.lock().unwrap();
+        Ok(entries
+            .iter()
+            .filter(|(entry_path, _)| entry_path == path)
+            .rev()
+            .enumerate()
+            .map(|(index, (entry_path, content))| RecoverySnapshot {
+                id: index.to_string(),
+                path: entry_path.clone(),
+                created_ms: u64::try_from(index).unwrap_or(0).saturating_add(1),
+                size: content.len(),
+            })
+            .collect())
+    }
+
+    fn read_recovery_snapshot(
+        &self,
+        _root: &Path,
+        path: &str,
+        id: &str,
+    ) -> Result<String, BackendError> {
+        let index = id.parse::<usize>().ok();
+        let entries = self.recovery.lock().unwrap();
+        entries
+            .iter()
+            .enumerate()
+            .filter(|(_, (entry_path, _))| entry_path == path)
+            .map(|(position, _)| position)
+            .rev()
+            .nth(index.unwrap_or(usize::MAX))
+            .and_then(|position| entries.get(position))
+            .map(|(_, content)| content.clone())
+            .ok_or_else(|| BackendError::InvalidRequest {
+                message: format!("no recovery snapshot {id} for {path}"),
+            })
+    }
+
+    fn delete_recovery_snapshot(
+        &self,
+        _root: &Path,
+        path: &str,
+        id: &str,
+    ) -> Result<(), BackendError> {
+        let Ok(index) = id.parse::<usize>() else {
+            return Ok(());
+        };
+        let mut entries = self.recovery.lock().unwrap();
+        if let Some(position) = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, (entry_path, _))| entry_path == path)
+            .map(|(position, _)| position)
+            .rev()
+            .nth(index)
+        {
+            entries.remove(position);
+        }
+        drop(entries);
+        Ok(())
+    }
+
+    fn clear_recovery_history(&self, _root: &Path) -> Result<(), BackendError> {
+        self.recovery.lock().unwrap().clear();
+        Ok(())
+    }
+
+    fn play_audio(&self, path: &Path) -> Result<(), BackendError> {
+        *self.audio_playing.lock().unwrap() =
+            Some((path.to_string_lossy().into_owned(), Duration::ZERO, None));
+        Ok(())
+    }
+
+    fn stop_audio(&self) -> Result<(), BackendError> {
+        *self.audio_playing.lock().unwrap() = None;
+        Ok(())
+    }
+
+    fn audio_playback(&self) -> Result<Option<AudioPlaybackStatus>, BackendError> {
+        Ok(self
+            .audio_playing
+            .lock()
+            .unwrap()
+            .clone()
+            .map(|(path, elapsed, duration)| AudioPlaybackStatus {
+                path: PathBuf::from(path),
+                elapsed,
+                duration,
+            }))
+    }
+
+    fn start_audio_recording(&self) -> Result<(), BackendError> {
+        self.audio_recording.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn stop_audio_recording(&self) -> Result<Vec<u8>, BackendError> {
+        if !self.audio_recording.swap(false, Ordering::Relaxed) {
+            return Err(BackendError::InvalidRequest {
+                message: "no recording is in progress".to_owned(),
+            });
+        }
+        Ok(self.audio_recording_data.lock().unwrap().clone())
+    }
+
+    fn audio_recording(&self) -> bool {
+        self.audio_recording.load(Ordering::Relaxed)
     }
 
     /// Views read their files from disk, so their tests use a real folder.

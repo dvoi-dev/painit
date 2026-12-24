@@ -1,8 +1,8 @@
 //! Small states of the workspace view: overlays, dialogs, focus and renaming.
 
 use super::{
-    CommandId, CoreCommand, NoteId, NotePath, PathBuf, Placement, PluginId, Range, SettingText,
-    TabId, editor_menu,
+    CommandId, CoreCommand, NoteId, NotePath, PaneId, PathBuf, Placement, PluginId, Range,
+    SettingText, TabId, editor_menu,
 };
 
 /// Palette query mode.
@@ -59,6 +59,7 @@ pub(super) enum Overlay {
     ConfirmLinkEdit(crate::startup::LinkEdit),
     Recovery,
     Git,
+    Workspaces,
     Slides,
     Help,
     Diagnostics,
@@ -114,7 +115,14 @@ pub(super) enum ComposerPickKind {
 /// Pending file action that required an unsaved-changes confirmation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum UnsavedAction {
-    CloseTab { tab: TabId, note: NoteId },
+    CloseTab {
+        tab: TabId,
+        note: NoteId,
+    },
+    CloseTabs {
+        tabs: Vec<TabId>,
+        close_pane: Option<PaneId>,
+    },
     CloseWindow,
     OpenVault(PathBuf),
 }
@@ -127,6 +135,7 @@ pub(super) enum DialogMode {
     Move(NoteId),
     Duplicate(NoteId),
     EncryptFolder,
+    SaveWorkspace,
     SettingText(SettingText),
 }
 

@@ -50,6 +50,55 @@ impl WorkspaceView {
         self.open_graph(cx);
     }
 
+    pub(super) fn open_local_graph(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        if self.session.index().is_none() {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        }
+        self.session.ensure_all_bodies_loaded();
+        if let Some(active) = self.session.active_note().cloned()
+            && !is_graph_view_note(&active)
+        {
+            self.update_graph_current(&active, cx);
+        }
+        self.open_graph(cx);
+        self.ensure_graph_views(cx);
+        if let Some(entity) = self.focused_graph_entity() {
+            entity.update(cx, |view, cx| view.set_local_mode(true, cx));
+            self.status = "Local graph opened".to_owned();
+        } else {
+            self.status = "Could not open the local graph".to_owned();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn animate_graph(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        if self.session.index().is_none() {
+            self.status = "Open a vault first".to_owned();
+            cx.notify();
+            return;
+        }
+        self.session.ensure_all_bodies_loaded();
+        if !self.active_is_graph() {
+            self.open_graph(cx);
+        }
+        self.ensure_graph_views(cx);
+        if let Some(entity) = self.focused_graph_entity() {
+            entity.update(cx, crate::graph_view::GraphView::start_timelapse);
+            self.status = "Graph timelapse started".to_owned();
+        } else {
+            self.status = "Open the graph view to start the timelapse".to_owned();
+        }
+        cx.notify();
+    }
+
     /// Returns whether the focused workspace tab is the graph view.
     pub(super) fn active_is_graph(&self) -> bool {
         self.session
@@ -166,6 +215,13 @@ impl WorkspaceView {
         };
         let mut source = GraphSource::capture(index);
         source.exclude(|path| self.session.is_excluded(path));
+        if let Some(root) = self.session.vault_root() {
+            let root = root.to_path_buf();
+            let backend = Arc::clone(&self.backend);
+            source.set_created_times(|path| {
+                backend.file_times(&root, path).map(|(_, created)| created)
+            });
+        }
         let stale_current = self.graph_current.as_deref().is_some_and(|current| {
             !source.notes.iter().any(|note| note.path == current)
                 && !source.attachments.iter().any(|path| path == current)

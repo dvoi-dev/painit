@@ -151,6 +151,17 @@ pub trait EmbedResolver {
     fn render_base_embed(&self, _target: &str, _theme: &Theme) -> Option<AnyElement> {
         None
     }
+
+    /// Renders an audio embed as a player card; `None` keeps the normal embed
+    /// placeholder.
+    #[allow(
+        clippy::unused_self,
+        reason = "The default keeps every existing resolver source-compatible; implementors \
+                  override it when they can supply an audio player entity"
+    )]
+    fn render_audio_embed(&self, _target: &str, _theme: &Theme) -> Option<AnyElement> {
+        None
+    }
 }
 
 /// How a single line break inside a paragraph is shown.
@@ -265,6 +276,15 @@ impl ParsedMarkdown {
         collect_base_embed_targets(&self.blocks, &mut targets);
         targets
     }
+
+    /// Targets of every audio embed in document order, including embeds
+    /// nested inside callouts, details, and footnotes.
+    #[must_use]
+    pub(crate) fn audio_embed_targets(&self) -> Vec<String> {
+        let mut targets = Vec::new();
+        collect_audio_embed_targets(&self.blocks, &mut targets);
+        targets
+    }
 }
 
 fn collect_base_embed_targets(blocks: &[MarkdownBlock], out: &mut Vec<String>) {
@@ -285,6 +305,30 @@ fn collect_base_embed_targets(blocks: &[MarkdownBlock], out: &mut Vec<String>) {
             MarkdownBlock::Footnotes { notes } => {
                 for note in notes {
                     collect_base_embed_targets(&note.blocks, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_audio_embed_targets(blocks: &[MarkdownBlock], out: &mut Vec<String>) {
+    for block in blocks {
+        match block {
+            MarkdownBlock::Embed(embed) => {
+                let target = embed.target.split('#').next().unwrap_or(&embed.target);
+                if crate::media::kind_for(target) == crate::media::MediaKind::Audio
+                    && !out.iter().any(|existing| existing == target)
+                {
+                    out.push(target.to_owned());
+                }
+            }
+            MarkdownBlock::Callout { blocks, .. }
+            | MarkdownBlock::Details { blocks, .. }
+            | MarkdownBlock::HtmlBlock { blocks } => collect_audio_embed_targets(blocks, out),
+            MarkdownBlock::Footnotes { notes } => {
+                for note in notes {
+                    collect_audio_embed_targets(&note.blocks, out);
                 }
             }
             _ => {}

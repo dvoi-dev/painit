@@ -825,6 +825,7 @@ pub(super) fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         | Overlay::ConfirmLinkEdit(_)
         | Overlay::Recovery
         | Overlay::Git
+        | Overlay::Workspaces
         | Overlay::Help
         | Overlay::Diagnostics
         | Overlay::EncryptedFiles

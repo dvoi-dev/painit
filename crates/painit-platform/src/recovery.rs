@@ -174,6 +174,21 @@ pub fn clear_snapshots(root: &Path, path: &str) -> Result<(), PlatformError> {
     }
 }
 
+/// Deletes the local history of every file in the vault.
+///
+/// # Errors
+///
+/// Returns an error when the recovery directory cannot be removed.
+pub fn clear_recovery_history(root: &Path) -> Result<(), PlatformError> {
+    let layout = VaultLayout::new(root)?;
+    let directory = layout.metadata_dir().join("recovery");
+    match fs::remove_dir_all(&directory) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(PlatformError::io("clear recovery history", &error)),
+    }
+}
+
 /// Moves the snapshots of a renamed note along with it, so that its history
 /// stays reachable and is cleared when the note is encrypted.
 ///

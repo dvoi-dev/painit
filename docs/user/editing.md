@@ -198,6 +198,16 @@ downloads leave their links unchanged.
 Missing folders are created as needed. Markdown files are notes, not
 attachments, and are refused when pasted or dropped.
 
+## Audio recording
+
+The Audio recorder core plugin adds **Audio recorder: Start recording audio**
+(`audio-recorder:start`) and **Audio recorder: Stop recording audio**
+(`audio-recorder:stop`). Start with a Markdown note open; stop saves the
+recording as `Recording <local date and time>.wav` in the attachment folder and
+inserts an audio embed at the cursor in that note. Recording uses the first
+available desktop capture tool (`parec`, `pw-record`, `arecord`, or `ffmpeg`)
+and reports when none is installed.
+
 ## Note Composer
 
 The Note Composer commands are in the command palette:

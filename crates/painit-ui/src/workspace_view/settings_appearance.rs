@@ -3,6 +3,35 @@
 use super::settings_widgets::{ControlTone, RowEdge, edge_for};
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AppearanceToggle {
+    ShowViewHeader,
+    ShowRibbon,
+}
+
+impl AppearanceToggle {
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::ShowViewHeader => "Show view header",
+            Self::ShowRibbon => "Show ribbon",
+        }
+    }
+
+    const fn description(self) -> &'static str {
+        match self {
+            Self::ShowViewHeader => "Show the file's path and title above the editor",
+            Self::ShowRibbon => "Show the command ribbon on the left edge",
+        }
+    }
+
+    fn value(self, appearance: &painit_core::settings::AppearanceConfig) -> bool {
+        match self {
+            Self::ShowViewHeader => appearance.show_view_header.unwrap_or(true),
+            Self::ShowRibbon => appearance.show_ribbon.unwrap_or(true),
+        }
+    }
+}
+
 const ACCENT_PRESETS: [(&str, &str); 8] = [
     ("Ember", "#FE5711"),
     ("Amber", "#F59E0B"),
@@ -197,6 +226,27 @@ impl WorkspaceView {
             )],
         );
 
+        let appearance = settings
+            .map(|settings| settings.appearance.clone())
+            .unwrap_or_default();
+        let interface_section = self.settings_card(
+            Some(("Interface", None, None)),
+            vec![
+                self.render_appearance_toggle_row(
+                    AppearanceToggle::ShowViewHeader,
+                    RowEdge::Middle,
+                    &appearance,
+                    cx,
+                ),
+                self.render_appearance_toggle_row(
+                    AppearanceToggle::ShowRibbon,
+                    RowEdge::Last,
+                    &appearance,
+                    cx,
+                ),
+            ],
+        );
+
         let active_accent = settings
             .and_then(|settings| settings.appearance.accent_color.as_deref())
             .and_then(crate::theme::normalize_hex_color);
@@ -211,7 +261,62 @@ impl WorkspaceView {
             .child(themes_section)
             .child(accent_section)
             .child(snippets_section)
+            .child(interface_section)
             .child(typography_section)
+            .into_any_element()
+    }
+
+    fn render_appearance_toggle_row(
+        &self,
+        toggle: AppearanceToggle,
+        edge: RowEdge,
+        appearance: &painit_core::settings::AppearanceConfig,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let enabled = toggle.value(appearance);
+        div()
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(16.0))
+            .py(px(10.0))
+            .px(px(14.0))
+            .hover(|style| style.bg(theme.hover))
+            .when(edge.has_divider(), |row| {
+                row.border_b_1().border_color(theme.divider)
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALL))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.foreground)
+                            .child(toggle.label()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.muted)
+                            .child(toggle.description()),
+                    ),
+            )
+            .child(self.render_toggle_switch(
+                SharedString::from(format!("appearance-{toggle:?}")),
+                OnOff::from(enabled),
+                cx.listener(move |this, _event, _window, cx| {
+                    this.set_appearance_toggle(toggle, OnOff::from(!enabled), cx);
+                }),
+            ))
             .into_any_element()
     }
 

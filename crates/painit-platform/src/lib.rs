@@ -13,6 +13,7 @@
 //! All filesystem APIs are synchronous by design. Call them from a blocking
 //! worker, never from a GPUI render callback and never inside an `async fn`.
 
+pub mod audio;
 pub mod clipboard;
 pub mod crash_report;
 pub mod desktop_env;
@@ -34,6 +35,7 @@ pub mod vault_config;
 pub mod watcher;
 pub mod window_state;
 
+pub use audio::{AudioHost, AudioPlaybackStatus, audio_duration};
 pub use clipboard::{
     ClipboardFormat, parse_uri_list, read_clipboard_files, read_clipboard_html, read_clipboard_text,
 };
@@ -72,8 +74,8 @@ pub use recent_vaults::{
     record_recent_vault,
 };
 pub use recovery::{
-    RecoverySnapshot, clear_snapshots, delete_snapshot, list_snapshots, move_snapshots,
-    read_snapshot, save_snapshot,
+    RecoverySnapshot, clear_recovery_history, clear_snapshots, delete_snapshot, list_snapshots,
+    move_snapshots, read_snapshot, save_snapshot,
 };
 pub use themes::{
     MAX_SNIPPET_CSS_BYTES, MAX_THEME_CSS_BYTES, SNIPPETS_DIRECTORY, THEME_CSS_FILE,

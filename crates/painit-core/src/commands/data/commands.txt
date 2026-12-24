@@ -5,7 +5,6 @@ app:go-back
 app:go-forward
 app:open-another-vault
 app:open-help
-app:open-sandbox-vault
 app:open-settings
 app:open-vault
 app:reload

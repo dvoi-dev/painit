@@ -1512,6 +1512,43 @@ fn history_keeps_the_text_a_save_overwrites() {
 }
 
 #[test]
+fn canvas_history_uses_paths_and_clears_the_whole_vault() {
+    use super::test_support::session_with;
+
+    let (backend, session) = session_with(&[("a.md", "original\n")], VaultSettings::default());
+    let snapshot = r#"{"nodes":[],"edges":[]}"#;
+    assert!(
+        session
+            .save_file_recovery_snapshot("Board.canvas", snapshot)
+            .unwrap()
+    );
+    assert!(
+        !session
+            .save_file_recovery_snapshot("Board.canvas", "")
+            .unwrap()
+    );
+    let entries = session.recovery_snapshots_for_path("Board.canvas").unwrap();
+    assert_eq!(entries.len(), 1);
+    let id = entries.first().expect("one snapshot").id.clone();
+    assert_eq!(
+        session
+            .read_recovery_snapshot_for_path("Board.canvas", &id)
+            .unwrap(),
+        snapshot
+    );
+    assert_eq!(
+        session.recovery_snapshots_for_path("a.md").unwrap(),
+        Vec::new()
+    );
+    session.clear_recovery_history().unwrap();
+    assert_eq!(
+        session.recovery_snapshots_for_path("Board.canvas").unwrap(),
+        Vec::new()
+    );
+    assert_eq!(backend.recovery_texts("Board.canvas"), Vec::<String>::new());
+}
+
+#[test]
 fn replace_in_vault_keeps_history_and_respects_the_disk() {
     use super::test_support::session_with;
     use painit_core::CaseSensitivity::Insensitive;

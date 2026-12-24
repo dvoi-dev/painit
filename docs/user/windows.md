@@ -69,6 +69,21 @@ Open workspace windows, their tabs and split panes, their desktop geometry,
 their always-on-top flag, and the vault zoom are saved per vault in the
 application configuration directory and restored when the vault opens again.
 
+## Saved workspace layouts
+
+The workspace commands save and load named layouts of the main window's tabs
+and splits in `.painit/workspaces.json`:
+
+- **Workspaces: Save layout** (`workspaces:save`) asks for a name and saves the
+  current tab groups, splits, stacked-tab mode, and pinned tabs; an existing
+  layout with the same name is replaced and becomes the active layout.
+- **Workspaces: Load workspace layout** (`workspaces:load`) restores the active
+  layout.
+- **Workspaces: Manage workspace layouts** (`workspaces:open-modal`, also
+  `workspaces:save-and-load`) opens **Workspace layouts**, listing every saved
+  layout with **Load** and **Delete** buttons and a **Save current layout…**
+  button.
+
 ## Reloading without saving
 
 **Reload app without saving** (`app:reload`) rereads the vault, settings,

@@ -479,16 +479,18 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        match self.session.recovery_snapshots(&note) {
+        let Some(path) = self.recovery_target_path(&note) else {
+            self.status = "Local history is only available for notes and canvases".to_owned();
+            cx.notify();
+            return;
+        };
+        match self.session.recovery_snapshots_for_path(&path) {
             Ok(entries) => {
                 self.recovery_note = Some(note.clone());
+                self.recovery_path = Some(path);
                 self.recovery_entries = entries;
                 self.recovery_selection = 0;
-                self.recovery_preview = self
-                    .recovery_entries
-                    .first()
-                    .and_then(|entry| self.session.read_recovery_snapshot(&note, &entry.id).ok())
-                    .unwrap_or_default();
+                self.load_recovery_selection(cx);
                 self.overlay = Overlay::Recovery;
                 self.pending_focus = Some(FocusTarget::Workspace);
                 if self.recovery_entries.is_empty() {
@@ -501,17 +503,11 @@ impl WorkspaceView {
     }
 
     pub(super) fn select_recovery(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(note) = self.recovery_note.clone() else {
+        if self.recovery_entries.get(index).is_none() {
             return;
-        };
-        let Some(entry) = self.recovery_entries.get(index) else {
-            return;
-        };
+        }
         self.recovery_selection = index;
-        self.recovery_preview = self
-            .session
-            .read_recovery_snapshot(&note, &entry.id)
-            .unwrap_or_default();
+        self.load_recovery_selection(cx);
         cx.notify();
     }
 
@@ -522,43 +518,62 @@ impl WorkspaceView {
         let Some(entry) = self.recovery_entries.get(self.recovery_selection) else {
             return;
         };
-        let restored = self
+        let Some(path) = self.recovery_path.clone() else {
+            return;
+        };
+        let content = match self
             .session
-            .read_recovery_snapshot(&note, &entry.id)
-            .and_then(|content| self.restore_note_text(&note, content, cx));
+            .read_recovery_snapshot_for_path(&path, &entry.id)
+        {
+            Ok(content) => content,
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        let restored = if let Some(view) = self.canvas_views.get(&note).cloned() {
+            {
+                let canvas = view.read(cx);
+                if canvas.is_dirty() {
+                    let _snapshotted = self.session.snapshot_file_text(&path, &canvas.text());
+                }
+            }
+            view.update(cx, |view, cx| view.restore_text(&content, cx))
+        } else {
+            self.restore_note_text(&note, content, cx)
+                .map_err(|error| error.to_string())
+        };
         match restored {
             Ok(()) => {
                 self.overlay = Overlay::None;
                 self.pending_focus = Some(self.note_focus_target());
                 self.status = "Restored local history into the editor".to_owned();
             }
-            Err(error) => self.status = error.to_string(),
+            Err(error) => self.status = error,
         }
         cx.notify();
     }
 
     pub(super) fn delete_recovery(&mut self, cx: &mut Context<Self>) {
-        let Some(note) = self.recovery_note.clone() else {
+        let Some(path) = self.recovery_path.clone() else {
             return;
         };
         let Some(entry) = self.recovery_entries.get(self.recovery_selection).cloned() else {
             return;
         };
-        match self.session.delete_recovery_snapshot(&note, &entry.id) {
+        match self
+            .session
+            .delete_recovery_snapshot_for_path(&path, &entry.id)
+        {
             Ok(()) => {
-                match self.session.recovery_snapshots(&note) {
+                match self.session.recovery_snapshots_for_path(&path) {
                     Ok(entries) => {
                         self.recovery_entries = entries;
                         self.recovery_selection = self
                             .recovery_selection
                             .min(self.recovery_entries.len().saturating_sub(1));
-                        self.recovery_preview = self
-                            .recovery_entries
-                            .get(self.recovery_selection)
-                            .and_then(|entry| {
-                                self.session.read_recovery_snapshot(&note, &entry.id).ok()
-                            })
-                            .unwrap_or_default();
+                        self.load_recovery_selection(cx);
                     }
                     Err(error) => self.status = error.to_string(),
                 }
@@ -567,6 +582,65 @@ impl WorkspaceView {
             Err(error) => self.status = error.to_string(),
         }
         cx.notify();
+    }
+
+    pub(super) fn clear_recovery_history(&mut self, cx: &mut Context<Self>) {
+        match self.session.clear_recovery_history() {
+            Ok(()) => {
+                self.recovery_entries.clear();
+                self.recovery_selection = 0;
+                self.recovery_preview.clear();
+                self.recovery_diff = None;
+                self.status = "Local history cleared".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    fn recovery_target_path(&self, note: &NoteId) -> Option<String> {
+        if self.canvas_views.contains_key(note) {
+            Some(note.as_str().to_owned())
+        } else {
+            self.session
+                .note_path(note)
+                .map(|path| path.as_str().to_owned())
+        }
+    }
+
+    fn recovery_current_text(&self, note: &NoteId, cx: &App) -> Option<String> {
+        if let Some(view) = self.canvas_views.get(note) {
+            return Some(view.read(cx).text());
+        }
+        self.session.note_content(note).map(ToOwned::to_owned)
+    }
+
+    fn load_recovery_selection(&mut self, cx: &App) {
+        let Some(note) = self.recovery_note.clone() else {
+            return;
+        };
+        let Some(path) = self.recovery_path.clone() else {
+            return;
+        };
+        let Some(entry) = self.recovery_entries.get(self.recovery_selection) else {
+            self.recovery_preview.clear();
+            self.recovery_diff = None;
+            return;
+        };
+        let snapshot = self
+            .session
+            .read_recovery_snapshot_for_path(&path, &entry.id)
+            .unwrap_or_default();
+        self.recovery_diff = self.recovery_current_text(&note, cx).map(|current| {
+            painit_core::git::diff_text(
+                &path,
+                Some(&snapshot),
+                Some(&current),
+                "snapshot",
+                "current",
+            )
+        });
+        self.recovery_preview = snapshot;
     }
 
     pub(super) fn toggle_active_pin(&mut self, cx: &mut Context<Self>) {
@@ -589,13 +663,30 @@ impl WorkspaceView {
     }
 
     pub(super) fn save_workspace(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        if self.session.vault_settings().is_none() {
+            self.status = "Open a vault to save a workspace".to_owned();
+            cx.notify();
+            return;
+        }
+        self.open_dialog(DialogMode::SaveWorkspace, cx);
+    }
+
+    pub(super) fn save_workspace_named(&mut self, name: &str, cx: &mut Context<Self>) {
+        let name = name.trim();
+        if name.is_empty() {
+            self.status = "Enter a workspace name".to_owned();
+            cx.notify();
+            return;
+        }
         let Some(mut settings) = self.session.vault_settings().cloned() else {
             self.status = "Open a vault to save a workspace".to_owned();
             cx.notify();
             return;
         };
         let mut saved = settings.workspaces.clone().unwrap_or_default();
-        let name = saved.active.clone().unwrap_or_else(|| "default".to_owned());
         let pinned: Vec<String> = self
             .pinned_tabs
             .iter()
@@ -607,13 +698,27 @@ impl WorkspaceView {
             "stacked": self.stacked_tabs,
             "pinned": pinned,
         });
-        saved.insert(name.clone(), layout);
-        saved.active = Some(name.clone());
+        saved.insert(name.to_owned(), layout);
+        saved.active = Some(name.to_owned());
         settings.workspaces = Some(saved);
         match self.session.update_vault_settings(settings) {
             Ok(()) => self.status = format!("Saved workspace {name}"),
             Err(error) => self.status = error.to_string(),
         }
+        cx.notify();
+    }
+
+    pub(super) fn open_workspaces_modal(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        if self.session.vault_settings().is_none() {
+            self.status = "Open a vault to manage workspaces".to_owned();
+            cx.notify();
+            return;
+        }
+        self.overlay = Overlay::Workspaces;
+        self.pending_focus = Some(FocusTarget::Workspace);
         cx.notify();
     }
 
@@ -625,7 +730,17 @@ impl WorkspaceView {
         };
         let saved = settings.workspaces.clone().unwrap_or_default();
         let name = saved.active.clone().unwrap_or_else(|| "default".to_owned());
-        let Some(layout) = saved.get(&name).cloned() else {
+        self.load_workspace_named(&name, cx);
+    }
+
+    pub(super) fn load_workspace_named(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to load a workspace".to_owned();
+            cx.notify();
+            return;
+        };
+        let saved = settings.workspaces.clone().unwrap_or_default();
+        let Some(layout) = saved.get(name).cloned() else {
             self.status = format!("No saved workspace named {name}");
             cx.notify();
             return;
@@ -668,7 +783,31 @@ impl WorkspaceView {
         self.loaded_tab = None;
         self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
         self.pending_focus = Some(self.note_focus_target());
+        self.overlay = Overlay::None;
         self.status = format!("Loaded workspace {name}");
+        cx.notify();
+    }
+
+    pub(super) fn delete_workspace_named(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(mut settings) = self.session.vault_settings().cloned() else {
+            self.status = "Open a vault to manage workspaces".to_owned();
+            cx.notify();
+            return;
+        };
+        let mut saved = settings.workspaces.clone().unwrap_or_default();
+        if saved.remove(name).is_none() {
+            self.status = format!("No saved workspace named {name}");
+            cx.notify();
+            return;
+        }
+        if saved.active.as_deref() == Some(name) {
+            saved.active = None;
+        }
+        settings.workspaces = Some(saved);
+        match self.session.update_vault_settings(settings) {
+            Ok(()) => self.status = format!("Deleted workspace {name}"),
+            Err(error) => self.status = error.to_string(),
+        }
         cx.notify();
     }
 

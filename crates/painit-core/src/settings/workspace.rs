@@ -4,7 +4,7 @@
 //! Both documents follow Obsidian's sparse JSON shape: a missing key means
 //! the default, and unknown keys survive in each type's `extra` map.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -115,6 +115,79 @@ impl WorkspaceConfig {
     pub fn set_pane(&mut self, key: impl Into<String>, state: PaneState) {
         self.panes.insert(key.into(), state);
     }
+
+    /// Returns the command ids hidden from the left ribbon.
+    ///
+    /// Obsidian keeps ribbon customisation in `workspace.json`: a
+    /// `left-ribbon` pane (or top-level key) carries `hiddenItems`, whose keys
+    /// are command ids the user removed from the ribbon. Both a map of
+    /// `id -> true` and a list of ids are accepted so files written by
+    /// different Obsidian versions still round-trip into the rail state.
+    #[must_use]
+    pub fn ribbon_hidden_items(&self) -> BTreeSet<String> {
+        let mut hidden = BTreeSet::new();
+        for pane_key in ["left-ribbon", "leftRibbon", "ribbon"] {
+            if let Some(pane) = self.panes.get(pane_key)
+                && let Some(items) = pane
+                    .extra
+                    .get("hiddenItems")
+                    .or_else(|| pane.extra.get("hidden_items"))
+            {
+                collect_hidden_items(items, &mut hidden);
+            }
+            if let Some(value) = self.extra.get(pane_key)
+                && let Some(items) = value
+                    .get("hiddenItems")
+                    .or_else(|| value.get("hidden_items"))
+            {
+                collect_hidden_items(items, &mut hidden);
+            }
+        }
+        if let Some(items) = self
+            .extra
+            .get("hiddenItems")
+            .or_else(|| self.extra.get("hidden_items"))
+        {
+            collect_hidden_items(items, &mut hidden);
+        }
+        hidden
+    }
+
+    /// Returns whether any command id in `command_ids` is hidden from the ribbon.
+    #[must_use]
+    pub fn ribbon_hides(&self, command_ids: &[&str]) -> bool {
+        let hidden = self.ribbon_hidden_items();
+        command_ids.iter().any(|command| hidden.contains(*command))
+    }
+}
+
+fn collect_hidden_items(value: &Value, out: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, entry) in map {
+                let hidden = match entry {
+                    Value::Bool(hidden) => *hidden,
+                    Value::String(text) => text == "true" || text == "1",
+                    Value::Object(details) => details
+                        .get("hidden")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    _ => false,
+                };
+                if hidden {
+                    out.insert(key.clone());
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                if let Some(id) = item.as_str() {
+                    out.insert(id.to_owned());
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -182,5 +255,32 @@ mod tests {
         );
         let rendered = write_config(Some(text), &changed).unwrap();
         assert!(rendered.contains("\"document:Notes/A.md\""));
+    }
+
+    #[test]
+    fn ribbon_hidden_items_read_from_workspace_panes_and_top_level() {
+        let text = concat!(
+            "{\n",
+            "  \"panes\": {\n",
+            "    \"left-ribbon\": {\n",
+            "      \"hiddenItems\": {\n",
+            "        \"graph:open\": true,\n",
+            "        \"app:open-help\": false\n",
+            "      }\n",
+            "    }\n",
+            "  },\n",
+            "  \"leftRibbon\": {\n",
+            "    \"hiddenItems\": [\n",
+            "      \"command-palette:open\"\n",
+            "    ]\n",
+            "  }\n",
+            "}"
+        );
+        let config: WorkspaceConfig = parse_config(text).unwrap();
+        assert!(config.ribbon_hides(&["graph:open"]));
+        assert!(!config.ribbon_hides(&["app:open-help"]));
+        assert!(config.ribbon_hides(&["command-palette:open"]));
+        assert!(!config.ribbon_hides(&["bookmarks:open"]));
+        assert_eq!(write_config(Some(text), &config).unwrap(), text);
     }
 }

@@ -1,4 +1,4 @@
-use painit_core::settings::{BacklinkConfig, WorkspaceConfig};
+use painit_core::settings::{BacklinkConfig, ExcludeRules, WorkspaceConfig};
 
 use super::{
     AppearanceConfig, CORE_PLUGINS, CommandRegistry, CorePlugins, Session, SessionError,
@@ -22,8 +22,15 @@ impl Session {
     /// Whether search, the graph, and unlinked mentions leave `path` out.
     #[must_use]
     pub fn is_excluded(&self, path: &str) -> bool {
-        self.vault_settings()
-            .is_some_and(|settings| settings.app.excludes(path))
+        self.vault.is_some() && self.exclude_rules.matches(path)
+    }
+
+    /// Recompiles the Excluded files rules from the loaded settings.
+    pub(super) fn refresh_exclude_rules(&mut self) {
+        let filters = self
+            .vault_settings()
+            .map_or(&[][..], |settings| settings.app.ignore_filters());
+        self.exclude_rules = ExcludeRules::new(filters);
     }
 
     /// Returns the command registry built from the active vault's
@@ -93,6 +100,7 @@ impl Session {
         if let Some(context) = self.vault.as_mut() {
             context.settings = settings;
         }
+        self.refresh_exclude_rules();
         self.rebuild_commands();
         self.status = "Saved vault settings".to_owned();
         Ok(())
@@ -181,6 +189,7 @@ impl Session {
         if let Some(context) = self.vault.as_mut() {
             context.settings = settings;
         }
+        self.refresh_exclude_rules();
         Ok(())
     }
 }

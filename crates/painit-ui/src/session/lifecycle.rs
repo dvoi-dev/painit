@@ -71,6 +71,7 @@ impl Session {
             diagnostics,
         });
         self.vault_epoch = self.vault_epoch.wrapping_add(1);
+        self.refresh_exclude_rules();
         self.apply_plugin_catalog(snapshot.plugins);
         self.refresh_vault_themes();
         self.rebuild_commands();
@@ -194,6 +195,7 @@ impl Session {
         if let Some(context) = self.vault.as_mut() {
             context.settings = snapshot.settings.clone();
         }
+        self.refresh_exclude_rules();
         self.rebuild_commands();
         if !update.is_empty() {
             self.status = "Resynced vault from disk".to_owned();

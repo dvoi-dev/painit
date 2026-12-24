@@ -468,6 +468,13 @@ impl WorkspaceView {
 
     pub(super) fn render_activity_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        let ribbon = self
+            .session
+            .vault_settings()
+            .and_then(|settings| settings.workspace.as_ref())
+            .map(painit_core::settings::WorkspaceConfig::ribbon_hidden_items)
+            .unwrap_or_default();
+        let hidden = |ids: &[&str]| ids.iter().any(|id| ribbon.contains(*id));
         let tab_state = |tab: SidebarTab| {
             if self.left_visible && self.sidebar_tab == tab {
                 TabState::Active
@@ -514,99 +521,119 @@ impl WorkspaceView {
                         }),
                     )),
             )
-            .child(self.rail_button(
-                "rail-quick-switch",
-                IconName::QuickSwitch,
-                if matches!(self.overlay, Overlay::Palette(PaletteMode::Notes)) {
-                    TabState::Active
-                } else {
-                    TabState::Inactive
-                },
-                cx.listener(Self::quick_switch_clicked),
-            ))
-            .child(self.rail_button(
-                "rail-palette",
-                IconName::Terminal,
-                if matches!(self.overlay, Overlay::Palette(PaletteMode::Commands)) {
-                    TabState::Active
-                } else {
-                    TabState::Inactive
-                },
-                cx.listener(Self::palette_clicked),
-            ))
-            .child(self.rail_button(
-                "rail-search",
-                IconName::Search,
-                tab_state(SidebarTab::Search),
-                cx.listener(|this, event, window, cx| {
-                    this.rail_sidebar_clicked(SidebarTab::Search, event, window, cx);
+            .children(
+                (!hidden(&["switcher:open", "quick-switcher:open"])).then(|| {
+                    self.rail_button(
+                        "rail-quick-switch",
+                        IconName::QuickSwitch,
+                        if matches!(self.overlay, Overlay::Palette(PaletteMode::Notes)) {
+                            TabState::Active
+                        } else {
+                            TabState::Inactive
+                        },
+                        cx.listener(Self::quick_switch_clicked),
+                    )
                 }),
-            ))
-            .child(self.rail_button(
-                "rail-graph",
-                IconName::Graph,
-                if self.active_is_graph() {
-                    TabState::Active
-                } else {
-                    TabState::Inactive
-                },
-                cx.listener(|this, _event, _window, cx| {
-                    this.open_graph(cx);
-                }),
-            ))
-            .children(self.session.core_plugin_enabled("git").then(|| {
+            )
+            .children((!hidden(&["command-palette:open"])).then(|| {
                 self.rail_button(
-                    "rail-git",
-                    IconName::GitBranch,
-                    if matches!(self.overlay, Overlay::Git) {
+                    "rail-palette",
+                    IconName::Terminal,
+                    if matches!(self.overlay, Overlay::Palette(PaletteMode::Commands)) {
+                        TabState::Active
+                    } else {
+                        TabState::Inactive
+                    },
+                    cx.listener(Self::palette_clicked),
+                )
+            }))
+            .children((!hidden(&["global-search:open"])).then(|| {
+                self.rail_button(
+                    "rail-search",
+                    IconName::Search,
+                    tab_state(SidebarTab::Search),
+                    cx.listener(|this, event, window, cx| {
+                        this.rail_sidebar_clicked(SidebarTab::Search, event, window, cx);
+                    }),
+                )
+            }))
+            .children((!hidden(&["graph:open"])).then(|| {
+                self.rail_button(
+                    "rail-graph",
+                    IconName::Graph,
+                    if self.active_is_graph() {
                         TabState::Active
                     } else {
                         TabState::Inactive
                     },
                     cx.listener(|this, _event, _window, cx| {
-                        this.open_git(cx);
+                        this.open_graph(cx);
                     }),
                 )
             }))
-            .child(self.rail_button(
-                "rail-tags",
-                IconName::Hash,
-                tab_state(SidebarTab::Tags),
-                cx.listener(|this, event, window, cx| {
-                    this.rail_sidebar_clicked(SidebarTab::Tags, event, window, cx);
+            .children(
+                (self.session.core_plugin_enabled("git") && !hidden(&["git:open"])).then(|| {
+                    self.rail_button(
+                        "rail-git",
+                        IconName::GitBranch,
+                        if matches!(self.overlay, Overlay::Git) {
+                            TabState::Active
+                        } else {
+                            TabState::Inactive
+                        },
+                        cx.listener(|this, _event, _window, cx| {
+                            this.open_git(cx);
+                        }),
+                    )
                 }),
-            ))
-            .child(self.rail_button(
-                "rail-bookmarks",
-                IconName::Bookmark,
-                tab_state(SidebarTab::Bookmarks),
-                cx.listener(|this, event, window, cx| {
-                    this.rail_sidebar_clicked(SidebarTab::Bookmarks, event, window, cx);
-                }),
-            ))
+            )
+            .children((!hidden(&["tag-pane:open"])).then(|| {
+                self.rail_button(
+                    "rail-tags",
+                    IconName::Hash,
+                    tab_state(SidebarTab::Tags),
+                    cx.listener(|this, event, window, cx| {
+                        this.rail_sidebar_clicked(SidebarTab::Tags, event, window, cx);
+                    }),
+                )
+            }))
+            .children((!hidden(&["bookmarks:open"])).then(|| {
+                self.rail_button(
+                    "rail-bookmarks",
+                    IconName::Bookmark,
+                    tab_state(SidebarTab::Bookmarks),
+                    cx.listener(|this, event, window, cx| {
+                        this.rail_sidebar_clicked(SidebarTab::Bookmarks, event, window, cx);
+                    }),
+                )
+            }))
             .child(div().flex_1())
-            .child(self.rail_button(
-                "rail-help",
-                IconName::HelpCircle,
-                if matches!(self.overlay, Overlay::Help) {
-                    TabState::Active
-                } else {
-                    TabState::Inactive
-                },
-                cx.listener(|this, _event, _window, cx| {
-                    this.open_help(cx);
-                }),
-            ))
-            .child(self.rail_button(
-                "rail-settings",
-                IconName::Settings,
-                if matches!(self.overlay, Overlay::Settings) {
-                    TabState::Active
-                } else {
-                    TabState::Inactive
-                },
-                cx.listener(Self::settings_clicked),
-            ))
+            .children((!hidden(&["app:open-help"])).then(|| {
+                self.rail_button(
+                    "rail-help",
+                    IconName::HelpCircle,
+                    if matches!(self.overlay, Overlay::Help) {
+                        TabState::Active
+                    } else {
+                        TabState::Inactive
+                    },
+                    cx.listener(|this, _event, _window, cx| {
+                        this.open_help(cx);
+                    }),
+                )
+            }))
+            .children((!hidden(&["app:open-settings"])).then(|| {
+                self.rail_button(
+                    "rail-settings",
+                    IconName::Settings,
+                    if matches!(self.overlay, Overlay::Settings) {
+                        TabState::Active
+                    } else {
+                        TabState::Inactive
+                    },
+                    cx.listener(Self::settings_clicked),
+                )
+            }))
             .into_any_element()
     }
     pub(super) fn render_file_tree(&self, cx: &mut Context<Self>) -> AnyElement {

@@ -24,6 +24,7 @@ pub mod markdown;
 pub mod note;
 pub mod outline;
 pub mod paste;
+pub mod pdf_export;
 pub mod plugin_contract;
 pub mod ports;
 pub mod search;
@@ -69,6 +70,7 @@ pub use note::{
     validate_file_name, validate_folder_path,
 };
 pub use outline::{SectionMove, SectionPlacement, move_section};
+pub use pdf_export::export_note_pdf;
 pub use plugin_contract::{
     ButtonState, Capability, CapabilityGrant, CapabilitySet, CommandId, CommandRegistration,
     CommandRegistry, DeclarativeUiNode, LifecycleEvent, LifecyclePayload, ListStyle,

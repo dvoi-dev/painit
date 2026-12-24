@@ -18,7 +18,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 - Linked tabs (Link with tab and Unlink tab)
 - Graph: link graph tabs to note tabs
 - Graph: sidebar local graph from `workspace.json`
-- Wire the graph timelapse command to the existing `graph/timelapse.rs` core module
 - Quick switcher: list unresolved link targets as "not created" and create them on Enter
 - Quick switcher: Shift+Enter creates the typed name
 - Command palette: pinned commands from `command-palette.json`
@@ -31,7 +30,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 - Drag a tab between groups or onto a group's edge to split
 - Tab menu: Close others, Close tabs after, Close all
-- Saved workspaces with a manage window
 - Open Settings in its own window (`settingsPopoutWindow`)
 - URI `?action=daily` support
 
@@ -49,14 +47,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 - List Obsidian community plugin manifests in Settings (read-only)
 - Support `types.json` property types
 - Per-plugin settings tabs
-- Excluded-files regex rules
-- Ribbon configuration read from `workspace.json`
-
-## File Recovery
-
-- Snapshots of canvases too
-- Show changes line diff against the current file
-- Clear all history
 
 ## Plugins & Themes
 
@@ -77,9 +67,8 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 - Page preview: hover popover for wikilinks, Markdown links, embeds, headings, panes, and graph nodes, including editing inside the popover
 - Web clipper replacement: turn a URL or clipboard HTML into a Markdown note
-- Export a note to PDF (paginated reading view, `workspace:export-pdf`) and HTML (including the export catalog commands)
+- Export a note to HTML including the export catalog commands
 - Spell checking, per vault and per language, with Hunspell dictionaries, suggestions, and Add to dictionary
-- Audio and voice notes, including an audio playback player and the audio recorder core plugin (`audio-recorder:start/stop`)
 - Plugin API: WASM plugins with working access to the real vault (read/modify files, line endings and BOM preserved)
 - Plugin API: metadata cache (links, embeds, tags, headings, sections, blocks, frontmatter, footnotes)
 - Plugin API: link resolution (`metadata.resolve`)

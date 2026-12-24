@@ -48,7 +48,11 @@ impl WorkspaceView {
         } else {
             PaneFocusState::Unfocused
         };
-        let view_header = if self.focus_mode {
+        let show_view_header = self
+            .session
+            .vault_settings()
+            .is_none_or(|settings| settings.appearance.show_view_header.unwrap_or(true));
+        let view_header = if self.focus_mode || !show_view_header {
             None
         } else {
             pane.active_tab()
@@ -886,6 +890,7 @@ impl WorkspaceView {
             root,
             source: Some(note.as_str()),
             bases: HashMap::new(),
+            audio: HashMap::new(),
         };
         for target in parsed.base_embed_targets() {
             let Some(path) = resolver.resolve(&target) else {
@@ -916,6 +921,36 @@ impl WorkspaceView {
                 entity
             });
             resolver.bases.insert(path, entity);
+        }
+        for target in parsed.audio_embed_targets() {
+            let Some(path) = resolver.resolve(&target) else {
+                continue;
+            };
+            if resolver.audio.contains_key(&path)
+                || !crate::audio_view::is_audio(std::path::Path::new(&path))
+            {
+                continue;
+            }
+            let Some(full) = crate::vault_files::resolve(root, std::path::Path::new(&path)) else {
+                continue;
+            };
+            let cached = self
+                .audio_players
+                .borrow()
+                .get(&(note.clone(), path.clone()))
+                .cloned();
+            let entity = cached.unwrap_or_else(|| {
+                let backend = self.backend.clone();
+                let theme = *theme;
+                let entity =
+                    cx.new(|cx| crate::audio_view::AudioPlayerView::new(cx, backend, full, theme));
+                self.audio_players
+                    .borrow_mut()
+                    .insert((note.clone(), path.clone()), entity.clone());
+                entity
+            });
+            entity.update(cx, |view, cx| view.set_theme(*theme, cx));
+            resolver.audio.insert(path, entity);
         }
         render_parsed_markdown_with(parsed, theme, body_size, on_link, &resolver)
     }

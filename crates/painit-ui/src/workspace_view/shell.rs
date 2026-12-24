@@ -10,7 +10,11 @@ impl WorkspaceView {
             .min_h(px(0.0))
             .overflow_hidden()
             .bg(theme.background);
-        if !self.focus_mode {
+        let show_ribbon = self
+            .session
+            .vault_settings()
+            .is_none_or(|settings| settings.appearance.show_ribbon.unwrap_or(true));
+        if !self.focus_mode && show_ribbon {
             body = body.child(self.render_activity_rail(cx));
         }
         if !self.focus_mode && self.left_visible {

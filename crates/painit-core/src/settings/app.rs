@@ -8,6 +8,58 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+/// The compiled form of `app.json`'s Excluded files rules.
+///
+/// Path rules exclude the file itself or anything below the folder they name.
+/// A rule wrapped in slashes is a regular expression matched anywhere in the
+/// vault-relative path. A rule that is not a valid regular expression matches
+/// nothing, as Obsidian does with an invalid pattern.
+#[derive(Debug, Clone, Default)]
+pub struct ExcludeRules {
+    path_rules: Vec<String>,
+    regexes: Vec<fancy_regex::Regex>,
+}
+
+impl ExcludeRules {
+    /// Compiles the Excluded files rules once, so callers can test many paths.
+    #[must_use]
+    pub fn new(filters: &[String]) -> Self {
+        let mut path_rules = Vec::new();
+        let mut regexes = Vec::new();
+        for filter in filters {
+            let trimmed = filter.trim();
+            if let Some(pattern) = trimmed
+                .strip_prefix('/')
+                .and_then(|rule| rule.strip_suffix('/'))
+                .filter(|pattern| !pattern.is_empty())
+            {
+                regexes.extend(fancy_regex::Regex::new(pattern));
+                continue;
+            }
+            let rule = trimmed.trim_matches('/');
+            if !rule.is_empty() {
+                path_rules.push(rule.to_owned());
+            }
+        }
+        Self {
+            path_rules,
+            regexes,
+        }
+    }
+
+    /// Whether a rule excludes the vault-relative `path`.
+    #[must_use]
+    pub fn matches(&self, path: &str) -> bool {
+        self.path_rules.iter().any(|rule| {
+            path.strip_prefix(rule)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        }) || self
+            .regexes
+            .iter()
+            .any(|regex| regex.is_match(path).unwrap_or(false))
+    }
+}
+
 /// `app.json`: Editor plus Files and links settings.
 ///
 /// Each field is `None` when the file does not mention its key, which is
@@ -290,17 +342,11 @@ impl AppConfig {
         self.user_ignore_filters = Some((!filters.is_empty()).then_some(filters));
     }
 
-    /// Whether an Excluded files rule covers `path`: the file itself or a
-    /// folder above it. Regular expression rules (`/.../`) match nothing yet.
+    /// Whether an Excluded files rule covers `path`: the file itself, a folder
+    /// above it, or a regular expression rule (`/.../`) matching the path.
     #[must_use]
     pub fn excludes(&self, path: &str) -> bool {
-        self.ignore_filters().iter().any(|rule| {
-            let rule = rule.trim().trim_matches('/');
-            !rule.is_empty()
-                && path
-                    .strip_prefix(rule)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        })
+        ExcludeRules::new(self.ignore_filters()).matches(path)
     }
 
     /// Whether renaming or moving a note rewrites the links to it.
@@ -423,6 +469,22 @@ mod tests {
         assert!(config.excludes("Notes/draft.md"));
         assert!(!config.excludes("Archives/a.md"));
         assert!(!config.excludes("Notes/other.md"));
+    }
+
+    #[test]
+    fn excluded_files_regex_rules_match_anywhere_in_the_path() {
+        let mut config = AppConfig::default();
+        config.set_ignore_filters(vec![
+            "/^Archive.*\\.md$/".to_owned(),
+            "/(^|/)Drafts(/|$)/".to_owned(),
+            "/[unclosed/".to_owned(),
+        ]);
+        assert!(config.excludes("Archive/a.md"));
+        assert!(config.excludes("Archive/Old/a.md"));
+        assert!(!config.excludes("Archive/a.png"));
+        assert!(config.excludes("Notes/Drafts/b.md"));
+        assert!(!config.excludes("Drafts.md"));
+        assert!(!config.excludes("Other/a.md"));
     }
 
     #[test]

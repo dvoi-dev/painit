@@ -28,9 +28,10 @@ use painit_plugin_host::{
     PluginLimits, PluginTier as HostTier, WasmPackage, WasmPlugin,
 };
 use painit_ui::backend::{
-    AppUpdateInfo, AppUpdateInstalled, BackendError, ChangeFeed, DownloadedFile, PluginCatalog,
-    PluginCommand, PluginSummary, PluginTier, PluginToggle, RecoverySnapshot, ThemeDefinition,
-    UiBackend, VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme,
+    AppUpdateInfo, AppUpdateInstalled, AudioPlaybackStatus as UiAudioPlaybackStatus, BackendError,
+    ChangeFeed, DownloadedFile, PluginCatalog, PluginCommand, PluginSummary, PluginTier,
+    PluginToggle, RecoverySnapshot, ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan,
+    VaultSettings, VaultTheme,
 };
 
 use painit_core::ports::{VaultScanner as _, VaultStorage as _};
@@ -46,6 +47,7 @@ pub(crate) struct DesktopBackend {
     index_cache: Option<IndexCacheStore>,
     runtime: Mutex<PluginRuntime>,
     vaults: Mutex<BTreeMap<PathBuf, FsVault>>,
+    audio: painit_platform::AudioHost,
 }
 
 /// Maximum number of opened vaults whose validated layout stays cached.
@@ -100,6 +102,7 @@ impl DesktopBackend {
             index_cache: None,
             runtime: Mutex::new(PluginRuntime::default()),
             vaults: Mutex::new(BTreeMap::new()),
+            audio: painit_platform::AudioHost::new(),
         }
     }
 
@@ -460,6 +463,44 @@ impl UiBackend for DesktopBackend {
         id: &str,
     ) -> Result<(), BackendError> {
         painit_platform::delete_snapshot(root, path, id).map_err(platform_error)
+    }
+
+    fn clear_recovery_history(&self, root: &Path) -> Result<(), BackendError> {
+        painit_platform::clear_recovery_history(root).map_err(platform_error)
+    }
+
+    fn play_audio(&self, path: &Path) -> Result<(), BackendError> {
+        self.audio.play(path).map_err(platform_error)
+    }
+
+    fn stop_audio(&self) -> Result<(), BackendError> {
+        self.audio.stop_playback();
+        Ok(())
+    }
+
+    fn audio_playback(&self) -> Result<Option<UiAudioPlaybackStatus>, BackendError> {
+        self.audio
+            .playback()
+            .map(|status| {
+                status.map(|status| UiAudioPlaybackStatus {
+                    path: status.path,
+                    elapsed: status.elapsed,
+                    duration: status.duration,
+                })
+            })
+            .map_err(platform_error)
+    }
+
+    fn start_audio_recording(&self) -> Result<(), BackendError> {
+        self.audio.start_recording().map_err(platform_error)
+    }
+
+    fn stop_audio_recording(&self) -> Result<Vec<u8>, BackendError> {
+        self.audio.stop_recording().map_err(platform_error)
+    }
+
+    fn audio_recording(&self) -> bool {
+        self.audio.is_recording()
     }
 
     fn create_folder(&self, root: &Path, path: &str) -> Result<(), BackendError> {

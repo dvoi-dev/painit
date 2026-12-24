@@ -2,12 +2,12 @@
 //! The Help card: what `app:open-help` shows, without a second window.
 //!
 //! Scoria opens a dedicated Help window with its mark, name and version over
-//! four rows: the manual, the source, the issue tracker and the sandbox
-//! vault. painit keeps the content and a renderer here so the workspace can
-//! show it in a dialog, a popover, or a window of its own without this module
-//! owning window lifecycle or a `Workspace` weak entity. The rows are plain
-//! data; the renderer turns them into the theme's card and reports clicks to
-//! the caller, which decides whether a row opens a URL or creates a sandbox.
+//! four rows. painit keeps the manual, source, and issue rows and a renderer
+//! here so the workspace can show it in a dialog, a popover, or a window of
+//! its own without this module owning window lifecycle or a `Workspace` weak
+//! entity. The rows are plain data; the renderer turns them into the theme's
+//! card and reports clicks to the caller, which decides whether a row opens a
+//! URL.
 
 #![allow(
     clippy::derive_partial_eq_without_eq,
@@ -37,16 +37,11 @@ pub const MANUAL_URL: &str = "https://github.com/dvoi-dev/painit#readme";
 pub const SOURCE_URL: &str = "https://github.com/dvoi-dev/painit";
 /// The issue tracker.
 pub const ISSUES_URL: &str = "https://github.com/dvoi-dev/painit/issues";
-/// The handler value that asks the host to make a sandbox vault.
-pub const SANDBOX_TARGET: &str = "painit:sandbox";
-
 /// What a row's button asks the host to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelpAction {
     /// Open an `http:` or `https:` URL.
     Url(&'static str),
-    /// Create or open a temporary sandbox vault.
-    Sandbox,
 }
 
 impl HelpAction {
@@ -55,7 +50,6 @@ impl HelpAction {
     pub const fn target(self) -> &'static str {
         match self {
             Self::Url(url) => url,
-            Self::Sandbox => SANDBOX_TARGET,
         }
     }
 }
@@ -65,8 +59,6 @@ impl HelpAction {
 pub enum HelpDispatch {
     /// Open the URL in the system browser.
     OpenUrl,
-    /// Show a status message because sandbox vaults do not exist yet.
-    SandboxUnavailable,
     /// Ignore a target that is not a safe URL.
     Unsupported,
 }
@@ -74,9 +66,6 @@ pub enum HelpDispatch {
 /// Decides how the Help card handler treats `target`.
 #[must_use]
 pub fn classify_target(target: &str) -> HelpDispatch {
-    if target == SANDBOX_TARGET {
-        return HelpDispatch::SandboxUnavailable;
-    }
     if target.starts_with("https://") || target.starts_with("http://") {
         return HelpDispatch::OpenUrl;
     }
@@ -98,7 +87,7 @@ pub struct HelpRow {
     pub action: HelpAction,
 }
 
-/// The rows, in Obsidian's order: help first, the sandbox last.
+/// The rows, in Obsidian's order: help first, the issue tracker last.
 pub const ROWS: &[HelpRow] = &[
     HelpRow {
         title: "Manual",
@@ -121,17 +110,10 @@ pub const ROWS: &[HelpRow] = &[
         primary: false,
         action: HelpAction::Url(ISSUES_URL),
     },
-    HelpRow {
-        title: "Sandbox vault",
-        blurb: "Sandbox vaults are not available yet; this row will open a temporary vault later.",
-        button: "Unavailable",
-        primary: false,
-        action: HelpAction::Sandbox,
-    },
 ];
 
 /// The link handler the workspace already uses for note links, reused here
-/// for help URLs and the sandbox request.
+/// for help URLs.
 pub type HelpHandler = Rc<dyn Fn(String, &mut App)>;
 
 /// Renders the Help card.
@@ -148,7 +130,6 @@ pub fn render_help(theme: &Theme, on_action: &HelpHandler) -> AnyElement {
     for (index, row) in ROWS.iter().enumerate() {
         let handler = Rc::clone(on_action);
         let target = row.action.target().to_owned();
-        let is_sandbox = matches!(row.action, HelpAction::Sandbox);
         let mut entry = div()
             .flex()
             .flex_row()
@@ -209,18 +190,6 @@ pub fn render_help(theme: &Theme, on_action: &HelpHandler) -> AnyElement {
                                 .bg(theme.accent_hover)
                                 .border_color(theme.accent_hover)
                                 .text_color(theme.on_primary)
-                        })
-                } else if is_sandbox {
-                    button
-                        .font_weight(FontWeight::NORMAL)
-                        .bg(theme.panel)
-                        .border_color(theme.divider)
-                        .text_color(theme.muted)
-                        .hover(|style| {
-                            style
-                                .bg(theme.surface_highest)
-                                .border_color(theme.border)
-                                .text_color(theme.foreground)
                         })
                 } else {
                     button
@@ -300,23 +269,21 @@ pub fn render_help(theme: &Theme, on_action: &HelpHandler) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        HelpAction, HelpDispatch, ISSUES_URL, MANUAL_URL, ROWS, SANDBOX_TARGET, classify_target,
-    };
+    use super::{HelpAction, HelpDispatch, ISSUES_URL, MANUAL_URL, ROWS, classify_target};
 
     #[test]
     fn the_help_card_has_the_expected_rows_and_targets() {
-        assert_eq!(ROWS.len(), 4);
+        assert_eq!(ROWS.len(), 3);
         let Some(first) = ROWS.first() else {
             return;
         };
         assert_eq!(first.action, HelpAction::Url(super::MANUAL_URL));
         assert!(first.primary);
-        let Some(last) = ROWS.get(3) else {
+        let Some(last) = ROWS.last() else {
             return;
         };
-        assert_eq!(last.action, HelpAction::Sandbox);
-        assert_eq!(last.action.target(), SANDBOX_TARGET);
+        assert_eq!(last.action, HelpAction::Url(ISSUES_URL));
+        assert_eq!(last.action.target(), ISSUES_URL);
         let Some(third) = ROWS.get(2) else {
             return;
         };
@@ -324,14 +291,10 @@ mod tests {
     }
 
     #[test]
-    fn help_targets_open_safe_urls_and_report_the_sandbox() {
+    fn help_targets_open_only_safe_urls() {
         assert_eq!(classify_target(MANUAL_URL), HelpDispatch::OpenUrl);
         assert_eq!(classify_target(ISSUES_URL), HelpDispatch::OpenUrl);
         assert_eq!(classify_target("http://example.com"), HelpDispatch::OpenUrl);
-        assert_eq!(
-            classify_target(SANDBOX_TARGET),
-            HelpDispatch::SandboxUnavailable
-        );
         assert_eq!(
             classify_target("file:///etc/passwd"),
             HelpDispatch::Unsupported

@@ -224,9 +224,23 @@ impl WorkspaceView {
                 self.pending_focus = Some(self.note_focus_target());
                 cx.notify();
             }
+            CoreCommand::ToggleRibbon => {
+                let enabled = self
+                    .session
+                    .vault_settings()
+                    .is_none_or(|settings| settings.appearance.show_ribbon.unwrap_or(true));
+                self.set_appearance_toggle(
+                    super::settings_appearance::AppearanceToggle::ShowRibbon,
+                    OnOff::from(!enabled),
+                    cx,
+                );
+            }
             CoreCommand::SplitRight => self.split_pane(SplitAxis::Horizontal, cx),
             CoreCommand::SplitDown => self.split_pane(SplitAxis::Vertical, cx),
             CoreCommand::CloseTab => self.close_focused_tab(cx),
+            CoreCommand::CloseOtherTabs => self.close_other_tabs(cx),
+            CoreCommand::CloseTabGroup => self.close_focused_tab_group(cx),
+            CoreCommand::CloseOthersInGroup => self.close_other_tabs_in_group(cx),
             CoreCommand::NextTab => self.cycle_tab(TabDirection::Next, cx),
             CoreCommand::PreviousTab => self.cycle_tab(TabDirection::Previous, cx),
             CoreCommand::RenameActiveNote => self.open_rename_dialog(cx),
@@ -258,16 +272,22 @@ impl WorkspaceView {
                 cx.notify();
             }
             CoreCommand::OpenGraph => self.open_graph(cx),
+            CoreCommand::GraphOpenLocal => self.open_local_graph(cx),
+            CoreCommand::GraphAnimate => self.animate_graph(cx),
             CoreCommand::TogglePin => self.toggle_active_pin(cx),
             CoreCommand::ToggleStackedTabs => self.toggle_stacked_tabs(cx),
             CoreCommand::SaveWorkspace => self.save_workspace(cx),
-            CoreCommand::LoadWorkspace => self.load_workspace(cx),
+            CoreCommand::LoadWorkspace | CoreCommand::ManageWorkspaces => {
+                self.open_workspaces_modal(cx);
+            }
             CoreCommand::DailyNote => self.open_daily_note(0, cx),
             CoreCommand::DailyPrevious => self.open_daily_step(DailyStep::Previous, cx),
             CoreCommand::DailyNext => self.open_daily_step(DailyStep::Next, cx),
             CoreCommand::RandomNote => self.open_random_note(cx),
             CoreCommand::UniqueNote => self.create_unique_note(cx),
             CoreCommand::FileRecovery => self.open_recovery(cx),
+            CoreCommand::AudioRecordStart => self.start_audio_recording(cx),
+            CoreCommand::AudioRecordStop => self.stop_audio_recording(cx),
             CoreCommand::OpenGit | CoreCommand::GitFileHistory => self.open_git(cx),
             CoreCommand::GitInit => self.init_git(cx),
             CoreCommand::GitCommit => self.open_git_commit(cx),
@@ -287,6 +307,7 @@ impl WorkspaceView {
                 self.create_external_in_folder(ExternalKind::Bases, None, cx);
             }
             CoreCommand::ExportCanvasImage => self.export_active_canvas(cx),
+            CoreCommand::ExportPdf => self.export_active_pdf(cx),
             CoreCommand::RevealActiveFile => self.reveal_active_file(cx),
             CoreCommand::CopyVaultPath => {
                 if let Some(path) = self.active_tree_path() {

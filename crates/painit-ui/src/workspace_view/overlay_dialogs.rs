@@ -336,6 +336,9 @@ impl WorkspaceView {
                     .note_title(note)
                     .unwrap_or_else(|| note.as_str())
             ),
+            UnsavedAction::CloseTabs { .. } => {
+                "Some of these tabs have unsaved changes. Save them before closing?".to_owned()
+            }
             UnsavedAction::CloseWindow => {
                 "The window has unsaved notes. Save them before closing?".to_owned()
             }
@@ -411,6 +414,10 @@ impl WorkspaceView {
                 "Encrypt folder",
                 "Folder path relative to the vault; leave empty for the whole vault",
             ),
+            DialogMode::SaveWorkspace => (
+                "Save workspace layout",
+                "Name for this layout; an existing layout with the name is replaced",
+            ),
             DialogMode::SettingText(SettingText::AccentColor) => (
                 SettingText::AccentColor.label(),
                 "Hex color like #3B82F6; leave empty for the theme default",
@@ -462,7 +469,7 @@ impl WorkspaceView {
                             DialogMode::Move(_) => "Move",
                             DialogMode::Duplicate(_) => "Duplicate",
                             DialogMode::EncryptFolder => "Encrypt",
-                            DialogMode::SettingText(_) => "Save",
+                            DialogMode::SaveWorkspace | DialogMode::SettingText(_) => "Save",
                         },
                         ButtonTone::Primary,
                         cx.listener(Self::confirm_dialog_clicked),

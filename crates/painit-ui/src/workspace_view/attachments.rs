@@ -181,7 +181,7 @@ impl WorkspaceView {
     }
 
     /// Returns the active Markdown note that can receive an editor insertion.
-    fn attachable_note(&self) -> Option<NoteId> {
+    pub(super) fn attachable_note(&self) -> Option<NoteId> {
         let note = self.session.active_note().cloned()?;
         if external_kind(std::path::Path::new(note.as_str())).is_some() {
             return None;
@@ -191,7 +191,7 @@ impl WorkspaceView {
 
     /// Inserts embeds for `attachments` at the editor's cursor and returns
     /// whether anything was inserted.
-    fn insert_attachments(
+    pub(super) fn insert_attachments(
         &mut self,
         note: &NoteId,
         attachments: &[String],
@@ -397,6 +397,15 @@ fn civil_now() -> Civil {
         minute: u32::try_from(at.minute()).unwrap_or(0),
         second: u32::try_from(at.second()).unwrap_or(0),
     }
+}
+
+/// Returns the file stem an audio recording is saved under.
+pub(super) fn recording_stem() -> String {
+    let at = civil_now();
+    format!(
+        "Recording {:04}-{:02}-{:02} {:02}.{:02}.{:02}",
+        at.year, at.month, at.day, at.hour, at.minute, at.second
+    )
 }
 
 /// Returns PNG bytes for a clipboard image, re-encoding other formats because

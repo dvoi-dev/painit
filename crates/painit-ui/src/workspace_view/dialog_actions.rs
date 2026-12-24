@@ -20,7 +20,9 @@ impl WorkspaceView {
     }
 
     pub(super) fn open_dialog(&mut self, mode: DialogMode, cx: &mut Context<Self>) {
-        if self.block_for_overlay(cx) {
+        let from_workspace_manager = matches!(self.overlay, Overlay::Workspaces)
+            && matches!(mode, DialogMode::SaveWorkspace);
+        if !from_workspace_manager && self.block_for_overlay(cx) {
             return;
         }
         let initial = match &mode {
@@ -56,6 +58,12 @@ impl WorkspaceView {
                         .map(|path| path.parent().unwrap_or("").to_owned())
                 })
                 .unwrap_or_default(),
+            DialogMode::SaveWorkspace => self
+                .session
+                .vault_settings()
+                .and_then(|settings| settings.workspaces.as_ref())
+                .and_then(|workspaces| workspaces.active.clone())
+                .unwrap_or_else(|| "default".to_owned()),
             DialogMode::SettingText(field) => self
                 .session
                 .vault_settings()
@@ -278,9 +286,6 @@ impl WorkspaceView {
                         cx.open_url(&target);
                         format!("Opening {target}")
                     }
-                    crate::help::HelpDispatch::SandboxUnavailable => {
-                        "Sandbox vaults are not implemented yet".to_owned()
-                    }
                     crate::help::HelpDispatch::Unsupported => format!("Help: {target}"),
                 };
                 cx.notify();
@@ -500,6 +505,15 @@ impl WorkspaceView {
 
     pub(super) fn save_external(&mut self, note: &NoteId, cx: &mut Context<Self>) -> bool {
         let result = if let Some(view) = self.canvas_views.get(note).cloned() {
+            let before = view
+                .read(cx)
+                .is_dirty()
+                .then(|| view.read(cx).saved_text().to_owned());
+            if let Some(before) = before.as_deref() {
+                let _snapshotted = self
+                    .session
+                    .save_file_recovery_snapshot(note.as_str(), before);
+            }
             match view.update(cx, crate::canvas_view::CanvasView::save) {
                 Ok(()) => Ok(()),
                 Err(CanvasSaveError::Failed(error)) => Err(error),
@@ -552,9 +566,14 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let resolved = match resolution {
-            ConflictResolution::KeepLocal => view
-                .update(cx, crate::canvas_view::CanvasView::save_over_disk)
-                .map(|()| "Saved".to_owned()),
+            ConflictResolution::KeepLocal => {
+                let before = view.read(cx).saved_text().to_owned();
+                let _snapshotted = self
+                    .session
+                    .save_file_recovery_snapshot(conflict.note.as_str(), &before);
+                view.update(cx, crate::canvas_view::CanvasView::save_over_disk)
+                    .map(|()| "Saved".to_owned())
+            }
             ConflictResolution::ReloadDisk => Ok("Reloaded canvas from disk".to_owned()),
             ConflictResolution::SaveCopy => {
                 let text = view.read(cx).text();
@@ -746,6 +765,11 @@ impl WorkspaceView {
                 self.overlay = Overlay::None;
                 self.start_encrypt_folder(value, cx);
             }
+            Overlay::Dialog(DialogMode::SaveWorkspace) => {
+                self.save_workspace_named(&value, cx);
+                self.overlay = Overlay::Workspaces;
+                self.pending_focus = Some(FocusTarget::Workspace);
+            }
             Overlay::Dialog(DialogMode::SettingText(SettingText::AccentColor)) => {
                 let trimmed = value.trim();
                 if trimmed.is_empty() {
@@ -795,6 +819,7 @@ impl WorkspaceView {
             | Overlay::ConfirmLinkEdit(_)
             | Overlay::Recovery
             | Overlay::Git
+            | Overlay::Workspaces
             | Overlay::Slides
             | Overlay::Help
             | Overlay::Diagnostics

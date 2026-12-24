@@ -132,6 +132,8 @@ pub struct SourceNote {
     pub tags: Vec<String>,
     /// The note as search sees it, for graph queries.
     pub search: Arc<SearchableNote>,
+    /// File creation time in Unix milliseconds, when the caller supplied it.
+    pub created_ms: Option<u64>,
 }
 
 /// An immutable snapshot of the vault data the graph builder needs.
@@ -144,16 +146,37 @@ pub struct GraphSource {
     pub notes: Vec<SourceNote>,
     /// Every registered attachment path.
     pub attachments: Vec<String>,
+    /// Creation time of each attachment in Unix milliseconds, aligned with
+    /// [`Self::attachments`].
+    pub attachment_times: Vec<Option<u64>>,
 }
 
 impl GraphSource {
     /// Drops every file `excluded` names, and the links to it.
     pub fn exclude(&mut self, excluded: impl Fn(&str) -> bool) {
+        let mut kept_attachments = Vec::new();
+        let mut kept_times = Vec::new();
+        for (index, path) in self.attachments.iter().enumerate() {
+            if excluded(path) {
+                continue;
+            }
+            kept_attachments.push(path.clone());
+            kept_times.push(self.attachment_times.get(index).copied().flatten());
+        }
+        self.attachments = kept_attachments;
+        self.attachment_times = kept_times;
         self.notes.retain(|note| !excluded(&note.path));
-        self.attachments.retain(|path| !excluded(path));
         for note in &mut self.notes {
             note.links.retain(|path| !excluded(path));
         }
+    }
+
+    /// Records creation times from `lookup` for every note and attachment.
+    pub fn set_created_times(&mut self, mut lookup: impl FnMut(&str) -> Option<u64>) {
+        for note in &mut self.notes {
+            note.created_ms = lookup(&note.path);
+        }
+        self.attachment_times = self.attachments.iter().map(|path| lookup(path)).collect();
     }
 
     /// Captures the graph-relevant parts of `index`.
@@ -193,11 +216,14 @@ impl GraphSource {
                 unresolved,
                 tags,
                 search,
+                created_ms: None,
             });
         }
+        let attachments: Vec<String> = index.attachments().map(str::to_owned).collect();
         Self {
             notes,
-            attachments: index.attachments().map(str::to_owned).collect(),
+            attachment_times: vec![None; attachments.len()],
+            attachments,
         }
     }
 }

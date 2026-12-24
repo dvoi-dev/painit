@@ -170,6 +170,87 @@ fn git_commands_open_the_git_manager_modal() {
 }
 
 #[test]
+fn audio_pdf_and_tab_close_commands_map_to_core_actions() {
+    assert_eq!(
+        core_command_for("audio-recorder:start"),
+        Some(CoreCommand::AudioRecordStart)
+    );
+    assert_eq!(
+        core_command_for("audio-recorder:stop"),
+        Some(CoreCommand::AudioRecordStop)
+    );
+    assert_eq!(
+        core_command_for("workspace:export-pdf"),
+        Some(CoreCommand::ExportPdf)
+    );
+    assert_eq!(
+        core_command_for("workspace:close-others"),
+        Some(CoreCommand::CloseOtherTabs)
+    );
+    assert_eq!(
+        core_command_for("workspace:close-tab-group"),
+        Some(CoreCommand::CloseTabGroup)
+    );
+    assert_eq!(
+        core_command_for("workspace:close-others-tab-group"),
+        Some(CoreCommand::CloseOthersInGroup)
+    );
+    assert_eq!(
+        core_command_for("graph:animate"),
+        Some(CoreCommand::GraphAnimate)
+    );
+    assert_eq!(
+        core_command_for("graph:open-local"),
+        Some(CoreCommand::GraphOpenLocal)
+    );
+}
+
+#[gpui::test]
+fn audio_recorder_saves_wav_attachment_and_embeds_it(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n")]);
+    memory.set_audio_recording_data(b"RIFFfake-wav");
+    view.update(cx, |view, cx| {
+        view.start_audio_recording(cx);
+        assert!(
+            view.status.starts_with("Recording audio"),
+            "{}",
+            view.status
+        );
+        assert!(view.audio_recording_note.is_some());
+    });
+    view.update(cx, super::WorkspaceView::stop_audio_recording);
+    cx.run_until_parked();
+    let paths = memory.attachment_paths();
+    let [path] = paths.as_slice() else {
+        unreachable!("one recording, got {paths:?}");
+    };
+    assert!(path.ends_with(".wav"), "{path}");
+    assert!(path.contains("Recording "), "{path}");
+    assert_eq!(
+        memory.attachment(path).as_deref(),
+        Some(b"RIFFfake-wav".as_slice())
+    );
+    view.update(cx, |view, cx| {
+        let note = NoteId::new("alpha.md").expect("note id");
+        let embed = view.session.attachment_embed(&note, path);
+        assert!(view.editor.read(cx).content().contains(&embed));
+    });
+}
+
+#[gpui::test]
+fn export_pdf_writes_a_pdf_beside_the_active_note(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n\nBody\n")]);
+    view.update(cx, super::WorkspaceView::export_active_pdf);
+    cx.run_until_parked();
+    assert_eq!(memory.attachment_paths(), vec!["alpha.pdf".to_owned()]);
+    let bytes = memory.attachment("alpha.pdf").expect("pdf bytes");
+    assert!(String::from_utf8_lossy(&bytes).starts_with("%PDF-1.4"));
+    view.update(cx, |view, _cx| {
+        assert!(view.status.starts_with("Exported "), "{}", view.status);
+    });
+}
+
+#[test]
 fn fuzzy_matching_prefers_prefix_and_consecutive_runs() {
     assert!(fuzzy_score("sv", "Save Note").is_some());
     let prefix = fuzzy_score("save", "Save Note").unwrap_or(0.0);

@@ -122,7 +122,7 @@ model are preserved when it saves.
 | `workspaces.json` | Saved workspace layouts |
 | `templates.json` | Template folder (`folder`), `dateFormat`, and `timeFormat` |
 | `backlink.json` | Backlinks plugin options (`backlinkInDocument`) |
-| `workspace.json` | Persisted per-pane state such as Backlinks sort, filter, context, and folds |
+| `workspace.json` | Persisted per-pane state such as Backlinks sort, filter, context, and folds, plus hidden ribbon items |
 
 Derived index caches live outside the vault in your OS cache directory so `.painit/` stays clean for Git and file sync; deleting the cache directory is safe because painit rebuilds it automatically on the next open.
 
@@ -134,6 +134,10 @@ Common `app.json` keys include `vimMode`, `livePreview`,
 `trashOption`, `alwaysUpdateLinks`, `newFileLocation`, `newLinkFormat`,
 `attachmentFolderPath`, `showInlineTitle`, `focusNewTab`,
 `showUnsupportedFiles`, and `userIgnoreFilters`.
+
+Entries in `userIgnoreFilters` wrapped in `/.../` are regular expressions
+matched against the vault-relative path (for example `/^Archive.*\.md$/`);
+other entries match whole files and folders as before.
 
 Some of these change what a note looks like or how it opens:
 
@@ -149,14 +153,21 @@ the vault, and `none` removes it permanently. Vault-trash contents are not
 indexed, searched, or shown in the file tree.
 
 `appearance.json` accepts `theme` (`obsidian` for dark, `moonstone` for
-light, or `system`), `accentColor`, `baseFontSize`, and the
+light, or `system`), `accentColor`, `baseFontSize`, `showRibbon`,
+`showViewHeader`, and the
 `interfaceFontFamily`, `textFontFamily`, and `monospaceFontFamily` lists.
 It also stores `cssTheme`, the id of the selected theme in
 `.painit/themes/`, and `enabledCssSnippets`, the enabled names from
 `.painit/snippets/`. The **Appearance** tab in Settings manages themes and
-CSS snippets and adjusts the vault's base font size; without a selected
-theme painit uses its own monochrome dark palette ([Themes and CSS
-snippets](themes.md)).
+CSS snippets, toggles the left ribbon and the view header, and adjusts the
+vault's base font size; without a selected theme painit uses its own monochrome
+dark palette ([Themes and CSS snippets](themes.md)).
+
+**Export to PDF** (`workspace:export-pdf`) writes `<note>.pdf` beside the
+active Markdown note using `pdfExportSettings` (`pageSize`, `landscape`,
+`margin`, and `includeName`). Headings, lists, quotes, code blocks, and wrapped
+text are paginated with page numbers; images and other embeds are printed as
+labels, and `downscalePercent` does not affect the text export.
 
 ## Settings
 

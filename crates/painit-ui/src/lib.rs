@@ -31,6 +31,7 @@
 //! domain state.
 
 pub mod agent;
+pub mod audio_view;
 pub mod backend;
 pub mod bases_view;
 pub mod canvas_view;

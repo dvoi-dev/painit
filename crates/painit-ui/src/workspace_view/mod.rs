@@ -58,6 +58,7 @@ use crate::theme::{
 use crate::zoom;
 
 mod attachments;
+mod audio_actions;
 mod autosave;
 mod backlinks_model;
 mod click_actions;
@@ -81,6 +82,7 @@ mod overlays;
 mod palette_actions;
 mod pane_cache;
 mod pane_options;
+mod pdf_export;
 mod plugin_actions;
 mod popout_actions;
 mod preview_embeds;
@@ -734,6 +736,10 @@ pub struct WorkspaceView {
     /// Interactive bases views mounted by `.base` embeds, keyed by note and
     /// resolved base path.
     base_embeds: RefCell<HashMap<(NoteId, String), Entity<crate::bases_view::BasesView>>>,
+    /// Audio players mounted by audio embeds, keyed by note and resolved path.
+    audio_players: RefCell<HashMap<(NoteId, String), Entity<crate::audio_view::AudioPlayerView>>>,
+    /// The note a running audio recording will attach to.
+    audio_recording_note: Option<NoteId>,
     pdf_views: HashMap<NoteId, Entity<crate::rich::pdf_view::PdfView>>,
     external_subscriptions: HashMap<NoteId, Subscription>,
     dirty_externals: BTreeSet<NoteId>,
@@ -752,9 +758,11 @@ pub struct WorkspaceView {
     encrypted_files: Vec<String>,
     encrypted_loading: bool,
     recovery_note: Option<NoteId>,
+    recovery_path: Option<String>,
     recovery_entries: Vec<crate::backend::RecoverySnapshot>,
     recovery_selection: usize,
     recovery_preview: String,
+    recovery_diff: Option<painit_core::git::FileDiff>,
     git_repo: Option<GitRepoView>,
     /// Counts Git requests, so that an answer to an older one is dropped.
     git_request: u64,
@@ -1242,6 +1250,8 @@ impl WorkspaceView {
             canvas_views: HashMap::new(),
             bases_views: HashMap::new(),
             base_embeds: RefCell::new(HashMap::new()),
+            audio_players: RefCell::new(HashMap::new()),
+            audio_recording_note: None,
             pdf_views: HashMap::new(),
             external_subscriptions: HashMap::new(),
             dirty_externals: BTreeSet::new(),
@@ -1260,9 +1270,11 @@ impl WorkspaceView {
             encrypted_files: Vec::new(),
             encrypted_loading: false,
             recovery_note: None,
+            recovery_path: None,
             recovery_entries: Vec::new(),
             recovery_selection: 0,
             recovery_preview: String::new(),
+            recovery_diff: None,
             git_repo: None,
             git_request: 0,
             git_activity: GitActivity::Idle,

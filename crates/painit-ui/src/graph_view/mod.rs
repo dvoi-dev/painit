@@ -16,7 +16,7 @@ actions!(graph_value, [CancelValueEdit]);
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Corners, DispatchPhase, Entity, EventEmitter,
@@ -26,8 +26,8 @@ use gpui::{
     size,
 };
 use painit_core::graph::{
-    Forces, GraphColor, GraphConfig, GraphSource, Layout, LocalOptions, Node, NodeKind,
-    build_source,
+    Forces, GraphColor, GraphConfig, GraphSource, Layout, LocalOptions, Node, NodeKind, STEP,
+    build_source, schedule, shown_at,
 };
 
 use crate::icons::{IconName, icon};
@@ -125,6 +125,15 @@ struct Drag {
     moved: bool,
 }
 
+/// A timelapse in progress: when each node comes back and how many steps are
+/// on screen now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Timelapse {
+    steps: Vec<usize>,
+    total: usize,
+    shown: usize,
+}
+
 /// The graph view entity.
 pub struct GraphView {
     focus_handle: FocusHandle,
@@ -165,6 +174,12 @@ pub struct GraphView {
     hovered: Option<usize>,
     drag: Option<Drag>,
     camera: Camera,
+    timelapse: Option<Timelapse>,
+    #[allow(
+        dead_code,
+        reason = "the handle keeps the timelapse task alive; it is never read"
+    )]
+    timelapse_task: Option<Task<()>>,
 }
 
 impl std::fmt::Debug for GraphView {
@@ -276,6 +291,8 @@ impl GraphView {
             hovered: None,
             drag: None,
             camera: Camera::Auto,
+            timelapse: None,
+            timelapse_task: None,
         };
         view.reindex();
         view.rebuild_layout(cx);
@@ -359,6 +376,8 @@ impl GraphView {
 
     /// Rebuilds nodes and edges for the current filters and local scope.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
+        self.timelapse = None;
+        self.timelapse_task = None;
         let graph = build_source(
             &self.source,
             &self.config,
@@ -497,6 +516,9 @@ impl GraphView {
         let layout = lock_layout(&self.layout);
         let mut best: Option<(usize, f32)> = None;
         for (index, body) in layout.bodies.iter().enumerate() {
+            if !self.node_visible(index) {
+                continue;
+            }
             let Some(node) = self.nodes.get(index) else {
                 break;
             };
@@ -660,6 +682,94 @@ impl GraphView {
         }
         self.camera = Camera::Auto;
         self.rebuild(cx);
+    }
+
+    /// Shows the local graph when `local` is true, or the global graph.
+    pub fn set_local_mode(&mut self, local: bool, cx: &mut Context<Self>) {
+        let next = if local { self.current.clone() } else { None };
+        if local && next.is_none() {
+            return;
+        }
+        if self.local == next {
+            return;
+        }
+        self.local = next;
+        self.camera = Camera::Auto;
+        self.rebuild(cx);
+    }
+
+    /// Starts the graph timelapse animation over the current nodes and edges.
+    pub fn start_timelapse(&mut self, cx: &mut Context<Self>) {
+        let note_times: HashMap<&str, Option<u64>> = self
+            .source
+            .notes
+            .iter()
+            .map(|note| (note.path.as_str(), note.created_ms))
+            .collect();
+        let attachment_times: HashMap<&str, Option<u64>> = self
+            .source
+            .attachments
+            .iter()
+            .zip(self.source.attachment_times.iter())
+            .map(|(path, time)| (path.as_str(), *time))
+            .collect();
+        let ctimes: Vec<Option<u64>> = self
+            .nodes
+            .iter()
+            .map(|node| match node.kind {
+                NodeKind::Note => note_times.get(node.id.as_str()).copied().flatten(),
+                NodeKind::Attachment => attachment_times.get(node.id.as_str()).copied().flatten(),
+                NodeKind::Unresolved | NodeKind::Tag | NodeKind::Folder => None,
+            })
+            .collect();
+        let ids: Vec<&str> = self.nodes.iter().map(|node| node.id.as_str()).collect();
+        let edges: Vec<(usize, usize)> = self.edges.as_ref().clone();
+        let (steps, total) = schedule(&ctimes, &ids, &edges);
+        if total == 0 {
+            self.timelapse = None;
+            return;
+        }
+        self.hovered = None;
+        self.drag = None;
+        self.timelapse = Some(Timelapse {
+            steps,
+            total,
+            shown: 1,
+        });
+        self.timelapse_task = Some(cx.spawn(async move |this, cx| {
+            let start = Instant::now();
+            loop {
+                cx.background_executor().timer(STEP).await;
+                let shown = shown_at(start.elapsed());
+                let keep = this
+                    .update(cx, |view, cx| {
+                        let Some(timelapse) = view.timelapse.as_mut() else {
+                            return false;
+                        };
+                        timelapse.shown = shown.min(timelapse.total);
+                        let running = timelapse.shown < timelapse.total;
+                        if !running {
+                            view.timelapse = None;
+                        }
+                        cx.notify();
+                        running
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    fn node_visible(&self, index: usize) -> bool {
+        self.timelapse.as_ref().is_none_or(|timelapse| {
+            timelapse
+                .steps
+                .get(index)
+                .is_none_or(|step| *step < timelapse.shown)
+        })
     }
 
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
@@ -945,6 +1055,7 @@ impl gpui::Render for GraphView {
                             line_multiplier,
                             label_from,
                             arrows,
+                            visible,
                             theme,
                         ) = {
                             let view = paint_entity.read(cx);
@@ -979,6 +1090,9 @@ impl gpui::Render for GraphView {
                                     .unwrap_or_default(),
                                 None => HashSet::new(),
                             };
+                            let visible: Vec<bool> = (0..view.nodes.len())
+                                .map(|index| view.node_visible(index))
+                                .collect();
                             (
                                 Arc::clone(&view.nodes),
                                 Arc::clone(&view.edges),
@@ -991,6 +1105,7 @@ impl gpui::Render for GraphView {
                                 view.config.line_size_multiplier.unwrap_or(1.0),
                                 view.label_threshold(),
                                 view.config.show_arrow.unwrap_or(false),
+                                visible,
                                 view.theme,
                             )
                         };
@@ -1008,6 +1123,11 @@ impl gpui::Render for GraphView {
                                 else {
                                     continue;
                                 };
+                                if !visible.get(from).copied().unwrap_or(false)
+                                    || !visible.get(to).copied().unwrap_or(false)
+                                {
+                                    continue;
+                                }
                                 if !bounds.contains(from_position) && !bounds.contains(to_position)
                                 {
                                     continue;
@@ -1064,6 +1184,9 @@ impl gpui::Render for GraphView {
                             // neighborhood make clusters readable at a glance.
                             if let Some(hover) = hovered {
                                 for &index in &highlight {
+                                    if !visible.get(index).copied().unwrap_or(false) {
+                                        continue;
+                                    }
                                     let (Some(position), Some(radius)) =
                                         (positions.get(index), radii.get(index))
                                     else {
@@ -1086,6 +1209,7 @@ impl gpui::Render for GraphView {
                                     window.paint_quad(quad);
                                 }
                             } else if let Some(index) = current
+                                && visible.get(index).copied().unwrap_or(false)
                                 && let (Some(position), Some(radius)) =
                                     (positions.get(index), radii.get(index))
                                 && bounds.contains(position)
@@ -1104,6 +1228,9 @@ impl gpui::Render for GraphView {
                                 window.paint_quad(quad);
                             }
                             for (index, node) in nodes.iter().enumerate() {
+                                if !visible.get(index).copied().unwrap_or(false) {
+                                    continue;
+                                }
                                 let (Some(position), Some(radius)) =
                                     (positions.get(index), radii.get(index))
                                 else {
@@ -1173,6 +1300,9 @@ impl gpui::Render for GraphView {
                             }
                             let mut labels = 0_usize;
                             for (index, node) in nodes.iter().enumerate() {
+                                if !visible.get(index).copied().unwrap_or(false) {
+                                    continue;
+                                }
                                 let (Some(position), Some(radius)) =
                                     (positions.get(index), radii.get(index))
                                 else {

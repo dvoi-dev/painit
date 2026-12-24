@@ -47,7 +47,8 @@ the linking note is opened.
 | `![](https://example.com/image.png)` | A link to the image; painit does not load images from the web |
 | `![[document.pdf]]` | The first page of a PDF |
 | `![[document.pdf#page=3]]` | A specific PDF page |
-| `![[sound.mp3]]`, `![[clip.mp4]]` | Clickable audio/video cards |
+| `![[sound.mp3]]` | An audio player with play/stop and progress |
+| `![[clip.mp4]]` | A clickable video card |
 | `![[Board.canvas]]` | A minimap of the canvas's cards and edges; click it to open the canvas |
 | `![[Table.base]]` | A live bases view of the `.base` file, with its view tabs and editable cells |
 

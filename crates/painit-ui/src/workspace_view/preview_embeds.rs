@@ -9,6 +9,8 @@ pub(super) struct PreviewEmbedResolver<'a> {
     pub(super) source: Option<&'a str>,
     /// Interactive bases views for `.base` embeds, keyed by resolved path.
     pub(super) bases: HashMap<String, Entity<crate::bases_view::BasesView>>,
+    /// Audio players for audio embeds, keyed by resolved path.
+    pub(super) audio: HashMap<String, Entity<crate::audio_view::AudioPlayerView>>,
 }
 
 impl EmbedResolver for PreviewEmbedResolver<'_> {
@@ -47,5 +49,13 @@ impl EmbedResolver for PreviewEmbedResolver<'_> {
     fn render_base_embed(&self, target: &str, _theme: &Theme) -> Option<AnyElement> {
         let path = self.resolve(target)?;
         Some(self.bases.get(&path)?.clone().into_any_element())
+    }
+
+    fn render_audio_embed(&self, target: &str, _theme: &Theme) -> Option<AnyElement> {
+        let path = self.resolve(target)?;
+        if !crate::audio_view::is_audio(std::path::Path::new(&path)) {
+            return None;
+        }
+        Some(self.audio.get(&path)?.clone().into_any_element())
     }
 }

@@ -1157,7 +1157,14 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
         }
     } else {
         match media::kind_for(target) {
-            MediaKind::Audio => return media_card("Audio", embed, ctx),
+            MediaKind::Audio => {
+                if let Some(resolver) = ctx.resolver {
+                    if let Some(player) = resolver.render_audio_embed(target, ctx.theme) {
+                        return player;
+                    }
+                }
+                return media_card("Audio", embed, ctx);
+            }
             MediaKind::Video => return media_card("Video", embed, ctx),
             MediaKind::Pdf => return media_card("PDF", embed, ctx),
             MediaKind::Image | MediaKind::Other => {}

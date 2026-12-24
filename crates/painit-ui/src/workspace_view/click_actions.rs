@@ -577,6 +577,9 @@ impl WorkspaceView {
                     Err(error) => self.status = error.to_string(),
                 }
             }
+            UnsavedAction::CloseTabs { tabs, close_pane } => {
+                self.save_and_close_tabs(tabs, close_pane, cx);
+            }
             UnsavedAction::CloseWindow => {
                 if self.flush_pending_edits(cx) {
                     self.close_popout_windows(cx);
@@ -653,6 +656,15 @@ impl WorkspaceView {
                 let _removed = self.session.close_tab(tab);
                 self.finish_close_tab(&note, closed_kind, cx);
                 self.status = "Discarded changes and closed tab".to_owned();
+            }
+            UnsavedAction::CloseTabs { tabs, close_pane } => {
+                for note in self.notes_closed_by_tabs(&tabs) {
+                    self.session.discard_draft(&note);
+                    self.note_histories.remove(&note);
+                    self.preview_cache.remove(&note);
+                }
+                self.finish_close_tabs(tabs, close_pane, cx);
+                self.status = "Discarded changes and closed tabs".to_owned();
             }
             UnsavedAction::CloseWindow => {
                 self.session.discard_all_drafts();

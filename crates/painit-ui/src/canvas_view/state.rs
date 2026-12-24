@@ -161,6 +161,34 @@ impl CanvasView {
         self.scene.to_json()
     }
 
+    /// The text last read from or written to disk.
+    #[must_use]
+    pub fn saved_text(&self) -> &str {
+        &self.saved_text
+    }
+
+    /// Replaces the canvas with a parsed snapshot as an unsaved change.
+    ///
+    /// # Errors
+    ///
+    /// Returns a diagnostic when `text` is not a valid canvas.
+    pub fn restore_text(&mut self, text: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        let canvas = parse_canvas(text)?;
+        self.scene = Scene::new(canvas);
+        self.scene.mark_dirty();
+        self.editing = None;
+        self.drag = None;
+        self.hovered = None;
+        self.prompt = None;
+        self.guides.clear();
+        self.previews.clear();
+        self.error = None;
+        self.status = Some("Restored local history".to_owned());
+        cx.emit(CanvasEvent::Dirty(true));
+        cx.notify();
+        Ok(())
+    }
+
     /// Compares the file with the text last read or written here. A file that
     /// already holds `next` is no conflict.
     fn check_disk(&self, next: &str) -> Result<(), CanvasSaveError> {

@@ -286,6 +286,7 @@ impl WorkspaceView {
                 self.bases_views.clear();
                 self.pdf_views.clear();
                 self.base_embeds.borrow_mut().clear();
+                self.audio_players.borrow_mut().clear();
                 self.external_subscriptions.clear();
                 self.dirty_externals.clear();
                 self.note_histories.clear();
@@ -1034,6 +1035,9 @@ impl WorkspaceView {
             view.update(cx, |view, cx| view.set_theme(theme, cx));
         }
         for view in self.base_embeds.borrow().values() {
+            view.update(cx, |view, cx| view.set_theme(theme, cx));
+        }
+        for view in self.audio_players.borrow().values() {
             view.update(cx, |view, cx| view.set_theme(theme, cx));
         }
         for view in self.pdf_views.values() {
