@@ -67,6 +67,10 @@ The active theme applies to open popouts, workspace windows, canvases, bases,
 PDF views, and the graph as well as the main workspace. An enabled declarative
 theme plugin is still used when no `.painit/themes/` theme is selected.
 
+**High contrast** in **Settings → Appearance → Interface** (or the Theme
+browser) applies a black-background, white-text, yellow-accent palette on top
+of the active theme and stores `highContrast` in `.painit/appearance.json`.
+
 ## Accent color
 
 **Settings → Appearance** also includes an **Accent color** picker with a

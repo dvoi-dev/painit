@@ -228,6 +228,45 @@ impl Theme {
     }
 }
 
+/// Named color tokens for the high-contrast accessibility palette.
+pub(crate) fn high_contrast_colors() -> [(&'static str, &'static str); 33] {
+    [
+        ("background", "#000000"),
+        ("surface-lowest", "#000000"),
+        ("surface-high", "#111111"),
+        ("surface-highest", "#222222"),
+        ("foreground", "#FFFFFF"),
+        ("muted", "#E6E6E6"),
+        ("faint", "#CCCCCC"),
+        ("outline", "#FFFFFF"),
+        ("primary", "#FFFFFF"),
+        ("on-primary", "#000000"),
+        ("primary-container", "#333333"),
+        ("on-primary-container", "#FFFFFF"),
+        ("secondary", "#FFFFFF"),
+        ("secondary-container", "#333333"),
+        ("accent", "#FFFF00"),
+        ("accent-hover", "#FFFFFF"),
+        ("panel", "#0A0A0A"),
+        ("panel-alt", "#151515"),
+        ("border", "#FFFFFF"),
+        ("divider", "#FFFFFF"),
+        ("border-focus", "#FFFF00"),
+        ("selection", "#6666FF"),
+        ("selected", "#333333"),
+        ("hover", "#333333"),
+        ("heading", "#FFFFFF"),
+        ("code", "#FFFFFF"),
+        ("code-background", "#000000"),
+        ("link", "#66CCFF"),
+        ("danger", "#FF8080"),
+        ("on-danger", "#000000"),
+        ("success", "#80FF80"),
+        ("warning", "#FFFF66"),
+        ("info", "#80CCFF"),
+    ]
+}
+
 /// The default neutral accent, `(h, s%, l%)`: monochrome `#E0E0E0`.
 const ACCENT: (f32, f32, f32) = (0.0, 0.0, 87.8);
 

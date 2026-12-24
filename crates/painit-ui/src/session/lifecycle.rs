@@ -326,6 +326,16 @@ impl Session {
                 definition.colors.insert(key.to_owned(), value);
             }
         }
+        if self
+            .vault_settings()
+            .and_then(|settings| settings.appearance.high_contrast)
+            .unwrap_or(false)
+        {
+            for (key, value) in crate::theme::high_contrast_colors() {
+                definition.colors.insert(key.to_owned(), value.to_owned());
+            }
+            definition.name = "High contrast".to_owned();
+        }
         self.theme = definition;
     }
 

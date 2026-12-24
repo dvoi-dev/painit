@@ -166,8 +166,10 @@ It also stores `cssTheme`, the id of the selected theme in
 `.painit/themes/`, and `enabledCssSnippets`, the enabled names from
 `.painit/snippets/`. The **Appearance** tab in Settings manages themes and
 CSS snippets, toggles the left ribbon and the view header, and adjusts the
-vault's base font size; without a selected theme painit uses its own monochrome
-dark palette ([Themes and CSS snippets](themes.md)).
+vault's base font size, including a **High contrast** accessibility palette
+with black backgrounds, white text, and a yellow accent; without a selected
+theme painit uses its own monochrome dark palette
+([Themes and CSS snippets](themes.md)).
 
 **Export to PDF** (`workspace:export-pdf`) writes `<note>.pdf` beside the
 active Markdown note using `pdfExportSettings` (`pageSize`, `landscape`,

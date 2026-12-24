@@ -23,7 +23,7 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 - Page preview: hover popover for wikilinks, Markdown links, embeds, headings, panes, and graph nodes, including editing inside the popover
 - Spell checking, per vault and per language, with Hunspell dictionaries, suggestions, and Add to dictionary
 - Plugin API: WASM plugins with working access to the real vault (read/modify files, line endings and BOM preserved)
-- Accessibility: screen reader support, keyboard focus, and a high-contrast theme
+- Accessibility: screen reader support and keyboard focus
 - Localized interface, starting with German (English-only until then)
 - Windows and macOS packages (Linux remains the primary focus first)
 

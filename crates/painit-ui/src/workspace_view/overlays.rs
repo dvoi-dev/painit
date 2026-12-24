@@ -868,7 +868,12 @@ impl WorkspaceView {
             .plugins()
             .active_theme()
             .map(|plugin| plugin.id.clone());
-        let default_active = active_css.is_empty() && active_plugin.is_none();
+        let high_contrast = self
+            .session
+            .vault_settings()
+            .and_then(|settings| settings.appearance.high_contrast)
+            .unwrap_or(false);
+        let default_active = active_css.is_empty() && active_plugin.is_none() && !high_contrast;
         let mut rows = Vec::new();
         rows.push(self.theme_browser_row(
             "default",
@@ -878,6 +883,25 @@ impl WorkspaceView {
             "Use",
             cx.listener(|this, _event, _window, cx| {
                 this.select_theme(None, cx);
+            }),
+        ));
+        rows.push(self.theme_browser_row(
+            "high-contrast",
+            "High contrast",
+            "Black background, white text, and a yellow accent",
+            high_contrast,
+            if high_contrast { "Turn off" } else { "Use" },
+            cx.listener(|this, _event, _window, cx| {
+                let enabled = this
+                    .session
+                    .vault_settings()
+                    .and_then(|settings| settings.appearance.high_contrast)
+                    .unwrap_or(false);
+                this.set_appearance_toggle(
+                    super::settings_appearance::AppearanceToggle::HighContrast,
+                    OnOff::from(!enabled),
+                    cx,
+                );
             }),
         ));
         for entry in self.session.vault_themes() {

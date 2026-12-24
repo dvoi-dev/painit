@@ -332,6 +332,36 @@ fn linked_view_commands_open_sidebar_panes(cx: &mut gpui::TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn high_contrast_toggle_updates_appearance_and_theme(cx: &mut gpui::TestAppContext) {
+    use super::settings_appearance::AppearanceToggle;
+    use crate::theme::parse_color;
+
+    let (_memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n")]);
+    view.update(cx, |view, cx| {
+        view.set_appearance_toggle(AppearanceToggle::HighContrast, super::OnOff::On, cx);
+        assert_eq!(
+            view.session
+                .vault_settings()
+                .and_then(|settings| settings.appearance.high_contrast),
+            Some(true)
+        );
+        assert_eq!(view.session.theme().name, "High contrast");
+        assert_eq!(view.theme.background, parse_color("#000000").unwrap());
+        assert_eq!(view.theme.foreground, parse_color("#FFFFFF").unwrap());
+        assert_eq!(view.theme.accent, parse_color("#FFFF00").unwrap());
+
+        view.set_appearance_toggle(AppearanceToggle::HighContrast, super::OnOff::Off, cx);
+        assert_eq!(
+            view.session
+                .vault_settings()
+                .and_then(|settings| settings.appearance.high_contrast),
+            Some(false)
+        );
+        assert_eq!(view.theme.background, parse_color("#141414").unwrap());
+    });
+}
+
 #[test]
 fn fuzzy_matching_prefers_prefix_and_consecutive_runs() {
     assert!(fuzzy_score("sv", "Save Note").is_some());

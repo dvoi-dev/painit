@@ -7,6 +7,7 @@ use super::*;
 pub(super) enum AppearanceToggle {
     ShowViewHeader,
     ShowRibbon,
+    HighContrast,
 }
 
 impl AppearanceToggle {
@@ -14,6 +15,7 @@ impl AppearanceToggle {
         match self {
             Self::ShowViewHeader => "Show view header",
             Self::ShowRibbon => "Show ribbon",
+            Self::HighContrast => "High contrast",
         }
     }
 
@@ -21,6 +23,9 @@ impl AppearanceToggle {
         match self {
             Self::ShowViewHeader => "Show the file's path and title above the editor",
             Self::ShowRibbon => "Show the command ribbon on the left edge",
+            Self::HighContrast => {
+                "Use black backgrounds, white text, and a yellow accent for maximum readability"
+            }
         }
     }
 
@@ -28,6 +33,7 @@ impl AppearanceToggle {
         match self {
             Self::ShowViewHeader => appearance.show_view_header.unwrap_or(true),
             Self::ShowRibbon => appearance.show_ribbon.unwrap_or(true),
+            Self::HighContrast => appearance.high_contrast.unwrap_or(false),
         }
     }
 }
@@ -250,6 +256,12 @@ impl WorkspaceView {
             vec![
                 self.render_appearance_toggle_row(
                     AppearanceToggle::ShowViewHeader,
+                    RowEdge::Middle,
+                    &appearance,
+                    cx,
+                ),
+                self.render_appearance_toggle_row(
+                    AppearanceToggle::HighContrast,
                     RowEdge::Middle,
                     &appearance,
                     cx,

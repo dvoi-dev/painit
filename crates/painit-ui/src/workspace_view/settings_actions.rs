@@ -27,9 +27,22 @@ impl WorkspaceView {
                     ..settings.appearance.clone()
                 }
             }
+            super::settings_appearance::AppearanceToggle::HighContrast => {
+                painit_core::AppearanceConfig {
+                    high_contrast: Some(state.is_on()),
+                    ..settings.appearance.clone()
+                }
+            }
         };
         match self.session.update_appearance(appearance) {
             Ok(()) => {
+                if matches!(
+                    toggle,
+                    super::settings_appearance::AppearanceToggle::HighContrast
+                ) {
+                    self.theme = Theme::from_definition(self.session.theme());
+                    self.apply_theme_to_inputs(cx);
+                }
                 self.status = if state.is_on() {
                     format!("Enabled {}", toggle.label())
                 } else {

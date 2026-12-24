@@ -85,6 +85,13 @@ pub struct AppearanceConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub show_ribbon: Option<bool>,
+    /// Whether the high-contrast accessibility palette is enabled.
+    #[serde(
+        default,
+        rename = "highContrast",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub high_contrast: Option<bool>,
     /// Whether native menus are used.
     #[serde(
         default,
@@ -126,6 +133,17 @@ mod tests {
         assert_eq!(
             write_config(None, &AppearanceConfig::default()).unwrap(),
             "{}"
+        );
+    }
+
+    #[test]
+    fn high_contrast_round_trips_with_its_camel_case_key() {
+        let observed = "{\"highContrast\": true}";
+        let config: AppearanceConfig = parse_config(observed).unwrap();
+        assert_eq!(config.high_contrast, Some(true));
+        assert_eq!(
+            write_config(Some(observed), &config).unwrap(),
+            "{\n  \"highContrast\": true\n}"
         );
     }
 }
