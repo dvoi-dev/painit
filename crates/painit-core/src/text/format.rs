@@ -733,7 +733,7 @@ impl<'a> Inline<'a> {
         }
     }
 
-    /// Whether the delimiter at `at` can open and close, by CommonMark's
+    /// Whether the delimiter at `at` can open and close, by `CommonMark`'s
     /// flanking rules and the usual ones for `$`.
     fn flanks(&self, marker: &str, at: usize) -> (bool, bool) {
         let mut after = at + marker.len();

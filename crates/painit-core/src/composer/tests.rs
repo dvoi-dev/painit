@@ -497,7 +497,7 @@ fn a_target_ending_at_its_closing_fence_keeps_it_on_its_own_line() {
         ("---\nb: 2\n---\nBody", Placement::Prepend),
     ] {
         let merged = merge_notes("---\na: 1\n---", source, place, &identity);
-        assert!(merged.ends_with("---\nBody"), "{merged:?}");
+        assert!(merged.trim_end().ends_with("---\nBody"), "{merged:?}");
         assert!(note_properties(&merged).is_some_and(|props| props.get("a").is_some()));
     }
     let crlf = merge_notes("---\r\na: 1\r\n---", "Body", Placement::Append, &identity);

@@ -1184,7 +1184,7 @@ fn batch_folder_moves_resolve_a_linking_note_once() {
     index.update_batch(&[], &moved).expect("paths are free");
     // Each new note and the hub, once each.
     assert_eq!(index.reindex_calls - before, NOTES + 1);
-    assert!(index.unresolved_links(&hub_id).expect("hub").is_empty());
+    assert_eq!(index.unresolved_links(&hub_id).expect("hub").len(), 0);
     assert_eq!(index.backlink_count(&hub_id), Ok(NOTES));
     for (note, _) in &moved {
         assert_eq!(index.backlink_count(note.id()), Ok(1));

@@ -530,8 +530,9 @@ fn canvas_text_cards_are_searched_card_by_card() {
     assert!(ids("section:(heading needle)").contains(&"Board.canvas".to_owned()));
     assert!(ids("tag:#cardtag").contains(&"Board.canvas".to_owned()));
     assert_eq!(ids("needle two"), vec!["Board.canvas".to_owned()]);
+    assert_eq!(ids("nothing -needle"), Vec::<String>::new());
     assert_eq!(
-        ids("nothing -needle"),
+        ids("nothing -absent"),
         vec!["Needle board.canvas".to_owned()]
     );
     assert!(ids("file:board two").contains(&"Board.canvas".to_owned()));

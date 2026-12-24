@@ -771,15 +771,14 @@ impl BodyScanner {
             if !line.is_empty() {
                 last_line = line_number;
             }
-            let mut underline = false;
-            if self.context.last == LastLine::Paragraph
+            let may_underline = self.context.last == LastLine::Paragraph
                 && !self.fences.is_open()
-                && self.block_comment.is_none()
-                && let Some(heading) = setext_heading(previous, line)
-            {
-                self.headings.push(heading);
-                underline = true;
-            }
+                && self.block_comment.is_none();
+            let heading = may_underline
+                .then(|| setext_heading(previous, line))
+                .flatten();
+            let underline = heading.is_some();
+            self.headings.extend(heading);
             self.scan_line(line, line_number, bom_bytes);
             if underline {
                 self.context.end_paragraph();
@@ -804,15 +803,12 @@ impl BodyScanner {
             CommentProgress::Closed(end) => Some(end),
         };
         self.context.end_paragraph();
-        let mut indented_code = false;
-        if resume.is_none() {
-            if self.fences.consumes(line) {
-                // A fence ends any list item or quote paragraph.
-                self.context.lazy = false;
-                return;
-            }
-            indented_code = self.context.observe(line);
+        if resume.is_none() && self.fences.consumes(line) {
+            // A fence ends any list item or quote paragraph.
+            self.context.lazy = false;
+            return;
         }
+        let indented_code = resume.is_none() && self.context.observe(line);
 
         let visible = resume.map_or(Cow::Borrowed(line), |end| {
             mask_spans(line, &[LinkSpan { start: 0, end }])
@@ -2030,7 +2026,7 @@ mod tests {
             assert!(document.comments.is_empty(), "{source:?}");
         }
         let nested = Document::parse("- item\n\n    %%\n    [[Hidden]]\n    %%\n", "note");
-        assert!(nested.links.is_empty());
+        assert_eq!(nested.links, Vec::new());
     }
 
     #[test]
@@ -2042,7 +2038,7 @@ mod tests {
         assert_eq!(targets, ["Real"]);
         let tags: Vec<_> = document.tags.iter().map(|tag| &tag.name).collect();
         assert_eq!(tags, ["real"]);
-        assert!(document.file_links.is_empty());
+        assert_eq!(document.file_links, Vec::<String>::new());
     }
 
     #[test]

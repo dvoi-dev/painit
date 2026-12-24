@@ -244,8 +244,9 @@ pub fn replace_matches(
     Ok((out, count))
 }
 
-/// What a regular expression match at exactly `range` of `text` is replaced
-/// with, capture groups expanded. The whole text is searched, so lookaround
+/// What a regular expression match at exactly `range` of `text` is replaced with.
+///
+/// Capture groups are expanded. The whole text is searched, so lookaround
 /// and anchors see what surrounds the range, as in [`replace_edits`].
 ///
 /// Returns `None` when the match found at `range.start` is not `range`, the

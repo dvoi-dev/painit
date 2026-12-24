@@ -401,7 +401,7 @@ fn reference_definition_targets(source: &str) -> Vec<String> {
         if fences.consumes(line) {
             continue;
         }
-        let Some(rest) = trimmed.strip_prefix('[') else {
+        let Some(rest) = line.trim_start().strip_prefix('[') else {
             continue;
         };
         let Some((label, destination)) = rest.split_once("]:") else {
@@ -530,7 +530,7 @@ fn mark_attachment_target(
             let name = attachment
                 .rsplit_once('/')
                 .map_or(attachment, |(_, name)| name);
-            if name.eq_ignore_ascii_case(path) {
+            if name.eq_ignore_ascii_case(path) || name.eq_ignore_ascii_case(&decoded) {
                 used.insert(attachment.to_owned());
             }
         }
@@ -545,7 +545,6 @@ fn markdown_link_targets(source: &str) -> Vec<String> {
         if fences.consumes(line) {
             continue;
         }
-        let trimmed = line.trim_start();
         let bytes = line.as_bytes();
         let mut cursor = 0;
         while let Some(offset) = line[cursor..].find("](") {
