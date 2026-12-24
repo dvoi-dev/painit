@@ -519,4 +519,21 @@ fn settings_popout_window_opens_and_closes_from_app_setting(cx: &mut TestAppCont
     view.read_with(cx, |view, _| {
         assert!(view.settings_window.is_none());
     });
+    view.update(cx, super::WorkspaceView::open_settings);
+    cx.run_until_parked();
+    let window_id = view.read_with(cx, |view, _| {
+        view.settings_window
+            .as_ref()
+            .expect("settings window")
+            .window_id()
+    });
+    view.update(cx, |view, cx| {
+        view.settings_window_closed(window_id, cx);
+    });
+    view.read_with(cx, |view, _| {
+        assert!(
+            view.settings_window.is_none(),
+            "closing the settings window should clear its handle"
+        );
+    });
 }

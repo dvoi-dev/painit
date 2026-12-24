@@ -12,11 +12,16 @@ const SETTINGS_WINDOW_SIZE: (f32, f32) = (900.0, 688.0);
 /// Root view for the Settings popout window.
 pub struct SettingsWindowView {
     workspace: WeakEntity<WorkspaceView>,
+    window_id: gpui::WindowId,
     _subscription: Option<Subscription>,
 }
 
 impl SettingsWindowView {
-    fn new(cx: &mut Context<Self>, workspace: WeakEntity<WorkspaceView>) -> Self {
+    fn new(
+        cx: &mut Context<Self>,
+        workspace: WeakEntity<WorkspaceView>,
+        window_id: gpui::WindowId,
+    ) -> Self {
         let subscription = workspace.upgrade().map(|entity| {
             cx.observe(&entity, |_this, _entity, cx| {
                 cx.notify();
@@ -24,8 +29,19 @@ impl SettingsWindowView {
         });
         Self {
             workspace,
+            window_id,
             _subscription: subscription,
         }
+    }
+
+    fn notify_closed(&mut self, cx: &mut Context<Self>) {
+        let window_id = self.window_id;
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        workspace.update(cx, |workspace, cx| {
+            workspace.settings_window_closed(window_id, cx);
+        });
     }
 }
 
@@ -80,8 +96,15 @@ pub fn open_settings_window(cx: &mut App, workspace: WeakEntity<WorkspaceView>) 
         },
         move |window, cx| {
             window.set_window_title("Settings");
+            let window_id = window.window_handle().window_id();
             let view_workspace = view_workspace.clone();
-            cx.new(move |cx| SettingsWindowView::new(cx, view_workspace))
+            let view = cx.new(move |cx| SettingsWindowView::new(cx, view_workspace, window_id));
+            let close_view = view.downgrade();
+            window.on_window_should_close(cx, move |_window, cx| {
+                let _ = close_view.update(cx, SettingsWindowView::notify_closed);
+                true
+            });
+            view
         },
     );
     cx.spawn(async move |cx| match task.await {

@@ -40,6 +40,22 @@ impl WorkspaceView {
         }
     }
 
+    /// Clears the tracked Settings window when the window closes itself.
+    pub(crate) fn settings_window_closed(
+        &mut self,
+        window_id: gpui::WindowId,
+        cx: &mut Context<Self>,
+    ) {
+        let matches = self
+            .settings_window
+            .as_ref()
+            .is_some_and(|handle| handle.window_id() == window_id);
+        if matches {
+            self.settings_window = None;
+            cx.notify();
+        }
+    }
+
     pub(super) fn settings_popout_enabled(&self) -> bool {
         self.session
             .vault_settings()
