@@ -114,23 +114,23 @@ fn classify_compound(part: &str) -> Option<(Scope, Themes, (u8, u8, u8))> {
         match token {
             "body" => {
                 body = true;
-                elements += 1;
+                elements = elements.saturating_add(1);
             }
             "html" => {
                 root = true;
-                elements += 1;
+                elements = elements.saturating_add(1);
             }
             ":root" => {
                 root = true;
-                classes += 1;
+                classes = classes.saturating_add(1);
             }
             ".theme-dark" => {
                 dark = true;
-                classes += 1;
+                classes = classes.saturating_add(1);
             }
             ".theme-light" => {
                 light = true;
-                classes += 1;
+                classes = classes.saturating_add(1);
             }
             _ => return None,
         }
@@ -619,6 +619,26 @@ mod tests {
         // app declares it on `body` too, and the theme's comes later.
         assert_eq!(color(&t, "--nav-item-color"), "#ff8800");
         assert_eq!(color(&t, "--mine"), "#ff8800");
+    }
+
+    #[test]
+    fn hostile_sheets_never_panic() {
+        let repeated = format!("{} {{ --a: 1 }}", ".theme-dark".repeat(1000));
+        let specificity = scan(&repeated, 0).first().map(|d| d.specificity);
+        assert_eq!(specificity, Some((0, u8::MAX, 0)));
+        for css in [
+            "body { --x: -() }",
+            "body { --x: \"\\é",
+            "body { --x: '\\",
+            "/*é",
+            "} } { ; : body{--",
+            "@media body { --a: 1 }",
+            "body { --a: ((((( }",
+        ] {
+            let mut c = Cascade::new();
+            c.add_css(css);
+            c.table(true).resolve_all();
+        }
     }
 
     #[test]

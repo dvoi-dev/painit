@@ -33,12 +33,23 @@ pub enum Expr {
     Color(Hsla),
     /// A function call with its comma-separated arguments.
     Func(String, Vec<Expr>),
+    /// `a + b` and its siblings, built only from arithmetic. A function a
+    /// sheet happens to call `-` stays an ordinary [`Expr::Func`].
+    Binary(Op, Box<Expr>, Box<Expr>),
     /// A bare identifier: `inherit`, `none`, `solid`, `inset`, `in`, `oklch`.
     Ident(String),
     /// A space-separated sequence of terms.
     Seq(Vec<Expr>),
     /// A comma-separated list.
     List(Vec<Expr>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    Add,
+    Sub,
+    Mul,
+    Div,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +128,14 @@ const MAX_REFERENCES: usize = 64;
 /// How many parts a resolved value may have. Properties that each use another
 /// one twice would otherwise double in size at every step.
 const MAX_PARTS: usize = 256;
+
+/// How deep resolving may recurse across a value and everything it refers to.
+/// The limits above multiply, which alone would overflow the stack.
+const MAX_EVAL_DEPTH: usize = 384;
+
+/// The longest identifier kept: a resolved value is copied once per property
+/// that refers to it.
+const MAX_IDENT: usize = 1024;
 
 struct Parser<'a> {
     s: &'a [u8],
@@ -276,7 +295,8 @@ impl<'a> Parser<'a> {
     /// Function arguments: comma-separated, each a sequence. `calc()` and
     /// its arithmetic cousins keep their content as one infix expression.
     fn args(&mut self, name: &str) -> Vec<Expr> {
-        if matches!(name.to_ascii_lowercase().as_str(), "calc") {
+        let lower = name.to_ascii_lowercase();
+        if lower == "calc" {
             return vec![self.infix()];
         }
         let mut args = Vec::new();
@@ -286,7 +306,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             // `min()`, `max()`, `clamp()` take arithmetic per argument.
-            if matches!(name.to_ascii_lowercase().as_str(), "min" | "max" | "clamp") {
+            if matches!(lower.as_str(), "min" | "max" | "clamp") {
                 args.push(self.infix());
             } else {
                 args.push(self.seq());
@@ -302,7 +322,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `a + b * c` with the usual precedence, parenthesised groups included,
-    /// encoded as `Func("+", [a, b])` nodes.
+    /// encoded as [`Expr::Binary`] nodes.
     fn infix(&mut self) -> Expr {
         let mut lhs = self.product();
         loop {
@@ -314,7 +334,8 @@ impl<'a> Parser<'a> {
                     self.i += 1;
                     self.link();
                     let rhs = self.product();
-                    lhs = Expr::Func((op as char).to_string(), vec![lhs, rhs]);
+                    let op = if op == b'+' { Op::Add } else { Op::Sub };
+                    lhs = Expr::Binary(op, Box::new(lhs), Box::new(rhs));
                 }
                 _ => return lhs,
             }
@@ -330,7 +351,8 @@ impl<'a> Parser<'a> {
                     self.i += 1;
                     self.link();
                     let rhs = self.atom();
-                    lhs = Expr::Func((op as char).to_string(), vec![lhs, rhs]);
+                    let op = if op == b'*' { Op::Mul } else { Op::Div };
+                    lhs = Expr::Binary(op, Box::new(lhs), Box::new(rhs));
                 }
                 _ => return lhs,
             }
@@ -624,6 +646,7 @@ impl Table {
             table: self,
             memo: HashMap::new(),
             stack: Vec::new(),
+            depth: 0,
         };
         let mut out = HashMap::new();
         for name in self.decls.keys() {
@@ -640,6 +663,7 @@ impl Table {
             table: self,
             memo: HashMap::new(),
             stack: Vec::new(),
+            depth: 0,
         };
         r.eval(expr)
     }
@@ -677,6 +701,7 @@ struct Resolver<'a> {
     table: &'a Table,
     memo: HashMap<String, Value>,
     stack: Vec<String>,
+    depth: usize,
 }
 
 impl<'a> Resolver<'a> {
@@ -698,6 +723,16 @@ impl<'a> Resolver<'a> {
     }
 
     fn eval(&mut self, e: &Expr) -> Value {
+        if self.depth >= MAX_EVAL_DEPTH {
+            return Value::Invalid;
+        }
+        self.depth += 1;
+        let value = self.eval_node(e);
+        self.depth -= 1;
+        finite(value)
+    }
+
+    fn eval_node(&mut self, e: &Expr) -> Value {
         match e {
             Expr::Var(name, fallback) => {
                 let v = self.property(name);
@@ -712,7 +747,13 @@ impl<'a> Resolver<'a> {
             Expr::Num(v, Unit::Px) => Value::Length(Length::Px(*v)),
             Expr::Num(v, Unit::Em | Unit::Rem) => Value::Length(Length::Em(*v)),
             Expr::Color(c) => Value::Color(*c),
+            Expr::Ident(i) if i.len() > MAX_IDENT => Value::Invalid,
             Expr::Ident(i) => Value::Keyword(i.to_ascii_lowercase()),
+            Expr::Binary(op, a, b) => {
+                let a = self.eval(a);
+                let b = self.eval(b);
+                arith(*op, a, b)
+            }
             Expr::Func(name, args) => self.func(name, args),
             Expr::Seq(terms) => {
                 let Some(vals) = self.eval_parts(terms) else {
@@ -759,12 +800,7 @@ impl<'a> Resolver<'a> {
 
     fn func(&mut self, name: &str, args: &[Expr]) -> Value {
         match name {
-            "+" | "-" | "*" | "/" => {
-                let a = self.eval(&args[0]);
-                let b = self.eval(&args[1]);
-                arith(name, a, b)
-            }
-            "calc" => self.eval(&args[0]),
+            "calc" => args.first().map_or(Value::Invalid, |a| self.eval(a)),
             "min" | "max" => {
                 let vals: Vec<Value> = args.iter().map(|a| self.eval(a)).collect();
                 let mut best: Option<Value> = None;
@@ -791,8 +827,8 @@ impl<'a> Resolver<'a> {
                     return Value::Invalid;
                 }
                 let f = |v: &Value| match v {
-                    Value::Number(n) => n / 255.,
-                    Value::Percent(p) => p / 100.,
+                    Value::Number(n) => (n / 255.).clamp(0., 1.),
+                    Value::Percent(p) => (p / 100.).clamp(0., 1.),
                     _ => 0.,
                 };
                 let a = ch.get(3).map(alpha).unwrap_or(1.);
@@ -845,7 +881,7 @@ impl<'a> Resolver<'a> {
                             for t in terms {
                                 match t {
                                     Value::Color(x) => c = Some(x),
-                                    Value::Percent(x) => p = Some(x / 100.),
+                                    Value::Percent(x) => p = Some((x / 100.).clamp(0., 1.)),
                                     _ => {}
                                 }
                             }
@@ -871,6 +907,7 @@ impl<'a> Resolver<'a> {
                 Value::Color(mix(&space, c1, p1, c2, p2))
             }
             "var" => Value::Invalid,
+            _ if name.len() > MAX_IDENT => Value::Invalid,
             _ => Value::Keyword(format!("{name}()")),
         }
     }
@@ -911,6 +948,18 @@ impl<'a> Resolver<'a> {
     }
 }
 
+/// Overflowing literals and arithmetic must not reach layout or colour maths.
+fn finite(value: Value) -> Value {
+    match value {
+        Value::Number(n) | Value::Percent(n) | Value::Length(Length::Px(n) | Length::Em(n))
+            if !n.is_finite() =>
+        {
+            Value::Invalid
+        }
+        value => value,
+    }
+}
+
 fn alpha(v: &Value) -> f32 {
     match v {
         Value::Number(n) => n.clamp(0., 1.),
@@ -934,12 +983,12 @@ fn scalar(v: &Value) -> Option<f32> {
     reason = "Ported verbatim from Scoria (MIT, (c) 2026 ragtux); a `0.` pattern \
               reads as the same thing only to the linter"
 )]
-fn arith(op: &str, a: Value, b: Value) -> Value {
+fn arith(op: Op, a: Value, b: Value) -> Value {
     use Length as L;
     use Value::{Invalid, Number, Percent};
     match op {
-        "+" | "-" => {
-            let sign = if op == "+" { 1. } else { -1. };
+        Op::Add | Op::Sub => {
+            let sign = if op == Op::Add { 1. } else { -1. };
             match (a, b) {
                 (Number(x), Number(y)) => Number(x + sign * y),
                 (Percent(x), Percent(y)) => Percent(x + sign * y),
@@ -958,7 +1007,7 @@ fn arith(op: &str, a: Value, b: Value) -> Value {
                 _ => Invalid,
             }
         }
-        "*" => match (a, b) {
+        Op::Mul => match (a, b) {
             (Number(x), Number(y)) => Number(x * y),
             (Percent(x), Number(y)) | (Number(y), Percent(x)) => Percent(x * y),
             (Value::Length(L::Px(x)), Number(y)) | (Number(y), Value::Length(L::Px(x))) => {
@@ -969,7 +1018,7 @@ fn arith(op: &str, a: Value, b: Value) -> Value {
             }
             _ => Invalid,
         },
-        "/" => match (a, b) {
+        Op::Div => match (a, b) {
             (_, Number(y)) if y == 0. => Invalid,
             (Number(x), Number(y)) => Number(x / y),
             (Percent(x), Number(y)) => Percent(x / y),
@@ -977,7 +1026,6 @@ fn arith(op: &str, a: Value, b: Value) -> Value {
             (Value::Length(L::Em(x)), Number(y)) => Value::Length(L::Em(x / y)),
             _ => Invalid,
         },
-        _ => Invalid,
     }
 }
 
@@ -1409,6 +1457,106 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(r.get("--n"), Some(&Value::Keyword("none".into())));
+    }
+
+    #[test]
+    fn functions_named_like_operators_are_not_arithmetic() {
+        let t = table(&[
+            ("--a", "-()"),
+            ("--b", "-(1)"),
+            ("--c", "calc(-(1px))"),
+            ("--d", "calc(-(var(--a)))"),
+            ("--e", "calc()"),
+            ("--f", "calc(1px +)"),
+        ]);
+        let r = t.resolve_all();
+        for name in ["--a", "--b", "--c", "--d"] {
+            assert_eq!(r.get(name), Some(&Value::Keyword("-()".into())), "{name}");
+        }
+        assert!(r.get("--e").is_some() && r.get("--f").is_some());
+    }
+
+    /// Theme CSS is untrusted: no spelling of a value may panic.
+    #[test]
+    fn malformed_values_never_panic() {
+        const PIECES: [&str; 30] = [
+            "-",
+            "+",
+            "*",
+            "/",
+            "(",
+            ")",
+            ",",
+            " ",
+            "#",
+            ".",
+            "e",
+            "1",
+            "%",
+            "px",
+            "var",
+            "calc",
+            "min",
+            "max",
+            "rgb",
+            "hsl",
+            "color-mix",
+            "in",
+            "--a",
+            "\"",
+            "'",
+            "é",
+            "\u{0}",
+            "!",
+            "1e99",
+            "_",
+        ];
+        let check = |src: &str| {
+            let mut t = Table::new();
+            t.set_str("--a", src);
+            t.set_str("--b", "var(--a) var(--a)");
+            t.resolve_all();
+        };
+        for a in PIECES {
+            for b in PIECES {
+                for c in PIECES {
+                    check(&format!("{a}{b}{c}"));
+                    check(&format!("{a}({b}{c}"));
+                    check(&format!("calc({a}{b}{c})"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn numbers_that_overflow_are_invalid() {
+        let t = table(&[
+            ("--a", "1e99px"),
+            ("--b", "calc(1e30 * 1e30)"),
+            ("--c", "rgb(1e30, -5, 0)"),
+        ]);
+        let r = t.resolve_all();
+        assert_eq!(r.get("--a"), Some(&Value::Invalid));
+        assert_eq!(r.get("--b"), Some(&Value::Invalid));
+        assert!(matches!(r.get("--c"), Some(Value::Color(c)) if c.h.is_finite() && c.l <= 1.));
+    }
+
+    /// Long arithmetic chains that each refer to the next property recurse
+    /// for the product of both limits unless resolving is bounded too.
+    #[test]
+    fn chained_references_do_not_overflow_the_stack() {
+        let mut t = Table::new();
+        for n in 0..MAX_REFERENCES {
+            let chain = " + 1".repeat(MAX_CHAIN);
+            t.set_str(
+                &format!("--a{n}"),
+                &format!("calc(var(--a{}){chain})", n + 1),
+            );
+        }
+        t.set_str("--long", &"x".repeat(MAX_IDENT + 1));
+        let r = t.resolve_all();
+        assert!(r.get("--a0").is_some());
+        assert_eq!(r.get("--long"), Some(&Value::Invalid));
     }
 
     #[test]
