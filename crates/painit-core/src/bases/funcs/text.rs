@@ -46,6 +46,9 @@ use super::{not_enough, too_many, type_error, unknown_function, want_number, wan
 /// string builds until V8 refuses. `unprobed`.
 pub(super) const MAX_REPEAT_BYTES: usize = 1 << 20;
 
+/// How often one search may backtrack before it is refused.
+const MAX_BACKTRACKS: usize = 200_000;
+
 pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) -> EvalResult {
     let lower = name.to_ascii_lowercase();
 
@@ -56,9 +59,10 @@ pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) 
             let vals = ev.eval_args(args)?;
             let value = want_string(name, "value", &vals[0])?;
             at_most(name, args, 1)?;
-            return Ok(Value::Bool(
-                compile(re).is_some_and(|r| r.is_match(&value).unwrap_or(false)),
-            ));
+            return Ok(Value::Bool(match compile(re) {
+                Some(r) => r.is_match(&value).map_err(regex_failed)?,
+                None => false,
+            }));
         }
         return Err(unknown_function(name, Type::RegExp));
     }
@@ -151,10 +155,19 @@ pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) 
             let too_long = || EvalError::new("The replaced text is too long");
             Ok(Value::Str(match pattern {
                 Pattern::Regexp(re) => match compile(re) {
-                    Some(r) if fits(r.find_iter(text).count()) => {
-                        r.replace_all(text, NoExpand(&replacement)).into_owned()
+                    Some(r) => {
+                        let mut matches = 0;
+                        for found in r.find_iter(text) {
+                            found.map_err(regex_failed)?;
+                            matches += 1;
+                        }
+                        if !fits(matches) {
+                            return Err(too_long());
+                        }
+                        r.try_replacen(text, 0, NoExpand(&replacement))
+                            .map_err(regex_failed)?
+                            .into_owned()
                     }
-                    Some(_) => return Err(too_long()),
                     None => text.to_string(),
                 },
                 Pattern::Text(p) if fits(text.matches(p.as_str()).count()) => {
@@ -216,9 +229,9 @@ pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) 
                 Pattern::Regexp(re) => match compile(re) {
                     Some(r) => r
                         .split(text)
-                        .filter_map(Result::ok)
-                        .map(str::to_string)
-                        .collect(),
+                        .map(|part| part.map(str::to_string))
+                        .collect::<Result<_, _>>()
+                        .map_err(regex_failed)?,
                     None => vec![text.to_string()],
                 },
                 Pattern::Text(sep) if sep.is_empty() => {
@@ -347,6 +360,11 @@ fn title_case(text: &str) -> String {
     out
 }
 
+/// A match that gave up, which the cell shows as its error.
+fn regex_failed(_: fancy_regex::Error) -> EvalError {
+    EvalError::new("This regular expression takes too long to evaluate")
+}
+
 /// A literal's pattern as Rust's `regex` wants it, or `None` when Rust cannot
 /// compile what JavaScript would have. `\/` is unescaped first: the parser
 /// keeps a literal's bytes as written, and `\/` is a JavaScript escape Rust
@@ -358,6 +376,7 @@ fn compile(re: &RegexpValue) -> Option<Regex> {
         .case_insensitive(re.flags.contains('i'))
         .multi_line(re.flags.contains('m'))
         .dot_matches_new_line(re.flags.contains('s'))
+        .backtrack_limit(MAX_BACKTRACKS)
         .build()
         .ok()
 }
