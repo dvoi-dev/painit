@@ -1267,7 +1267,7 @@ mod tests {
         let mut tree = tag_tree([
             ("project".to_owned(), 1),
             ("project/painit".to_owned(), 2),
-            ("rust".to_owned(), 3),
+            ("rust".to_owned(), 4),
         ]);
         let filtered = filter_tag_tree(&tree, "#painit");
         assert_eq!(filtered.len(), 1);
@@ -1303,6 +1303,22 @@ mod tests {
                 .map(|(depth, node)| (*depth, node.full.as_str()))
                 .collect::<Vec<_>>(),
             [(0, "project"), (1, "project/painit"), (0, "rust")]
+        );
+
+        let mut tied = tag_tree([("project".to_owned(), 3), ("rust".to_owned(), 3)]);
+        sort_tag_tree(&mut tied, TagSortOrder::Frequency);
+        assert_eq!(
+            tied.iter()
+                .map(|node| node.name.as_str())
+                .collect::<Vec<_>>(),
+            ["project", "rust"]
+        );
+        sort_tag_tree(&mut tied, TagSortOrder::FrequencyReverse);
+        assert_eq!(
+            tied.iter()
+                .map(|node| node.name.as_str())
+                .collect::<Vec<_>>(),
+            ["project", "rust"]
         );
     }
 
