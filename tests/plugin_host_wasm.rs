@@ -96,6 +96,11 @@ fn sample_plugin_registers_commands_renders_panels_and_handles_hooks() {
         plugin.notes().get("hello.md").map(String::as_str),
         Some("hi")
     );
+    assert_eq!(
+        plugin.notes().get("echo.md").map(String::as_str),
+        Some("hi"),
+        "read-note should return the note written just before it"
+    );
 
     let panel = plugin.render_panel().expect("panel should render");
     assert_eq!(panel.id, "panel");

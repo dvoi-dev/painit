@@ -15,6 +15,7 @@ use wasmtime::component::{Component, Linker};
 use crate::declarative::{self, DeclarativeExtension};
 use crate::error::PluginHostError;
 use crate::manifest::{self, DiscoveryReport, PluginDescriptor, PluginTier};
+use crate::vault::{MemoryVault, PluginVault};
 use crate::wasm::{self, PluginLimits, PluginState, WasmPlugin};
 
 /// How a [`PluginHost`] advances the Wasm epoch for sandboxed plugins.
@@ -236,9 +237,8 @@ impl PluginHost {
     /// Instantiates a discovered Wasm plugin under an explicit capability grant.
     ///
     /// The host uses a per-instance in-memory vault view for plugin reads and
-    /// writes. It is capability-checked and sandboxed, but it is not a
-    /// persistence layer; the composition root will supply the real vault
-    /// adapter in a later plan.
+    /// writes. Call [`Self::load_package_with_vault`] or
+    /// [`Self::load_wasm_with_vault`] to connect a real vault.
     ///
     /// # Errors
     ///
@@ -267,6 +267,39 @@ impl PluginHost {
         grant: CapabilityGrant,
         limits: PluginLimits,
     ) -> Result<WasmPlugin, PluginHostError> {
+        self.load_package_with_vault(package, grant, limits, Arc::new(MemoryVault::new()))
+    }
+
+    /// Instantiates a discovered Wasm plugin backed by `vault`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] when the descriptor is not a Wasm plugin, the
+    /// grant does not belong to the plugin, or the component cannot be compiled
+    /// or instantiated.
+    pub fn load_wasm_with_vault(
+        &self,
+        descriptor: &PluginDescriptor,
+        grant: CapabilityGrant,
+        limits: PluginLimits,
+        vault: Arc<dyn PluginVault>,
+    ) -> Result<WasmPlugin, PluginHostError> {
+        self.load_package_with_vault(&WasmPackage::read(descriptor)?, grant, limits, vault)
+    }
+
+    /// Instantiates a plugin from bytes and backs its vault imports with `vault`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] when the grant does not belong to the plugin,
+    /// or the component cannot be compiled or instantiated.
+    pub fn load_package_with_vault(
+        &self,
+        package: &WasmPackage,
+        grant: CapabilityGrant,
+        limits: PluginLimits,
+        vault: Arc<dyn PluginVault>,
+    ) -> Result<WasmPlugin, PluginHostError> {
         let component = self.compile(package)?;
         WasmPlugin::instantiate(
             &self.engine,
@@ -275,6 +308,7 @@ impl PluginHost {
             component,
             grant,
             limits,
+            vault,
         )
     }
 

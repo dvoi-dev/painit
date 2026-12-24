@@ -123,8 +123,10 @@ and can:
 
 The WIT contract also defines lifecycle events and
 vault-note and index operations. Those are capability-checked by the host;
-vault access currently works on an in-memory copy of the vault. Enabled plugins
-with `markdown:transform` transform the Reading view's Markdown in plugin id
+vault reads and writes reach the active vault's Markdown files, preserving
+line endings and a byte order mark byte for byte. Paths outside the vault and
+painit's internal folders are rejected, and writes replace the file atomically.
+Enabled plugins with `markdown:transform` transform the Reading view's Markdown in plugin id
 order after each note revision or plugin catalog change; the editor and the
 saved note bytes are never changed by a transform, and a failing plugin leaves
 the preview on the original Markdown. A transform plugin can also claim fence

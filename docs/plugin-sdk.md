@@ -105,11 +105,19 @@ capability is required because it lives in the plugin's own folder.
 command finishes. Notices are capped at 4 KiB each and 64 pending notices per
 plugin.
 
-`resolve-link(link, source)` resolves an Obsidian-style link target against the
-plugin's vault view, ignoring `#subpath` and `|alias`, and returns the matching
-note path or none. It requires `vault:read`.
+`read-note` and `write-note` use the active vault's Markdown files. Reads
+return the stored UTF-8 text without normalizing line endings or removing a
+byte order mark; writes are atomic and store the given bytes unchanged. Paths
+must be vault-relative Markdown paths: traversal, absolute paths, non-`.md`
+paths, and painit's internal folders (`.git`, `.painit`, and `.trash`) are
+rejected. A failed write returns the invalid-request status and records a
+diagnostic.
 
-`metadata(path)` returns a JSON snapshot of a note in the vault view, or none
+`resolve-link(link, source)` resolves an Obsidian-style link target against the
+active vault, ignoring `#subpath` and `|alias`, and returns the matching note
+path or none. It requires `vault:read`.
+
+`metadata(path)` returns a JSON snapshot of a note in the active vault, or none
 when the path is absent: `title`, `frontmatter`, `headings`, `links`, `embeds`,
 `tags`, `blocks`, `sections`, and `footnotes`. Link entries carry `link`,
 `original`, `heading`, `displayText`, `line`, `column`, and byte `position`;

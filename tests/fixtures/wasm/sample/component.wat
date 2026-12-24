@@ -15,6 +15,8 @@
         (func (param "command-id" string) (param "title" string) (result u32)))
       (export "write-note"
         (func (param "path" string) (param "content" string) (result u32)))
+      (export "read-note"
+        (func (param "path" string) (result (option string))))
       (export "load-data"
         (func (result (option string))))
       (export "save-data"
@@ -56,6 +58,12 @@
   (alias export $host "write-note" (func $host-write))
   (core func $lower-write
     (canon lower (func $host-write) (memory $memory) string-encoding=utf8))
+  (alias export $host "read-note" (func $host-read))
+  (core func $lower-read
+    (canon lower (func $host-read)
+      (memory $memory)
+      (realloc $realloc)
+      string-encoding=utf8))
   (alias export $host "load-data" (func $host-load))
   (core func $lower-load
     (canon lower (func $host-load)
@@ -72,6 +80,7 @@
     (export "log" (func $lower-log))
     (export "register-command" (func $lower-register))
     (export "write-note" (func $lower-write))
+    (export "read-note" (func $lower-read))
     (export "load-data" (func $lower-load))
     (export "save-data" (func $lower-save))
     (export "notice" (func $lower-notice))
@@ -87,6 +96,8 @@
       (func $register (param i32 i32 i32 i32) (result i32)))
     (import "painit:plugin/host@1.0.0" "write-note"
       (func $write-note (param i32 i32 i32 i32) (result i32)))
+    (import "painit:plugin/host@1.0.0" "read-note"
+      (func $read-note (param i32 i32 i32)))
     (import "painit:plugin/host@1.0.0" "load-data"
       (func $load-data (param i32)))
     (import "painit:plugin/host@1.0.0" "save-data"
@@ -112,6 +123,7 @@
     (data (i32.const 752) "off")
     (data (i32.const 872) "sample")
     (data (i32.const 900) "processed block")
+    (data (i32.const 920) "echo.md")
 
     (func (export "init") (result i32)
       (call $log (i32.const 1) (i32.const 0) (i32.const 5))
@@ -122,6 +134,15 @@
       (call $write-note
         (i32.const 32) (i32.const 8)
         (i32.const 48) (i32.const 2))
+      (call $read-note
+        (i32.const 32) (i32.const 8)
+        (i32.const 760))
+      (if (i32.ne (i32.load8_u (i32.const 760)) (i32.const 0))
+        (then
+          (drop
+            (call $write-note
+              (i32.const 920) (i32.const 7)
+              (i32.load (i32.const 764)) (i32.load (i32.const 768))))))
       (drop (call $save-data (i32.const 700) (i32.const 11)))
       (drop (call $load-data (i32.const 720)))
       (if (i32.ne (i32.load8_u (i32.const 720)) (i32.const 0))

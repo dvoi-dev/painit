@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Wasm plugins read and modify the active vault through `read-note` and `write-note`, with validated paths, hidden internal folders, atomic writes, and byte-exact BOM and line-ending preservation; `query-index`, `resolve-link`, and `metadata` now see the same vault ([Plugin SDK](docs/plugin-sdk.md#webassembly-plugins), [Plugins](docs/user/plugins.md#webassembly-plugins)).
 - **Open settings in a new window** (`settingsPopoutWindow` in `app.json`, available under Settings → General) opens the Settings view in a dedicated window instead of the modal ([Getting started](docs/user/getting-started.md#settings)).
 - **High contrast** accessibility palette in Appearance and the Theme browser, saved as `highContrast` in `appearance.json` ([Themes and CSS snippets](docs/user/themes.md)).
 - Command Palette entries for **Outgoing links** (`outgoing-links:open`) and the **Local graph** sidebar view (`painit:show-local-graph`), completing the linked views beside the active note ([Sidebar panes](docs/user/search-and-commands.md#sidebar-panes)).

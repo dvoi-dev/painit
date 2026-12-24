@@ -24,8 +24,9 @@ use painit_platform::{
     VaultWatcher, WatcherOptions,
 };
 use painit_plugin_host::{
-    DeclarativeExtension, DeclarativeKind, PluginDescriptor, PluginHost, PluginHostError,
-    PluginLimits, PluginTier as HostTier, WasmPackage, WasmPlugin,
+    DeclarativeExtension, DeclarativeKind, MemoryVault, PluginDescriptor, PluginHost,
+    PluginHostError, PluginLimits, PluginTier as HostTier, PluginVault, PluginVaultError,
+    WasmPackage, WasmPlugin,
 };
 use painit_ui::backend::{
     AppUpdateInfo, AppUpdateInstalled, AudioPlaybackStatus as UiAudioPlaybackStatus, BackendError,
@@ -34,7 +35,7 @@ use painit_ui::backend::{
     ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme,
 };
 
-use painit_core::ports::{VaultScanner as _, VaultStorage as _};
+use painit_core::ports::{VaultScanner, VaultStorage};
 
 /// Desktop implementation of [`UiBackend`].
 pub(crate) struct DesktopBackend {
@@ -75,8 +76,69 @@ struct PluginRuntime {
     descriptors: BTreeMap<PluginId, PluginDescriptor>,
     declarative: BTreeMap<PluginId, DeclarativeExtension>,
     wasm: BTreeMap<PluginId, Arc<Mutex<WasmPlugin>>>,
+    /// The vault each loaded Wasm plugin was given, so switching vaults
+    /// restarts it against the new root.
+    wasm_roots: BTreeMap<PluginId, Option<PathBuf>>,
     enabled: BTreeSet<PluginId>,
     diagnostics: BTreeMap<PluginId, Vec<String>>,
+}
+
+/// Platform-backed vault access for Wasm plugin imports.
+#[derive(Debug)]
+struct FsPluginVault {
+    vault: FsVault,
+}
+
+impl FsPluginVault {
+    const fn new(vault: FsVault) -> Self {
+        Self { vault }
+    }
+
+    fn note_path(path: &str) -> Result<NotePath, PluginVaultError> {
+        let parsed = NotePath::parse(path).map_err(|_| PluginVaultError::InvalidPath {
+            path: path.to_owned(),
+        })?;
+        if parsed
+            .as_str()
+            .split('/')
+            .any(painit_platform::is_internal_directory_name)
+        {
+            return Err(PluginVaultError::InvalidPath {
+                path: parsed.as_str().to_owned(),
+            });
+        }
+        Ok(parsed)
+    }
+}
+
+impl PluginVault for FsPluginVault {
+    fn read(&self, path: &str) -> Option<String> {
+        let path = Self::note_path(path).ok()?;
+        VaultStorage::read(&self.vault, &path)
+            .ok()
+            .map(NoteContent::into_string)
+    }
+
+    fn write(&self, path: &str, content: &str) -> Result<(), PluginVaultError> {
+        let path = Self::note_path(path)?;
+        VaultStorage::write_atomically(&self.vault, &path, &NoteContent::new(content))
+            .map(|_| ())
+            .map_err(|error| PluginVaultError::WriteFailed {
+                message: error.to_string(),
+            })
+    }
+
+    fn list(&self) -> Vec<String> {
+        VaultScanner::scan(&self.vault).map_or_else(
+            |_| Vec::new(),
+            |paths| {
+                paths
+                    .into_iter()
+                    .map(|path| path.as_str().to_owned())
+                    .collect()
+            },
+        )
+    }
 }
 
 impl DesktopBackend {
@@ -141,14 +203,31 @@ impl DesktopBackend {
         &self,
         package: &WasmPackage,
         permission: &PluginPermission,
+        vault_root: Option<&Path>,
     ) -> Result<WasmPlugin, PluginHostError> {
         let grant =
             CapabilityGrant::new(permission.plugin.clone(), permission.capabilities.clone());
-        let mut plugin = self
-            .plugin_host
-            .load_package(package, grant, PluginLimits::default())?;
+        let mut plugin = self.plugin_host.load_package_with_vault(
+            package,
+            grant,
+            PluginLimits::default(),
+            self.plugin_vault(vault_root),
+        )?;
         plugin.init()?;
         Ok(plugin)
+    }
+
+    fn plugin_vault(&self, vault_root: Option<&Path>) -> Arc<dyn PluginVault> {
+        let Some(root) = vault_root else {
+            return Arc::new(MemoryVault::new());
+        };
+        match self.vault(root) {
+            Ok(vault) => Arc::new(FsPluginVault::new(vault)),
+            Err(error) => {
+                tracing::warn!(%error, "plugin vault access is unavailable; using memory");
+                Arc::new(MemoryVault::new())
+            }
+        }
     }
 
     fn encryption_config_dir(&self) -> Result<PathBuf, BackendError> {
@@ -697,8 +776,21 @@ impl UiBackend for DesktopBackend {
                 .collect();
             for id in stale {
                 runtime.wasm.remove(&id);
+                runtime.wasm_roots.remove(&id);
                 runtime.declarative.remove(&id);
                 runtime.diagnostics.remove(&id);
+            }
+            let relocated: Vec<PluginId> = runtime
+                .wasm_roots
+                .iter()
+                .filter(|(id, loaded_root)| {
+                    runtime.wasm.contains_key(*id) && loaded_root.as_deref() != vault_root
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in relocated {
+                runtime.wasm.remove(&id);
+                runtime.wasm_roots.remove(&id);
             }
         }
 
@@ -765,7 +857,7 @@ impl UiBackend for DesktopBackend {
                 waiting.insert(id);
                 continue;
             }
-            match self.start_wasm(&package, &permission) {
+            match self.start_wasm(&package, &permission, vault_root) {
                 Ok(plugin) => restored_wasm.push((id, plugin)),
                 Err(error) => failures.push((id, error.to_string())),
             }
@@ -777,6 +869,9 @@ impl UiBackend for DesktopBackend {
             .retain(|id, _| descriptors.contains_key(id));
         runtime.wasm.retain(|id, _| descriptors.contains_key(id));
         runtime
+            .wasm_roots
+            .retain(|id, _| descriptors.contains_key(id));
+        runtime
             .declarative
             .retain(|id, _| descriptors.contains_key(id));
         runtime
@@ -787,6 +882,9 @@ impl UiBackend for DesktopBackend {
             runtime.declarative.insert(id, extension);
         }
         for (id, plugin) in restored_wasm {
+            runtime
+                .wasm_roots
+                .insert(id.clone(), vault_root.map(Path::to_path_buf));
             runtime.wasm.insert(id, Arc::new(Mutex::new(plugin)));
         }
         for (id, message) in failures {
@@ -940,6 +1038,7 @@ impl UiBackend for DesktopBackend {
                 let mut runtime = self.runtime();
                 runtime.enabled.remove(id);
                 runtime.wasm.remove(id);
+                runtime.wasm_roots.remove(id);
             }
             PluginToggle::Enable => match descriptor.tier() {
                 HostTier::Declarative => {
@@ -977,13 +1076,16 @@ impl UiBackend for DesktopBackend {
                             .map_err(|error| plugin_error(error.to_string()))?;
                         let permission = permission_for(&descriptor, &package);
                         let plugin = self
-                            .start_wasm(&package, &permission)
+                            .start_wasm(&package, &permission, vault_root)
                             .map_err(|error| plugin_error(error.to_string()))?;
                         if let Some(data_dir) = self.data_dir.as_deref() {
                             painit_platform::save_plugin_permission(data_dir, permission)
                                 .map_err(platform_error)?;
                         }
                         let mut runtime = self.runtime();
+                        runtime
+                            .wasm_roots
+                            .insert(id.clone(), vault_root.map(Path::to_path_buf));
                         runtime
                             .wasm
                             .insert(id.clone(), Arc::new(Mutex::new(plugin)));
@@ -1734,11 +1836,11 @@ mod tests {
 
     use painit_core::PluginId;
     use painit_core::settings::TrashOption;
-    use painit_plugin_host::{EpochWatchdog, PluginHost};
+    use painit_plugin_host::{EpochWatchdog, PluginHost, PluginVault as _};
     use painit_ui::backend::{PluginToggle, UiBackend as _};
     use tempfile::TempDir;
 
-    use super::{DesktopBackend, delete_trash_option};
+    use super::{DesktopBackend, FsPluginVault, delete_trash_option};
 
     fn plugin_backend(workspace: &Path) -> DesktopBackend {
         let host = PluginHost::with_watchdog(EpochWatchdog::Manual).expect("plugin host");
@@ -1944,6 +2046,58 @@ mod tests {
             backend.transform_markdown("hi").expect("transform"),
             "transformed"
         );
+    }
+
+    #[test]
+    fn wasm_plugin_writes_land_in_the_real_vault() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let root = workspace.path().join("vault");
+        let data = workspace.path().join("data");
+        let backend = plugin_backend(workspace.path()).with_data_dir(data);
+        write_wasm_plugin(&root);
+        let id = PluginId::new("com.example.sample").expect("plugin id");
+        backend.discover_plugins(Some(&root), &backend.plugin_roots(Some(&root)));
+        backend
+            .set_plugin_enabled(Some(&root), &id, PluginToggle::Enable)
+            .expect("enable plugin");
+        assert_eq!(
+            std::fs::read_to_string(root.join("hello.md")).expect("plugin wrote hello.md"),
+            "hi"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("data.md")).expect("plugin wrote data.md"),
+            "{\"count\":1}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("echo.md")).expect("plugin wrote echo.md"),
+            "hi",
+            "the plugin should read back the note it wrote in the real vault"
+        );
+    }
+
+    #[test]
+    fn plugin_vault_adapter_preserves_bytes_and_rejects_internal_paths() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let root = workspace.path().join("vault");
+        painit_platform::VaultLayout::create(&root).expect("create vault");
+        let source = "\u{feff}alpha\r\nbeta\r\n";
+        std::fs::write(root.join("Note.md"), source).expect("write seed note");
+        let vault = FsPluginVault::new(painit_platform::FsVault::new(&root).expect("vault"));
+
+        assert_eq!(vault.read("Note.md").as_deref(), Some(source));
+        assert_eq!(vault.list(), vec!["Note.md".to_owned()]);
+
+        let updated = "\u{feff}alpha\r\nbeta!\r\n";
+        vault.write("Note.md", updated).expect("rewrite note");
+        assert_eq!(
+            std::fs::read_to_string(root.join("Note.md")).expect("read rewritten note"),
+            updated
+        );
+
+        assert!(vault.write("../escape.md", "x").is_err());
+        assert!(vault.write(".painit/internal.md", "x").is_err());
+        assert!(vault.read(".painit/internal.md").is_none());
+        assert!(vault.read("Note.md").is_some());
     }
 
     #[test]

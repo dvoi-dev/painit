@@ -13,13 +13,15 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use painit_core::frontmatter::MetadataValue;
 use painit_core::markdown::{Document, WikiLink};
 use painit_core::{
     Capability, CapabilityGrant, CapabilitySet, CommandId, CommandRegistration, CommandRegistry,
-    ContentDigest, DeclarativeUiNode, LifecycleEvent, PluginId, PluginManifest, UiEvent, UiPanel,
+    ContentDigest, DeclarativeUiNode, LifecycleEvent, NotePath, PluginId, PluginManifest, UiEvent,
+    UiPanel,
 };
 use serde::Deserialize;
 use wasmtime::component::{Component, HasSelf, Linker};
@@ -27,6 +29,7 @@ use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, Trap};
 
 use crate::error::PluginHostError;
 use crate::manifest::PluginDescriptor;
+use crate::vault::PluginVault;
 
 /// Successful WIT status code.
 const STATUS_OK: u32 = 0;
@@ -46,8 +49,6 @@ const MAX_PLUGIN_COMMANDS: usize = 256;
 const MAX_PLUGIN_NOTICES: usize = 64;
 /// Maximum bytes retained for one status notice.
 const MAX_PLUGIN_NOTICE_BYTES: usize = 4 * 1024;
-/// Maximum notes a plugin may write into its sandbox view.
-const MAX_PLUGIN_NOTES: usize = 10_000;
 /// Maximum bytes accepted for one host-visible plugin string.
 const MAX_PLUGIN_STRING_BYTES: usize = 256 * 1024;
 /// Maximum bytes accepted for one note body.
@@ -332,7 +333,7 @@ pub(crate) struct PluginState {
     limiter: StoreLimits,
     logs: Vec<PluginLog>,
     commands: CommandRegistry,
-    notes: BTreeMap<String, String>,
+    vault: Arc<dyn PluginVault>,
     data_path: Option<PathBuf>,
     notices: Vec<String>,
     retained_bytes: usize,
@@ -352,7 +353,7 @@ impl std::fmt::Debug for PluginState {
             .field("granted", &self.granted)
             .field("logs", &self.logs)
             .field("commands", &self.commands)
-            .field("notes", &self.notes)
+            .field("vault", &self.vault)
             .field("data_path", &self.data_path)
             .field("notices", &self.notices)
             .field("retained_bytes", &self.retained_bytes)
@@ -362,11 +363,28 @@ impl std::fmt::Debug for PluginState {
 }
 
 impl PluginState {
+    #[cfg(test)]
     fn new(
         plugin_id: PluginId,
         granted: CapabilitySet,
         limiter: StoreLimits,
         data_path: Option<PathBuf>,
+    ) -> Self {
+        Self::with_vault(
+            plugin_id,
+            granted,
+            limiter,
+            data_path,
+            Arc::new(crate::vault::MemoryVault::new()),
+        )
+    }
+
+    fn with_vault(
+        plugin_id: PluginId,
+        granted: CapabilitySet,
+        limiter: StoreLimits,
+        data_path: Option<PathBuf>,
+        vault: Arc<dyn PluginVault>,
     ) -> Self {
         Self {
             plugin_id,
@@ -374,7 +392,7 @@ impl PluginState {
             limiter,
             logs: Vec::new(),
             commands: CommandRegistry::new(),
-            notes: BTreeMap::new(),
+            vault,
             data_path,
             notices: Vec::new(),
             retained_bytes: 0,
@@ -524,7 +542,11 @@ impl bindings::painit::plugin::host::Host for PluginState {
             let _ = self.deny(Capability::VaultRead);
             return None;
         }
-        self.notes.get(&path).cloned()
+        let Ok(path) = NotePath::parse(&path) else {
+            self.record_diagnostic("plugin read path is not a valid note path");
+            return None;
+        };
+        self.vault.read(path.as_str())
     }
 
     fn write_note(&mut self, path: String, content: String) -> u32 {
@@ -538,14 +560,15 @@ impl bindings::painit::plugin::host::Host for PluginState {
             self.record_diagnostic("plugin note exceeds the byte limit");
             return STATUS_INVALID;
         }
-        if !self.notes.contains_key(&path) && self.notes.len() >= MAX_PLUGIN_NOTES {
-            self.record_diagnostic("plugin note limit exceeded");
+        let Ok(path) = NotePath::parse(&path) else {
+            self.record_diagnostic("plugin write path is not a valid note path");
             return STATUS_INVALID;
-        }
-        let new_bytes = path.len().saturating_add(content.len());
-        match self.notes.get(&path) {
+        };
+        let previous = self.vault.read(path.as_str());
+        let new_bytes = path.as_str().len().saturating_add(content.len());
+        match &previous {
             Some(previous) => {
-                let previous_bytes = path.len().saturating_add(previous.len());
+                let previous_bytes = path.as_str().len().saturating_add(previous.len());
                 if new_bytes > previous_bytes {
                     if !self.retain_bytes(new_bytes.saturating_sub(previous_bytes)) {
                         return STATUS_INVALID;
@@ -560,8 +583,24 @@ impl bindings::painit::plugin::host::Host for PluginState {
                 }
             }
         }
-        self.notes.insert(path, content);
-        STATUS_OK
+        match self.vault.write(path.as_str(), &content) {
+            Ok(()) => STATUS_OK,
+            Err(error) => {
+                let new_bytes = path.as_str().len().saturating_add(content.len());
+                if let Some(previous) = &previous {
+                    let previous_bytes = path.as_str().len().saturating_add(previous.len());
+                    if new_bytes > previous_bytes {
+                        self.release_bytes(new_bytes.saturating_sub(previous_bytes));
+                    } else {
+                        let _ = self.retain_bytes(previous_bytes.saturating_sub(new_bytes));
+                    }
+                } else {
+                    self.release_bytes(new_bytes);
+                }
+                self.record_diagnostic(format!("plugin note could not be written: {error}"));
+                STATUS_INVALID
+            }
+        }
     }
 
     fn query_index(&mut self, query: String) -> Vec<String> {
@@ -579,7 +618,10 @@ impl bindings::painit::plugin::host::Host for PluginState {
         let mut results = Vec::new();
         let mut scanned = self.call_scan_bytes;
         let mut exceeded = false;
-        for (path, content) in &self.notes {
+        for path in self.vault.list() {
+            let Some(content) = self.vault.read(&path) else {
+                continue;
+            };
             scanned = scanned
                 .saturating_add(path.len())
                 .saturating_add(content.len());
@@ -588,7 +630,7 @@ impl bindings::painit::plugin::host::Host for PluginState {
                 break;
             }
             if content.contains(&query) {
-                results.push(path.clone());
+                results.push(path);
                 if results.len() >= MAX_PLUGIN_QUERY_RESULTS {
                     break;
                 }
@@ -613,7 +655,8 @@ impl bindings::painit::plugin::host::Host for PluginState {
             self.record_diagnostic("plugin link resolution input exceeds the byte limit");
             return None;
         }
-        resolve_plugin_link(&self.notes, &link, &source)
+        let paths = self.vault.list();
+        resolve_plugin_link(&paths, &link, &source)
     }
 
     fn metadata(&mut self, path: String) -> Option<String> {
@@ -628,8 +671,9 @@ impl bindings::painit::plugin::host::Host for PluginState {
             self.record_diagnostic("plugin metadata path exceeds the byte limit");
             return None;
         }
-        let content = self.notes.get(&path)?;
-        let json = plugin_metadata_json(&path, content);
+        let path = NotePath::parse(&path).ok()?;
+        let content = self.vault.read(path.as_str())?;
+        let json = plugin_metadata_json(path.as_str(), &content);
         if json.len() > MAX_PLUGIN_STRING_BYTES {
             self.record_diagnostic("plugin metadata exceeds the byte limit");
             return None;
@@ -705,12 +749,8 @@ impl bindings::painit::plugin::host::Host for PluginState {
     }
 }
 
-/// Resolves an Obsidian-style link against a plugin's sandbox note map.
-fn resolve_plugin_link(
-    notes: &BTreeMap<String, String>,
-    link: &str,
-    source: &str,
-) -> Option<String> {
+/// Resolves an Obsidian-style link against the vault's note paths.
+fn resolve_plugin_link(paths: &[String], link: &str, source: &str) -> Option<String> {
     let link = link.split('|').next().unwrap_or(link);
     let link = link.split('#').next().unwrap_or(link).trim();
     if link.is_empty() {
@@ -729,7 +769,7 @@ fn resolve_plugin_link(
     let target_lower = target_clean.to_ascii_lowercase();
     let suffix = format!("/{target_lower}");
     let mut candidates = Vec::new();
-    for path in notes.keys() {
+    for path in paths {
         let normalized = normalize_plugin_path(path);
         let clean = without_md_extension(&normalized);
         let lower = clean.to_ascii_lowercase();
@@ -1023,6 +1063,7 @@ impl WasmPlugin {
         component: Component,
         grant: CapabilityGrant,
         limits: PluginLimits,
+        vault: Arc<dyn PluginVault>,
     ) -> Result<Self, PluginHostError> {
         let plugin_id = descriptor.id().clone();
         limits.validate()?;
@@ -1051,11 +1092,12 @@ impl WasmPlugin {
             .tables(MAX_TABLES)
             .table_elements(limits.max_table_elements)
             .build();
-        let mut state = PluginState::new(
+        let mut state = PluginState::with_vault(
             plugin_id.clone(),
             grant.granted,
             limiter,
             Some(descriptor.directory().join("data.json")),
+            vault,
         );
         state.configure_budgets(
             limits.max_host_ops_per_call,
@@ -1129,10 +1171,17 @@ impl WasmPlugin {
         self.store.data().commands.commands()
     }
 
-    /// Returns the note snapshot visible to the plugin.
+    /// Returns the notes visible to the plugin from its vault.
     #[must_use]
-    pub fn notes(&self) -> &BTreeMap<String, String> {
-        &self.store.data().notes
+    pub fn notes(&self) -> BTreeMap<String, String> {
+        let vault = Arc::clone(&self.store.data().vault);
+        let mut notes = BTreeMap::new();
+        for path in vault.list() {
+            if let Some(content) = vault.read(&path) {
+                notes.insert(path, content);
+            }
+        }
+        notes
     }
 
     /// Returns non-fatal diagnostics emitted while handling plugin requests.
@@ -1659,7 +1708,9 @@ mod tests {
         ensure_output_size,
     };
     use crate::error::PluginHostError;
+    use crate::vault::{MemoryVault, PluginVault, PluginVaultError};
     use painit_core::{Capability, CapabilitySet, ContentDigest, DeclarativeUiNode, PluginId};
+    use std::sync::Arc;
     use wasmtime::StoreLimitsBuilder;
 
     fn plugin_state(capabilities: &[Capability]) -> PluginState {
@@ -1679,6 +1730,21 @@ mod tests {
             CapabilitySet::default(),
             StoreLimitsBuilder::new().build(),
             Some(path),
+        )
+    }
+
+    fn plugin_state_with_notes(capabilities: &[Capability], notes: &[(&str, &str)]) -> PluginState {
+        let vault = Arc::new(MemoryVault::new());
+        for (path, content) in notes {
+            vault.insert(*path, *content);
+        }
+        let plugin = PluginId::new("com.example.test").expect("valid plugin id");
+        PluginState::with_vault(
+            plugin,
+            CapabilitySet::new(capabilities.iter().copied()),
+            StoreLimitsBuilder::new().build(),
+            None,
+            vault,
         )
     }
 
@@ -1749,6 +1815,73 @@ mod tests {
     }
 
     #[test]
+    fn host_imports_reject_paths_outside_the_vault() {
+        use super::bindings::painit::plugin::host::Host as _;
+
+        let mut state = plugin_state(&[Capability::VaultRead, Capability::VaultWrite]);
+        assert_eq!(
+            state.write_note("../escape.md".into(), "x".into()),
+            STATUS_INVALID
+        );
+        assert_eq!(
+            state.write_note("not-markdown.txt".into(), "x".into()),
+            STATUS_INVALID
+        );
+        assert_eq!(state.read_note("../escape.md".into()), None);
+        assert!(state.vault.list().is_empty());
+        assert!(
+            state
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.contains("not a valid note path"))
+        );
+    }
+
+    #[derive(Debug)]
+    struct FailingVault;
+
+    impl PluginVault for FailingVault {
+        fn read(&self, _path: &str) -> Option<String> {
+            None
+        }
+
+        fn write(&self, _path: &str, _content: &str) -> Result<(), PluginVaultError> {
+            Err(PluginVaultError::WriteFailed {
+                message: "disk full".to_owned(),
+            })
+        }
+
+        fn list(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn failed_vault_writes_release_retained_bytes() {
+        use super::bindings::painit::plugin::host::Host as _;
+
+        let plugin = PluginId::new("com.example.test").expect("valid plugin id");
+        let mut state = PluginState::with_vault(
+            plugin,
+            CapabilitySet::new([Capability::VaultWrite]),
+            StoreLimitsBuilder::new().build(),
+            None,
+            Arc::new(FailingVault),
+        );
+        assert_eq!(
+            state.write_note("note.md".into(), "hello".into()),
+            STATUS_INVALID
+        );
+        assert_eq!(state.retained_bytes, 0);
+        assert!(
+            state
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.contains("disk full"))
+        );
+    }
+
+    #[test]
     fn oversized_guest_strings_are_rejected() {
         use super::bindings::painit::plugin::host::Host as _;
 
@@ -1758,7 +1891,7 @@ mod tests {
             state.write_note("big.md".into(), oversized_note),
             STATUS_INVALID
         );
-        assert!(state.notes.is_empty());
+        assert!(state.vault.list().is_empty());
 
         let mut logs = plugin_state(&[]);
         logs.log(1, "x".repeat(MAX_PLUGIN_STRING_BYTES + 1));
@@ -1862,16 +1995,14 @@ mod tests {
     fn link_resolution_matches_sandbox_note_paths() {
         use super::bindings::painit::plugin::host::Host as _;
 
-        let mut state = plugin_state(&[Capability::VaultRead]);
-        state
-            .notes
-            .insert("Notes/Alpha.md".to_owned(), String::new());
-        state
-            .notes
-            .insert("Notes/Beta.md".to_owned(), String::new());
-        state
-            .notes
-            .insert("Other/Alpha.md".to_owned(), String::new());
+        let mut state = plugin_state_with_notes(
+            &[Capability::VaultRead],
+            &[
+                ("Notes/Alpha.md", ""),
+                ("Notes/Beta.md", ""),
+                ("Other/Alpha.md", ""),
+            ],
+        );
 
         assert_eq!(
             state.resolve_link("Notes/Alpha".into(), "Notes/Beta.md".into()),
@@ -1899,10 +2030,7 @@ mod tests {
     fn link_resolution_requires_vault_read() {
         use super::bindings::painit::plugin::host::Host as _;
 
-        let mut state = plugin_state(&[]);
-        state
-            .notes
-            .insert("Notes/Alpha.md".to_owned(), String::new());
+        let mut state = plugin_state_with_notes(&[], &[("Notes/Alpha.md", "")]);
         assert_eq!(
             state.resolve_link("Alpha".into(), "Notes/Beta.md".into()),
             None
@@ -1914,10 +2042,12 @@ mod tests {
     fn metadata_cache_reports_document_structure() {
         use super::bindings::painit::plugin::host::Host as _;
 
-        let mut state = plugin_state(&[Capability::VaultRead]);
-        state.notes.insert(
-            "Notes/Alpha.md".to_owned(),
-            "---\ntitle: Alpha\naliases:\n  - A\ncustom: 42\n---\n# Heading\n\n[[Beta|B]] and ![[pic.png]] and #inline\n\nbody ^block\n\n[^n]: note text\n".to_owned(),
+        let mut state = plugin_state_with_notes(
+            &[Capability::VaultRead],
+            &[(
+                "Notes/Alpha.md",
+                "---\ntitle: Alpha\naliases:\n  - A\ncustom: 42\n---\n# Heading\n\n[[Beta|B]] and ![[pic.png]] and #inline\n\nbody ^block\n\n[^n]: note text\n",
+            )],
         );
         let metadata = state
             .metadata("Notes/Alpha.md".into())
@@ -1944,10 +2074,7 @@ mod tests {
     fn metadata_cache_requires_vault_read() {
         use super::bindings::painit::plugin::host::Host as _;
 
-        let mut state = plugin_state(&[]);
-        state
-            .notes
-            .insert("Notes/Alpha.md".to_owned(), "# Alpha\n".to_owned());
+        let mut state = plugin_state_with_notes(&[], &[("Notes/Alpha.md", "# Alpha\n")]);
         assert_eq!(state.metadata("Notes/Alpha.md".into()), None);
         assert_eq!(state.denied, Some(Capability::VaultRead));
     }

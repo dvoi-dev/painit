@@ -18,7 +18,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 - Page preview: hover popover for wikilinks, Markdown links, embeds, headings, panes, and graph nodes, including editing inside the popover
 - Spell checking, per vault and per language, with Hunspell dictionaries, suggestions, and Add to dictionary
-- Plugin API: WASM plugins with working access to the real vault (read/modify files, line endings and BOM preserved)
 - Accessibility: screen reader support and keyboard focus
 - Localized interface, starting with German (English-only until then)
 - Windows and macOS packages (Linux remains the primary focus first)
@@ -27,5 +26,5 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 1. **Linux Release & Stability:** Wayland/X11 manual check.
 2. **Scoria parity:** Work through the area sections above.
-3. **Plugin Ecosystem (strict order):** Real vault access for Wasm plugins → runtime keymaps/transforms, CSS snippets, and theme browser → settings plugin manager → Plugin SDK, authoring guide, and example plugin once the API is stable.
+3. **Plugin Ecosystem (strict order):** runtime keymaps/transforms, CSS snippets, and theme browser → settings plugin manager → Plugin SDK, authoring guide, and example plugin once the API is stable.
 4. **Later:** Work through the deferred items in the **Later** section above.
