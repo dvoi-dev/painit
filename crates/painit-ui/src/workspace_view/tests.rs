@@ -3083,6 +3083,34 @@ fn structured_properties_survive_the_properties_pane(cx: &mut gpui::TestAppConte
 }
 
 #[gpui::test]
+fn new_properties_keep_text_that_would_not_round_trip_as_numbers(cx: &mut gpui::TestAppContext) {
+    let (_memory, view) = workspace_with(cx, &[("note.md", "---\nstatus: draft\n---\nbody\n")]);
+    let note = NoteId::new("note.md").expect("note id");
+    view.update(cx, |view, cx| {
+        for (entry, expected) in [
+            ("zip: 007", "zip: \"007\""),
+            ("name: nan", "name: \"nan\""),
+            ("ratio: inf", "ratio: \"inf\""),
+            (
+                "identifier: 12345678901234567891",
+                "identifier: \"12345678901234567891\"",
+            ),
+            ("count: 42", "count: 42"),
+            ("score: 1.5", "score: 1.5"),
+        ] {
+            view.property_edit = Some(super::PropertyEdit {
+                note: note.clone(),
+                target: super::PropertyEditTarget::New,
+                initial: String::new(),
+            });
+            view.commit_property_edit(entry, cx);
+            let content = view.editor.read(cx).content().to_owned();
+            assert!(content.contains(expected), "{entry:?} wrote {content:?}");
+        }
+    });
+}
+
+#[gpui::test]
 fn a_canvas_conflict_asks_before_overwriting(cx: &mut gpui::TestAppContext) {
     use crate::canvas_view::CanvasView;
     use crate::session::ConflictResolution;

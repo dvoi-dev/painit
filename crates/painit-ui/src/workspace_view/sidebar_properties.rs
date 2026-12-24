@@ -97,6 +97,17 @@ fn quoted_list_item(text: &str) -> Option<(String, &str)> {
     }
 }
 
+/// Parses `text` as a number only when it is finite and renders back to the
+/// same text, so `007`, `nan`, `inf` and long IDs stay text.
+fn parse_property_number(text: &str) -> Option<f64> {
+    use painit_core::composer::properties::Value;
+    let number = text
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())?;
+    (Value::Number(number).display() == text).then_some(number)
+}
+
 /// Builds the editable YAML value for a property field commit.
 fn property_value_from_text(
     key: &str,
@@ -137,8 +148,8 @@ fn property_value_from_text(
             if text.is_empty() {
                 Value::Empty
             } else {
-                text.parse::<f64>()
-                    .map_or_else(|_| Value::Text(text.to_owned()), Value::Number)
+                parse_property_number(text)
+                    .map_or_else(|| Value::Text(text.to_owned()), Value::Number)
             }
         }
         _ if key == "tags" => property_value_from_text(key, "tags", raw),
@@ -162,7 +173,7 @@ fn infer_property_value(text: &str) -> painit_core::composer::properties::Value 
         Value::Checkbox(true)
     } else if text.eq_ignore_ascii_case("false") {
         Value::Checkbox(false)
-    } else if let Ok(number) = text.parse::<f64>() {
+    } else if let Some(number) = parse_property_number(text) {
         Value::Number(number)
     } else if text.contains(',') {
         Value::List(
