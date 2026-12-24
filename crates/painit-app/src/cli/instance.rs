@@ -244,8 +244,10 @@ pub fn forward(uri: &str, vault: Option<&Path>) -> Result<Forward, String> {
         .read_line(&mut answer)
         .map_err(|error| format!("the open painit did not answer: {error}"))?;
     let answer = answer.trim();
-    if answer == "ok" || answer.is_empty() {
+    if answer == "ok" {
         Ok(Forward::Handled)
+    } else if answer.is_empty() {
+        Err("the open painit closed the connection without an answer".to_owned())
     } else {
         Err(answer.strip_prefix("error: ").unwrap_or(answer).to_owned())
     }
@@ -409,6 +411,11 @@ fn accept_one(
     requests: &RequestQueue,
     agents: &AgentQueue,
 ) {
+    // macOS and BSD accepted sockets inherit the listener's non-blocking flag,
+    // so restore blocking mode before reading the request.
+    if stream.set_nonblocking(false).is_err() {
+        return;
+    }
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut line = String::new();
     match BufReader::new(&stream).read_line(&mut line) {
@@ -454,6 +461,7 @@ mod tests {
     use painit_ui::StartupRequest;
     use painit_ui::agent;
     use painit_ui::startup::{self, RequestQueue};
+    use std::io::{BufRead, BufReader, Write};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -786,6 +794,72 @@ mod tests {
             response.result.expect("a result")["method"],
             serde_json::json!("search")
         );
+    }
+
+    #[test]
+    fn a_nonblocking_accepted_stream_waits_for_the_request() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let vault = directory.path().join("Notes");
+        std::fs::create_dir_all(&vault).expect("a vault");
+        let (mut client, server) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
+        server
+            .set_nonblocking(true)
+            .expect("the accepted stream inherits non-blocking mode");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("a read timeout");
+        let queue = RequestQueue::default();
+        let handler_queue = Arc::clone(&queue);
+        let handler_agents = agents();
+        let handler_vault = vault.clone();
+        let handler = std::thread::spawn(move || {
+            super::accept_one(
+                server,
+                &handler_vault,
+                "Notes",
+                &handler_queue,
+                &handler_agents,
+            );
+        });
+        // The client writes only after the server has started reading.
+        std::thread::sleep(Duration::from_millis(50));
+        client
+            .write_all(b"painit://open?file=Daily\n")
+            .expect("the request is sent");
+        let mut answer = String::new();
+        BufReader::new(&client)
+            .read_line(&mut answer)
+            .expect("the server answers");
+        handler.join().expect("the handler finishes");
+        assert_eq!(answer.trim(), "ok");
+        let queued = startup::drain(&queue);
+        assert_eq!(queued.len(), 1);
+        assert_eq!(
+            queued.first().and_then(|request| request.note.as_deref()),
+            Some("Daily.md")
+        );
+    }
+
+    #[test]
+    fn a_forwarded_request_closed_without_an_answer_is_an_error() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let vault = directory.path().join("Notes");
+        std::fs::create_dir_all(&vault).expect("a vault");
+        let socket = prepare(&vault)
+            .expect("prepare the socket folder")
+            .expect("a socket folder");
+        let _ = std::fs::remove_file(&socket);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).expect("binds");
+        let acceptor = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accepts");
+            let mut request = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut request);
+            drop(stream);
+        });
+        let error = super::forward("painit://open?file=Daily", Some(&vault))
+            .expect_err("an empty answer is not success");
+        acceptor.join().expect("the acceptor finishes");
+        assert!(error.contains("without an answer"), "{error}");
     }
 
     #[test]
