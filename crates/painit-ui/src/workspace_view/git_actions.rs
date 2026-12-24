@@ -272,7 +272,7 @@ impl WorkspaceView {
         );
     }
 
-    fn restore_git_version(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn restore_git_version(&mut self, cx: &mut Context<Self>) {
         let Some(note) = self.git_note.clone() else {
             self.status = "Open a note to restore a version".to_owned();
             cx.notify();

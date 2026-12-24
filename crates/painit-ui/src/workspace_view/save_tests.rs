@@ -8,16 +8,16 @@ use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use painit_core::{NoteId, NotePath};
 
 use crate::backend::{UiBackend, VaultSettings};
-use crate::session::test_support::session_with;
-use crate::workspace_view::{EditorSyncMode, Overlay, WorkspaceView};
+use crate::session::test_support::{MemoryBackend, session_with};
+use crate::workspace_view::{EditorSyncMode, Overlay, UnsavedAction, WorkspaceView};
 
-pub(super) fn setup(
+pub(super) fn setup_memory(
     cx: &mut TestAppContext,
     notes: &[(&str, &str)],
-) -> (Entity<WorkspaceView>, Arc<dyn UiBackend>) {
+) -> (Entity<WorkspaceView>, Arc<MemoryBackend>) {
     let (memory, session) = session_with(notes, VaultSettings::default());
     memory.disable_watcher();
-    let backend: Arc<dyn UiBackend> = memory;
+    let backend: Arc<dyn UiBackend> = memory.clone();
     let first = NoteId::new(notes.first().unwrap().0).unwrap();
     let view_backend = Arc::clone(&backend);
     let view = cx.new(|cx| {
@@ -29,6 +29,15 @@ pub(super) fn setup(
         view.sync_editor(EditorSyncMode::ForceReloadActive, cx);
         view
     });
+    (view, memory)
+}
+
+pub(super) fn setup(
+    cx: &mut TestAppContext,
+    notes: &[(&str, &str)],
+) -> (Entity<WorkspaceView>, Arc<dyn UiBackend>) {
+    let (view, memory) = setup_memory(cx, notes);
+    let backend: Arc<dyn UiBackend> = memory;
     (view, backend)
 }
 
@@ -339,4 +348,65 @@ fn opening_and_committing_git_flushes_pending_edits(cx: &mut TestAppContext) {
         view.submit_git_commit(cx);
     });
     assert_eq!(on_disk(&backend, "a.md"), "typed body\nmore ");
+}
+
+#[gpui::test]
+fn confirming_unsaved_discard_closes_the_tab_without_writing(cx: &mut TestAppContext) {
+    let (view, backend) = setup(cx, &[("a.md", "body\n")]);
+    let note = NoteId::new("a.md").unwrap();
+    view.update(cx, |view, cx| {
+        view.editor
+            .clone()
+            .update(cx, |editor, cx| editor.insert_text("typed ", cx));
+        let tab = view.session.workspace().focused_tab().expect("a tab").id();
+        view.overlay = Overlay::ConfirmUnsaved(UnsavedAction::CloseTab {
+            tab,
+            note: note.clone(),
+        });
+    });
+
+    let window = cx.add_empty_window();
+    window.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.confirm_unsaved_discard(&gpui::ClickEvent::default(), window, cx);
+        });
+    });
+
+    assert_eq!(on_disk(&backend, "a.md"), "body\n");
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.status, "Discarded changes and closed tab");
+        assert_eq!(view.overlay, Overlay::None);
+        assert_eq!(view.session.workspace().tabs().count(), 0);
+        assert_eq!(view.session.active_note(), None);
+        assert!(!view.session.has_dirty_notes());
+        assert_eq!(view.loaded_note, None);
+        assert_eq!(view.loaded_tab, None);
+    });
+}
+
+#[gpui::test]
+fn confirming_unsaved_discard_for_a_vault_switch_drops_every_draft(cx: &mut TestAppContext) {
+    let (view, _backend) = setup(cx, &[("a.md", "body\n")]);
+    view.update(cx, |view, cx| {
+        view.editor
+            .clone()
+            .update(cx, |editor, cx| editor.insert_text("typed ", cx));
+        view.overlay = Overlay::ConfirmUnsaved(UnsavedAction::OpenVault(std::path::PathBuf::from(
+            "/mock-vault-2",
+        )));
+    });
+
+    let window = cx.add_empty_window();
+    window.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.confirm_unsaved_discard(&gpui::ClickEvent::default(), window, cx);
+        });
+    });
+
+    view.read_with(cx, |view, _| {
+        assert!(!view.session.has_dirty_notes());
+        assert_eq!(view.overlay, Overlay::None);
+        assert!(view.loading);
+        assert_eq!(view.status, "Opening /mock-vault-2…");
+    });
 }

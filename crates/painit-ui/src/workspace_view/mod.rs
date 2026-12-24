@@ -130,9 +130,13 @@ pub(crate) use hotkeys::core_command_action_for;
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]
+mod git_tests;
+#[cfg(test)]
 mod render_tests;
 #[cfg(test)]
 mod save_tests;
+#[cfg(test)]
+mod security_tests;
 #[cfg(test)]
 mod settings_tests;
 #[cfg(test)]

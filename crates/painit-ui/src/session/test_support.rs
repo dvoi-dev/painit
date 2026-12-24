@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use painit_core::git::{FileDiff, GitCommit, GitStatus};
 use painit_core::{
     CacheLoadStats, CommandId, ContentDigest, Document, Note, NoteContent, NoteFileMetadata,
     NotePath, PluginId, ScannedNote, UiEvent, UiPanel, Vault, VaultChangeBatch, VaultId,
@@ -61,6 +62,25 @@ pub(crate) struct MemoryBackend {
     pub(super) plugin_events: Mutex<Vec<(PluginId, UiEvent)>>,
     pub(super) native_clipboard: Mutex<NativeClipboard>,
     pub(super) fetched_html: Mutex<Option<String>>,
+    pub(super) git_status: Mutex<Option<Result<Option<GitStatus>, String>>>,
+    pub(super) git_init: Mutex<Option<Result<(), String>>>,
+    pub(super) git_commit: Mutex<Option<Result<GitCommit, String>>>,
+    pub(super) git_history: Mutex<BTreeMap<String, Vec<GitCommit>>>,
+    pub(super) git_diffs: Mutex<BTreeMap<(String, Option<String>), FileDiff>>,
+    pub(super) git_versions: Mutex<BTreeMap<(String, String), Option<String>>>,
+    pub(super) git_init_calls: Mutex<usize>,
+    pub(super) git_commit_messages: Mutex<Vec<String>>,
+    pub(super) git_version_requests: Mutex<Vec<(String, String)>>,
+    pub(super) encrypted_notes: Mutex<Option<Result<Vec<String>, String>>>,
+    pub(super) encrypt_note_result: Mutex<Option<Result<String, String>>>,
+    pub(super) encrypt_folder_result: Mutex<Option<Result<Vec<String>, String>>>,
+    pub(super) decrypt_note_result: Mutex<Option<Result<String, String>>>,
+    pub(super) decrypt_folder_result: Mutex<Option<Result<Vec<String>, String>>>,
+    pub(super) encrypted_list_calls: Mutex<usize>,
+    pub(super) encrypt_note_calls: Mutex<Vec<String>>,
+    pub(super) encrypt_folder_calls: Mutex<Vec<String>>,
+    pub(super) decrypt_note_calls: Mutex<Vec<String>>,
+    pub(super) decrypt_folder_calls: Mutex<Vec<String>>,
 }
 
 impl MemoryBackend {
@@ -250,6 +270,143 @@ impl MemoryBackend {
     /// Configures what `render_code_blocks` returns in tests.
     pub(crate) fn set_code_block_transform(&self, output: Option<&str>) {
         *self.code_block_transform.lock().unwrap() = output.map(str::to_owned);
+    }
+
+    /// Configures the Git status reported for the vault in tests.
+    pub(crate) fn seed_git_status(&self, status: Option<GitStatus>) {
+        *self.git_status.lock().unwrap() = Some(Ok(status));
+    }
+
+    /// Configures what `git_init` returns in tests.
+    pub(crate) fn seed_git_init(&self, result: Result<(), &str>) {
+        *self.git_init.lock().unwrap() = Some(result.map_err(str::to_owned));
+    }
+
+    /// Configures what `git_commit` returns in tests.
+    pub(crate) fn seed_git_commit(&self, commit: GitCommit) {
+        *self.git_commit.lock().unwrap() = Some(Ok(commit));
+    }
+
+    /// Configures `git_commit` to fail in tests.
+    pub(crate) fn seed_git_commit_error(&self, message: &str) {
+        *self.git_commit.lock().unwrap() = Some(Err(message.to_owned()));
+    }
+
+    /// Configures the history of `path` in tests.
+    pub(crate) fn seed_git_history(&self, path: &str, commits: Vec<GitCommit>) {
+        self.git_history
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), commits);
+    }
+
+    /// Configures the diff of `path` against `revision` in tests.
+    pub(crate) fn seed_git_diff(&self, path: &str, revision: Option<&str>, diff: FileDiff) {
+        self.git_diffs
+            .lock()
+            .unwrap()
+            .insert((path.to_owned(), revision.map(str::to_owned)), diff);
+    }
+
+    /// Configures `git_file_at_revision` for `path` and `revision` in tests.
+    pub(crate) fn seed_git_version(&self, path: &str, revision: &str, content: Option<&str>) {
+        self.git_versions.lock().unwrap().insert(
+            (path.to_owned(), revision.to_owned()),
+            content.map(str::to_owned),
+        );
+    }
+
+    /// Returns the Git init calls made by the view.
+    pub(crate) fn git_init_calls(&self) -> usize {
+        *self.git_init_calls.lock().unwrap()
+    }
+
+    /// Returns the commit messages sent to `git_commit`.
+    pub(crate) fn git_commit_messages(&self) -> Vec<String> {
+        self.git_commit_messages.lock().unwrap().clone()
+    }
+
+    /// Returns the `(path, revision)` pairs requested from `git_file_at_revision`.
+    pub(crate) fn git_version_requests(&self) -> Vec<(String, String)> {
+        self.git_version_requests.lock().unwrap().clone()
+    }
+
+    /// Configures the files `list_encrypted_notes` returns in tests.
+    pub(crate) fn seed_encrypted_notes(&self, files: &[&str]) {
+        *self.encrypted_notes.lock().unwrap() =
+            Some(Ok(files.iter().map(|file| (*file).to_owned()).collect()));
+    }
+
+    /// Configures `list_encrypted_notes` to fail in tests.
+    pub(crate) fn seed_encrypted_notes_error(&self, message: &str) {
+        *self.encrypted_notes.lock().unwrap() = Some(Err(message.to_owned()));
+    }
+
+    /// Configures what `encrypt_note` returns in tests.
+    pub(crate) fn seed_encrypt_note(&self, locked: &str) {
+        *self.encrypt_note_result.lock().unwrap() = Some(Ok(locked.to_owned()));
+    }
+
+    /// Configures `encrypt_note` to fail in tests.
+    pub(crate) fn seed_encrypt_note_error(&self, message: &str) {
+        *self.encrypt_note_result.lock().unwrap() = Some(Err(message.to_owned()));
+    }
+
+    /// Configures what `encrypt_folder` returns in tests.
+    pub(crate) fn seed_encrypt_folder(&self, locked: &[&str]) {
+        *self.encrypt_folder_result.lock().unwrap() =
+            Some(Ok(locked.iter().map(|path| (*path).to_owned()).collect()));
+    }
+
+    /// Configures `encrypt_folder` to fail in tests.
+    pub(crate) fn seed_encrypt_folder_error(&self, message: &str) {
+        *self.encrypt_folder_result.lock().unwrap() = Some(Err(message.to_owned()));
+    }
+
+    /// Configures what `decrypt_note` returns in tests.
+    pub(crate) fn seed_decrypt_note(&self, restored: &str) {
+        *self.decrypt_note_result.lock().unwrap() = Some(Ok(restored.to_owned()));
+    }
+
+    /// Configures `decrypt_note` to fail in tests.
+    pub(crate) fn seed_decrypt_note_error(&self, message: &str) {
+        *self.decrypt_note_result.lock().unwrap() = Some(Err(message.to_owned()));
+    }
+
+    /// Configures what `decrypt_folder` returns in tests.
+    pub(crate) fn seed_decrypt_folder(&self, restored: &[&str]) {
+        *self.decrypt_folder_result.lock().unwrap() =
+            Some(Ok(restored.iter().map(|path| (*path).to_owned()).collect()));
+    }
+
+    /// Configures `decrypt_folder` to fail in tests.
+    pub(crate) fn seed_decrypt_folder_error(&self, message: &str) {
+        *self.decrypt_folder_result.lock().unwrap() = Some(Err(message.to_owned()));
+    }
+
+    /// Returns the paths passed to `encrypt_note`.
+    pub(crate) fn encrypt_note_calls(&self) -> Vec<String> {
+        self.encrypt_note_calls.lock().unwrap().clone()
+    }
+
+    /// Returns the folders passed to `encrypt_folder`.
+    pub(crate) fn encrypt_folder_calls(&self) -> Vec<String> {
+        self.encrypt_folder_calls.lock().unwrap().clone()
+    }
+
+    /// Returns the paths passed to `decrypt_note`.
+    pub(crate) fn decrypt_note_calls(&self) -> Vec<String> {
+        self.decrypt_note_calls.lock().unwrap().clone()
+    }
+
+    /// Returns the folders passed to `decrypt_folder`.
+    pub(crate) fn decrypt_folder_calls(&self) -> Vec<String> {
+        self.decrypt_folder_calls.lock().unwrap().clone()
+    }
+
+    /// Returns how many times `list_encrypted_notes` was called.
+    pub(crate) fn encrypted_list_calls(&self) -> usize {
+        *self.encrypted_list_calls.lock().unwrap()
     }
 }
 
@@ -847,24 +1004,139 @@ impl UiBackend for MemoryBackend {
         Ok(self.css_snippets.lock().unwrap().get(name).cloned())
     }
 
+    fn git_status(&self, _root: &Path) -> Result<Option<GitStatus>, BackendError> {
+        let result = self.git_status.lock().unwrap().clone();
+        match result {
+            Some(result) => result.map_err(|message| BackendError::Git { message }),
+            None => Ok(None),
+        }
+    }
+
+    fn git_init(&self, _root: &Path) -> Result<(), BackendError> {
+        *self.git_init_calls.lock().unwrap() += 1;
+        let result = self.git_init.lock().unwrap().clone();
+        match result {
+            Some(result) => result.map_err(|message| BackendError::Git { message }),
+            None => Err(BackendError::Unsupported { feature: "Git" }),
+        }
+    }
+
+    fn git_commit(&self, _root: &Path, message: &str) -> Result<GitCommit, BackendError> {
+        self.git_commit_messages
+            .lock()
+            .unwrap()
+            .push(message.to_owned());
+        let result = self.git_commit.lock().unwrap().clone();
+        match result {
+            Some(result) => result.map_err(|message| BackendError::Git { message }),
+            None => Err(BackendError::Unsupported {
+                feature: "Git commits",
+            }),
+        }
+    }
+
+    fn git_file_history(&self, _root: &Path, path: &str) -> Result<Vec<GitCommit>, BackendError> {
+        Ok(self
+            .git_history
+            .lock()
+            .unwrap()
+            .get(path)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn git_file_diff(
+        &self,
+        _root: &Path,
+        path: &str,
+        revision: Option<&str>,
+    ) -> Result<FileDiff, BackendError> {
+        Ok(self
+            .git_diffs
+            .lock()
+            .unwrap()
+            .get(&(path.to_owned(), revision.map(str::to_owned)))
+            .cloned()
+            .unwrap_or_else(|| FileDiff {
+                path: path.to_owned(),
+                ..FileDiff::default()
+            }))
+    }
+
+    fn git_file_at_revision(
+        &self,
+        _root: &Path,
+        path: &str,
+        revision: &str,
+    ) -> Result<Option<String>, BackendError> {
+        self.git_version_requests
+            .lock()
+            .unwrap()
+            .push((path.to_owned(), revision.to_owned()));
+        Ok(self
+            .git_versions
+            .lock()
+            .unwrap()
+            .get(&(path.to_owned(), revision.to_owned()))
+            .cloned()
+            .flatten())
+    }
+
     fn list_encrypted_notes(&self, _root: &Path) -> Result<Vec<String>, BackendError> {
-        Ok(vec!["secret.md.age".to_owned()])
+        *self.encrypted_list_calls.lock().unwrap() += 1;
+        let result = self.encrypted_notes.lock().unwrap().clone();
+        match result {
+            Some(result) => result.map_err(|message| BackendError::Encryption { message }),
+            None => Ok(vec!["secret.md.age".to_owned()]),
+        }
     }
 
     fn encrypt_note(&self, _root: &Path, path: &str) -> Result<String, BackendError> {
-        Ok(format!("{path}.age"))
+        self.encrypt_note_calls
+            .lock()
+            .unwrap()
+            .push(path.to_owned());
+        let result = self.encrypt_note_result.lock().unwrap().clone();
+        match result {
+            Some(result) => result.map_err(|message| BackendError::Encryption { message }),
+            None => Ok(format!("{path}.age")),
+        }
     }
 
     fn decrypt_note(&self, _root: &Path, path: &str) -> Result<String, BackendError> {
-        Ok(path.strip_suffix(".age").unwrap_or(path).to_owned())
+        self.decrypt_note_calls
+            .lock()
+            .unwrap()
+            .push(path.to_owned());
+        let result = self.decrypt_note_result.lock().unwrap().clone();
+        match result {
+            Some(result) => result.map_err(|message| BackendError::Encryption { message }),
+            None => Ok(path.strip_suffix(".age").unwrap_or(path).to_owned()),
+        }
     }
 
-    fn encrypt_folder(&self, _root: &Path, _folder: &str) -> Result<Vec<String>, BackendError> {
-        Ok(Vec::new())
+    fn encrypt_folder(&self, _root: &Path, folder: &str) -> Result<Vec<String>, BackendError> {
+        self.encrypt_folder_calls
+            .lock()
+            .unwrap()
+            .push(folder.to_owned());
+        let result = self.encrypt_folder_result.lock().unwrap().clone();
+        match result {
+            Some(result) => result.map_err(|message| BackendError::Encryption { message }),
+            None => Ok(Vec::new()),
+        }
     }
 
-    fn decrypt_folder(&self, _root: &Path, _folder: &str) -> Result<Vec<String>, BackendError> {
-        Ok(vec!["secret.md".to_owned()])
+    fn decrypt_folder(&self, _root: &Path, folder: &str) -> Result<Vec<String>, BackendError> {
+        self.decrypt_folder_calls
+            .lock()
+            .unwrap()
+            .push(folder.to_owned());
+        let result = self.decrypt_folder_result.lock().unwrap().clone();
+        match result {
+            Some(result) => result.map_err(|message| BackendError::Encryption { message }),
+            None => Ok(vec!["secret.md".to_owned()]),
+        }
     }
 }
 
