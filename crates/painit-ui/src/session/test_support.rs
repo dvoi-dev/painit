@@ -836,6 +836,26 @@ impl UiBackend for MemoryBackend {
     fn read_css_snippet(&self, _root: &Path, name: &str) -> Result<Option<String>, BackendError> {
         Ok(self.css_snippets.lock().unwrap().get(name).cloned())
     }
+
+    fn list_encrypted_notes(&self, _root: &Path) -> Result<Vec<String>, BackendError> {
+        Ok(vec!["secret.md.age".to_owned()])
+    }
+
+    fn encrypt_note(&self, _root: &Path, path: &str) -> Result<String, BackendError> {
+        Ok(format!("{path}.age"))
+    }
+
+    fn decrypt_note(&self, _root: &Path, path: &str) -> Result<String, BackendError> {
+        Ok(path.strip_suffix(".age").unwrap_or(path).to_owned())
+    }
+
+    fn encrypt_folder(&self, _root: &Path, _folder: &str) -> Result<Vec<String>, BackendError> {
+        Ok(Vec::new())
+    }
+
+    fn decrypt_folder(&self, _root: &Path, _folder: &str) -> Result<Vec<String>, BackendError> {
+        Ok(vec!["secret.md".to_owned()])
+    }
 }
 
 /// The files of a vault folder on disk.

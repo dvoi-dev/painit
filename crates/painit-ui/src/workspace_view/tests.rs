@@ -3008,6 +3008,107 @@ fn a_resync_of_the_previous_vault_is_dropped(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn a_stale_vault_open_result_is_dropped(cx: &mut gpui::TestAppContext) {
+    use std::path::PathBuf;
+
+    use crate::backend::{VaultSettings, VaultWindowState};
+    use crate::session::load_vault;
+    use crate::session::test_support::session_with;
+
+    let (_memory, view) = workspace_with(cx, &[("from-a.md", "# A\n")]);
+    let (stale_backend, _stale_session) =
+        session_with(&[("from-b.md", "# B\n")], VaultSettings::default());
+    let stale = load_vault(stale_backend.as_ref(), "/vault-b".into()).expect("stale snapshot");
+    let (fresh_backend, _fresh_session) =
+        session_with(&[("from-c.md", "# C\n")], VaultSettings::default());
+    let fresh = load_vault(fresh_backend.as_ref(), "/vault-c".into()).expect("fresh snapshot");
+
+    view.update(cx, |view, cx| {
+        view.vault_open_generation = 2;
+        view.apply_open_vault_result(1, Ok(stale), VaultWindowState::default(), cx);
+        assert_eq!(
+            view.session.vault_root().map(std::path::Path::to_path_buf),
+            Some(PathBuf::from("/mock-vault")),
+            "an older vault open must not replace the active vault"
+        );
+        view.apply_open_vault_result(2, Ok(fresh), VaultWindowState::default(), cx);
+        assert_eq!(
+            view.session.vault_root().map(std::path::Path::to_path_buf),
+            Some(PathBuf::from("/vault-c"))
+        );
+    });
+}
+
+#[gpui::test]
+fn stale_security_results_are_dropped_after_a_vault_switch(cx: &mut gpui::TestAppContext) {
+    use crate::backend::{VaultSettings, VaultWindowState};
+    use crate::session::load_vault;
+    use crate::session::test_support::session_with;
+
+    let (_memory, view) = workspace_with(cx, &[("alpha.md", "[[Missing]]\n")]);
+    let snapshot_for = |path: &str| {
+        let (backend, _session) = session_with(&[("beta.md", "# B\n")], VaultSettings::default());
+        load_vault(backend.as_ref(), path.into()).expect("snapshot")
+    };
+
+    let mut status = String::new();
+    view.update(cx, |view, cx| {
+        view.decrypt_encrypted_file("secret.md.age".to_owned(), cx);
+        view.finish_open_vault(
+            Ok(snapshot_for("/vault-b")),
+            VaultWindowState::default(),
+            cx,
+        );
+        status = view.status.clone();
+        view.pending_note = Some("keep.md".to_owned());
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.pending_note.as_deref(), Some("keep.md"));
+        assert_eq!(view.status, status);
+        assert!(view.encrypted_files.is_empty());
+        assert!(!view.encrypted_loading);
+    });
+
+    view.update(cx, |view, cx| {
+        view.refresh_encrypted_files(cx);
+        view.finish_open_vault(
+            Ok(snapshot_for("/vault-c")),
+            VaultWindowState::default(),
+            cx,
+        );
+        status = view.status.clone();
+        view.encrypted_files = vec!["keep.md".to_owned()];
+        view.encrypted_loading = true;
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.encrypted_files, vec!["keep.md".to_owned()]);
+        assert!(view.encrypted_loading);
+        assert_eq!(view.status, status);
+    });
+
+    view.update(cx, |view, cx| {
+        view.overlay = Overlay::None;
+        view.open_diagnostics(cx);
+        view.finish_open_vault(
+            Ok(snapshot_for("/vault-d")),
+            VaultWindowState::default(),
+            cx,
+        );
+        status = view.status.clone();
+        view.diagnostics = None;
+        view.diagnostics_loading = true;
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert!(view.diagnostics.is_none());
+        assert!(view.diagnostics_loading);
+        assert_eq!(view.status, status);
+    });
+}
+
+#[gpui::test]
 fn extracting_creates_the_typed_note_instead_of_a_fuzzy_match(cx: &mut gpui::TestAppContext) {
     use super::Placement;
 

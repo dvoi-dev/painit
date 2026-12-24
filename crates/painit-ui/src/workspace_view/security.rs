@@ -67,6 +67,7 @@ impl WorkspaceView {
         self.diagnostics = None;
         self.diagnostics_loading = true;
         self.pending_focus = Some(FocusTarget::Workspace);
+        let epoch = self.session.cache_key().vault_epoch;
         let backend = Arc::clone(&self.backend);
         let task = cx.background_spawn(async move {
             crate::session::compute_vault_diagnostics(backend.as_ref(), &root)
@@ -74,6 +75,9 @@ impl WorkspaceView {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
+                if this.session.cache_key().vault_epoch != epoch {
+                    return;
+                }
                 this.diagnostics_loading = false;
                 match result {
                     Ok(health) => this.diagnostics = Some(health),
@@ -126,12 +130,16 @@ impl WorkspaceView {
         let Some(root) = self.session.vault_root().map(Path::to_path_buf) else {
             return;
         };
+        let epoch = self.session.cache_key().vault_epoch;
         let backend = Arc::clone(&self.backend);
         self.status = format!("Encrypting {path}…");
         let task = cx.background_spawn(async move { backend.encrypt_note(&root, &path) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
+                if this.session.cache_key().vault_epoch != epoch {
+                    return;
+                }
                 match result {
                     Ok(locked) => {
                         this.status = format!("Encrypted {locked}");
@@ -190,6 +198,7 @@ impl WorkspaceView {
             return;
         };
         let folder = folder.trim().trim_matches('/').replace('\\', "/");
+        let epoch = self.session.cache_key().vault_epoch;
         let backend = Arc::clone(&self.backend);
         self.status = if folder.is_empty() {
             "Encrypting every note in the vault…".to_owned()
@@ -201,6 +210,9 @@ impl WorkspaceView {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
+                if this.session.cache_key().vault_epoch != epoch {
+                    return;
+                }
                 match result {
                     Ok(locked) => {
                         let count = locked.len();
@@ -253,11 +265,15 @@ impl WorkspaceView {
             return;
         };
         self.encrypted_loading = true;
+        let epoch = self.session.cache_key().vault_epoch;
         let backend = Arc::clone(&self.backend);
         let task = cx.background_spawn(async move { backend.list_encrypted_notes(&root) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
+                if this.session.cache_key().vault_epoch != epoch {
+                    return;
+                }
                 this.encrypted_loading = false;
                 match result {
                     Ok(files) => this.encrypted_files = files,
@@ -274,12 +290,16 @@ impl WorkspaceView {
         let Some(root) = self.session.vault_root().map(Path::to_path_buf) else {
             return;
         };
+        let epoch = self.session.cache_key().vault_epoch;
         let backend = Arc::clone(&self.backend);
         self.status = format!("Decrypting {path}…");
         let task = cx.background_spawn(async move { backend.decrypt_note(&root, &path) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
+                if this.session.cache_key().vault_epoch != epoch {
+                    return;
+                }
                 match result {
                     Ok(restored) => {
                         this.status = format!("Decrypted {restored}");
@@ -304,12 +324,16 @@ impl WorkspaceView {
         let Some(root) = self.session.vault_root().map(Path::to_path_buf) else {
             return;
         };
+        let epoch = self.session.cache_key().vault_epoch;
         let backend = Arc::clone(&self.backend);
         self.status = "Decrypting encrypted notes…".to_owned();
         let task = cx.background_spawn(async move { backend.decrypt_folder(&root, "") });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
+                if this.session.cache_key().vault_epoch != epoch {
+                    return;
+                }
                 match result {
                     Ok(restored) => {
                         let count = restored.len();

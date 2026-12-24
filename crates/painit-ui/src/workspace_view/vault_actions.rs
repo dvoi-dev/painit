@@ -189,6 +189,8 @@ impl WorkspaceView {
             return;
         }
         self.loading = true;
+        self.vault_open_generation = self.vault_open_generation.wrapping_add(1);
+        let generation = self.vault_open_generation;
         self.status = format!("Opening {}…", path.display());
         self.overlay = Overlay::None;
         self.inline_rename = None;
@@ -225,14 +227,31 @@ impl WorkspaceView {
         cx.spawn(async move |this, cx| {
             let (result, window_state, feed) = task.await;
             let _ = this.update(cx, |this, cx| {
+                if this.vault_open_generation != generation {
+                    return;
+                }
                 if let Some((root, feed)) = feed {
                     this.session.set_ready_feed(root, feed);
                 }
-                this.finish_open_vault(result, window_state, cx);
+                this.apply_open_vault_result(generation, result, window_state, cx);
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// Applies a loaded vault unless a newer open request replaced it.
+    pub(super) fn apply_open_vault_result(
+        &mut self,
+        generation: u64,
+        result: Result<VaultSnapshot, SessionError>,
+        window_state: VaultWindowState,
+        cx: &mut Context<Self>,
+    ) {
+        if self.vault_open_generation != generation {
+            return;
+        }
+        self.finish_open_vault(result, window_state, cx);
     }
 
     pub(super) fn finish_open_vault(

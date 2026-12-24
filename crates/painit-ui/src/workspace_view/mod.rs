@@ -703,6 +703,8 @@ pub struct WorkspaceView {
     /// Whether the find bar requires an exact case match.
     find_case_sensitive: bool,
     loading: bool,
+    /// Counts vault opens, so that an answer to an older one is dropped.
+    vault_open_generation: u64,
     status: String,
     conflict: Option<ConflictNotice>,
     pending_conflicts: VecDeque<ConflictNotice>,
@@ -1267,6 +1269,7 @@ impl WorkspaceView {
             find_regex: false,
             find_case_sensitive: true,
             loading: false,
+            vault_open_generation: 0,
             status: "Ready".to_owned(),
             conflict: None,
             pending_conflicts: VecDeque::new(),
