@@ -13,6 +13,9 @@ on:
     paths:
       - assets/linux/**
       - assets/icons/painit-*.png
+      - assets/fonts/*.txt
+      - LICENSE
+      - THIRD_PARTY_NOTICES.md
       - .github/workflows/packaging.yml
   workflow_dispatch:
 
