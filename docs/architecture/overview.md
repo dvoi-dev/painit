@@ -42,7 +42,10 @@ painit-app ──▶ painit-ui ──────────▶ painit-rich
 - All core behavior must be verifiable via standard `cargo test` in headless CI environments.
 
 ### 2. `painit-platform` Isolates OS Specifics
-- Platform-specific conditional compilation (`#[cfg(target_os = "...")]`) belongs in `painit-platform` (and thin window/bundle hooks in `painit-app` if mandated by GPUI), never scattered across `painit-core`, `painit-plugin-host`, or `painit-ui`.
+- Platform-specific conditional compilation (`#[cfg(target_os = "...")]`) belongs in `painit-platform` (and thin window/bundle hooks in `painit-app` if mandated by GPUI), never scattered across `painit-core`, `painit-plugin-host`, or `painit-ui`. The only exceptions are:
+  - `painit-ui`: GPUI window and menu hooks that the toolkit exposes per platform, such as native always-on-top calls and macOS key bindings;
+  - `painit-core`: platform modifier labels (`Mod` and `Meta` names and keystrokes) in the command catalog;
+  - test-only conditional compilation, such as platform-specific assertions inside `#[cfg(test)]` code.
 - Any `unsafe` code required for OS FFI must be minimal, encapsulated behind safe abstractions, and accompanied by a mandatory `// SAFETY:` comment explaining every invariant.
 
 ### 3. `painit-plugin-host` Isolates the Hybrid Plugin Runtime
