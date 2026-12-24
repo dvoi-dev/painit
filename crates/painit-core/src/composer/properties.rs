@@ -547,7 +547,8 @@ pub fn plan(text: &str, props: &Properties, changes: &[Change]) -> Option<Vec<Ed
             },
             Change::Rename { from, to } => {
                 // A second entry with the same key is invalid YAML.
-                let taken = to != from && props.get(to).is_some() && !removes.contains(&to.as_str());
+                let taken =
+                    to != from && props.get(to).is_some() && !removes.contains(&to.as_str());
                 if let Some(existing) = props.get(from).filter(|_| !taken) {
                     edits.push(Edit {
                         start: existing.key_span.start,

@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-
 use super::*;
 use crate::backend::VaultSettings;
 use crate::session::test_support::{MemoryBackend, session_with};
