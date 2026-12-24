@@ -833,3 +833,41 @@ fn updating_lines_can_leave_the_carets_line_alone() {
     let mut buffer = loaded("foo\n\n");
     assert!(!buffer.update_lines("foo\n", Some(2)));
 }
+
+#[test]
+fn two_carets_in_one_word_toggle_it_once() {
+    for (text, marker, expected, carets) in [
+        ("word", "**", "**word**", [3, 5]),
+        ("**word**", "**", "word", [1, 3]),
+    ] {
+        let mut buf = TextBuffer::from_file(text);
+        let at = if text == "word" { [1, 3] } else { [3, 5] };
+        buf.set_cursors(&Cursors {
+            sels: at.into_iter().map(Sel::at).collect(),
+            primary: 0,
+        });
+        assert!(buf.toggle_wrap(marker));
+        assert_eq!(buf.text(), expected);
+        let heads: Vec<usize> = buf.cursors().sels.iter().map(|sel| sel.head).collect();
+        assert_eq!(heads, carets);
+    }
+}
+
+#[test]
+fn a_caret_overlapping_a_wrapped_selection_adds_no_second_edit() {
+    let mut buf = TextBuffer::from_file("word next");
+    buf.set_cursors(&Cursors {
+        sels: vec![
+            Sel {
+                anchor: 0,
+                head: 3,
+                goal: None,
+            },
+            Sel::at(4),
+            Sel::at(7),
+        ],
+        primary: 0,
+    });
+    assert!(buf.toggle_wrap("**"));
+    assert_eq!(buf.text(), "**wor**d **next**");
+}

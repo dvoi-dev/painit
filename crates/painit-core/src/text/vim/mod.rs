@@ -279,6 +279,8 @@ struct Change {
 struct Session {
     /// The undo depth when the command that entered insert mode began.
     depth: UndoMark,
+    /// The undo stack when insert mode started, after the command that did.
+    typed: UndoMark,
     /// Where typing started, to read back what was typed.
     start: usize,
     /// `3ix<Esc>` types `x` three times.
@@ -1813,8 +1815,11 @@ impl Vim {
     fn enter_insert(&mut self, buf: &mut TextBuffer, at: usize, repeat: usize) {
         buf.set_cursor(at, None);
         self.mode = Mode::Insert;
+        // Typing must not join the step before, or it could not be told apart.
+        buf.seal_undo_step();
         self.session = Some(Session {
             depth: self.depth,
+            typed: buf.undo_mark(),
             start: buf.head,
             repeat,
             keys: Vec::new(),
@@ -1824,16 +1829,21 @@ impl Vim {
     fn leave_insert(&mut self, buf: &mut TextBuffer) {
         self.mode = Mode::Normal;
         self.clear();
-        let Some(session) = self.session.take() else {
+        let Some(mut session) = self.session.take() else {
             return;
         };
         buf.collapse_cursors();
         let head = buf.head;
-        let inserted = if head >= session.start && buf.text().is_char_boundary(session.start) {
-            buf.text()[session.start..head].to_string()
-        } else {
-            String::new()
-        };
+        // Moving the caret starts a new insertion, as in Vim: only what was
+        // typed since is repeated, once, and `.` inserts it as `i` would.
+        let (start, moved) = buf.typed_from(session.typed, session.start);
+        if moved {
+            session.repeat = 1;
+            if !session.keys.is_empty() {
+                session.keys = vec![Key::Char('i')];
+            }
+        }
+        let inserted = buf.text().get(start..head).unwrap_or_default().to_string();
         if !inserted.is_empty() && session.repeat > 1 {
             let at = buf.head;
             buf.edit(

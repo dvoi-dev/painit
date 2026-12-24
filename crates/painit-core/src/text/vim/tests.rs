@@ -457,3 +457,27 @@ fn the_clipboard_normalizes_line_endings() {
     assert_eq!(show(&vim, &buf), "x\n|e\ny");
     assert!(!buf.text().contains('\r'));
 }
+
+#[test]
+fn moving_in_insert_mode_starts_a_new_insertion() {
+    let mut vim = Vim::new();
+    let mut buf = load("|one\ntwo\nthree");
+    run_with(&mut vim, &mut buf, "3ia");
+    // The editor moves the caret itself, as an arrow key or a click does.
+    buf.set_cursor(buf.text().len(), None);
+    run_with(&mut vim, &mut buf, "b<Esc>");
+    assert_eq!(buf.text(), "aone\ntwo\nthreeb");
+    buf.set_cursor(0, None);
+    run_with(&mut vim, &mut buf, ".");
+    assert_eq!(buf.text(), "baone\ntwo\nthreeb");
+}
+
+#[test]
+fn a_caret_moved_after_typing_repeats_nothing() {
+    let mut vim = Vim::new();
+    let mut buf = load("|one\ntwo");
+    run_with(&mut vim, &mut buf, "3ia");
+    buf.set_cursor(5, None);
+    run_with(&mut vim, &mut buf, "<Esc>");
+    assert_eq!(buf.text(), "aone\ntwo");
+}

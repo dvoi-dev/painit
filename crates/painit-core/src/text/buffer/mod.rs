@@ -1541,6 +1541,42 @@ impl TextBuffer {
         self.history.undo.len()
     }
 
+    /// Keeps later typing out of the current top undo step.
+    pub(crate) fn seal_undo_step(&mut self) {
+        if let Some(last) = self.history.undo.last_mut() {
+            last.kind = EditKind::Other;
+        }
+    }
+
+    /// Where the run of typing that ends at the caret starts, for an
+    /// insertion that began at `origin` when the undo stack was at `mark`,
+    /// and whether the caret was moved since, which starts a new run. A
+    /// caret moved after the last step leaves an empty run.
+    pub(crate) fn typed_from(&self, mark: UndoMark, origin: usize) -> (usize, bool) {
+        let (mut start, mut head, mut moved) = (origin, origin, false);
+        let depth = self.history.position(mark);
+        for group in self.history.undo.iter().skip(depth) {
+            let (Some(before), Some(after)) = (
+                group.before.sels.get(group.before.primary),
+                group.after.sels.get(group.after.primary),
+            ) else {
+                continue;
+            };
+            if (before.anchor, before.head) != (head, head) {
+                start = before.head.min(before.anchor);
+                moved = true;
+            }
+            head = after.head;
+            // Backspace past the start takes it along.
+            start = start.min(head);
+        }
+        if head == self.head {
+            (start, moved)
+        } else {
+            (self.head, true)
+        }
+    }
+
     /// Joins every undo step above `mark` into one, so a command made of
     /// several edits is undone whole. The joined step no longer groups with
     /// later typing.
@@ -1695,6 +1731,12 @@ impl TextBuffer {
             primary: cursors.primary.min(acts.len().saturating_sub(1)),
         };
         if edits.is_empty() {
+            // Stepping over a closer is part of the typing, not a caret move.
+            if let Some(last) = self.history.undo.last_mut()
+                && last.after.positions() == cursors.positions()
+            {
+                last.after = after.clone();
+            }
             self.set_cursors(&after);
             self.marked = None;
             return TypedOutcome::Moved;
@@ -1896,6 +1938,7 @@ impl TextBuffer {
     /// `editor:toggle-highlight-<colour>` commands carries.
     #[allow(
         clippy::too_many_lines,
+        clippy::cognitive_complexity,
         reason = "one selection walk covers strip, wrap, and recolour in one undo step"
     )]
     pub fn toggle_wrap_colored(&mut self, marker: &str, color: Option<HighlightColor>) -> bool {
@@ -1908,6 +1951,9 @@ impl TextBuffer {
         // every earlier piece's markers have moved the later ones.
         let mut delta: isize = 0;
         let mut floor = 0;
+        // The last piece toggled, what it did and the `delta` before it, so a
+        // second caret in the same word shares the edit.
+        let mut done: Option<(Range<usize>, format::Toggle, isize)> = None;
         for sel in &cursors.sels {
             let reversed = sel.head < sel.anchor;
             let pieces = self.wrap_pieces(sel.range(), marker);
@@ -1918,18 +1964,35 @@ impl TextBuffer {
                 || pieces
                     .first()
                     .is_some_and(|piece| piece.start > sel.range().start);
-            let sel_start = sel.range().start.saturating_add_signed(delta);
+            let mut sel_start = sel.range().start.saturating_add_signed(delta);
             let mut first: Option<usize> = None;
             let mut last = 0;
             for range in pieces {
-                let shift = |at: usize| at.saturating_add_signed(delta);
-                let (start, end) = match format::toggle_wrap_colored(
-                    &self.text,
-                    range.clone(),
-                    marker,
-                    color,
-                    floor,
-                ) {
+                let shared = done
+                    .as_ref()
+                    .filter(|(piece, ..)| *piece == range)
+                    .map(|(_, toggle, before)| (toggle.clone(), *before));
+                // A piece that only partly overlaps an edited one is left out.
+                if shared.is_none() && range.start < floor {
+                    continue;
+                }
+                let new_edit = shared.is_none();
+                let (toggle, base) = shared.unwrap_or_else(|| {
+                    let toggle = format::toggle_wrap_colored(
+                        &self.text,
+                        range.clone(),
+                        marker,
+                        color,
+                        floor,
+                    );
+                    done = Some((range.clone(), toggle.clone(), delta));
+                    (toggle, delta)
+                });
+                if !new_edit && first.is_none() {
+                    sel_start = sel.range().start.saturating_add_signed(base);
+                }
+                let shift = |at: usize| at.saturating_add_signed(base);
+                let (start, end) = match toggle {
                     format::Toggle::Strip(open, close) => {
                         let ends = if sel.range().is_empty() && !outer {
                             // A bare caret stays one, moved with the text
@@ -1949,10 +2012,12 @@ impl TextBuffer {
                         } else {
                             (shift(open.start), shift(close.start) - open.len())
                         };
-                        floor = close.end;
-                        delta -= isize::try_from(open.len() + close.len()).unwrap_or(0);
-                        edits.push((open, String::new()));
-                        edits.push((close, String::new()));
+                        if new_edit {
+                            floor = close.end;
+                            delta -= isize::try_from(open.len() + close.len()).unwrap_or(0);
+                            edits.push((open, String::new()));
+                            edits.push((close, String::new()));
+                        }
                         ends
                     }
                     format::Toggle::Wrap(range) => {
@@ -1969,16 +2034,18 @@ impl TextBuffer {
                                 shift(range.end) + opener.len(),
                             )
                         };
-                        floor = range.end;
-                        delta += isize::try_from(opener.len() + m).unwrap_or(0);
-                        // One edit over the whole piece rather than an
-                        // insertion at each end: two markers at one offset
-                        // would land in whichever order the sort chose.
-                        let mut new = String::with_capacity(range.len() + opener.len() + m);
-                        new.push_str(&opener);
-                        new.push_str(&self.text[range.clone()]);
-                        new.push_str(marker);
-                        edits.push((range, new));
+                        if new_edit {
+                            floor = range.end;
+                            delta += isize::try_from(opener.len() + m).unwrap_or(0);
+                            // One edit over the whole piece rather than an
+                            // insertion at each end: two markers at one offset
+                            // would land in whichever order the sort chose.
+                            let mut new = String::with_capacity(range.len() + opener.len() + m);
+                            new.push_str(&opener);
+                            new.push_str(&self.text[range.clone()]);
+                            new.push_str(marker);
+                            edits.push((range, new));
+                        }
                         ends
                     }
                     format::Toggle::Recolor(emoji, with) => {
@@ -1986,14 +2053,26 @@ impl TextBuffer {
                             - isize::try_from(emoji.len()).unwrap_or(0);
                         let inner_start = shift(emoji.end).saturating_add_signed(grow);
                         let inner_end = shift(range.end.max(emoji.end)).saturating_add_signed(grow);
-                        floor = range.end.max(emoji.end);
-                        delta += grow;
-                        edits.push((emoji, with.to_string()));
+                        if new_edit {
+                            floor = range.end.max(emoji.end);
+                            delta += grow;
+                            edits.push((emoji, with.to_string()));
+                        }
                         (inner_start, inner_end)
                     }
                 };
                 first.get_or_insert(start);
                 last = end;
+            }
+            if first.is_none() {
+                // Nothing of this selection was toggled; it moves with the text.
+                let at = |offset: usize| shifted(offset, &edits);
+                after.push(Sel {
+                    anchor: at(sel.anchor),
+                    head: at(sel.head),
+                    goal: None,
+                });
+                continue;
             }
             // Selected from before a marker, the selection keeps that start.
             let start = if outer {
