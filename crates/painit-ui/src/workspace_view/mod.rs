@@ -419,6 +419,37 @@ struct FileDrag {
     label: SharedString,
 }
 
+/// A tab being dragged to another pane or a pane edge.
+#[derive(Debug, Clone)]
+struct TabDrag {
+    tab: TabId,
+    label: SharedString,
+}
+
+/// The floating label shown while a tab is dragged.
+#[derive(Debug)]
+struct TabDragGhost {
+    label: SharedString,
+    theme: Theme,
+}
+
+impl gpui::Render for TabDragGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(10.0))
+            .py(px(5.0))
+            .rounded(px(RADIUS_M))
+            .bg(self.theme.surface_highest)
+            .border_1()
+            .border_color(self.theme.border_focus)
+            .shadow_lg()
+            .text_size(px(FONT_UI_SMALL))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(self.theme.foreground)
+            .child(self.label.clone())
+    }
+}
+
 /// The floating label shown while a note is dragged.
 #[derive(Debug)]
 struct FileDragGhost {

@@ -662,6 +662,50 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Moves a dragged tab into `pane_id`.
+    pub(super) fn drop_tab_on_pane(&mut self, tab: TabId, pane_id: PaneId, cx: &mut Context<Self>) {
+        match self.session.workspace_mut().move_tab_to_pane(tab, pane_id) {
+            Ok(active) => {
+                self.linking_source = None;
+                self.pinned_tabs = self
+                    .pinned_tabs
+                    .iter()
+                    .copied()
+                    .filter(|id| self.session.workspace().tab(*id).is_some())
+                    .collect();
+                let _ = active;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.status = "Tab moved".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
+    /// Moves a dragged tab to a new split on `pane_id`'s chosen edge.
+    pub(super) fn drop_tab_on_pane_edge(
+        &mut self,
+        tab: TabId,
+        pane_id: PaneId,
+        axis: SplitAxis,
+        before: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match self
+            .session
+            .workspace_mut()
+            .move_tab_to_split(tab, pane_id, axis, before)
+        {
+            Ok(_) => {
+                self.linking_source = None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.status = "Tab moved to a split".to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+        cx.notify();
+    }
+
     /// Starts picking the tab to link with `source`.
     pub(super) fn begin_linking_tab(&mut self, source: TabId, cx: &mut Context<Self>) {
         self.linking_source = Some(source);

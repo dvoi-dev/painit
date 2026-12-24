@@ -780,6 +780,148 @@ impl Workspace {
             .collect()
     }
 
+    /// Moves `tab` into `target_pane`, activating it there.
+    ///
+    /// When the target pane already shows the tab's note, that existing tab is
+    /// activated and the moved tab is dropped, matching [`Self::attach_tab`].
+    /// An emptied source pane is collapsed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::TabNotFound`] or [`WorkspaceError::PaneNotFound`]
+    /// when the tab or pane does not exist.
+    pub fn move_tab_to_pane(
+        &mut self,
+        tab: TabId,
+        target_pane: PaneId,
+    ) -> Result<TabId, WorkspaceError> {
+        let Some((source_pane, index)) = self.tab_location(tab) else {
+            return Err(WorkspaceError::TabNotFound(tab));
+        };
+        if self.pane(target_pane).is_none() {
+            return Err(WorkspaceError::PaneNotFound(target_pane));
+        }
+        if source_pane == target_pane {
+            self.activate_tab(tab)?;
+            return Ok(tab);
+        }
+        self.checkpoint();
+        let Some(source) = find_pane_mut(&mut self.root, source_pane) else {
+            return Err(WorkspaceError::PaneNotFound(source_pane));
+        };
+        let moved = source.tabs.remove(index);
+        if source.active == Some(tab) {
+            let neighbour = if index == 0 {
+                source.tabs.first()
+            } else {
+                source.tabs.get(index.saturating_sub(1))
+            };
+            source.active = neighbour.map(Tab::id);
+        }
+        let source_empty = source.tabs.is_empty();
+        if let Some(existing) = self
+            .pane(target_pane)
+            .and_then(|pane| {
+                pane.tabs
+                    .iter()
+                    .find(|candidate| candidate.note() == moved.note())
+            })
+            .map(Tab::id)
+        {
+            let _ = self.activate_tab(existing)?;
+            let _ = existing;
+            if source_empty {
+                self.remove_empty_pane(source_pane);
+            }
+            return Ok(existing);
+        }
+        let Some(target) = find_pane_mut(&mut self.root, target_pane) else {
+            return Err(WorkspaceError::PaneNotFound(target_pane));
+        };
+        target.tabs.push(moved);
+        target.active = Some(tab);
+        self.focused = target_pane;
+        if source_empty {
+            self.remove_empty_pane(source_pane);
+        }
+        Ok(tab)
+    }
+
+    /// Moves `tab` into a new split of `target_pane` on the chosen edge.
+    ///
+    /// `axis` picks a vertical divider ([`SplitAxis::Horizontal`], left or
+    /// right edge) or a horizontal divider ([`SplitAxis::Vertical`], top or
+    /// bottom edge); `before` puts the moved tab on the first side.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::TabNotFound`] or [`WorkspaceError::PaneNotFound`]
+    /// when the tab or pane does not exist.
+    pub fn move_tab_to_split(
+        &mut self,
+        tab: TabId,
+        target_pane: PaneId,
+        axis: SplitAxis,
+        before: bool,
+    ) -> Result<TabId, WorkspaceError> {
+        let Some((source_pane, index)) = self.tab_location(tab) else {
+            return Err(WorkspaceError::TabNotFound(tab));
+        };
+        if self.pane(target_pane).is_none() {
+            return Err(WorkspaceError::PaneNotFound(target_pane));
+        }
+        if source_pane == target_pane
+            && self
+                .pane(source_pane)
+                .is_some_and(|pane| pane.tabs.len() <= 1)
+        {
+            return Ok(tab);
+        }
+        self.checkpoint();
+        let Some(source) = find_pane_mut(&mut self.root, source_pane) else {
+            return Err(WorkspaceError::PaneNotFound(source_pane));
+        };
+        let moved = source.tabs.remove(index);
+        if source.active == Some(tab) {
+            let neighbour = if index == 0 {
+                source.tabs.first()
+            } else {
+                source.tabs.get(index.saturating_sub(1))
+            };
+            source.active = neighbour.map(Tab::id);
+        }
+        let source_empty = source.tabs.is_empty();
+        let new_pane_id = PaneId(self.next_pane);
+        self.next_pane = self.next_pane.saturating_add(1);
+        let new_pane = Pane {
+            id: new_pane_id,
+            tabs: vec![moved],
+            active: Some(tab),
+        };
+        if !replace_leaf_with_split_edge(&mut self.root, target_pane, axis, new_pane, before) {
+            return Err(WorkspaceError::PaneNotFound(target_pane));
+        }
+        self.focused = new_pane_id;
+        if source_empty && source_pane != target_pane {
+            self.remove_empty_pane(source_pane);
+        }
+        Ok(tab)
+    }
+
+    /// Collapses `pane` when its split parent still exists.
+    fn remove_empty_pane(&mut self, pane: PaneId) {
+        if self.root.as_leaf().is_some() {
+            return;
+        }
+        let mut path = Vec::new();
+        if find_pane_path(&self.root, pane, &mut path) && !path.is_empty() {
+            let _ = collapse_path(&mut self.root, &path);
+            if self.pane(self.focused).is_none() {
+                self.focused = first_pane_id(&self.root).unwrap_or(self.focused);
+            }
+        }
+    }
+
     /// Splits the focused pane and optionally opens a note in the new pane.
     ///
     /// The newly created pane becomes focused.
@@ -1211,6 +1353,44 @@ fn replace_leaf_with_split(
         ratio_basis_points: 5000,
         first: Box::new(PaneNode::Leaf(old)),
         second: Box::new(PaneNode::Leaf(new_pane)),
+    });
+    true
+}
+
+/// Splits `target` into a leaf and `new_pane`, on either side.
+fn replace_leaf_with_split_edge(
+    node: &mut PaneNode,
+    target: PaneId,
+    direction: SplitAxis,
+    new_pane: Pane,
+    before: bool,
+) -> bool {
+    let Some(leaf_node) = find_leaf_node_mut(node, target) else {
+        return false;
+    };
+    if !matches!(leaf_node, PaneNode::Leaf(_)) {
+        return false;
+    }
+    let PaneNode::Leaf(old) = std::mem::replace(leaf_node, PaneNode::Leaf(Pane::placeholder()))
+    else {
+        return false;
+    };
+    let (first, second) = if before {
+        (
+            Box::new(PaneNode::Leaf(new_pane)),
+            Box::new(PaneNode::Leaf(old)),
+        )
+    } else {
+        (
+            Box::new(PaneNode::Leaf(old)),
+            Box::new(PaneNode::Leaf(new_pane)),
+        )
+    };
+    *leaf_node = PaneNode::Split(SplitContainer {
+        direction,
+        ratio_basis_points: 5000,
+        first,
+        second,
     });
     true
 }
@@ -1656,5 +1836,57 @@ mod tests {
         workspace.close_tab(first).expect("close alpha");
         assert!(workspace.tab(second).and_then(Tab::link).is_none());
         assert_eq!(workspace.link_members(&link), Vec::new());
+    }
+
+    #[test]
+    fn moving_a_tab_moves_it_between_panes_and_collapses_the_source() {
+        let mut workspace = Workspace::new();
+        let alpha = workspace
+            .open_note(note("alpha.md"), "Alpha")
+            .expect("open alpha");
+        let beta = workspace
+            .open_note(note("beta.md"), "Beta")
+            .expect("open beta");
+        let first_pane = workspace.focused_pane_id();
+        workspace
+            .move_tab_to_split(alpha, first_pane, SplitAxis::Horizontal, false)
+            .expect("split alpha right");
+        assert_eq!(workspace.panes().len(), 2);
+        let second_pane = workspace.focused_pane_id();
+        assert_eq!(workspace.focused_tab().map(Tab::id), Some(alpha));
+
+        workspace
+            .move_tab_to_pane(alpha, first_pane)
+            .expect("move alpha back");
+        assert_eq!(workspace.panes().len(), 1);
+        assert_eq!(workspace.focused_tab().map(Tab::id), Some(alpha));
+        assert_eq!(workspace.tab(alpha).map(Tab::note), Some(&note("alpha.md")));
+        assert_eq!(workspace.tab(beta).map(Tab::note), Some(&note("beta.md")));
+        let _ = second_pane;
+    }
+
+    #[test]
+    fn moving_a_tab_to_a_pane_edge_splits_that_pane_on_that_side() {
+        let mut workspace = Workspace::new();
+        let alpha = workspace
+            .open_note(note("alpha.md"), "Alpha")
+            .expect("open alpha");
+        let beta = workspace
+            .open_note(note("beta.md"), "Beta")
+            .expect("open beta");
+        let first_pane = workspace.focused_pane_id();
+        workspace
+            .move_tab_to_split(alpha, first_pane, SplitAxis::Vertical, true)
+            .expect("split alpha above");
+        let panes: Vec<_> = workspace.panes();
+        assert_eq!(panes.len(), 2);
+        assert_eq!(
+            panes[0].tabs().iter().map(Tab::id).collect::<Vec<_>>(),
+            [alpha]
+        );
+        assert_eq!(
+            panes[1].tabs().iter().map(Tab::id).collect::<Vec<_>>(),
+            [beta]
+        );
     }
 }

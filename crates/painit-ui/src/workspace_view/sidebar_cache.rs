@@ -504,7 +504,7 @@ impl WorkspaceView {
 
     /// Applies enabled Wasm Markdown transforms to `source`, falling back to
     /// the original text when a plugin fails.
-    pub(super) fn transformed_markdown(&self, source: &str) -> String {
+    pub(crate) fn transformed_markdown(&self, source: &str) -> String {
         self.backend
             .transform_markdown(source)
             .unwrap_or_else(|_| source.to_owned())

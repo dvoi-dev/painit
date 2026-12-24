@@ -9,7 +9,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 ## Windows & Workspace
 
-- Drag a tab between groups or onto a group's edge to split
 - Open Settings in its own window (`settingsPopoutWindow`)
 
 ## Settings & Obsidian Compatibility

@@ -3140,3 +3140,31 @@ fn preview_parses_wasm_transformed_markdown_and_cache_tracks_plugins(
         );
     });
 }
+
+#[gpui::test]
+fn dragging_tabs_moves_them_and_splits_pane_edges(cx: &mut gpui::TestAppContext) {
+    let (_memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n"), ("beta.md", "# Beta\n")]);
+    view.update(cx, |view, cx| {
+        let alpha = view
+            .session
+            .workspace()
+            .focused_tab()
+            .expect("alpha tab")
+            .id();
+        let beta_note = NoteId::new("beta.md").expect("beta");
+        view.open_note_in_new_tab(beta_note, cx);
+        let pane = view.session.workspace().focused_pane_id();
+
+        view.drop_tab_on_pane_edge(alpha, pane, SplitAxis::Horizontal, false, cx);
+        assert_eq!(view.session.workspace().panes().len(), 2);
+        assert_eq!(
+            view.session.workspace().focused_tab().map(|tab| tab.id()),
+            Some(alpha)
+        );
+
+        view.drop_tab_on_pane(alpha, pane, cx);
+        assert_eq!(view.session.workspace().panes().len(), 1);
+        assert!(view.session.workspace().tab(alpha).is_some());
+        let _ = view.render_pane_tree(cx);
+    });
+}

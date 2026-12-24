@@ -17,6 +17,9 @@ note drafts, saving, conflicts, and external reloads.
 - Right-click any tab for **Move to new window**, **Move to main window**, or
   **Move to window N** to move it between existing windows. Moving a tab leaves
   its shared draft alone; unsaved edits arrive with it.
+- Drag a tab onto another pane's tab strip to move it there, or onto a pane's
+  left, right, top, or bottom edge to split that pane and place the tab on that
+  side. A pane emptied by the move collapses.
 - Right-click any tab for **Close tab**, **Close others**, **Close tabs
   after**, or **Close all**. They act on the tab's pane (closing a split pane
   when everything in it closes) and leave pinned tabs open.

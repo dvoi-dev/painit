@@ -73,6 +73,7 @@ impl WorkspaceView {
             .flex_1()
             .min_w(px(160.0))
             .min_h(px(0.0))
+            .relative()
             .bg(theme.background)
             .on_mouse_down(
                 gpui::MouseButton::Left,
@@ -84,7 +85,42 @@ impl WorkspaceView {
         if let Some(header) = view_header {
             container = container.child(header);
         }
-        container.child(content).into_any_element()
+        container
+            .child(content)
+            .children(self.render_pane_edge_drops(pane_id, cx))
+            .into_any_element()
+    }
+
+    /// Transparent drop strips on a pane's four edges for dragging a tab to a
+    /// new split.
+    fn render_pane_edge_drops(&self, pane_id: PaneId, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut zones = Vec::with_capacity(4);
+        for (name, axis, before) in [
+            ("left", SplitAxis::Horizontal, true),
+            ("right", SplitAxis::Horizontal, false),
+            ("top", SplitAxis::Vertical, true),
+            ("bottom", SplitAxis::Vertical, false),
+        ] {
+            let mut zone = div()
+                .id(SharedString::from(format!(
+                    "pane-drop-{}-{name}",
+                    pane_id.value()
+                )))
+                .absolute();
+            zone = match name {
+                "left" => zone.left_0().top(px(HEADER_HEIGHT)).bottom_0().w(px(20.0)),
+                "right" => zone.right_0().top(px(HEADER_HEIGHT)).bottom_0().w(px(20.0)),
+                "top" => zone.top(px(HEADER_HEIGHT)).left_0().right_0().h(px(20.0)),
+                _ => zone.bottom_0().left_0().right_0().h(px(20.0)),
+            };
+            zones.push(
+                zone.on_drop(cx.listener(move |this, drag: &TabDrag, _window, cx| {
+                    this.drop_tab_on_pane_edge(drag.tab, pane_id, axis, before, cx);
+                }))
+                .into_any_element(),
+            );
+        }
+        zones
     }
 
     pub(super) fn render_pane_view_header(
@@ -404,7 +440,12 @@ impl WorkspaceView {
     pub(super) fn render_tabs(&self, pane: &Pane, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let pane_focused = pane.id() == self.session.workspace().focused_pane_id();
+        let tab_pane_id = pane.id();
         let mut bar = div()
+            .id(SharedString::from(format!(
+                "tab-strip-{}",
+                pane.id().value()
+            )))
             .flex()
             .flex_row()
             .items_center()
@@ -415,7 +456,10 @@ impl WorkspaceView {
             .px(px(8.0))
             .bg(theme.panel)
             .border_b_1()
-            .border_color(theme.divider);
+            .border_color(theme.divider)
+            .on_drop(cx.listener(move |this, drag: &TabDrag, _window, cx| {
+                this.drop_tab_on_pane(drag.tab, tab_pane_id, cx);
+            }));
         for tab in pane.tabs() {
             let active = pane.active_tab_id() == Some(tab.id());
             let tab_id = tab.id();
@@ -426,6 +470,7 @@ impl WorkspaceView {
             let pinned = self.pinned_tabs.contains(&tab_id);
             let linked = tab.link().is_some();
             let dirty = tab.is_dirty();
+            let drag_label: SharedString = tab.title().to_owned().into();
             let mut pill = div()
                 .id(SharedString::from(format!("tab-{}", tab_id.value())))
                 .relative()
@@ -448,6 +493,18 @@ impl WorkspaceView {
                         this.activate_tab(tab_id, note.clone(), cx);
                     }
                 }))
+                .on_drag(
+                    TabDrag {
+                        tab: tab_id,
+                        label: drag_label,
+                    },
+                    move |drag, _offset, _window, cx| {
+                        cx.new(|_| TabDragGhost {
+                            label: drag.label.clone(),
+                            theme,
+                        })
+                    },
+                )
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
