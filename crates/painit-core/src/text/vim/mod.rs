@@ -1625,9 +1625,12 @@ impl Vim {
 
     fn fetch(&mut self, host: &mut dyn Host) -> Option<Register> {
         match self.register.take() {
-            Some('+' | '*') => host.clipboard().map(|text| Register {
-                linewise: text.ends_with('\n'),
-                text,
+            Some('+' | '*') => host.clipboard().map(|text| {
+                let text = text.replace("\r\n", "\n").replace('\r', "\n");
+                Register {
+                    linewise: text.ends_with('\n'),
+                    text,
+                }
             }),
             Some(c) => self.registers.get(&c.to_ascii_lowercase()).cloned(),
             None => Some(self.unnamed.clone()),

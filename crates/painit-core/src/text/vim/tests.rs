@@ -401,3 +401,42 @@ fn the_clipboard_registers() {
     }
     assert_eq!(clip.0, "fzzoo bar\n");
 }
+
+#[test]
+fn the_clipboard_normalizes_line_endings() {
+    struct Clip(String);
+    impl Host for Clip {
+        fn clipboard(&mut self) -> Option<String> {
+            Some(self.0.clone())
+        }
+        fn set_clipboard(&mut self, text: &str) {
+            self.0 = text.to_string();
+        }
+    }
+    let mut clip = Clip("a\r\nb".to_string());
+    let mut vim = Vim::new();
+    let mut buf = load("|x");
+    for c in "\"+p".chars() {
+        vim.key(&mut buf, Key::Char(c), &mut clip);
+    }
+    assert_eq!(show(&vim, &buf), "x|a\nb");
+    assert!(!buf.text().contains('\r'));
+
+    clip.0 = "c\rd".to_string();
+    let mut vim = Vim::new();
+    let mut buf = load("|x");
+    for c in "\"+p".chars() {
+        vim.key(&mut buf, Key::Char(c), &mut clip);
+    }
+    assert_eq!(show(&vim, &buf), "x|c\nd");
+    assert!(!buf.text().contains('\r'));
+
+    clip.0 = "e\r\n".to_string();
+    let mut vim = Vim::new();
+    let mut buf = load("|x\ny");
+    for c in "\"+p".chars() {
+        vim.key(&mut buf, Key::Char(c), &mut clip);
+    }
+    assert_eq!(show(&vim, &buf), "x\n|e\ny");
+    assert!(!buf.text().contains('\r'));
+}
