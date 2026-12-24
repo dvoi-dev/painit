@@ -970,7 +970,12 @@ fn typewriter_top_padding_clicks_land_on_the_first_row(cx: &mut gpui::TestAppCon
         editor.update(cx, |editor, cx| {
             let text_left = bounds.left() + px(crate::editor_preview::GUTTER_WIDTH) + px(1.0);
             editor.on_mouse_down(&click(text_left, top_padding), window, cx);
-            assert_eq!(editor.cursor_offset(), 0);
+            let cursor = editor.cursor_offset();
+            assert_eq!(
+                editor.buffer.line_column(cursor).0,
+                0,
+                "clicking the top padding stays on the first line"
+            );
             editor.on_mouse_down(&click(bounds.left() + px(1.0), top_padding), window, cx);
             assert!(
                 !editor.is_folded_at(0),

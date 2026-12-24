@@ -273,6 +273,7 @@ fn labelled_edges_paint_their_label_on_screen(cx: &mut gpui::TestAppContext) {
     });
     visual.update(|window, _| window.refresh());
     visual.run_until_parked();
+    let scale = visual.update(|window, _| window.scale_factor());
     let expected = view.read_with(&*visual, |view, _| {
         let edge = view.scene.canvas.edges.first().expect("edge");
         let from = view.scene.node(&edge.from_node).expect("from node");
@@ -284,7 +285,7 @@ fn labelled_edges_paint_their_label_on_screen(cx: &mut gpui::TestAppContext) {
             edge.to_side.expect("to side"),
         );
         let centre = view.window_point(path.midpoint());
-        (f32::from(centre.x), f32::from(centre.y))
+        (f32::from(centre.x) * scale, f32::from(centre.y) * scale)
     });
     let quads = visual.update(|window, _| window.painted_quads());
     let painted = quads.iter().any(|quad| {
@@ -292,7 +293,7 @@ fn labelled_edges_paint_their_label_on_screen(cx: &mut gpui::TestAppContext) {
         let y = quad.bounds.origin.y.as_f32() + quad.bounds.size.height.as_f32() / 2.0;
         (x - expected.0).abs() < 2.0
             && (y - expected.1).abs() < 2.0
-            && quad.border_widths.top.as_f32() == 1.0
+            && (quad.border_widths.top.as_f32() - scale).abs() < 0.01
     });
     assert!(
         painted,
