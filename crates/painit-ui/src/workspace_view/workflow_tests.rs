@@ -109,3 +109,73 @@ fn pdf_export_never_replaces_an_existing_file(cx: &mut gpui::TestAppContext) {
         assert_eq!(view.status, "Exported paper 1.pdf");
     });
 }
+
+/// The content of the one recording `memory` holds, with its path.
+fn recording(memory: &MemoryBackend) -> String {
+    let paths = memory.attachment_paths();
+    let [path] = paths.as_slice() else {
+        unreachable!("one recording, got {paths:?}");
+    };
+    assert_eq!(memory.attachment(path).expect("bytes"), b"RIFF");
+    path.clone()
+}
+
+#[gpui::test]
+fn a_recording_follows_its_renamed_note_while_another_is_open(cx: &mut gpui::TestAppContext) {
+    let notes = [("meeting.md", "# Meeting\n"), ("other.md", "# Other\n")];
+    let (memory, view) = workspace(cx, &notes, VaultSettings::default());
+    memory.set_audio_recording_data(b"RIFF");
+    view.update(cx, |view, cx| {
+        view.start_audio_recording(cx);
+        let note = NoteId::new("meeting.md").expect("id");
+        view.rename_note(&note, NotePath::parse("2026.md").expect("path"), cx);
+        view.open_note(NoteId::new("other.md").expect("id"), cx);
+        view.stop_audio_recording(cx);
+    });
+    cx.run_until_parked();
+    let path = recording(&memory);
+    let renamed = memory.note("2026.md").expect("renamed note");
+    assert!(renamed.contains(&path), "{renamed}");
+    assert_eq!(memory.note("other.md").as_deref(), Some("# Other\n"));
+}
+
+#[gpui::test]
+fn a_recording_stays_with_its_vault_after_a_switch(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace(cx, &[("a.md", "# A\n")], VaultSettings::default());
+    memory.set_audio_recording_data(b"RIFF");
+    view.update(cx, |view, cx| {
+        view.start_audio_recording(cx);
+        view.start_open_vault(PathBuf::from("/mock-vault-two"), cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, WorkspaceView::stop_audio_recording);
+    cx.run_until_parked();
+    let path = recording(&memory);
+    assert_eq!(
+        memory.note("a.md").expect("note"),
+        format!("# A\n![[{path}]]\n")
+    );
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.status, format!("Recorded {path} in /mock-vault"));
+    });
+}
+
+#[gpui::test]
+fn a_recording_is_kept_when_its_note_is_gone(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace(cx, &[("a.md", "# A\n")], VaultSettings::default());
+    memory.set_audio_recording_data(b"RIFF");
+    view.update(cx, |view, cx| {
+        view.start_audio_recording(cx);
+        let _update =
+            view.session
+                .apply_external_changes(vec![painit_core::VaultChange::Removed {
+                    path: NotePath::parse("a.md").expect("path"),
+                }]);
+        view.stop_audio_recording(cx);
+    });
+    cx.run_until_parked();
+    let path = recording(&memory);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.status, format!("Saved recording at {path}"));
+    });
+}

@@ -235,6 +235,7 @@ impl WorkspaceView {
     ) {
         match self.session.merge_note(source, target, place) {
             Ok(target_note) => {
+                self.audio.rename(source, &target_note);
                 self.note_histories.remove(source);
                 self.preview_cache.remove(source);
                 self.preview_cache.remove(&target_note);

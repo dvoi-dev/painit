@@ -807,8 +807,8 @@ pub struct WorkspaceView {
     base_embeds: RefCell<HashMap<(NoteId, String), Entity<crate::bases_view::BasesView>>>,
     /// Audio players mounted by audio embeds, keyed by note and resolved path.
     audio_players: RefCell<HashMap<(NoteId, String), Entity<crate::audio_view::AudioPlayerView>>>,
-    /// The note a running audio recording will attach to.
-    audio_recording_note: Option<NoteId>,
+    /// The running audio recording and those still to be written.
+    audio: audio_actions::Recorder,
     pdf_views: HashMap<NoteId, Entity<crate::rich::pdf_view::PdfView>>,
     external_subscriptions: HashMap<NoteId, ExternalSubscription>,
     dirty_externals: BTreeSet<NoteId>,
@@ -1352,7 +1352,7 @@ impl WorkspaceView {
             bases_views: HashMap::new(),
             base_embeds: RefCell::new(HashMap::new()),
             audio_players: RefCell::new(HashMap::new()),
-            audio_recording_note: None,
+            audio: audio_actions::Recorder::default(),
             pdf_views: HashMap::new(),
             external_subscriptions: HashMap::new(),
             dirty_externals: BTreeSet::new(),

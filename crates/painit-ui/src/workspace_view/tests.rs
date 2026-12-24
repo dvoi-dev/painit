@@ -306,7 +306,7 @@ fn audio_recorder_saves_wav_attachment_and_embeds_it(cx: &mut gpui::TestAppConte
             "{}",
             view.status
         );
-        assert!(view.audio_recording_note.is_some());
+        assert!(view.audio.target.is_some());
     });
     view.update(cx, super::WorkspaceView::stop_audio_recording);
     cx.run_until_parked();

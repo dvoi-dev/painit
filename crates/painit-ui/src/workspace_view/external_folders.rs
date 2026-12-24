@@ -182,7 +182,7 @@ impl WorkspaceView {
 
         remap_option(&mut self.revealed_active_note, from_prefix, to_prefix);
         remap_option(&mut self.pending_file_tree_scroll, from_prefix, to_prefix);
-        remap_option(&mut self.audio_recording_note, from_prefix, to_prefix);
+        self.audio.rename_folder(from_prefix, to_prefix);
         remap_option(&mut self.recovery_note, from_prefix, to_prefix);
         remap_option(&mut self.git_note, from_prefix, to_prefix);
         if let Some(document) = self.pane_document.as_mut()
@@ -220,7 +220,6 @@ impl WorkspaceView {
         );
         clear_option(&mut self.revealed_active_note, prefix);
         clear_option(&mut self.pending_file_tree_scroll, prefix);
-        clear_option(&mut self.audio_recording_note, prefix);
         clear_option(&mut self.recovery_note, prefix);
         clear_option(&mut self.git_note, prefix);
         if self

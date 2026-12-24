@@ -134,13 +134,14 @@ impl WorkspaceView {
     }
 
     /// Follows a note rename or move, so the local graph never centres on the
-    /// old path.
+    /// old path. Every note rename passes here, so a recording follows too.
     pub(super) fn rename_graph_current_note(
         &mut self,
         from: &NoteId,
         to: &NoteId,
         cx: &mut Context<Self>,
     ) {
+        self.audio.rename(from, to);
         let to_path = self
             .session
             .note_path(to)
