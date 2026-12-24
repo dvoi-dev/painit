@@ -34,7 +34,7 @@ pub fn parse_note(source: &str, options: ReadingOptions) -> ParsedMarkdown {
         Some(&line_offsets),
     );
     let mut blocks = blocks;
-    append_footnotes(&mut blocks, footnotes, line_base);
+    append_footnotes(&mut blocks, footnotes);
     if let Some(block) = property_block(source, split.frontmatter, options.properties) {
         blocks.insert(0, block);
     }
@@ -657,6 +657,10 @@ fn parse_html_blocks(
                 let mut reordered = String::new();
                 reordered.push_str(inner.get(..summary_start)?);
                 let rest = after_open.get(summary_close + "</summary>".len()..)?;
+                // Keep the removed summary's line breaks, so later lines keep
+                // their source line numbers.
+                let removed = inner.get(summary_start..inner.len().saturating_sub(rest.len()))?;
+                reordered.extend(removed.matches('\n'));
                 reordered.push_str(rest);
                 (parse_inlines_ctx(summary_html.trim(), footnotes), reordered)
             } else {
@@ -1081,7 +1085,7 @@ fn record_thematic_break(
     }
 }
 
-fn append_footnotes(blocks: &mut Vec<MarkdownBlock>, mut footnotes: Footnotes, line_base: usize) {
+fn append_footnotes(blocks: &mut Vec<MarkdownBlock>, mut footnotes: Footnotes) {
     if footnotes.definitions.is_empty() {
         return;
     }
@@ -1100,7 +1104,7 @@ fn append_footnotes(blocks: &mut Vec<MarkdownBlock>, mut footnotes: Footnotes, l
             number,
             label,
             line: u32::try_from(line.saturating_add(1)).unwrap_or(u32::MAX),
-            blocks: parse_blocks(&lines, &mut footnotes, line_base, None, None),
+            blocks: parse_blocks(&lines, &mut footnotes, line, None, None),
         })
         .collect();
     blocks.push(MarkdownBlock::Footnotes { notes });

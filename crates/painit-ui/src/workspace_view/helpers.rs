@@ -473,6 +473,9 @@ pub(super) fn stamp_from(at: &jiff::civil::DateTime) -> painit_core::templates::
         hour: u32::try_from(at.hour()).unwrap_or_default(),
         minute: u32::try_from(at.minute()).unwrap_or_default(),
         second: u32::try_from(at.second()).unwrap_or_default(),
+        offset_seconds: jiff::tz::TimeZone::system()
+            .to_zoned(*at)
+            .map_or(0, |zoned| zoned.offset().seconds()),
     }
 }
 
@@ -749,7 +752,9 @@ pub(super) fn with_toggled_task(content: &str, line: usize) -> Option<String> {
         .sum();
     let text = content.get(start..)?.split_inclusive('\n').next()?;
     let (at, mark) = text.char_indices().find_map(|(at, ch)| {
-        if ch != '[' {
+        // Only a box after a list marker is a task, so brackets earlier on
+        // the line, such as in a summary, stay as they are.
+        if ch != '[' || !follows_list_marker(text.get(..at)?) {
             return None;
         }
         let mut chars = text.get(at + 1..)?.chars();
@@ -767,6 +772,16 @@ pub(super) fn with_toggled_task(content: &str, line: usize) -> Option<String> {
     let mut updated = content.to_owned();
     updated.replace_range(mark_at..mark_at + mark.len_utf8(), next);
     Some(updated)
+}
+
+fn follows_list_marker(before: &str) -> bool {
+    let Some(marker) = before.strip_suffix(' ') else {
+        return false;
+    };
+    marker.ends_with(['-', '*', '+'])
+        || marker
+            .strip_suffix('.')
+            .is_some_and(|number| number.ends_with(|ch: char| ch.is_ascii_digit()))
 }
 
 pub(super) fn subpath_line(content: &str, subpath: &str) -> Option<u32> {
@@ -914,4 +929,24 @@ pub(super) fn step_list_selection(
         (Some(index), FileTreeStep::Previous) => (index + len - 1) % len,
     };
     Some(next)
+}
+
+#[cfg(test)]
+mod task_toggle_tests {
+    use super::with_toggled_task;
+
+    #[test]
+    fn the_box_after_the_list_marker_is_flipped() {
+        for (line, flipped) in [
+            ("- [ ] a", "- [x] a"),
+            ("  > 1. [x] a", "  > 1. [ ] a"),
+            (
+                "[^1]: <summary>[a] </summary> + [ ] b",
+                "[^1]: <summary>[a] </summary> + [x] b",
+            ),
+        ] {
+            assert_eq!(with_toggled_task(line, 1).as_deref(), Some(flipped));
+        }
+        assert_eq!(with_toggled_task("text [ ] here", 1), None);
+    }
 }

@@ -1095,3 +1095,46 @@ fn properties_show_the_way_the_setting_says() {
         MarkdownBlock::Table { rows, .. } if rows == [vec![cell("status"), cell("open")]]
     ));
 }
+
+/// The text and source line of every task, in any container.
+fn task_lines(blocks: &[MarkdownBlock], out: &mut Vec<(String, usize)>) {
+    for block in blocks {
+        match block {
+            MarkdownBlock::List { items } => out.extend(
+                items
+                    .iter()
+                    .filter(|item| item.task.is_some())
+                    .map(|item| (super::inlines_text(&item.inlines), item.line)),
+            ),
+            MarkdownBlock::Callout { blocks, .. }
+            | MarkdownBlock::Details { blocks, .. }
+            | MarkdownBlock::HtmlBlock { blocks } => task_lines(blocks, out),
+            MarkdownBlock::Footnotes { notes } => {
+                for note in notes {
+                    task_lines(&note.blocks, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn task_lines_match_the_source_in_every_container() {
+    let source = "---\nkey: v\n---\n- [ ] top\n\ntext[^1] more[^2]\n\n[^1]: - [ ] footnote\n\
+        \n[^2]: first\n    - [ ] continued\n\n\
+        <details>\n<summary>\nT\n</summary>\n\n- [ ] details\n\n> [!note]\n> - [ ] callout\n\
+        > <details><summary>a\n> b</summary>\n> - [ ] deep\n> </details>\n\n</details>\n\n\
+        <div>\n- [ ] div\n</div>\n\n\
+        > [!tip]\n> x[^3]\n>\n> [^3]: - [ ] quoted footnote\n";
+    let mut found = Vec::new();
+    task_lines(parse_markdown(source).blocks(), &mut found);
+    assert_eq!(found.len(), 8, "{found:?}");
+    for (text, line) in found {
+        let shown = source.lines().nth(line - 1).unwrap_or_default();
+        assert!(
+            shown.ends_with(&format!("- [ ] {text}")),
+            "{text} -> {shown:?}"
+        );
+    }
+}
