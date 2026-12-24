@@ -612,6 +612,10 @@ fn non_empty_line(text: &str) -> Vec<String> {
 
 /// Block structure carried from line to line.
 struct BlockContext {
+    /// Whether a setext underline may follow the last line.
+    paragraph: bool,
+    /// Whether unindented lines continue a list item or quote.
+    lazy: bool,
     after_blank: bool,
     in_list: bool,
     indented_code: bool,
@@ -620,6 +624,8 @@ struct BlockContext {
 impl BlockContext {
     const fn new() -> Self {
         Self {
+            paragraph: false,
+            lazy: false,
             after_blank: true,
             in_list: false,
             indented_code: false,
@@ -630,12 +636,17 @@ impl BlockContext {
     /// indented code.
     fn observe(&mut self, line: &str) -> bool {
         if line.trim().is_empty() {
+            self.lazy = false;
             self.after_blank = true;
             return false;
         }
         let (indent, trimmed) = leading_indent(line);
         let indented = indent > MAX_HEADING_INDENT;
-        if is_list_item(trimmed) && (!indented || self.in_list) {
+        let thematic = !indented && is_thematic_break(trimmed);
+        let list_item = !thematic && is_list_item(trimmed) && (!indented || self.in_list);
+        let heading = heading_at(line, 0).is_some();
+        if list_item {
+            self.lazy = true;
             self.in_list = true;
             self.indented_code = false;
         } else {
@@ -644,7 +655,17 @@ impl BlockContext {
             if self.after_blank && indent == 0 {
                 self.in_list = false;
             }
+            if thematic || heading {
+                self.lazy = false;
+            } else if !indented && trimmed.starts_with('>') {
+                self.lazy = true;
+            }
         }
+        self.paragraph = !self.lazy
+            && !thematic
+            && !heading
+            && !self.indented_code
+            && !(indented && self.in_list);
         self.after_blank = false;
         self.indented_code
     }
@@ -660,6 +681,22 @@ fn is_list_item(text: &str) -> bool {
         text.strip_prefix(['-', '*', '+'])
     };
     rest.is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
+}
+
+/// Returns whether unindented `text` is a `***`, `---` or `___` rule.
+fn is_thematic_break(text: &str) -> bool {
+    let mut marks = text.chars().filter(|ch| !ch.is_whitespace());
+    let Some(first @ ('-' | '*' | '_')) = marks.next() else {
+        return false;
+    };
+    let mut count = 1_usize;
+    for mark in marks {
+        if mark != first {
+            return false;
+        }
+        count = count.saturating_add(1);
+    }
+    count >= 3
 }
 
 /// Mutable state for one pass over a note body.
@@ -712,7 +749,8 @@ impl BodyScanner {
             if !line.is_empty() {
                 last_line = line_number;
             }
-            if !self.fences.is_open()
+            if self.context.paragraph
+                && !self.fences.is_open()
                 && self.block_comment.is_none()
                 && let Some(heading) = setext_heading(previous, line)
             {
@@ -738,6 +776,7 @@ impl BodyScanner {
             CommentProgress::Inside => return,
             CommentProgress::Closed(end) => Some(end),
         };
+        self.context.paragraph = false;
         let mut indented_code = false;
         if resume.is_none() {
             if self.fences.consumes(line) {
@@ -1217,10 +1256,15 @@ fn setext_heading(previous: Option<(u32, &str)>, underline: &str) -> Option<Head
     if text.is_empty()
         || heading_at(previous, line_number).is_some()
         || text.starts_with(['>', '#', '`', '~', '|', '<'])
+        || text.starts_with("%%")
     {
         return None;
     }
-    let underline = underline.trim();
+    let (indent, underline) = leading_indent(underline);
+    if indent > MAX_HEADING_INDENT {
+        return None;
+    }
+    let underline = underline.trim_end();
     let first = underline.chars().next()?;
     if underline.is_empty() || !underline.chars().all(|ch| ch == first) {
         return None;
@@ -1867,6 +1911,41 @@ mod tests {
         let targets: Vec<_> = document.links.iter().map(|link| &link.target).collect();
         assert_eq!(targets, ["After", "Last"]);
         assert_eq!(document.file_links, ["a.png"]);
+    }
+
+    #[test]
+    fn setext_underlines_need_a_paragraph_above() {
+        for source in [
+            "- buy milk\n---\n",
+            "* a\n===\n",
+            "+ a\n-\n",
+            "1. one\n---\n",
+            "2) two\n===\n",
+            "- a\nlazy\n---\n",
+            "- a\n\n    nested\n---\n",
+            "> quote\nlazy\n===\n",
+            "***\n===\n",
+            "text\n\n    code\n---\n",
+            "text\n    ---\n",
+            "```\ncode\n```\n---\n",
+            "%% c %%\n---\n",
+        ] {
+            let document = Document::parse(source, "note");
+            assert!(document.headings.is_empty(), "{source:?}");
+            assert_eq!(document.title, "note", "{source:?}");
+        }
+    }
+
+    #[test]
+    fn setext_headings_after_paragraphs_are_kept() {
+        let source = "Title\n===\n- item\n\nSection\n   ---  \n# A\nB\n---\n";
+        let document = Document::parse(source, "note");
+        let texts: Vec<_> = document
+            .headings
+            .iter()
+            .map(|heading| &heading.text)
+            .collect();
+        assert_eq!(texts, ["Title", "Section", "A", "B"]);
     }
 
     #[test]
