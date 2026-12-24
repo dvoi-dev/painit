@@ -1169,3 +1169,41 @@ fn table_cells_keep_backslashes_for_code_math_and_escapes() {
         ]
     );
 }
+
+#[test]
+fn a_backtick_in_the_info_string_is_not_a_fence() {
+    let parsed = parse_markdown("```x``` is inline code\n\n# Title %%hidden%%\n");
+    assert!(
+        matches!(
+            parsed.blocks(),
+            [
+                MarkdownBlock::Paragraph { .. },
+                MarkdownBlock::Blank,
+                MarkdownBlock::Heading { .. },
+                ..
+            ]
+        ),
+        "{parsed:?}"
+    );
+    assert!(!format!("{parsed:?}").contains("hidden"));
+    // Tildes may hold backticks.
+    let parsed = parse_markdown("~~~ a`b\ncode\n~~~\n");
+    assert!(matches!(
+        parsed.blocks().first(),
+        Some(MarkdownBlock::CodeBlock { .. })
+    ));
+}
+
+#[test]
+fn a_longer_fence_holds_a_shorter_one() {
+    let source = "````md\n```mermaid\n%% kept %%\n```\n````\nafter\n";
+    let parsed = parse_markdown(source);
+    let Some(MarkdownBlock::CodeBlock { lines, .. }) = parsed.blocks().first() else {
+        panic!("{parsed:?}");
+    };
+    assert_eq!(lines, &["```mermaid", "%% kept %%", "```"]);
+    assert!(matches!(
+        parsed.blocks().get(1),
+        Some(MarkdownBlock::Paragraph { .. })
+    ));
+}

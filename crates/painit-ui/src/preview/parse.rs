@@ -2093,7 +2093,8 @@ fn fence_start(line: &str) -> Option<(u8, usize, Option<String>)> {
         return None;
     }
     let len = line.bytes().take_while(|byte| *byte == marker).count();
-    if len < 3 {
+    // A backtick in the info string makes the line inline code instead.
+    if len < 3 || (marker == b'`' && line.get(len..).is_some_and(|info| info.contains('`'))) {
         return None;
     }
     let language = line
