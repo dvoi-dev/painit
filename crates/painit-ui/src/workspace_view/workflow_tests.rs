@@ -48,3 +48,30 @@ fn template_date_and_time_use_the_configured_formats(cx: &mut gpui::TestAppConte
         assert!(text.contains(" / hour 2"), "{text}");
     });
 }
+
+#[gpui::test]
+fn property_names_are_never_overwritten_or_duplicated(cx: &mut gpui::TestAppContext) {
+    let source = "---\ntags: [work, urgent]\ntopics: [b]\n---\n";
+    let (_memory, view) = workspace(cx, &[("a.md", source)], VaultSettings::default());
+    for (target, typed) in [
+        (PropertyEditTarget::New, "tags"),
+        (PropertyEditTarget::New, "tags: other"),
+        (
+            PropertyEditTarget::Key {
+                key: "topics".to_owned(),
+            },
+            "tags",
+        ),
+    ] {
+        view.update(cx, |view, cx| {
+            view.property_edit = Some(PropertyEdit {
+                note: NoteId::new("a.md").expect("id"),
+                target,
+                initial: String::new(),
+            });
+            view.commit_property_edit(typed, cx);
+            assert_eq!(view.status, "Property already exists: tags");
+            assert_eq!(view.editor.read(cx).content(), source);
+        });
+    }
+}

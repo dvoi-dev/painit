@@ -546,7 +546,9 @@ pub fn plan(text: &str, props: &Properties, changes: &[Change]) -> Option<Vec<Ed
                 }
             },
             Change::Rename { from, to } => {
-                if let Some(existing) = props.get(from) {
+                // A second entry with the same key is invalid YAML.
+                let taken = to != from && props.get(to).is_some() && !removes.contains(&to.as_str());
+                if let Some(existing) = props.get(from).filter(|_| !taken) {
                     edits.push(Edit {
                         start: existing.key_span.start,
                         end: existing.key_span.end,
@@ -604,6 +606,20 @@ pub fn apply(text: &str, edits: &[Edit]) -> String {
 )]
 mod tests {
     use super::{Change, Value, apply, note_properties, plan, render_entry, render_scalar};
+
+    #[test]
+    fn renaming_onto_an_existing_key_is_refused() {
+        let text = "---\ntags: [a]\ntopics: [b]\n---\n";
+        let props = note_properties(text).expect("frontmatter");
+        let rename = Change::Rename {
+            from: "topics".into(),
+            to: "tags".into(),
+        };
+        assert_eq!(plan(text, &props, std::slice::from_ref(&rename)), None);
+        let replace = [Change::Remove { key: "tags".into() }, rename];
+        let edits = plan(text, &props, &replace).expect("the target is removed");
+        assert_eq!(apply(text, &edits), "---\ntags: [b]\n---\n");
+    }
 
     #[test]
     fn parses_entries_in_file_order_with_spans() {

@@ -453,6 +453,23 @@ impl WorkspaceView {
         property_field_text(kind, value, row_text)
     }
 
+    /// Whether the active note already has a property named `key`.
+    fn property_exists(&self, key: &str, cx: &Context<Self>) -> bool {
+        self.session
+            .active_note()
+            .and_then(|note| self.property_source(note, cx))
+            .and_then(|text| painit_core::composer::properties::note_properties(&text))
+            .is_some_and(|properties| properties.get(key).is_some())
+    }
+
+    /// Ends the field edit without writing: `key` is already taken.
+    fn refuse_property(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.property_edit = None;
+        self.pending_focus = Some(self.note_focus_target());
+        self.status = format!("Property already exists: {key}");
+        cx.notify();
+    }
+
     /// The current text of `note`: the editor's when it is loaded there.
     fn property_source(&self, note: &NoteId, cx: &Context<Self>) -> Option<String> {
         if self.loaded_note.as_ref() == Some(note) {
@@ -546,6 +563,10 @@ impl WorkspaceView {
                     cx.notify();
                     return;
                 }
+                if self.property_exists(new_key, cx) {
+                    self.refuse_property(new_key, cx);
+                    return;
+                }
                 painit_core::composer::properties::Change::Rename {
                     from: key,
                     to: new_key.to_owned(),
@@ -567,13 +588,8 @@ impl WorkspaceView {
                     cx.notify();
                     return;
                 }
-                if self
-                    .property_value_field(key, "text", String::new(), cx)
-                    .is_none()
-                {
-                    self.property_edit = None;
-                    self.status = NESTED_PROPERTY.to_owned();
-                    cx.notify();
+                if self.property_exists(key, cx) {
+                    self.refuse_property(key, cx);
                     return;
                 }
                 painit_core::composer::properties::Change::Set {
