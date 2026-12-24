@@ -243,3 +243,4 @@ painit:show-encrypted	Vault: Show encrypted files
 painit:toggle-focus-mode	View: Toggle focus mode
 painit:toggle-typewriter-mode	View: Toggle typewriter mode
 painit:toggle-plugins	Plugins: Open plugin manager
+painit:export-html	Export to HTML...

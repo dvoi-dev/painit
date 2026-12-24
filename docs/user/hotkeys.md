@@ -145,8 +145,8 @@ Formatting, paragraph, insertion, and pipe-table catalog commands are wired to
 the palette and bind in the `Editor` context with their Obsidian defaults
 (`Mod+B` bold, `Mod+I` italic, `Mod+K` link, `Mod+/` comment, `Mod+L` checklist, and so on)
 while the note editor is focused. The catalog still contains commands painit
-has not wired to the desktop shell yet, such as mobile, sync, and export
-actions. The palette lists only commands whose action exists.
+has not wired to the desktop shell yet, such as mobile and sync actions. The
+palette lists only commands whose action exists.
 
 ## Customizing in Settings
 

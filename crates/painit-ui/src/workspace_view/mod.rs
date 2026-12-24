@@ -75,6 +75,7 @@ mod git_actions;
 mod graph_actions;
 mod helpers;
 mod hotkeys;
+mod html_export;
 mod keybinding_actions;
 mod note_actions;
 mod overlay_dialogs;

@@ -191,6 +191,10 @@ fn audio_pdf_and_tab_close_commands_map_to_core_actions() {
         Some(CoreCommand::ExportPdf)
     );
     assert_eq!(
+        core_command_for("painit:export-html"),
+        Some(CoreCommand::ExportHtml)
+    );
+    assert_eq!(
         core_command_for("workspace:close-others"),
         Some(CoreCommand::CloseOtherTabs)
     );
@@ -254,6 +258,22 @@ fn export_pdf_writes_a_pdf_beside_the_active_note(cx: &mut gpui::TestAppContext)
     assert!(String::from_utf8_lossy(&bytes).starts_with("%PDF-1.4"));
     view.update(cx, |view, _cx| {
         assert!(view.status.starts_with("Exported "), "{}", view.status);
+    });
+}
+
+#[gpui::test]
+fn export_html_writes_an_html_file_beside_the_active_note(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n\nBody\n")]);
+    view.update(cx, super::WorkspaceView::export_active_html);
+    cx.run_until_parked();
+    assert_eq!(memory.attachment_paths(), vec!["alpha.html".to_owned()]);
+    let bytes = memory.attachment("alpha.html").expect("html bytes");
+    let html = String::from_utf8(bytes).expect("html should be UTF-8");
+    assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
+    assert!(html.contains("<h1>Alpha</h1>"), "{html}");
+    assert!(html.contains("<p>Body</p>"), "{html}");
+    view.update(cx, |view, _cx| {
+        assert_eq!(view.status, "Exported alpha.html");
     });
 }
 

@@ -262,3 +262,5 @@ painit:show-encrypted
 painit:toggle-focus-mode
 painit:toggle-typewriter-mode
 painit:toggle-plugins
+# Added by painit: standalone HTML export.
+painit:export-html

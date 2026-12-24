@@ -175,6 +175,12 @@ active Markdown note using `pdfExportSettings` (`pageSize`, `landscape`,
 text are paginated with page numbers; images and other embeds are printed as
 labels, and `downscalePercent` does not affect the text export.
 
+**Export to HTML** (`painit:export-html`) writes `<note>.html` beside the
+active Markdown note as a standalone document with embedded CSS. Headings,
+paragraphs, lists, tables, callouts, code blocks, footnotes, links, and
+highlights are rendered with HTML escaping; raw HTML script payloads are not
+emitted and unsafe link schemes become plain text.
+
 ## Settings
 
 Press `Mod+,` (or run **Open settings** in the palette). Settings opens as a

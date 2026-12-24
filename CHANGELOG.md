@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Export to HTML...** (`painit:export-html`) writes a standalone `.html` file beside the active note with embedded CSS and escaped Markdown rendering ([Getting started](docs/user/getting-started.md)).
 - Wasm plugins can export `check(command-id, active-path)` to hide unavailable commands from the Command Palette for the current note ([Plugin SDK](docs/plugin-sdk.md#webassembly-plugins)).
 - Wasm plugins can show status notices with the `notice` host import; the newest notices replace the command's completion status in the workspace ([Plugin SDK](docs/plugin-sdk.md#webassembly-plugins)).
 - Wasm plugins can read and replace their own `data.json` through the `load-data` and `save-data` host imports ([Plugin SDK](docs/plugin-sdk.md#webassembly-plugins)).
