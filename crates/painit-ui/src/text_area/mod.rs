@@ -1276,12 +1276,19 @@ impl TextArea {
         if self.row_of_line(line).is_some() {
             return;
         }
+        // The outermost closed fold is the visible ancestor; moving the caret
+        // into an inner fold hidden under it would make the next prepaint
+        // reopen the outer one.
         let start = self
             .foldables
             .iter()
-            .filter(|foldable| foldable.line < line && foldable.end >= line)
-            .max_by_key(|foldable| foldable.line)
+            .filter(|foldable| {
+                foldable.line < line
+                    && foldable.end >= line
+                    && self.folds.is_folded(&self.foldables, foldable.line)
+            })
             .map(|foldable| foldable.line)
+            .min()
             .unwrap_or(line);
         self.buffer.collapse_to(self.buffer.line_start_for(start));
     }

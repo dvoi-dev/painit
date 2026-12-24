@@ -985,6 +985,28 @@ fn typewriter_top_padding_clicks_land_on_the_first_row(cx: &mut gpui::TestAppCon
     });
 }
 
+#[gpui::test]
+fn fold_all_keeps_outer_folds_closed_when_the_caret_is_nested(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    let source = "# A\n## B\ntext";
+    let editor = cx.new(|cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content(source, cx);
+        editor
+    });
+    let text = source.find("text").expect("the body has text");
+    editor.update(cx, |editor, cx| {
+        editor.set_selection(text, text, cx);
+        editor.fold_all(cx);
+        assert!(editor.is_folded_at(0));
+        assert!(editor.is_folded_at(1));
+        assert_eq!(editor.cursor_offset(), 0);
+        editor.open_fold_over_caret();
+        assert!(editor.is_folded_at(0), "the outer fold stays closed");
+    });
+}
+
 fn paste_editor(
     cx: &mut gpui::TestAppContext,
     native: crate::backend::NativeClipboard,
