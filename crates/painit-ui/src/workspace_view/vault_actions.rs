@@ -500,6 +500,14 @@ impl WorkspaceView {
         self.tag_sort =
             TagSortOrder::from_config(tags.and_then(|state| state.sort_order.as_deref()));
         self.tag_show_nested = tags.and_then(|state| state.use_hierarchy).unwrap_or(true);
+        let local_graph_shown = workspace
+            .and_then(|workspace| workspace.pane("localgraph"))
+            .and_then(|state| state.shown)
+            .unwrap_or(false);
+        if local_graph_shown && self.session.core_plugin_enabled("graph") {
+            self.note_pane = NotePane::LocalGraph;
+            self.right_visible = true;
+        }
         let tag_query = self.tag_search.clone();
         self.tag_search_input
             .update(cx, |input, cx| input.load_content(tag_query, cx));

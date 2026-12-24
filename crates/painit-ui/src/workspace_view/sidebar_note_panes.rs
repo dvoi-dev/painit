@@ -55,6 +55,11 @@ impl WorkspaceView {
             ..Default::default()
         };
         workspace.set_pane("tags", tags);
+        let local_graph = painit_core::settings::PaneState {
+            shown: Some(self.note_pane == NotePane::LocalGraph),
+            ..Default::default()
+        };
+        workspace.set_pane("localgraph", local_graph);
         workspace
             .panes
             .retain(|key, _| !key.starts_with("document:"));
@@ -73,6 +78,7 @@ impl WorkspaceView {
             .sidebar_resize
             .is_some_and(|drag| drag.edge == SidebarEdge::Right);
         let has_plugins = !self.plugin_panels.is_empty() || !self.plugin_diagnostics.is_empty();
+        let graph_enabled = self.session.core_plugin_enabled("graph");
         let pane = if self.note_pane == NotePane::Plugins && !has_plugins {
             NotePane::Outline
         } else {
@@ -85,26 +91,38 @@ impl WorkspaceView {
             NotePane::Properties => self.render_properties(cx),
             NotePane::AllProperties => self.render_all_properties(cx),
             NotePane::Footnotes => self.render_footnotes(cx),
+            NotePane::LocalGraph => (None, self.render_local_graph(cx)),
             NotePane::Plugins => self.render_plugins(cx),
         };
-        let content = div()
-            .id("right-sidebar")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h(px(0.0))
-            .w_full()
-            .overflow_y_scroll()
-            .px(px(8.0))
-            .py(px(8.0))
-            .child(body)
-            .children(self.watcher_diagnostics.iter().map(|diagnostic| {
-                div()
-                    .px(px(8.0))
-                    .text_size(px(FONT_UI_SMALLER))
-                    .text_color(theme.danger)
-                    .child(diagnostic.clone())
-            }));
+        let content = if pane == NotePane::LocalGraph {
+            div()
+                .id("right-sidebar")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .child(body)
+        } else {
+            div()
+                .id("right-sidebar")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .overflow_y_scroll()
+                .px(px(8.0))
+                .py(px(8.0))
+                .child(body)
+                .children(self.watcher_diagnostics.iter().map(|diagnostic| {
+                    div()
+                        .px(px(8.0))
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.danger)
+                        .child(diagnostic.clone())
+                }))
+        };
         let mut tabs = div()
             .flex()
             .flex_row()
@@ -138,9 +156,17 @@ impl WorkspaceView {
                 IconName::Superscript,
                 NotePane::Footnotes,
             ),
+            (
+                "note-pane-local-graph",
+                IconName::Graph,
+                NotePane::LocalGraph,
+            ),
             ("note-pane-plugins", IconName::Puzzle, NotePane::Plugins),
         ] {
             if target == NotePane::Plugins && !has_plugins {
+                continue;
+            }
+            if target == NotePane::LocalGraph && !graph_enabled {
                 continue;
             }
             let state = if pane == target {
@@ -242,6 +268,29 @@ impl WorkspaceView {
             .children(filter)
             .child(content)
             .child(self.render_sidebar_resize_handle(SidebarEdge::Right, cx))
+            .into_any_element()
+    }
+
+    /// The right sidebar's local graph, centred on the active note.
+    fn render_local_graph(&self, _cx: &mut Context<Self>) -> AnyElement {
+        let active = self
+            .session
+            .active_note()
+            .filter(|note| !is_graph_view_note(note));
+        if active.is_none() {
+            return self.empty_note_pane(IconName::Graph, "Open a note to see its local graph");
+        }
+        let Some(entity) = self.local_graph_view.clone() else {
+            return self.empty_note_pane(IconName::Graph, "No links to show in the local graph");
+        };
+        div()
+            .id("sidebar-local-graph")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .child(entity)
             .into_any_element()
     }
 

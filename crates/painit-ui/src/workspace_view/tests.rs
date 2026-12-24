@@ -3097,7 +3097,7 @@ fn preview_parses_wasm_transformed_markdown_and_cache_tracks_plugins(
     let (memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n\noriginal\n")]);
     let alpha = NoteId::new("alpha.md").expect("alpha");
     memory.set_markdown_transform(Some("# Alpha\n\nsee[^p]\n\n[^p]: transformed\n"));
-    view.update(cx, |view, cx| {
+    view.update(cx, |view, _cx| {
         let tab = view
             .session
             .workspace()
@@ -3166,5 +3166,39 @@ fn dragging_tabs_moves_them_and_splits_pane_edges(cx: &mut gpui::TestAppContext)
         assert_eq!(view.session.workspace().panes().len(), 1);
         assert!(view.session.workspace().tab(alpha).is_some());
         let _ = view.render_pane_tree(cx);
+    });
+}
+
+#[gpui::test]
+fn sidebar_local_graph_follows_the_active_note_and_persists_shown(cx: &mut gpui::TestAppContext) {
+    let (_memory, view) =
+        workspace_with(cx, &[("alpha.md", "# Alpha\n"), ("beta.md", "[[alpha]]\n")]);
+    view.update(cx, |view, cx| {
+        view.show_note_pane(super::NotePane::LocalGraph, cx);
+        view.ensure_sidebar_local_graph(cx);
+        let entity = view.local_graph_view.clone().expect("sidebar local graph");
+        let (path, local) = entity.read_with(cx, |graph, _| {
+            (graph.current_path().map(str::to_owned), graph.local_mode())
+        });
+        assert_eq!(path.as_deref(), Some("alpha.md"));
+        assert!(local);
+        let _ = view.render_right_sidebar(cx);
+
+        let beta = NoteId::new("beta.md").expect("beta");
+        view.open_note(beta, cx);
+        view.ensure_sidebar_local_graph(cx);
+        let path = entity.read_with(cx, |graph, _| graph.current_path().map(str::to_owned));
+        assert_eq!(path.as_deref(), Some("beta.md"));
+
+        view.save_workspace_state(cx);
+        let workspace = view
+            .session
+            .vault_settings()
+            .map(|settings| settings.workspace_state());
+        let shown = workspace
+            .as_ref()
+            .and_then(|workspace| workspace.pane("localgraph"))
+            .and_then(|state| state.shown);
+        assert_eq!(shown, Some(true));
     });
 }

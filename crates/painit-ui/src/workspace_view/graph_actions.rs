@@ -404,6 +404,84 @@ impl WorkspaceView {
         self.graph_views.clear();
         self.graph_source_key = None;
         self.graph_current = None;
+        self.local_graph_view = None;
+        self.local_graph_subscription = None;
+        self.local_graph_source_key = None;
+    }
+
+    /// Creates or refreshes the right sidebar's local graph entity and keeps it
+    /// centred on the active note.
+    pub(super) fn ensure_sidebar_local_graph(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.session.index() else {
+            return;
+        };
+        let source_key = IndexCacheKey::from_vault_key(self.session.cache_key());
+        let current = self
+            .session
+            .workspace()
+            .focused_tab()
+            .filter(|tab| !is_graph_view_note(tab.note()))
+            .and_then(|tab| self.session.note_path(tab.note()))
+            .map(|path| path.as_str().to_owned())
+            .or_else(|| {
+                self.session
+                    .active_note()
+                    .filter(|note| !is_graph_view_note(note))
+                    .and_then(|note| self.session.note_path(note))
+                    .map(|path| path.as_str().to_owned())
+            });
+        let source_changed = self.local_graph_source_key != Some(source_key);
+        if self.local_graph_view.is_none() || source_changed {
+            let mut source = GraphSource::capture(index);
+            source.exclude(|path| self.session.is_excluded(path));
+            if let Some(root) = self.session.vault_root() {
+                let root = root.to_path_buf();
+                let backend = Arc::clone(&self.backend);
+                source.set_created_times(|path| {
+                    backend.file_times(&root, path).map(|(_, created)| created)
+                });
+            }
+            if let Some(entity) = self.local_graph_view.clone() {
+                entity.update(cx, |view, cx| view.set_source(source, cx));
+            } else {
+                let theme = self.theme;
+                let entity = cx.new(|cx| {
+                    crate::graph_view::GraphView::new(cx, source, None, current.clone(), theme)
+                });
+                let subscription = cx.subscribe(
+                    &entity,
+                    move |this: &mut Self,
+                          _entity,
+                          event: &crate::graph_view::GraphEvent,
+                          cx: &mut Context<Self>| match event {
+                        crate::graph_view::GraphEvent::OpenNote(path) => {
+                            match NotePath::parse(path) {
+                                Ok(path) => {
+                                    this.open_note(NoteId::from_path(&path), cx);
+                                }
+                                Err(error) => {
+                                    this.status = error.to_string();
+                                    cx.notify();
+                                }
+                            }
+                        }
+                        crate::graph_view::GraphEvent::Close => {
+                            this.note_pane = NotePane::Outline;
+                            cx.notify();
+                        }
+                    },
+                );
+                self.local_graph_view = Some(entity);
+                self.local_graph_subscription = Some(subscription);
+            }
+            self.local_graph_source_key = Some(source_key);
+        }
+        if let (Some(path), Some(entity)) = (current, self.local_graph_view.clone()) {
+            entity.update(cx, |view, cx| {
+                view.set_current(Some(path), cx);
+                view.set_local_mode(true, cx);
+            });
+        }
     }
 }
 

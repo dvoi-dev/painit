@@ -308,6 +308,7 @@ enum NotePane {
     Properties,
     AllProperties,
     Footnotes,
+    LocalGraph,
     Plugins,
 }
 
@@ -320,6 +321,7 @@ impl NotePane {
             Self::Properties => "Properties",
             Self::AllProperties => "All properties",
             Self::Footnotes => "Footnotes",
+            Self::LocalGraph => "Local graph",
             Self::Plugins => "Plugins",
         }
     }
@@ -772,6 +774,9 @@ pub struct WorkspaceView {
     graph_source_key: Option<IndexCacheKey>,
     /// Vault-relative path of the note the local graph last centred on.
     graph_current: Option<String>,
+    local_graph_view: Option<Entity<crate::graph_view::GraphView>>,
+    local_graph_subscription: Option<Subscription>,
+    local_graph_source_key: Option<IndexCacheKey>,
     slides_view: Option<Entity<crate::slides_view::SlidesView>>,
     slides_subscription: Option<Subscription>,
     canvas_views: HashMap<NoteId, Entity<crate::canvas_view::CanvasView>>,
@@ -1314,6 +1319,9 @@ impl WorkspaceView {
             graph_views: HashMap::new(),
             graph_source_key: None,
             graph_current: None,
+            local_graph_view: None,
+            local_graph_subscription: None,
+            local_graph_source_key: None,
             slides_view: None,
             slides_subscription: None,
             canvas_views: HashMap::new(),
@@ -1372,6 +1380,12 @@ impl WorkspaceView {
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_graph_views(cx);
+        if self.right_visible
+            && self.note_pane == NotePane::LocalGraph
+            && self.session.core_plugin_enabled("graph")
+        {
+            self.ensure_sidebar_local_graph(cx);
+        }
         self.flush_focus(window, cx);
         if self.session.vault().is_some() {
             self.refresh_live_embeds(cx);

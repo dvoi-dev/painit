@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Enabled declarative keymap plugins apply their chord bindings to the command registry at runtime, mapped to painit command ids and overridden by user hotkeys ([Plugins](docs/user/plugins.md)).
 - Tabs link to one another from the tab menu (**Link with tab...**, **Unlink tab**): linked note tabs in different panes follow each other's navigation, and a linked graph tab stays local around its note tab ([Workspace windows](docs/user/windows.md), [Graph view](docs/user/graph.md)).
 - Tabs drag between split panes: drop on another pane's tab strip to move the tab, or on a pane edge to split it on that side ([Workspace windows](docs/user/windows.md)).
+- The right sidebar shows a **Local graph** pane that follows the active note, with its shown state restored from the `localgraph` entry in `workspace.json` ([Graph view](docs/user/graph.md)).
 - Enabled Wasm plugins with `markdown:transform` shape the Reading view's Markdown in plugin id order; transforms apply to previews only and cache invalidates when the plugin catalog changes ([Plugins](docs/user/plugins.md)).
 - The PDF viewer offers one-page, two-page odd, and two-page even spreads from a toolbar button, drawing paired pages side by side and stepping one row at a time ([PDF](docs/user/pdf.md)).
 - PDF links with `#page=N&selection=a,b,c,d` open the page and highlight the selected text; applying a subpath to an already open PDF updates its page and highlight ([PDF](docs/user/pdf.md)).

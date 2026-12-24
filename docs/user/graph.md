@@ -25,6 +25,10 @@ workspace. `Esc` closes the tab.
 - **Linked graph tabs:** use **Link with tab...** on a graph tab and click a
   note tab to keep the graph local around that note tab. The graph follows the
   note tab as it opens other notes; **Unlink tab** detaches it.
+- **Sidebar local graph:** the right sidebar's graph tab shows a local graph of
+  the active note and follows you as you open notes. Its shown state is saved
+  in `.painit/workspace.json` under the `localgraph` pane, so it comes back
+  when the vault reopens.
 - Clicking a note node opens that note in a tab. Hovering a node highlights its
   immediate neighbourhood, draws attention halos, and dims the rest.
 - Drag a node to pin it where you put it; the force simulation keeps the rest
