@@ -1120,3 +1120,40 @@ fn table_escaped_pipes_resolve_aliases_and_targets() {
     assert_eq!(unresolved, ["Missing"]);
     assert_eq!(index.resolve_link("target\\|label"), Some(aliased));
 }
+
+#[test]
+fn removing_one_of_two_case_variants_keeps_the_other_resolvable() {
+    for removed in ["dir/Todo.md", "dir/todo.md"] {
+        let mut index = VaultIndex::new();
+        insert(&mut index, "dir/Todo.md", "");
+        insert(&mut index, "dir/todo.md", "");
+        insert(&mut index, "source.md", "[[dir/todo]]\n");
+        assert_eq!(
+            resolve_path(&index, "dir/Todo", "source.md").as_deref(),
+            Some("dir/Todo.md")
+        );
+        assert_eq!(
+            resolve_path(&index, "dir/todo.md", "source.md").as_deref(),
+            Some("dir/todo.md")
+        );
+
+        let kept = if removed == "dir/Todo.md" {
+            "dir/todo.md"
+        } else {
+            "dir/Todo.md"
+        };
+        index
+            .remove_note(&NoteId::new(removed).expect("id"))
+            .expect("note is indexed");
+
+        for target in ["dir/todo", "dir/Todo", "dir/TODO.md"] {
+            assert_eq!(
+                resolve_path(&index, target, "source.md").as_deref(),
+                Some(kept),
+                "{target} after removing {removed}"
+            );
+        }
+        let kept = NoteId::new(kept).expect("id");
+        assert_eq!(index.backlink_count(&kept), Ok(1));
+    }
+}

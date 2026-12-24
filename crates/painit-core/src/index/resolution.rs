@@ -585,13 +585,63 @@ pub(super) enum ResolverKind {
     Attachment,
 }
 
+/// Paths that differ only in case, in sorted order.
+#[derive(Debug)]
+enum CaseVariants {
+    One(Arc<str>),
+    Many(Vec<Arc<str>>),
+}
+
+impl CaseVariants {
+    fn add(&mut self, path: Arc<str>) {
+        match self {
+            Self::One(first) => {
+                let mut paths = vec![Arc::clone(first), path];
+                paths.sort();
+                *self = Self::Many(paths);
+            }
+            Self::Many(paths) => {
+                let at = paths.partition_point(|existing| *existing < path);
+                paths.insert(at, path);
+            }
+        }
+    }
+
+    /// Removes `path` and returns whether no variant is left.
+    fn remove(&mut self, path: &str) -> bool {
+        match self {
+            Self::One(only) => only.as_ref() == path,
+            Self::Many(paths) => {
+                paths.retain(|candidate| candidate.as_ref() != path);
+                paths.is_empty()
+            }
+        }
+    }
+
+    /// The variant spelled like `written`, a path with or without its
+    /// extension, or else the first one.
+    fn pick(&self, written: &str) -> Option<&str> {
+        match self {
+            Self::One(only) => Some(only),
+            Self::Many(paths) => paths
+                .iter()
+                .find(|path| {
+                    path.strip_prefix(written)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+                })
+                .or_else(|| paths.first())
+                .map(AsRef::as_ref),
+        }
+    }
+}
+
 /// Path indexes implementing the link path resolution rules.
 #[derive(Debug, Default)]
 pub(super) struct LinkPathResolver {
     /// Original-case vault-relative paths.
     files: FxHashSet<Arc<str>>,
-    /// Lowercased path -> original path.
-    by_lower: FxHashMap<Arc<str>, Arc<str>>,
+    /// Lowercased path -> original paths.
+    by_lower: FxHashMap<Arc<str>, CaseVariants>,
     /// Lowercased basename without extension -> pre-lowercased resolver entries.
     by_basename: FxHashMap<String, ResolverBucket>,
 }
@@ -609,8 +659,14 @@ impl LinkPathResolver {
         }
         let folder_len = path_lower.rfind('/').unwrap_or(0);
         let basename_key = basename_no_ext(&path_lower).to_owned();
-        self.by_lower
-            .insert(Arc::clone(&path_lower), Arc::clone(&path));
+        if let Some(variants) = self.by_lower.get_mut(&path_lower) {
+            variants.add(Arc::clone(&path));
+        } else {
+            self.by_lower.insert(
+                Arc::clone(&path_lower),
+                CaseVariants::One(Arc::clone(&path)),
+            );
+        }
         let entry = ResolverEntry {
             path,
             path_lower,
@@ -646,8 +702,14 @@ impl LinkPathResolver {
         if !self.files.remove(path.as_ref()) {
             return;
         }
-        self.by_lower
-            .remove(to_lowercase_cow(path.as_ref()).as_ref());
+        let lower = to_lowercase_cow(path.as_ref());
+        if self
+            .by_lower
+            .get_mut(lower.as_ref())
+            .is_some_and(|variants| variants.remove(path.as_ref()))
+        {
+            self.by_lower.remove(lower.as_ref());
+        }
         let key = to_lowercase_cow(basename_no_ext(path.as_ref()));
         let empty = self
             .by_basename
@@ -661,7 +723,9 @@ impl LinkPathResolver {
     pub(super) fn exact(&self, path: &str) -> Option<&str> {
         let normalized = normalize_path_cow(path);
         let lowered = to_lowercase_cow(normalized.as_ref());
-        self.by_lower.get(lowered.as_ref()).map(AsRef::as_ref)
+        self.by_lower
+            .get(lowered.as_ref())
+            .and_then(|variants| variants.pick(normalized.as_ref()))
     }
 
     fn with_extensions(&self, stem: &str) -> Option<&str> {
@@ -679,8 +743,8 @@ impl LinkPathResolver {
         for extension in LINK_RESOLUTION_EXTENSIONS {
             candidate.truncate(prefix_len);
             candidate.push_str(extension);
-            if let Some(found) = self.by_lower.get(candidate.as_str()) {
-                return Some(found.as_ref());
+            if let Some(variants) = self.by_lower.get(candidate.as_str()) {
+                return variants.pick(stem.as_ref());
             }
         }
         None
