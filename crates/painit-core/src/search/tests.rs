@@ -585,3 +585,47 @@ fn deeply_nested_queries_parse_without_overflowing_the_stack() {
     }
     assert!(!parse_search("((((needle))))").is_empty());
 }
+
+#[test]
+fn a_negation_vetoes_a_canvas_whose_cards_hold_the_term() {
+    let mut index = SearchIndex::new();
+    index.upsert(
+        SearchDocument::new(note_id("Board.canvas"), "Board", "Board.canvas", "").with_cards([
+            "plain card".to_owned(),
+            "secret plan draft #cardtag".to_owned(),
+        ]),
+    );
+    index.upsert(
+        SearchDocument::new(note_id("roadmap.canvas"), "roadmap", "roadmap.canvas", "")
+            .with_cards(["a draft".to_owned()]),
+    );
+    let ids = |query: &str| index.search(&FullTextQuery::new(query)).len();
+    assert_eq!(ids("-secret"), 1);
+    assert_eq!(ids("roadmap -draft"), 0);
+    assert_eq!(ids("plain -secret"), 0);
+    assert_eq!(ids("-tag:#cardtag roadmap"), 1);
+    assert_eq!(ids("-line:(secret plan)"), 1);
+    assert_eq!(ids("-absent"), 2);
+    assert_eq!(ids("plain -absent"), 1);
+}
+
+#[test]
+fn a_frontmatter_tag_highlight_covers_the_tag() {
+    for text in [
+        "---\ntags: [project]\n---\n",
+        "\u{feff}---\r\ntags:\r\n  - project\r\n---\r\n",
+    ] {
+        let mut index = SearchIndex::new();
+        index.upsert(
+            SearchDocument::new(note_id("a.md"), "a", "a.md", text)
+                .with_tags(["project".to_owned()]),
+        );
+        let hits = index.search(&FullTextQuery::new("tag:project"));
+        let shown: Vec<&str> = hits[0]
+            .content_ranges
+            .iter()
+            .map(|range| &text[range.clone()])
+            .collect();
+        assert_eq!(shown, ["project"]);
+    }
+}

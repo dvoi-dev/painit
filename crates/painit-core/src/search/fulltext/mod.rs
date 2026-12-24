@@ -15,8 +15,9 @@ mod query;
 mod snippets;
 
 use evaluate::{
-    EvalScope, MatchAccumulator, RangeTarget, ScopeKind, SearchableView, eval_node, file_name,
-    merge_ranges, occurrence_bonus, parse_structure, path_in_folder, tag_occurrences, tags_contain,
+    CanvasPart, EvalScope, MatchAccumulator, RangeTarget, ScopeKind, SearchableView, eval_node,
+    file_name, merge_ranges, occurrence_bonus, parse_structure, path_in_folder, tag_occurrences,
+    tags_contain,
 };
 use query::{CaseMode, SearchProgram};
 pub use query::{
@@ -540,6 +541,7 @@ impl PreparedDocument {
             base: 0,
             kind: ScopeKind::Note,
             target: RangeTarget::Content,
+            parts: None,
         };
         if !eval_node(&program.root, &view, scope, base_case, &mut hits) {
             return None;
@@ -558,25 +560,6 @@ impl PreparedDocument {
         }
         let name = file_name(&self.document.path);
         let whole_structure = Structure::default();
-        let whole_view = SearchableView {
-            document: &self.document,
-            name,
-            tags: &[],
-            structure: &whole_structure,
-        };
-        let mut hits = MatchAccumulator::default();
-        let matched = if program.is_empty() {
-            false
-        } else {
-            let scope = EvalScope {
-                text: "",
-                base: 0,
-                kind: ScopeKind::CanvasFile,
-                target: RangeTarget::Content,
-            };
-            eval_node(&program.root, &whole_view, scope, base_case, &mut hits)
-        };
-
         let mut joined = String::new();
         let mut bases = Vec::with_capacity(self.cards.len());
         for card in &self.cards {
@@ -587,8 +570,48 @@ impl PreparedDocument {
             joined.push_str(&card.text);
         }
 
+        let mut parts = vec![CanvasPart {
+            view: SearchableView {
+                document: &self.document,
+                name,
+                tags: &[],
+                structure: &whole_structure,
+            },
+            text: "",
+            base: 0,
+            kind: ScopeKind::CanvasFile,
+        }];
+        parts.extend(
+            self.cards
+                .iter()
+                .zip(bases.iter().copied())
+                .map(|(card, base)| CanvasPart {
+                    view: SearchableView {
+                        document: &self.document,
+                        name,
+                        tags: &card.tags,
+                        structure: &card.structure,
+                    },
+                    text: &card.text,
+                    base,
+                    kind: ScopeKind::Text,
+                }),
+        );
+
+        let mut hits = MatchAccumulator::default();
+        let matched = !program.is_empty()
+            && parts.first().is_some_and(|whole| {
+                eval_node(
+                    &program.root,
+                    &whole.view,
+                    whole.scope(&parts),
+                    base_case,
+                    &mut hits,
+                )
+            });
+
         let mut card_matched = false;
-        for (card, base) in self.cards.iter().zip(bases.iter().copied()) {
+        for (card, part) in self.cards.iter().zip(parts.iter().skip(1)) {
             if !filters.iter().all(|tag| tags_contain(&card.tags, tag)) {
                 continue;
             }
@@ -596,25 +619,19 @@ impl PreparedDocument {
                 if !filters.is_empty() {
                     card_matched = true;
                     for tag in filters {
-                        tag_occurrences(tag, &card.text, base, &mut hits.content);
+                        tag_occurrences(tag, &card.text, part.base, &mut hits.content);
                     }
                 }
                 continue;
             }
-            let view = SearchableView {
-                document: &self.document,
-                name,
-                tags: &card.tags,
-                structure: &card.structure,
-            };
-            let scope = EvalScope {
-                text: &card.text,
-                base,
-                kind: ScopeKind::Text,
-                target: RangeTarget::Content,
-            };
             let mut local = MatchAccumulator::default();
-            if eval_node(&program.root, &view, scope, base_case, &mut local) {
+            if eval_node(
+                &program.root,
+                &part.view,
+                part.scope(&parts),
+                base_case,
+                &mut local,
+            ) {
                 card_matched = true;
                 hits.extend(local);
             }

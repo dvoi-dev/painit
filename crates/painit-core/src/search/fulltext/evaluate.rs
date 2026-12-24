@@ -75,6 +75,29 @@ pub(super) struct EvalScope<'a> {
     pub(super) base: usize,
     pub(super) kind: ScopeKind,
     pub(super) target: RangeTarget,
+    /// Every part of a canvas, for a negation outside a field: it must hold for
+    /// all of them. `None` everywhere else.
+    pub(super) parts: Option<&'a [CanvasPart<'a>]>,
+}
+
+/// The file name of a canvas, or one of its text cards.
+pub(super) struct CanvasPart<'a> {
+    pub(super) view: SearchableView<'a>,
+    pub(super) text: &'a str,
+    pub(super) base: usize,
+    pub(super) kind: ScopeKind,
+}
+
+impl<'a> CanvasPart<'a> {
+    pub(super) const fn scope(&self, parts: &'a [Self]) -> EvalScope<'a> {
+        EvalScope {
+            text: self.text,
+            base: self.base,
+            kind: self.kind,
+            target: RangeTarget::Content,
+            parts: Some(parts),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -173,7 +196,12 @@ fn eval_inner(
         }
         CompiledNode::Not(child) => {
             let mut local = MatchAccumulator::default();
-            !eval_node(child, view, scope, case, &mut local)
+            match scope.parts {
+                Some(parts) => !parts
+                    .iter()
+                    .any(|part| eval_node(child, &part.view, part.scope(parts), case, &mut local)),
+                None => !eval_node(child, view, scope, case, &mut local),
+            }
         }
         CompiledNode::Text {
             insensitive,
@@ -249,6 +277,7 @@ fn eval_property(node: &CompiledNode, view: &SearchableView<'_>, case: CaseMode)
                         base: 0,
                         kind: ScopeKind::Text,
                         target: RangeTarget::Discard,
+                        parts: None,
                     };
                     eval_node(child, view, value_scope, case, &mut local)
                 })
@@ -351,6 +380,7 @@ fn eval_tag_field(
             base: 0,
             kind: ScopeKind::Text,
             target: RangeTarget::Discard,
+            parts: None,
         };
         eval_node(child, view, tag_scope, case, &mut local)
     });
@@ -376,6 +406,7 @@ fn eval_line_field(
             base: scope.base.saturating_add(at),
             kind: ScopeKind::Text,
             target: scope.target,
+            parts: None,
         };
         let mut local = MatchAccumulator::default();
         if eval_node(child, view, line_scope, case, &mut local) {
@@ -400,6 +431,7 @@ fn eval_named_scope(
         base: 0,
         kind: ScopeKind::Text,
         target,
+        parts: None,
     };
     eval_node(child, view, named_scope, case, hits)
 }
@@ -422,6 +454,7 @@ fn eval_ranges<'r>(
             base: scope.base.saturating_add(range.start),
             kind: ScopeKind::Text,
             target: scope.target,
+            parts: None,
         };
         let mut local = MatchAccumulator::default();
         if eval_node(child, view, range_scope, case, &mut local) {
@@ -613,7 +646,8 @@ pub(super) fn tag_occurrences(tag: &str, text: &str, base: usize, out: &mut Vec<
     let Some(frontmatter) = split.frontmatter else {
         return;
     };
-    let mut line_at = 0;
+    // Offsets are into `text`: the YAML starts after the opening fence line.
+    let mut line_at = text.find('\n').map_or(0, |end| end.saturating_add(1));
     for line in frontmatter.split_inclusive('\n') {
         let body = line.trim_end_matches(['\n', '\r']);
         let trimmed = body.trim_start();
