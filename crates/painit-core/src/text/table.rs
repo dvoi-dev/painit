@@ -111,6 +111,8 @@ pub struct Table {
 pub struct TableAt {
     /// The table's bytes in the document, the trailing newline excluded.
     pub span: Range<usize>,
+    /// The indentation before the header line's first pipe.
+    pub indent: String,
     pub table: Table,
     /// The bytes each cell stands for, the header row first. A row written
     /// with too few cells has too few spans: there is nowhere to type.
@@ -154,6 +156,23 @@ impl Table {
             .collect()
     }
 
+    /// The whole table as Obsidian writes it back at `indent`.
+    fn render_indented(&self, indent: &str) -> String {
+        let text = self.render();
+        if indent.is_empty() {
+            return text;
+        }
+        let mut out = String::with_capacity(text.len() + indent.len() * (self.rows.len() + 2));
+        for (ix, line) in text.split('\n').enumerate() {
+            if ix > 0 {
+                out.push('\n');
+            }
+            out.push_str(indent);
+            out.push_str(line);
+        }
+        out
+    }
+
     /// The whole table as Obsidian writes it back.
     pub fn render(&self) -> String {
         let widths = self.widths();
@@ -180,12 +199,13 @@ impl Table {
         at + 1
     }
 
-    /// Byte offset of the cell at `row`, `col` in the whole rendered table.
-    fn cursor_at(&self, text: &str, row: usize, col: usize) -> usize {
+    /// Byte offset of the cell at `row`, `col` in the whole rendered table,
+    /// whose first pipe on each line sits `indent` bytes in.
+    fn cursor_at(&self, text: &str, indent: usize, row: usize, col: usize) -> usize {
         // Row 0 is the header, and the delimiter follows it.
         let line = if row == 0 { 0 } else { row + 1 };
         let start: usize = text.split_inclusive('\n').take(line).map(str::len).sum();
-        start + self.cell_start(row, col)
+        start + indent + self.cell_start(row, col)
     }
 
     fn empty_row(&self) -> Vec<String> {
@@ -452,8 +472,18 @@ pub fn table_at(text: &str, offset: usize) -> Option<TableAt> {
             .unwrap_or(0)
             .min(columns.saturating_sub(1))
     });
+    let indent: String = text
+        .get(raw.span.start..)
+        .unwrap_or_default()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take_while(|c| matches!(c, ' ' | '\t'))
+        .collect();
     Some(TableAt {
         span: raw.span,
+        indent,
         table,
         cells: raw.cells,
         row,
@@ -558,8 +588,8 @@ fn applies_inner(at: &TableAt, cmd: TableCommand) -> Option<TableEdit> {
         TableCommand::AlignCenter => t.alignments[col] = Alignment::Center,
         TableCommand::AlignRight => t.alignments[col] = Alignment::Right,
     }
-    let text = t.render();
-    let cursor = t.cursor_at(&text, row, col.min(t.columns() - 1));
+    let text = t.render_indented(&at.indent);
+    let cursor = t.cursor_at(&text, at.indent.len(), row, col.min(t.columns() - 1));
     Some(TableEdit { text, cursor })
 }
 
@@ -602,12 +632,12 @@ pub fn move_line(at: &TableAt, axis: Axis, from: usize, slot: usize) -> Option<T
         let row = t.rows.remove(from);
         t.rows.insert(dest, row);
     }
-    let text = t.render();
+    let text = t.render_indented(&at.indent);
     let (row, col) = match axis {
         Axis::Column => (0, dest),
         Axis::Row => (dest, 0),
     };
-    let cursor = t.cursor_at(&text, row, col);
+    let cursor = t.cursor_at(&text, at.indent.len(), row, col);
     Some(TableEdit { text, cursor })
 }
 
@@ -622,8 +652,8 @@ pub fn move_line(at: &TableAt, axis: Axis, from: usize, slot: usize) -> Option<T
 /// typing itself re-pads nothing (\[\[Specification#Observed table
 /// behavior\]\], the `inline-title-and-table-entry` probe of 2026-11-08).
 pub fn repad(at: &TableAt) -> TableEdit {
-    let text = at.table.render();
-    let cursor = at.table.cursor_at(&text, at.row, at.col);
+    let text = at.table.render_indented(&at.indent);
+    let cursor = at.table.cursor_at(&text, at.indent.len(), at.row, at.col);
     TableEdit { text, cursor }
 }
 
@@ -1154,5 +1184,31 @@ mod tests {
         let source = "| a | b |\n| --- | --- |\n| 1 | 2 | done |\n";
         let at = table_at(source, source.len() - 3).expect("a table");
         assert!(at.table.render().contains("done"), "{}", at.table.render());
+    }
+
+    #[test]
+    fn a_nested_table_keeps_its_indentation() {
+        let source = "- item\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n";
+        let at = table_at(source, source.find('1').unwrap()).expect("a table");
+        assert_eq!(at.indent, "  ");
+        let edit = apply(&at, TableCommand::AlignRight).expect("applies");
+        assert_eq!(
+            edit.text,
+            "  | a   | b   |\n  | --- | --- |\n  |   1 | 2   |"
+        );
+        assert_eq!(&edit.text[edit.cursor..edit.cursor + 3], "  1");
+        let mut out = source.to_string();
+        out.replace_range(at.span.clone(), &edit.text);
+        assert_eq!(
+            out,
+            "- item\n\n  | a   | b   |\n  | --- | --- |\n  |   1 | 2   |\n"
+        );
+        // The other table writers inherit the same indentation.
+        let repadded = repad(&at);
+        assert!(repadded.text.lines().all(|line| line.starts_with("  |")));
+        let moved = move_line(&at, Axis::Row, 1, 2).expect("moves");
+        assert!(moved.text.lines().all(|line| line.starts_with("  |")));
+        let appended = append_line(&at, Axis::Row).expect("appends");
+        assert!(appended.text.lines().all(|line| line.starts_with("  |")));
     }
 }
