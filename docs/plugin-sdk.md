@@ -145,8 +145,9 @@ plugin, and a vault alone cannot start a plugin that runs code.
 ### Time limits and error recovery
 
 Every plugin call gets its own fuel allowance, memory and table caps, host
-operation budget, index scan budget, and epoch deadline, plus a lifetime fuel
-budget across calls. The default host advances the Wasm epoch every 50 ms, so
+operation budget, index scan budget, and epoch deadline. The desktop app sets
+no lifetime fuel budget across calls (`PluginLimits::max_cumulative_fuel`),
+which other hosts may use. The default host advances the Wasm epoch every 50 ms, so
 a plugin that spins without consuming fuel is still interrupted at its
 deadline.
 

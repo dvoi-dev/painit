@@ -24,9 +24,8 @@ use painit_platform::{
     VaultWatcher, WatcherOptions,
 };
 use painit_plugin_host::{
-    DeclarativeExtension, DeclarativeKind, MemoryVault, PluginDescriptor, PluginHost,
-    PluginHostError, PluginLimits, PluginTier as HostTier, PluginVault, PluginVaultError,
-    WasmPackage, WasmPlugin,
+    DeclarativeExtension, DeclarativeKind, PluginDescriptor, PluginHost, PluginHostError,
+    PluginLimits, PluginTier as HostTier, PluginVault, PluginVaultError, WasmPackage, WasmPlugin,
 };
 use painit_ui::backend::{
     AppUpdateInfo, AppUpdateInstalled, AudioPlaybackStatus as UiAudioPlaybackStatus, BackendError,
@@ -108,6 +107,37 @@ fn remove_loaded_wasm(runtime: &mut PluginRuntime, id: &PluginId) {
     runtime.wasm.remove(id);
     runtime.wasm_roots.remove(id);
     runtime.wasm_digests.remove(id);
+}
+
+/// Limits for plugins in the desktop app. A session has no natural end and
+/// every panel keystroke costs fuel, so there is no lifetime fuel budget; the
+/// per-call fuel and epoch limits still bound each call.
+fn desktop_plugin_limits() -> PluginLimits {
+    PluginLimits {
+        max_cumulative_fuel: None,
+        ..PluginLimits::default()
+    }
+}
+
+/// Stands in while there is no vault. A write must fail rather than report
+/// success for a note that is never saved.
+#[derive(Debug)]
+struct UnavailableVault;
+
+impl PluginVault for UnavailableVault {
+    fn read(&self, _path: &str) -> Option<String> {
+        None
+    }
+
+    fn write(&self, _path: &str, _content: &str) -> Result<(), PluginVaultError> {
+        Err(PluginVaultError::WriteFailed {
+            message: "no vault is available".to_owned(),
+        })
+    }
+
+    fn list(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Platform-backed vault access for Wasm plugin imports.
@@ -237,7 +267,7 @@ impl DesktopBackend {
         let mut plugin = self.plugin_host.load_package_with_vault(
             package,
             grant,
-            PluginLimits::default(),
+            desktop_plugin_limits(),
             self.plugin_vault(vault_root),
         )?;
         plugin.init()?;
@@ -246,13 +276,13 @@ impl DesktopBackend {
 
     fn plugin_vault(&self, vault_root: Option<&Path>) -> Arc<dyn PluginVault> {
         let Some(root) = vault_root else {
-            return Arc::new(MemoryVault::new());
+            return Arc::new(UnavailableVault);
         };
         match self.vault(root) {
             Ok(vault) => Arc::new(FsPluginVault::new(vault)),
             Err(error) => {
-                tracing::warn!(%error, "plugin vault access is unavailable; using memory");
-                Arc::new(MemoryVault::new())
+                tracing::warn!(%error, "plugin vault access is unavailable");
+                Arc::new(UnavailableVault)
             }
         }
     }
@@ -1990,7 +2020,7 @@ mod tests {
 
     use painit_core::PluginId;
     use painit_core::settings::TrashOption;
-    use painit_plugin_host::{EpochWatchdog, PluginHost, PluginVault as _};
+    use painit_plugin_host::{EpochWatchdog, PluginHost, PluginLimits, PluginVault as _};
     use painit_ui::backend::{PluginToggle, UiBackend as _};
     use tempfile::TempDir;
 
@@ -2370,6 +2400,29 @@ mod tests {
             std::fs::read_to_string(second.join("echo.md")).expect("second vault read-back"),
             "hi"
         );
+    }
+
+    #[test]
+    fn plugin_writes_fail_when_there_is_no_vault() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let backend = plugin_backend(workspace.path());
+        for root in [None, Some(workspace.path().join("missing"))] {
+            let vault = backend.plugin_vault(root.as_deref());
+            assert!(vault.write("Note.md", "lost").is_err(), "{root:?}");
+            assert_eq!(vault.read("Note.md"), None);
+        }
+    }
+
+    #[test]
+    fn desktop_plugins_have_no_lifetime_fuel_budget() {
+        let limits = super::desktop_plugin_limits();
+        assert_eq!(limits.max_cumulative_fuel, None);
+        assert_eq!(limits.fuel, PluginLimits::default().fuel);
+        assert_eq!(
+            limits.epoch_deadline,
+            PluginLimits::default().epoch_deadline
+        );
+        limits.validate().expect("valid limits");
     }
 
     #[test]

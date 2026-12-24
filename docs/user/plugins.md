@@ -134,8 +134,9 @@ languages with `code-blocks` and replace those fenced blocks with returned
 Markdown through `process`; a returned error keeps the original block under a
 visible plugin-error quote.
 
-Each plugin runs with per-call fuel, a lifetime fuel budget, memory and table
-caps, host-call limits, and a 50 ms epoch watchdog. A trap, exhausted fuel,
+Each plugin runs with per-call fuel, memory and table caps, host-call limits,
+and a 50 ms epoch watchdog. There is no lifetime fuel budget, so a plugin keeps
+working through a long session. A trap, exhausted fuel,
 epoch deadline, or denied capability quarantines the plugin with a diagnostic
 instead of taking down the window; turn it off and on again to reload it.
 
