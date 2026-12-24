@@ -106,7 +106,10 @@ pub(super) fn render_thumbnail_pages<T>(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let scale = (width / size.width.max(1.0)).clamp(0.05, 1.0);
+        // Bounded by height too: a narrow page must not make a huge bitmap.
+        let scale = (width / size.width.max(1.0))
+            .min(width * 2.0 / size.height.max(1.0))
+            .min(1.0);
         if let Some(thumbnail) = render(page, scale) {
             thumbnails.push((page, thumbnail));
         }

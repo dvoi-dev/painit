@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, FocusHandle, Focusable, HitboxBehavior,
@@ -55,9 +55,11 @@ const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 5.0;
 /// One click of the zoom buttons.
 const ZOOM_STEP: f32 = 1.25;
-/// Pixels per point for an inline embed page. Two would be crisper on `HiDPI`
-/// but costs four times the memory for every embed on the page.
+/// Logical pixels per point of an inline embed page that fits its limits. The
+/// bitmap is this, or less for a large page, times the window's scale factor.
 const EMBED_SCALE: f32 = 1.5;
+/// Widest an inline embed is rasterized for, in logical pixels.
+const EMBED_MAX_WIDTH: f32 = 1200.0;
 /// Width of the outline sidebar in the viewer.
 const OUTLINE_WIDTH: f32 = 210.0;
 /// Width of the page-thumbnail sidebar in the viewer.
@@ -73,6 +75,12 @@ const EMBED_MAX_HEIGHT: f32 = 420.0;
 /// Rendered embed pages kept for reuse. A long note with many embeds must not
 /// grow the cache without limit; a page still painting is never evicted.
 const MAX_EMBED_CACHE: usize = 24;
+/// Bytes of embed pages kept at once, on screen or not.
+const MAX_EMBED_BYTES: usize = 256 << 20;
+/// How often a painted embed compares its file with the one it was drawn from.
+const EMBED_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+/// The embed card for a page that does not fit [`MAX_EMBED_BYTES`].
+const EMBED_OVER_BUDGET: &str = "too many PDF pages on screen";
 
 /// How long ago a page may have been drawn and still count as on screen.
 const EMBED_IN_USE: Duration = Duration::from_secs(10);
@@ -157,6 +165,15 @@ pub fn embed_key(path: &Path, target: &str) -> String {
     format!("{}\u{1}{target}", path.display())
 }
 
+/// The file an embed was drawn from: its path, modification time and length,
+/// or `None` when the name did not resolve to a readable file.
+type Stamp = Option<(PathBuf, Option<SystemTime>, u64)>;
+
+fn stamp_path(path: PathBuf) -> Stamp {
+    let metadata = std::fs::metadata(&path).ok()?;
+    Some((path, metadata.modified().ok(), metadata.len()))
+}
+
 /// One embedded page cached across repaints, so every frame does not reparse
 /// the file and a second embed of the same page is free.
 struct CachedEmbed {
@@ -170,6 +187,37 @@ struct CachedEmbed {
     /// Identifies the current load, so an older completion or deadline cannot
     /// touch a newer load of the same page.
     attempt: u64,
+    /// The file `image` or `error` came from.
+    stamp: Stamp,
+    /// When the file was last compared with `stamp`.
+    checked: Instant,
+    checking: bool,
+    /// The file changed since `image` was drawn.
+    stale: bool,
+    /// The window scale factor `image` was drawn for, as `f32` bits.
+    device_scale: u32,
+    /// The bytes of a page that did not fit, retried once they do.
+    refused: Option<usize>,
+}
+
+impl CachedEmbed {
+    fn new(page: usize, now: Instant) -> Self {
+        Self {
+            used: now,
+            page,
+            size: None,
+            image: None,
+            error: None,
+            loading: false,
+            attempt: 0,
+            stamp: None,
+            checked: now,
+            checking: false,
+            stale: false,
+            device_scale: 0,
+            refused: None,
+        }
+    }
 }
 
 /// Where an embedded page comes from: an already-resolved file or a vault and
@@ -186,10 +234,16 @@ impl EmbedSource {
             Self::File(path) => path.display().to_string(),
             Self::Vault { root, .. } => root.display().to_string(),
         };
-        format!(
-            "{location}\u{1}{target}\u{1}{}",
-            u8::from(theming.is_some())
-        )
+        let ground = theming.map(|theming| theming.background);
+        format!("{location}\u{1}{target}\u{1}{ground:?}")
+    }
+
+    /// The file as it is now. The path found last time is looked at first, so
+    /// a bare name does not walk the vault on every check.
+    fn stamp(&self, last: &Stamp) -> Stamp {
+        last.as_ref()
+            .and_then(|(path, ..)| stamp_path(path.clone()))
+            .or_else(|| self.resolve().ok().and_then(stamp_path))
     }
 
     fn resolve(&self) -> Result<PathBuf, String> {
@@ -201,22 +255,54 @@ impl EmbedSource {
     }
 }
 
-/// Makes room for one more page by dropping the one unused for longest. Pages
-/// on screen stay even past the limit: dropping one would render it again on
-/// the next frame, forever.
-fn evict_embed(cache: &mut HashMap<String, CachedEmbed>, now: Instant) {
-    if cache.len() < MAX_EMBED_CACHE {
-        return;
-    }
+fn image_bytes(image: &RenderImage) -> usize {
+    image.as_bytes(0).map_or(0, <[u8]>::len)
+}
+
+/// The bytes of every cached page but `except`.
+fn cached_bytes(cache: &HashMap<String, CachedEmbed>, except: &str) -> usize {
+    cache
+        .iter()
+        .filter(|(key, _)| key.as_str() != except)
+        .filter_map(|(_, entry)| entry.image.as_deref())
+        .map(image_bytes)
+        .sum()
+}
+
+/// Drops the entry unused for longest among those not on screen and matching
+/// `wanted`. Its bitmap goes to `dropped`, to be released from the GPU too.
+fn evict_idle(
+    cache: &mut HashMap<String, CachedEmbed>,
+    now: Instant,
+    dropped: &mut Vec<Arc<RenderImage>>,
+    wanted: impl Fn(&str, &CachedEmbed) -> bool,
+) -> bool {
     let oldest = cache
         .iter()
-        .filter(|(_, entry)| {
-            !entry.loading && now.saturating_duration_since(entry.used) > EMBED_IN_USE
+        .filter(|(key, entry)| {
+            !entry.loading
+                && now.saturating_duration_since(entry.used) > EMBED_IN_USE
+                && wanted(key, entry)
         })
         .min_by_key(|(_, entry)| entry.used)
         .map(|(key, _)| key.clone());
-    if let Some(oldest) = oldest {
-        cache.remove(&oldest);
+    let Some(entry) = oldest.and_then(|key| cache.remove(&key)) else {
+        return false;
+    };
+    dropped.extend(entry.image);
+    true
+}
+
+/// Makes room for one more page by dropping the one unused for longest. Pages
+/// on screen stay even past the limit: dropping one would render it again on
+/// the next frame, forever.
+fn evict_embed(
+    cache: &mut HashMap<String, CachedEmbed>,
+    now: Instant,
+    dropped: &mut Vec<Arc<RenderImage>>,
+) {
+    if cache.len() >= MAX_EMBED_CACHE {
+        evict_idle(cache, now, dropped, |_, _| true);
     }
 }
 
@@ -225,30 +311,41 @@ fn embed_cache() -> &'static Mutex<HashMap<String, CachedEmbed>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Marks `key` loading and returns its attempt number, or `None` when a
-/// load is already running or the page already failed.
+/// Marks `key` loading and returns its attempt number, or `None` when the
+/// cached page is current, a load is already running, or the file as it is
+/// now has failed or does not fit.
 fn begin_embed(
     cache: &mut HashMap<String, CachedEmbed>,
-    key: String,
+    key: &str,
     page: usize,
+    device_scale: u32,
     now: Instant,
+    dropped: &mut Vec<Arc<RenderImage>>,
 ) -> Option<u64> {
-    evict_embed(cache, now);
-    let entry = cache.entry(key).or_insert_with(|| CachedEmbed {
-        used: now,
-        page,
-        size: None,
-        image: None,
-        error: None,
-        loading: false,
-        attempt: 0,
-    });
+    if !cache.contains_key(key) {
+        evict_embed(cache, now, dropped);
+    }
+    let others = cached_bytes(cache, key);
+    let entry = cache
+        .entry(key.to_owned())
+        .or_insert_with(|| CachedEmbed::new(page, now));
     entry.used = now;
-    if entry.loading || entry.error.is_some() {
+    // A sharper bitmap than asked for serves too, so two windows of different
+    // scale factors do not render over each other.
+    let current = entry.image.is_some()
+        && !entry.stale
+        && f32::from_bits(entry.device_scale) >= f32::from_bits(device_scale);
+    let over_budget = entry
+        .refused
+        .is_some_and(|bytes| others.saturating_add(bytes) > MAX_EMBED_BYTES);
+    if entry.loading || entry.error.is_some() || current || over_budget {
         return None;
     }
     entry.attempt = entry.attempt.wrapping_add(1);
     entry.loading = true;
+    entry.stale = false;
+    entry.refused = None;
+    entry.device_scale = device_scale;
     Some(entry.attempt)
 }
 
@@ -258,27 +355,89 @@ fn finish_embed(
     cache: &mut HashMap<String, CachedEmbed>,
     key: &str,
     attempt: u64,
+    stamp: Stamp,
     loaded: Result<LoadedEmbed, String>,
+    now: Instant,
+    dropped: &mut Vec<Arc<RenderImage>>,
 ) -> bool {
+    if !cache
+        .get(key)
+        .is_some_and(|entry| entry.loading && entry.attempt == attempt)
+    {
+        return false;
+    }
+    let bytes = loaded
+        .as_ref()
+        .ok()
+        .and_then(|loaded| loaded.image.as_deref())
+        .map_or(0, image_bytes);
+    while cached_bytes(cache, key).saturating_add(bytes) > MAX_EMBED_BYTES
+        && evict_idle(cache, now, dropped, |other, entry| {
+            other != key && entry.image.is_some()
+        })
+    {}
+    let fits = cached_bytes(cache, key).saturating_add(bytes) <= MAX_EMBED_BYTES;
     let Some(entry) = cache.get_mut(key) else {
         return false;
     };
-    if !entry.loading || entry.attempt != attempt {
-        return false;
-    }
+    dropped.extend(entry.image.take());
+    entry.error = None;
     match loaded {
         Ok(loaded) => {
             entry.page = loaded.page;
             entry.size = loaded.size;
-            entry.image = loaded.image;
-            entry.error = entry
-                .image
-                .is_none()
-                .then(|| EMBED_RENDER_FAILED.to_owned());
+            if loaded.image.is_none() {
+                entry.error = Some(EMBED_RENDER_FAILED.to_owned());
+            } else if fits {
+                entry.image = loaded.image;
+            } else {
+                entry.refused = Some(bytes);
+            }
         }
         Err(message) => entry.error = Some(message),
     }
+    entry.stamp = stamp;
+    entry.checked = now;
     entry.loading = false;
+    true
+}
+
+/// Claims the next look at the file behind `key`: how long to wait before it
+/// and what the file was, or `None` while one is pending or nothing is shown.
+fn begin_check(
+    cache: &mut HashMap<String, CachedEmbed>,
+    key: &str,
+    now: Instant,
+) -> Option<(Duration, Stamp)> {
+    let entry = cache.get_mut(key)?;
+    let settled = entry.image.is_some() || entry.error.is_some() || entry.refused.is_some();
+    if entry.checking || entry.loading || !settled {
+        return None;
+    }
+    entry.checking = true;
+    let wait = (entry.checked + EMBED_CHECK_INTERVAL).saturating_duration_since(now);
+    Some((wait, entry.stamp.clone()))
+}
+
+/// Records a look at the file. A changed file clears the error and marks the
+/// page for another render; returns whether it did.
+fn finish_check(
+    cache: &mut HashMap<String, CachedEmbed>,
+    key: &str,
+    stamp: &Stamp,
+    now: Instant,
+) -> bool {
+    let Some(entry) = cache.get_mut(key) else {
+        return false;
+    };
+    entry.checking = false;
+    entry.checked = now;
+    if entry.loading || entry.stamp == *stamp {
+        return false;
+    }
+    entry.stale = true;
+    entry.error = None;
+    entry.refused = None;
     true
 }
 
@@ -298,128 +457,209 @@ fn timeout_embed(cache: &mut HashMap<String, CachedEmbed>, key: &str, attempt: u
 /// Renders `![[path#page=N]]` for a resolver that cannot create entities.
 ///
 /// The first paint shows a placeholder and starts the raster on GPUI's
-/// background executor through a lazy [`ImageSource::Custom`] loader; the
-/// cache then asks GPUI to repaint once the page is ready. This keeps
-/// [`crate::preview::EmbedResolver::render_pdf_embed`] free of `App` access
-/// while still doing no rendering on the UI thread.
+/// background executor; the cache then asks GPUI to repaint once the page is
+/// ready. This keeps [`crate::preview::EmbedResolver::render_pdf_embed`] free
+/// of `App` access while still doing no file access on the UI thread.
 #[must_use]
 pub fn embed_element(path: PathBuf, target: &str, theme: Theme) -> AnyElement {
-    let theming = theming_for(&theme);
-    let source = EmbedSource::File(path);
-    let key = source.base_key(target, theming);
-    embed_view(key, source, target, theme)
+    embed_view(EmbedSource::File(path), target, theme)
 }
 
 /// Renders `![[document.pdf#page=N]]` from a vault, resolving a bare file name
 /// against the vault tree on the background thread.
 #[must_use]
 pub fn embed_in_vault(root: PathBuf, target: &str, theme: Theme) -> AnyElement {
-    let theming = theming_for(&theme);
     let name = target.split('#').next().unwrap_or(target).trim().to_owned();
-    let source = EmbedSource::Vault { root, name };
-    let key = source.base_key(target, theming);
-    embed_view(key, source, target, theme)
+    embed_view(EmbedSource::Vault { root, name }, target, theme)
 }
 
-fn embed_view(key: String, source: EmbedSource, target: &str, theme: Theme) -> AnyElement {
+/// A request for one embedded page, as the frame that paints it sees it.
+#[derive(Clone)]
+struct EmbedRequest {
+    key: String,
+    source: EmbedSource,
+    page: usize,
+    /// The tallest it may draw, in logical pixels.
+    height: f32,
+    theming: Option<Theming>,
+}
+
+fn embed_view(source: EmbedSource, target: &str, theme: Theme) -> AnyElement {
     let theming = theming_for(&theme);
     let subpath = target.split_once('#').map_or("", |(_, subpath)| subpath);
     let parsed = parse_subpath(subpath);
-    let page = parsed.page.unwrap_or(0);
-    let height = parsed
-        .height
-        .unwrap_or(EMBED_MAX_HEIGHT)
-        .min(EMBED_MAX_HEIGHT);
+    let request = EmbedRequest {
+        key: source.base_key(target, theming),
+        source,
+        page: parsed.page.unwrap_or(0),
+        height: parsed
+            .height
+            .unwrap_or(EMBED_MAX_HEIGHT)
+            .min(EMBED_MAX_HEIGHT),
+        theming,
+    };
+    let (page, height) = (request.page, request.height);
     let snapshot = embed_cache().lock().ok().and_then(|mut cache| {
-        cache.get_mut(&key).map(|entry| {
+        cache.get_mut(&request.key).map(|entry| {
             entry.used = Instant::now();
+            let refused = entry.refused.map(|_| EMBED_OVER_BUDGET.to_owned());
             (
                 entry.page,
                 entry.size,
                 entry.image.clone(),
-                entry.error.clone(),
+                entry.error.clone().or(refused),
             )
         })
     });
-    if let Some((cached_page, size, Some(image), _)) = snapshot {
-        return embed_card(theme, &image, cached_page, size, height);
-    }
-    if let Some((cached_page, _, _, Some(error))) = snapshot {
-        return div()
+    let card = match snapshot {
+        Some((page, size, Some(image), _)) => embed_card(theme, &image, page, size, height),
+        Some((page, _, _, Some(error))) => div()
             .my(px(6.0))
             .child(embed_message(
                 theme,
-                format!("PDF page {}: {error}", cached_page + 1),
+                format!("PDF page {}: {error}", page + 1),
                 height,
             ))
-            .into_any_element();
+            .into_any_element(),
+        _ => div()
+            .my(px(6.0))
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .items_start()
+            .min_h(px(120.0))
+            .child(embed_message(
+                theme,
+                "Rendering PDF page…".to_owned(),
+                height,
+            ))
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child(SharedString::from(format!("PDF page {}", page + 1))),
+            )
+            .into_any_element(),
+    };
+    // Loading and file checks need the window, which only painting has.
+    let driver = canvas(
+        move |_, window, cx| drive_embed(&request, window, cx),
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .size_0();
+    div()
+        .relative()
+        .child(card)
+        .child(driver)
+        .into_any_element()
+}
+
+/// Starts whatever the painted embed is missing: its render, or a look at
+/// whether its file changed.
+fn drive_embed(request: &EmbedRequest, window: &mut Window, cx: &mut App) {
+    let device_scale = window.scale_factor().clamp(1.0, 4.0);
+    let now = Instant::now();
+    let mut dropped = Vec::new();
+    let (attempt, check) = embed_cache()
+        .lock()
+        .ok()
+        .map(|mut cache| {
+            let attempt = begin_embed(
+                &mut cache,
+                &request.key,
+                request.page,
+                device_scale.to_bits(),
+                now,
+                &mut dropped,
+            );
+            (attempt, begin_check(&mut cache, &request.key, now))
+        })
+        .unwrap_or_default();
+    for image in dropped {
+        cx.drop_image(image, Some(&mut *window));
+    }
+    let view = window.current_view();
+
+    if let Some((wait, last)) = check {
+        let key = request.key.clone();
+        let source = request.source.clone();
+        window
+            .spawn(cx, async move |cx| {
+                cx.background_executor().timer(wait).await;
+                let stamp = cx
+                    .background_spawn(async move { source.stamp(&last) })
+                    .await;
+                let changed = embed_cache()
+                    .lock()
+                    .is_ok_and(|mut cache| finish_check(&mut cache, &key, &stamp, Instant::now()));
+                if changed {
+                    cx.update(|_, cx| cx.notify(view)).ok();
+                }
+            })
+            .detach();
     }
 
-    let loader = ImageSource::Custom(Arc::new(move |window, cx| {
-        if let Some(image) = embed_cache()
-            .lock()
-            .ok()
-            .and_then(|cache| cache.get(&key).and_then(|entry| entry.image.clone()))
-        {
-            return Some(Ok(image));
-        }
-        let attempt = embed_cache()
-            .lock()
-            .ok()
-            .and_then(|mut cache| begin_embed(&mut cache, key.clone(), page, Instant::now()));
-        if let Some(attempt) = attempt {
-            let view = window.current_view();
-            let task_key = key.clone();
-            let task_source = source.clone();
-            window
-                .spawn(cx, async move |cx| {
-                    let loaded = cx
-                        .background_spawn(async move { load_embed(task_source, page, theming) })
-                        .await;
-                    let _ = embed_cache().lock().is_ok_and(|mut cache| {
-                        finish_embed(&mut cache, &task_key, attempt, loaded)
-                    });
-                    cx.update(|_, cx| cx.notify(view)).ok();
-                })
-                .detach();
+    let Some(attempt) = attempt else {
+        return;
+    };
+    let key = request.key.clone();
+    let EmbedRequest {
+        source,
+        page,
+        height,
+        theming,
+        ..
+    } = request.clone();
+    window
+        .spawn(cx, async move |cx| {
+            let (stamp, loaded) = cx
+                .background_spawn(
+                    async move { load_embed(source, page, height, device_scale, theming) },
+                )
+                .await;
+            let mut dropped = Vec::new();
+            let _ = embed_cache().lock().is_ok_and(|mut cache| {
+                finish_embed(
+                    &mut cache,
+                    &key,
+                    attempt,
+                    stamp,
+                    loaded,
+                    Instant::now(),
+                    &mut dropped,
+                )
+            });
+            cx.update(|window, cx| {
+                for image in dropped {
+                    cx.drop_image(image, Some(&mut *window));
+                }
+                cx.notify(view);
+            })
+            .ok();
+        })
+        .detach();
 
-            let timeout_key = key.clone();
-            window
-                .spawn(cx, async move |cx| {
-                    cx.background_executor().timer(RENDER_DEADLINE).await;
-                    let timed_out = embed_cache()
-                        .lock()
-                        .is_ok_and(|mut cache| timeout_embed(&mut cache, &timeout_key, attempt));
-                    if timed_out {
-                        cx.update(|_, cx| cx.notify(view)).ok();
-                    }
-                })
-                .detach();
-        }
-        None
-    }));
-    div()
-        .my(px(6.0))
-        .flex()
-        .flex_col()
-        .gap(px(3.0))
-        .items_start()
-        .min_h(px(120.0))
-        .child(
-            img(loader)
-                .max_w_full()
-                .max_h(px(height))
-                .with_loading(move || {
-                    embed_message(theme, "Rendering PDF page…".to_owned(), height)
-                }),
-        )
-        .child(
-            div()
-                .text_size(px(FONT_UI_SMALLER))
-                .text_color(theme.muted)
-                .child(SharedString::from(format!("PDF page {}", page + 1))),
-        )
-        .into_any_element()
+    let key = request.key.clone();
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor().timer(RENDER_DEADLINE).await;
+            let timed_out = embed_cache()
+                .lock()
+                .is_ok_and(|mut cache| timeout_embed(&mut cache, &key, attempt));
+            if timed_out {
+                cx.update(|_, cx| cx.notify(view)).ok();
+            }
+        })
+        .detach();
+}
+
+/// Logical pixels per point that keep a page within the embed's height and
+/// width, without enlarging past [`EMBED_SCALE`].
+fn embed_scale(size: PageSize, height: f32) -> f32 {
+    EMBED_SCALE
+        .min(height / size.height.max(1.0))
+        .min(EMBED_MAX_WIDTH / size.width.max(1.0))
 }
 
 fn embed_card(
@@ -429,6 +669,7 @@ fn embed_card(
     size: Option<PageSize>,
     height: f32,
 ) -> AnyElement {
+    let shown = size.map_or(height, |size| size.height * embed_scale(size, height));
     let caption = size.map_or_else(
         || format!("PDF page {}", page + 1),
         |size| {
@@ -450,7 +691,7 @@ fn embed_card(
             div().rounded(px(RADIUS_S)).overflow_hidden().child(
                 img(ImageSource::Render(image.clone()))
                     .max_w_full()
-                    .max_h(px(height)),
+                    .max_h(px(shown)),
             ),
         )
         .child(
@@ -1070,6 +1311,24 @@ impl PdfView {
         cx.notify();
     }
 
+    /// Reads the bookmarks after the page is on its way: a long or hostile
+    /// outline must not delay it.
+    fn load_outline(&mut self, document: &Arc<Document>, cx: &mut Context<Self>) {
+        let document = Arc::clone(document);
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let outline = cx.background_spawn(async move { document.outline() }).await;
+            this.update(cx, |view, cx| {
+                if view.generation == generation {
+                    view.outline = outline;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn finish_load(
         &mut self,
         loaded: Result<Loaded, LoadFailure>,
@@ -1085,7 +1344,8 @@ impl PdfView {
                 self.page_count = loaded.sizes.len();
                 self.page = loaded.page;
                 self.sizes = loaded.sizes;
-                self.outline = loaded.outline;
+                self.outline.clear();
+                self.load_outline(&loaded.document, cx);
                 self.title = loaded.title;
                 self.document = Some(loaded.document);
                 self.image = None;
@@ -1272,7 +1532,7 @@ impl PdfView {
                 .background_spawn(async move {
                     document
                         .render_with(page, scale, theming)
-                        .and_then(|bitmap| bitmap_to_image(&bitmap).ok())
+                        .and_then(|bitmap| bitmap_to_image(bitmap).ok())
                 })
                 .await;
             this.update(cx, |view, cx| {
@@ -1581,7 +1841,7 @@ impl PdfView {
                         &render_cancel,
                         |page, scale| {
                             let bitmap = document.render_with(page, scale, theming)?;
-                            bitmap_to_image(&bitmap).ok()
+                            bitmap_to_image(bitmap).ok()
                         },
                     )
                 })
@@ -2608,7 +2868,6 @@ impl Render for PdfEmbedView {
 struct Loaded {
     document: Arc<Document>,
     sizes: Vec<PageSize>,
-    outline: Vec<OutlineItem>,
     title: Option<String>,
     page: usize,
 }
@@ -2639,7 +2898,6 @@ fn load_document(path: PathBuf, page: usize, password: String) -> Result<Loaded,
     let page = page.min(sizes.len().saturating_sub(1));
     Ok(Loaded {
         sizes,
-        outline: document.outline(),
         title: document.title(),
         document: Arc::new(document),
         page,
@@ -2667,17 +2925,37 @@ fn find_in_document(document: &Document, needle: &str) -> Vec<usize> {
 fn load_embed(
     source: EmbedSource,
     page: usize,
+    height: f32,
+    device_scale: f32,
+    theming: Option<Theming>,
+) -> (Stamp, Result<LoadedEmbed, String>) {
+    let path = match source.resolve() {
+        Ok(path) => path,
+        Err(message) => return (None, Err(message)),
+    };
+    // Taken before reading, so a write during the render is seen next check.
+    let stamp = stamp_path(path.clone());
+    let loaded = render_embed(&path, page, height, device_scale, theming);
+    (stamp, loaded)
+}
+
+fn render_embed(
+    path: &Path,
+    page: usize,
+    height: f32,
+    device_scale: f32,
     theming: Option<Theming>,
 ) -> Result<LoadedEmbed, String> {
-    let path = source.resolve()?;
-    let bytes = std::fs::read(&path)
+    let bytes = std::fs::read(path)
         .map_err(|error| format!("could not read {}: {error}", path.display()))?;
     let document = Document::open(bytes).map_err(|error| format!("{}: {error}", path.display()))?;
     let page = page.min(document.page_count().saturating_sub(1));
     let size = document.page_size(page);
-    let image = document
-        .render_with(page, EMBED_SCALE, theming)
-        .and_then(|bitmap| bitmap_to_image(&bitmap).ok());
+    let image = size.and_then(|size| {
+        let scale = embed_scale(size, height) * device_scale;
+        let bitmap = document.render_with(page, scale, theming)?;
+        bitmap_to_image(bitmap).ok()
+    });
     Ok(LoadedEmbed { page, size, image })
 }
 
@@ -2804,8 +3082,8 @@ fn selection_rects_from_items(items: &[TextItem], selection: Selection) -> Vec<[
 
 /// Wraps a rasterized page as a GPUI texture, swapping RGBA to the BGRA the
 /// renderer expects.
-fn bitmap_to_image(bitmap: &Bitmap) -> Result<Arc<RenderImage>, String> {
-    let mut bgra = bitmap.rgba.clone();
+fn bitmap_to_image(bitmap: Bitmap) -> Result<Arc<RenderImage>, String> {
+    let mut bgra = bitmap.rgba;
     for pixel in bgra.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
@@ -2924,28 +3202,264 @@ mod tests {
         use std::collections::HashMap;
         use std::time::{Duration, Instant};
 
-        let entry = |used: Instant| super::CachedEmbed {
-            used,
-            page: 0,
-            size: None,
-            image: None,
-            error: None,
-            loading: false,
-            attempt: 0,
-        };
+        let entry = |used: Instant| super::CachedEmbed::new(0, used);
         let start = Instant::now();
         let later = start + Duration::from_mins(1);
         let mut cache: HashMap<String, super::CachedEmbed> = (0..super::MAX_EMBED_CACHE)
             .map(|index| (index.to_string(), entry(later)))
             .collect();
-        super::evict_embed(&mut cache, later);
+        super::evict_embed(&mut cache, later, &mut Vec::new());
         assert_eq!(cache.len(), super::MAX_EMBED_CACHE);
 
         cache.insert("old".to_owned(), entry(start));
         cache.insert("older".to_owned(), entry(start));
-        super::evict_embed(&mut cache, later);
+        super::evict_embed(&mut cache, later, &mut Vec::new());
         assert_eq!(cache.len(), super::MAX_EMBED_CACHE + 1);
         assert_eq!(cache.keys().filter(|key| key.starts_with("old")).count(), 1);
+    }
+
+    fn blank_image(side: u32) -> std::sync::Arc<gpui::RenderImage> {
+        std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::new(side, side),
+        )]))
+    }
+
+    #[test]
+    fn the_embed_cache_is_bounded_by_bytes() {
+        use std::collections::HashMap;
+        use std::time::{Duration, Instant};
+
+        let start = Instant::now();
+        let later = start + Duration::from_mins(1);
+        // Sixteen MiB each: sixteen fill the budget.
+        let image = blank_image(2048);
+        let full = super::MAX_EMBED_BYTES / super::image_bytes(&image);
+        let mut cache = HashMap::new();
+        let mut dropped = Vec::new();
+        let load = |cache: &mut HashMap<String, super::CachedEmbed>,
+                    key: &str,
+                    now: Instant,
+                    dropped: &mut Vec<std::sync::Arc<gpui::RenderImage>>| {
+            let attempt = super::begin_embed(cache, key, 0, 1, now, dropped)?;
+            let loaded = super::LoadedEmbed {
+                page: 0,
+                size: None,
+                image: Some(image.clone()),
+            };
+            assert!(super::finish_embed(
+                cache,
+                key,
+                attempt,
+                None,
+                Ok(loaded),
+                now,
+                dropped
+            ));
+            Some(())
+        };
+        for index in 0..=full {
+            load(&mut cache, &index.to_string(), start, &mut dropped);
+        }
+        let last = full.to_string();
+        assert!(super::cached_bytes(&cache, "") <= super::MAX_EMBED_BYTES);
+        assert!(cache[&last].refused.is_some(), "all others are on screen");
+        assert_eq!(
+            load(&mut cache, &last, start, &mut dropped),
+            None,
+            "a refused page is not rendered again while it cannot fit"
+        );
+        assert!(dropped.is_empty());
+
+        // Once the others are off screen, one makes way.
+        assert!(load(&mut cache, "new", later, &mut dropped).is_some());
+        assert!(cache["new"].image.is_some());
+        assert_eq!(dropped.len(), 1, "its texture is released");
+        assert!(super::cached_bytes(&cache, "") <= super::MAX_EMBED_BYTES);
+    }
+
+    #[test]
+    fn a_changed_file_replaces_the_cached_page_or_error() {
+        use std::collections::HashMap;
+        use std::time::Instant;
+
+        let path = std::env::temp_dir().join(format!(
+            "painit-pdf-stamp-{}-{}.pdf",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let source = super::EmbedSource::File(path.clone());
+        let now = Instant::now();
+        let mut cache = HashMap::new();
+        let mut dropped = Vec::new();
+        let attempt = super::begin_embed(&mut cache, "k", 0, 1, now, &mut dropped).unwrap();
+        let (stamp, loaded) = super::load_embed(source.clone(), 0, 420.0, 1.0, None);
+        assert!(loaded.is_err(), "the file is not there yet");
+        super::finish_embed(&mut cache, "k", attempt, stamp, loaded, now, &mut dropped);
+
+        let (_, last) = super::begin_check(&mut cache, "k", now).unwrap();
+        assert!(super::begin_check(&mut cache, "k", now).is_none());
+        assert!(!super::finish_check(
+            &mut cache,
+            "k",
+            &source.stamp(&last),
+            now
+        ));
+        assert!(cache["k"].error.is_some(), "nothing changed");
+
+        std::fs::copy(pages_fixture(), &path).unwrap();
+        let (_, last) = super::begin_check(&mut cache, "k", now).unwrap();
+        assert!(super::finish_check(
+            &mut cache,
+            "k",
+            &source.stamp(&last),
+            now
+        ));
+        assert!(cache["k"].error.is_none());
+        let attempt = super::begin_embed(&mut cache, "k", 0, 1, now, &mut dropped).unwrap();
+        let (stamp, loaded) = super::load_embed(source.clone(), 0, 420.0, 1.0, None);
+        super::finish_embed(&mut cache, "k", attempt, stamp, loaded, now, &mut dropped);
+        assert!(cache["k"].image.is_some());
+
+        std::fs::write(&path, b"replaced").unwrap();
+        let (_, last) = super::begin_check(&mut cache, "k", now).unwrap();
+        assert!(super::finish_check(
+            &mut cache,
+            "k",
+            &source.stamp(&last),
+            now
+        ));
+        assert!(super::begin_embed(&mut cache, "k", 0, 1, now, &mut dropped).is_some());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn only_a_sharper_screen_renders_an_embed_again() {
+        use std::collections::HashMap;
+        use std::time::Instant;
+
+        let now = Instant::now();
+        let mut cache = HashMap::new();
+        let mut dropped = Vec::new();
+        let scale = |scale: f32| scale.to_bits();
+        let attempt =
+            super::begin_embed(&mut cache, "k", 0, scale(1.5), now, &mut dropped).unwrap();
+        let loaded = super::LoadedEmbed {
+            page: 0,
+            size: None,
+            image: Some(blank_image(1)),
+        };
+        super::finish_embed(
+            &mut cache,
+            "k",
+            attempt,
+            None,
+            Ok(loaded),
+            now,
+            &mut dropped,
+        );
+        for lower in [1.0, 1.5] {
+            let again = super::begin_embed(&mut cache, "k", 0, scale(lower), now, &mut dropped);
+            assert_eq!(again, None, "{lower}");
+        }
+        assert!(super::begin_embed(&mut cache, "k", 0, scale(2.0), now, &mut dropped).is_some());
+    }
+
+    #[test]
+    fn an_embed_is_rasterized_for_its_displayed_size() {
+        let source = super::EmbedSource::File(pages_fixture());
+        let pixel_height = |height, device_scale| {
+            let (_, loaded) = super::load_embed(source.clone(), 0, height, device_scale, None);
+            let image = loaded.unwrap().image.unwrap();
+            image.size(0).height.0
+        };
+        // A4 is 842 pt tall: at most one row of rounding over the box.
+        assert!((420..=421).contains(&pixel_height(420.0, 1.0)));
+        assert!((840..=841).contains(&pixel_height(420.0, 2.0)));
+        assert!((200..=201).contains(&pixel_height(200.0, 1.0)));
+    }
+
+    #[test]
+    fn embed_keys_keep_the_ground_colour_distinct() {
+        let source = super::EmbedSource::File(pages_fixture());
+        let ground = |background| Some(painit_rich::pdf::Theming { background });
+        assert_ne!(
+            source.base_key("a.pdf", ground([0; 3])),
+            source.base_key("a.pdf", ground([40; 3]))
+        );
+        assert_ne!(
+            source.base_key("a.pdf", ground([0; 3])),
+            source.base_key("a.pdf", None)
+        );
+    }
+
+    #[gpui::test]
+    fn a_painted_embed_notices_its_file_appearing(cx: &mut gpui::TestAppContext) {
+        struct Note(std::path::PathBuf);
+        impl gpui::Render for Note {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                super::embed_in_vault(self.0.clone(), "late.pdf", Theme::default())
+            }
+        }
+
+        let root =
+            std::env::temp_dir().join(format!("painit-pdf-{}-{}", std::process::id(), line!()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let key = super::EmbedSource::Vault {
+            root: root.clone(),
+            name: "late.pdf".to_owned(),
+        }
+        .base_key("late.pdf", theming_for(&Theme::default()));
+        let shown = |key: &str| {
+            let cache = super::embed_cache().lock().unwrap();
+            cache
+                .get(key)
+                .map(|entry| (entry.image.is_some(), entry.error.is_some()))
+        };
+
+        let (view, cx) = cx.add_window_view(|_, _| Note(root.clone()));
+        cx.run_until_parked();
+        assert_eq!(shown(&key), Some((false, true)));
+
+        std::fs::copy(pages_fixture(), root.join("late.pdf")).unwrap();
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.executor().advance_clock(super::EMBED_CHECK_INTERVAL * 2);
+        cx.run_until_parked();
+        assert_eq!(shown(&key), Some((true, false)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[gpui::test]
+    fn a_theme_change_discards_the_render_in_flight(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let fixture = pages_fixture();
+        let root = fixture.parent().expect("fixtures folder").to_path_buf();
+        let view = cx.new(|cx| PdfView::new(cx, fixture, root));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(!view.outline.is_empty(), "the outline follows the page");
+        });
+        let mut theme = Theme::default();
+        theme.background.l = 0.3;
+        view.update(cx, |view, cx| {
+            view.ensure_render(1.0, cx);
+            view.set_theme(theme, cx);
+            view.ensure_render(1.0, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.rendered_key.map(|key| key.theming),
+                Some(theming_for(&theme))
+            );
+        });
     }
 
     #[test]
@@ -3060,10 +3574,11 @@ mod tests {
 
         let mut cache = HashMap::new();
         let start = Instant::now();
-        let attempt =
-            super::begin_embed(&mut cache, "k".to_owned(), 0, start).expect("first load starts");
+        let mut dropped = Vec::new();
+        let attempt = super::begin_embed(&mut cache, "k", 0, 1, start, &mut dropped)
+            .expect("first load starts");
         assert_eq!(
-            super::begin_embed(&mut cache, "k".to_owned(), 0, start),
+            super::begin_embed(&mut cache, "k", 0, 1, start, &mut dropped),
             None,
             "a second request does not start another render"
         );
@@ -3081,7 +3596,10 @@ mod tests {
             &mut cache,
             "k",
             attempt + 1,
-            Err("stale".to_owned())
+            None,
+            Err("stale".to_owned()),
+            start,
+            &mut dropped
         ));
         let image = Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
             image::RgbaImage::new(1, 1),
@@ -3090,11 +3608,14 @@ mod tests {
             &mut cache,
             "k",
             attempt,
+            None,
             Ok(super::LoadedEmbed {
                 page: 0,
                 size: None,
                 image: Some(image),
-            })
+            }),
+            start,
+            &mut dropped
         ));
         let entry = cache.get("k").expect("entry");
         assert!(!entry.loading);

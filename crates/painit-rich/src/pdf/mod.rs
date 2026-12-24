@@ -76,6 +76,10 @@ impl From<Error> for crate::RichError {
 /// scaled down to fit; the bitmap then reports the size it was actually drawn at.
 pub const MAX_BITMAP_SIDE: u32 = 8192;
 
+/// The most pixels a rendered page may have (64 MiB of RGBA8). The side limit
+/// alone would let a square page reach four times that.
+pub const MAX_BITMAP_PIXELS: u32 = 1 << 24;
+
 /// A parsed PDF file. Owns its bytes.
 pub struct Document {
     pdf: Pdf,
@@ -200,7 +204,7 @@ impl Document {
 
     /// Render a page. `scale` 1.0 is one pixel per point; the bitmap is
     /// `ceil(size * scale)` on each side, scaled down if a side would pass
-    /// [`MAX_BITMAP_SIDE`]. `None` past the last page, for a scale that is not
+    /// [`MAX_BITMAP_SIDE`] or the area [`MAX_BITMAP_PIXELS`]. `None` past the last page, for a scale that is not
     /// positive and finite, or when the renderer gives up on the page.
     pub fn render(&self, index: usize, scale: f32) -> Option<Bitmap> {
         self.render_with(index, scale, None)
@@ -220,8 +224,7 @@ impl Document {
         }
         let (page_width, page_height) = page.render_dimensions();
         let scale = fit_scale(page_width, page_height, scale);
-        let width = ((page_width * scale).ceil() as u32).clamp(1, MAX_BITMAP_SIDE);
-        let height = ((page_height * scale).ceil() as u32).clamp(1, MAX_BITMAP_SIDE);
+        let (width, height) = bitmap_size(page_width, page_height, scale);
 
         let rendered = catch_unwind(AssertUnwindSafe(|| {
             // The cache holds `Rc`s, so it lives for this call only.
@@ -309,15 +312,23 @@ fn transform_for(page: &hayro::hayro_syntax::page::Page<'_>, scale: f32) -> Affi
     Affine::scale(scale as f64) * page.initial_transform(true).to_kurbo()
 }
 
-/// The scale that keeps both sides at or under [`MAX_BITMAP_SIDE`].
+/// The scale that keeps both sides at or under [`MAX_BITMAP_SIDE`] and the
+/// area at or under [`MAX_BITMAP_PIXELS`].
 fn fit_scale(width: f32, height: f32, scale: f32) -> f32 {
-    let max = MAX_BITMAP_SIDE as f32;
-    let longest = width.max(height).max(1.0);
-    if longest * scale > max {
-        max / longest
-    } else {
-        scale
-    }
+    let (width, height) = (width.max(1.0), height.max(1.0));
+    let side = MAX_BITMAP_SIDE as f32 / width.max(height);
+    let area = (MAX_BITMAP_PIXELS as f32).sqrt() / (width.sqrt() * height.sqrt());
+    scale.min(side).min(area)
+}
+
+/// The bitmap's sides for a page drawn at a scale from [`fit_scale`].
+fn bitmap_size(width: f32, height: f32, scale: f32) -> (u32, u32) {
+    let width = ((width * scale).ceil() as u32).clamp(1, MAX_BITMAP_SIDE);
+    // Rounding both sides up may pass the area limit by a row.
+    let height = ((height * scale).ceil() as u32)
+        .clamp(1, MAX_BITMAP_SIDE)
+        .min(MAX_BITMAP_PIXELS / width);
+    (width, height)
 }
 
 /// vello's pixmap is premultiplied RGBA8; over an opaque background the two
@@ -353,10 +364,29 @@ mod tests {
     #[test]
     fn fit_scale_caps_the_longest_side() {
         assert_eq!(fit_scale(100.0, 50.0, 2.0), 2.0);
-        let scale = fit_scale(1000.0, 500.0, 10.0);
+        let scale = fit_scale(1000.0, 100.0, 10.0);
         assert!((1000.0 * scale - MAX_BITMAP_SIDE as f32).abs() < 0.01);
-        let scale = fit_scale(500.0, 1000.0, 10.0);
+        let scale = fit_scale(100.0, 1000.0, 10.0);
         assert!((1000.0 * scale - MAX_BITMAP_SIDE as f32).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_huge_page_stays_within_the_pixel_budget() {
+        for (w, h) in [
+            (14400.0, 14400.0),
+            (14400.0, 7001.0),
+            (3.0, 14400.0),
+            (0.0, 0.0),
+            (1e30, 1e30),
+            (612.0, 792.0),
+        ] {
+            let (width, height) = bitmap_size(w, h, fit_scale(w, h, 100.0));
+            assert!(width >= 1 && height >= 1, "{w}x{h}");
+            assert!(width <= MAX_BITMAP_SIDE && height <= MAX_BITMAP_SIDE);
+            assert!(u64::from(width) * u64::from(height) <= u64::from(MAX_BITMAP_PIXELS));
+        }
+        let (width, height) = bitmap_size(14400.0, 14400.0, fit_scale(14400.0, 14400.0, 1.5));
+        assert_eq!((width, height), (4096, 4096));
     }
 
     #[test]

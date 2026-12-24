@@ -1,6 +1,7 @@
 //! The document outline: `/Outlines` → `/First`/`/Next` chains, each item's
 //! `/Dest` or `/A` GoTo action resolved to a page index.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 use hayro::hayro_syntax::Pdf;
@@ -22,6 +23,9 @@ const MAX_ITEMS: usize = 50_000;
 const MAX_NAMED_HOPS: usize = 8;
 /// How deep the `/Names` tree is walked.
 const MAX_TREE_DEPTH: usize = 32;
+/// The most `/Names` tree entries and kids read for one outline. Every item
+/// may name a destination, so a per-lookup bound alone would multiply.
+const MAX_TREE_STEPS: usize = 10_000_000;
 
 pub(crate) fn outline(pdf: &Pdf) -> Vec<OutlineItem> {
     let xref = pdf.xref();
@@ -42,6 +46,7 @@ pub(crate) fn outline(pdf: &Pdf) -> Vec<OutlineItem> {
         catalog: &catalog,
         pages,
         page_count: pdf.pages().len(),
+        tree_steps: Cell::new(MAX_TREE_STEPS),
     };
 
     let mut items = Vec::new();
@@ -86,6 +91,8 @@ struct Dests<'a, 'd> {
     catalog: &'d Dict<'a>,
     pages: HashMap<ObjectIdentifier, usize>,
     page_count: usize,
+    /// What is left of [`MAX_TREE_STEPS`].
+    tree_steps: Cell<usize>,
 }
 
 impl<'a> Dests<'a, '_> {
@@ -139,19 +146,27 @@ impl<'a> Dests<'a, '_> {
             .catalog
             .get::<Dict<'a>>(b"Names")?
             .get::<Dict<'a>>(b"Dests")?;
-        let dest = self.lookup_in_tree(&tree, key, 0)?;
+        let dest = self.lookup_in_tree(&tree, key, 0, &mut HashSet::new())?;
         self.resolve(dest, hops + 1)
     }
 
     /// A name tree node holds either `/Names [key value key value ...]` or
     /// `/Kids`, each kid with `/Limits [lowest highest]`.
-    fn lookup_in_tree(&self, node: &Dict<'a>, key: &[u8], depth: usize) -> Option<Object<'a>> {
-        if depth > MAX_TREE_DEPTH {
+    /// A node reached twice is skipped: `/Kids` may loop back on itself.
+    fn lookup_in_tree(
+        &self,
+        node: &Dict<'a>,
+        key: &[u8],
+        depth: usize,
+        visited: &mut HashSet<ObjectIdentifier>,
+    ) -> Option<Object<'a>> {
+        if depth > MAX_TREE_DEPTH || node.obj_id().is_some_and(|id| !visited.insert(id)) {
             return None;
         }
         if let Some(names) = node.get::<Array<'a>>(b"Names") {
             let mut entries = names.raw_iter();
             while let (Some(name), Some(value)) = (entries.next(), entries.next()) {
+                self.step()?;
                 let matches = match self.deref(name) {
                     Some(Object::String(s)) => s.as_bytes() == key,
                     _ => false,
@@ -163,6 +178,7 @@ impl<'a> Dests<'a, '_> {
         }
         if let Some(kids) = node.get::<Array<'a>>(b"Kids") {
             for kid in kids.iter::<Dict<'a>>() {
+                self.step()?;
                 if let Some(limits) = kid.get::<Array<'a>>(b"Limits") {
                     let mut bounds = limits.iter::<PdfString<'a>>();
                     if let (Some(low), Some(high)) = (bounds.next(), bounds.next()) {
@@ -171,12 +187,17 @@ impl<'a> Dests<'a, '_> {
                         }
                     }
                 }
-                if let Some(found) = self.lookup_in_tree(&kid, key, depth + 1) {
+                if let Some(found) = self.lookup_in_tree(&kid, key, depth + 1, visited) {
                     return Some(found);
                 }
             }
         }
         None
+    }
+
+    fn step(&self) -> Option<()> {
+        self.tree_steps.set(self.tree_steps.get().checked_sub(1)?);
+        Some(())
     }
 
     fn deref(&self, object: MaybeRef<Object<'a>>) -> Option<Object<'a>> {

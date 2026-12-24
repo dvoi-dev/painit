@@ -202,9 +202,12 @@ fn render_rejects_bad_inputs() {
 }
 
 #[test]
-fn render_scales_down_to_the_maximum_side() {
+fn render_scales_down_to_the_pixel_budget() {
     let bitmap = open("pages.pdf").render(0, 100.0).unwrap();
-    assert_eq!(bitmap.height, painit_rich::pdf::MAX_BITMAP_SIDE);
+    let pixels = bitmap.width * bitmap.height;
+    assert!(pixels <= painit_rich::pdf::MAX_BITMAP_PIXELS);
+    assert!(pixels > painit_rich::pdf::MAX_BITMAP_PIXELS / 100 * 99);
+    assert!(bitmap.height <= painit_rich::pdf::MAX_BITMAP_SIDE);
     assert!(bitmap.width < bitmap.height);
     assert_eq!(
         bitmap.rgba.len(),
@@ -358,4 +361,13 @@ fn render_timings() {
         bitmap.height,
         started.elapsed()
     );
+}
+
+/// A name tree that lists itself twice costs 2^33 visits without a visited set.
+#[test]
+fn a_cyclic_name_tree_does_not_stall_the_outline() {
+    let outline = open("cyclic-names.pdf").outline();
+    assert_eq!(outline.len(), 1);
+    assert_eq!(outline[0].title, "Loop");
+    assert_eq!(outline[0].page, None);
 }

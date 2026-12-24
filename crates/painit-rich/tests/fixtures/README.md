@@ -13,6 +13,9 @@ Generated once and committed; the tests read them as bytes.
 
 Regenerate with the commands above from this directory.
 
+`cyclic-names.pdf` (0.6 KB) is written by hand: one outline item with a named
+destination, in a `/Names` tree node whose `/Kids` list that node twice.
+
 The `probe-*` files are the fixtures of `tools/obsidian-probe/pdf-selection.mjs`
 (2026-11-15), copied out of the probe's vault so the tests read the very bytes Obsidian was
 observed on: `probe-doc.pdf` is that script's typst document (typst 0.14.2, tagged, so its
