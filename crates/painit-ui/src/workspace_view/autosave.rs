@@ -57,6 +57,11 @@ impl WorkspaceView {
         if self.conflict.is_some() {
             return false;
         }
+        // Committing text the input method is still composing would duplicate
+        // it, so the timer waits for the next interval.
+        if trigger == SaveTrigger::Autosave && self.editor.read(cx).is_composing() {
+            return false;
+        }
         self.cancel_autosave();
         if self.loaded_note.is_some() {
             self.editor.update(cx, TextArea::commit_preedit);

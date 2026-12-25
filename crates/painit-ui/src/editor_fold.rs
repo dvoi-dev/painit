@@ -7,6 +7,7 @@
 //! item folds through the lines indented under it. Folds live only in memory
 //! for now; persisting them alongside the tab is a separate step.
 
+use crate::editor_preview::{LineContext, LineKind, line_contexts};
 use painit_core::settings::AppConfig;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -76,23 +77,40 @@ impl FoldOptions {
 /// Every foldable line in `text`, in line order.
 #[must_use]
 pub fn foldables(text: &str, options: FoldOptions) -> Vec<Foldable> {
+    foldables_in(text, &line_contexts(text), options)
+}
+
+/// [`foldables`] for a caller that has already classified the lines.
+pub(crate) fn foldables_in(
+    text: &str,
+    contexts: &[LineContext],
+    options: FoldOptions,
+) -> Vec<Foldable> {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out = Vec::new();
     if options.headings {
-        headings(&lines, &mut out);
+        headings(&lines, contexts, &mut out);
     }
     if options.lists {
-        lists(&lines, &mut out);
+        lists(&lines, contexts, &mut out);
     }
     out.sort_by_key(|foldable| (foldable.line, foldable.kind));
     out.dedup_by_key(|foldable| foldable.line);
     out
 }
 
-fn headings(lines: &[&str], out: &mut Vec<Foldable>) {
+/// Whether a line is Markdown, not code, math, or a YAML property.
+fn markdown(contexts: &[LineContext], line: usize) -> bool {
+    contexts
+        .get(line)
+        .is_none_or(|context| context.kind == LineKind::Text)
+}
+
+fn headings(lines: &[&str], contexts: &[LineContext], out: &mut Vec<Foldable>) {
     let found: Vec<(usize, u8)> = lines
         .iter()
         .enumerate()
+        .filter(|(line, _)| markdown(contexts, *line))
         .filter_map(|(line, text)| heading_level(text).map(|level| (line, level)))
         .collect();
     let last = lines.len().saturating_sub(1);
@@ -114,9 +132,9 @@ fn headings(lines: &[&str], out: &mut Vec<Foldable>) {
     }
 }
 
-fn lists(lines: &[&str], out: &mut Vec<Foldable>) {
+fn lists(lines: &[&str], contexts: &[LineContext], out: &mut Vec<Foldable>) {
     for (line, text) in lines.iter().enumerate() {
-        if !list_item(text) {
+        if !markdown(contexts, line) || !list_item(text) {
             continue;
         }
         let indent = indent_width(text);
@@ -125,7 +143,18 @@ fn lists(lines: &[&str], out: &mut Vec<Foldable>) {
             if next.trim().is_empty() {
                 continue;
             }
-            if indent_width(next) > indent {
+            // A block indented under the item folds whole, however its own
+            // lines are indented.
+            let in_nested_block = contexts
+                .get(offset)
+                .and_then(|context| context.block)
+                .is_some_and(|(from, _)| {
+                    from > line
+                        && lines
+                            .get(from)
+                            .is_some_and(|open| indent_width(open) > indent)
+                });
+            if in_nested_block || indent_width(next) > indent {
                 end = offset;
             } else {
                 break;
@@ -459,5 +488,25 @@ mod tests {
         folds.reconcile(&after);
         assert!(folds.is_folded(&after, 1));
         assert_eq!(folds.hidden_lines(&after, 4), BTreeSet::from([2, 3]));
+    }
+
+    #[test]
+    fn code_and_properties_neither_start_nor_end_a_fold() {
+        let text = "---\ntags:\n  - a\n---\n## Setup\n```bash\n# install\n- x\n  y\n```\ntext\n## Next\nend";
+        let folds: Vec<(usize, usize)> = foldables(text, FoldOptions::default())
+            .into_iter()
+            .map(|foldable| (foldable.line, foldable.end))
+            .collect();
+        assert_eq!(folds, [(4, 10), (11, 12)]);
+    }
+
+    #[test]
+    fn a_list_item_folds_the_whole_code_block_under_it() {
+        let text = "- item\n  ```\ncode\n  ```\n- next";
+        let folds: Vec<(usize, usize)> = foldables(text, FoldOptions::default())
+            .into_iter()
+            .map(|foldable| (foldable.line, foldable.end))
+            .collect();
+        assert_eq!(folds, [(0, 3)]);
     }
 }

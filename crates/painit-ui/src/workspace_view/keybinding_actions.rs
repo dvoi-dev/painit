@@ -339,7 +339,10 @@ impl WorkspaceView {
             self.slash_popover.clear();
             self.suggest_popover.clear();
             cx.notify();
+            return;
         }
+        // Nothing to close: Escape belongs to the focused editor.
+        cx.propagate();
     }
 
     pub(super) fn conflict_reload_action(

@@ -138,10 +138,11 @@ fn a_widget_collapses_its_lines_to_one_row() {
         &[],
         px(24.0),
         &|_| px(24.0),
-        px(600.0),
-        16.0,
-        &theme,
-        None,
+        &|widget| {
+            widgets.get(widget).map_or(px(24.0), |widget| {
+                widget.height(px(600.0), 16.0, px(24.0), &theme, None)
+            })
+        },
     );
     assert_eq!(rows.rows.len(), 3);
     let lines: Vec<usize> = rows.rows.iter().map(|row| row.line).collect();
@@ -160,10 +161,7 @@ fn a_folded_block_is_not_a_widget() {
         &[0, 1, 2, 3],
         px(24.0),
         &|_| px(24.0),
-        px(600.0),
-        16.0,
-        &Theme::default(),
-        None,
+        &|_| px(24.0),
     );
     assert_eq!(rows.rows, Vec::new());
 }
@@ -183,10 +181,7 @@ fn text_rows_keep_their_own_heights() {
         &[],
         px(24.0),
         &|line| if line == 1 { px(60.0) } else { px(24.0) },
-        px(600.0),
-        16.0,
-        &Theme::default(),
-        None,
+        &|_| px(24.0),
     );
     let tops: Vec<Pixels> = rows.rows.iter().map(|row| row.top).collect();
     assert_eq!(tops, vec![px(0.0), px(24.0), px(84.0)]);
@@ -202,10 +197,7 @@ fn a_line_is_covered_by_its_own_row_or_the_widget_over_it() {
         &[],
         px(24.0),
         &|_| px(24.0),
-        px(600.0),
-        16.0,
-        &Theme::default(),
-        None,
+        &|_| px(24.0),
     );
     let covering: Vec<Option<usize>> = (0..6).map(|line| rows.row_covering(line)).collect();
     assert_eq!(
@@ -244,4 +236,15 @@ fn a_table_widget_is_tall_enough_for_all_its_rows_and_its_bottom_border() {
         f32::from(height) >= expected - 0.01,
         "{height:?} < {expected}"
     );
+}
+
+#[test]
+fn a_shorter_fence_inside_a_longer_one_does_not_close_it() {
+    let source = "````markdown\n```mermaid\nflowchart LR\n```\n````\n\n![[image.png]]";
+    let widgets = detect(source, 99);
+    let found: Vec<(WidgetKind, usize)> = widgets
+        .iter()
+        .map(|widget| (widget.kind, widget.start))
+        .collect();
+    assert_eq!(found, [(WidgetKind::Media, 6)]);
 }

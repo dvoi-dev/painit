@@ -613,7 +613,7 @@ fn mark_code_block(
 }
 
 /// The marker, run length, and info string of a code fence.
-fn fence_open(line: &str) -> Option<(char, usize, &str)> {
+pub(crate) fn fence_open(line: &str) -> Option<(char, usize, &str)> {
     let marker = line
         .chars()
         .next()
@@ -627,7 +627,7 @@ fn fence_open(line: &str) -> Option<(char, usize, &str)> {
 }
 
 /// The closing line of the fence opened at `start`, or the last line.
-fn fence_end(lines: &[&str], start: usize, marker: char, run: usize) -> usize {
+pub(crate) fn fence_end(lines: &[&str], start: usize, marker: char, run: usize) -> usize {
     lines[start + 1..]
         .iter()
         .position(|line| {

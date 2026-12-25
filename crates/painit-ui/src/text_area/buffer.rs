@@ -13,24 +13,46 @@ pub(super) struct PreeditBaseline {
 #[derive(Debug)]
 pub(super) struct LineSlotCache<T> {
     pub(super) slots: Vec<Option<T>>,
+    /// Row heights already worked out, so an edit only measures what it
+    /// touched.
+    pub(super) heights: Vec<Option<HeightMemo>>,
+    /// Counts drops of cached lines, by an edit or a style change.
+    pub(super) epoch: u64,
+}
+
+/// The height of a line with this key at this wrap width.
+#[derive(Debug, Clone)]
+pub(super) struct HeightMemo {
+    pub(super) key: LineKey,
+    pub(super) wrap: Option<Pixels>,
+    pub(super) height: Pixels,
 }
 
 impl<T> LineSlotCache<T> {
     pub(super) fn with_lines(line_count: usize) -> Self {
         let mut slots = Vec::with_capacity(line_count);
         slots.resize_with(line_count, || None);
-        Self { slots }
+        Self {
+            slots,
+            heights: vec![None; line_count],
+            epoch: 0,
+        }
     }
 
     pub(super) fn reset(&mut self, line_count: usize) {
         self.slots.clear();
         self.slots.resize_with(line_count, || None);
+        self.heights.clear();
+        self.heights.resize(line_count, None);
+        self.epoch = self.epoch.wrapping_add(1);
     }
 
     pub(super) fn invalidate_all(&mut self) {
         for slot in &mut self.slots {
             *slot = None;
         }
+        self.heights.fill(None);
+        self.epoch = self.epoch.wrapping_add(1);
     }
 
     pub(super) fn get(&self, line_index: usize) -> Option<&T> {
@@ -70,7 +92,12 @@ impl<T> LineSlotCache<T> {
             start_line..splice_end,
             std::iter::repeat_with(|| None).take(new_span),
         );
-        if self.slots.len() != new_line_count {
+        self.heights.splice(
+            start_line..splice_end.min(self.heights.len()),
+            std::iter::repeat_n(None, new_span),
+        );
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.slots.len() != new_line_count || self.heights.len() != new_line_count {
             self.reset(new_line_count);
         }
     }
@@ -90,6 +117,9 @@ pub(super) struct TextBuffer<L = Rc<EditorLine>> {
     pub(super) core: painit_core::text::TextBuffer,
     pub(super) shaped_cache: LineSlotCache<L>,
     pub(super) mode: InputMode,
+    /// Whether text typed into a table cell has its pipes escaped, as the
+    /// Live Preview grid needs.
+    pub(super) escape_table_cells: bool,
     pub(super) pairing: Pairing,
     pub(super) marked_range: Option<Range<usize>>,
     pub(super) preedit: Option<PreeditBaseline>,
@@ -103,6 +133,7 @@ impl<L> TextBuffer<L> {
             core: painit_core::text::TextBuffer::new(),
             shaped_cache: LineSlotCache::with_lines(1),
             mode,
+            escape_table_cells: mode == InputMode::MultiLine,
             pairing: Pairing::disabled(),
             marked_range: None,
             preedit: None,
@@ -170,6 +201,12 @@ impl<L> TextBuffer<L> {
     pub(super) fn line_column(&self, offset: usize) -> (usize, usize) {
         let cursor = self.core.cursor_at(offset);
         (cursor.line, cursor.col)
+    }
+
+    /// Whether typed or pasted text must be rewritten to stay in the table
+    /// cell under the caret.
+    pub(super) fn types_into_table_cell(&self) -> bool {
+        self.escape_table_cells && painit_core::text::table::in_cell(self.content(), self.cursor())
     }
 
     pub(super) fn floor_boundary(&self, offset: usize) -> usize {
@@ -491,16 +528,17 @@ impl<L> TextBuffer<L> {
         self.reveal = RevealRequest::EnsureCaretVisible;
     }
 
-    /// Loads another version of the text without an undo step. The caret keeps
-    /// its place.
+    /// Takes another version of the text as one undo step on top of the
+    /// history. The caret keeps its place.
     pub(super) fn sync_content(&mut self, content: &str) {
-        let _preedit = self.finalize_preedit();
-        let normalized = normalize_for_mode(self.mode, content).into_owned();
-        let _changed = self.core.update_lines(&normalized, None);
-        let (anchor, head) = (self.core.anchor, self.core.head);
-        self.load_content(&normalized);
-        self.core.anchor = anchor;
-        self.core.head = head;
+        let _changed = self.update_lines(content, None);
+    }
+
+    /// Whether `content` is the text the open composition started from.
+    pub(super) fn composes_over(&self, content: &str) -> bool {
+        self.preedit
+            .as_ref()
+            .is_some_and(|baseline| baseline.content == normalize_for_mode(self.mode, content))
     }
 
     /// Turns the content into `text`, changing only the lines that differ and
@@ -586,9 +624,8 @@ impl<L> TextBuffer<L> {
     ) -> EditOutcome {
         if range_utf16.is_none()
             && self.preedit.is_none()
-            && self.mode == InputMode::MultiLine
             && (new_text.contains('|') || new_text.contains('\n') || new_text.contains('\r'))
-            && self.core.in_table()
+            && self.types_into_table_cell()
         {
             let escaped = painit_core::text::table::cell_text(new_text);
             if self.core.extra.is_empty() {

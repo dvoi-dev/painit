@@ -130,6 +130,8 @@ pub(crate) use hotkeys::core_command_action_for;
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]
+mod editor_key_tests;
+#[cfg(test)]
 mod git_tests;
 #[cfg(test)]
 mod render_tests;
@@ -1116,7 +1118,8 @@ impl WorkspaceView {
                 TextAreaEvent::LinkActivated { .. }
                 | TextAreaEvent::ContextMenuRequested { .. }
                 | TextAreaEvent::PasteImage { .. }
-                | TextAreaEvent::PasteFiles { .. } => {}
+                | TextAreaEvent::PasteFiles { .. }
+                | TextAreaEvent::PasteDropped => {}
             },
         ));
         subscriptions.push(cx.subscribe(

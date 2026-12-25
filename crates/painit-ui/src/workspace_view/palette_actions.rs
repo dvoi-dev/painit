@@ -30,7 +30,8 @@ impl WorkspaceView {
             TextAreaEvent::LinkActivated { .. }
             | TextAreaEvent::ContextMenuRequested { .. }
             | TextAreaEvent::PasteImage { .. }
-            | TextAreaEvent::PasteFiles { .. } => {}
+            | TextAreaEvent::PasteFiles { .. }
+            | TextAreaEvent::PasteDropped => {}
         }
     }
 

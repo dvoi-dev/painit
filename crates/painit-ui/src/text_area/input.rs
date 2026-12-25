@@ -184,6 +184,17 @@ pub(super) fn vim_key(event: &gpui::KeyDownEvent) -> Option<painit_core::text::K
         "end" => Key::End,
         "space" => Key::Char(' '),
         key => {
+            // GPUI names the key in lower case; the typed character has the
+            // case and the shifted symbol.
+            let typed = event.keystroke.key_char.as_deref().and_then(|text| {
+                let mut chars = text.chars();
+                chars
+                    .next()
+                    .filter(|ch| !ch.is_control() && chars.next().is_none())
+            });
+            if let Some(typed) = typed.filter(|_| !modifiers.control) {
+                return Some(Key::Char(typed));
+            }
             let mut chars = key.chars();
             let ch = chars.next()?;
             if chars.next().is_some() {
@@ -191,6 +202,8 @@ pub(super) fn vim_key(event: &gpui::KeyDownEvent) -> Option<painit_core::text::K
             }
             if modifiers.control {
                 Key::Ctrl(ch.to_ascii_lowercase())
+            } else if modifiers.shift {
+                Key::Char(ch.to_uppercase().next().unwrap_or(ch))
             } else {
                 Key::Char(ch)
             }

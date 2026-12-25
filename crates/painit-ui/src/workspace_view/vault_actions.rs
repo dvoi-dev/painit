@@ -983,6 +983,10 @@ impl WorkspaceView {
     }
 
     pub(super) fn on_editor_event(&mut self, event: &TextAreaEvent, cx: &mut Context<Self>) {
+        if matches!(event, TextAreaEvent::PasteDropped) {
+            crate::text_area::PASTE_DROPPED_STATUS.clone_into(&mut self.status);
+            cx.notify();
+        }
         if let TextAreaEvent::PasteImage { extension, bytes } = event {
             self.on_pasted_image(extension, bytes, cx);
             return;

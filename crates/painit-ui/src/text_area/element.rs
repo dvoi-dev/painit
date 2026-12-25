@@ -5,7 +5,9 @@ impl Render for TextArea {
         let width = self
             .last_bounds
             .map_or(px(800.0), |bounds| content_width(bounds, self.chrome));
+        self.open_fold_over_caret();
         self.rebuild_rows(width, window);
+        self.rendered_width = Some(width);
         let single_line = self.buffer.mode == InputMode::SingleLine;
         let mut root = div()
             .id(self.key_context)
@@ -81,14 +83,8 @@ impl Render for TextArea {
         } else {
             px(0.0)
         };
-        for (index, widget) in self.widgets.iter().enumerate() {
-            let Some(row) = self
-                .rows
-                .rows
-                .iter()
-                .find(|row| row.widget == Some(index))
-                .copied()
-            else {
+        for row in self.rows.rows.iter().copied() {
+            let Some(widget) = row.widget.and_then(|index| self.widgets.get(index)) else {
                 continue;
             };
             let dimmed = self.focus_mode && !self.active_paragraph.contains(&widget.start);
@@ -381,36 +377,44 @@ impl Element for TextAreaElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        self.input
-            .update(cx, |input, _cx| input.open_fold_over_caret());
         let width = content_width(bounds, self.input.read(cx).chrome);
-        let previous_height = self.input.read(cx).rows.height;
-        self.input
-            .update(cx, |input, _cx| input.rebuild_rows(width, window));
-        let height = self.input.read(cx).rows.height;
-        if (height - previous_height).abs() > px(0.5) || !self.input.read(cx).layout_settled {
-            // The element was laid out with the previous frame's heights; ask
-            // for one more frame at the settled height.
+        // `render` already laid this frame out unless the width moved.
+        if self
+            .input
+            .update(cx, |input, _cx| input.rendered_width.take())
+            != Some(width)
+        {
+            let previous_height = self.input.read(cx).rows.height;
+            self.input
+                .update(cx, |input, _cx| input.rebuild_rows(width, window));
+            if (self.input.read(cx).rows.height - previous_height).abs() > px(0.5) {
+                // The element was laid out with the previous width's heights;
+                // ask for one more frame at the settled height.
+                window.request_animation_frame();
+            }
+        }
+        if !self.input.read(cx).layout_settled {
             window.request_animation_frame();
         }
-        let (rows, visible, lines) = self.input.update(cx, |input, _cx| {
-            let rows = input.rows.clone();
-            let visible = visible_row_range(bounds, &rows, window);
-            let revealed = input.revealed_selection(window);
-            let folded = input.folds.folded_lines(&input.foldables);
-            let lines: Vec<Option<Rc<EditorLine>>> = rows
+        let (visible, rows, lines) = self.input.update(cx, |input, _cx| {
+            let visible = visible_row_range(bounds, &input.rows, window);
+            let rows = input
+                .rows
                 .rows
                 .get(visible.clone())
                 .unwrap_or_default()
+                .to_vec();
+            let revealed = input.revealed_selection(window);
+            let lines: Vec<Option<Rc<EditorLine>>> = rows
                 .iter()
                 .map(|row| {
                     row.widget.is_none().then(|| {
-                        let key = input.line_key(row.line, revealed.as_ref(), &folded);
+                        let key = input.line_key(row.line, revealed.as_ref());
                         input.shaped_line(row.line, key, width, window)
                     })
                 })
                 .collect();
-            (rows, visible, lines)
+            (visible, rows, lines)
         });
         let input = self.input.read(cx);
         let font = input.font.clone();
@@ -426,10 +430,7 @@ impl Element for TextAreaElement {
                 underline: None,
                 strikethrough: None,
             };
-            for row_index in visible.clone() {
-                let Some(row) = rows.rows.get(row_index) else {
-                    continue;
-                };
+            for row in &rows {
                 let number = format!("{}", row.line.saturating_add(1));
                 let mut run = run.clone();
                 run.len = number.len();
@@ -465,7 +466,7 @@ impl Element for TextAreaElement {
         };
 
         let view = LineView {
-            rows: rows.rows.get(visible.clone()).unwrap_or_default(),
+            rows: &rows,
             lines: &lines,
             bounds,
         };
@@ -480,7 +481,7 @@ impl Element for TextAreaElement {
         }
 
         TextAreaPrepaint {
-            rows: rows.rows.get(visible.clone()).unwrap_or_default().to_vec(),
+            rows,
             lines,
             placeholder_line,
             gutter_lines,

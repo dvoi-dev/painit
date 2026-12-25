@@ -1,0 +1,397 @@
+//! Lays the editor's rows out, redoing only what changed since the last frame.
+//!
+//! Blocks are scanned once per text revision, a line is measured again only
+//! when its text or the selection around it changed, and the rows are placed
+//! again only when a height or the set of widgets did.
+
+use std::ops::Range;
+
+use super::buffer::{HeightMemo, MAX_MEASURED_LINES};
+use super::{InputMode, Pixels, TextArea, Window, editor_widgets, px};
+use crate::editor_line::{LineMetrics, RowGuess};
+use crate::editor_widgets::{Widget, WidgetKind};
+
+/// Everything that, when it differs, makes every height stale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LayoutKey {
+    revision: u64,
+    epoch: u64,
+    width: Pixels,
+    font_size: Pixels,
+    line_height: Pixels,
+    live_preview: bool,
+}
+
+/// What the current rows were built from.
+#[derive(Debug, Default)]
+pub(super) struct LayoutCache {
+    /// Every block of the text at `blocks_revision`.
+    blocks: Vec<Widget>,
+    blocks_revision: Option<u64>,
+    /// The revision the widgets were taken from, and the block left out
+    /// because the caret is in it.
+    shown: Option<(u64, Option<usize>)>,
+    widget_heights: Vec<Option<Pixels>>,
+    heights: Vec<Pixels>,
+    key: Option<LayoutKey>,
+    /// The selection the heights reveal markers for, and its lines.
+    revealed: Option<Range<usize>>,
+    revealed_lines: Option<Range<usize>>,
+    paragraph: Option<(u64, usize)>,
+    padding: Pixels,
+    #[cfg(test)]
+    pub(super) work: LayoutWork,
+}
+
+/// How much work layout has done, for tests.
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LayoutWork {
+    pub(super) block_scans: usize,
+    pub(super) lines_measured: usize,
+    pub(super) row_placements: usize,
+}
+
+impl LayoutCache {
+    /// Forces the next layout to measure and place everything.
+    pub(super) const fn invalidate(&mut self) {
+        self.key = None;
+    }
+}
+
+impl TextArea {
+    /// Brings the widgets and rows up to date for `width`.
+    pub(super) fn rebuild_rows(&mut self, width: Pixels, window: &Window) {
+        let revision = self.buffer.core.revision();
+        if self.focus_mode {
+            let active_line = self.buffer.line_column(self.buffer.cursor()).0;
+            if self.layout.paragraph != Some((revision, active_line)) {
+                self.active_paragraph =
+                    painit_core::text::paragraph_lines(self.buffer.content(), active_line);
+                self.layout.paragraph = Some((revision, active_line));
+            }
+        }
+        let revealed = self.revealed_selection(window);
+        let widgets_changed = self.update_widgets(revision, revealed.is_some(), window);
+
+        let key = LayoutKey {
+            revision,
+            epoch: self.buffer.shaped_cache.epoch,
+            width,
+            font_size: self.font_size,
+            line_height: self.line_height,
+            live_preview: self.live_preview,
+        };
+        let count = self.buffer.line_count();
+        let full = !self.layout_settled
+            || self.layout.key != Some(key)
+            || self.layout.heights.len() != count
+            || self.rows.rows.is_empty();
+        // A block showing its source has lines to measure far from the caret.
+        let shown_source = self
+            .layout
+            .shown
+            .and_then(|(_, hidden)| self.layout.blocks.get(hidden?))
+            .map(|block| (block.start, block.end));
+        let revealed_lines = revealed.as_ref().map(|selection| {
+            let first = self.buffer.line_column(selection.start).0;
+            let last = self.buffer.line_column(selection.end).0;
+            let block = |line: usize| self.contexts.get(line).and_then(|context| context.block);
+            let first = block(first).map_or(first, |(start, _)| start.min(first));
+            let last = block(last).map_or(last, |(_, end)| end.max(last));
+            let (first, last) = shown_source.map_or((first, last), |(start, end)| {
+                (start.min(first), end.max(last))
+            });
+            first..last.saturating_add(1)
+        });
+
+        let mut dirty = Vec::new();
+        if full {
+            self.layout.key = Some(key);
+            self.layout.heights.clear();
+            self.layout.heights.resize(count, self.line_height);
+            self.layout.widget_heights.fill(None);
+            dirty.clone_from(&self.visible_lines);
+        } else if widgets_changed || self.layout.revealed != revealed {
+            let old = self.layout.revealed_lines.clone();
+            for lines in old.into_iter().chain(revealed_lines.clone()) {
+                dirty.extend(lines);
+            }
+            dirty.sort_unstable();
+            dirty.dedup();
+            dirty.retain(|line| self.visible_lines.binary_search(line).is_ok());
+        }
+        self.layout.revealed.clone_from(&revealed);
+        self.layout.revealed_lines = revealed_lines;
+
+        let mut budget = MAX_MEASURED_LINES;
+        let mut changed = self.measure_lines(&dirty, width, revealed.as_ref(), &mut budget, window);
+        changed |= self.measure_widgets(width);
+        self.layout_settled = budget > 0;
+
+        let padding = if self.typewriter {
+            let viewport = self.scroll_handle.bounds().size.height;
+            let viewport = if viewport > px(0.0) {
+                viewport
+            } else {
+                window.viewport_size().height
+            };
+            (viewport * 0.5).max(self.line_height)
+        } else {
+            px(0.0)
+        };
+        if !(full || changed || widgets_changed || self.layout.padding != padding) {
+            return;
+        }
+        self.layout.padding = padding;
+        #[cfg(test)]
+        {
+            self.layout.work.row_placements += 1;
+        }
+        let heights = &self.layout.heights;
+        let widget_heights = &self.layout.widget_heights;
+        let line_height = self.line_height;
+        self.rows = editor_widgets::layout(
+            &self.visible_lines,
+            &self.widgets,
+            &[],
+            line_height,
+            &|line| heights.get(line).copied().unwrap_or(line_height),
+            &|widget| {
+                widget_heights
+                    .get(widget)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(line_height)
+            },
+        );
+        if padding > px(0.0) {
+            for row in &mut self.rows.rows {
+                row.top += padding;
+            }
+            self.rows.height += padding * 2.0;
+        }
+    }
+
+    /// Picks the blocks drawn as widgets and places the table caret. Returns
+    /// whether the set of widgets changed.
+    fn update_widgets(&mut self, revision: u64, revealed: bool, window: &Window) -> bool {
+        if !self.live_preview {
+            let changed = self.layout.shown.take().is_some() || !self.widgets.is_empty();
+            self.widgets.clear();
+            self.layout.widget_heights.clear();
+            return changed;
+        }
+        if self.layout.blocks_revision != Some(revision) {
+            #[cfg(test)]
+            {
+                self.layout.work.block_scans += 1;
+            }
+            self.layout.blocks = editor_widgets::detect(self.buffer.content(), usize::MAX);
+            self.layout.blocks_revision = Some(revision);
+            self.layout.shown = None;
+        }
+        let active_line = if revealed {
+            self.buffer.line_column(self.buffer.cursor()).0
+        } else {
+            usize::MAX
+        };
+        // Other blocks show their source under the caret. A table stays a
+        // grid, except while its delimiter row is being typed.
+        let hidden = self.layout.blocks.iter().position(|block| {
+            (block.start..=block.end).contains(&active_line)
+                && (block.kind != WidgetKind::Table || active_line == block.start + 1)
+        });
+        // The last frame's table caret changed that table's height.
+        for (widget, height) in self.widgets.iter_mut().zip(&mut self.layout.widget_heights) {
+            if widget.editing.take().is_some() {
+                *height = None;
+            }
+        }
+        let changed = match self.layout.shown {
+            Some((_, previous)) if previous == hidden => false,
+            Some((_, previous)) => {
+                if let Some(index) = previous
+                    && let Some(block) = self.layout.blocks.get(index)
+                {
+                    self.widgets.insert(index, block.clone());
+                    self.layout.widget_heights.insert(index, None);
+                }
+                if let Some(index) = hidden {
+                    self.widgets.remove(index);
+                    self.layout.widget_heights.remove(index);
+                }
+                true
+            }
+            None => {
+                self.widgets = self
+                    .layout
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| Some(*index) != hidden)
+                    .map(|(_, block)| block.clone())
+                    .collect();
+                self.layout.widget_heights = vec![None; self.widgets.len()];
+                true
+            }
+        };
+        self.layout.shown = Some((revision, hidden));
+        if revealed {
+            self.place_table_caret(window);
+        }
+        changed
+    }
+
+    /// Gives the table holding the caret its editing state.
+    fn place_table_caret(&mut self, window: &Window) {
+        let cursor = self.buffer.cursor();
+        let cursor_line = self.buffer.line_column(cursor).0;
+        let Some((index, widget)) = self.widgets.iter_mut().enumerate().find(|(_, widget)| {
+            widget.kind == WidgetKind::Table && (widget.start..=widget.end).contains(&cursor_line)
+        }) else {
+            return;
+        };
+        let start = self.buffer.line_start_for(widget.start);
+        let end = start
+            .saturating_add(widget.source.len())
+            .min(self.buffer.content().len());
+        let mut relative = cursor.saturating_sub(start).min(widget.source.len());
+        if let Some(at) = painit_core::text::table::table_at(&widget.source, relative)
+            && let Some(cell) = painit_core::text::table::cell_bounds(&at, at.row, at.col)
+            && (relative < cell.start || relative > cell.end)
+        {
+            relative = if relative <= cell.start {
+                cell.start
+            } else {
+                cell.end
+            };
+            // Moving the end of a selection would change what the next edit
+            // replaces.
+            if self.buffer.selection_range().is_empty() {
+                let global = start.saturating_add(relative);
+                self.buffer.set_cursor_offset(global);
+                self.buffer.set_anchor_offset(global);
+            }
+        }
+        let selection = self.buffer.selection_range();
+        let relative_selection = if selection.is_empty() {
+            None
+        } else {
+            let from = selection.start.max(start).saturating_sub(start);
+            let to = selection.end.min(end).saturating_sub(start);
+            (from < to).then_some(from..to)
+        };
+        widget.editing = Some(editor_widgets::TableCaret {
+            cursor: relative,
+            selection: relative_selection,
+            focused: self.focus_handle.is_focused(window),
+        });
+        if let Some(height) = self.layout.widget_heights.get_mut(index) {
+            *height = None;
+        }
+    }
+
+    /// Updates the heights of the `lines` no widget covers, and returns
+    /// whether any of them moved.
+    fn measure_lines(
+        &mut self,
+        lines: &[usize],
+        width: Pixels,
+        revealed: Option<&Range<usize>>,
+        budget: &mut usize,
+        window: &Window,
+    ) -> bool {
+        let base = self.base_metrics();
+        let wrap = (self.buffer.mode == InputMode::MultiLine).then_some(width);
+        let mut changed = false;
+        let mut widget = 0;
+        for &line in lines {
+            while self
+                .widgets
+                .get(widget)
+                .is_some_and(|block| block.end < line)
+            {
+                widget += 1;
+            }
+            if self
+                .widgets
+                .get(widget)
+                .is_some_and(|block| block.start <= line)
+            {
+                continue;
+            }
+            let key = self.line_key(line, revealed);
+            let cache = &self.buffer.shaped_cache;
+            let known = cache
+                .get(line)
+                .filter(|cached| cached.matches(&key, wrap))
+                .map(|cached| cached.height())
+                .or_else(|| {
+                    cache
+                        .heights
+                        .get(line)
+                        .and_then(Option::as_ref)
+                        .filter(|memo| memo.wrap == wrap && memo.key == key)
+                        .map(|memo| memo.height)
+                });
+            let height = known.unwrap_or_else(|| {
+                #[cfg(test)]
+                {
+                    self.layout.work.lines_measured += 1;
+                }
+                let source = self.buffer.line_str(line);
+                let metrics = LineMetrics::of(source, &key, base);
+                let guess = wrap.map_or(RowGuess::Exact(1), |width| metrics.guess(source, width));
+                let (height, exact) = match guess {
+                    RowGuess::Exact(rows) => (metrics.height(rows), true),
+                    RowGuess::Estimate(rows) if *budget == 0 => (metrics.height(rows), false),
+                    RowGuess::Estimate(_) => {
+                        *budget = budget.saturating_sub(1);
+                        (
+                            self.shaped_line(line, key.clone(), width, window).height(),
+                            true,
+                        )
+                    }
+                };
+                if exact && let Some(slot) = self.buffer.shaped_cache.heights.get_mut(line) {
+                    *slot = Some(HeightMemo { key, wrap, height });
+                }
+                height
+            });
+            if let Some(slot) = self.layout.heights.get_mut(line)
+                && *slot != height
+            {
+                *slot = height;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Works out the widget heights that are not known, and returns whether
+    /// any changed. Embeds and diagrams load in the background, so theirs are
+    /// asked for every frame.
+    fn measure_widgets(&mut self, width: Pixels) -> bool {
+        let width = width.max(px(1.0));
+        let mut changed = false;
+        for (widget, slot) in self.widgets.iter().zip(&mut self.layout.widget_heights) {
+            let loads = matches!(widget.kind, WidgetKind::Media | WidgetKind::Mermaid);
+            if (slot.is_some() && !loads)
+                || self.visible_lines.binary_search(&widget.start).is_err()
+            {
+                continue;
+            }
+            let height = widget.height(
+                width,
+                f32::from(self.font_size),
+                self.line_height,
+                &self.theme,
+                self.embed_source.as_deref(),
+            );
+            changed |= *slot != Some(height);
+            *slot = Some(height);
+        }
+        changed
+    }
+}

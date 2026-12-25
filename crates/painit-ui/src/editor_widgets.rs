@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui::{AnyElement, IntoElement, ParentElement, Pixels, Styled, div, px};
 
+use crate::editor_preview::{fence_end, fence_open};
 use crate::media::{self, MediaKind};
 use crate::preview::{self, EmbedResolver, LinkHandler, ParsedMarkdown};
 use crate::theme::{FONT_TEXT, LINE_HEIGHT_NORMAL, Theme};
@@ -214,8 +215,8 @@ pub(crate) fn detect(content: &str, active_line: usize) -> Vec<Widget> {
     let mut index = 0;
     while index < lines.len() {
         let trimmed = lines.get(index).copied().unwrap_or_default().trim();
-        if let Some((marker, info)) = fence(trimmed) {
-            let end = closing_fence(&lines, index, marker);
+        if let Some((marker, run, info)) = fence_open(trimmed) {
+            let end = fence_end(&lines, index, marker, run);
             let language = info
                 .split_whitespace()
                 .next()
@@ -282,31 +283,6 @@ fn block_start(lines: &[&str], index: usize) -> Option<(WidgetKind, usize, Strin
         return Some((WidgetKind::Media, index, trimmed.to_owned()));
     }
     None
-}
-
-fn fence(line: &str) -> Option<(u8, &str)> {
-    let marker = *line.as_bytes().first()?;
-    if marker != b'`' && marker != b'~' {
-        return None;
-    }
-    let len = line.bytes().take_while(|byte| *byte == marker).count();
-    if len < 3 {
-        return None;
-    }
-    Some((marker, line.get(len..).unwrap_or_default().trim()))
-}
-
-fn closing_fence(lines: &[&str], start: usize, marker: u8) -> usize {
-    let mut index = start.saturating_add(1);
-    while let Some(line) = lines.get(index) {
-        let trimmed = line.trim();
-        let len = trimmed.bytes().take_while(|byte| *byte == marker).count();
-        if len >= 3 && trimmed.get(len..).unwrap_or_default().trim().is_empty() {
-            return index;
-        }
-        index = index.saturating_add(1);
-    }
-    lines.len().saturating_sub(1)
 }
 
 fn display_math(
@@ -534,10 +510,6 @@ impl Widget {
 }
 
 /// Lays `visible` source lines out, collapsing each widget to one row.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Layout needs the visible lines, widgets, folds, metrics, width and theme together"
-)]
 #[must_use]
 pub(crate) fn layout(
     visible: &[usize],
@@ -545,10 +517,7 @@ pub(crate) fn layout(
     folded: &[usize],
     line_height: Pixels,
     text_height: &dyn Fn(usize) -> Pixels,
-    width: Pixels,
-    font_size: f32,
-    theme: &Theme,
-    embed: Option<&dyn EmbedResolver>,
+    widget_height: &dyn Fn(usize) -> Pixels,
 ) -> Rows {
     let starts: HashMap<usize, usize> = widgets
         .iter()
@@ -567,9 +536,7 @@ pub(crate) fn layout(
                     || (widget.start..=widget.end).any(|line| folded.binary_search(&line).is_ok())
             });
             if !hidden {
-                let height = widget.map_or(line_height, |widget| {
-                    widget.height(width, font_size, line_height, theme, embed)
-                });
+                let height = widget.map_or(line_height, |_| widget_height(widget_index));
                 rows.push(Row {
                     line,
                     widget: Some(widget_index),

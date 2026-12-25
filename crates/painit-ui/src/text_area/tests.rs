@@ -1169,6 +1169,174 @@ fn a_large_html_paste_converts_in_the_background_and_respects_later_edits(
         // The caret moves while the page converts.
         editor.set_selection(1, 1, cx);
     });
+    let dropped = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = std::rc::Rc::clone(&dropped);
+    let _events = cx.update(|cx| {
+        cx.subscribe(&editor, move |_, event, _| {
+            if matches!(event, super::TextAreaEvent::PasteDropped) {
+                seen.set(seen.get() + 1);
+            }
+        })
+    });
     cx.run_until_parked();
     editor.update(cx, |editor, _| assert_eq!(editor.content(), pasted));
+    assert_eq!(dropped.get(), 1, "the user is told the paste was dropped");
+}
+
+#[test]
+fn vim_keys_take_the_case_and_symbol_the_keyboard_typed() {
+    use painit_core::text::Key;
+    let translate = |key: &'static str, key_char: Option<&str>, shift: bool| {
+        let mut keystroke = gpui::Keystroke::parse(key).expect("keystroke");
+        keystroke.key_char = key_char.map(ToOwned::to_owned);
+        keystroke.modifiers.shift = shift;
+        super::vim_key(&gpui::KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        })
+    };
+    assert_eq!(translate("g", Some("G"), true), Some(Key::Char('G')));
+    assert_eq!(translate("g", None, true), Some(Key::Char('G')));
+    assert_eq!(translate("g", Some("g"), false), Some(Key::Char('g')));
+    assert_eq!(translate("4", Some("$"), true), Some(Key::Char('$')));
+    assert_eq!(translate("ctrl-r", None, false), Some(Key::Ctrl('r')));
+    assert_eq!(translate("tab", Some("\t"), false), None);
+}
+
+#[gpui::test]
+fn a_synced_edit_is_one_undo_step_on_top_of_the_history(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    let editor = cx.new(|cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content("one", cx);
+        editor
+    });
+    editor.update(cx, |editor, cx| {
+        editor.set_selection(3, 3, cx);
+        editor.insert_text(" typed here", cx);
+        editor.sync_content("one typed here\nfrom another window", 1, cx);
+        assert_eq!(editor.cursor_offset(), "one typed here".len());
+        assert_eq!(editor.buffer.undo(), EditOutcome::Changed);
+        assert_eq!(editor.content(), "one typed here");
+        assert_eq!(editor.buffer.undo(), EditOutcome::Changed);
+        assert_eq!(editor.content(), "one");
+    });
+}
+
+#[test]
+fn a_sync_of_the_unchanged_text_keeps_the_composition() {
+    let mut buffer = TextBuffer::<()>::new(InputMode::MultiLine);
+    buffer.load_content("ab");
+    buffer.set_cursor_offset(2);
+    buffer.set_anchor_offset(2);
+    buffer.replace_and_mark_text_in_range(None, "にほ", None);
+    assert!(buffer.composes_over("ab"));
+    assert!(!buffer.composes_over("abc"));
+}
+
+#[gpui::test]
+fn layout_redoes_only_what_changed_in_a_large_note(cx: &mut gpui::TestAppContext) {
+    const SECTIONS: usize = 500;
+    let source = (0..SECTIONS).fold(String::new(), |mut source, i| {
+        use std::fmt::Write as _;
+        let _infallible = write!(
+            source,
+            "## Heading {i}\n\nAn ordinary paragraph {i}.\n> [!note] {i}\n\n- item\n"
+        );
+        source
+    });
+    let (editor, visual) = cx.add_window_view(|_window, cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content(source.as_str(), cx);
+        editor
+    });
+    visual.update(|window, cx| {
+        let focus = editor.read(cx).focus_handle.clone();
+        window.focus(&focus, cx);
+    });
+    for _ in 0..40 {
+        visual.update(|_window, cx| editor.update(cx, |_, cx| cx.notify()));
+        visual.run_until_parked();
+    }
+    let work =
+        |visual: &gpui::VisualTestContext| editor.read_with(visual, |editor, _| editor.layout.work);
+
+    let before = work(visual);
+    visual.update(|_window, cx| {
+        editor.update(cx, |_, cx| cx.notify());
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        work(visual),
+        before,
+        "an unchanged frame does no layout work"
+    );
+
+    for offset in 30..50 {
+        visual.update(|_window, cx| {
+            editor.update(cx, |editor, cx| editor.set_selection(offset, offset, cx));
+        });
+        visual.run_until_parked();
+    }
+    let moved = work(visual);
+    assert_eq!(
+        moved.block_scans, before.block_scans,
+        "caret moves scan nothing"
+    );
+    assert!(
+        moved.lines_measured - before.lines_measured <= 40,
+        "{before:?} {moved:?}"
+    );
+
+    visual.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            gpui::EntityInputHandler::replace_text_in_range(editor, None, "a", window, cx);
+        });
+    });
+    visual.run_until_parked();
+    let typed = work(visual);
+    assert_eq!(
+        typed.block_scans,
+        moved.block_scans + 1,
+        "one scan per edit"
+    );
+    assert!(
+        typed.lines_measured - moved.lines_measured <= 2,
+        "{moved:?} {typed:?}"
+    );
+    assert!(typed.row_placements - moved.row_placements <= 1);
+}
+
+#[gpui::test]
+fn a_block_opening_under_the_caret_gets_its_lines_measured(cx: &mut gpui::TestAppContext) {
+    let long = "word ".repeat(400);
+    let source = format!("top\n\n> [!note] title\n> {long}\n\ntail");
+    let (editor, visual) = cx.add_window_view(|_window, cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content(source.as_str(), cx);
+        editor
+    });
+    visual.update(|window, cx| {
+        let focus = editor.read(cx).focus_handle.clone();
+        window.focus(&focus, cx);
+    });
+    visual.run_until_parked();
+    // Entering the callout by its first line turns the whole block to source.
+    let title = source.find("title").expect("the callout has a title");
+    visual.update(|_window, cx| {
+        editor.update(cx, |editor, cx| editor.set_selection(title, title, cx));
+    });
+    visual.run_until_parked();
+    editor.read_with(&*visual, |editor, _| {
+        let height = editor
+            .rows
+            .rows
+            .iter()
+            .find(|row| row.line == 3)
+            .map(|row| row.height)
+            .expect("the long line has a row");
+        assert!(height > editor.line_height * 2.0, "{height:?}");
+    });
 }

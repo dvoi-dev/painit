@@ -33,9 +33,7 @@ use painit_core::CursorPosition;
 use painit_core::text::EditKind;
 
 use crate::editor_fold::{FoldOptions, Foldable, Folds};
-use crate::editor_line::{
-    BaseMetrics, EditorLine, FoldState, LineKey, LineMetrics, LinePosition, RowGuess, ShapeContext,
-};
+use crate::editor_line::{BaseMetrics, EditorLine, FoldState, LineKey, LinePosition, ShapeContext};
 use crate::editor_preview::{
     self, EditorChrome, LineContext, LineKind, PreviewRequest, indent_columns,
 };
@@ -46,10 +44,11 @@ use crate::theme::{FONT_TEXT, FONT_UI_SMALL, LINE_HEIGHT_NORMAL, Theme};
 
 mod buffer;
 
-use buffer::{MAX_MEASURED_LINES, TextBuffer};
+use buffer::TextBuffer;
 
 mod element;
 mod input;
+mod layout;
 
 #[cfg(test)]
 mod tests;
@@ -167,6 +166,9 @@ pub enum PasteMode {
 /// Event emitted by [`TextArea`] after user edits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextAreaEvent {
+    /// A paste was still converting when the note or the caret changed, so
+    /// nothing was inserted; the user has to be told.
+    PasteDropped,
     /// The content changed.
     ///
     /// Subscribers that need the new text should read it from the emitting
@@ -497,6 +499,10 @@ impl Toggle {
     }
 }
 
+/// The status shown when a paste had to be given up.
+pub(crate) const PASTE_DROPPED_STATUS: &str =
+    "Paste cancelled: the note changed while converting it. Paste again";
+
 /// Exported undo and redo history for a [`TextArea`].
 pub use painit_core::text::TextHistory as TextAreaHistory;
 
@@ -540,6 +546,12 @@ pub struct TextArea {
     layout_settled: bool,
     widgets: Vec<editor_widgets::Widget>,
     rows: editor_widgets::Rows,
+    /// What `rows` and `widgets` were built from, to redo only what changed.
+    layout: layout::LayoutCache,
+    /// Lines hidden under closed folds.
+    folded: Vec<usize>,
+    /// The width `render` laid the rows out for, until `prepaint` uses it.
+    rendered_width: Option<Pixels>,
     theme: Theme,
     embed_source: Option<Rc<dyn EmbedResolver>>,
     /// Reads the clipboard formats GPUI does not expose (HTML, copied files).
@@ -610,6 +622,9 @@ impl TextArea {
             layout_settled: true,
             widgets: Vec::new(),
             rows: editor_widgets::Rows::default(),
+            layout: layout::LayoutCache::default(),
+            folded: Vec::new(),
+            rendered_width: None,
             theme: Theme::default(),
             embed_source: None,
             clipboard_reader: None,
@@ -706,10 +721,11 @@ impl TextArea {
     }
 
     /// Loads a newer version of the same text, as another window or a save
-    /// writes it, and leaves the caret where it was in the text.
+    /// writes it, as one undo step, and leaves the caret where it was in the
+    /// text. An open composition survives when nothing else changed.
     pub fn sync_content(&mut self, content: &str, generation: u64, cx: &mut Context<Self>) {
         self.generation = generation;
-        if content != self.buffer.content() {
+        if content != self.buffer.content() && !self.buffer.composes_over(content) {
             self.loads = self.loads.wrapping_add(1);
             self.buffer.sync_content(content);
         }
@@ -780,6 +796,7 @@ impl TextArea {
         cx: &mut Context<Self>,
     ) {
         self.embed_source = source;
+        self.layout.invalidate();
         self.rows = editor_widgets::Rows::default();
         cx.notify();
     }
@@ -825,6 +842,7 @@ impl TextArea {
         let enabled = setting.into().is_on();
         if self.live_preview != enabled {
             self.live_preview = enabled;
+            self.buffer.escape_table_cells = enabled && self.buffer.mode == InputMode::MultiLine;
             self.buffer.shaped_cache.invalidate_all();
             cx.notify();
         }
@@ -972,7 +990,11 @@ impl TextArea {
         } else {
             Vec::new()
         };
-        self.foldables = crate::editor_fold::foldables(self.buffer.content(), self.fold_options);
+        self.foldables = crate::editor_fold::foldables_in(
+            self.buffer.content(),
+            &self.contexts,
+            self.fold_options,
+        );
         self.folds.reconcile(&self.foldables);
         self.rebuild_visible_lines();
     }
@@ -983,6 +1005,8 @@ impl TextArea {
         if self.visible_lines.is_empty() {
             self.visible_lines.push(0);
         }
+        self.folded = self.folds.folded_lines(&self.foldables);
+        self.layout.invalidate();
         self.rows = editor_widgets::Rows::default();
     }
 
@@ -993,7 +1017,7 @@ impl TextArea {
         (self.is_focused(window) || !selection.is_empty()).then_some(selection)
     }
 
-    fn line_key(&self, line: usize, revealed: Option<&Range<usize>>, folded: &[usize]) -> LineKey {
+    fn line_key(&self, line: usize, revealed: Option<&Range<usize>>) -> LineKey {
         let context = self.contexts.get(line).cloned().unwrap_or_default();
         let request = if !self.live_preview {
             PreviewRequest::Source
@@ -1023,7 +1047,7 @@ impl TextArea {
         LineKey {
             request,
             context,
-            folded: if folded.binary_search(&line).is_ok() {
+            folded: if self.folded.binary_search(&line).is_ok() {
                 FoldState::Folded
             } else {
                 FoldState::Open
@@ -1077,152 +1101,6 @@ impl TextArea {
         ));
         self.buffer.shaped_cache.set(line, Rc::clone(&shaped));
         shaped
-    }
-
-    /// Rescans the buffer for Live Preview widgets and lays the visible rows
-    /// out for `width`. Rows are rebuilt every frame: the selection decides
-    /// which blocks are widgets, and every height depends on the width.
-    fn rebuild_rows(&mut self, width: Pixels, window: &Window) {
-        if self.focus_mode {
-            let active_line = self.buffer.line_column(self.buffer.cursor()).0;
-            self.active_paragraph =
-                painit_core::text::paragraph_lines(self.buffer.content(), active_line);
-        }
-        let revealed = self.revealed_selection(window);
-        let active_line = if revealed.is_some() {
-            self.buffer.line_column(self.buffer.cursor()).0
-        } else {
-            usize::MAX
-        };
-        self.widgets = if self.live_preview {
-            let mut widgets = editor_widgets::detect(self.buffer.content(), active_line);
-            if revealed.is_some() {
-                let cursor = self.buffer.cursor();
-                let focused = self.focus_handle.is_focused(window);
-                for widget in &mut widgets {
-                    if widget.kind != editor_widgets::WidgetKind::Table {
-                        continue;
-                    }
-                    let start = self.buffer.line_start_for(widget.start);
-                    let end = start
-                        .saturating_add(widget.source.len())
-                        .min(self.buffer.content().len());
-                    if cursor < start || cursor > end {
-                        continue;
-                    }
-                    let mut relative = cursor.saturating_sub(start).min(widget.source.len());
-                    if let Some(at) = painit_core::text::table::table_at(&widget.source, relative)
-                        && let Some(cell) =
-                            painit_core::text::table::cell_bounds(&at, at.row, at.col)
-                        && (relative < cell.start || relative > cell.end)
-                    {
-                        relative = if relative <= cell.start {
-                            cell.start
-                        } else {
-                            cell.end
-                        };
-                        // Moving the end of a selection would change what the
-                        // next edit replaces.
-                        if self.selection_range().is_empty() {
-                            let global = start.saturating_add(relative);
-                            self.buffer.set_cursor_offset(global);
-                            self.buffer.set_anchor_offset(global);
-                        }
-                    }
-                    let selection = self.selection_range();
-                    let relative_selection = if selection.is_empty() {
-                        None
-                    } else {
-                        let sel_start = selection.start.max(start).saturating_sub(start);
-                        let sel_end = selection.end.min(end).saturating_sub(start);
-                        (sel_start < sel_end).then_some(sel_start..sel_end)
-                    };
-                    widget.editing = Some(editor_widgets::TableCaret {
-                        cursor: relative,
-                        selection: relative_selection,
-                        focused,
-                    });
-                    break;
-                }
-            }
-            widgets
-        } else {
-            Vec::new()
-        };
-        let folded = self.folds.folded_lines(&self.foldables);
-        let base = self.base_metrics();
-        let mut heights = vec![self.line_height; self.buffer.line_count()];
-        let mut budget = MAX_MEASURED_LINES;
-        let visible = std::mem::take(&mut self.visible_lines);
-        let mut widgets = self
-            .widgets
-            .iter()
-            .map(|widget| (widget.start, widget.end))
-            .peekable();
-        let mut plain = Vec::with_capacity(visible.len());
-        for &line in &visible {
-            while widgets.peek().is_some_and(|(_, end)| *end < line) {
-                widgets.next();
-            }
-            if widgets.peek().is_none_or(|(start, _)| *start > line) {
-                plain.push(line);
-            }
-        }
-        drop(widgets);
-        for line in plain {
-            let key = self.line_key(line, revealed.as_ref(), &folded);
-            let wrap = self.wrap_width(width);
-            let current = self
-                .buffer
-                .shaped_cache
-                .get(line)
-                .filter(|cached| cached.matches(&key, wrap))
-                .map(|cached| cached.height());
-            let height = if let Some(height) = current {
-                height
-            } else {
-                let source = self.buffer.line_str(line);
-                let metrics = LineMetrics::of(source, &key, base);
-                let guess = wrap.map_or(RowGuess::Exact(1), |width| metrics.guess(source, width));
-                match guess {
-                    RowGuess::Exact(rows) => metrics.height(rows),
-                    RowGuess::Estimate(rows) if budget == 0 => metrics.height(rows),
-                    RowGuess::Estimate(_) => {
-                        budget = budget.saturating_sub(1);
-                        self.shaped_line(line, key, width, window).height()
-                    }
-                }
-            };
-            if let Some(slot) = heights.get_mut(line) {
-                *slot = height;
-            }
-        }
-        self.visible_lines = visible;
-        self.rows = editor_widgets::layout(
-            &self.visible_lines,
-            &self.widgets,
-            &[],
-            self.line_height,
-            &|line| heights.get(line).copied().unwrap_or(base.line_height),
-            width.max(px(1.0)),
-            f32::from(self.font_size),
-            &self.theme,
-            self.embed_source.as_deref(),
-        );
-        if self.typewriter {
-            let viewport = self.scroll_handle.bounds().size.height;
-            let viewport = if viewport > px(0.0) {
-                viewport
-            } else {
-                window.viewport_size().height
-            };
-            let padding = (viewport * 0.5).max(self.line_height);
-            for row in &mut self.rows.rows {
-                row.top += padding;
-            }
-            self.rows.height += padding * 2.0;
-        }
-        self.layout_settled = budget > 0;
     }
 
     fn row_of_line(&self, line: usize) -> Option<usize> {
@@ -1326,6 +1204,12 @@ impl TextArea {
     /// Overrides the key context used for action dispatch.
     pub fn set_key_context(&mut self, key_context: &'static str) {
         self.key_context = key_context;
+    }
+
+    /// Whether an input method is composing text that is not yet committed.
+    #[must_use]
+    pub(crate) const fn is_composing(&self) -> bool {
+        self.buffer.preedit.is_some()
     }
 
     /// Returns the key context.
@@ -1830,10 +1714,24 @@ impl TextArea {
     }
 
     fn vim_key_down(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        let Some(vim) = self.vim.as_mut() else {
+        vim_key(event).is_some_and(|key| self.vim_feed(key, cx))
+    }
+
+    /// Offers Vim a key that a binding turned into an action. Outside insert
+    /// mode such keys are Vim's, and the editor's own action must not run.
+    fn vim_takes(&mut self, key: painit_core::text::Key, cx: &mut Context<Self>) -> bool {
+        if self
+            .vim_mode()
+            .is_none_or(|mode| mode == painit_core::text::Mode::Insert)
+        {
             return false;
-        };
-        let Some(key) = vim_key(event) else {
+        }
+        self.vim_feed(key, cx);
+        true
+    }
+
+    fn vim_feed(&mut self, key: painit_core::text::Key, cx: &mut Context<Self>) -> bool {
+        let Some(vim) = self.vim.as_mut() else {
             return false;
         };
         let mut host = VimClipboard {
@@ -1844,26 +1742,66 @@ impl TextArea {
         if let Some(text) = host.write {
             cx.write_to_clipboard(own_clipboard_item(text));
         }
-        if outcome.handled {
-            if let Some(view) = outcome.view {
-                self.apply_vim_view(view, cx);
-            }
-            if outcome.edited {
-                self.buffer.shaped_cache.reset(self.buffer.line_count());
-                self.buffer.marked_range = None;
-                self.buffer.reveal = RevealRequest::EnsureCaretVisible;
-                self.emit_changed(cx);
-            } else {
-                self.buffer.core.forget_planted();
-            }
-            cx.notify();
-            cx.stop_propagation();
-            true
-        } else {
-            false
+        if !outcome.handled {
+            return false;
         }
+        if let Some(view) = outcome.view {
+            self.apply_vim_view(view, cx);
+        }
+        if outcome.edited {
+            self.buffer.shaped_cache.reset(self.buffer.line_count());
+            self.buffer.marked_range = None;
+            self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+            self.emit_changed(cx);
+        } else {
+            self.buffer.core.forget_planted();
+        }
+        cx.notify();
+        cx.stop_propagation();
+        true
     }
 
+    /// Whether the caret is in a table the Live Preview grid edits, where the
+    /// navigation keys move between cells.
+    fn in_table_grid(&self) -> bool {
+        self.buffer.mode == InputMode::MultiLine
+            && self.live_preview
+            && self.buffer.core.extra.is_empty()
+            && self.buffer.core.in_table()
+    }
+
+    fn table_vertical(
+        &mut self,
+        step: painit_core::text::CellStep,
+        selection: SelectionMode,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.in_table_grid()
+            && match selection {
+                SelectionMode::Move => self.table_move_cell(step, cx),
+                SelectionMode::Extend => self.table_extend_to_cell(step, cx),
+            }
+    }
+
+    fn table_horizontal(
+        &mut self,
+        step: painit_core::text::CellStep,
+        selection: SelectionMode,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.in_table_grid() && self.table_move_cell_at_edge(step, selection, cx)
+    }
+
+    fn table_line_edge(
+        &mut self,
+        edge: HorizontalDirection,
+        selection: SelectionMode,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.in_table_grid() && self.table_cell_edge(edge, selection, cx)
+    }
+
+    /// Keys no binding claims: Escape, Shift+Tab, and Vim's commands.
     fn key_down(
         &mut self,
         event: &gpui::KeyDownEvent,
@@ -1876,63 +1814,14 @@ impl TextArea {
             return;
         }
         if self.buffer.mode == InputMode::MultiLine
-            && self.live_preview
-            && self.buffer.core.extra.is_empty()
-            && !event.keystroke.modifiers.control
-            && !event.keystroke.modifiers.platform
-            && !event.keystroke.modifiers.alt
-            && self.buffer.core.in_table()
-        {
-            let shift = event.keystroke.modifiers.shift;
-            let selection = if shift {
-                SelectionMode::Extend
-            } else {
-                SelectionMode::Move
-            };
-            let handled = match event.keystroke.key.as_str() {
-                "tab" => self.table_move_cell(
-                    if shift {
-                        painit_core::text::CellStep::Previous
-                    } else {
-                        painit_core::text::CellStep::Next
-                    },
-                    cx,
-                ),
-                "enter" if !shift => self.table_enter(cx),
-                "up" => {
-                    if shift {
-                        self.table_extend_to_cell(painit_core::text::CellStep::Up, cx)
-                    } else {
-                        self.table_move_cell(painit_core::text::CellStep::Up, cx)
-                    }
-                }
-                "down" => {
-                    if shift {
-                        self.table_extend_to_cell(painit_core::text::CellStep::Down, cx)
-                    } else {
-                        self.table_move_cell(painit_core::text::CellStep::Down, cx)
-                    }
-                }
-                "left" => {
-                    self.table_move_cell_at_edge(painit_core::text::CellStep::Left, selection, cx)
-                }
-                "right" => {
-                    self.table_move_cell_at_edge(painit_core::text::CellStep::Right, selection, cx)
-                }
-                "home" => self.table_cell_edge(HorizontalDirection::Left, selection, cx),
-                "end" => self.table_cell_edge(HorizontalDirection::Right, selection, cx),
-                _ => false,
-            };
-            if handled {
-                cx.stop_propagation();
-                return;
-            }
-        }
-        if self.buffer.mode == InputMode::MultiLine
             && event.keystroke.key == "tab"
             && event.keystroke.modifiers.shift
         {
-            self.indent_lines(painit_core::text::IndentDirection::Outdent, cx);
+            if !(self.in_table_grid()
+                && self.table_move_cell(painit_core::text::CellStep::Previous, cx))
+            {
+                self.indent_lines(painit_core::text::IndentDirection::Outdent, cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -2488,6 +2377,9 @@ impl TextArea {
     }
 
     fn backspace(&mut self, _: &Backspace, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.vim_takes(painit_core::text::Key::Backspace, cx) {
+            return;
+        }
         if self.table_delete_blocked(HorizontalDirection::Left) {
             cx.notify();
             return;
@@ -2499,6 +2391,9 @@ impl TextArea {
     }
 
     fn delete(&mut self, _: &Delete, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.vim_takes(painit_core::text::Key::Delete, cx) {
+            return;
+        }
         if self.table_delete_blocked(HorizontalDirection::Right) {
             cx.notify();
             return;
@@ -2595,18 +2490,38 @@ impl TextArea {
     }
 
     fn move_left(&mut self, _: &MoveLeft, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.vim_takes(painit_core::text::Key::Left, cx)
+            || self.table_horizontal(painit_core::text::CellStep::Left, SelectionMode::Move, cx)
+        {
+            return;
+        }
         self.move_horizontal(HorizontalDirection::Left, SelectionMode::Move, cx);
     }
 
     fn move_right(&mut self, _: &MoveRight, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.vim_takes(painit_core::text::Key::Right, cx)
+            || self.table_horizontal(painit_core::text::CellStep::Right, SelectionMode::Move, cx)
+        {
+            return;
+        }
         self.move_horizontal(HorizontalDirection::Right, SelectionMode::Move, cx);
     }
 
     fn move_up(&mut self, _: &MoveUp, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.vim_takes(painit_core::text::Key::Up, cx)
+            || self.table_vertical(painit_core::text::CellStep::Up, SelectionMode::Move, cx)
+        {
+            return;
+        }
         self.move_vertical(VerticalDirection::Up, SelectionMode::Move, cx);
     }
 
     fn move_down(&mut self, _: &MoveDown, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.vim_takes(painit_core::text::Key::Down, cx)
+            || self.table_vertical(painit_core::text::CellStep::Down, SelectionMode::Move, cx)
+        {
+            return;
+        }
         self.move_vertical(VerticalDirection::Down, SelectionMode::Move, cx);
     }
 
@@ -2663,18 +2578,34 @@ impl TextArea {
     }
 
     fn select_left(&mut self, _: &SelectLeft, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.table_horizontal(painit_core::text::CellStep::Left, SelectionMode::Extend, cx) {
+            return;
+        }
         self.move_horizontal(HorizontalDirection::Left, SelectionMode::Extend, cx);
     }
 
     fn select_right(&mut self, _: &SelectRight, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.table_horizontal(
+            painit_core::text::CellStep::Right,
+            SelectionMode::Extend,
+            cx,
+        ) {
+            return;
+        }
         self.move_horizontal(HorizontalDirection::Right, SelectionMode::Extend, cx);
     }
 
     fn select_up(&mut self, _: &SelectUp, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.table_vertical(painit_core::text::CellStep::Up, SelectionMode::Extend, cx) {
+            return;
+        }
         self.move_vertical(VerticalDirection::Up, SelectionMode::Extend, cx);
     }
 
     fn select_down(&mut self, _: &SelectDown, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.table_vertical(painit_core::text::CellStep::Down, SelectionMode::Extend, cx) {
+            return;
+        }
         self.move_vertical(VerticalDirection::Down, SelectionMode::Extend, cx);
     }
 
@@ -2921,6 +2852,7 @@ impl TextArea {
                     || this.buffer.core.cursors().positions() != cursors.positions()
                 {
                     tracing::warn!("dropped a paste: the note changed while converting it");
+                    cx.emit(TextAreaEvent::PasteDropped);
                     return;
                 }
                 let text = Some(markdown).filter(|markdown| !markdown.is_empty());
@@ -2931,12 +2863,11 @@ impl TextArea {
     }
 
     fn paste_text(&mut self, mode: PasteMode, text: Option<String>, cx: &mut Context<Self>) {
-        let multi_line = self.buffer.mode == InputMode::MultiLine;
         let Some(clipboard) = text else {
             return;
         };
         if !self.buffer.core.extra.is_empty() {
-            let clipboard = if multi_line && self.buffer.core.in_table() {
+            let clipboard = if self.buffer.types_into_table_cell() {
                 painit_core::text::table::cell_text(&clipboard)
             } else {
                 clipboard
@@ -2955,7 +2886,7 @@ impl TextArea {
             .unwrap_or_default()
             .to_owned();
         let replacement = paste_replacement(self.buffer.mode, mode, &selected, &clipboard);
-        let replacement = if multi_line && self.buffer.core.in_table() {
+        let replacement = if self.buffer.types_into_table_cell() {
             painit_core::text::table::cell_text(&replacement)
         } else {
             replacement
@@ -2968,22 +2899,41 @@ impl TextArea {
     }
 
     fn home(&mut self, _: &Home, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.vim_takes(painit_core::text::Key::Home, cx)
+            || self.table_line_edge(HorizontalDirection::Left, SelectionMode::Move, cx)
+        {
+            return;
+        }
         self.move_home(SelectionMode::Move, cx);
     }
 
     fn end(&mut self, _: &End, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.vim_takes(painit_core::text::Key::End, cx)
+            || self.table_line_edge(HorizontalDirection::Right, SelectionMode::Move, cx)
+        {
+            return;
+        }
         self.move_end(SelectionMode::Move, cx);
     }
 
     fn select_home(&mut self, _: &SelectHome, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.table_line_edge(HorizontalDirection::Left, SelectionMode::Extend, cx) {
+            return;
+        }
         self.move_home(SelectionMode::Extend, cx);
     }
 
     fn select_end(&mut self, _: &SelectEnd, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.table_line_edge(HorizontalDirection::Right, SelectionMode::Extend, cx) {
+            return;
+        }
         self.move_end(SelectionMode::Extend, cx);
     }
 
     fn insert_newline(&mut self, _: &InsertNewline, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.vim_takes(painit_core::text::Key::Enter, cx) {
+            return;
+        }
         match self.buffer.mode {
             InputMode::SingleLine => cx.emit(TextAreaEvent::Submitted {
                 content: self.buffer.content().to_owned(),
@@ -2993,9 +2943,12 @@ impl TextArea {
     }
 
     fn insert_tab(&mut self, _: &InsertTab, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.buffer.mode == InputMode::MultiLine {
-            self.indent_lines(painit_core::text::IndentDirection::Indent, cx);
+        if self.buffer.mode != InputMode::MultiLine
+            || (self.in_table_grid() && self.table_move_cell(painit_core::text::CellStep::Next, cx))
+        {
+            return;
         }
+        self.indent_lines(painit_core::text::IndentDirection::Indent, cx);
     }
 
     fn paste(&mut self, _: &Paste, _window: &mut Window, cx: &mut Context<Self>) {

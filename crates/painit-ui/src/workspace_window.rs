@@ -804,6 +804,10 @@ impl WorkspaceWindowView {
             TextAreaEvent::PasteFiles { paths } => {
                 self.paste_files(paths, cx);
             }
+            TextAreaEvent::PasteDropped => {
+                crate::text_area::PASTE_DROPPED_STATUS.clone_into(&mut self.status);
+                cx.notify();
+            }
             TextAreaEvent::Submitted { .. } | TextAreaEvent::ContextMenuRequested { .. } => {}
         }
     }
@@ -904,7 +908,8 @@ impl WorkspaceWindowView {
             TextAreaEvent::LinkActivated { .. }
             | TextAreaEvent::ContextMenuRequested { .. }
             | TextAreaEvent::PasteImage { .. }
-            | TextAreaEvent::PasteFiles { .. } => {}
+            | TextAreaEvent::PasteFiles { .. }
+            | TextAreaEvent::PasteDropped => {}
         }
     }
 
@@ -1528,6 +1533,9 @@ impl WorkspaceWindowView {
             self.close_picker(window, cx);
         } else if self.menu.take().is_some() {
             cx.notify();
+        } else {
+            // Nothing to close: Escape belongs to the focused editor.
+            cx.propagate();
         }
     }
 
