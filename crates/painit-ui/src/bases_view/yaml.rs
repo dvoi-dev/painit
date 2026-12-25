@@ -1,4 +1,5 @@
 use super::*;
+use painit_core::frontmatter::Frontmatter;
 
 pub(super) fn write_note_property(
     files: &VaultFiles,
@@ -110,7 +111,7 @@ fn set_nested_segments(
     value: &PropertyValue,
 ) -> Result<String, String> {
     let scalar = nested_scalar(value);
-    match note_properties(source) {
+    let updated = match note_properties(source) {
         Some(existing) => {
             let yaml = &source[existing.yaml.clone()];
             let yaml = replace_nested_block(yaml, segments, &scalar)?;
@@ -118,81 +119,269 @@ fn set_nested_segments(
             out.push_str(&source[..existing.yaml.start]);
             out.push_str(&yaml);
             out.push_str(&source[existing.yaml.end..]);
-            Ok(out)
+            out
         }
         None => {
             let block = nested_block(segments, &scalar, 0).replace('\n', newline_of(source));
-            Ok(with_new_block(source, &block))
+            with_new_block(source, &block)
         }
+    };
+    verify_nested_edit(source, &updated, segments, &scalar)?;
+    Ok(updated)
+}
+
+/// Refuses an edit unless it changes the properties in exactly the one leaf, so
+/// that a YAML shape the line editor misreads is never written.
+fn verify_nested_edit(
+    before: &str,
+    after: &str,
+    segments: &[String],
+    scalar: &str,
+) -> Result<(), String> {
+    let refuse = || {
+        format!(
+            "{} cannot be edited here. Edit it in the note.",
+            segments.join(".")
+        )
+    };
+    let leaf = frontmatter(&format!("---\nvalue: {scalar}\n---\n"))
+        .metadata
+        .remove("value")
+        .ok_or_else(refuse)?;
+    let mut expected = frontmatter(before);
+    let (first, rest) = segments.split_first().ok_or_else(refuse)?;
+    let mut slot = expected
+        .metadata
+        .entry(first.clone())
+        .or_insert(MetadataValue::Null);
+    for segment in rest {
+        if *slot == MetadataValue::Null {
+            *slot = MetadataValue::Mapping(std::collections::BTreeMap::new());
+        }
+        let MetadataValue::Mapping(entries) = slot else {
+            return Err(refuse());
+        };
+        slot = entries
+            .entry(segment.clone())
+            .or_insert(MetadataValue::Null);
+    }
+    *slot = leaf;
+    if frontmatter(after) == expected {
+        Ok(())
+    } else {
+        Err(refuse())
     }
 }
 
-/// One parsed key line of a YAML mapping block.
-struct YamlLine {
-    /// Byte just past this line's newline, where a following line starts.
+fn frontmatter(source: &str) -> Frontmatter {
+    Document::parse(source, "").frontmatter
+}
+
+/// One line of a YAML block, without its newline.
+struct Line<'a> {
+    start: usize,
     next_start: usize,
     indent: usize,
-    key: Option<String>,
-    path: Vec<String>,
-    has_value: bool,
-    value_start: usize,
-    value_end: usize,
+    content: &'a str,
 }
 
-fn yaml_lines(yaml: &str) -> Vec<YamlLine> {
-    let mut lines = Vec::new();
-    let mut stack: Vec<(usize, String)> = Vec::new();
-    let mut offset = 0;
-    for raw in yaml.split_inclusive('\n') {
-        let next_start = offset + raw.len();
-        let line_start = offset;
-        let line = raw.trim_end_matches(['\n', '\r']);
-        let line_end = line_start + line.len();
-        let indent = line.len() - line.trim_start_matches(' ').len();
-        let content = &line[indent..];
-        let mut entry = YamlLine {
-            next_start,
-            indent,
-            key: None,
-            path: Vec::new(),
-            has_value: false,
-            value_start: line_end,
-            value_end: line_end,
-        };
-        if !content.is_empty() && !content.starts_with('#') && content != "---" {
-            if let Some((key, colon)) = parse_yaml_key(content) {
-                while stack.last().is_some_and(|(level, _)| *level >= indent) {
-                    stack.pop();
-                }
-                let mut path: Vec<String> = stack.iter().map(|(_, key)| key.clone()).collect();
-                path.push(key.clone());
-                let after = &content[colon + 1..];
-                let leading = after.len() - after.trim_start().len();
-                let value_start = line_start + indent + colon + 1 + leading;
-                let rest = &yaml[value_start..line_end];
-                let has_value = !rest.trim().is_empty() && !rest.trim_start().starts_with('#');
-                let value_end = if has_value {
-                    let end = comment_index(rest).unwrap_or(rest.len());
-                    value_start + rest[..end].trim_end().len()
-                } else {
-                    value_start
-                };
-                entry = YamlLine {
-                    next_start,
-                    indent,
-                    key: Some(key.clone()),
-                    path,
-                    has_value,
-                    value_start,
-                    value_end,
-                };
-                stack.push((indent, key));
-            }
-        }
-        lines.push(entry);
-        offset = next_start;
+impl Line<'_> {
+    const fn end(&self) -> usize {
+        self.start + self.indent + self.content.len()
     }
-    lines
+
+    fn is_blank(&self) -> bool {
+        self.content.trim().is_empty()
+    }
+
+    fn is_comment(&self) -> bool {
+        self.content.starts_with('#')
+    }
+
+    fn is_significant(&self) -> bool {
+        !self.is_blank() && !self.is_comment()
+    }
+}
+
+/// What follows a key.
+enum Shape {
+    /// Nothing: replacing `start..end` with a space and a scalar fills it.
+    Empty { start: usize, end: usize },
+    /// A nested mapping.
+    Mapping,
+    /// A scalar or a sequence, on the key's line, below it, or both.
+    Value {
+        start: usize,
+        end: usize,
+        /// The value starts below the key, so a replacement needs a space.
+        below: bool,
+        /// A comment on the key's line that the replaced range covers.
+        comment: String,
+        /// Comment lines sit inside the value and a replacement would lose them.
+        holds_comments: bool,
+    },
+}
+
+struct Entry {
+    path: Vec<String>,
+    indent: usize,
+    /// Index of the first line after the key and, for a value, the value.
+    next_line: usize,
+    line: usize,
+    shape: Shape,
+}
+
+fn split_lines(yaml: &str) -> Vec<Line<'_>> {
+    let mut offset = 0;
+    yaml.split_inclusive('\n')
+        .map(|raw| {
+            let line = raw.trim_end_matches(['\n', '\r']);
+            let content = line.trim_start_matches(' ');
+            let entry = Line {
+                start: offset,
+                next_start: offset + raw.len(),
+                indent: line.len() - content.len(),
+                content,
+            };
+            offset += raw.len();
+            entry
+        })
+        .collect()
+}
+
+/// The keys of the block in order. Lines that belong to a scalar or a sequence
+/// are never read as keys.
+fn yaml_entries(yaml: &str, lines: &[Line<'_>]) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    let mut at = 0;
+    while let Some(line) = lines.get(at) {
+        let key = line
+            .is_significant()
+            .then(|| parse_yaml_key(line.content))
+            .flatten();
+        let Some((key, colon)) = key else {
+            at += 1;
+            continue;
+        };
+        while stack.last().is_some_and(|(level, _)| *level >= line.indent) {
+            stack.pop();
+        }
+        let mut path: Vec<String> = stack.iter().map(|(_, key)| key.clone()).collect();
+        path.push(key.clone());
+        let after_colon = line.start + line.indent + colon + 1;
+        let (shape, next_line) = value_shape(yaml, lines, at, after_colon);
+        entries.push(Entry {
+            path,
+            indent: line.indent,
+            next_line,
+            line: at,
+            shape,
+        });
+        stack.push((line.indent, key));
+        at = next_line;
+    }
+    entries
+}
+
+fn value_shape(yaml: &str, lines: &[Line<'_>], at: usize, after_colon: usize) -> (Shape, usize) {
+    let line = &lines[at];
+    let after = &yaml[after_colon..line.end()];
+    let rest = after.trim_start();
+    let value_start = line.end() - rest.len();
+    let inline = !rest.is_empty() && !rest.starts_with('#');
+    let block = inline && rest.starts_with(['|', '>']);
+    // Lines below the key that can belong to it. A sequence may sit at the
+    // key's own indentation.
+    let owned = lines[at + 1..]
+        .iter()
+        .take_while(|next| {
+            next.is_blank()
+                || next.indent > line.indent
+                || (!inline
+                    && next.indent == line.indent
+                    && (next.content == "-" || next.content.starts_with("- ")))
+                || (!block && next.is_comment())
+        })
+        .count();
+    let below = &lines[at + 1..at + 1 + owned];
+    if !inline {
+        let Some(first) = below.iter().find(|next| next.is_significant()) else {
+            let end = if rest.is_empty() {
+                line.end()
+            } else {
+                after_colon
+            };
+            return (
+                Shape::Empty {
+                    start: after_colon,
+                    end,
+                },
+                at + 1,
+            );
+        };
+        let sequence = first.content == "-" || first.content.starts_with("- ");
+        if !sequence && parse_yaml_key(first.content).is_some() {
+            return (Shape::Mapping, at + 1);
+        }
+    }
+    // The number of lines below the key that the value reaches over. Every
+    // non-blank line of a block scalar is content, `#` included.
+    let content_indent = below.iter().find(|next| !next.is_blank()).map(|l| l.indent);
+    let taken = if block {
+        let body = below
+            .iter()
+            .take_while(|next| next.is_blank() || Some(next.indent) >= content_indent)
+            .count();
+        below[..body]
+            .iter()
+            .rposition(|next| !next.is_blank())
+            .map_or(0, |last| last + 1)
+    } else {
+        below
+            .iter()
+            .rposition(Line::is_significant)
+            .map_or(0, |last| last + 1)
+    };
+    let last_end = below[..taken].last().map_or_else(|| line.end(), Line::end);
+    let holds_comments = !block && below[..taken].iter().any(Line::is_comment);
+    let (start, end, comment) = if block {
+        let comment = comment_start(rest).map_or("", |index| &rest[index..]);
+        (value_start, last_end, comment)
+    } else if inline {
+        let value = &yaml[value_start..last_end];
+        let end = comment_start(value).unwrap_or(value.len());
+        (value_start, value_start + value[..end].trim_end().len(), "")
+    } else {
+        (after_colon, last_end, rest)
+    };
+    let comment = if comment.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", comment.trim_end())
+    };
+    (
+        Shape::Value {
+            start,
+            end,
+            below: !inline,
+            comment,
+            holds_comments,
+        },
+        at + 1 + taken,
+    )
+}
+
+/// Where a trailing comment of `value` begins. Quotes hide a `#` only in a
+/// value that opens with one or with a flow collection.
+fn comment_start(value: &str) -> Option<usize> {
+    if value.starts_with(['"', '\'', '[', '{']) {
+        return comment_index(value);
+    }
+    value
+        .match_indices('#')
+        .map(|(index, _)| index)
+        .find(|&index| index == 0 || value[..index].ends_with([' ', '\t', '\n']))
 }
 
 fn parse_yaml_key(content: &str) -> Option<(String, usize)> {
@@ -299,58 +488,90 @@ pub(super) fn replace_nested_block(
     segments: &[String],
     scalar: &str,
 ) -> Result<String, String> {
-    let lines = yaml_lines(yaml);
-    if let Some(line) = lines.iter().find(|line| line.path == segments) {
-        if !line.has_value {
-            return Err(format!(
-                "{} already holds nested values",
-                segments.join(".")
-            ));
-        }
-        let mut out = String::with_capacity(yaml.len() + scalar.len());
-        out.push_str(&yaml[..line.value_start]);
-        out.push_str(scalar);
-        out.push_str(&yaml[line.value_end..]);
+    let lines = split_lines(yaml);
+    let entries = yaml_entries(yaml, &lines);
+    let name = || segments.join(".");
+    if let Some(entry) = entries.iter().find(|entry| entry.path == segments) {
+        let (start, end, text) = match &entry.shape {
+            Shape::Mapping => return Err(format!("{} already holds nested values", name())),
+            Shape::Empty { .. } if scalar.is_empty() => return Ok(yaml.to_owned()),
+            Shape::Empty { start, end } => (*start, *end, format!(" {scalar}")),
+            Shape::Value {
+                holds_comments: true,
+                ..
+            } => {
+                return Err(format!(
+                    "{} has comments inside its value. Edit it in the note.",
+                    name()
+                ));
+            }
+            Shape::Value {
+                start,
+                end,
+                below,
+                comment,
+                ..
+            } => {
+                let space = if *below && !scalar.is_empty() {
+                    " "
+                } else {
+                    ""
+                };
+                (*start, *end, format!("{space}{scalar}{comment}"))
+            }
+        };
+        let mut out = String::with_capacity(yaml.len() + text.len());
+        out.push_str(&yaml[..start]);
+        out.push_str(&text);
+        out.push_str(&yaml[end..]);
         return Ok(out);
     }
-    let mut best: Option<(usize, &YamlLine, usize)> = None;
-    for (index, line) in lines.iter().enumerate() {
-        if line.key.is_none() || line.path.len() >= segments.len() {
-            continue;
-        }
-        if segments.starts_with(&line.path) {
-            let deeper = best.is_none_or(|(_, _, length)| line.path.len() > length);
-            if deeper {
-                best = Some((index, line, line.path.len()));
-            }
-        }
-    }
-    let (insert_at, indent, rest) = if let Some((index, line, length)) = best {
-        if line.has_value {
+    let parent = entries
+        .iter()
+        .filter(|entry| entry.path.len() < segments.len() && segments.starts_with(&entry.path))
+        .max_by_key(|entry| entry.path.len());
+    let (insert_at, indent, rest) = if let Some(parent) = parent {
+        if matches!(parent.shape, Shape::Value { .. }) {
             return Err(format!(
                 "{} is not a mapping in this note",
-                line.path.join(".")
+                parent.path.join(".")
             ));
         }
-        let mut insert = line.next_start;
-        for later in lines.iter().skip(index + 1) {
-            if later.key.is_some() && later.indent <= line.indent {
+        let mut insert = lines[parent.line].next_start;
+        let mut child_indent = None;
+        let mut at = parent.next_line;
+        while let Some(line) = lines.get(at) {
+            if !line.is_significant() {
+                at += 1;
+                continue;
+            }
+            if line.indent <= parent.indent {
                 break;
             }
-            insert = later.next_start;
+            child_indent.get_or_insert(line.indent);
+            // A key's value may run over further lines; step over all of it.
+            at = entries
+                .iter()
+                .find(|entry| entry.line == at)
+                .map_or(at + 1, |entry| entry.next_line);
+            insert = lines[at - 1].next_start;
         }
-        (insert, line.indent + 2, &segments[length..])
+        (
+            insert,
+            child_indent.unwrap_or(parent.indent + 2),
+            &segments[parent.path.len()..],
+        )
     } else {
         (yaml.len(), 0, segments)
     };
     if rest.is_empty() {
         return Err("empty nested property path".to_owned());
     }
-    let block = nested_block(rest, scalar, indent);
+    let block = nested_block(rest, scalar, indent).replace('\n', newline_of(yaml));
     let mut out = String::with_capacity(yaml.len() + block.len() + 1);
     out.push_str(&yaml[..insert_at]);
     if !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
+        out.push_str(newline_of(yaml));
     }
     out.push_str(&block);
     out.push_str(&yaml[insert_at..]);
@@ -366,11 +587,20 @@ fn nested_scalar(value: &PropertyValue) -> String {
             "[{}]",
             items
                 .iter()
-                .map(|item| properties::render_scalar(item))
+                .map(|item| flow_item(item))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
     }
+}
+
+/// A scalar inside `[..]`, where commas and brackets also need quoting.
+fn flow_item(item: &str) -> String {
+    let scalar = properties::render_scalar(item);
+    if scalar.starts_with('"') || !scalar.contains([',', '[', ']', '{', '}']) {
+        return scalar;
+    }
+    format!("\"{}\"", scalar.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// Writes a dotted property such as `meta.status` through the nested mapping
@@ -422,14 +652,32 @@ pub(super) fn with_new_block(source: &str, entries: &str) -> String {
     format!("{bom}---{newline}{entries}---{newline}{body}")
 }
 
-/// The value the nested property `segments` has now.
+/// The list the nested property `segments` holds now; other shapes are `None`,
+/// as [`edited_value`] treats them alike.
 pub(super) fn nested_value(yaml: &str, segments: &[String]) -> Option<PropertyValue> {
-    let lines = yaml_lines(yaml);
-    let line = lines.iter().find(|line| line.path == segments)?;
-    let raw = yaml.get(line.value_start..line.value_end)?;
-    note_properties(&format!("---\nvalue: {raw}\n---\n"))?
-        .get("value")
-        .map(|entry| entry.value.clone())
+    let metadata = frontmatter(&format!("---\n{yaml}\n---\n")).metadata;
+    let (first, rest) = segments.split_first()?;
+    let mut value = metadata.get(first)?;
+    for segment in rest {
+        let MetadataValue::Mapping(entries) = value else {
+            return None;
+        };
+        value = entries.get(segment)?;
+    }
+    let MetadataValue::Sequence(items) = value else {
+        return None;
+    };
+    items
+        .iter()
+        .map(|item| match item {
+            MetadataValue::String(text) => Some(text.clone()),
+            MetadataValue::Integer(number) => Some(number.to_string()),
+            MetadataValue::Float(number) => Some(number.to_string()),
+            MetadataValue::Bool(flag) => Some(flag.to_string()),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(PropertyValue::List)
 }
 
 /// The value `text` stands for, given what the property holds now. A list
@@ -479,6 +727,157 @@ pub(super) fn property_value(kind: CellKind, property: &str, text: &str) -> Prop
             } else {
                 PropertyValue::Text(text.to_owned())
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edit(yaml: &str, property: &str, value: &str) -> Result<String, String> {
+        let source = format!("---\n{yaml}---\nbody\n");
+        let value = if value.is_empty() {
+            PropertyValue::Empty
+        } else {
+            PropertyValue::Text(value.to_owned())
+        };
+        set_nested_value(&source, property, &value)
+    }
+
+    fn assert_edit(yaml: &str, property: &str, value: &str, expected: &str) {
+        assert_eq!(
+            edit(yaml, property, value),
+            Ok(format!("---\n{expected}---\nbody\n")),
+            "{yaml:?}"
+        );
+    }
+
+    #[test]
+    fn a_cleared_leaf_takes_a_value_again() {
+        assert_edit(
+            "meta:\n  status: todo\n",
+            "meta.status",
+            "",
+            "meta:\n  status: \n",
+        );
+        assert_edit(
+            "meta:\n  status: \nx: 1\n",
+            "meta.status",
+            "done",
+            "meta:\n  status: done\nx: 1\n",
+        );
+        assert_edit(
+            "meta:\n  status: # why\n",
+            "meta.status",
+            "done",
+            "meta:\n  status: done # why\n",
+        );
+    }
+
+    #[test]
+    fn a_block_scalar_is_replaced_whole() {
+        for header in ["|-", "|", ">", ">+", "|2"] {
+            let yaml = format!("meta:\n  desc: {header}\n    old\n\n    # text\n  n: 1\n");
+            assert_edit(&yaml, "meta.desc", "new", "meta:\n  desc: new\n  n: 1\n");
+        }
+        assert_edit(
+            "meta:\n  desc: |- # c\n    old\n# after\n",
+            "meta.desc",
+            "new",
+            "meta:\n  desc: new # c\n# after\n",
+        );
+    }
+
+    #[test]
+    fn continuation_lines_go_with_their_value() {
+        assert_edit(
+            "meta:\n  desc: old\n    and more\n  n: 1\n",
+            "meta.desc",
+            "new",
+            "meta:\n  desc: new\n  n: 1\n",
+        );
+        assert_edit(
+            "meta:\n  \"desc\": \"old: # x\n    more: y\" # c\n",
+            "meta.desc",
+            "new",
+            "meta:\n  \"desc\": new # c\n",
+        );
+        assert_edit(
+            "meta:\n  desc:\n    old\n    more\nn: 1\n",
+            "meta.desc",
+            "new",
+            "meta:\n  desc: new\nn: 1\n",
+        );
+        assert_edit(
+            "meta:\n  who:\n  - a\n  - b\n  n: 1\n",
+            "meta.who",
+            "c",
+            "meta:\n  who: c\n  n: 1\n",
+        );
+    }
+
+    #[test]
+    fn keys_inside_a_value_are_not_keys() {
+        assert_edit(
+            "meta:\n  desc: |\n    status: no\n  status: todo\n",
+            "meta.status",
+            "done",
+            "meta:\n  desc: |\n    status: no\n  status: done\n",
+        );
+        assert_edit(
+            "meta:\n  items:\n    - status: no\n",
+            "meta.status",
+            "done",
+            "meta:\n  items:\n    - status: no\n  status: done\n",
+        );
+    }
+
+    #[test]
+    fn a_new_key_follows_its_siblings_indentation_and_newline() {
+        assert_edit(
+            "meta:\n    a: |\n        x\n        # y\n# tail\nz: 1\n",
+            "meta.b",
+            "v",
+            "meta:\n    a: |\n        x\n        # y\n    b: v\n# tail\nz: 1\n",
+        );
+        let out = set_nested_value(
+            "---\r\nmeta:\r\n  a: 1\r\n---\r\n",
+            "meta.b",
+            &PropertyValue::Text("v".to_owned()),
+        );
+        assert_eq!(
+            out.as_deref(),
+            Ok("---\r\nmeta:\r\n  a: 1\r\n  b: v\r\n---\r\n")
+        );
+    }
+
+    #[test]
+    fn a_list_with_commas_and_brackets_stays_a_list() {
+        let items = vec!["a, b".to_owned(), "c]".to_owned()];
+        let out = set_nested_value(
+            "---\nmeta:\n  l: []\n---\n",
+            "meta.l",
+            &PropertyValue::List(items.clone()),
+        )
+        .expect("edit");
+        let yaml = &out["---\n".len()..out.len() - "---\n".len()];
+        assert_eq!(
+            nested_value(yaml, &["meta".to_owned(), "l".to_owned()]),
+            Some(PropertyValue::List(items))
+        );
+    }
+
+    #[test]
+    fn an_edit_that_would_damage_the_properties_is_refused() {
+        for (yaml, property) in [
+            ("meta:\n  who:\n    # keep\n    - a\n", "meta.who"),
+            ("meta:\n  sub:\n    a: 1\n", "meta.sub"),
+            ("meta: {a: 1}\n", "meta.b"),
+            ("meta:\n  a: &x 1\nother: *x\n", "meta.a"),
+            ("meta: [\n", "meta.a"),
+        ] {
+            assert!(edit(yaml, property, "v").is_err(), "{yaml:?}");
         }
     }
 }
