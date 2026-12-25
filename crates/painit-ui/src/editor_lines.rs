@@ -139,7 +139,7 @@ impl Lines {
 
 const CHUNK: usize = 256;
 
-fn common_prefix(old: &[u8], new: &[u8]) -> usize {
+pub(crate) fn common_prefix(old: &[u8], new: &[u8]) -> usize {
     let whole = old
         .as_chunks::<CHUNK>()
         .0
@@ -157,7 +157,7 @@ fn common_prefix(old: &[u8], new: &[u8]) -> usize {
             .count()
 }
 
-fn common_suffix(old: &[u8], new: &[u8]) -> usize {
+pub(crate) fn common_suffix(old: &[u8], new: &[u8]) -> usize {
     let whole = old
         .as_rchunks::<CHUNK>()
         .1

@@ -1609,3 +1609,62 @@ fn a_closing_line_far_below_reclassifies_the_lines_above() {
         }
     }
 }
+
+#[gpui::test]
+fn typing_in_a_large_code_block_waits_for_no_highlighting(cx: &mut gpui::TestAppContext) {
+    const LINES: usize = 5_000;
+    let line = "    let value = compute(&items[3], \"text\", 42); // note\n";
+    let source = format!("Text\n\n```rust\n{}```\n\nMore\n", line.repeat(LINES));
+    cx.update(|cx| crate::code_highlight::install(cx));
+    let (editor, visual) = cx.add_window_view(|_window, cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content(source.as_str(), cx);
+        editor
+    });
+    visual.update(|window, cx| {
+        let focus = editor.read(cx).focus_handle.clone();
+        window.focus(&focus, cx);
+    });
+    for _ in 0..40 {
+        visual.update(|_window, cx| editor.update(cx, |_, cx| cx.notify()));
+        visual.run_until_parked();
+    }
+    let middle = LINES / 2;
+    let kinds = |visual: &gpui::VisualTestContext, line: usize| {
+        editor.read_with(visual, |editor, _| {
+            let context = editor.contexts.lines.get(line).expect("line");
+            let syntax = context.syntax.iter();
+            syntax.map(|span| span.kind).collect::<Vec<_>>()
+        })
+    };
+    let colored = kinds(visual, middle);
+    assert!(colored.contains(&"keyword"), "{colored:?}");
+
+    let at = source.find("```rust\n").unwrap_or_default() + 8 + line.len() * (middle - 3);
+    visual.update(|_window, cx| {
+        editor.update(cx, |editor, cx| editor.set_selection(at, at, cx));
+    });
+    visual.run_until_parked();
+    // The last keystroke opens a string, which moves every string below.
+    for text in ["\n", "x", "\""] {
+        let before = editor.read_with(visual, |editor, _| editor.layout.work);
+        visual.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                gpui::EntityInputHandler::replace_text_in_range(editor, None, text, window, cx);
+                editor.refresh_lines();
+            });
+        });
+        // Until the background work ran, the other lines keep their colors.
+        assert_eq!(kinds(visual, middle + 100), colored);
+        visual.run_until_parked();
+        let after = editor.read_with(visual, |editor, _| editor.layout.work);
+        assert_eq!(after.full_passes, before.full_passes);
+        if text != "\n" {
+            assert!(
+                after.lines_measured - before.lines_measured <= 2,
+                "{before:?} {after:?}"
+            );
+        }
+    }
+    assert_ne!(kinds(visual, middle + 100), colored);
+}

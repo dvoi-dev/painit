@@ -1575,11 +1575,9 @@ fn render_code_block(lines: &[String], language: Option<&str>, ctx: &RenderCtx<'
         })
         .child(icon(IconName::Copy, 13.0, theme.muted));
     block = block.child(header.child(copy));
-    let spans = crate::code_highlight::spans(&code, language);
-    let lengths: Vec<usize> = lines.iter().map(String::len).collect();
-    let split = crate::code_highlight::by_line(&spans, &lengths);
-    for (line, spans) in lines.iter().zip(split) {
-        let highlights = line_highlights(line, &spans, theme);
+    let (syntax, _) = crate::code_highlight::lines(&code, language);
+    for (line, spans) in lines.iter().zip(syntax.iter()) {
+        let highlights = line_highlights(line, spans, theme);
         let line_element = if line.is_empty() {
             div().h(px(FONT_UI_SMALL * scale * 1.4)).into_any_element()
         } else {
@@ -1594,23 +1592,22 @@ fn render_code_block(lines: &[String], language: Option<&str>, ctx: &RenderCtx<'
     block.into_any_element()
 }
 
-/// Styled highlight ranges for one line, from its spans already split by
-/// [`crate::code_highlight::by_line`].
+/// Styled highlight ranges for one line, from its own spans.
 fn line_highlights(
     line: &str,
-    spans: &[painit_core::highlight::Span],
+    spans: &[crate::editor_preview::SyntaxSpan],
     theme: &Theme,
 ) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
     spans
         .iter()
         .filter(|span| {
-            span.start < span.end
-                && line.is_char_boundary(span.start)
-                && line.is_char_boundary(span.end)
+            !span.range.is_empty()
+                && line.is_char_boundary(span.range.start)
+                && line.is_char_boundary(span.range.end)
         })
         .map(|span| {
             (
-                span.start..span.end,
+                span.range.clone(),
                 HighlightStyle {
                     color: Some(syntax_color(span.kind, theme)),
                     font_weight: None,
@@ -2202,11 +2199,9 @@ mod tests {
         let theme = Theme::default();
         let code = "let x = 1;\nlet y = 2;";
         let lines: Vec<&str> = code.split('\n').collect();
-        let all = crate::code_highlight::spans(code, Some("rust"));
-        let lengths: Vec<usize> = lines.iter().map(|line| line.len()).collect();
-        let split = crate::code_highlight::by_line(&all, &lengths);
-        for (line, spans) in lines.iter().zip(split) {
-            let highlights = line_highlights(line, &spans, &theme);
+        let (syntax, _) = crate::code_highlight::lines(code, Some("rust"));
+        for (line, spans) in lines.iter().zip(syntax.iter()) {
+            let highlights = line_highlights(line, spans, &theme);
             assert!(
                 highlights.iter().any(|(range, style)| {
                     range == &(0..3) && style.color == Some(syntax_color("keyword", &theme))
@@ -2219,11 +2214,9 @@ mod tests {
     #[test]
     fn code_block_highlights_skip_split_character_boundaries() {
         let theme = Theme::default();
-        let spans = [painit_core::highlight::Span {
-            start: 1,
-            end: 2,
+        let spans = [crate::editor_preview::SyntaxSpan {
+            range: 1..2,
             kind: "keyword",
-            alias: &[],
         }];
         let line = "é";
         assert_eq!(line_highlights(line, &spans, &theme), Vec::new());

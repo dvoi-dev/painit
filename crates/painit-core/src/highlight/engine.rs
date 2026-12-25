@@ -9,14 +9,10 @@
 //! Prism's `components/prism-core.js`, so a grammar ported from the same
 //! source produces the same tokens.
 //!
-//! Two structural differences, neither of which changes the output.
-//!
-//! Prism splices a doubly linked list; this is a `Vec` with the same splice
-//! points, which is an index where Prism has a pointer and is what the rest
-//! of the crate wants to walk afterwards anyway.
-//!
-//! And every node is a **byte range of the original text** rather than a
-//! string. Prism only ever stores slices of the text it was given, so no
+//! Like Prism, it splices a doubly linked list, so a token costs the same in a
+//! long block as in a short one. One structural difference, which does not
+//! change the output: every node is a **byte range of the original text**
+//! rather than a string. Prism only ever stores slices of the text it was given, so no
 //! generality is lost, nothing is allocated per token, and the painter gets
 //! the offsets it needs without measuring anything back.
 
@@ -99,16 +95,139 @@ pub fn tokenize(text: &str, grammar: &'static Grammar) -> Vec<Node> {
 }
 
 fn tokenize_compiled(text: &str, grammar: &'static Compiled, depth: usize) -> Vec<Node> {
-    let mut list = vec![Node::Text {
+    let mut list = NodeList::new(Node::Text {
         start: 0,
         end: text.len(),
-    }];
+    });
     let mut rematch = None;
-    match_grammar(text, &mut list, grammar, 0, 0, &mut rematch, depth);
+    match_grammar(text, &mut list, grammar, END, 0, &mut rematch, depth);
+    let mut list = list.into_vec();
     // An empty source leaves the one empty text node Prism also leaves;
     // dropping it keeps a painter from drawing a zero-width run.
     list.retain(|n| !n.is_empty());
     list
+}
+
+/// The link before the first and after the last node.
+const END: usize = 0;
+
+/// One place in a [`NodeList`]. The sentinel at [`END`] holds no node.
+struct Slot {
+    node: Option<Node>,
+    prev: usize,
+    next: usize,
+}
+
+/// Prism's linked list, kept in one vector. A node keeps its slot number for
+/// as long as it is in the list.
+struct NodeList {
+    slots: Vec<Slot>,
+    free: Vec<usize>,
+    len: usize,
+}
+
+impl NodeList {
+    fn new(node: Node) -> Self {
+        let mut list = Self {
+            slots: vec![Slot {
+                node: None,
+                prev: END,
+                next: END,
+            }],
+            free: Vec::new(),
+            len: 0,
+        };
+        list.insert_after(END, node);
+        list
+    }
+
+    fn get(&self, slot: usize) -> Option<&Node> {
+        self.slots.get(slot)?.node.as_ref()
+    }
+
+    fn next(&self, slot: usize) -> usize {
+        self.slots.get(slot).map_or(END, |slot| slot.next)
+    }
+
+    fn prev(&self, slot: usize) -> usize {
+        self.slots.get(slot).map_or(END, |slot| slot.prev)
+    }
+
+    fn link(&mut self, prev: usize, next: usize) {
+        if let Some(slot) = self.slots.get_mut(prev) {
+            slot.next = next;
+        }
+        if let Some(slot) = self.slots.get_mut(next) {
+            slot.prev = prev;
+        }
+    }
+
+    /// Inserts `node` behind `prev` and returns its slot.
+    fn insert_after(&mut self, prev: usize, node: Node) -> usize {
+        let next = self.next(prev);
+        let slot = Slot {
+            node: Some(node),
+            prev,
+            next,
+        };
+        let at = self.free.pop().unwrap_or(self.slots.len());
+        if let Some(reused) = self.slots.get_mut(at) {
+            *reused = slot;
+        } else {
+            self.slots.push(slot);
+        }
+        self.link(prev, at);
+        self.link(at, next);
+        self.len += 1;
+        at
+    }
+
+    /// Removes up to `count` nodes from `slot` on.
+    fn remove(&mut self, slot: usize, count: usize) {
+        let prev = self.prev(slot);
+        let mut at = slot;
+        for _ in 0..count {
+            if at == END {
+                break;
+            }
+            let next = self.next(at);
+            if let Some(slot) = self.slots.get_mut(at) {
+                slot.node = None;
+            }
+            self.free.push(at);
+            self.len -= 1;
+            at = next;
+        }
+        self.link(prev, at);
+    }
+
+    /// The first node at or after `slot` that starts at `offset`. Empty nodes
+    /// share their start with the next one, so the search begins at the first
+    /// of a run before `slot`.
+    fn find_start(&self, slot: usize, offset: usize) -> usize {
+        let mut at = slot;
+        while self
+            .get(self.prev(at))
+            .is_some_and(|node| node.start() >= offset)
+        {
+            at = self.prev(at);
+        }
+        while self.get(at).is_some_and(|node| node.start() != offset) {
+            at = self.next(at);
+        }
+        at
+    }
+
+    fn into_vec(mut self) -> Vec<Node> {
+        let mut nodes = Vec::with_capacity(self.len);
+        let mut at = self.next(END);
+        while at != END {
+            let next = self.next(at);
+            nodes.extend(self.slots.get_mut(at).and_then(|slot| slot.node.take()));
+            at = next;
+        }
+        nodes
+    }
 }
 
 /// Prism's `RematchOptions`: the pattern whose match began a nested run,
@@ -125,9 +244,8 @@ const MAX_DEPTH: usize = 24;
 
 /// Prism's `matchGrammar`.
 ///
-/// `start_ix` is the **first node to look at**, where Prism passes the one
-/// before it and immediately takes `startNode.next` — Prism's list has a
-/// head sentinel and a `Vec` has not. `start_pos` is that node's offset.
+/// `before` is the node before the first one to look at, which patterns may
+/// replace. `start_pos` is the offset of that first node.
 #[allow(
     clippy::too_many_lines,
     clippy::cognitive_complexity,
@@ -135,9 +253,9 @@ const MAX_DEPTH: usize = 24;
 )]
 fn match_grammar(
     text: &str,
-    list: &mut Vec<Node>,
+    list: &mut NodeList,
     grammar: &'static Compiled,
-    start_ix: usize,
+    before: usize,
     start_pos: usize,
     rematch: &mut Option<Rematch>,
     depth: usize,
@@ -154,24 +272,21 @@ fn match_grammar(
                 return;
             }
 
-            let mut current = start_ix;
+            let mut current = list.next(before);
             let mut pos = start_pos;
-            while current < list.len() {
+            while let Some(node) = list.get(current) {
                 if rematch.as_ref().is_some_and(|r| pos >= r.reach) {
                     break;
                 }
                 // Prism's "something went terribly wrong, ABORT": a grammar
                 // that splits without consuming cannot make more nodes than
                 // the text has bytes.
-                if list.len() > text.len() + 1 {
+                if list.len > text.len() + 1 {
                     return;
                 }
-                if list
-                    .get(current)
-                    .is_some_and(|node| matches!(node, Node::Token(_)))
-                {
-                    pos += list.get(current).map_or(0, Node::len);
-                    current += 1;
+                if matches!(node, Node::Token(_)) {
+                    pos += node.len();
+                    current = list.next(current);
                     continue;
                 }
 
@@ -190,9 +305,9 @@ fn match_grammar(
                         break;
                     }
                     // Walk to the node the match starts in.
-                    let mut p = pos + list.get(current).map_or(0, Node::len);
+                    let mut p = pos + node.len();
                     while from >= p {
-                        current += 1;
+                        current = list.next(current);
                         let Some(node) = list.get(current) else {
                             return;
                         };
@@ -207,30 +322,24 @@ fn match_grammar(
                     // is not a place a new one may begin.
                     if matches!(node, Node::Token(_)) {
                         pos += node.len();
-                        current += 1;
+                        current = list.next(current);
                         continue;
                     }
                     // Walk to the last node the match covers. Prism keeps
                     // taking string nodes even past the match's end, which
                     // is what merges the run back together.
                     let mut k = current;
-                    while k < list.len()
-                        && (p < to
-                            || list
-                                .get(k)
-                                .is_some_and(|node| matches!(node, Node::Text { .. })))
+                    while let Some(node) = list.get(k)
+                        && (p < to || matches!(node, Node::Text { .. }))
                     {
                         remove_count += 1;
-                        p += list.get(k).map_or(0, Node::len);
-                        k += 1;
+                        p += node.len();
+                        k = list.next(k);
                     }
                     remove_count -= 1;
                     (pos, p, Some((from, to)))
                 } else {
                     // A plain pattern only ever sees this one node.
-                    let Some(node) = list.get(current) else {
-                        return;
-                    };
                     let slice_start = node.start();
                     let slice_end = node.end();
                     let found = text.get(slice_start..slice_end).and_then(|slice| {
@@ -243,7 +352,7 @@ fn match_grammar(
 
                 let Some((from, to)) = found else {
                     pos += list.get(current).map_or(0, Node::len);
-                    current += 1;
+                    current = list.next(current);
                     continue;
                 };
 
@@ -254,12 +363,16 @@ fn match_grammar(
 
                 // Splice `before`, the token and `after` in place of the
                 // nodes the match covered.
-                let mut fresh: Vec<Node> = Vec::with_capacity(3);
+                let mut before_token = list.prev(current);
+                list.remove(current, remove_count);
                 if from > slice_start {
-                    fresh.push(Node::Text {
-                        start: slice_start,
-                        end: from,
-                    });
+                    before_token = list.insert_after(
+                        before_token,
+                        Node::Text {
+                            start: slice_start,
+                            end: from,
+                        },
+                    );
                     pos += from - slice_start;
                 }
                 let content = pattern.inside.map_or_else(
@@ -279,25 +392,25 @@ fn match_grammar(
                         inner
                     },
                 );
-                let token_in_fresh = fresh.len();
-                fresh.push(Node::Token(Token {
-                    kind,
-                    alias: pattern.alias,
-                    start: from,
-                    end: to,
-                    content,
-                }));
-                if to < slice_end {
-                    fresh.push(Node::Text {
-                        start: to,
-                        end: slice_end,
-                    });
-                }
-                list.splice(
-                    current..current.saturating_add(remove_count).min(list.len()),
-                    fresh,
+                current = list.insert_after(
+                    before_token,
+                    Node::Token(Token {
+                        kind,
+                        alias: pattern.alias,
+                        start: from,
+                        end: to,
+                        content,
+                    }),
                 );
-                current += token_in_fresh;
+                if to < slice_end {
+                    list.insert_after(
+                        current,
+                        Node::Text {
+                            start: to,
+                            end: slice_end,
+                        },
+                    );
+                }
 
                 if remove_count > 1 {
                     // A greedy match swallowed at least one token, so every
@@ -307,23 +420,25 @@ fn match_grammar(
                         cause: (key_ix, j),
                         reach,
                     });
+                    let token_prev = list.prev(current);
                     // Prism restarts at `currentNode.prev`, so the first
                     // node looked at again is the token just made.
-                    match_grammar(text, list, grammar, current, pos, &mut nested, depth + 1);
+                    match_grammar(text, list, grammar, token_prev, pos, &mut nested, depth + 1);
                     if let (Some(r), Some(n)) = (rematch.as_mut(), nested.as_ref()) {
                         r.reach = r.reach.max(n.reach);
                     }
                     // The nested run may have replaced the token with
                     // several nodes; find it again by where it starts.
+                    current = list.next(token_prev);
                     if !matches!(list.get(current), Some(Node::Token(t)) if t.start == from) {
-                        match list.iter().position(|n| n.start() == from) {
-                            Some(ix) => current = ix,
-                            None => break,
+                        current = list.find_start(current, from);
+                        if current == END {
+                            break;
                         }
                     }
                 }
                 pos += list.get(current).map_or(0, Node::len);
-                current += 1;
+                current = list.next(current);
             }
         }
     }

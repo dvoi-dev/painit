@@ -20,7 +20,7 @@
 )]
 
 use std::ops::Range;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use painit_core::markdown::HighlightColor;
 use painit_core::settings::AppConfig;
@@ -494,7 +494,7 @@ pub struct LineContext {
     /// First and last line of the block the line belongs to.
     pub block: Option<(usize, usize)>,
     /// Highlighted tokens, for a code line.
-    pub syntax: Rc<[SyntaxSpan]>,
+    pub syntax: Arc<[SyntaxSpan]>,
     /// Setext heading level (`1` for `===`, `2` for `---`), `0` otherwise.
     pub setext: u8,
 }
@@ -521,9 +521,28 @@ pub(crate) struct Contexts {
     pub lines: Vec<LineContext>,
     /// The `$$` line that waits for a closing one. There is at most one.
     open_math: Option<usize>,
+    /// Some code block is still being highlighted in the background.
+    guessed_syntax: bool,
 }
 
 impl Contexts {
+    /// Takes over code highlighting that has finished in the background.
+    pub(crate) fn refresh_syntax(&mut self, lines: &Lines) {
+        if !std::mem::take(&mut self.guessed_syntax) {
+            return;
+        }
+        let mut index = 0;
+        while let Some(context) = self.lines.get(index) {
+            let block = context.block.filter(|_| context.kind == LineKind::CodeOpen);
+            if let Some((start, end)) = block
+                && let Some((_, _, info)) = fence_open(lines.get(start).trim())
+            {
+                self.guessed_syntax |= !mark_code_block(lines, &mut self.lines, (start, end), info);
+            }
+            index = block.map_or(index, |(_, end)| end) + 1;
+        }
+    }
+
     /// Takes over `change` to `lines` and returns the lines classified again.
     pub(crate) fn update(&mut self, lines: &Lines, change: Splice) -> Splice {
         let count = lines.len();
@@ -598,7 +617,7 @@ impl Contexts {
             if let Some((marker, run, info)) = fence_open(trimmed) {
                 let end = fence_end(lines, index, marker, run);
                 was = self.replace(index..end + 1);
-                mark_code_block(lines, &mut self.lines, (index, end), info);
+                self.guessed_syntax |= !mark_code_block(lines, &mut self.lines, (index, end), info);
                 after_paragraph = false;
                 index = end + 1;
                 continue;
@@ -701,31 +720,21 @@ fn mark_properties(contexts: &mut [LineContext]) {
     }
 }
 
+/// Returns whether the highlighting is final.
 fn mark_code_block(
     lines: &Lines,
     contexts: &mut [LineContext],
     (start, end): (usize, usize),
     info: &str,
-) {
+) -> bool {
     let closed =
         end > start && fence_open(lines.get(end).trim()).is_some_and(|fence| fence.2.is_empty());
     let body_end = if closed { end } else { end.saturating_add(1) };
     let body = start.saturating_add(1).min(body_end)..body_end;
     let code = lines.join(body.clone());
-    let spans = crate::code_highlight::spans(&code, Some(info));
-    let lengths: Vec<usize> = body.map(|line| lines.get(line).len()).collect();
-    for (index, spans) in crate::code_highlight::by_line(&spans, &lengths)
-        .into_iter()
-        .enumerate()
-    {
-        let syntax: Vec<SyntaxSpan> = spans
-            .into_iter()
-            .map(|span| SyntaxSpan {
-                range: span.start..span.end,
-                kind: span.kind,
-            })
-            .collect();
-        contexts[start + 1 + index].syntax = syntax.into();
+    let (syntax, exact) = crate::code_highlight::lines(&code, Some(info));
+    for (context, syntax) in contexts[body].iter_mut().zip(syntax.iter()) {
+        context.syntax = Arc::clone(syntax);
     }
     for (index, context) in contexts.iter_mut().enumerate().take(end + 1).skip(start) {
         context.kind = if index == start {
@@ -737,6 +746,7 @@ fn mark_code_block(
         };
         context.block = Some((start, end));
     }
+    exact
 }
 
 /// The marker, run length, and info string of a code fence.

@@ -537,6 +537,8 @@ pub struct TextArea {
     active_paragraph: Range<usize>,
     fold_options: FoldOptions,
     folds: Folds,
+    /// The [`crate::code_highlight::revision`] that `contexts` has seen.
+    highlight_revision: u64,
     /// The lines `contexts` and `blocks` describe, as of `lines_revision`.
     lines: Lines,
     lines_revision: u64,
@@ -622,6 +624,7 @@ impl TextArea {
             lines: Lines::default(),
             lines_revision: 0,
             visible_lines: vec![0],
+            highlight_revision: 0,
             contexts: Contexts::default(),
             blocks: editor_widgets::Blocks::default(),
             goal: None,

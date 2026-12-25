@@ -1005,6 +1005,7 @@ impl std::fmt::Debug for WorkspaceView {
 impl WorkspaceView {
     /// Creates the workspace root view.
     pub fn new(cx: &mut Context<Self>, backend: Arc<dyn UiBackend>) -> Self {
+        crate::code_highlight::install(cx);
         let session = Session::new(Arc::clone(&backend));
         let recent_vaults = backend.recent_vaults();
         let theme = Theme::from_definition(session.theme());

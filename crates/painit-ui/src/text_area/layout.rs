@@ -96,6 +96,11 @@ impl TextArea {
         if self.lines_revision != revision {
             self.refresh_folds();
         }
+        let highlighted = crate::code_highlight::revision();
+        if self.highlight_revision != highlighted {
+            self.highlight_revision = highlighted;
+            self.contexts.refresh_syntax(&self.lines);
+        }
         if self.focus_mode {
             let active_line = self.buffer.line_column(self.buffer.cursor()).0;
             if self.layout.paragraph != Some((revision, active_line)) {
