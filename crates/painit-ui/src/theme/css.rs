@@ -160,43 +160,28 @@ fn classify_compound(part: &str) -> Option<(Scope, Themes, (u8, u8, u8))> {
 
 /// Strip `/* … */` comments, leaving strings alone.
 fn strip_comments(css: &str) -> String {
-    let b = css.as_bytes();
     let mut out = String::with_capacity(css.len());
-    let mut i = 0;
-    let mut quote: Option<u8> = None;
-    while i < b.len() {
-        let c = b[i];
-        if let Some(q) = quote {
-            out.push(c as char);
-            if c == b'\\' && i + 1 < b.len() {
-                out.push(b[i + 1] as char);
-                i += 2;
-                continue;
-            }
-            if c == q {
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        if c == b'"' || c == b'\'' {
-            quote = Some(c);
-            out.push(c as char);
-            i += 1;
-            continue;
-        }
-        if c == b'/' && b.get(i + 1) == Some(&b'*') {
-            match css[i + 2..].find("*/") {
-                Some(end) => i += 2 + end + 2,
-                None => break,
-            }
+    let mut quote = None;
+    let mut rest = css.chars();
+    while let Some(c) = rest.next() {
+        if quote.is_none() && c == '/' && rest.as_str().starts_with('*') {
+            let Some((_, after)) = rest.as_str()[1..].split_once("*/") else {
+                break;
+            };
+            rest = after.chars();
             out.push(' ');
             continue;
         }
-        // Keep multi-byte characters whole.
-        let ch = css[i..].chars().next().unwrap_or(' ');
-        out.push(ch);
-        i += ch.len_utf8();
+        out.push(c);
+        if quote.is_some() {
+            if c == '\\' {
+                out.extend(rest.next());
+            } else if quote == Some(c) {
+                quote = None;
+            }
+        } else if matches!(c, '"' | '\'') {
+            quote = Some(c);
+        }
     }
     out
 }
@@ -419,6 +404,20 @@ mod tests {
         match t.resolve_all().get(name) {
             Some(Value::Color(c)) => hex(*c),
             other => panic!("{name}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn comments_go_and_strings_stay_as_written() {
+        for (css, expected) in [
+            ("a /* é */ b", "a   b"),
+            ("content: \"„Zitat“ → é\";", "content: \"„Zitat“ → é\";"),
+            ("'a\\é\\'/* kept */' /* gone */;", "'a\\é\\'/* kept */'  ;"),
+            ("\"it's\" /**/ x", "\"it's\"   x"),
+            ("a /* open é", "a "),
+            ("a / b '\\", "a / b '\\"),
+        ] {
+            assert_eq!(strip_comments(css), expected, "{css}");
         }
     }
 
