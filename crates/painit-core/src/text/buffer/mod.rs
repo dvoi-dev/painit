@@ -448,6 +448,8 @@ impl FileText {
 pub struct TextBuffer {
     text: String,
     line_starts: Vec<usize>,
+    /// Counts text changes.
+    revision: u64,
     /// The moving end of the primary selection; the cursor.
     pub head: usize,
     /// The fixed end of the primary selection; equals `head` when nothing
@@ -723,7 +725,14 @@ impl TextBuffer {
         self.line_starts.len()
     }
 
+    /// A number that changes whenever the text may have.
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
     fn rebuild_lines(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         self.line_starts.clear();
         self.line_starts.push(0);
         self.line_starts

@@ -377,9 +377,58 @@ struct RawTable {
     cells: Vec<Vec<Range<usize>>>,
 }
 
+/// The bounds of the run of non-blank lines with a pipe around `offset`,
+/// the only lines a table holding `offset` can use.
+fn block_bounds(text: &str, offset: usize) -> Vec<Range<usize>> {
+    let bytes = text.as_bytes();
+    let offset = offset.min(bytes.len());
+    let start_of = |at: usize| {
+        bytes[..at]
+            .iter()
+            .rposition(|&byte| byte == b'\n')
+            .map_or(0, |newline| newline + 1)
+    };
+    let end_of = |at: usize| {
+        bytes[at..]
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .map_or(bytes.len(), |newline| at + newline)
+    };
+    let row = |line: &Range<usize>| !text[line.clone()].trim().is_empty() && has_pipe(text, line);
+    let at = start_of(offset)..end_of(offset);
+    if !row(&at) {
+        return Vec::new();
+    }
+    let mut out = vec![at.clone()];
+    let mut start = at.start;
+    while start > 0 {
+        let line = start_of(start - 1)..start - 1;
+        if !row(&line) {
+            break;
+        }
+        start = line.start;
+        out.push(line);
+    }
+    out.reverse();
+    let mut end = at.end;
+    while end < bytes.len() {
+        let line = end + 1..end_of(end + 1);
+        if !row(&line) {
+            break;
+        }
+        end = line.end;
+        out.push(line);
+    }
+    out
+}
+
 /// Every pipe table in `text`, from one line scan.
 fn raw_tables(text: &str) -> Vec<RawTable> {
-    let bounds = line_bounds(text);
+    tables_in(text, &line_bounds(text))
+}
+
+/// The tables made of `bounds`, which are consecutive lines of `text`.
+fn tables_in(text: &str, bounds: &[Range<usize>]) -> Vec<RawTable> {
     let mut out = Vec::new();
     let mut line = 0;
     // Found on the first candidate: most notes have no pipes to check.
@@ -441,7 +490,7 @@ pub fn tables(text: &str) -> Vec<Range<usize>> {
 /// the header, which is the row its alignment belongs to.
 #[must_use]
 pub fn table_at(text: &str, offset: usize) -> Option<TableAt> {
-    let raw = raw_tables(text)
+    let raw = tables_in(text, &block_bounds(text, offset))
         .into_iter()
         .find(|table| table.span.start <= offset && offset <= table.span.end)?;
     // A row may hold more cells than the header. The reading view hides them,
@@ -703,6 +752,29 @@ fn swap_columns(t: &mut Table, a: usize, b: usize) {
         r.swap(a, b);
     }
     t.alignments.swap(a, b);
+}
+
+/// Whether text typed at `offset` lands inside a header or body cell, not
+/// on the delimiter row or outside a row's outer pipes.
+#[must_use]
+pub fn in_cell(text: &str, offset: usize) -> bool {
+    let Some(at) = table_at(text, offset) else {
+        return false;
+    };
+    let before = &text[at.span.start..offset.min(at.span.end)];
+    if before.matches('\n').count() == 1 {
+        return false;
+    }
+    let start = before
+        .rfind('\n')
+        .map_or(at.span.start, |newline| at.span.start + newline + 1);
+    let end = text[start..]
+        .find('\n')
+        .map_or(text.len(), |newline| start + newline);
+    let line = text[start..end].trim();
+    let opened = !line.starts_with('|') || has_pipe(text, &(start..offset));
+    let closed = !line.ends_with('|') || line.ends_with("\\|") || has_pipe(text, &(offset..end));
+    opened && closed
 }
 
 /// What text typed into a cell is written as.
@@ -1232,5 +1304,35 @@ mod tests {
         }
         let after = format!("```\ncode\n```\n{table}");
         assert_eq!(tables(&after).len(), 1);
+    }
+
+    #[test]
+    fn typed_text_is_in_a_cell_only_inside_header_and_body_rows() {
+        let text = "| a | b |\n|---|---|\n| c | d |\ntail";
+        assert!(in_cell(text, 2));
+        assert!(in_cell(text, text.find('d').unwrap_or_default()));
+        assert!(!in_cell(text, 0), "before the first pipe");
+        assert!(!in_cell(text, 9), "after the closing pipe");
+        assert!(
+            !in_cell(text, text.find("---").unwrap_or_default()),
+            "delimiter"
+        );
+        assert!(!in_cell(text, text.len()));
+        let open = "a | b\n--|--\nc | d";
+        assert!(in_cell(open, 0));
+        assert!(in_cell(open, open.len()));
+        let fenced = "```\n| a |\n|---|\n| b |\n```";
+        assert!(!in_cell(fenced, fenced.find('b').unwrap_or_default()));
+    }
+
+    #[test]
+    fn a_table_is_found_from_any_of_its_lines_among_other_pipe_lines() {
+        let text = "x | y\n| a |\n|---|\n| b |\nc | d\n\n| e |\n|---|";
+        assert_eq!(tables(text).len(), 2);
+        let second = text.find('b').unwrap_or_default();
+        let found = table_at(text, second).map(|at| (at.span.start, at.row));
+        assert_eq!(found, Some((6, 1)));
+        assert!(table_at(text, 0).is_none(), "above the header");
+        assert!(table_at(text, text.find('e').unwrap_or_default()).is_some());
     }
 }
