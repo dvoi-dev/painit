@@ -122,6 +122,67 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    pub(super) fn render_confirm_discard_recording(
+        &self,
+        route: super::audio_actions::CloseRoute,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        self.style_modal_card(div().id("confirm-discard-recording-card"), 520.0)
+            .gap(px(12.0))
+            .p(px(22.0))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child("The recording could not be saved"),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+                    .child(self.audio.error.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
+                    .child(self.styled_button(
+                        "confirm-discard-recording-cancel",
+                        "Cancel",
+                        ButtonTone::Secondary,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.overlay = Overlay::None;
+                            this.pending_focus = Some(this.note_focus_target());
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.styled_button(
+                        "confirm-discard-recording-yes",
+                        "Discard recording and close",
+                        ButtonTone::Danger,
+                        cx.listener(move |this, _event, window, cx| {
+                            this.discard_recording_and_close(route, window, cx);
+                        }),
+                    ))
+                    .child(self.styled_button(
+                        "confirm-discard-recording-retry",
+                        "Try again",
+                        ButtonTone::Primary,
+                        cx.listener(move |this, _event, window, cx| {
+                            this.retry_close(route, window, cx);
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_confirm_replace_all(
         &self,
         request: ReplaceAllRequest,

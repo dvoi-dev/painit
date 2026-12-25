@@ -96,7 +96,8 @@ impl WorkspaceView {
         let UpdateState::Installed { version, .. } = self.update_state.clone() else {
             return;
         };
-        if !self.save_recordings_before_close(cx) {
+        let route = super::audio_actions::CloseRoute::Restart;
+        if !self.save_recordings_before_close(route, cx) {
             return;
         }
         if !self.flush_pending_edits(cx) {

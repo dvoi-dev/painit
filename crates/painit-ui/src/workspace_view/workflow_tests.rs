@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use super::audio_actions::CloseRoute;
 use super::*;
 use crate::backend::VaultSettings;
 use crate::session::test_support::{MemoryBackend, session_with};
@@ -266,17 +267,89 @@ fn closing_saves_the_recording_of_a_deleted_note(cx: &mut gpui::TestAppContext) 
     assert_eq!(memory.note("b.md").as_deref(), Some("# B\n"));
 }
 
-#[gpui::test]
-fn the_window_stays_open_while_a_recording_cannot_be_written(cx: &mut gpui::TestAppContext) {
+/// Records, then closes while the next `failures` attachment writes fail.
+fn close_with_failing_writes(
+    cx: &mut gpui::TestAppContext,
+    failures: usize,
+) -> (Arc<MemoryBackend>, gpui::Entity<WorkspaceView>) {
     let (memory, view) = workspace(cx, &[("a.md", "# A\n")], VaultSettings::default());
     memory.set_audio_recording_data(b"RIFF");
-    memory.failing_attachments.store(2, Ordering::Relaxed);
+    memory
+        .failing_attachments
+        .store(failures, Ordering::Relaxed);
     view.update(cx, |view, cx| {
         view.start_audio_recording(cx);
         assert!(!view.request_close_window(cx));
-        assert!(view.status.contains("recording"), "{}", view.status);
-        // The disk works again: the kept recording is written on close.
-        assert!(view.request_close_window(cx));
+        assert_eq!(
+            view.overlay,
+            Overlay::ConfirmDiscardRecording(CloseRoute::Window)
+        );
+        assert!(view.audio.error.contains("refused"), "{}", view.audio.error);
     });
+    (memory, view)
+}
+
+#[gpui::test]
+fn the_window_stays_open_while_a_recording_cannot_be_written(cx: &mut gpui::TestAppContext) {
+    // Two failures for the first close, two for the first retry.
+    let (memory, view) = close_with_failing_writes(cx, 4);
+    let visual = cx.add_empty_window();
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            assert!(!view.retry_close(CloseRoute::Window, window, cx));
+            assert_eq!(
+                view.overlay,
+                Overlay::ConfirmDiscardRecording(CloseRoute::Window)
+            );
+            assert!(view.retry_close(CloseRoute::Window, window, cx));
+        });
+    });
+    recording(&memory);
+}
+
+#[gpui::test]
+fn discarding_the_recording_closes_the_window(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = close_with_failing_writes(cx, usize::MAX);
+    let visual = cx.add_empty_window();
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            assert!(view.discard_recording_and_close(CloseRoute::Window, window, cx));
+        });
+    });
+    assert_eq!(memory.attachment_paths(), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn discarding_the_recording_still_asks_about_unsaved_notes(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = close_with_failing_writes(cx, usize::MAX);
+    memory
+        .failing_writes
+        .lock()
+        .expect("lock")
+        .insert("a.md".to_owned());
+    let visual = cx.add_empty_window();
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.editor
+                .update(cx, |editor, cx| editor.insert_text("typed", cx));
+            view.sync_active_editor_draft(cx);
+            assert!(!view.discard_recording_and_close(CloseRoute::Window, window, cx));
+            assert_eq!(
+                view.overlay,
+                Overlay::ConfirmUnsaved(UnsavedAction::CloseWindow)
+            );
+        });
+    });
+}
+
+#[gpui::test]
+fn cancelling_the_discard_dialog_keeps_the_recording(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = close_with_failing_writes(cx, 2);
+    view.update(cx, |view, cx| {
+        // What Cancel and Escape do.
+        view.overlay = Overlay::None;
+        view.stop_audio_recording(cx);
+    });
+    cx.run_until_parked();
     recording(&memory);
 }

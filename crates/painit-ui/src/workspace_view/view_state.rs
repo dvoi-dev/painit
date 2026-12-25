@@ -60,6 +60,8 @@ pub(super) enum Overlay {
     Recovery,
     /// Every note's local history is about to be deleted.
     ConfirmClearHistory,
+    /// Closing is waiting on a recording that could not be written.
+    ConfirmDiscardRecording(super::audio_actions::CloseRoute),
     Git,
     Workspaces,
     ThemeBrowser,

@@ -215,6 +215,9 @@ impl WorkspaceView {
             Overlay::ConfirmLinkEdit(edit) => self.render_confirm_link_edit(edit, cx),
             Overlay::Recovery => self.render_recovery(cx),
             Overlay::ConfirmClearHistory => self.render_confirm_clear_history(cx),
+            Overlay::ConfirmDiscardRecording(route) => {
+                self.render_confirm_discard_recording(route, cx)
+            }
             Overlay::Git => self.render_git(cx),
             Overlay::Workspaces => self.render_workspaces(cx),
             Overlay::ThemeBrowser => self.render_theme_browser(cx),

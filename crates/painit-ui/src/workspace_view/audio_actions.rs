@@ -5,7 +5,8 @@
 //! that note and embeds it, even after a rename or a vault switch. When that
 //! fails the WAV is written under a free name in the same vault, and only a
 //! recording that cannot be written at all is kept in memory. Closing the
-//! window saves a running or kept recording first.
+//! window saves a running or kept recording first, and asks to retry or discard
+//! when it cannot.
 
 use painit_core::paste;
 
@@ -27,6 +28,8 @@ pub(super) struct Recorder {
     /// Recordings being stopped or written in the background.
     saving: usize,
     unsaved: Vec<(RecordingTarget, Vec<u8>)>,
+    /// Why the last recording could not be written.
+    pub(super) error: String,
 }
 
 impl Recorder {
@@ -117,6 +120,17 @@ fn write_to_closed_vault(
     } else {
         format!("Saved recording at {path} in {vault}")
     })
+}
+
+/// What was closing when a recording could not be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CloseRoute {
+    /// Closing the window, saving unsaved notes.
+    Window,
+    /// Closing the window after the user chose to discard unsaved notes.
+    DiscardingNotes,
+    /// Restarting into an installed update.
+    Restart,
 }
 
 /// Whether a save may leave the UI thread.
@@ -266,8 +280,13 @@ impl WorkspaceView {
     }
 
     /// Stops and writes every recording before the window goes away. Returns
-    /// `false`, with the reason in the status, while one is not on disk yet.
-    pub(super) fn save_recordings_before_close(&mut self, cx: &mut Context<Self>) -> bool {
+    /// `false` while one is not on disk yet, asking what to do when it cannot
+    /// be written.
+    pub(super) fn save_recordings_before_close(
+        &mut self,
+        route: CloseRoute,
+        cx: &mut Context<Self>,
+    ) -> bool {
         // Taken first, so a recording that fails just below is not retried at once.
         let kept = std::mem::take(&mut self.audio.unsaved);
         if self.backend.audio_recording() && self.ensure_recording_target() {
@@ -291,7 +310,51 @@ impl WorkspaceView {
             cx.notify();
             return false;
         }
-        self.audio.unsaved.is_empty()
+        if self.audio.unsaved.is_empty() {
+            return true;
+        }
+        self.overlay = Overlay::ConfirmDiscardRecording(route);
+        self.pending_focus = Some(FocusTarget::Workspace);
+        cx.notify();
+        false
+    }
+
+    /// Closes again. Returns whether the window was removed.
+    pub(super) fn retry_close(
+        &mut self,
+        route: CloseRoute,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.overlay = Overlay::None;
+        self.pending_focus = Some(self.note_focus_target());
+        cx.notify();
+        match route {
+            CloseRoute::Window => {
+                let may_close = self.request_close_window(cx);
+                if may_close {
+                    window.remove_window();
+                }
+                may_close
+            }
+            CloseRoute::DiscardingNotes => self.close_discarding_notes(window, cx),
+            CloseRoute::Restart => {
+                self.restart_after_update(cx);
+                false
+            }
+        }
+    }
+
+    /// Drops the recordings that could not be written, then closes. Unsaved
+    /// notes are still handled as `route` says.
+    pub(super) fn discard_recording_and_close(
+        &mut self,
+        route: CloseRoute,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.audio.unsaved.clear();
+        self.retry_close(route, window, cx)
     }
 
     fn save_recording(
@@ -409,6 +472,7 @@ impl WorkspaceView {
 
     fn keep_recording(&mut self, target: RecordingTarget, bytes: Vec<u8>, error: &str) {
         self.audio.unsaved.push((target, bytes));
+        error.clone_into(&mut self.audio.error);
         self.status = format!(
             "Could not save recording: {error}. It is kept; run Stop recording audio to retry"
         );
