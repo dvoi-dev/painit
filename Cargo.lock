@@ -5095,7 +5095,7 @@ dependencies = [
 
 [[package]]
 name = "painit-app"
-version = "0.16.3"
+version = "0.16.4"
 dependencies = [
  "anyhow",
  "painit-core",
@@ -5111,7 +5111,7 @@ dependencies = [
 
 [[package]]
 name = "painit-core"
-version = "0.16.3"
+version = "0.16.4"
 dependencies = [
  "fancy-regex 0.21.0",
  "html5ever",
@@ -5134,7 +5134,7 @@ dependencies = [
 
 [[package]]
 name = "painit-platform"
-version = "0.16.3"
+version = "0.16.4"
 dependencies = [
  "age",
  "directories",
@@ -5161,7 +5161,7 @@ dependencies = [
 
 [[package]]
 name = "painit-plugin-host"
-version = "0.16.3"
+version = "0.16.4"
 dependencies = [
  "painit-core",
  "serde",
@@ -5175,7 +5175,7 @@ dependencies = [
 
 [[package]]
 name = "painit-rich"
-version = "0.16.3"
+version = "0.16.4"
 dependencies = [
  "ab_glyph",
  "harfrust 0.12.0",
@@ -5192,7 +5192,7 @@ dependencies = [
 
 [[package]]
 name = "painit-ui"
-version = "0.16.3"
+version = "0.16.4"
 dependencies = [
  "ab_glyph",
  "aho-corasick",

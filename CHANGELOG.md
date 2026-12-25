@@ -7,6 +7,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.4] - 2026-12-26
+
+### Fixed
+
+- recover audio recordings that a crash or forced quit cut off (ff62fe2)
+- ui: release PDF page textures and keep only nearby thumbnails (b211d64)
+- ui: keep non-ASCII text in quoted theme CSS strings (568b020)
+- ui: let the window close when a recording cannot be saved (refs #269) (05b7ac9)
+- ui: keep unsaved edits through renames, failed saves and vault operations (fixes #195, fixes #228, fixes #249, fixes #251, fixes #252, fixes #253, fixes #263, fixes #264) (00f982b)
+- ui: write a failed recording to a fallback file and save it on close (refs #269) (d1955a2)
+- ui: correct base file values, edit every layout, virtualise rows and follow changes (fixes #200, fixes #201, fixes #255, fixes #257, fixes #261) (bea70d1)
+- ui: keep yaml valid when editing nested base properties (fixes #259) (8c2c39a)
+- ui: protect composition, vim keys, table editing, undo and folds in the editor (fixes #194, fixes #242, fixes #243, fixes #244, fixes #245, fixes #246, fixes #247, refs #248) (984529d)
+- ui: apply the new note location and smart list indent settings (fixes #268) (124354d)
+- ui: keep a recording with its note and vault and never drop it (fixes #269) (bb72068)
+- ui: keep the graph layout across edits and read creation times off the ui thread (fixes #260) (f8c6718)
+- ui: export pdfs under a free name instead of replacing files (fixes #265) (2118c04)
+- ui: confirm before clearing the whole vault's recovery history (fixes #270) (93bafe9)
+- ui: skip frontmatter and urls when finding unlinked mentions (fixes #254) (b70b494)
+- ui: refuse property names that already exist (fixes #266, fixes #267) (b91bb2a)
+- ui: expand template dates with the configured templates formats (fixes #212) (05ee5b6)
+- ui: keep canvas editing focus and load embeds in the background (532fe37)
+- ui: size the standalone PDF embed through the shared renderer (refs #239) (7dcb7fb)
+- core: resolve encoded attachment names and lint errors in review fixes (refs #216, refs #276) (5bd0b7d)
+- platform: report interleaved renames once in event order (refs #228) (b6e632b)
+- plugins: drop the lifetime fuel budget and fail writes without a vault (fixes #230, fixes #231) (48868f9)
+- encryption: find a moved vault's key and never create a second one (fixes #229) (562dc60)
+- watcher: keep renames in event order and report removals to non-note names (fixes #227, refs #228) (7d71120)
+- keep code and links intact in text commands and convert large pastes off the ui thread (fixes #192, fixes #217, fixes #218, fixes #221, fixes #222) (07f824f)
+- core: share a toggle between carets and repeat only the last vim insertion (fixes #219, fixes #220) (1351d97)
+- core: export note text, scripts and widths faithfully to PDF (fixes #214, fixes #215, fixes #280) (52dd5c0)
+- core: persist a cleared new note or attachment folder (fixes #211) (df360f1)
+- core: strip link syntax and device names from downloaded file names (fixes #210) (585ede1)
+- core: place tag highlights and apply negations across canvas cards (fixes #275, fixes #276) (c45f4c2)
+- core: keep the closing fence and written numbers when merging notes (fixes #191, fixes #281) (d57397d)
+- pdf: bound render and cache memory, refresh changed embeds, stop name tree loops (fixes #239, fixes #240, fixes #241) (2e9a046)
+- theme: never panic or overflow on hostile stylesheet values (fixes #196) (e9637b9)
+- core: bound Bases values, index file lookups and seed random() (ab96bfd)
+- core: keep the table cursor inside a pasted block (fixes #273) (326bd6b)
+- core: make the Bases median of numbers with a NaN be NaN (fixes #204) (f14f292)
+- core: report regexp backtracking failures instead of panicking (fixes #189) (1330b31)
+- core: render week and zone date tokens and refuse unsupported ones (fixes #213) (5419ba1)
+- core: construct the fence state in a const context (7e6ffb2)
+- core: end setext paragraphs at underlines and fences (refs #274) (0019155)
+- core: move outline sections by the headings the outline lists (fixes #209) (2bf7bec)
+- core: count percent-encoded attachment links as used (fixes #216) (ce12edc)
+- core: keep both paths of notes that differ only in case (fixes #277) (ee64cdb)
+- core: skip a leading BOM when listing Markdown links (fixes #278) (fd5f179)
+- core: drop the table escape before a wikilink alias (fixes #208) (ca2714a)
+- core: do not read tags from link destinations or HTML (fixes #207) (a2a8eaf)
+- core: require a paragraph line above a setext underline (fixes #274) (e2375f1)
+- core: detect code fences inside blockquotes and callouts (fixes #206) (8358b30)
+- core: open block comments on any unmatched %% and parse text after the close (fixes #205) (1b06991)
+- ui: find block and heading embed targets or say they are missing (fixes #237) (0ab0697)
+- ui: do not open a fence on a backtick info string (fixes #236) (8ba3692)
+- ui: keep backslashes in pipe table cells (fixes #232) (932aa1d)
+- ui: toggle the task on the line the reading view shows (fixes #193) (e475602)
+- ci: run the script unit tests in the repository check (fixes #225) (c16eb56)
+- install: install the binary from cargo's target directory (fixes #226) (cca2f56)
+- release: push main and tag atomically and keep path-justified releases (fixes #223, fixes #224) (d58fe52)
+
+### Performance
+
+- ui: highlight large code blocks in linear time and off the UI thread (6585dc4)
+- ui: redo only the lines an edit changed in the editor (fixes #248) (45232dc)
+- core: look for the table under the caret in its own lines only (refs #245, refs #248) (5c410a2)
+- core: sort snap lines once and collect carried nodes in one pass (refs #262) (16265bf)
+- core: convert pasted html in linear time (refs #217) (27cd95c)
+- rich: lay mermaid diagrams out off the ui thread (fixes #238) (a0a278e)
+- core: stop rescanning for a closing bracket in date formats (fixes #271) (0c806a2)
+- core: re-resolve linking notes once per folder rename or delete (fixes #279) (e79bf2d)
+
+### Changed
+
+- core: read the PDF fallback font with skrifa instead of ttf-parser (refs #215) (1116661)
+- core: keep block context in an enum instead of flags (8ac23f6)
+
 ## [0.16.3] - 2026-12-24
 
 ### Added
