@@ -1267,7 +1267,8 @@ mod bases_refresh_tests {
             };
             view.handle_change_batch(batch, cx);
         });
-        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
         assert_eq!(base.read_with(cx, |base, _| base.first_cell_text()), "done");
     }
