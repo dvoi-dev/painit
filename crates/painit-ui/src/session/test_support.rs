@@ -53,6 +53,8 @@ pub(crate) struct MemoryBackend {
     pub(super) audio_playing: Mutex<Option<(String, Duration, Option<Duration>)>>,
     pub(super) audio_recording: AtomicBool,
     pub(super) audio_recording_data: Mutex<Vec<u8>>,
+    /// How many of the next attachment writes fail.
+    pub(crate) failing_attachments: std::sync::atomic::AtomicUsize,
     pub(super) plugin_keymaps: Mutex<BTreeMap<String, Vec<PluginKeyBinding>>>,
     pub(super) plugin_install: Mutex<Option<PluginInstall>>,
     pub(super) markdown_transform: Mutex<Option<String>>,
@@ -628,6 +630,13 @@ impl UiBackend for MemoryBackend {
     }
 
     fn write_attachment(&self, _root: &Path, path: &str, bytes: &[u8]) -> Result<(), BackendError> {
+        let failures = self.failing_attachments.load(Ordering::Relaxed);
+        if let Some(left) = failures.checked_sub(1) {
+            self.failing_attachments.store(left, Ordering::Relaxed);
+            return Err(BackendError::InvalidRequest {
+                message: "the disk refused the write".to_owned(),
+            });
+        }
         self.attachments
             .lock()
             .unwrap()

@@ -2,8 +2,10 @@
 //!
 //! Recording runs in the desktop backend. Starting captures the vault and note
 //! that will receive the recording; stopping saves the WAV as an attachment of
-//! that note and embeds it, even after a rename or a vault switch. A recording
-//! that cannot be written is kept in memory until a later stop saves it.
+//! that note and embeds it, even after a rename or a vault switch. When that
+//! fails the WAV is written under a free name in the same vault, and only a
+//! recording that cannot be written at all is kept in memory. Closing the
+//! window saves a running or kept recording first.
 
 use painit_core::paste;
 
@@ -22,7 +24,8 @@ pub(super) struct RecordingTarget {
 #[derive(Debug, Default)]
 pub(super) struct Recorder {
     pub(super) target: Option<RecordingTarget>,
-    saving: bool,
+    /// Recordings being stopped or written in the background.
+    saving: usize,
     unsaved: Vec<(RecordingTarget, Vec<u8>)>,
 }
 
@@ -60,6 +63,25 @@ fn with_embed(content: &str, embed: &str) -> String {
     format!("{content}{newline}{embed}\n")
 }
 
+fn join(folder: &str, name: &str) -> String {
+    if folder.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{folder}/{name}")
+    }
+}
+
+/// The folders a recording may go to, best first: the attachment folder of its
+/// note, then the vault root.
+fn fallback_folders(target: &RecordingTarget) -> Vec<String> {
+    let folder = paste::folder_for(target.folder.as_deref(), target.note.as_str());
+    if folder.is_empty() {
+        vec![folder]
+    } else {
+        vec![folder, String::new()]
+    }
+}
+
 /// Writes a recording into a vault that is not the open one, and returns the
 /// status to show. Blocks on the filesystem.
 fn write_to_closed_vault(
@@ -68,19 +90,20 @@ fn write_to_closed_vault(
     stem: &str,
     bytes: &[u8],
 ) -> Result<String, BackendError> {
-    let folder = paste::folder_for(target.folder.as_deref(), target.note.as_str());
-    let join = |name: &str| {
-        if folder.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{folder}/{name}")
-        }
+    let write = |folder: &str| {
+        let name = paste::unique_name(stem, "wav", |name| {
+            backend.vault_entry_exists(&target.root, &join(folder, name))
+        });
+        let path = join(folder, &name);
+        backend
+            .write_attachment(&target.root, &path, bytes)
+            .map(|()| path)
     };
-    let name = paste::unique_name(stem, "wav", |name| {
-        backend.vault_entry_exists(&target.root, &join(name))
-    });
-    let path = join(&name);
-    backend.write_attachment(&target.root, &path, bytes)?;
+    let mut folders = fallback_folders(target).into_iter();
+    let first = folders.next().unwrap_or_default();
+    let path = folders.fold(write(&first), |result, folder| {
+        result.or_else(|_| write(&folder))
+    })?;
     let embedded = NotePath::parse(target.note.as_str()).ok().and_then(|note| {
         let content = backend.read_note(&target.root, &note).ok()?;
         let next = with_embed(content.as_str(), &format!("![[{path}]]"));
@@ -94,6 +117,14 @@ fn write_to_closed_vault(
     } else {
         format!("Saved recording at {path} in {vault}")
     })
+}
+
+/// Whether a save may leave the UI thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Write {
+    Background,
+    /// The window is closing: finish before returning.
+    Now,
 }
 
 impl WorkspaceView {
@@ -131,7 +162,7 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        if self.audio.saving {
+        if self.audio.saving > 0 {
             self.status = "Still saving the last recording".to_owned();
             cx.notify();
             return;
@@ -178,7 +209,7 @@ impl WorkspaceView {
         if !self.backend.audio_recording() {
             let unsaved = std::mem::take(&mut self.audio.unsaved);
             if unsaved.is_empty() {
-                if !self.audio.saving {
+                if self.audio.saving == 0 {
                     self.audio.target = None;
                     self.status = "No audio recording is in progress".to_owned();
                 }
@@ -186,35 +217,29 @@ impl WorkspaceView {
                 return;
             }
             for (target, bytes) in unsaved {
-                self.save_recording(target, bytes, cx);
+                self.save_recording(target, bytes, Write::Background, cx);
             }
             return;
         }
-        // A recording this window did not start goes to the active note, or to
-        // the attachment folder of the open vault.
-        if self.audio.target.is_none() {
-            let note = self
-                .attachable_note()
-                .or_else(|| NoteId::new("Recording.md").ok());
-            self.audio.target = note.and_then(|note| self.recording_target(note));
-        }
-        if self.audio.target.is_none() {
+        if !self.ensure_recording_target() {
             self.status = "Open a vault to save the recording".to_owned();
             cx.notify();
             return;
         }
-        self.audio.saving = true;
+        self.audio.saving += 1;
         self.status = "Saving recording…".to_owned();
         let backend = self.backend.clone();
         let task = cx.background_spawn(async move { backend.stop_audio_recording() });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.audio.saving = false;
+                this.audio.saving = this.audio.saving.saturating_sub(1);
                 // Taken only now: a rename while stopping has updated it.
                 let target = this.audio.target.take();
                 match (target, result) {
-                    (Some(target), Ok(bytes)) => this.save_recording(target, bytes, cx),
+                    (Some(target), Ok(bytes)) => {
+                        this.save_recording(target, bytes, Write::Background, cx);
+                    }
                     (_, Err(error)) => {
                         this.status = format!("Recording failed: {error}");
                         cx.notify();
@@ -227,46 +252,85 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn save_recording(&mut self, target: RecordingTarget, bytes: Vec<u8>, cx: &mut Context<Self>) {
+    /// Picks a target for a recording this window did not start: the active
+    /// note, or the attachment folder of the open vault. Returns whether there
+    /// is a target.
+    fn ensure_recording_target(&mut self) -> bool {
+        if self.audio.target.is_none() {
+            let note = self
+                .attachable_note()
+                .or_else(|| NoteId::new("Recording.md").ok());
+            self.audio.target = note.and_then(|note| self.recording_target(note));
+        }
+        self.audio.target.is_some()
+    }
+
+    /// Stops and writes every recording before the window goes away. Returns
+    /// `false`, with the reason in the status, while one is not on disk yet.
+    pub(super) fn save_recordings_before_close(&mut self, cx: &mut Context<Self>) -> bool {
+        // Taken first, so a recording that fails just below is not retried at once.
+        let kept = std::mem::take(&mut self.audio.unsaved);
+        if self.backend.audio_recording() && self.ensure_recording_target() {
+            let target = self.audio.target.take();
+            match (target, self.backend.stop_audio_recording()) {
+                (Some(target), Ok(bytes)) => {
+                    self.save_recording(target, bytes, Write::Now, cx);
+                }
+                (_, Err(error)) => {
+                    // Nothing was captured, so there is nothing to wait for.
+                    tracing::warn!(%error, "recording failed while closing");
+                }
+                (None, Ok(_)) => {}
+            }
+        }
+        for (target, bytes) in kept {
+            self.save_recording(target, bytes, Write::Now, cx);
+        }
+        if self.audio.saving > 0 {
+            "Still saving the recording; close again in a moment".clone_into(&mut self.status);
+            cx.notify();
+            return false;
+        }
+        self.audio.unsaved.is_empty()
+    }
+
+    fn save_recording(
+        &mut self,
+        target: RecordingTarget,
+        bytes: Vec<u8>,
+        write: Write,
+        cx: &mut Context<Self>,
+    ) {
         let stem = super::attachments::recording_stem();
         if self.session.vault_root() != Some(target.root.as_path()) {
-            let backend = self.backend.clone();
-            let task = cx.background_spawn(async move {
-                let result = write_to_closed_vault(backend.as_ref(), &target, &stem, &bytes);
-                result.map_err(|error| (error, target, bytes))
-            });
-            cx.spawn(async move |this, cx| {
-                let result = task.await;
-                let _ = this.update(cx, |this, cx| {
-                    match result {
-                        Ok(status) => this.status = status,
-                        Err((error, target, bytes)) => {
-                            this.keep_recording(target, bytes, &error.to_string());
-                        }
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
+            self.save_to_closed_vault(target, bytes, stem, write, cx);
             return;
         }
         let indexed = self
             .session
             .index()
             .is_some_and(|index| index.contains(&target.note));
-        let saved = if indexed {
-            self.session
+        let mut note_error = None;
+        let mut saved = None;
+        if indexed {
+            match self
+                .session
                 .save_attachment_bytes(&target.note, &stem, "wav", &bytes)
-                .map_err(|error| error.to_string())
-        } else {
-            self.save_orphaned_recording(&target, &stem, &bytes)
-        };
+            {
+                Ok(path) => saved = Some(path),
+                Err(error) => note_error = Some(error.to_string()),
+            }
+        }
+        let with_note = saved.is_some();
+        let saved = saved.map_or_else(|| self.save_loose_recording(&target, &stem, &bytes), Ok);
         match saved {
             Ok(path) => {
                 self.refresh_embed_sources(cx);
                 self.sidebar_cache.file_tree.key = None;
-                self.status = if indexed && self.embed_recording(&target.note, &path, cx) {
+                self.status = if with_note && self.embed_recording(&target.note, &path, cx) {
                     format!("Recorded {path}")
+                } else if let Some(error) = note_error {
+                    format!("Saved recording at {path}; not with its note: {error}")
                 } else {
                     format!("Saved recording at {path}")
                 };
@@ -277,27 +341,70 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Writes a recording whose note no longer exists.
-    fn save_orphaned_recording(
+    fn save_to_closed_vault(
+        &mut self,
+        target: RecordingTarget,
+        bytes: Vec<u8>,
+        stem: String,
+        write: Write,
+        cx: &mut Context<Self>,
+    ) {
+        let backend = self.backend.clone();
+        let work = move || {
+            write_to_closed_vault(backend.as_ref(), &target, &stem, &bytes)
+                .map_err(|error| Box::new((error, target, bytes)))
+        };
+        if write == Write::Now {
+            self.finish_closed_vault_save(work(), cx);
+            return;
+        }
+        self.audio.saving += 1;
+        let task = cx.background_spawn(async move { work() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.audio.saving = this.audio.saving.saturating_sub(1);
+                this.finish_closed_vault_save(result, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_closed_vault_save(
+        &mut self,
+        result: Result<String, Box<(BackendError, RecordingTarget, Vec<u8>)>>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(status) => self.status = status,
+            Err(failed) => {
+                let (error, target, bytes) = *failed;
+                self.keep_recording(target, bytes, &error.to_string());
+            }
+        }
+        cx.notify();
+    }
+
+    /// Writes a recording that cannot go with its note: into the attachment
+    /// folder, else the vault root.
+    fn save_loose_recording(
         &mut self,
         target: &RecordingTarget,
         stem: &str,
         bytes: &[u8],
     ) -> Result<String, String> {
-        let folder = paste::folder_for(target.folder.as_deref(), target.note.as_str());
-        let prefix = if folder.is_empty() {
-            folder
-        } else {
-            format!("{folder}/")
-        };
-        let name = paste::unique_name(stem, "wav", |name| {
-            self.vault_path_is_taken(&format!("{prefix}{name}"))
-        });
-        let path = format!("{prefix}{name}");
-        self.session
-            .create_vault_file(&path, bytes)
-            .map_err(|error| error.to_string())?;
-        Ok(path)
+        let mut last_error = String::new();
+        for folder in fallback_folders(target) {
+            let name = paste::unique_name(stem, "wav", |name| {
+                self.vault_path_is_taken(&join(&folder, name))
+            });
+            let path = join(&folder, &name);
+            match self.session.create_vault_file(&path, bytes) {
+                Ok(()) => return Ok(path),
+                Err(error) => last_error = error.to_string(),
+            }
+        }
+        Err(last_error)
     }
 
     fn keep_recording(&mut self, target: RecordingTarget, bytes: Vec<u8>, error: &str) {

@@ -2,6 +2,7 @@
 //! recording, and history.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use super::*;
 use crate::backend::VaultSettings;
@@ -218,4 +219,64 @@ fn smart_list_indent_follows_the_setting(cx: &mut gpui::TestAppContext) {
             });
         });
     }
+}
+
+#[gpui::test]
+fn a_recording_that_misses_its_note_goes_to_a_fallback_file(cx: &mut gpui::TestAppContext) {
+    let mut settings = VaultSettings::default();
+    settings.app.attachment_folder_path = Some("media".to_owned());
+    let (memory, view) = workspace(cx, &[("a.md", "# A\n")], settings);
+    memory.set_audio_recording_data(b"RIFF");
+    // The note's attachment and the attachment folder both refuse the write.
+    memory.failing_attachments.store(2, Ordering::Relaxed);
+    view.update(cx, WorkspaceView::start_audio_recording);
+    view.update(cx, WorkspaceView::stop_audio_recording);
+    cx.run_until_parked();
+    let path = recording(&memory);
+    assert!(!path.contains('/'), "vault root: {path}");
+    view.read_with(cx, |view, _| {
+        assert!(view.status.contains(&path), "{}", view.status);
+    });
+}
+
+#[gpui::test]
+fn closing_the_window_saves_a_running_recording(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace(cx, &[("a.md", "# A\n")], VaultSettings::default());
+    memory.set_audio_recording_data(b"RIFF");
+    view.update(cx, |view, cx| {
+        view.start_audio_recording(cx);
+        assert!(view.request_close_window(cx));
+    });
+    let path = recording(&memory);
+    assert!(memory.note("a.md").expect("note").contains(&path));
+}
+
+#[gpui::test]
+fn closing_saves_the_recording_of_a_deleted_note(cx: &mut gpui::TestAppContext) {
+    let notes = [("a.md", "# A\n"), ("b.md", "# B\n")];
+    let (memory, view) = workspace(cx, &notes, VaultSettings::default());
+    memory.set_audio_recording_data(b"RIFF");
+    view.update(cx, |view, cx| {
+        view.start_audio_recording(cx);
+        view.open_note(NoteId::new("b.md").expect("id"), cx);
+        view.delete_note(&NoteId::new("a.md").expect("id"), cx);
+        assert!(view.request_close_window(cx));
+    });
+    recording(&memory);
+    assert_eq!(memory.note("b.md").as_deref(), Some("# B\n"));
+}
+
+#[gpui::test]
+fn the_window_stays_open_while_a_recording_cannot_be_written(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace(cx, &[("a.md", "# A\n")], VaultSettings::default());
+    memory.set_audio_recording_data(b"RIFF");
+    memory.failing_attachments.store(2, Ordering::Relaxed);
+    view.update(cx, |view, cx| {
+        view.start_audio_recording(cx);
+        assert!(!view.request_close_window(cx));
+        assert!(view.status.contains("recording"), "{}", view.status);
+        // The disk works again: the kept recording is written on close.
+        assert!(view.request_close_window(cx));
+    });
+    recording(&memory);
 }

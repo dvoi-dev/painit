@@ -96,6 +96,9 @@ impl WorkspaceView {
         let UpdateState::Installed { version, .. } = self.update_state.clone() else {
             return;
         };
+        if !self.save_recordings_before_close(cx) {
+            return;
+        }
         if !self.flush_pending_edits(cx) {
             "Some changes could not be saved. Save or discard them, then restart."
                 .clone_into(&mut self.status);

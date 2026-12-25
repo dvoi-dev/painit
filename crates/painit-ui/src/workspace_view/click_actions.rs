@@ -583,7 +583,7 @@ impl WorkspaceView {
                 self.save_and_close_tabs(tabs, close_pane, cx);
             }
             UnsavedAction::CloseWindow => {
-                if self.flush_pending_edits(cx) {
+                if self.save_recordings_before_close(cx) && self.flush_pending_edits(cx) {
                     self.close_workspace_windows(cx);
                     self.flush_index_cache_now();
                     window.remove_window();
@@ -669,6 +669,10 @@ impl WorkspaceView {
                 self.status = "Discarded changes and closed tabs".to_owned();
             }
             UnsavedAction::CloseWindow => {
+                // Discarding edits does not discard a recording.
+                if !self.save_recordings_before_close(cx) {
+                    return;
+                }
                 self.session.discard_all_drafts();
                 self.note_histories.clear();
                 self.preview_cache.clear();
@@ -733,6 +737,9 @@ impl WorkspaceView {
     pub fn request_close_window(&mut self, cx: &mut Context<Self>) -> bool {
         if self.conflict.is_some() {
             let _ = self.block_for_conflict(cx);
+            return false;
+        }
+        if !self.save_recordings_before_close(cx) {
             return false;
         }
         if self.flush_pending_edits(cx) {
