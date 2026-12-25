@@ -128,6 +128,8 @@ mod window_tabs;
 pub(crate) use hotkeys::core_command_action_for;
 
 #[cfg(test)]
+mod data_safety_tests;
+#[cfg(test)]
 mod edit_tests;
 #[cfg(test)]
 mod editor_key_tests;
@@ -763,6 +765,8 @@ pub struct WorkspaceView {
     sidebar_cache: SidebarCache,
     search_debounce_task: Option<Task<()>>,
     autosave_task: Option<Task<()>>,
+    /// Set while a vault-wide replacement runs in the background.
+    replace_progress: Option<Task<()>>,
     cache_flush_task: Option<Task<()>>,
     last_flushed_cache_key: Option<IndexCacheKey>,
     resync_state: ResyncState,
@@ -1330,6 +1334,7 @@ impl WorkspaceView {
             sidebar_cache: SidebarCache::default(),
             search_debounce_task: None,
             autosave_task: None,
+            replace_progress: None,
             cache_flush_task: None,
             last_flushed_cache_key: None,
             resync_state: ResyncState::Idle,

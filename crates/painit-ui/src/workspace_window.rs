@@ -284,6 +284,11 @@ impl WorkspaceWindowState {
         self.tabs().iter().any(|tab| tab.dirty)
     }
 
+    /// Updates the text of every pane showing `note`.
+    fn set_local_content(&mut self, note: &NoteId, content: &str) {
+        self.root.set_content(note, content);
+    }
+
     /// Marks every tab showing `note` with the given dirty flag.
     fn set_local_dirty(&mut self, note: &NoteId, dirty: DirtyFlag) {
         self.root.set_dirty(note, dirty);
@@ -291,6 +296,20 @@ impl WorkspaceWindowState {
 }
 
 impl WindowLayoutState {
+    fn set_content(&mut self, note: &NoteId, content: &str) {
+        match self {
+            Self::Leaf(pane) => {
+                if pane.active_note.as_ref() == Some(note) {
+                    pane.active_content = Some(content.to_owned());
+                }
+            }
+            Self::Split { first, second, .. } => {
+                first.set_content(note, content);
+                second.set_content(note, content);
+            }
+        }
+    }
+
     fn set_dirty(&mut self, note: &NoteId, dirty: DirtyFlag) {
         let modified = dirty == DirtyFlag::Modified;
         match self {
@@ -688,6 +707,18 @@ impl WorkspaceWindowView {
         prune_preview_cache(&mut self.preview_cache.borrow_mut(), &self.state.root);
     }
 
+    /// The text every pane of this window holds, in layout order.
+    #[cfg(test)]
+    pub(crate) fn pane_contents(&self) -> Vec<String> {
+        let mut ids = HashSet::new();
+        self.state.root.collect_pane_ids(&mut ids);
+        let mut ids: Vec<PaneId> = ids.into_iter().collect();
+        ids.sort_unstable();
+        ids.into_iter()
+            .filter_map(|id| self.state.pane(id)?.active_content.clone())
+            .collect()
+    }
+
     /// Sets the note identifier tracked after a rename.
     pub(crate) fn remap_note(&mut self, old: &NoteId, new: &NoteId) {
         if self.loaded_note.as_ref() == Some(old) {
@@ -771,9 +802,12 @@ impl WorkspaceWindowView {
                 let content = self.editor.read(cx).content().to_owned();
                 let key = self.key;
                 match self.workspace.update(cx, |ws, cx| {
-                    ws.window_content_changed(key, &note, content, cx)
+                    ws.window_content_changed(key, &note, content.clone(), cx)
                 }) {
                     Ok(Ok(modified)) => {
+                        // The main window skips this window when it pushes the
+                        // edit, so other panes showing the note update here.
+                        self.state.set_local_content(&note, &content);
                         self.state.set_local_dirty(&note, DirtyFlag::from(modified));
                         self.status = if modified {
                             "Unsaved changes".to_owned()

@@ -1,8 +1,14 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::*;
 use crate::preview::{ReadingOptions, parse_note};
+use crate::session::ReplaceOutcome;
 
 /// Rows the Search pane lists.
 const MAX_SEARCH_ROWS: usize = 50;
+
+/// How often the status line reports a running replacement.
+const REPLACE_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 
 impl WorkspaceView {
     pub(super) fn schedule_search_debounce(&mut self, query: String, cx: &mut Context<Self>) {
@@ -29,9 +35,10 @@ impl WorkspaceView {
         }
     }
 
-    /// Asks before replacing the current search text across the vault.
+    /// Asks before replacing the current search text across the vault. The
+    /// matches are counted in the background first.
     pub(super) fn vault_replace_all(&mut self, cx: &mut Context<Self>) {
-        if self.block_for_overlay(cx) {
+        if self.block_for_overlay(cx) || self.block_while_replacing(cx) {
             return;
         }
         let query = self.search_input.read(cx).content().to_owned();
@@ -44,27 +51,48 @@ impl WorkspaceView {
         // Text still in an open composition belongs to the note as well.
         self.commit_active_preedit(cx);
         self.sync_active_editor_draft(cx);
-        match self
+        let job = match self
             .session
-            .count_in_vault(&query, CaseSensitivity::Insensitive)
+            .replace_job(&query, "", CaseSensitivity::Insensitive)
         {
-            Ok(scope) if scope.occurrences == 0 => {
-                self.status = format!("No note contains \u{201c}{query}\u{201d}");
+            Ok(job) => job,
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+                return;
             }
-            Ok(scope) => {
-                self.overlay = Overlay::ConfirmReplaceAll(ReplaceAllRequest {
-                    needle: query,
-                    replacement,
-                    scope,
-                });
-                self.pending_focus = Some(FocusTarget::Workspace);
-            }
-            Err(error) => self.status = error.to_string(),
-        }
+        };
+        let epoch = self.session.cache_key().vault_epoch;
+        let done = self.show_replace_progress("Searching", job.total(), cx);
+        let task = cx.background_spawn(async move { job.count(&done) });
+        cx.spawn(async move |this, cx| {
+            let scope = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.replace_progress = None;
+                if this.session.cache_key().vault_epoch != epoch {
+                    return;
+                }
+                if scope.occurrences == 0 {
+                    this.status = format!("No note contains \u{201c}{query}\u{201d}");
+                } else if this.overlay == Overlay::None {
+                    this.status = this.session.status().to_owned();
+                    this.overlay = Overlay::ConfirmReplaceAll(ReplaceAllRequest {
+                        needle: query,
+                        replacement,
+                        scope,
+                    });
+                    this.pending_focus = Some(FocusTarget::Workspace);
+                } else {
+                    this.status = "Replace all was cancelled by another dialog".to_owned();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
-    /// Runs a replacement the user agreed to.
+    /// Runs a replacement the user agreed to, in the background.
     pub(super) fn apply_replace_all(
         &mut self,
         request: &ReplaceAllRequest,
@@ -72,38 +100,115 @@ impl WorkspaceView {
     ) {
         self.overlay = Overlay::None;
         self.pending_focus = Some(FocusTarget::Search);
-        match self.session.replace_in_vault(
+        if self.block_while_replacing(cx) {
+            return;
+        }
+        self.commit_active_preedit(cx);
+        self.sync_active_editor_draft(cx);
+        let job = match self.session.replace_job(
             &request.needle,
             &request.replacement,
             CaseSensitivity::Insensitive,
         ) {
-            Ok(report) => {
-                if !report.changed.is_empty() {
-                    self.sidebar_cache.search.key = None;
-                    self.palette_cache.key = None;
-                    let active = self.session.active_note().cloned();
-                    if active
-                        .as_ref()
-                        .is_some_and(|note| report.changed.contains(note))
-                    {
-                        self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
-                    }
-                    self.sync_workspace_windows_from_session(cx);
-                    self.track_active_heading(cx);
-                }
-                self.status = if report.failures.is_empty() {
-                    self.session.status().to_owned()
-                } else {
-                    format!(
-                        "{}. Left alone: {}",
-                        self.session.status(),
-                        report.failures.join("; ")
-                    )
-                };
+            Ok(job) => job,
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+                return;
             }
-            Err(error) => self.status = error.to_string(),
+        };
+        let epoch = self.session.cache_key().vault_epoch;
+        self.session.begin_replace(&job);
+        let done = self.show_replace_progress("Replacing in", job.total(), cx);
+        let task = cx.background_spawn(async move { job.run(&done) });
+        cx.spawn(async move |this, cx| {
+            let outcomes = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.replace_progress = None;
+                if this.session.cache_key().vault_epoch == epoch {
+                    this.finish_replace_all(outcomes, cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_replace_all(&mut self, outcomes: Vec<ReplaceOutcome>, cx: &mut Context<Self>) {
+        // Text typed meanwhile must be in the drafts before they are compared.
+        self.commit_active_preedit(cx);
+        self.sync_active_editor_draft(cx);
+        let report = self.session.finish_replace(outcomes);
+        if !report.changed.is_empty() {
+            self.sidebar_cache.search.key = None;
+            self.palette_cache.key = None;
+            let active = self.session.active_note().cloned();
+            if active.as_ref().is_some_and(|note| {
+                report.changed.contains(note)
+                    && report.conflicts.iter().all(|conflict| conflict.note != *note)
+            }) {
+                self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+            }
+            self.sync_workspace_windows_from_session(cx);
+            self.track_active_heading(cx);
+            self.schedule_index_cache_flush(cx);
+        }
+        self.status = if report.failures.is_empty() {
+            self.session.status().to_owned()
+        } else {
+            format!(
+                "{}. Left alone: {}",
+                self.session.status(),
+                report.failures.join("; ")
+            )
+        };
+        for conflict in report.conflicts {
+            self.queue_conflict(conflict, cx);
+        }
+        // Saves were held back while the files were written.
+        if self.has_unsaved_changes() {
+            self.schedule_autosave(cx);
         }
         cx.notify();
+    }
+
+    /// Reports how far a background replacement pass is, until
+    /// `replace_progress` is cleared. Returns the counter the job advances.
+    fn show_replace_progress(
+        &mut self,
+        verb: &'static str,
+        total: usize,
+        cx: &mut Context<Self>,
+    ) -> Arc<AtomicUsize> {
+        let done = Arc::new(AtomicUsize::new(0));
+        self.status = format!("{verb} {total} notes\u{2026}");
+        let counter = Arc::clone(&done);
+        self.replace_progress = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(REPLACE_PROGRESS_INTERVAL)
+                    .await;
+                let finished = counter.load(Ordering::Relaxed);
+                let shown = this.update(cx, |this, cx| {
+                    this.status = format!("{verb} {finished}/{total} notes\u{2026}");
+                    cx.notify();
+                });
+                if shown.is_err() {
+                    break;
+                }
+            }
+        }));
+        done
+    }
+
+    /// Refuses an action that would race a running vault-wide replacement.
+    pub(super) fn block_while_replacing(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.replace_progress.is_none() {
+            return false;
+        }
+        self.status = "Wait for the vault-wide replacement to finish".to_owned();
+        cx.notify();
+        true
     }
 
     #[allow(

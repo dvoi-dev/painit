@@ -245,6 +245,9 @@ impl WorkspaceView {
 impl WorkspaceView {
     /// Reloads the vault without writing pending edits or drafts.
     pub(super) fn reload_app(&mut self, cx: &mut Context<Self>) {
+        if self.block_while_replacing(cx) {
+            return;
+        }
         let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf) else {
             self.status = "Open a vault to reload".to_owned();
             cx.notify();
@@ -297,22 +300,12 @@ impl WorkspaceView {
         root: &serde_json::Value,
         stacked: WindowFlag,
         pinned: Vec<String>,
+        cx: &mut Context<Self>,
     ) {
         let mut workspace = Workspace::new();
         let first = workspace.focused_pane_id();
         if restore_workspace_node(&mut workspace, first, root).is_ok() {
-            let stale: Vec<TabId> = workspace
-                .tabs()
-                .filter(|tab| {
-                    self.session
-                        .index()
-                        .is_none_or(|index| !index.contains(tab.note()))
-                })
-                .map(Tab::id)
-                .collect();
-            for tab in stale {
-                let _ = workspace.close_tab(tab);
-            }
+            self.drop_unrestorable_tabs(&mut workspace);
             let notes: Vec<NoteId> = workspace.tabs().map(|tab| tab.note().clone()).collect();
             self.graph_views.clear();
             self.graph_source_key = None;
@@ -323,6 +316,7 @@ impl WorkspaceView {
                     self.session.ensure_draft(&note);
                 }
             }
+            self.restore_external_views(cx);
         }
         self.stacked_tabs = stacked.is_on();
         self.pinned_tabs.clear();

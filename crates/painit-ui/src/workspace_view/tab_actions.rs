@@ -945,6 +945,16 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
+        // The layout's file views are built anew, so their edits go to disk
+        // first.
+        let dirty: Vec<NoteId> = self.dirty_externals.iter().cloned().collect();
+        for note in dirty {
+            if !self.save_external(&note, cx) {
+                cx.notify();
+                return;
+            }
+        }
+        self.drop_unrestorable_tabs(&mut workspace);
         self.stacked_tabs = layout
             .get("stacked")
             .and_then(Value::as_bool)
@@ -967,6 +977,11 @@ impl WorkspaceView {
                 self.session.ensure_draft(&note);
             }
         }
+        self.canvas_views.clear();
+        self.bases_views.clear();
+        self.pdf_views.clear();
+        self.external_subscriptions.clear();
+        self.restore_external_views(cx);
         self.loaded_note = None;
         self.loaded_tab = None;
         self.sync_editor(EditorSyncMode::ForceReloadActive, cx);

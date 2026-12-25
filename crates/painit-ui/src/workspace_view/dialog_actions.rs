@@ -383,7 +383,6 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        let files = self.vault_files(&root);
         let Some(kind) = external_kind(&file_path) else {
             self.status = "Unsupported file type".to_owned();
             cx.notify();
@@ -416,11 +415,45 @@ impl WorkspaceView {
                 return;
             }
         };
+        self.ensure_external_view(&note, tab, kind, &file_path, &root, cx);
+        if let Some(view) = self.pdf_views.get(&note).cloned()
+            && let Some((_, fragment)) = path.to_string_lossy().split_once('#')
+        {
+            view.update(cx, |view, cx| view.apply_subpath(fragment, cx));
+        }
+        self.return_to_tab(behind, tab);
+        self.file_selection = Some(note.clone());
+        self.overlay = Overlay::None;
+        self.pending_focus = Some(self.note_focus_target());
+        self.status = match kind {
+            ExternalKind::Canvas => "Canvas opened".to_owned(),
+            ExternalKind::Bases => "Base opened".to_owned(),
+            ExternalKind::Pdf => "PDF opened".to_owned(),
+            ExternalKind::Unsupported => String::new(),
+        };
+        cx.notify();
+    }
+
+    /// Creates the view behind an external file tab, unless it exists already.
+    fn ensure_external_view(
+        &mut self,
+        note: &NoteId,
+        tab: TabId,
+        kind: ExternalKind,
+        file_path: &std::path::Path,
+        root: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) {
+        let files = self.vault_files(root);
         match kind {
             ExternalKind::Canvas => {
-                if !self.canvas_views.contains_key(&note) {
+                if !self.canvas_views.contains_key(note) {
                     let entity = cx.new(|cx| {
-                        crate::canvas_view::CanvasView::new(cx, file_path.clone(), files.clone())
+                        crate::canvas_view::CanvasView::new(
+                            cx,
+                            file_path.to_path_buf(),
+                            files.clone(),
+                        )
                     });
                     let subscription =
                         super::external_folders::subscribe_canvas(cx, &entity, note.clone(), tab);
@@ -435,9 +468,13 @@ impl WorkspaceView {
                 }
             }
             ExternalKind::Bases => {
-                if !self.bases_views.contains_key(&note) {
+                if !self.bases_views.contains_key(note) {
                     let entity = cx.new(|cx| {
-                        crate::bases_view::BasesView::new(cx, file_path.clone(), files.clone())
+                        crate::bases_view::BasesView::new(
+                            cx,
+                            file_path.to_path_buf(),
+                            files.clone(),
+                        )
                     });
                     let subscription =
                         super::external_folders::subscribe_bases(cx, &entity, note.clone(), tab);
@@ -452,31 +489,67 @@ impl WorkspaceView {
                 }
             }
             ExternalKind::Pdf => {
-                if !self.pdf_views.contains_key(&note) {
+                if !self.pdf_views.contains_key(note) {
                     let entity = cx.new(|cx| {
-                        crate::rich::pdf_view::PdfView::new(cx, path.clone(), root.clone())
+                        crate::rich::pdf_view::PdfView::new(
+                            cx,
+                            file_path.to_path_buf(),
+                            root.to_path_buf(),
+                        )
                     });
                     self.pdf_views.insert(note.clone(), entity);
-                }
-                if let Some(view) = self.pdf_views.get(&note).cloned()
-                    && let Some((_, fragment)) = path.to_string_lossy().split_once('#')
-                {
-                    view.update(cx, |view, cx| view.apply_subpath(fragment, cx));
                 }
             }
             ExternalKind::Unsupported => {}
         }
-        self.return_to_tab(behind, tab);
-        self.file_selection = Some(note.clone());
-        self.overlay = Overlay::None;
-        self.pending_focus = Some(self.note_focus_target());
-        self.status = match kind {
-            ExternalKind::Canvas => "Canvas opened".to_owned(),
-            ExternalKind::Bases => "Base opened".to_owned(),
-            ExternalKind::Pdf => "PDF opened".to_owned(),
-            ExternalKind::Unsupported => String::new(),
+    }
+
+    /// Closes the tabs of a saved layout that have nothing to show: only the
+    /// graph, indexed notes and existing canvas, base and PDF files are kept.
+    pub(super) fn drop_unrestorable_tabs(&self, workspace: &mut Workspace) {
+        let root = self.session.vault_root();
+        let stale: Vec<TabId> = workspace
+            .tabs()
+            .filter(|tab| {
+                let note = tab.note();
+                let indexed = self
+                    .session
+                    .index()
+                    .is_some_and(|index| index.contains(note));
+                let file = std::path::Path::new(note.as_str());
+                let external = external_kind(file).is_some()
+                    && root
+                        .and_then(|root| crate::vault_files::resolve(root, file))
+                        .is_some_and(|path| path.is_file());
+                !(indexed || external || is_graph_view_note(note))
+            })
+            .map(Tab::id)
+            .collect();
+        for tab in stale {
+            let _ = workspace.close_tab(tab);
+        }
+    }
+
+    /// Creates the views of the main workspace's external file tabs.
+    pub(super) fn restore_external_views(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.session.vault_root().map(std::path::Path::to_path_buf) else {
+            return;
         };
-        cx.notify();
+        let tabs: Vec<(TabId, NoteId)> = self
+            .session
+            .workspace()
+            .tabs()
+            .map(|tab| (tab.id(), tab.note().clone()))
+            .collect();
+        for (tab, note) in tabs {
+            let file = PathBuf::from(note.as_str());
+            if self.session.index().is_some_and(|index| index.contains(&note)) {
+                continue;
+            }
+            if let Some(kind) = external_kind(&file) {
+                self.ensure_external_view(&note, tab, kind, &file, &root, cx);
+            }
+        }
     }
 
     pub(super) fn save_external(&mut self, note: &NoteId, cx: &mut Context<Self>) -> bool {
@@ -817,6 +890,7 @@ impl WorkspaceView {
             | Overlay::ConfirmLinkEdit(_)
             | Overlay::Recovery
             | Overlay::ConfirmClearHistory
+            | Overlay::ConfirmDiscardRecording(_)
             | Overlay::Git
             | Overlay::Workspaces
             | Overlay::ThemeBrowser

@@ -55,7 +55,7 @@ mod tests;
 
 pub use composer::Extraction;
 pub use diagnostics::compute_vault_diagnostics;
-pub use replace::{VaultReplaceReport, VaultReplaceScope};
+pub use replace::{ReplaceOutcome, VaultReplaceJob, VaultReplaceReport, VaultReplaceScope};
 
 /// Errors raised by session operations.
 #[derive(Debug, Error)]
@@ -176,6 +176,8 @@ pub struct ExternalUpdate {
     pub reloaded: Vec<NoteId>,
     /// Notes removed from the vault.
     pub removed: Vec<NoteId>,
+    /// Notes whose drafts and tabs moved, as `(old, new)` in event order.
+    pub renamed: Vec<(NoteId, NoteId)>,
     /// Notes that need user conflict resolution.
     pub conflicts: Vec<ConflictNotice>,
     /// Non-fatal diagnostics.
@@ -188,6 +190,7 @@ impl ExternalUpdate {
     pub fn is_empty(&self) -> bool {
         self.reloaded.is_empty()
             && self.removed.is_empty()
+            && self.renamed.is_empty()
             && self.conflicts.is_empty()
             && self.diagnostics.is_empty()
     }
@@ -344,6 +347,8 @@ struct VaultContext {
     canvas_generation: u64,
     cache_meta: BTreeMap<NoteId, NoteCacheMeta>,
     diagnostics: Vec<String>,
+    /// Set while a vault-wide replacement writes in the background.
+    replacing: Option<replace::Replacing>,
 }
 
 /// Prepared full-text index and the index generation it was built from.

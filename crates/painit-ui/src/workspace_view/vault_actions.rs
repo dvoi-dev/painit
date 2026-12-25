@@ -197,6 +197,9 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
+        if self.block_while_replacing(cx) {
+            return;
+        }
         if !self.flush_pending_edits(cx) {
             if self.conflict.is_none() {
                 self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::OpenVault(path));
@@ -381,6 +384,7 @@ impl WorkspaceView {
                         &reload.layout,
                         WindowFlag::from(reload.stacked_tabs),
                         reload.pinned,
+                        cx,
                     );
                     self.left_visible = reload.left_visible;
                     self.right_visible = reload.right_visible;
@@ -675,6 +679,9 @@ impl WorkspaceView {
             self.record_watcher_diagnostic(diagnostic);
         }
         self.status = self.session.status().to_owned();
+        for (old, new) in &update.renamed {
+            self.follow_external_rename(old, new, cx);
+        }
         for note in update.reloaded.iter().chain(&update.removed) {
             self.note_histories.remove(note);
             self.preview_cache.remove(note);
@@ -698,6 +705,31 @@ impl WorkspaceView {
             self.request_resync(cx);
         }
         cx.notify();
+    }
+
+    /// Points every view of a note that was renamed outside the app at its new
+    /// name, before stale tabs are closed.
+    fn follow_external_rename(&mut self, old: &NoteId, new: &NoteId, cx: &mut Context<Self>) {
+        if let Some(history) = self.note_histories.remove(old) {
+            self.note_histories.insert(new.clone(), history);
+        }
+        self.preview_cache.remove(old);
+        if self.loaded_note.as_ref() == Some(old) {
+            // Unsaved edits at the new name win over what the editor shows.
+            let same = self.session.note_content(new) == Some(self.editor.read(cx).content());
+            self.loaded_note = same.then(|| new.clone());
+        }
+        if self.file_selection.as_ref() == Some(old) {
+            self.file_selection = Some(new.clone());
+        }
+        self.rename_graph_current_note(old, new, cx);
+        self.remap_workspace_windows_note(old, new, cx);
+        for conflict in self.conflict.iter_mut().chain(&mut self.pending_conflicts) {
+            if conflict.note == *old {
+                conflict.note = new.clone();
+                new.as_str().clone_into(&mut conflict.path);
+            }
+        }
     }
 
     pub(super) fn schedule_index_cache_flush(&mut self, cx: &mut Context<Self>) {

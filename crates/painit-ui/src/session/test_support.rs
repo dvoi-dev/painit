@@ -29,6 +29,8 @@ use crate::session::{Session, VaultSnapshot};
 #[derive(Debug, Default)]
 pub(crate) struct MemoryBackend {
     pub(super) notes: Mutex<BTreeMap<String, String>>,
+    /// Paths whose note writes fail.
+    pub(crate) failing_writes: Mutex<std::collections::BTreeSet<String>>,
     pub(super) attachments: Mutex<BTreeMap<String, Vec<u8>>>,
     pub(super) created_folders: Mutex<Vec<String>>,
     pub(super) renamed_folders: Mutex<Vec<(String, String)>>,
@@ -622,6 +624,11 @@ impl UiBackend for MemoryBackend {
         path: &NotePath,
         content: &NoteContent,
     ) -> Result<ContentDigest, BackendError> {
+        if self.failing_writes.lock().unwrap().contains(path.as_str()) {
+            return Err(BackendError::InvalidRequest {
+                message: "the disk refused the write".to_owned(),
+            });
+        }
         self.notes
             .lock()
             .unwrap()

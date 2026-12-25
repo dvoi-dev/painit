@@ -108,13 +108,15 @@ impl WorkspaceView {
         outcome
     }
 
-    /// Saves several notes shown in a secondary window, stopping on the first failure.
+    /// Saves several notes shown in a secondary window, trying every one and
+    /// reporting the first failure.
     pub(crate) fn window_save_notes(
         &mut self,
         key: u64,
         notes: &[NoteId],
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        let mut failure = None;
         for note in notes {
             if !self.session.is_dirty(note) {
                 continue;
@@ -122,11 +124,12 @@ impl WorkspaceView {
             match self.window_save_note(key, note, cx) {
                 PopoutSaveOutcome::Saved => {}
                 PopoutSaveOutcome::Conflict(message) | PopoutSaveOutcome::Error(message) => {
-                    return Err(message);
+                    let message = format!("{}: {message}", note.as_str());
+                    failure.get_or_insert(message);
                 }
             }
         }
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 
     /// Discards the shared draft for a note closed from a secondary window.

@@ -132,6 +132,11 @@ impl Session {
         note: &NoteId,
         mode: SaveMode,
     ) -> Result<SaveOutcome, SessionError> {
+        if self.is_being_replaced(note) {
+            return Err(SessionError::InvalidRequest(
+                "a vault-wide replacement is running; the note is saved when it ends".to_owned(),
+            ));
+        }
         let root = self
             .vault
             .as_ref()

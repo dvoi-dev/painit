@@ -60,6 +60,7 @@ impl Session {
         }
         self.workspace = Workspace::new();
         self.vault = Some(VaultContext {
+            replacing: None,
             vault: snapshot.vault,
             index: snapshot.index,
             drafts: BTreeMap::new(),

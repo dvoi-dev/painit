@@ -388,12 +388,14 @@ impl WorkspaceView {
             UnsavedAction::CloseTabs { .. } => {
                 "Some of these tabs have unsaved changes. Save them before closing?".to_owned()
             }
-            UnsavedAction::CloseWindow => {
-                "The window has unsaved notes. Save them before closing?".to_owned()
-            }
-            UnsavedAction::OpenVault(_) => {
-                "The vault has unsaved notes. Save them before switching vaults?".to_owned()
-            }
+            UnsavedAction::CloseWindow => format!(
+                "The window has unsaved changes in {}. Save them before closing?",
+                self.unsaved_names()
+            ),
+            UnsavedAction::OpenVault(_) => format!(
+                "The vault has unsaved changes in {}. Save them before switching vaults?",
+                self.unsaved_names()
+            ),
         };
         self.style_modal_card(div().id("confirm-unsaved-card"), 520.0)
             .gap(px(12.0))

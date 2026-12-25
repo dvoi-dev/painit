@@ -28,4 +28,24 @@ impl Session {
             }
         }
     }
+
+    /// Marks every tab of `note` according to whether it has unsaved edits.
+    pub(super) fn sync_dirty_markers(&mut self, note: &NoteId) {
+        let dirty = self.is_dirty(note);
+        let tab_ids: Vec<TabId> = self
+            .workspace
+            .tabs()
+            .filter(|tab| tab.note() == note)
+            .map(Tab::id)
+            .collect();
+        for tab in tab_ids {
+            if let Some(tab) = self.workspace.tab_mut(tab) {
+                if dirty {
+                    tab.mark_modified();
+                } else {
+                    tab.mark_clean();
+                }
+            }
+        }
+    }
 }

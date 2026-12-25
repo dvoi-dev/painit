@@ -1,5 +1,17 @@
+use super::audio_actions::CloseRoute;
 use super::autosave::SaveTrigger;
 use super::*;
+
+/// `names` as one line, shortened after the first few.
+fn list_names<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    const SHOWN: usize = 5;
+    let names: Vec<&str> = names.collect();
+    let shown = names.iter().take(SHOWN).copied().collect::<Vec<_>>().join(", ");
+    match names.len().checked_sub(SHOWN) {
+        Some(rest) if rest > 0 => format!("{shown} and {rest} more"),
+        _ => shown,
+    }
+}
 
 impl WorkspaceView {
     pub(super) fn open_vault_clicked(
@@ -583,7 +595,9 @@ impl WorkspaceView {
                 self.save_and_close_tabs(tabs, close_pane, cx);
             }
             UnsavedAction::CloseWindow => {
-                if self.save_recordings_before_close(cx) && self.flush_pending_edits(cx) {
+                if self.save_recordings_before_close(CloseRoute::Window, cx)
+                    && self.flush_pending_edits(cx)
+                {
                     self.close_workspace_windows(cx);
                     self.flush_index_cache_now();
                     window.remove_window();
@@ -602,11 +616,22 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Writes every dirty view and note, going on past failures.
+    ///
+    /// `blocked` notes are not attempted, and `failed` holds the notes that
+    /// already failed with their errors.
     pub(super) fn save_all_dirty_notes(
         &mut self,
         trigger: SaveTrigger,
+        blocked: &[NoteId],
+        mut failed: Vec<(NoteId, String)>,
         cx: &mut Context<Self>,
     ) -> bool {
+        let skip: BTreeSet<NoteId> = blocked
+            .iter()
+            .chain(failed.iter().map(|(note, _)| note))
+            .cloned()
+            .collect();
         let dirty_external: Vec<NoteId> = self
             .canvas_views
             .iter()
@@ -620,19 +645,75 @@ impl WorkspaceView {
             )
             .collect();
         for note in dirty_external {
-            if !self.save_external(&note, cx) {
-                self.sync_workspace_windows_from_session(cx);
-                return false;
+            if !skip.contains(&note) && !self.save_external(&note, cx) {
+                failed.push((note, self.status.clone()));
             }
         }
         for note in self.session.dirty_notes() {
-            if !self.save_note_draft(&note, trigger, cx) {
-                return false;
+            if !skip.contains(&note) && !self.save_note_draft(&note, trigger, cx) {
+                failed.push((note, self.status.clone()));
             }
         }
-        let clean = !self.has_unsaved_changes();
+        // A conflict has its own dialog and message.
+        if self.conflict.is_none()
+            && let Some((_, error)) = failed.first()
+        {
+            let names = list_names(failed.iter().map(|(note, _)| note.as_str()));
+            self.status = format!("Could not save {names}: {error}");
+        }
+        let clean = self.conflict.is_none() && failed.is_empty() && !self.has_unsaved_changes();
         self.sync_workspace_windows_from_session(cx);
         clean
+    }
+
+    /// The files that still hold unsaved edits, for messages.
+    pub(super) fn unsaved_names(&self) -> String {
+        let notes: BTreeSet<NoteId> = self
+            .session
+            .dirty_notes()
+            .into_iter()
+            .chain(self.dirty_externals.iter().cloned())
+            .collect();
+        list_names(notes.iter().map(NoteId::as_str))
+    }
+
+    /// Drops the unsaved edits of canvases and other file views, showing what
+    /// is on disk again.
+    fn discard_external_edits(&mut self, cx: &mut Context<Self>) {
+        let dirty: Vec<_> = self
+            .canvas_views
+            .iter()
+            .filter(|(note, view)| {
+                self.dirty_externals.contains(*note) || view.read(cx).is_dirty()
+            })
+            .map(|(note, view)| (note.clone(), view.clone()))
+            .collect();
+        for (note, view) in dirty {
+            view.update(cx, crate::canvas_view::CanvasView::reload_from_disk);
+            self.set_note_tabs_dirty(&note, TabDirty::Clean);
+        }
+        self.dirty_externals.clear();
+    }
+
+    /// Closes the window without saving notes. A recording is still saved
+    /// first; returns whether the window was removed.
+    pub(super) fn close_discarding_notes(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.save_recordings_before_close(CloseRoute::DiscardingNotes, cx) {
+            return false;
+        }
+        self.session.discard_all_drafts();
+        self.note_histories.clear();
+        self.preview_cache.clear();
+        self.conflict = None;
+        self.pending_conflicts.clear();
+        self.close_workspace_windows(cx);
+        self.flush_index_cache_now();
+        window.remove_window();
+        true
     }
 
     pub(super) fn confirm_unsaved_discard(
@@ -669,21 +750,13 @@ impl WorkspaceView {
                 self.status = "Discarded changes and closed tabs".to_owned();
             }
             UnsavedAction::CloseWindow => {
-                // Discarding edits does not discard a recording.
-                if !self.save_recordings_before_close(cx) {
+                if !self.close_discarding_notes(window, cx) {
                     return;
                 }
-                self.session.discard_all_drafts();
-                self.note_histories.clear();
-                self.preview_cache.clear();
-                self.conflict = None;
-                self.pending_conflicts.clear();
-                self.close_workspace_windows(cx);
-                self.flush_index_cache_now();
-                window.remove_window();
             }
             UnsavedAction::OpenVault(path) => {
                 self.session.discard_all_drafts();
+                self.discard_external_edits(cx);
                 self.note_histories.clear();
                 self.preview_cache.clear();
                 self.start_open_vault(path, cx);
@@ -739,7 +812,10 @@ impl WorkspaceView {
             let _ = self.block_for_conflict(cx);
             return false;
         }
-        if !self.save_recordings_before_close(cx) {
+        if self.block_while_replacing(cx) {
+            return false;
+        }
+        if !self.save_recordings_before_close(CloseRoute::Window, cx) {
             return false;
         }
         if self.flush_pending_edits(cx) {
@@ -755,7 +831,7 @@ impl WorkspaceView {
         }
         self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::CloseWindow);
         self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
-        self.status = "Save changes before closing?".to_owned();
+        self.status = format!("Save changes before closing? Unsaved: {}", self.unsaved_names());
         self.sync_workspace_windows_from_session(cx);
         cx.notify();
         false

@@ -1,4 +1,4 @@
-use super::{Context, Duration, TextArea, Window, WorkspaceView};
+use super::{Context, Duration, NoteId, TextArea, Window, WorkspaceView};
 
 /// What started a save.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,9 +54,14 @@ impl WorkspaceView {
     }
 
     fn flush_edits(&mut self, trigger: SaveTrigger, cx: &mut Context<Self>) -> bool {
-        if self.conflict.is_some() {
-            return false;
-        }
+        // Notes waiting for a conflict decision are left alone; every other
+        // note is still written.
+        let blocked: Vec<NoteId> = self
+            .conflict
+            .iter()
+            .chain(&self.pending_conflicts)
+            .map(|conflict| conflict.note.clone())
+            .collect();
         // Committing text the input method is still composing would duplicate
         // it, so the timer waits for the next interval.
         if trigger == SaveTrigger::Autosave && self.editor.read(cx).is_composing() {
@@ -67,21 +72,23 @@ impl WorkspaceView {
             self.editor.update(cx, TextArea::commit_preedit);
             self.sync_active_editor_draft(cx);
         }
+        let mut failed = Vec::new();
         if let Some(active) = self.session.active_note().cloned()
             && self.session.is_dirty(&active)
+            && !blocked.contains(&active)
             && !self.canvas_views.contains_key(&active)
             && !self.bases_views.contains_key(&active)
             && !self.pdf_views.contains_key(&active)
             && !self.save_active_unlocked(trigger, cx)
         {
-            return false;
+            failed.push((active, self.status.clone()));
         }
-        self.save_all_dirty_notes(trigger, cx)
+        self.save_all_dirty_notes(trigger, &blocked, failed, cx)
     }
 
     /// Flushes pending edits when the app or window loses focus.
     pub(crate) fn flush_on_focus_loss(&mut self, cx: &mut Context<Self>) {
-        if self.conflict.is_some() || !self.has_unsaved_changes() {
+        if !self.has_unsaved_changes() {
             return;
         }
         let _clean = self.flush_pending_edits(cx);

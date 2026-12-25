@@ -144,6 +144,7 @@ fn replace_all_waits_for_agreement(cx: &mut TestAppContext) {
             .update(cx, |input, cx| input.load_content("term", cx));
         view.vault_replace_all(cx);
     });
+    cx.run_until_parked();
     assert_eq!(on_disk(&backend, "b.md"), "a word\n");
 
     view.update(cx, |view, cx| {
@@ -154,6 +155,9 @@ fn replace_all_waits_for_agreement(cx: &mut TestAppContext) {
         .expect("a confirmation");
         assert_eq!((request.scope.files, request.scope.occurrences), (2, 2));
         view.apply_replace_all(&request, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
         assert_eq!(view.editor.read(cx).content(), "one term\n");
     });
     assert_eq!(on_disk(&backend, "b.md"), "a term\n");

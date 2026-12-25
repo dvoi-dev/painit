@@ -2130,3 +2130,223 @@ fn enabled_keymap_plugins_bind_their_commands_in_the_registry() {
         "plugin bindings are not written back as user overrides"
     );
 }
+
+/// Applies renames on the mock disk and then reports them, as the watcher does.
+#[cfg(test)]
+fn rename_outside(
+    backend: &super::test_support::MemoryBackend,
+    session: &mut Session,
+    renames: &[(&str, &str)],
+) -> super::ExternalUpdate {
+    let mut changes = Vec::new();
+    for (from, to) in renames {
+        let from = NotePath::parse(from).unwrap();
+        let to = NotePath::parse(to).unwrap();
+        backend
+            .rename_note(Path::new("/mock-vault"), &from, &to)
+            .unwrap();
+        changes.push(painit_core::VaultChange::Renamed { from, to });
+    }
+    session.apply_external_changes(changes)
+}
+
+#[cfg(test)]
+fn id(path: &str) -> NoteId {
+    NoteId::new(path).unwrap()
+}
+
+#[test]
+fn a_rename_onto_a_dirty_note_keeps_its_draft_and_raises_a_conflict() {
+    let (backend, mut session) = super::test_support::session_with(
+        &[("a.md", "from a\n"), ("b.md", "from b\n")],
+        VaultSettings::default(),
+    );
+    session.open_note(id("b.md")).unwrap();
+    session.set_note_content(&id("b.md"), "typed in b\n".to_owned());
+
+    let update = rename_outside(&backend, &mut session, &[("a.md", "b.md")]);
+
+    assert_eq!(session.note_content(&id("b.md")), Some("typed in b\n"));
+    assert_eq!(update.conflicts.len(), 1);
+    assert_eq!(update.conflicts[0].note, id("b.md"));
+    assert!(matches!(
+        session.save_note(&id("b.md"), super::SaveMode::CheckConflict),
+        Ok(super::SaveOutcome::Conflict { .. })
+    ));
+    assert_eq!(backend.note("b.md").as_deref(), Some("from a\n"));
+    assert_eq!(backend.recovery_texts("b.md"), ["from a\n"]);
+}
+
+#[test]
+fn a_rename_of_an_open_clean_note_onto_a_dirty_one_keeps_the_draft() {
+    let (backend, mut session) = super::test_support::session_with(
+        &[("a.md", "from a\n"), ("b.md", "from b\n")],
+        VaultSettings::default(),
+    );
+    session.open_note(id("a.md")).unwrap();
+    session.open_note(id("b.md")).unwrap();
+    session.set_note_content(&id("b.md"), "typed in b\n".to_owned());
+
+    let update = rename_outside(&backend, &mut session, &[("a.md", "b.md")]);
+
+    assert_eq!(session.note_content(&id("b.md")), Some("typed in b\n"));
+    assert_eq!(update.conflicts.len(), 1);
+    assert!(session.workspace().find_tabs_by_note(&id("a.md")).is_empty());
+    assert!(session.is_dirty(&id("b.md")));
+}
+
+#[test]
+fn a_rename_of_a_dirty_note_onto_a_dirty_one_keeps_both_drafts() {
+    let (backend, mut session) = super::test_support::session_with(
+        &[("a.md", "from a\n"), ("b.md", "from b\n")],
+        VaultSettings::default(),
+    );
+    for note in ["a.md", "b.md"] {
+        session.open_note(id(note)).unwrap();
+        session.set_note_content(&id(note), format!("typed in {note}\n"));
+    }
+
+    let update = rename_outside(&backend, &mut session, &[("a.md", "b.md")]);
+
+    assert_eq!(session.note_content(&id("a.md")), Some("typed in a.md\n"));
+    assert_eq!(session.note_content(&id("b.md")), Some("typed in b.md\n"));
+    let kinds: Vec<_> = update
+        .conflicts
+        .iter()
+        .map(|conflict| (conflict.note.clone(), conflict.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (id("a.md"), super::ConflictKind::Deleted),
+            (id("b.md"), super::ConflictKind::Modified),
+        ]
+    );
+}
+
+#[test]
+fn a_rename_onto_a_clean_open_note_reloads_it_and_keeps_its_old_text() {
+    let (backend, mut session) = super::test_support::session_with(
+        &[("a.md", "from a\n"), ("b.md", "from b\n")],
+        VaultSettings::default(),
+    );
+    session.open_note(id("b.md")).unwrap();
+
+    let update = rename_outside(&backend, &mut session, &[("a.md", "b.md")]);
+
+    assert!(update.conflicts.is_empty());
+    assert_eq!(session.note_content(&id("b.md")), Some("from a\n"));
+    assert_eq!(backend.recovery_texts("b.md"), ["from b\n"]);
+}
+
+#[test]
+fn chained_renames_move_an_unsaved_draft_to_the_last_name() {
+    let (backend, mut session) =
+        super::test_support::session_with(&[("z.md", "body\n")], VaultSettings::default());
+    session.open_note(id("z.md")).unwrap();
+    session.set_note_content(&id("z.md"), "typed\n".to_owned());
+
+    let update = rename_outside(&backend, &mut session, &[("z.md", "y.md"), ("y.md", "x.md")]);
+
+    assert!(update.conflicts.is_empty(), "{:?}", update.conflicts);
+    assert_eq!(session.note_content(&id("x.md")), Some("typed\n"));
+    assert_eq!(session.active_note(), Some(&id("x.md")));
+    let indexed: Vec<_> = session.index().unwrap().notes().map(|n| n.id()).collect();
+    assert_eq!(indexed, [&id("x.md")]);
+    assert_eq!(
+        update.renamed,
+        [(id("z.md"), id("y.md")), (id("y.md"), id("x.md"))]
+    );
+}
+
+#[test]
+fn renames_in_event_order_and_rotations_keep_each_draft_with_its_file() {
+    let (backend, mut session) = super::test_support::session_with(
+        &[("a.md", "from a\n"), ("b.md", "from b\n")],
+        VaultSettings::default(),
+    );
+    for note in ["a.md", "b.md"] {
+        session.open_note(id(note)).unwrap();
+        session.set_note_content(&id(note), format!("typed in {note}\n"));
+    }
+
+    let update = rename_outside(
+        &backend,
+        &mut session,
+        &[("a.md", "t.md"), ("b.md", "a.md"), ("t.md", "b.md")],
+    );
+
+    assert!(update.conflicts.is_empty(), "{:?}", update.conflicts);
+    assert_eq!(session.note_content(&id("b.md")), Some("typed in a.md\n"));
+    assert_eq!(session.note_content(&id("a.md")), Some("typed in b.md\n"));
+
+    let update = rename_outside(&backend, &mut session, &[("b.md", "c.md"), ("a.md", "b.md")]);
+    assert!(update.conflicts.is_empty(), "{:?}", update.conflicts);
+    assert_eq!(session.note_content(&id("c.md")), Some("typed in a.md\n"));
+    assert_eq!(session.note_content(&id("b.md")), Some("typed in b.md\n"));
+}
+
+#[test]
+fn a_rename_whose_target_is_gone_still_moves_the_draft_and_tab() {
+    let (backend, mut session) =
+        super::test_support::session_with(&[("a.md", "body\n")], VaultSettings::default());
+    session.open_note(id("a.md")).unwrap();
+    session.set_note_content(&id("a.md"), "typed\n".to_owned());
+    backend
+        .remove_note(Path::new("/mock-vault"), &NotePath::parse("a.md").unwrap())
+        .unwrap();
+
+    let update = session.apply_external_changes(vec![painit_core::VaultChange::Renamed {
+        from: NotePath::parse("a.md").unwrap(),
+        to: NotePath::parse("b.md").unwrap(),
+    }]);
+
+    assert!(!update.diagnostics.is_empty());
+    assert_eq!(session.note_content(&id("b.md")), Some("typed\n"));
+    assert_eq!(session.active_note(), Some(&id("b.md")));
+    assert!(session.index().unwrap().contains(&id("b.md")));
+}
+
+#[test]
+fn a_replacement_holds_saves_and_keeps_text_typed_while_it_ran() {
+    use std::sync::atomic::AtomicUsize;
+
+    let (backend, mut session) = super::test_support::session_with(
+        &[("a.md", "word\n"), ("b.md", "word\n"), ("c.md", "word\n")],
+        VaultSettings::default(),
+    );
+    session.open_note(id("a.md")).unwrap();
+    backend
+        .failing_writes
+        .lock()
+        .unwrap()
+        .insert("c.md".to_owned());
+    let job = session
+        .replace_job("word", "term", painit_core::CaseSensitivity::Sensitive)
+        .unwrap();
+    session.begin_replace(&job);
+
+    session.set_note_content(&id("a.md"), "word typed\n".to_owned());
+    assert!(
+        session
+            .save_note(&id("a.md"), super::SaveMode::Force)
+            .is_err()
+    );
+    let outcomes = job.run(&AtomicUsize::new(0));
+    let echo = session.apply_external_changes(vec![painit_core::VaultChange::Modified {
+        path: NotePath::parse("a.md").unwrap(),
+    }]);
+    assert!(echo.conflicts.is_empty());
+    let report = session.finish_replace(outcomes);
+
+    assert_eq!(report.files_changed, 2);
+    assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
+    assert_eq!(report.conflicts.len(), 1);
+    assert_eq!(session.note_content(&id("a.md")), Some("word typed\n"));
+    assert_eq!(backend.note("a.md").as_deref(), Some("term\n"));
+    assert_eq!(backend.note("c.md").as_deref(), Some("word\n"));
+    assert!(matches!(
+        session.save_note(&id("a.md"), super::SaveMode::CheckConflict),
+        Ok(super::SaveOutcome::Conflict { .. })
+    ));
+}
