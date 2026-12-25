@@ -93,16 +93,17 @@ impl<J: Clone + PartialEq> RenderQueue<J> {
     }
 }
 
-/// Renders thumbnails in page order, checking `cancel` before each page so a
+/// Renders the thumbnails of `pages` in order, with `None` for one that
+/// failed, checking `cancel` before each page so a
 /// stale pass stops at the next page boundary instead of rendering the rest.
 pub(super) fn render_thumbnail_pages<T>(
-    sizes: &[PageSize],
+    pages: &[(usize, PageSize)],
     width: f32,
     cancel: &AtomicBool,
     mut render: impl FnMut(usize, f32) -> Option<T>,
-) -> Vec<(usize, T)> {
+) -> Vec<(usize, Option<T>)> {
     let mut thumbnails = Vec::new();
-    for (page, size) in sizes.iter().enumerate() {
+    for &(page, size) in pages {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
@@ -110,9 +111,7 @@ pub(super) fn render_thumbnail_pages<T>(
         let scale = (width / size.width.max(1.0))
             .min(width * 2.0 / size.height.max(1.0))
             .min(1.0);
-        if let Some(thumbnail) = render(page, scale) {
-            thumbnails.push((page, thumbnail));
-        }
+        thumbnails.push((page, render(page, scale)));
     }
     thumbnails
 }
@@ -164,27 +163,25 @@ mod tests {
 
     #[test]
     fn cancelling_thumbnails_stops_between_pages() {
-        let sizes = vec![
-            PageSize {
-                width: 100.0,
-                height: 100.0,
-            };
-            5
-        ];
+        let size = PageSize {
+            width: 100.0,
+            height: 100.0,
+        };
+        let pages = [0, 1, 2, 3, 4].map(|page| (page, size));
         let cancel = AtomicBool::new(false);
         let mut rendered = Vec::new();
-        let thumbnails = render_thumbnail_pages(&sizes, 50.0, &cancel, |page, scale| {
+        let thumbnails = render_thumbnail_pages(&pages, 50.0, &cancel, |page, scale| {
             rendered.push((page, scale));
             if page == 1 {
                 cancel.store(true, Ordering::Relaxed);
             }
-            Some(page)
+            (page == 0).then_some(page)
         });
         assert_eq!(
             rendered.iter().map(|(page, _)| *page).collect::<Vec<_>>(),
             [0, 1]
         );
-        assert_eq!(thumbnails, [(0, 0), (1, 1)]);
+        assert_eq!(thumbnails, [(0, Some(0)), (1, None)]);
         assert!(
             rendered
                 .iter()
@@ -192,8 +189,8 @@ mod tests {
         );
         assert_eq!(rendered.len(), 2, "page 2 is not started after cancel");
         assert_eq!(
-            render_thumbnail_pages(&sizes, 50.0, &cancel, |page, _| Some(page)),
-            Vec::<(usize, usize)>::new()
+            render_thumbnail_pages(&pages, 50.0, &cancel, |page, _| Some(page)),
+            Vec::<(usize, Option<usize>)>::new()
         );
     }
 }

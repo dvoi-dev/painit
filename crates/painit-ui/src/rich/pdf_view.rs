@@ -25,7 +25,8 @@
 )]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,8 +36,8 @@ use std::time::{Duration, Instant, SystemTime};
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, FocusHandle, Focusable, HitboxBehavior,
     ImageSource, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, SharedString, Styled, Window,
-    canvas, div, img, point, prelude::*, px,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, ScrollHandle, SharedString,
+    Styled, Window, canvas, div, img, point, prelude::*, px,
 };
 use painit_rich::pdf::{
     Bitmap, Document, OutlineItem, PageSize, Selection, TextItem, TextPos, Theming, copy_text,
@@ -69,6 +70,10 @@ const OUTLINE_WIDTH: f32 = 210.0;
 const PAGES_WIDTH: f32 = 140.0;
 /// Width a page thumbnail is scaled to in the sidebar.
 const THUMBNAIL_WIDTH: f32 = 98.0;
+/// Thumbnails rendered ahead on each side of the visible ones.
+const THUMBNAILS_AROUND: usize = 12;
+/// The most thumbnails one sidebar can be expected to show.
+const THUMBNAILS_SHOWN: usize = 60;
 /// Width of the selection menu in logical pixels.
 const SELECTION_MENU_WIDTH: f32 = 176.0;
 /// Height of the selection menu's three rows.
@@ -255,6 +260,16 @@ impl EmbedSource {
             Self::Vault { root, name } => resolve_in_vault(root, name)
                 .ok_or_else(|| format!("could not find {name} in the vault")),
         }
+    }
+}
+
+/// Takes `image` out and frees its texture in every window. Dropping the last
+/// reference alone would leave the texture on the GPU.
+fn release_image(image: &mut Option<Arc<RenderImage>>, cx: &mut App) {
+    if let Some(image) = image.take() {
+        #[cfg(test)]
+        tests::RELEASED.with_borrow_mut(|released| released.push(image.id));
+        cx.drop_image(image, None);
     }
 }
 
@@ -762,16 +777,13 @@ struct RenderRequest {
 #[derive(Debug)]
 struct ThumbnailPass {
     generation: u64,
+    pages: HashSet<usize>,
     cancel: Arc<AtomicBool>,
 }
 
 impl ThumbnailPass {
     fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
-    }
-
-    fn is_cancelled(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed)
     }
 }
 
@@ -817,11 +829,12 @@ pub struct PdfView {
     /// The page-thumbnail sidebar is on screen.
     pages_open: bool,
     /// Rendered thumbnails by zero-based page.
-    thumbnails: HashMap<usize, Arc<RenderImage>>,
+    /// Only pages near the visible part of the sidebar are kept; `None` marks
+    /// one that could not be rendered.
+    thumbnails: HashMap<usize, Option<Arc<RenderImage>>>,
+    pages_scroll: ScrollHandle,
     /// The thumbnail pass occupying the slot, if any.
     thumbnail_pass: Option<ThumbnailPass>,
-    /// A thumbnail pass was requested while another is still winding down.
-    thumbnail_pending: bool,
     /// Counts thumbnail passes, so an older result is dropped.
     thumbnail_generation: u64,
     /// How pages are paired into rows.
@@ -906,8 +919,8 @@ impl PdfView {
             find_loading: false,
             pages_open: false,
             thumbnails: HashMap::new(),
+            pages_scroll: ScrollHandle::new(),
             thumbnail_pass: None,
-            thumbnail_pending: false,
             thumbnail_generation: 0,
             spread: SpreadMode::Single,
             second_image: None,
@@ -923,6 +936,12 @@ impl PdfView {
             selection_anchor: None,
             selection_menu: None,
         };
+        cx.on_release(|view, cx| {
+            release_image(&mut view.image, cx);
+            view.clear_second(cx);
+            view.reset_thumbnails(cx);
+        })
+        .detach();
         view.reload(cx);
         view
     }
@@ -935,10 +954,10 @@ impl PdfView {
         self.theme = theme;
         self.rendered_key = None;
         self.render_queue.clear_queued();
-        self.second_image = None;
+        release_image(&mut self.second_image, cx);
         self.second_rendered_key = None;
         self.second_status = None;
-        self.reset_thumbnails();
+        self.reset_thumbnails(cx);
         if self.pages_open {
             self.load_thumbnails(cx);
         }
@@ -967,10 +986,10 @@ impl PdfView {
             return;
         }
         self.page = page;
-        self.image = None;
+        release_image(&mut self.image, cx);
         self.rendered_key = None;
         self.render_queue.clear_queued();
-        self.second_image = None;
+        release_image(&mut self.second_image, cx);
         self.second_rendered_key = None;
         self.second_status = None;
         self.items_page = None;
@@ -1289,8 +1308,8 @@ impl PdfView {
         self.error = None;
         self.status = None;
         self.locked = None;
-        self.reset_thumbnails();
-        self.clear_second();
+        self.reset_thumbnails(cx);
+        self.clear_second(cx);
         self.render_queue.clear_queued();
         self.items_page = None;
         self.items = Arc::new(Vec::new());
@@ -1351,10 +1370,10 @@ impl PdfView {
                 self.load_outline(&loaded.document, cx);
                 self.title = loaded.title;
                 self.document = Some(loaded.document);
-                self.image = None;
+                release_image(&mut self.image, cx);
                 self.rendered_key = None;
                 self.render_queue.clear_queued();
-                self.clear_second();
+                self.clear_second(cx);
                 self.items_page = None;
                 self.items = Arc::new(Vec::new());
                 self.selection_anchor = None;
@@ -1363,7 +1382,7 @@ impl PdfView {
                 if self.find_open && !self.find_query.trim().is_empty() {
                     self.spawn_find(cx);
                 }
-                self.reset_thumbnails();
+                self.reset_thumbnails(cx);
                 if self.pages_open {
                     self.load_thumbnails(cx);
                 }
@@ -1376,7 +1395,7 @@ impl PdfView {
                 self.locked = Some(attempted);
                 self.password.clear();
                 self.document = None;
-                self.image = None;
+                release_image(&mut self.image, cx);
                 self.rendered_key = None;
                 self.render_queue.clear_queued();
                 self.sizes.clear();
@@ -1386,8 +1405,8 @@ impl PdfView {
                 self.error = None;
                 self.status = None;
                 self.focus_password = true;
-                self.reset_thumbnails();
-                self.clear_second();
+                self.reset_thumbnails(cx);
+                self.clear_second(cx);
                 self.items_page = None;
                 self.items = Arc::new(Vec::new());
                 self.selection_anchor = None;
@@ -1396,13 +1415,13 @@ impl PdfView {
             Err(LoadFailure::Message(message)) => {
                 self.error = Some(message);
                 self.document = None;
-                self.image = None;
+                release_image(&mut self.image, cx);
                 self.rendered_key = None;
                 self.render_queue.clear_queued();
                 self.find_matches.clear();
                 self.find_loading = false;
-                self.reset_thumbnails();
-                self.clear_second();
+                self.reset_thumbnails(cx);
+                self.clear_second(cx);
                 self.items_page = None;
                 self.items = Arc::new(Vec::new());
                 self.selection_anchor = None;
@@ -1433,7 +1452,7 @@ impl PdfView {
         if primary_covered {
             self.ensure_partner_render(&document, device_scale, cx);
         } else if self.spread_partner(self.page).is_none() {
-            self.clear_second();
+            self.clear_second(cx);
         }
     }
 
@@ -1445,7 +1464,7 @@ impl PdfView {
         cx: &mut Context<Self>,
     ) {
         let Some(partner) = self.spread_partner(self.page) else {
-            self.clear_second();
+            self.clear_second(cx);
             return;
         };
         let key = self.key_for(partner, device_scale);
@@ -1493,8 +1512,8 @@ impl PdfView {
         }
     }
 
-    fn clear_second(&mut self) {
-        self.second_image = None;
+    fn clear_second(&mut self, cx: &mut App) {
+        release_image(&mut self.second_image, cx);
         self.second_rendered_key = None;
         self.second_status = None;
     }
@@ -1557,11 +1576,11 @@ impl PdfView {
         }
         match request.target {
             RenderTarget::Primary => {
-                self.image = None;
+                release_image(&mut self.image, cx);
                 self.status = Some(RENDER_TIMEOUT.to_owned());
             }
             RenderTarget::Partner => {
-                self.second_image = None;
+                release_image(&mut self.second_image, cx);
                 self.second_status = Some(RENDER_TIMEOUT.to_owned());
             }
         }
@@ -1585,6 +1604,7 @@ impl PdfView {
             match request.target {
                 RenderTarget::Primary => {
                     self.rendered_key = Some(request.key);
+                    release_image(&mut self.image, cx);
                     self.image = image;
                     self.status = if self.image.is_none() && self.error.is_none() {
                         Some(RENDER_FAILED.to_owned())
@@ -1594,6 +1614,7 @@ impl PdfView {
                 }
                 RenderTarget::Partner => {
                     self.second_rendered_key = Some(request.key);
+                    release_image(&mut self.second_image, cx);
                     self.second_image = image;
                     self.second_status = self
                         .second_image
@@ -1647,7 +1668,7 @@ impl PdfView {
             return;
         }
         self.spread = spread;
-        self.clear_second();
+        self.clear_second(cx);
         self.render_queue.clear_queued();
         cx.notify();
     }
@@ -1693,7 +1714,7 @@ impl PdfView {
         }
         self.zoom = zoom;
         self.rendered_key = None;
-        self.clear_second();
+        self.clear_second(cx);
         self.render_queue.clear_queued();
         cx.notify();
     }
@@ -1788,80 +1809,96 @@ impl PdfView {
         self.pages_open = !self.pages_open;
         if self.pages_open {
             self.load_thumbnails(cx);
-        } else {
-            self.thumbnail_pending = false;
-            if let Some(pass) = &self.thumbnail_pass {
-                pass.cancel();
-            }
+        } else if let Some(pass) = &self.thumbnail_pass {
+            pass.cancel();
         }
         cx.notify();
     }
 
     /// Forgets rendered thumbnails and asks any running pass to stop at its
     /// next page. The pass stays on the slot until it really returns.
-    fn reset_thumbnails(&mut self) {
-        self.thumbnails.clear();
+    fn reset_thumbnails(&mut self, cx: &mut App) {
+        for (_, mut image) in self.thumbnails.drain() {
+            release_image(&mut image, cx);
+        }
         self.thumbnail_generation = self.thumbnail_generation.wrapping_add(1);
-        self.thumbnail_pending = false;
         if let Some(pass) = &self.thumbnail_pass {
             pass.cancel();
         }
     }
 
-    /// Renders every page's thumbnail on a background task.
+    /// The pages whose thumbnails are on screen or about to be.
+    fn wanted_thumbnails(&self) -> Range<usize> {
+        let top = self.pages_scroll.top_item();
+        // Before the first frame nothing is known about the visible part.
+        let bottom = self
+            .pages_scroll
+            .bottom_item()
+            .clamp(top, top.saturating_add(THUMBNAILS_SHOWN));
+        let bottom = bottom.max(top.saturating_add(THUMBNAILS_AROUND));
+        let start = top.saturating_sub(THUMBNAILS_AROUND);
+        let end = bottom.saturating_add(THUMBNAILS_AROUND + 1);
+        start.min(self.page_count)..end.min(self.page_count)
+    }
+
+    /// Renders the missing thumbnails around the visible part of the sidebar
+    /// on a background task, and drops the ones far from it.
     fn load_thumbnails(&mut self, cx: &mut Context<Self>) {
-        if !self.pages_open || self.page_count == 0 || self.thumbnails.len() == self.page_count {
-            self.thumbnail_pending = false;
+        if !self.pages_open || self.page_count == 0 {
+            return;
+        }
+        let wanted = self.wanted_thumbnails();
+        let kept = wanted.start.saturating_sub(THUMBNAILS_AROUND)
+            ..wanted.end.saturating_add(THUMBNAILS_AROUND);
+        self.thumbnails.retain(|page, image| {
+            let keep = kept.contains(page);
+            if !keep {
+                release_image(image, cx);
+            }
+            keep
+        });
+        let missing: Vec<(usize, PageSize)> = wanted
+            .filter(|page| !self.thumbnails.contains_key(page))
+            .filter_map(|page| Some((page, *self.sizes.get(page)?)))
+            .collect();
+        if missing.is_empty() {
             return;
         }
         if let Some(pass) = &self.thumbnail_pass {
-            if pass.generation == self.thumbnail_generation && !pass.is_cancelled() {
-                return;
+            // Its end starts the next pass if one is still needed.
+            if pass.generation != self.thumbnail_generation
+                || missing.iter().any(|(page, _)| !pass.pages.contains(page))
+            {
+                pass.cancel();
             }
-            pass.cancel();
-            self.thumbnail_pending = true;
             return;
         }
         let Some(document) = self.document.clone() else {
             return;
         };
-        let sizes = self.sizes.clone();
         let theming = theming_for(&self.theme);
         let generation = self.thumbnail_generation;
         let cancel = Arc::new(AtomicBool::new(false));
         self.thumbnail_pass = Some(ThumbnailPass {
             generation,
+            pages: missing.iter().map(|(page, _)| *page).collect(),
             cancel: Arc::clone(&cancel),
         });
-        self.thumbnail_pending = false;
         cx.spawn(async move |this, cx| {
-            let render_cancel = Arc::clone(&cancel);
             let thumbnails = cx
                 .background_spawn(async move {
-                    render_thumbnail_pages(
-                        &sizes,
-                        THUMBNAIL_WIDTH,
-                        &render_cancel,
-                        |page, scale| {
-                            let bitmap = document.render_with(page, scale, theming)?;
-                            bitmap_to_image(bitmap).ok()
-                        },
-                    )
+                    render_thumbnail_pages(&missing, THUMBNAIL_WIDTH, &cancel, |page, scale| {
+                        let bitmap = document.render_with(page, scale, theming)?;
+                        bitmap_to_image(bitmap).ok()
+                    })
                 })
                 .await;
             this.update(cx, |view, cx| {
                 view.thumbnail_pass = None;
-                if !cancel.load(Ordering::Relaxed)
-                    && view.thumbnail_generation == generation
-                    && view.pages_open
-                {
-                    view.thumbnails = thumbnails.into_iter().collect();
+                if view.thumbnail_generation == generation && view.pages_open {
+                    view.thumbnails.extend(thumbnails);
                 }
-                let restart = view.thumbnail_pending && view.pages_open;
-                view.thumbnail_pending = false;
-                if restart {
-                    view.load_thumbnails(cx);
-                }
+                view.load_thumbnails(cx);
                 cx.notify();
             })
             .ok();
@@ -2228,6 +2265,7 @@ impl PdfView {
             .flex_col()
             .gap(px(4.0))
             .overflow_y_scroll()
+            .track_scroll(&self.pages_scroll)
             .p(px(6.0));
         for page in 0..self.page_count {
             let selected = page == self.page;
@@ -2240,32 +2278,36 @@ impl PdfView {
                             THUMBNAIL_WIDTH * size.height / size.width.max(1.0),
                         )
                     });
-            let thumbnail = self.thumbnails.get(&page).map_or_else(
-                || {
-                    div()
-                        .w(px(width))
-                        .h(px(height))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(RADIUS_S))
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.surface_lowest)
-                        .text_size(px(FONT_UI_SMALLER))
-                        .text_color(theme.outline)
-                        .child(SharedString::from((page + 1).to_string()))
-                        .into_any_element()
-                },
-                |image| {
-                    img(ImageSource::Render(image.clone()))
-                        .w(px(width))
-                        .h(px(height))
-                        .rounded(px(RADIUS_S))
-                        .bg(gpui::white())
-                        .into_any_element()
-                },
-            );
+            let thumbnail = self
+                .thumbnails
+                .get(&page)
+                .and_then(Option::as_ref)
+                .map_or_else(
+                    || {
+                        div()
+                            .w(px(width))
+                            .h(px(height))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(RADIUS_S))
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.surface_lowest)
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.outline)
+                            .child(SharedString::from((page + 1).to_string()))
+                            .into_any_element()
+                    },
+                    |image| {
+                        img(ImageSource::Render(image.clone()))
+                            .w(px(width))
+                            .h(px(height))
+                            .rounded(px(RADIUS_S))
+                            .bg(gpui::white())
+                            .into_any_element()
+                    },
+                );
             list = list.child(
                 div()
                     .id(SharedString::from(format!("pdf-page-{page}")))
@@ -2650,6 +2692,7 @@ impl Render for PdfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         self.ensure_render(window.scale_factor(), cx);
+        self.load_thumbnails(cx);
         if self.locked.is_some() && std::mem::take(&mut self.focus_password) {
             window.focus(&self.focus, cx);
         }
@@ -2715,6 +2758,8 @@ impl PdfEmbedView {
             render_queue: RenderQueue::new(),
             render_epoch: 0,
         };
+        cx.on_release(|view, cx| release_image(&mut view.image, cx))
+            .detach();
         view.reload(cx);
         view
     }
@@ -2732,7 +2777,7 @@ impl PdfEmbedView {
             return;
         }
         self.theme = theme;
-        self.image = None;
+        release_image(&mut self.image, cx);
         self.reload(cx);
     }
 
@@ -2762,7 +2807,7 @@ impl PdfEmbedView {
                     && view.render_queue.is_in_flight(&request)
                     && view.generation == request
                 {
-                    view.image = None;
+                    release_image(&mut view.image, cx);
                     view.error = Some("This PDF page took too long to render".to_owned());
                     cx.notify();
                 }
@@ -2787,6 +2832,7 @@ impl PdfEmbedView {
                             let rendered = loaded.image.is_some();
                             view.page = loaded.page;
                             view.size = loaded.size;
+                            release_image(&mut view.image, cx);
                             view.image = loaded.image;
                             view.error = (!rendered)
                                 .then_some("This PDF page could not be rendered".to_owned());
@@ -3204,7 +3250,13 @@ mod tests {
     };
     use crate::preview::parse_markdown;
     use crate::theme::Theme;
+    use std::cell::RefCell;
     use std::path::Path;
+
+    thread_local! {
+        /// The images [`super::release_image`] freed.
+        pub(super) static RELEASED: RefCell<Vec<gpui::ImageId>> = const { RefCell::new(Vec::new()) };
+    }
 
     #[test]
     fn a_page_on_screen_is_never_dropped_for_another() {
@@ -3764,6 +3816,123 @@ mod tests {
         view.read_with(cx, |view, _| assert_eq!(view.page, 2));
         view.update(cx, |view, cx| view.toggle_pages(cx));
         view.read_with(cx, |view, _| assert!(!view.pages_open));
+    }
+
+    /// A PDF of `count` empty pages.
+    fn write_pages(path: &Path, count: usize) {
+        use std::fmt::Write as _;
+
+        let mut kids = String::new();
+        for page in 0..count {
+            let _infallible = write!(kids, "{} 0 R ", page + 3);
+        }
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            format!("<< /Type /Pages /Count {count} /Kids [ {kids}] >>"),
+        ];
+        objects.extend(vec![
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>".to_owned();
+            count
+        ]);
+        let mut pdf = "%PDF-1.4\n".to_owned();
+        let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+        for (index, object) in objects.iter().enumerate() {
+            let _infallible = writeln!(table, "{:010} 00000 n ", pdf.len());
+            let _infallible = write!(pdf, "{} 0 obj\n{object}\nendobj\n", index + 1);
+        }
+        let start = pdf.len();
+        let _infallible = write!(
+            pdf,
+            "{table}trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n",
+            objects.len() + 1
+        );
+        std::fs::write(path, pdf).expect("write pdf");
+    }
+
+    #[gpui::test]
+    fn a_long_document_keeps_only_the_thumbnails_near_the_visible_ones(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        const PAGES: usize = 400;
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("long.pdf");
+        write_pages(&path, PAGES);
+        let root = folder.path().to_path_buf();
+        let (view, visual) = cx.add_window_view(|_, cx| PdfView::new(cx, path, root));
+        visual.run_until_parked();
+        view.update(visual, |view, cx| {
+            assert_eq!(view.page_count, PAGES, "{:?}", view.error);
+            view.toggle_pages(cx);
+        });
+        let settle = |visual: &mut gpui::VisualTestContext| {
+            for _ in 0..4 {
+                view.update(visual, |_, cx| cx.notify());
+                visual.run_until_parked();
+            }
+        };
+        settle(visual);
+        RELEASED.with_borrow_mut(Vec::clear);
+        for page in [150, PAGES - 1, 0] {
+            view.update(visual, |view, _| view.pages_scroll.scroll_to_item(page));
+            settle(visual);
+            view.update(visual, |view, _| {
+                assert!(
+                    matches!(view.thumbnails.get(&page), Some(Some(_))),
+                    "page {page} is shown"
+                );
+                let kept = view.thumbnails.len();
+                assert!(kept < 120, "{kept} thumbnails kept at page {page}");
+            });
+        }
+        let released = RELEASED.with_borrow(Vec::len);
+        assert!(released > 50, "{released} textures released");
+    }
+
+    #[gpui::test]
+    fn replaced_and_closed_pages_release_their_textures(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let fixture = pages_fixture();
+        let root = fixture.parent().expect("fixtures folder").to_path_buf();
+        let view = cx.new(|cx| PdfView::new(cx, fixture, root));
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.set_spread(super::SpreadMode::Odd, cx);
+            view.ensure_render(1.0, cx);
+            view.toggle_pages(cx);
+        });
+        cx.run_until_parked();
+        let shown = |view: &PdfView| {
+            let pages = view.image.iter().chain(&view.second_image);
+            let mut ids: Vec<_> = pages
+                .chain(view.thumbnails.values().flatten())
+                .map(|image| image.id)
+                .collect();
+            ids.sort_unstable_by_key(|id| id.0);
+            ids
+        };
+        let released = || {
+            let mut ids = RELEASED.with_borrow_mut(std::mem::take);
+            ids.sort_unstable_by_key(|id| id.0);
+            ids
+        };
+        let first = view.read_with(cx, |view, _| {
+            let image = view.image.as_ref().expect("page");
+            let second = view.second_image.as_ref().expect("partner");
+            [image.id, second.id]
+        });
+        let _earlier = released();
+
+        // A sharper render replaces both pages.
+        view.update(cx, |view, cx| view.ensure_render(2.0, cx));
+        cx.run_until_parked();
+        assert_eq!(released(), first);
+
+        let last = view.read_with(cx, |view, _| shown(view));
+        assert_eq!(last.len(), 7);
+        drop(view);
+        cx.update(|_| {});
+        assert_eq!(released(), last);
     }
 
     #[test]
