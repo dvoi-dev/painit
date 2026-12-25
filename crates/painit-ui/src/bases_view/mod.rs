@@ -15,16 +15,20 @@
     reason = "Table geometry is f32 pixels while the engine's numbers are f64, and the draw functions are a direct transcription of the Scoria table layout"
 )]
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    KeyDownEvent, Modifiers, ObjectFit, Render, SharedString, Subscription, Window, div, img,
-    prelude::*, px,
+    KeyDownEvent, ListAlignment, ListState, Modifiers, ObjectFit, Pixels, Render, ScrollStrategy,
+    SharedString, Subscription, UniformListScrollHandle, Window, canvas, div, img, list,
+    prelude::*, px, uniform_list,
 };
 use indexmap::IndexMap;
 
+use painit_core::bases::context::lookup_property;
 use painit_core::bases::undo::{CellHistory, NoteChange, Step, revert};
 use painit_core::bases::{
     Base, Bounds, CardsLayout, CellAt, CellKind, CellRange, CellWrite, Column, ColumnSource,
@@ -39,18 +43,22 @@ use painit_core::frontmatter::MetadataValue;
 use painit_core::index::VaultIndex;
 use painit_core::markdown::Document;
 use painit_core::note::{Note, NoteContent, NoteId, NotePath};
+use painit_core::settings::TypesConfig;
 
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
 use crate::theme::{FONT_UI_SMALL, RADIUS_M, RADIUS_S, ROW_HEIGHT, Theme};
 
 pub(crate) mod scan;
 mod table;
+#[cfg(test)]
+mod view_tests;
 mod yaml;
 
 use crate::vault_files::VaultFiles;
-use scan::{build_table, load_base, resolve_path};
+use scan::{Scanned, load_base, resolve_path, scan_view, yaml_properties};
 use table::{
-    cell_display, column_editable, group_row_offsets, list_marker, row_body_cells, row_title,
+    Item, card_items, cell_display, column_editable, list_items, list_marker, row_body_cells,
+    row_title, sections,
 };
 use yaml::{write_note_properties, write_note_property};
 
@@ -65,6 +73,48 @@ const MAX_FILES: usize = 10_000;
 const NAME_COLUMN: f32 = 240.0;
 /// Width of every other column.
 const COLUMN_WIDTH: f32 = 170.0;
+/// How often an open base looks for changes to its file.
+const DISK_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+/// How long changes to indexed notes gather before the vault is read again.
+const REFRESH_DEBOUNCE: Duration = Duration::from_millis(300);
+/// The gap between cards and around the card grid.
+const CARD_GAP: f32 = 8.0;
+/// How far beyond the viewport a list builds its entries.
+const LIST_OVERDRAW: f32 = 200.0;
+
+/// Enough of a file's metadata to tell that it changed.
+type FileStamp = (Option<SystemTime>, u64);
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.modified().ok(), metadata.len()))
+}
+
+/// How many cards of `card_width` share a line `width` wide; at least one.
+#[allow(
+    clippy::cast_sign_loss,
+    reason = "the quotient is clamped to at least one"
+)]
+fn cards_per_line(width: Pixels, card_width: f32) -> usize {
+    let room = f32::from(width) - CARD_GAP;
+    (room / (card_width + CARD_GAP)).max(1.0) as usize
+}
+
+fn new_list_state() -> ListState {
+    ListState::new(0, ListAlignment::Top, px(LIST_OVERDRAW))
+}
+
+/// Gives `state` `count` entries, all to be measured again, keeping the scroll
+/// position where the entries still exist.
+fn fit_list(state: &ListState, count: usize) {
+    let old = state.item_count();
+    if count > old {
+        state.splice(old..old, count - old);
+    } else if count < old {
+        state.splice(count..old, 0);
+    }
+    state.remeasure();
+}
 
 /// What the view tells the workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +178,9 @@ struct EditTarget {
     /// The cell's text when editing began. Submitting it unchanged writes
     /// nothing, because the text does not say what type the value had.
     shown: String,
+    /// The value the cell showed; a note that no longer holds it is not
+    /// written over.
+    value: Value,
 }
 
 /// The GPUI Bases tab.
@@ -156,6 +209,26 @@ pub struct BasesView {
     reset_selection: bool,
     /// The table's cell edits, for Ctrl+Z and Ctrl+Shift+Z.
     cell_history: CellHistory,
+    /// The property types the table was built with.
+    types: TypesConfig,
+    /// Each row's card image, in row order.
+    images: Vec<Option<PathBuf>>,
+    /// The `.base` file as last looked at by the disk check.
+    base_stamp: Option<FileStamp>,
+    /// A vault change is waiting for the next table build.
+    refresh_pending: bool,
+    /// The text of each note this view wrote since the table was built, which
+    /// is therefore newer than the table but not someone else's change.
+    own_writes: HashMap<String, String>,
+    /// The editor closed, so the view takes the keyboard back.
+    refocus: bool,
+    table_scroll: UniformListScrollHandle,
+    /// The entries of the list or cards layout.
+    items: Vec<Item>,
+    list_state: ListState,
+    kanban_states: Vec<ListState>,
+    /// The measured width of the cards layout.
+    cards_width: Pixels,
 }
 
 impl EventEmitter<BasesEvent> for BasesView {}
@@ -187,6 +260,8 @@ impl BasesView {
     pub fn new(cx: &mut Context<Self>, path: PathBuf, files: VaultFiles) -> Self {
         let theme = Theme::default();
         let full = resolve_path(&path, files.root());
+        // Before the read, so that a change in between is seen.
+        let base_stamp = file_stamp(&full);
         let (base, error) = load_base(&full);
         let layout = base.views.first().map_or_else(Layout::default, Layout::of);
         let editor = cx.new(|cx| {
@@ -206,6 +281,7 @@ impl BasesView {
                     };
                     let content = content.clone();
                     let _ = entity;
+                    this.refocus = true;
                     if content == target.shown {
                         cx.notify();
                         return;
@@ -234,7 +310,27 @@ impl BasesView {
             last_copy: None,
             reset_selection: true,
             cell_history: CellHistory::default(),
+            types: TypesConfig::default(),
+            images: Vec::new(),
+            base_stamp,
+            refresh_pending: false,
+            own_writes: HashMap::new(),
+            refocus: false,
+            table_scroll: UniformListScrollHandle::new(),
+            items: Vec::new(),
+            list_state: new_list_state(),
+            kanban_states: Vec::new(),
+            cards_width: px(0.0),
         };
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(DISK_CHECK_INTERVAL).await;
+                if this.update(cx, Self::check_disk_changes).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         view.rebuild_table(cx);
         view
     }
@@ -257,8 +353,17 @@ impl BasesView {
     /// Points the view at the file's new path after a vault rename.
     pub(crate) fn set_path(&mut self, path: impl AsRef<Path>, cx: &mut Context<Self>) {
         self.path = resolve_path(path.as_ref(), self.files.root());
+        self.base_stamp = None;
         self.rebuild_table(cx);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn first_cell_text(&self) -> String {
+        self.table
+            .as_ref()
+            .and_then(|table| table.rows.first()?.cells.first())
+            .map_or_else(String::new, |cell| cell.text.clone())
     }
 
     /// Edits are written to the vault immediately, so the tab is never dirty.
@@ -283,6 +388,7 @@ impl BasesView {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.base_stamp = file_stamp(&self.path);
         let (base, error) = load_base(&self.path);
         self.base = base;
         self.error = error;
@@ -309,21 +415,117 @@ impl BasesView {
         let view_ix = self.view_ix;
         let path = self.path.clone();
         let root = self.files.root().to_path_buf();
-        let task = cx.background_spawn(async move { build_table(&base, view_ix, &path, &root) });
+        let task = cx.background_spawn(async move { scan_view(&base, view_ix, &path, &root) });
         cx.spawn(async move |this, cx| {
-            let table = task.await;
+            let scanned = task.await;
             let _ = this.update(cx, |this, cx| {
                 if this.scan != scan {
                     return;
                 }
-                this.table = table;
-                this.loading = false;
-                this.sync_selection();
-                this.follow_edited_cell();
+                this.apply_scan(scanned);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn apply_scan(&mut self, scanned: Option<Scanned>) {
+        self.table = scanned.map(|scanned| {
+            self.types = scanned.types;
+            self.images = scanned.images;
+            scanned.table
+        });
+        self.loading = false;
+        self.own_writes.clear();
+        self.sync_selection();
+        self.follow_edited_cell();
+        self.sync_lists();
+    }
+
+    /// Reads the vault again soon, after files this base may index changed.
+    /// An open editor and its text stay.
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.refresh_pending, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(REFRESH_DEBOUNCE).await;
+                let waiting = this.update(cx, |this, cx| {
+                    // A build in flight finishes first, so that a steady run
+                    // of changes cannot keep dropping every result.
+                    if !this.loading {
+                        this.refresh_pending = false;
+                        this.rebuild_table(cx);
+                    }
+                    this.refresh_pending
+                });
+                if !matches!(waiting, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Reads the `.base` file again, off the UI thread, when it changed on
+    /// disk. The vault watcher reports notes only.
+    fn check_disk_changes(&mut self, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let known = self.base_stamp;
+        let task = cx.background_spawn(async move {
+            let changed = file_stamp(&path)
+                .filter(|stamp| Some(*stamp) != known)
+                .map(|stamp| (stamp, load_base(&path)));
+            (path, changed)
+        });
+        cx.spawn(async move |this, cx| {
+            let (path, changed) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some((stamp, (base, error))) = changed
+                    && this.path == path
+                {
+                    this.apply_disk_base(stamp, base, error, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn apply_disk_base(
+        &mut self,
+        stamp: FileStamp,
+        base: Base,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        // The stamp is not recorded, so the file is looked at again once the
+        // editor closes.
+        if self.editing.is_some() {
+            return;
+        }
+        self.base_stamp = Some(stamp);
+        if base == self.base && error == self.error {
+            return;
+        }
+        let shown = self.base.views.get(self.view_ix).map(|view| &view.name);
+        let kept = if self.view_ix < base.views.len() {
+            self.view_ix
+        } else {
+            0
+        };
+        self.view_ix = shown
+            .and_then(|name| base.views.iter().position(|view| view.name == *name))
+            .unwrap_or(kept);
+        self.base = base;
+        self.error = error;
+        self.layout = self
+            .base
+            .views
+            .get(self.view_ix)
+            .map_or_else(Layout::default, Layout::of);
+        self.rebuild_table(cx);
+        cx.notify();
     }
 
     /// Finds the cell being edited in a new table, whose rows may have moved.
@@ -338,8 +540,60 @@ impl BasesView {
                 .position(|row| row.file.path == target.note_path)
         });
         match row {
-            Some(row) => target.row = row,
+            Some(row) => {
+                if target.row != row {
+                    target.row = row;
+                    self.table_scroll
+                        .scroll_to_item(row, ScrollStrategy::Nearest);
+                }
+            }
             None => self.editing = None,
+        }
+    }
+
+    fn grouped(&self) -> bool {
+        self.base
+            .views
+            .get(self.view_ix)
+            .is_some_and(|view| view.group_by.is_some())
+    }
+
+    fn card_width(layout: &CardsLayout) -> f32 {
+        (layout.card_size as f32).clamp(50.0, 800.0)
+    }
+
+    /// Lays the table out as the entries of the virtualised lists.
+    fn sync_lists(&mut self) {
+        let Some(table) = self.table.as_ref() else {
+            return;
+        };
+        match &self.layout {
+            Layout::List(_) => {
+                self.items = list_items(table, self.grouped());
+                fit_list(&self.list_state, self.items.len());
+            }
+            Layout::Cards(layout) => {
+                let per_line = cards_per_line(self.cards_width, Self::card_width(layout));
+                self.items = card_items(table, self.grouped(), per_line);
+                fit_list(&self.list_state, self.items.len());
+            }
+            Layout::Kanban(_) => {
+                let columns = sections(table, true);
+                self.kanban_states
+                    .resize_with(columns.len(), new_list_state);
+                for (state, (_, rows)) in self.kanban_states.iter().zip(columns) {
+                    fit_list(state, rows.len());
+                }
+            }
+            Layout::Table(_) | Layout::Unknown(_) => {}
+        }
+    }
+
+    fn set_cards_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        if self.cards_width != width {
+            self.cards_width = width;
+            self.sync_lists();
+            cx.notify();
         }
     }
 
@@ -347,6 +601,9 @@ impl BasesView {
         self.view_ix = index;
         self.table = None;
         self.reset_selection = true;
+        self.list_state = new_list_state();
+        self.kanban_states.clear();
+        self.table_scroll = UniformListScrollHandle::new();
         self.rebuild_table(cx);
         self.layout = self
             .base
@@ -422,6 +679,8 @@ impl BasesView {
         } else {
             table::move_cursor(&mut self.selection, d_row, d_col, bounds);
         }
+        self.table_scroll
+            .scroll_to_item(self.selection.cursor.0, ScrollStrategy::Nearest);
     }
 
     fn select_all_cells(&mut self) {
@@ -488,9 +747,12 @@ impl BasesView {
         let rows = table::plan_row_writes(table, &writes);
         let changes = self.write_row_writes(rows);
         self.selection.cover(covered);
+        // A refused note means the table is behind.
+        if self.notice.is_some() || !changes.is_empty() {
+            self.rebuild_table(cx);
+        }
         if !changes.is_empty() {
             self.record_step(changes);
-            self.rebuild_table(cx);
             cx.emit(BasesEvent::Dirty(false));
         }
         cx.notify();
@@ -508,9 +770,12 @@ impl BasesView {
         });
         let rows = table::plan_row_writes(table, &writes);
         let changes = self.write_row_writes(rows);
+        // A refused note means the table is behind.
+        if self.notice.is_some() || !changes.is_empty() {
+            self.rebuild_table(cx);
+        }
         if !changes.is_empty() {
             self.record_step(changes);
-            self.rebuild_table(cx);
             cx.emit(BasesEvent::Dirty(false));
         }
         cx.notify();
@@ -518,6 +783,7 @@ impl BasesView {
 
     fn write_row_writes(&mut self, rows: Vec<table::RowWrites>) -> Vec<NoteChange> {
         if rows.is_empty() {
+            self.notice = None;
             return Vec::new();
         }
         let mut errors = Vec::new();
@@ -525,7 +791,8 @@ impl BasesView {
         for row in rows {
             let note_path = row.note_path;
             let values = row.values;
-            match self.write_and_record(&note_path, |files, note| {
+            let shown = self.shown_values(&note_path, values.iter().map(|(name, _)| name.as_str()));
+            match self.write_and_record(&note_path, &shown, |files, note| {
                 write_note_properties(files, note, &values)
             }) {
                 Ok(Some(change)) => changes.push(change),
@@ -542,19 +809,73 @@ impl BasesView {
         changes
     }
 
+    /// What the table shows for `properties` of the note at `note_path`.
+    fn shown_values<'a>(
+        &self,
+        note_path: &str,
+        properties: impl Iterator<Item = &'a str>,
+    ) -> Vec<(String, Value)> {
+        let Some(row) = self
+            .table
+            .as_ref()
+            .and_then(|table| table.rows.iter().find(|row| row.file.path == note_path))
+        else {
+            return Vec::new();
+        };
+        properties
+            .map(|property| {
+                let value = lookup_property(&row.file.properties, property);
+                (property.to_owned(), value.unwrap_or(Value::Null))
+            })
+            .collect()
+    }
+
+    /// Refuses a write when the note, changed by someone else, no longer holds
+    /// what the view showed.
+    fn check_current(
+        &self,
+        note_path: &str,
+        source: &str,
+        shown: &[(String, Value)],
+    ) -> Result<(), String> {
+        if self
+            .own_writes
+            .get(note_path)
+            .is_some_and(|own| own == source)
+        {
+            return Ok(());
+        }
+        let title = Path::new(note_path)
+            .file_stem()
+            .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
+        let properties = yaml_properties(&Document::parse(source, &title), &self.types);
+        let stale = shown.iter().find(|(property, value)| {
+            lookup_property(&properties, property).unwrap_or(Value::Null) != *value
+        });
+        match stale {
+            Some((property, _)) => Err(format!(
+                "{property} in {note_path} changed since it was shown, so nothing was written"
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// Runs one write for `note_path` and captures the note's text either side
     /// of it, when the write changed the file.
     fn write_and_record(
-        &self,
+        &mut self,
         note_path: &str,
+        shown: &[(String, Value)],
         write: impl FnOnce(&VaultFiles, &Path) -> Result<(), String>,
     ) -> Result<Option<NoteChange>, String> {
         let note = self.files.root().join(note_path);
         let before = std::fs::read_to_string(&note)
             .map_err(|error| format!("could not read {}: {error}", note.display()))?;
+        self.check_current(note_path, &before, shown)?;
         write(&self.files, &note)?;
         let after = std::fs::read_to_string(&note)
             .map_err(|error| format!("could not read {}: {error}", note.display()))?;
+        self.own_writes.insert(note_path.to_owned(), after.clone());
         Ok((before != after).then(|| NoteChange {
             path: note_path.to_owned(),
             before,
@@ -597,13 +918,18 @@ impl BasesView {
             let Some(updated) = revert(&on_disk, from, to) else {
                 continue;
             };
-            if let Err(error) = self.files.replace(&note, updated.as_bytes()) {
-                errors.push(error);
+            match self.files.replace(&note, updated.as_bytes()) {
+                Ok(()) => {
+                    self.own_writes.insert(change.path.clone(), updated);
+                }
+                Err(error) => errors.push(error),
             }
         }
         self.notice = (!errors.is_empty()).then(|| errors.join("; "));
         if let Some(selection) = step.selection {
             self.selection = selection;
+            self.table_scroll
+                .scroll_to_item(selection.cursor.0, ScrollStrategy::Nearest);
         }
         self.editing = None;
         self.rebuild_table(cx);
@@ -670,13 +996,47 @@ impl BasesView {
         }
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.is_some() && event.keystroke.key != "escape" {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            if event.keystroke.key == "escape" {
+                self.editing = None;
+                window.focus(&self.focus, cx);
+                cx.stop_propagation();
+                cx.notify();
+            }
             return;
         }
         if self.on_table_key(&event.keystroke.key, event.keystroke.modifiers, cx) {
             cx.stop_propagation();
         }
+    }
+
+    /// A click on a property in the cards, list and kanban layouts: a checkbox
+    /// toggles and anything else opens the editor.
+    fn activate_cell(
+        &mut self,
+        row: usize,
+        col: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let checkbox = self
+            .table
+            .as_ref()
+            .and_then(|table| table.rows.get(row)?.cells.get(col))
+            .is_some_and(|cell| cell.kind == CellKind::Checkbox);
+        if checkbox {
+            window.focus(&self.focus, cx);
+            self.toggle_checkbox(row, col, cx);
+        } else {
+            self.begin_edit(row, col, window, cx);
+        }
+    }
+
+    fn is_editing(&self, row: usize, col: usize) -> bool {
+        self.editing
+            .as_ref()
+            .is_some_and(|target| target.row == row && target.col == col)
     }
 
     fn begin_edit(&mut self, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -702,6 +1062,7 @@ impl BasesView {
             property: property.clone(),
             kind: cell.kind,
             shown: cell.text.clone(),
+            value: cell.value.clone(),
         };
         let text = cell.text.clone();
         self.editing = Some(target);
@@ -737,6 +1098,7 @@ impl BasesView {
             property: property.clone(),
             kind: CellKind::Checkbox,
             shown: cell.text.clone(),
+            value: cell.value.clone(),
         };
         let value = if checked { "false" } else { "true" };
         self.write_property(&target, value, cx);
@@ -746,7 +1108,8 @@ impl BasesView {
         let note_path = target.note_path.clone();
         let property = target.property.clone();
         let kind = target.kind;
-        let result = self.write_and_record(&note_path, |files, note| {
+        let shown = [(property.clone(), target.value.clone())];
+        let result = self.write_and_record(&note_path, &shown, |files, note| {
             write_note_property(files, note, &property, kind, text)
         });
         match result {
@@ -755,10 +1118,11 @@ impl BasesView {
                 if let Some(change) = change {
                     self.record_step(vec![change]);
                 }
-                self.rebuild_table(cx);
             }
             Err(error) => self.notice = Some(error),
         }
+        // Also after a refusal, which means the table is behind.
+        self.rebuild_table(cx);
         self.editing = None;
         cx.emit(BasesEvent::Dirty(false));
         cx.notify();
@@ -898,6 +1262,7 @@ impl BasesView {
             let width = Self::column_width(col);
             let mut element = div()
                 .id(SharedString::from(format!("bases-{row_ix}-{col}")))
+                .debug_selector(move || format!("bases-{row_ix}-{col}"))
                 .flex()
                 .flex_shrink_0()
                 .items_center()
@@ -1005,7 +1370,8 @@ impl BasesView {
         let kind = self.group_kind(target.as_deref(), &property);
         let value = target.unwrap_or_default();
         let note_path = drag.path.clone();
-        let result = self.write_and_record(&note_path, |files, note| {
+        let shown = self.shown_values(&note_path, std::iter::once(property.as_str()));
+        let result = self.write_and_record(&note_path, &shown, |files, note| {
             write_note_property(files, note, &property, kind, &value)
         });
         match result {
@@ -1014,10 +1380,11 @@ impl BasesView {
                 if let Some(change) = change {
                     self.record_step(vec![change]);
                 }
-                self.rebuild_table(cx);
             }
             Err(error) => self.notice = Some(error),
         }
+        // Also after a refusal, which means the table is behind.
+        self.rebuild_table(cx);
         self.editing = None;
         cx.emit(BasesEvent::Dirty(false));
         cx.notify();
@@ -1043,13 +1410,6 @@ impl BasesView {
         }
     }
 
-    fn grouped(&self) -> bool {
-        self.base
-            .views
-            .get(self.view_ix)
-            .is_some_and(|view| view.group_by.is_some())
-    }
-
     fn group_header(&self, key: Option<&str>, rows: usize) -> AnyElement {
         let theme = self.theme;
         div()
@@ -1066,18 +1426,82 @@ impl BasesView {
             .into_any_element()
     }
 
-    fn card_image(&self, row: &Row) -> Option<PathBuf> {
-        let path = match &row.image.as_ref()?.value {
-            Value::Link(link) => link.path.clone(),
-            Value::File(file) => file.path.clone(),
-            Value::Str(path) => path.clone(),
-            _ => return None,
-        };
-        if path.trim().is_empty() {
-            None
-        } else {
-            crate::vault_files::resolve(self.files.root(), Path::new(&path))
+    /// A property of a card or list entry: the editor while it is open, else
+    /// its text, which a click edits.
+    fn value_element(
+        &self,
+        table: &Table,
+        id: String,
+        row_ix: usize,
+        col: usize,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let selector = id.clone();
+        let element = div()
+            .id(SharedString::from(id))
+            .debug_selector(move || selector)
+            .min_w(px(0.0));
+        if self.is_editing(row_ix, col) {
+            return element.w_full().child(self.editor.clone());
         }
+        let element = element
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_ellipsis()
+            .child(text);
+        if !column_editable(table, col) {
+            return element;
+        }
+        element
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.activate_cell(row_ix, col, window, cx);
+            }))
+    }
+
+    /// The title of a card or list entry. A title that only stands in for an
+    /// empty first cell is the file's name, and is not edited.
+    fn title_element(
+        &self,
+        table: &Table,
+        id: String,
+        row_ix: usize,
+        row: &Row,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let is_value = row
+            .cells
+            .first()
+            .and_then(cell_display)
+            .is_some_and(|text| !text.is_empty());
+        let title = row_title(row);
+        if is_value || self.is_editing(row_ix, 0) {
+            self.value_element(table, id, row_ix, 0, title, cx)
+        } else {
+            div()
+                .id(SharedString::from(id))
+                .min_w(px(0.0))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(title)
+        }
+    }
+
+    /// The properties below a title, including an empty one that is being
+    /// edited.
+    fn body_cells(&self, row_ix: usize, row: &Row) -> Vec<(usize, String)> {
+        let mut cells = row_body_cells(row);
+        if let Some(target) = self.editing.as_ref()
+            && target.row == row_ix
+            && target.col > 0
+            && !cells.iter().any(|(col, _)| *col == target.col)
+        {
+            let at = cells.partition_point(|(col, _)| *col < target.col);
+            cells.insert(at, (target.col, String::new()));
+        }
+        cells
     }
 
     fn render_card(
@@ -1112,53 +1536,28 @@ impl BasesView {
                 .flex_shrink_0()
                 .overflow_hidden()
                 .bg(theme.surface_lowest);
-            if let Some(path) = self.card_image(row) {
-                frame = frame.child(img(path).size_full().object_fit(match style.fit {
+            if let Some(Some(path)) = self.images.get(row_ix) {
+                frame = frame.child(img(path.clone()).size_full().object_fit(match style.fit {
                     ImageFit::Cover => ObjectFit::Cover,
                     ImageFit::Contain => ObjectFit::Contain,
                 }));
             }
             card = card.child(frame);
         }
-        let title = row_title(row);
-        let title_is_value = row
-            .cells
-            .first()
-            .and_then(cell_display)
-            .is_some_and(|text| !text.is_empty());
-        let mut title_element = div()
-            .id(SharedString::from(format!("bases-card-title-{row_ix}")))
-            .min_w(px(0.0))
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .text_ellipsis()
+        let title = self
+            .title_element(table, format!("bases-card-title-{row_ix}"), row_ix, row, cx)
             .text_size(px(FONT_UI_SMALL))
-            .text_color(theme.foreground)
-            .child(title.clone());
-        if title_is_value && column_editable(table, 0) {
-            title_element = title_element.cursor_pointer().on_click(
-                cx.listener(move |this, _, window, cx| this.begin_edit(row_ix, 0, window, cx)),
-            );
-        }
-        let body = row_body_cells(row).into_iter().map(|(col, value)| {
-            let mut cell = div()
-                .id(SharedString::from(format!("bases-card-{row_ix}-{col}")))
-                .min_w(px(0.0))
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_ellipsis()
-                .text_size(px(FONT_UI_SMALL))
-                .text_color(theme.muted)
-                .child(value);
-            if column_editable(table, col) {
-                cell = cell
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.begin_edit(row_ix, col, window, cx);
-                    }));
-            }
-            cell
-        });
+            .text_color(theme.foreground);
+        let body: Vec<_> = self
+            .body_cells(row_ix, row)
+            .into_iter()
+            .map(|(col, value)| {
+                let id = format!("bases-card-{row_ix}-{col}");
+                self.value_element(table, id, row_ix, col, value, cx)
+                    .text_size(px(FONT_UI_SMALL))
+                    .text_color(theme.muted)
+            })
+            .collect();
         card = card.child(
             div()
                 .flex()
@@ -1166,14 +1565,19 @@ impl BasesView {
                 .min_w(px(0.0))
                 .gap(px(2.0))
                 .p(px(8.0))
-                .child(title_element)
+                .child(title)
                 .children(body),
         );
-        if matches!(style.drag, DragMode::Draggable) {
+        // A card being edited stays put, so that a drag selects text.
+        let editing = self
+            .editing
+            .as_ref()
+            .is_some_and(|target| target.row == row_ix);
+        if matches!(style.drag, DragMode::Draggable) && !editing {
             card = card.on_drag(
                 CardDrag {
                     path: row.file.path.clone(),
-                    title: title.into(),
+                    title: row_title(row).into(),
                 },
                 move |drag, _, _, cx| {
                     cx.new(|_| CardGhost {
@@ -1186,117 +1590,91 @@ impl BasesView {
         card.into_any_element()
     }
 
-    fn render_cards(
-        &self,
-        table: &Table,
-        layout: &CardsLayout,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let width = (layout.card_size as f32).clamp(50.0, 800.0);
-        let ratio = layout
-            .image
-            .as_ref()
-            .map(|_| layout.image_aspect_ratio as f32);
-        let grouped = self.grouped() && !table.groups.is_empty();
-        let mut body = div()
-            .id("bases-cards")
-            .flex()
-            .flex_col()
-            .w_full()
-            .flex_1()
-            .min_h(px(0.0))
-            .overflow_y_scroll();
-        if grouped {
-            for (group, offset) in table.groups.iter().zip(group_row_offsets(table)) {
-                body = body.child(self.group_header(group.key.as_deref(), group.rows.len()));
-                let cards = group.rows.iter().enumerate().map(|(index, row)| {
-                    let row_ix = offset + index;
-                    self.render_card(
-                        table,
-                        row_ix,
-                        row,
-                        CardStyle {
-                            width,
-                            image_ratio: ratio,
-                            fit: layout.image_fit,
-                            drag: DragMode::Static,
-                        },
-                        cx,
-                    )
-                });
-                body = body.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(8.0))
-                        .p(px(8.0))
-                        .children(cards),
-                );
-            }
-        } else {
-            let cards = table.rows.iter().enumerate().map(|(row_ix, row)| {
-                self.render_card(
-                    table,
-                    row_ix,
-                    row,
-                    CardStyle {
-                        width,
-                        image_ratio: ratio,
-                        fit: layout.image_fit,
-                        drag: DragMode::Static,
-                    },
-                    cx,
-                )
-            });
-            body = body.child(
+    /// The entry `index` of the list or cards layout.
+    fn render_item(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let empty = || div().into_any_element();
+        let (Some(table), Some(item)) = (self.table.as_ref(), self.items.get(index)) else {
+            return empty();
+        };
+        match item {
+            Item::Header { group } => table.groups.get(*group).map_or_else(empty, |group| {
+                self.group_header(group.key.as_deref(), group.rows.len())
+            }),
+            Item::Row { row, number } => match (&self.layout, table.rows.get(*row)) {
+                (Layout::List(layout), Some(data)) => {
+                    self.render_list_row(table, *number, *row, data, layout, cx)
+                }
+                _ => empty(),
+            },
+            Item::Line { rows } => {
+                let Layout::Cards(layout) = &self.layout else {
+                    return empty();
+                };
+                let style = CardStyle {
+                    width: Self::card_width(layout),
+                    image_ratio: layout
+                        .image
+                        .as_ref()
+                        .map(|_| layout.image_aspect_ratio as f32),
+                    fit: layout.image_fit,
+                    drag: DragMode::Static,
+                };
+                let cards: Vec<AnyElement> = rows
+                    .clone()
+                    .filter_map(|row_ix| {
+                        let row = table.rows.get(row_ix)?;
+                        Some(self.render_card(table, row_ix, row, style, cx))
+                    })
+                    .collect();
                 div()
                     .flex()
                     .flex_row()
-                    .flex_wrap()
-                    .gap(px(8.0))
-                    .p(px(8.0))
-                    .children(cards),
-            );
+                    .items_start()
+                    .gap(px(CARD_GAP))
+                    .px(px(CARD_GAP))
+                    .py(px(CARD_GAP / 2.0))
+                    .children(cards)
+                    .into_any_element()
+            }
         }
-        body.into_any_element()
     }
 
-    fn render_list(
-        &self,
-        table: &Table,
-        layout: &ListLayout,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let grouped = self.grouped() && !table.groups.is_empty();
-        let sections: Vec<(Option<&str>, usize, &[Row])> = if grouped {
-            table
-                .groups
-                .iter()
-                .zip(group_row_offsets(table))
-                .map(|(group, offset)| (group.key.as_deref(), offset, group.rows.as_slice()))
-                .collect()
-        } else {
-            vec![(None, 0, table.rows.as_slice())]
-        };
-        let mut body = div()
-            .id("bases-list")
+    fn render_items(&self, id: &'static str, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
             .flex()
             .flex_col()
             .w_full()
             .flex_1()
             .min_h(px(0.0))
-            .overflow_y_scroll();
-        for (key, offset, rows) in sections {
-            if grouped {
-                body = body.child(self.group_header(key, rows.len()));
-            }
-            for (index, row) in rows.iter().enumerate() {
-                let row_ix = offset + index;
-                body = body.child(self.render_list_row(table, index + 1, row_ix, row, layout, cx));
-            }
-        }
-        body.into_any_element()
+            .child(
+                list(
+                    self.list_state.clone(),
+                    cx.processor(|this, index, _, cx| this.render_item(index, cx)),
+                )
+                .size_full(),
+            )
+    }
+
+    fn render_cards(&self, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        let measure = canvas(
+            move |bounds, _, cx| {
+                let width = bounds.size.width;
+                let view = view.clone();
+                cx.defer(move |cx| {
+                    // The view may be gone by the time the frame ends.
+                    let _ = view.update(cx, |this, cx| this.set_cards_width(width, cx));
+                });
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full();
+        self.render_items("bases-cards", cx)
+            .relative()
+            .child(measure)
+            .into_any_element()
     }
 
     fn render_list_row(
@@ -1309,13 +1687,6 @@ impl BasesView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
-        let title = row_title(row);
-        let title_is_value = row
-            .cells
-            .first()
-            .and_then(cell_display)
-            .is_some_and(|text| !text.is_empty());
-        let values = row_body_cells(row);
         let mut line = div()
             .id(SharedString::from(format!(
                 "bases-line-{number}-{}",
@@ -1339,72 +1710,69 @@ impl BasesView {
                     .child(marker),
             );
         }
-        let mut title_element = div()
-            .id(SharedString::from(format!("bases-list-title-{row_ix}")))
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .text_ellipsis()
-            .child(title);
-        if title_is_value && column_editable(table, 0) {
-            title_element = title_element.cursor_pointer().on_click(
-                cx.listener(move |this, _, window, cx| this.begin_edit(row_ix, 0, window, cx)),
-            );
-        }
+        let title =
+            self.title_element(table, format!("bases-list-title-{row_ix}"), row_ix, row, cx);
+        let values: Vec<_> = self
+            .body_cells(row_ix, row)
+            .into_iter()
+            .map(|(col, value)| {
+                let id = format!("bases-list-{row_ix}-{col}");
+                self.value_element(table, id, row_ix, col, value, cx)
+                    .text_color(theme.muted)
+            })
+            .collect();
         let content = if layout.indent_properties {
             div()
                 .flex()
                 .flex_col()
                 .min_w(px(0.0))
-                .child(title_element)
-                .children(values.into_iter().map(|(col, value)| {
-                    let mut cell = div()
-                        .id(SharedString::from(format!("bases-list-{row_ix}-{col}")))
-                        .pl(px(16.0))
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .text_color(theme.muted)
-                        .child(value);
-                    if column_editable(table, col) {
-                        cell = cell.cursor_pointer().on_click(cx.listener(
-                            move |this, _, window, cx| this.begin_edit(row_ix, col, window, cx),
-                        ));
-                    }
-                    cell
-                }))
+                .child(title)
+                .children(values.into_iter().map(|value| value.pl(px(16.0))))
         } else {
-            let mut rest = String::new();
-            if !values.is_empty() {
-                rest.push_str(&layout.separator);
-                rest.push_str(
-                    &values
-                        .iter()
-                        .map(|(_, value)| value.clone())
-                        .collect::<Vec<_>>()
-                        .join(&layout.separator),
-                );
-            }
-            div()
+            let mut content = div()
                 .flex()
                 .flex_row()
                 .min_w(px(0.0))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .child(title_element),
-                )
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .text_color(theme.muted)
-                        .child(rest),
-                )
+                .overflow_hidden()
+                .child(title.flex_shrink_0());
+            for value in values {
+                content = content
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .text_color(theme.muted)
+                            .child(layout.separator.clone()),
+                    )
+                    .child(value);
+            }
+            content
         };
-        line.child(content).into_any_element()
+        line = line.child(content);
+        line.into_any_element()
+    }
+
+    fn render_kanban_card(&mut self, row_ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let empty = || div().into_any_element();
+        let (Layout::Kanban(layout), Some(table)) = (&self.layout, self.table.as_ref()) else {
+            return empty();
+        };
+        let Some(row) = table.rows.get(row_ix) else {
+            return empty();
+        };
+        let style = CardStyle {
+            width: ((layout.column_width as f32).max(200.0) - 16.0).max(1.0),
+            image_ratio: layout
+                .image
+                .as_ref()
+                .map(|_| layout.image_aspect_ratio as f32),
+            fit: layout.image_fit,
+            drag: DragMode::Draggable,
+        };
+        div()
+            .pb(px(6.0))
+            .child(self.render_card(table, row_ix, row, style, cx))
+            .into_any_element()
     }
 
     fn render_kanban(
@@ -1415,21 +1783,6 @@ impl BasesView {
     ) -> AnyElement {
         let theme = self.theme;
         let width = (layout.column_width as f32).max(200.0);
-        let grouped = !table.groups.is_empty();
-        let columns: Vec<(Option<&str>, usize, &[Row])> = if grouped {
-            table
-                .groups
-                .iter()
-                .zip(group_row_offsets(table))
-                .map(|(group, offset)| (group.key.as_deref(), offset, group.rows.as_slice()))
-                .collect()
-        } else {
-            vec![(None, 0, table.rows.as_slice())]
-        };
-        let ratio = layout
-            .image
-            .as_ref()
-            .map(|_| layout.image_aspect_ratio as f32);
         let board = div()
             .id("bases-kanban")
             .flex()
@@ -1440,40 +1793,27 @@ impl BasesView {
             .overflow_x_scroll()
             .gap(px(8.0))
             .p(px(8.0));
-        let mut index = 0usize;
         let mut rendered = Vec::new();
-        for (key, offset, rows) in columns {
-            let title = if grouped {
+        for ((group, rows), state) in sections(table, true).into_iter().zip(&self.kanban_states) {
+            let key = group
+                .and_then(|group| table.groups.get(group))
+                .and_then(|group| group.key.as_deref());
+            let title = if group.is_some() {
                 key.unwrap_or("No value")
             } else {
                 "All"
             };
-            let cards: Vec<AnyElement> = rows
-                .iter()
-                .enumerate()
-                .map(|(index, row)| {
-                    let row_ix = offset + index;
-                    self.render_card(
-                        table,
-                        row_ix,
-                        row,
-                        CardStyle {
-                            width: (width - 16.0).max(1.0),
-                            image_ratio: ratio,
-                            fit: layout.image_fit,
-                            drag: DragMode::Draggable,
-                        },
-                        cx,
-                    )
-                })
-                .collect();
-            index += rows.len();
+            let count = rows.len();
+            let start = rows.start;
+            let cards = list(
+                state.clone(),
+                cx.processor(move |this, index, _, cx| this.render_kanban_card(start + index, cx)),
+            )
+            .flex_1()
+            .min_h(px(0.0));
             rendered.push(
                 div()
-                    .id(SharedString::from(format!(
-                        "bases-kanban-{index}-{}",
-                        rows.len()
-                    )))
+                    .id(SharedString::from(format!("bases-kanban-{start}-{title}")))
                     .flex()
                     .flex_col()
                     .flex_shrink_0()
@@ -1499,13 +1839,9 @@ impl BasesView {
                             .text_size(px(FONT_UI_SMALL))
                             .text_color(theme.foreground)
                             .child(title.to_owned())
-                            .child(
-                                div()
-                                    .text_color(theme.muted)
-                                    .child(format!("{}", rows.len())),
-                            ),
+                            .child(div().text_color(theme.muted).child(format!("{count}"))),
                     )
-                    .children(cards)
+                    .child(cards)
                     .into_any_element(),
             );
         }
@@ -1521,12 +1857,21 @@ impl BasesView {
                 .into_any_element();
         }
         let total_width: f32 = (0..table.columns.len()).map(Self::column_width).sum();
-        let rows: Vec<AnyElement> = table
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(index, row)| self.render_row(index, row, cx))
-            .collect();
+        let rows = uniform_list(
+            "bases-rows",
+            table.rows.len(),
+            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .filter_map(|index| {
+                        let row = this.table.as_ref()?.rows.get(index)?;
+                        Some(this.render_row(index, row, cx))
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.table_scroll)
+        .flex_1()
+        .min_h(px(0.0));
         div()
             .id("bases-table")
             .flex()
@@ -1543,29 +1888,25 @@ impl BasesView {
                     .min_w(px(total_width))
                     .w_full()
                     .child(self.render_header(&table.columns))
-                    .child(
-                        div()
-                            .id("bases-rows")
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .overflow_y_scroll()
-                            .children(rows),
-                    ),
+                    .child(rows),
             )
             .into_any_element()
     }
 }
 
 impl Render for BasesView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.refocus)
+            && self.editor.read(cx).focus_handle(cx).is_focused(window)
+        {
+            window.focus(&self.focus, cx);
+        }
         let theme = self.theme;
         let toolbar = self.render_toolbar(cx);
         let body = match self.table.as_ref() {
             Some(table) => match self.layout.clone() {
-                Layout::Cards(layout) => self.render_cards(table, &layout, cx),
-                Layout::List(layout) => self.render_list(table, &layout, cx),
+                Layout::Cards(_) => self.render_cards(cx),
+                Layout::List(_) => self.render_items("bases-list", cx).into_any_element(),
                 Layout::Kanban(layout) => self.render_kanban(table, &layout, cx),
                 Layout::Table(_) | Layout::Unknown(_) => self.render_table(table, cx),
             },
@@ -1634,7 +1975,7 @@ mod tests {
         );
         assert_eq!(
             parent_folder(Path::new("/vault/a.md"), Path::new("/vault")),
-            ""
+            "/"
         );
     }
 
@@ -2119,7 +2460,7 @@ mod tests {
             cx.read_from_clipboard()
                 .and_then(|item| item.text())
                 .as_deref(),
-            Some("a.md\ttodo\nb.md\tdoing")
+            Some("a\ttodo\nb\tdoing")
         );
         view.update(cx, |view, cx| {
             assert!(view.on_table_key("down", gpui::Modifiers::default(), cx));
@@ -2392,6 +2733,7 @@ mod tests {
                 property: "status".into(),
                 kind: super::CellKind::Text,
                 shown: "todo".into(),
+                value: BasesValue::Str("todo".to_owned()),
             };
             view.write_property(&target, "doing", cx);
         });

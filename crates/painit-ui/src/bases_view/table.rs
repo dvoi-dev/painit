@@ -1,11 +1,13 @@
 use super::*;
+use std::ops::Range;
 
 pub(super) fn cell_display(cell: &painit_core::bases::Cell) -> Option<String> {
     match cell.kind {
+        // An unchecked box stays visible so a card or list can check it again.
         CellKind::Checkbox => Some(if matches!(cell.value, Value::Bool(true)) {
             "✓".to_owned()
         } else {
-            String::new()
+            "☐".to_owned()
         }),
         CellKind::Text | CellKind::Number => (!cell.text.is_empty()).then(|| cell.text.clone()),
     }
@@ -219,3 +221,61 @@ pub(super) fn plan_row_writes(table: &Table, writes: &[CellWrite]) -> Vec<RowWri
 }
 
 // ---- loading ---------------------------------------------------------------
+
+// ---- virtualised layouts ---------------------------------------------------
+
+/// One entry of a virtualised list: only the visible ones become elements.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Item {
+    Header {
+        group: usize,
+    },
+    /// A list line, numbered within its group.
+    Row {
+        row: usize,
+        number: usize,
+    },
+    /// The cards that share one line of the grid.
+    Line {
+        rows: Range<usize>,
+    },
+}
+
+/// The rows of each group, or all rows as one section.
+pub(super) fn sections(table: &Table, grouped: bool) -> Vec<(Option<usize>, Range<usize>)> {
+    if !grouped || table.groups.is_empty() {
+        return vec![(None, 0..table.rows.len())];
+    }
+    table
+        .groups
+        .iter()
+        .zip(group_row_offsets(table))
+        .enumerate()
+        .map(|(index, (group, offset))| (Some(index), offset..offset + group.rows.len()))
+        .collect()
+}
+
+pub(super) fn list_items(table: &Table, grouped: bool) -> Vec<Item> {
+    let mut items = Vec::new();
+    for (group, rows) in sections(table, grouped) {
+        items.extend(group.map(|group| Item::Header { group }));
+        items.extend(rows.enumerate().map(|(index, row)| Item::Row {
+            row,
+            number: index + 1,
+        }));
+    }
+    items
+}
+
+pub(super) fn card_items(table: &Table, grouped: bool, per_line: usize) -> Vec<Item> {
+    let per_line = per_line.max(1);
+    let mut items = Vec::new();
+    for (group, rows) in sections(table, grouped) {
+        items.extend(group.map(|group| Item::Header { group }));
+        let end = rows.end;
+        items.extend(rows.step_by(per_line).map(|start| Item::Line {
+            rows: start..end.min(start + per_line),
+        }));
+    }
+    items
+}

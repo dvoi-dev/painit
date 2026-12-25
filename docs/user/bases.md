@@ -60,6 +60,14 @@ formula results, and functions such as `values.mean()`, `values.sum()`, and
 date/number helpers. A value that cannot be evaluated leaves the row out of
 the filtered result rather than failing the whole view.
 
+`file.name` is the note's name without `.md` (other files keep their
+extension), and `file.folder` of a file at the vault root is `/`.
+
+A frontmatter string written as `YYYY-MM-DD`, optionally followed by a time,
+is a date: `due.year`, `due - today()` and `due + "1 week"` work on it. A
+property declared as text, list, tags, or aliases in `.painit/types.json`
+stays a string, as does a time with a zone such as `Z` or `+02:00`.
+
 ## Formulas and summaries
 
 `formulas` names computed properties:
@@ -116,8 +124,9 @@ views:
 - The change is written to the note's YAML frontmatter through the surgical
   property editor, so comments and formatting elsewhere in the note are left
   alone.
-- `Reload` rebuilds the rows from the vault, which is useful after an external
-  edit or a sync.
+- An open or embedded base follows changes to its notes and to its `.base`
+  file. A cell whose note changed since it was shown is not written over.
+- `Reload` rebuilds the rows from the vault.
 
 ## Selecting and copying cells
 

@@ -894,7 +894,8 @@ mod tests {
             .find(|row| row["path"] == "Alpha.md")
             .expect("Alpha row");
         assert_eq!(alpha["cells"][0]["text"], "active");
-        assert_eq!(alpha["cells"][1]["text"], "Alpha.md");
+        assert_eq!(alpha["cells"][1]["text"], "Alpha");
+        assert_eq!(alpha["name"], "Alpha");
         let missing_view = answer(
             &mut session,
             &request(

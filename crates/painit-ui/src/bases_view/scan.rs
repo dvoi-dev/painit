@@ -4,6 +4,8 @@
 )]
 
 use super::*;
+use painit_core::bases::funcs::time::parse_date;
+use painit_core::settings::{DEFAULT_CONFIG_DIR, TYPES_FILE, parse_config};
 
 pub(crate) fn resolve_path(path: &Path, vault_root: &Path) -> PathBuf {
     if path.is_absolute() {
@@ -33,10 +35,29 @@ pub(crate) fn build_table(
     base_path: &Path,
     vault_root: &Path,
 ) -> Option<Table> {
+    scan_view(base, view_ix, base_path, vault_root).map(|scanned| scanned.table)
+}
+
+/// A table with what the view needs beside it, all read off the UI thread.
+pub(super) struct Scanned {
+    pub table: Table,
+    /// The declared property types the rows were typed by.
+    pub types: TypesConfig,
+    /// Each row's card image, resolved inside the vault.
+    pub images: Vec<Option<PathBuf>>,
+}
+
+pub(super) fn scan_view(
+    base: &Base,
+    view_ix: usize,
+    base_path: &Path,
+    vault_root: &Path,
+) -> Option<Scanned> {
     if base.views.is_empty() && view_ix > 0 {
         return None;
     }
-    let mut files = collect_files(vault_root);
+    let types = load_types(vault_root);
+    let mut files = collect_files(vault_root, &types);
     let base_file = base_file_data(base_path, vault_root);
     if let Some(base_file) = base_file.clone() {
         files.push(base_file);
@@ -46,17 +67,51 @@ pub(crate) fn build_table(
         base_file,
         now: jiff::Zoned::now().datetime(),
     };
-    Some(build(base, view_ix, &env))
+    let table = build(base, view_ix, &env);
+    let images = table
+        .rows
+        .iter()
+        .map(|row| image_path(row, vault_root))
+        .collect();
+    Some(Scanned {
+        table,
+        types,
+        images,
+    })
 }
 
-fn collect_files(root: &Path) -> Vec<Arc<FileData>> {
+fn image_path(row: &Row, root: &Path) -> Option<PathBuf> {
+    let path = match &row.image.as_ref()?.value {
+        Value::Link(link) => link.path.as_str(),
+        Value::File(file) => file.path.as_str(),
+        Value::Str(path) => path.as_str(),
+        _ => return None,
+    };
+    if path.trim().is_empty() {
+        None
+    } else {
+        crate::vault_files::resolve(root, Path::new(path))
+    }
+}
+
+/// The vault's `types.json`, or no declared types when it is missing or
+/// unreadable.
+fn load_types(root: &Path) -> TypesConfig {
+    let file = Path::new(DEFAULT_CONFIG_DIR).join(TYPES_FILE);
+    crate::vault_files::resolve(root, &file)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| parse_config(&text).ok())
+        .unwrap_or_default()
+}
+
+fn collect_files(root: &Path, types: &TypesConfig) -> Vec<Arc<FileData>> {
     let mut paths = Vec::new();
     walk(root, root, 0, &mut paths);
     paths.sort();
     let notes: Vec<ScannedNote> = paths
         .into_iter()
         .take(MAX_FILES)
-        .filter_map(|path| scan_file(&path, root))
+        .filter_map(|path| scan_file(&path, root, types))
         .collect();
     let mut index = VaultIndex::new();
     let mut ids = Vec::with_capacity(notes.len());
@@ -189,7 +244,7 @@ fn base_file_data(path: &Path, root: &Path) -> Option<Arc<FileData>> {
     }))
 }
 
-fn scan_file(path: &Path, root: &Path) -> Option<ScannedNote> {
+fn scan_file(path: &Path, root: &Path, types: &TypesConfig) -> Option<ScannedNote> {
     let metadata = std::fs::metadata(path).ok()?;
     if metadata.len() > MAX_FILE_BYTES {
         return None;
@@ -211,7 +266,8 @@ fn scan_file(path: &Path, root: &Path) -> Option<ScannedNote> {
         }
     }
     let data = FileData {
-        name: path.file_name()?.to_string_lossy().into_owned(),
+        // A note is named without its extension; other files keep theirs.
+        name: basename.clone(),
         basename,
         fullname: path.file_name()?.to_string_lossy().into_owned(),
         path: relative(path, root),
@@ -228,7 +284,7 @@ fn scan_file(path: &Path, root: &Path) -> Option<ScannedNote> {
         links,
         embeds,
         backlinks: Vec::new(),
-        properties: yaml_properties(&document),
+        properties: yaml_properties(&document, types),
     };
     Some(ScannedNote {
         data,
@@ -237,10 +293,14 @@ fn scan_file(path: &Path, root: &Path) -> Option<ScannedNote> {
     })
 }
 
-fn yaml_properties(document: &Document) -> IndexMap<String, Value> {
+pub(super) fn yaml_properties(document: &Document, types: &TypesConfig) -> IndexMap<String, Value> {
     let mut map = IndexMap::new();
     for (key, value) in &document.frontmatter.metadata {
-        map.insert(key.clone(), bases_value(value));
+        let dates = !matches!(
+            types.property_type(key),
+            Some("text" | "multitext" | "tags" | "aliases")
+        );
+        map.insert(key.clone(), convert(value, dates));
     }
     if !document.frontmatter.tags.is_empty() {
         map.entry("tags".to_owned()).or_insert_with(|| {
@@ -269,21 +329,46 @@ fn yaml_properties(document: &Document) -> IndexMap<String, Value> {
     map
 }
 
-pub(super) fn bases_value(value: &MetadataValue) -> Value {
+/// A frontmatter value as the query engine sees it. A string holding an ISO
+/// date or date-time is a Date, unless `dates` is off because the property is
+/// declared as text.
+fn convert(value: &MetadataValue, dates: bool) -> Value {
     match value {
         MetadataValue::Null => Value::Null,
         MetadataValue::Bool(value) => Value::Bool(*value),
         MetadataValue::Integer(value) => Value::Number(*value as f64),
         MetadataValue::Float(value) => Value::Number(*value),
-        MetadataValue::String(value) => Value::Str(value.clone()),
-        MetadataValue::Sequence(items) => Value::List(items.iter().map(bases_value).collect()),
+        MetadataValue::String(value) => dates
+            .then(|| iso_date(value))
+            .flatten()
+            .map_or_else(|| Value::Str(value.clone()), Value::Date),
+        MetadataValue::Sequence(items) => {
+            Value::List(items.iter().map(|item| convert(item, dates)).collect())
+        }
         MetadataValue::Mapping(entries) => Value::Object(
             entries
                 .iter()
-                .map(|(key, value)| (key.clone(), bases_value(value)))
+                .map(|(key, value)| (key.clone(), convert(value, dates)))
                 .collect(),
         ),
     }
+}
+
+#[cfg(test)]
+pub(super) fn bases_value(value: &MetadataValue) -> Value {
+    convert(value, true)
+}
+
+/// `value` as a Date when it is exactly `YYYY-MM-DD`, optionally with a time.
+/// A string with a zone stays text: a Date has none, so an edit would drop it.
+fn iso_date(value: &str) -> Option<DateValue> {
+    let zoned = value
+        .get(10..)
+        .is_some_and(|time| time.contains(['Z', 'z', '+', '-']));
+    if value.trim() != value || zoned {
+        return None;
+    }
+    parse_date(value)
 }
 
 fn created(metadata: &std::fs::Metadata) -> Option<DateValue> {
@@ -320,7 +405,7 @@ pub(super) fn parent_folder(path: &Path, root: &Path) -> String {
     let relative = relative(path, root);
     relative
         .rsplit_once('/')
-        .map_or_else(String::new, |(folder, _)| folder.to_owned())
+        .map_or_else(|| "/".to_owned(), |(folder, _)| folder.to_owned())
 }
 
 // ---- writing ---------------------------------------------------------------

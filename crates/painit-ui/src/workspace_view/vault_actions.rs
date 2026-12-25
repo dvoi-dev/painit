@@ -763,6 +763,21 @@ impl WorkspaceView {
         self.last_flushed_cache_key = Some(key);
     }
 
+    /// Has every open or embedded base read its notes again.
+    fn refresh_bases(&mut self, cx: &mut Context<Self>) {
+        let embeds = self.base_embeds.borrow();
+        let views: Vec<_> = self
+            .bases_views
+            .values()
+            .chain(embeds.values())
+            .cloned()
+            .collect();
+        drop(embeds);
+        for view in views {
+            view.update(cx, crate::bases_view::BasesView::refresh);
+        }
+    }
+
     /// Drops file-card previews that read any of `changed` vault paths.
     pub(super) fn invalidate_canvas_previews(
         &mut self,
@@ -770,6 +785,9 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.embed_cache.invalidate(changed);
+        if !changed.is_empty() {
+            self.refresh_bases(cx);
+        }
         if changed.is_empty() || self.canvas_views.is_empty() {
             return;
         }
@@ -784,6 +802,7 @@ impl WorkspaceView {
     /// Drops every file-card preview after changes whose paths are unknown.
     pub(super) fn invalidate_all_canvas_previews(&mut self, cx: &mut Context<Self>) {
         self.embed_cache.invalidate_all();
+        self.refresh_bases(cx);
         if self.canvas_views.is_empty() {
             return;
         }
@@ -1207,5 +1226,49 @@ impl WorkspaceView {
                 .update(cx, |view, cx| view.set_theme(theme, cx));
         }
         self.apply_editor_config_to_workspace_windows(cx);
+    }
+}
+
+#[cfg(test)]
+mod bases_refresh_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn open_and_embedded_bases_follow_note_changes(cx: &mut gpui::TestAppContext) {
+        use painit_core::{VaultChange, VaultChangeBatch};
+
+        let directory = tempfile::tempdir().expect("temp dir");
+        let root = directory.path();
+        std::fs::write(root.join("a.md"), "---\nstatus: todo\n---\n").expect("note");
+        std::fs::write(
+            root.join("t.base"),
+            "views:\n  - type: table\n    name: T\n    filters: 'file.ext == \"md\"'\n    order: [status]\n",
+        )
+        .expect("base");
+        let files = crate::session::test_support::files_in(root);
+        let backend: Arc<dyn UiBackend> =
+            Arc::new(crate::session::test_support::MemoryBackend::default());
+        let base = cx.new(|cx| crate::bases_view::BasesView::new(cx, "t.base".into(), files));
+        let view = cx.new(|cx| WorkspaceView::new(cx, backend));
+        view.update(cx, |view, _| {
+            view.base_embeds.borrow_mut().insert(
+                (NoteId::new("host.md").expect("id"), "t.base".to_owned()),
+                base.clone(),
+            );
+        });
+        cx.run_until_parked();
+        std::fs::write(root.join("a.md"), "---\nstatus: done\n---\n").expect("note");
+        view.update(cx, |view, cx| {
+            let batch = VaultChangeBatch {
+                changes: vec![VaultChange::Modified {
+                    path: NotePath::parse("a.md").expect("path"),
+                }],
+                ..VaultChangeBatch::default()
+            };
+            view.handle_change_batch(batch, cx);
+        });
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(base.read_with(cx, |base, _| base.first_cell_text()), "done");
     }
 }
