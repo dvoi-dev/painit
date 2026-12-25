@@ -18,7 +18,9 @@ impl Session {
                     Ok(())
                 }
                 VaultChange::Renamed { from, to } => {
-                    let later = changes.get(position.saturating_add(1)..).unwrap_or_default();
+                    let later = changes
+                        .get(position.saturating_add(1)..)
+                        .unwrap_or_default();
                     self.apply_renamed(from, to, final_path(later, to), &mut update);
                     Ok(())
                 }

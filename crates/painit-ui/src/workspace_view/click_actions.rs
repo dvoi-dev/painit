@@ -6,7 +6,12 @@ use super::*;
 fn list_names<'a>(names: impl Iterator<Item = &'a str>) -> String {
     const SHOWN: usize = 5;
     let names: Vec<&str> = names.collect();
-    let shown = names.iter().take(SHOWN).copied().collect::<Vec<_>>().join(", ");
+    let shown = names
+        .iter()
+        .take(SHOWN)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
     match names.len().checked_sub(SHOWN) {
         Some(rest) if rest > 0 => format!("{shown} and {rest} more"),
         _ => shown,
@@ -683,9 +688,7 @@ impl WorkspaceView {
         let dirty: Vec<_> = self
             .canvas_views
             .iter()
-            .filter(|(note, view)| {
-                self.dirty_externals.contains(*note) || view.read(cx).is_dirty()
-            })
+            .filter(|(note, view)| self.dirty_externals.contains(*note) || view.read(cx).is_dirty())
             .map(|(note, view)| (note.clone(), view.clone()))
             .collect();
         for (note, view) in dirty {
@@ -831,7 +834,10 @@ impl WorkspaceView {
         }
         self.overlay = Overlay::ConfirmUnsaved(UnsavedAction::CloseWindow);
         self.pending_focus = Some(FocusTarget::ConfirmUnsaved);
-        self.status = format!("Save changes before closing? Unsaved: {}", self.unsaved_names());
+        self.status = format!(
+            "Save changes before closing? Unsaved: {}",
+            self.unsaved_names()
+        );
         self.sync_workspace_windows_from_session(cx);
         cx.notify();
         false

@@ -100,7 +100,11 @@ fn a_note_that_cannot_be_saved_does_not_stop_the_others(cx: &mut TestAppContext)
     wait_for_autosave(cx);
     assert_eq!(on_disk(&backend, "z.md"), "edited z\n");
     view.update(cx, |view, cx| {
-        assert!(view.status.starts_with("Could not save a.md:"), "{}", view.status);
+        assert!(
+            view.status.starts_with("Could not save a.md:"),
+            "{}",
+            view.status
+        );
         assert!(!view.request_close_window(cx));
         assert_eq!(view.status, "Save changes before closing? Unsaved: a.md");
     });
@@ -220,12 +224,7 @@ fn saved_workspaces_bring_canvas_tabs_back_as_canvases(cx: &mut TestAppContext) 
         let layout = super::helpers::workspace_node_value(view.session.workspace().root());
         view.canvas_views.clear();
         view.external_subscriptions.clear();
-        view.restore_main_workspace_layout(
-            &layout,
-            super::WindowFlag::from(false),
-            Vec::new(),
-            cx,
-        );
+        view.restore_main_workspace_layout(&layout, super::WindowFlag::from(false), Vec::new(), cx);
         assert!(view.canvas_views.contains_key(&canvas));
         assert_eq!(view.session.workspace().find_tabs_by_note(&canvas).len(), 1);
     });
@@ -233,7 +232,12 @@ fn saved_workspaces_bring_canvas_tabs_back_as_canvases(cx: &mut TestAppContext) 
     std::fs::remove_file(dir.path().join("notes/Board.canvas")).unwrap();
     view.update(cx, |view, cx| {
         view.load_workspace_named("one", cx);
-        assert!(view.session.workspace().find_tabs_by_note(&canvas).is_empty());
+        assert!(
+            view.session
+                .workspace()
+                .find_tabs_by_note(&canvas)
+                .is_empty()
+        );
         assert!(view.canvas_views.is_empty());
     });
 }

@@ -543,7 +543,11 @@ impl WorkspaceView {
             .collect();
         for (tab, note) in tabs {
             let file = PathBuf::from(note.as_str());
-            if self.session.index().is_some_and(|index| index.contains(&note)) {
+            if self
+                .session
+                .index()
+                .is_some_and(|index| index.contains(&note))
+            {
                 continue;
             }
             if let Some(kind) = external_kind(&file) {

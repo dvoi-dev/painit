@@ -309,7 +309,11 @@ impl Session {
         }
         report.changed.extend(external.reloaded);
         for conflict in external.conflicts {
-            if report.conflicts.iter().all(|seen| seen.note != conflict.note) {
+            if report
+                .conflicts
+                .iter()
+                .all(|seen| seen.note != conflict.note)
+            {
                 report.conflicts.push(conflict);
             }
         }

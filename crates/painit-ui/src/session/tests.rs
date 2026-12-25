@@ -2191,7 +2191,12 @@ fn a_rename_of_an_open_clean_note_onto_a_dirty_one_keeps_the_draft() {
 
     assert_eq!(session.note_content(&id("b.md")), Some("typed in b\n"));
     assert_eq!(update.conflicts.len(), 1);
-    assert!(session.workspace().find_tabs_by_note(&id("a.md")).is_empty());
+    assert!(
+        session
+            .workspace()
+            .find_tabs_by_note(&id("a.md"))
+            .is_empty()
+    );
     assert!(session.is_dirty(&id("b.md")));
 }
 
@@ -2246,7 +2251,11 @@ fn chained_renames_move_an_unsaved_draft_to_the_last_name() {
     session.open_note(id("z.md")).unwrap();
     session.set_note_content(&id("z.md"), "typed\n".to_owned());
 
-    let update = rename_outside(&backend, &mut session, &[("z.md", "y.md"), ("y.md", "x.md")]);
+    let update = rename_outside(
+        &backend,
+        &mut session,
+        &[("z.md", "y.md"), ("y.md", "x.md")],
+    );
 
     assert!(update.conflicts.is_empty(), "{:?}", update.conflicts);
     assert_eq!(session.note_content(&id("x.md")), Some("typed\n"));
@@ -2280,7 +2289,11 @@ fn renames_in_event_order_and_rotations_keep_each_draft_with_its_file() {
     assert_eq!(session.note_content(&id("b.md")), Some("typed in a.md\n"));
     assert_eq!(session.note_content(&id("a.md")), Some("typed in b.md\n"));
 
-    let update = rename_outside(&backend, &mut session, &[("b.md", "c.md"), ("a.md", "b.md")]);
+    let update = rename_outside(
+        &backend,
+        &mut session,
+        &[("b.md", "c.md"), ("a.md", "b.md")],
+    );
     assert!(update.conflicts.is_empty(), "{:?}", update.conflicts);
     assert_eq!(session.note_content(&id("c.md")), Some("typed in a.md\n"));
     assert_eq!(session.note_content(&id("b.md")), Some("typed in b.md\n"));

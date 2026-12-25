@@ -145,7 +145,10 @@ impl WorkspaceView {
             let active = self.session.active_note().cloned();
             if active.as_ref().is_some_and(|note| {
                 report.changed.contains(note)
-                    && report.conflicts.iter().all(|conflict| conflict.note != *note)
+                    && report
+                        .conflicts
+                        .iter()
+                        .all(|conflict| conflict.note != *note)
             }) {
                 self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
             }
