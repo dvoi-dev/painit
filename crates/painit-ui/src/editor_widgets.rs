@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui::{AnyElement, IntoElement, ParentElement, Pixels, Styled, div, px};
 
+use crate::editor_lines::{Lines, Splice};
 use crate::editor_preview::{fence_end, fence_open};
 use crate::media::{self, MediaKind};
 use crate::preview::{self, EmbedResolver, LinkHandler, ParsedMarkdown};
@@ -68,7 +69,7 @@ pub(crate) struct Widget {
     /// What to draw.
     pub kind: WidgetKind,
     /// The fence body for Mermaid and math, the whole block otherwise.
-    pub source: String,
+    pub source: Rc<str>,
     /// The caret and selection in an active table, in bytes of [`Self::source`].
     pub editing: Option<TableCaret>,
 }
@@ -208,76 +209,179 @@ impl Rows {
 /// Finds the blocks that Live Preview draws, skipping any block that holds
 /// `active_line` (its source is shown while the caret is in it). Pipe tables
 /// stay widgets: the text area edits their active cell in place.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn detect(content: &str, active_line: usize) -> Vec<Widget> {
-    let lines: Vec<&str> = content.split('\n').collect();
-    let mut widgets = Vec::new();
-    let mut index = 0;
-    while index < lines.len() {
-        let trimmed = lines.get(index).copied().unwrap_or_default().trim();
-        if let Some((marker, run, info)) = fence_open(trimmed) {
-            let end = fence_end(&lines, index, marker, run);
-            let language = info
-                .split_whitespace()
-                .next()
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            let kind = match language.as_str() {
-                "mermaid" => Some(WidgetKind::Mermaid),
-                "math" | "latex" | "katex" => Some(WidgetKind::Math),
-                _ => None,
-            };
-            if let Some(kind) = kind
-                && !(index..=end).contains(&active_line)
-            {
-                let source = lines
-                    .get(index.saturating_add(1)..end)
-                    .unwrap_or_default()
-                    .join("\n");
-                widgets.push(Widget {
-                    start: index,
-                    end,
-                    kind,
-                    source,
-                    editing: None,
-                });
-            }
-            index = end.saturating_add(1);
-            continue;
-        }
-        if let Some((kind, end, source)) = block_start(&lines, index) {
-            if kind == WidgetKind::Table || !(index..=end).contains(&active_line) {
-                widgets.push(Widget {
-                    start: index,
-                    end,
-                    kind,
-                    source,
-                    editing: None,
-                });
-            }
-            index = end.saturating_add(1);
-        } else {
-            index = index.saturating_add(1);
-        }
-    }
-    widgets
+    let lines = Lines::new(content);
+    let mut blocks = Blocks::default();
+    blocks.update(
+        &lines,
+        Splice {
+            first: 0,
+            old_end: 0,
+            new_end: lines.len(),
+        },
+    );
+    blocks
+        .widgets()
+        .filter(|widget| {
+            widget.kind == WidgetKind::Table || !(widget.start..=widget.end).contains(&active_line)
+        })
+        .collect()
 }
 
-fn block_start(lines: &[&str], index: usize) -> Option<(WidgetKind, usize, String)> {
-    let line = lines.get(index).copied().unwrap_or_default();
-    let trimmed = line.trim();
+/// A run of lines the scan takes as one, drawn or not.
+#[derive(Debug, Clone, PartialEq)]
+struct Block {
+    start: usize,
+    end: usize,
+    widget: Option<(WidgetKind, Rc<str>)>,
+}
+
+/// The blocks of a text, rescanned where an edit can change them.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Blocks {
+    blocks: Vec<Block>,
+    /// The `$$` line that waits for a closing one. There is at most one.
+    open_math: Option<usize>,
+}
+
+impl Blocks {
+    /// Every block Live Preview can draw, in line order.
+    pub(crate) fn widgets(&self) -> impl Iterator<Item = Widget> + '_ {
+        self.blocks.iter().filter_map(|block| {
+            let (kind, source) = block.widget.as_ref()?;
+            Some(Widget {
+                start: block.start,
+                end: block.end,
+                kind: *kind,
+                source: Rc::clone(source),
+                editing: None,
+            })
+        })
+    }
+
+    /// Takes over `change` to `lines`. Returns the lines scanned again and
+    /// whether any block differs.
+    pub(crate) fn update(&mut self, lines: &Lines, change: Splice) -> (Splice, bool) {
+        let count = lines.len();
+        // A table is known by the line below its first.
+        let mut from = change.first.saturating_sub(1);
+        let head = self.blocks.partition_point(|block| block.end < from);
+        if let Some(block) = self.blocks.get(head) {
+            from = from.min(block.start);
+        }
+        if let Some(open) = self.open_math
+            && open < from
+            && (change.first..change.new_end).any(|line| lines.get(line).contains("$$"))
+        {
+            from = open;
+        }
+        let head = self.blocks.partition_point(|block| block.end < from);
+        let old_open = self.open_math;
+        let mut open = old_open.filter(|open| *open < from);
+        let mut found = Vec::new();
+        let mut index = from;
+        let mut done = count;
+        let mut tail = self.blocks.len();
+        while index < count {
+            if index >= change.new_end {
+                // The same line in the old text.
+                let old = index + change.old_end - change.new_end;
+                let next = self.blocks.partition_point(|block| block.start < old);
+                if next == 0
+                    || self
+                        .blocks
+                        .get(next - 1)
+                        .is_none_or(|block| block.end < old)
+                {
+                    done = index;
+                    tail = next;
+                    break;
+                }
+            }
+            let trimmed = lines.get(index).trim();
+            if trimmed
+                .strip_prefix("$$")
+                .is_some_and(|rest| !rest.contains("$$"))
+                && !(index + 1..count).any(|line| lines.get(line).contains("$$"))
+            {
+                open = Some(index);
+            }
+            if let Some((marker, run, info)) = fence_open(trimmed) {
+                let end = fence_end(lines, index, marker, run);
+                let language = info
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let kind = match language.as_str() {
+                    "mermaid" => Some(WidgetKind::Mermaid),
+                    "math" | "latex" | "katex" => Some(WidgetKind::Math),
+                    _ => None,
+                };
+                let widget = kind.map(|kind| (kind, lines.join(index + 1..end).into()));
+                found.push(Block {
+                    start: index,
+                    end,
+                    widget,
+                });
+                index = end + 1;
+            } else if let Some((kind, end, source)) = block_start(lines, index) {
+                found.push(Block {
+                    start: index,
+                    end,
+                    widget: Some((kind, source.into())),
+                });
+                index = end + 1;
+            } else {
+                index += 1;
+            }
+        }
+
+        let old_done = done + change.old_end - change.new_end;
+        let head = head.min(tail);
+        let moved = change.old_end != change.new_end && tail < self.blocks.len();
+        let differs = moved || self.blocks.get(head..tail) != Some(found.as_slice());
+        if moved {
+            for block in self.blocks.iter_mut().skip(tail) {
+                block.start = change.moved(block.start);
+                block.end = change.moved(block.end);
+            }
+        }
+        // Unchanged blocks keep their sources, and so their measured heights.
+        if differs {
+            self.blocks.splice(head..tail, found);
+        }
+        if done < count
+            && let Some(line) = old_open.filter(|line| *line >= old_done)
+        {
+            open = Some(change.moved(line));
+        }
+        self.open_math = open;
+        (
+            Splice {
+                first: from,
+                old_end: old_done,
+                new_end: done,
+            },
+            differs,
+        )
+    }
+}
+
+fn block_start(lines: &Lines, index: usize) -> Option<(WidgetKind, usize, String)> {
+    let trimmed = lines.get(index).trim();
     if let Some(widget) = display_math(lines, index, trimmed) {
         return Some(widget);
     }
     if trimmed.starts_with("> [!") {
         let end = callout_end(lines, index);
-        let source = lines.get(index..=end).unwrap_or_default().join("\n");
-        return Some((WidgetKind::Callout, end, source));
+        return Some((WidgetKind::Callout, end, lines.join(index..end + 1)));
     }
     if is_table_start(lines, index) {
         let end = table_end(lines, index);
-        let source = lines.get(index..=end).unwrap_or_default().join("\n");
-        return Some((WidgetKind::Table, end, source));
+        return Some((WidgetKind::Table, end, lines.join(index..end + 1)));
     }
     if is_media_line(trimmed) {
         return Some((WidgetKind::Media, index, trimmed.to_owned()));
@@ -285,61 +389,48 @@ fn block_start(lines: &[&str], index: usize) -> Option<(WidgetKind, usize, Strin
     None
 }
 
-fn display_math(
-    lines: &[&str],
-    index: usize,
-    trimmed: &str,
-) -> Option<(WidgetKind, usize, String)> {
+fn display_math(lines: &Lines, index: usize, trimmed: &str) -> Option<(WidgetKind, usize, String)> {
     let rest = trimmed.strip_prefix("$$")?;
     if let Some((body, _)) = rest.split_once("$$") {
         return Some((WidgetKind::Math, index, body.trim().to_owned()));
     }
+    let end = (index + 1..lines.len()).find(|line| lines.get(*line).contains("$$"))?;
     let mut text = rest.to_owned();
-    let mut cursor = index.saturating_add(1);
-    while let Some(line) = lines.get(cursor) {
-        if let Some((before, _)) = line.split_once("$$") {
-            if !before.trim().is_empty() {
-                text.push('\n');
-                text.push_str(before.trim_end());
-            }
-            return Some((WidgetKind::Math, cursor, text));
-        }
+    for line in index + 1..end {
         text.push('\n');
-        text.push_str(line);
-        cursor = cursor.saturating_add(1);
+        text.push_str(lines.get(line));
     }
-    None
+    if let Some((before, _)) = lines.get(end).split_once("$$")
+        && !before.trim().is_empty()
+    {
+        text.push('\n');
+        text.push_str(before.trim_end());
+    }
+    Some((WidgetKind::Math, end, text))
 }
 
-fn callout_end(lines: &[&str], start: usize) -> usize {
-    let mut index = start;
+fn callout_end(lines: &Lines, start: usize) -> usize {
     let mut end = start;
-    while let Some(line) = lines.get(index.saturating_add(1)) {
-        if !line.trim().starts_with('>') {
-            break;
-        }
-        index = index.saturating_add(1);
-        end = index;
+    while end + 1 < lines.len() && lines.get(end + 1).trim().starts_with('>') {
+        end += 1;
     }
     end
 }
 
 /// Whether a table starts here, by the rule Reading view uses.
-fn is_table_start(lines: &[&str], index: usize) -> bool {
-    lines.get(index).is_some_and(|header| {
-        lines
-            .get(index.saturating_add(1))
-            .is_some_and(|delimiter| crate::preview::is_table_start(header, delimiter))
-    })
+fn is_table_start(lines: &Lines, index: usize) -> bool {
+    index + 1 < lines.len()
+        && crate::preview::is_table_start(lines.get(index), lines.get(index + 1))
 }
 
-fn table_end(lines: &[&str], start: usize) -> usize {
+fn table_end(lines: &Lines, start: usize) -> usize {
     let mut index = start;
-    while let Some(line) = lines.get(index.saturating_add(1)) {
+    while index + 1 < lines.len() {
+        let line = lines.get(index + 1);
         if !line.contains('|') || line.trim().is_empty() {
             break;
         }
-        index = index.saturating_add(1);
+        index += 1;
     }
     index
 }

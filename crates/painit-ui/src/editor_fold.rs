@@ -7,6 +7,7 @@
 //! item folds through the lines indented under it. Folds live only in memory
 //! for now; persisting them alongside the tab is a separate step.
 
+use crate::editor_lines::Lines;
 use crate::editor_preview::{LineContext, LineKind, line_contexts};
 use painit_core::settings::AppConfig;
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,26 +78,88 @@ impl FoldOptions {
 /// Every foldable line in `text`, in line order.
 #[must_use]
 pub fn foldables(text: &str, options: FoldOptions) -> Vec<Foldable> {
-    foldables_in(text, &line_contexts(text), options)
+    foldables_in(&Lines::new(text), &line_contexts(text), options)
 }
 
 /// [`foldables`] for a caller that has already classified the lines.
 pub(crate) fn foldables_in(
-    text: &str,
+    lines: &Lines,
     contexts: &[LineContext],
     options: FoldOptions,
 ) -> Vec<Foldable> {
-    let lines: Vec<&str> = text.split('\n').collect();
     let mut out = Vec::new();
     if options.headings {
-        headings(&lines, contexts, &mut out);
+        headings(lines, contexts, &mut out);
     }
     if options.lists {
-        lists(&lines, contexts, &mut out);
+        lists(lines, contexts, &mut out);
     }
     out.sort_by_key(|foldable| (foldable.line, foldable.kind));
     out.dedup_by_key(|foldable| foldable.line);
     out
+}
+
+/// The closed folds as `(line, end)` in line order, dropping those whose line
+/// no longer folds. Unlike [`foldables_in`] it copies nothing from a line that
+/// starts no closed fold.
+pub(crate) fn closed_folds(
+    folds: &mut Folds,
+    lines: &Lines,
+    contexts: &[LineContext],
+    options: FoldOptions,
+) -> Vec<(usize, usize)> {
+    if folds.keys.is_empty() {
+        return Vec::new();
+    }
+    // Every kind and text with a closed fold, and how often it was seen.
+    let mut wanted: BTreeMap<(FoldKind, &str), usize> = BTreeMap::new();
+    let mut seen = Vec::new();
+    for key in &folds.keys {
+        wanted
+            .entry((key.kind, key.text.as_str()))
+            .or_insert_with(|| {
+                seen.push(0_usize);
+                seen.len() - 1
+            });
+    }
+    let mut closed = Vec::new();
+    let mut kept = BTreeSet::new();
+    for line in 0..lines.len() {
+        if !markdown(contexts, line) {
+            continue;
+        }
+        let text = lines.get(line);
+        let (kind, name) = match heading_level(text).filter(|_| options.headings) {
+            Some(level) => (FoldKind::Heading(level), heading_text(text)),
+            None if options.lists && list_item(text) => (FoldKind::List, text.trim()),
+            None => continue,
+        };
+        let Some(&slot) = wanted.get(&(kind, name)) else {
+            continue;
+        };
+        let end = match kind {
+            FoldKind::Heading(level) => heading_end(lines, contexts, line, level),
+            FoldKind::List => item_end(lines, contexts, line),
+        };
+        if end <= line {
+            continue;
+        }
+        let Some(count) = seen.get_mut(slot) else {
+            continue;
+        };
+        let key = FoldKey {
+            kind,
+            text: name.to_owned(),
+            nth: *count,
+        };
+        *count += 1;
+        if folds.keys.contains(&key) {
+            closed.push((line, end));
+            kept.insert(key);
+        }
+    }
+    folds.keys = kept;
+    closed
 }
 
 /// Whether a line is Markdown, not code, math, or a YAML property.
@@ -106,12 +169,10 @@ fn markdown(contexts: &[LineContext], line: usize) -> bool {
         .is_none_or(|context| context.kind == LineKind::Text)
 }
 
-fn headings(lines: &[&str], contexts: &[LineContext], out: &mut Vec<Foldable>) {
-    let found: Vec<(usize, u8)> = lines
-        .iter()
-        .enumerate()
-        .filter(|(line, _)| markdown(contexts, *line))
-        .filter_map(|(line, text)| heading_level(text).map(|level| (line, level)))
+fn headings(lines: &Lines, contexts: &[LineContext], out: &mut Vec<Foldable>) {
+    let found: Vec<(usize, u8)> = (0..lines.len())
+        .filter(|line| markdown(contexts, *line))
+        .filter_map(|line| heading_level(lines.get(line)).map(|level| (line, level)))
         .collect();
     let last = lines.len().saturating_sub(1);
     for (index, (line, level)) in found.iter().copied().enumerate() {
@@ -126,40 +187,29 @@ fn headings(lines: &[&str], contexts: &[LineContext], out: &mut Vec<Foldable>) {
                 kind: FoldKind::Heading(level),
                 line,
                 end,
-                text: heading_text(lines.get(line).copied().unwrap_or_default()),
+                text: heading_text(lines.get(line)).to_owned(),
             });
         }
     }
 }
 
-fn lists(lines: &[&str], contexts: &[LineContext], out: &mut Vec<Foldable>) {
-    for (line, text) in lines.iter().enumerate() {
+/// The line before the next heading of `level` or higher, or the last line.
+fn heading_end(lines: &Lines, contexts: &[LineContext], line: usize, level: u8) -> usize {
+    (line + 1..lines.len())
+        .find(|next| {
+            markdown(contexts, *next)
+                && heading_level(lines.get(*next)).is_some_and(|next| next <= level)
+        })
+        .map_or_else(|| lines.len() - 1, |next| next - 1)
+}
+
+fn lists(lines: &Lines, contexts: &[LineContext], out: &mut Vec<Foldable>) {
+    for line in 0..lines.len() {
+        let text = lines.get(line);
         if !markdown(contexts, line) || !list_item(text) {
             continue;
         }
-        let indent = indent_width(text);
-        let mut end = line;
-        for (offset, next) in lines.iter().enumerate().skip(line + 1) {
-            if next.trim().is_empty() {
-                continue;
-            }
-            // A block indented under the item folds whole, however its own
-            // lines are indented.
-            let in_nested_block = contexts
-                .get(offset)
-                .and_then(|context| context.block)
-                .is_some_and(|(from, _)| {
-                    from > line
-                        && lines
-                            .get(from)
-                            .is_some_and(|open| indent_width(open) > indent)
-                });
-            if in_nested_block || indent_width(next) > indent {
-                end = offset;
-            } else {
-                break;
-            }
-        }
+        let end = item_end(lines, contexts, line);
         if end > line {
             out.push(Foldable {
                 kind: FoldKind::List,
@@ -169,6 +219,30 @@ fn lists(lines: &[&str], contexts: &[LineContext], out: &mut Vec<Foldable>) {
             });
         }
     }
+}
+
+/// The last line indented under the list item on `line`.
+fn item_end(lines: &Lines, contexts: &[LineContext], line: usize) -> usize {
+    let indent = indent_width(lines.get(line));
+    let mut end = line;
+    for offset in line + 1..lines.len() {
+        let next = lines.get(offset);
+        if next.trim().is_empty() {
+            continue;
+        }
+        // A block indented under the item folds whole, however its own
+        // lines are indented.
+        let in_nested_block = contexts
+            .get(offset)
+            .and_then(|context| context.block)
+            .is_some_and(|(from, _)| from > line && indent_width(lines.get(from)) > indent);
+        if in_nested_block || indent_width(next) > indent {
+            end = offset;
+        } else {
+            break;
+        }
+    }
+    end
 }
 
 /// Heading level of a top-level ATX heading, `1..=6`.
@@ -219,7 +293,7 @@ fn indent_width(line: &str) -> usize {
         .sum()
 }
 
-fn heading_text(line: &str) -> String {
+fn heading_text(line: &str) -> &str {
     let indent = line.len() - line.trim_start_matches(' ').len();
     let text = line.get(indent..).unwrap_or_default();
     let hashes = text
@@ -231,7 +305,6 @@ fn heading_text(line: &str) -> String {
         .trim()
         .trim_end_matches('#')
         .trim()
-        .to_string()
 }
 
 /// The key of the `index`th foldable.

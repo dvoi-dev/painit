@@ -6,6 +6,8 @@ use super::{
     paste_replacement, should_move_caret_on_context_click, utf8_to_utf16_offset,
     utf16_to_utf8_offset,
 };
+use crate::editor_lines::{Lines, Splice};
+use crate::editor_preview::Contexts;
 use crate::editor_widgets::{Row, Rows};
 use gpui::px;
 use painit_core::text::{MAX_UNDO_BYTES, MAX_UNDO_STEPS, Pairing};
@@ -1238,7 +1240,8 @@ fn a_sync_of_the_unchanged_text_keeps_the_composition() {
 
 #[gpui::test]
 fn layout_redoes_only_what_changed_in_a_large_note(cx: &mut gpui::TestAppContext) {
-    const SECTIONS: usize = 500;
+    // Six lines each, 25,000 and a few in all.
+    const SECTIONS: usize = 4_200;
     let source = (0..SECTIONS).fold(String::new(), |mut source, i| {
         use std::fmt::Write as _;
         let _infallible = write!(
@@ -1282,7 +1285,8 @@ fn layout_redoes_only_what_changed_in_a_large_note(cx: &mut gpui::TestAppContext
     }
     let moved = work(visual);
     assert_eq!(
-        moved.block_scans, before.block_scans,
+        (moved.lines_classified, moved.lines_scanned),
+        (before.lines_classified, before.lines_scanned),
         "caret moves scan nothing"
     );
     assert!(
@@ -1290,23 +1294,59 @@ fn layout_redoes_only_what_changed_in_a_large_note(cx: &mut gpui::TestAppContext
         "{before:?} {moved:?}"
     );
 
+    // Type in the middle of the note.
+    let middle = source.find("paragraph 2100.").unwrap_or_default();
+    visual.update(|_window, cx| {
+        editor.update(cx, |editor, cx| editor.set_selection(middle, middle, cx));
+    });
+    visual.run_until_parked();
+    for text in ["a", "b", "c"] {
+        let before = work(visual);
+        visual.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                gpui::EntityInputHandler::replace_text_in_range(editor, None, text, window, cx);
+            });
+        });
+        visual.run_until_parked();
+        let typed = work(visual);
+        assert!(
+            typed.lines_classified - before.lines_classified <= 4,
+            "{before:?} {typed:?}"
+        );
+        assert!(
+            typed.lines_scanned - before.lines_scanned <= 4,
+            "{before:?} {typed:?}"
+        );
+        assert!(
+            typed.lines_measured - before.lines_measured <= 2,
+            "{before:?} {typed:?}"
+        );
+        assert_eq!(typed.full_passes, before.full_passes);
+        assert!(typed.row_placements - before.row_placements <= 1);
+    }
+
+    // A new line moves the rows below it, and nothing is read again for that.
+    let before = work(visual);
     visual.update(|window, cx| {
         editor.update(cx, |editor, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(editor, None, "a", window, cx);
+            gpui::EntityInputHandler::replace_text_in_range(editor, None, "\n", window, cx);
         });
     });
     visual.run_until_parked();
-    let typed = work(visual);
-    assert_eq!(
-        typed.block_scans,
-        moved.block_scans + 1,
-        "one scan per edit"
+    let split = work(visual);
+    assert!(
+        split.lines_classified - before.lines_classified <= 5,
+        "{before:?} {split:?}"
     );
     assert!(
-        typed.lines_measured - moved.lines_measured <= 2,
-        "{moved:?} {typed:?}"
+        split.lines_scanned - before.lines_scanned <= 5,
+        "{before:?} {split:?}"
     );
-    assert!(typed.row_placements - moved.row_placements <= 1);
+    assert!(
+        split.lines_measured - before.lines_measured <= 3,
+        "{before:?} {split:?}"
+    );
+    assert_eq!(split.full_passes, before.full_passes);
 }
 
 #[gpui::test]
@@ -1339,4 +1379,233 @@ fn a_block_opening_under_the_caret_gets_its_lines_measured(cx: &mut gpui::TestAp
             .expect("the long line has a row");
         assert!(height > editor.line_height * 2.0, "{height:?}");
     });
+}
+
+/// Edits a note at random and checks after every step that what was brought up
+/// to date equals what is worked out from nothing.
+#[gpui::test]
+fn random_edits_leave_the_same_lines_blocks_folds_and_rows(cx: &mut gpui::TestAppContext) {
+    const FRAGMENTS: [&str; 30] = [
+        "a",
+        " ",
+        "\n",
+        "\r\n",
+        "\n\n",
+        "# ",
+        "## Two\n",
+        "- item\n",
+        "  - nested\n",
+        "1. one\n",
+        "```",
+        "```rust\nlet a = 1;\n",
+        "````\n",
+        "~~~mermaid\n",
+        "```math\n",
+        "$$",
+        "$$\n",
+        "$$ x $$\n",
+        "---",
+        "---\n",
+        "===\n",
+        "-- -",
+        "| a | b |\n",
+        "|---|---|\n",
+        "> [!note]\n",
+        "> quoted\n",
+        "![[image.png]]\n",
+        "title: x\n",
+        "Title\n",
+        "|",
+    ];
+    let start = "---\ntitle: a\n---\n# One\ntext\n## Two\n- item\n  - nested\n\n```js\nx\n```\n\
+                 | a | b |\n|---|---|\n| 1 | 2 |\n$$\ny\n$$\n# Three\nTitle\n===\n";
+    // Properties and math still waiting to be closed, and Windows line ends.
+    let open = "---\ntitle: a\n\n# One\ntext\n\n$$\n## Two\n- item\n\n  - nested\ntext\n";
+    let crlf = start.replace('\n', "\r\n");
+    let starts = [start, open, crlf.as_str()];
+    let (editor, visual) = cx.add_window_view(|_window, cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.set_live_preview(true, cx);
+        editor.load_content(start, cx);
+        editor
+    });
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = move |bound: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        usize::try_from(seed % u64::try_from(bound.max(1)).unwrap_or(1)).unwrap_or_default()
+    };
+    for step in 0..2400 {
+        // Start over now and then, so the note does not settle into one
+        // unclosed block.
+        if step % 150 == 149 {
+            visual.update(|_window, cx| {
+                editor.update(cx, |editor, cx| {
+                    let fresh = starts.get((step / 150) % starts.len());
+                    editor.set_content(fresh.copied().unwrap_or(start), cx);
+                });
+            });
+        }
+        let operation = next(20);
+        let (first, second) = (next(usize::MAX), next(usize::MAX));
+        let fragment = FRAGMENTS
+            .get(next(FRAGMENTS.len()))
+            .copied()
+            .unwrap_or_default();
+        visual.update(|_window, cx| {
+            editor.update(cx, |editor, cx| {
+                let content = editor.content().to_owned();
+                let boundary = |mut at: usize| {
+                    while !content.is_char_boundary(at) {
+                        at -= 1;
+                    }
+                    at
+                };
+                // Mostly at the start of a line, where blocks begin and end.
+                let anywhere = boundary(first % (content.len() + 1));
+                let at = match first % 16 {
+                    0 => 0,
+                    1 => content.len(),
+                    2..=9 => content[..anywhere].rfind('\n').map_or(0, |end| end + 1),
+                    10 | 11 => content[anywhere..]
+                        .find('\n')
+                        .map_or(content.len(), |end| anywhere + end),
+                    _ => anywhere,
+                };
+                match operation {
+                    0 | 1 => {
+                        editor.buffer.undo();
+                        editor.emit_changed(cx);
+                    }
+                    2 => {
+                        editor.buffer.redo();
+                        editor.emit_changed(cx);
+                    }
+                    3 => {
+                        let line = second % editor.buffer.line_count();
+                        editor.toggle_fold_at(line, cx);
+                    }
+                    4 if second % 4 == 0 => editor.fold_all(cx),
+                    4 => editor.unfold_all(cx),
+                    5..=8 => {
+                        let end = boundary((at + second % 24).min(content.len()));
+                        editor.apply_edit_plan(vec![(at..end, String::new())], at..at, cx);
+                    }
+                    9 => {
+                        // Two changes far apart in one step.
+                        let other = boundary(second % (content.len() + 1));
+                        let (low, high) = (at.min(other), at.max(other));
+                        if low < high {
+                            editor.apply_edit_plan(
+                                vec![
+                                    (low..low, fragment.to_owned()),
+                                    (high..high, "\n".to_owned()),
+                                ],
+                                low..low,
+                                cx,
+                            );
+                        }
+                    }
+                    _ => {
+                        editor.apply_edit_plan(vec![(at..at, fragment.to_owned())], at..at, cx);
+                    }
+                }
+            });
+        });
+        // Now and then two edits reach one frame.
+        if step % 7 == 3 {
+            continue;
+        }
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            editor.update(cx, |editor, _| {
+                let content = editor.content().to_owned();
+                let lines = Lines::new(&content);
+                let all = Splice {
+                    first: 0,
+                    old_end: 0,
+                    new_end: lines.len(),
+                };
+                let mut contexts = Contexts::default();
+                contexts.update(&lines, all);
+                let mut blocks = crate::editor_widgets::Blocks::default();
+                blocks.update(&lines, all);
+                assert_eq!(editor.lines, lines, "step {step}: {content:?}");
+                assert_eq!(editor.contexts, contexts, "step {step}: {content:?}");
+                assert_eq!(editor.blocks, blocks, "step {step}: {content:?}");
+
+                let foldables = crate::editor_fold::foldables(&content, editor.fold_options);
+                let count = lines.len();
+                assert_eq!(
+                    editor.visible_lines,
+                    editor.folds.visible_lines(&foldables, count),
+                    "step {step}: {content:?}"
+                );
+                assert_eq!(
+                    editor.folded,
+                    editor.folds.folded_lines(&foldables),
+                    "step {step}: {content:?}"
+                );
+
+                let width = editor.rendered_width.unwrap_or_default();
+                editor.rebuild_rows(width, window);
+                let kept = (editor.rows.clone(), editor.widgets.clone());
+                editor.layout.invalidate();
+                editor.layout.shown = None;
+                editor.rebuild_rows(width, window);
+                assert_eq!(
+                    kept,
+                    (editor.rows.clone(), editor.widgets.clone()),
+                    "step {step}: {content:?}"
+                );
+            });
+        });
+    }
+}
+
+/// The openers that wait for a line far below them, and the closers taken away
+/// again.
+#[test]
+fn a_closing_line_far_below_reclassifies_the_lines_above() {
+    let cases = [
+        "---\ntitle: a\n\ntext\n\nmore\n",
+        "text\n$$\nx\n\nmore\n\nend\n",
+        "a\n```\nx\n\n## Heading\n\nend\n",
+        "Title\ntext\n\nend\n",
+        "a\n| a | b |\nx\n\n> [!note]\nend\n",
+    ];
+    let closers = ["---", "$$", "```", "===", "|---|---|", "> more", "y $$ z"];
+    for case in cases {
+        let count = case.split('\n').count();
+        for closer in closers {
+            for line in 0..count {
+                let mut added: Vec<&str> = case.split('\n').collect();
+                added.insert(line, closer);
+                let added = added.join("\n");
+                for (old, new) in [(case, added.as_str()), (added.as_str(), case)] {
+                    let mut lines = Lines::new("");
+                    let mut contexts = Contexts::default();
+                    let mut blocks = crate::editor_widgets::Blocks::default();
+                    for text in [old, new] {
+                        if let Some(change) = lines.update(text) {
+                            contexts.update(&lines, change);
+                            blocks.update(&lines, change);
+                        }
+                    }
+                    let all = Splice {
+                        first: 0,
+                        old_end: 0,
+                        new_end: lines.len(),
+                    };
+                    let mut fresh_contexts = Contexts::default();
+                    fresh_contexts.update(&lines, all);
+                    let mut fresh_blocks = crate::editor_widgets::Blocks::default();
+                    fresh_blocks.update(&lines, all);
+                    assert_eq!(contexts, fresh_contexts, "{old:?} -> {new:?}");
+                    assert_eq!(blocks, fresh_blocks, "{old:?} -> {new:?}");
+                }
+            }
+        }
+    }
 }

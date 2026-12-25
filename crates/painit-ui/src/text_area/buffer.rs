@@ -16,7 +16,7 @@ pub(super) struct LineSlotCache<T> {
     /// Row heights already worked out, so an edit only measures what it
     /// touched.
     pub(super) heights: Vec<Option<HeightMemo>>,
-    /// Counts drops of cached lines, by an edit or a style change.
+    /// Counts changes of style, which make every height stale.
     pub(super) epoch: u64,
 }
 
@@ -44,7 +44,6 @@ impl<T> LineSlotCache<T> {
         self.slots.resize_with(line_count, || None);
         self.heights.clear();
         self.heights.resize(line_count, None);
-        self.epoch = self.epoch.wrapping_add(1);
     }
 
     pub(super) fn invalidate_all(&mut self) {
@@ -96,7 +95,6 @@ impl<T> LineSlotCache<T> {
             start_line..splice_end.min(self.heights.len()),
             std::iter::repeat_n(None, new_span),
         );
-        self.epoch = self.epoch.wrapping_add(1);
         if self.slots.len() != new_line_count || self.heights.len() != new_line_count {
             self.reset(new_line_count);
         }

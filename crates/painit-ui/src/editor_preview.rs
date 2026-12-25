@@ -25,6 +25,8 @@ use std::rc::Rc;
 use painit_core::markdown::HighlightColor;
 use painit_core::settings::AppConfig;
 
+use crate::editor_lines::{Lines, Splice};
+
 /// Width of the line-number gutter, including its right margin.
 pub const GUTTER_WIDTH: f32 = 44.0;
 
@@ -500,70 +502,196 @@ pub struct LineContext {
 /// Classifies every line of `content`.
 #[must_use]
 pub fn line_contexts(content: &str) -> Vec<LineContext> {
-    let lines: Vec<&str> = content.split('\n').collect();
-    let mut contexts = vec![LineContext::default(); lines.len()];
-    let mut index = properties_block(&lines, &mut contexts);
-    let mut after_paragraph = false;
-    while index < lines.len() {
-        let trimmed = lines[index].trim();
-        if let Some((marker, run, info)) = fence_open(trimmed) {
-            let end = fence_end(&lines, index, marker, run);
-            mark_code_block(&lines, &mut contexts, (index, end), info);
-            after_paragraph = false;
-            index = end.saturating_add(1);
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("$$")
-            && !rest.contains("$$")
-            && let Some(offset) = lines[index + 1..]
-                .iter()
-                .position(|line| line.contains("$$"))
-        {
-            let end = index.saturating_add(offset).saturating_add(1);
-            for context in &mut contexts[index..=end] {
-                context.kind = LineKind::Code;
-                context.block = Some((index, end));
-            }
-            after_paragraph = false;
-            index = end.saturating_add(1);
-            continue;
-        }
-        if after_paragraph
-            && index > 0
-            && contexts[index.saturating_sub(1)].kind == LineKind::Text
-            && let Some(level) = setext_underline(trimmed)
-        {
-            contexts[index].kind = LineKind::SetextUnderline;
-            contexts[index.saturating_sub(1)].setext = level;
-            after_paragraph = false;
-            index = index.saturating_add(1);
-            continue;
-        }
-        // `---` right below a paragraph underlines a heading instead.
-        if is_rule(trimmed) && !(after_paragraph && trimmed.starts_with('-')) {
-            contexts[index].kind = LineKind::Rule;
-            after_paragraph = false;
-        } else {
-            after_paragraph = !trimmed.is_empty()
-                && heading_prefix(trimmed).is_none()
-                && list_marker(trimmed).is_none()
-                && !trimmed.starts_with('>');
-        }
-        index = index.saturating_add(1);
-    }
-    contexts
+    let lines = Lines::new(content);
+    let mut contexts = Contexts::default();
+    contexts.update(
+        &lines,
+        Splice {
+            first: 0,
+            old_end: 0,
+            new_end: lines.len(),
+        },
+    );
+    contexts.lines
 }
 
-/// Marks leading YAML properties and returns the first line after them.
-fn properties_block(lines: &[&str], contexts: &mut [LineContext]) -> usize {
-    if lines.first().map(|line| line.trim_end()) != Some("---") {
-        return 0;
+/// The contexts of a text's lines, redone where an edit can change them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Contexts {
+    pub lines: Vec<LineContext>,
+    /// The `$$` line that waits for a closing one. There is at most one.
+    open_math: Option<usize>,
+}
+
+impl Contexts {
+    /// Takes over `change` to `lines` and returns the lines classified again.
+    pub(crate) fn update(&mut self, lines: &Lines, change: Splice) -> Splice {
+        let count = lines.len();
+        let changed = change.first..change.new_end;
+        // A line decides what the one above it is.
+        let mut from = change.first.saturating_sub(1);
+        if let Some((start, _)) = self.lines.get(from).and_then(|context| context.block) {
+            from = start;
+        }
+        // Openers above that wait for a closing line.
+        if let Some(open) = self.open_math
+            && open < from
+            && changed.clone().any(|line| lines.get(line).contains("$$"))
+        {
+            from = open;
+        }
+        if from > 0
+            && lines.get(0).trim_end() == "---"
+            && self.lines.first().map(|context| context.kind) != Some(LineKind::PropertiesFence)
+            && changed
+                .clone()
+                .any(|line| lines.get(line).trim_end() == "---")
+        {
+            from = 0;
+        }
+        let end = change.old_end.min(self.lines.len());
+        self.lines.splice(
+            change.first.min(end)..end,
+            std::iter::repeat_with(LineContext::default).take(changed.len()),
+        );
+        let old_open = self.open_math.filter(|open| *open >= from);
+        let mut open = self.open_math.filter(|open| *open < from);
+        if let Some(context) = from
+            .checked_sub(1)
+            .and_then(|above| self.lines.get_mut(above))
+        {
+            context.setext = 0;
+        }
+
+        let mut after_paragraph = from.checked_sub(1).is_some_and(|above| {
+            self.lines[above].kind == LineKind::Text && is_paragraph(lines.get(above).trim())
+        });
+        // What the line above `index` was before this update.
+        let mut was: Option<(LineKind, u8)> = None;
+        let mut index = from;
+        let mut done = count;
+        while index < count {
+            if index > change.new_end
+                && let Some((kind, setext)) = was
+            {
+                // The same line in the old text.
+                let old = index + change.old_end - change.new_end;
+                let starts_here = self.lines[index]
+                    .block
+                    .is_none_or(|(start, _)| start == old);
+                let paragraph = kind == LineKind::Text && is_paragraph(lines.get(index - 1).trim());
+                if starts_here && paragraph == after_paragraph {
+                    self.lines[index - 1].setext = setext;
+                    done = index;
+                    break;
+                }
+            }
+            let trimmed = lines.get(index).trim();
+            if index == 0
+                && let Some(end) = properties_end(lines)
+            {
+                was = self.replace(0..end + 1);
+                mark_properties(&mut self.lines[..=end]);
+                index = end + 1;
+                continue;
+            }
+            if let Some((marker, run, info)) = fence_open(trimmed) {
+                let end = fence_end(lines, index, marker, run);
+                was = self.replace(index..end + 1);
+                mark_code_block(lines, &mut self.lines, (index, end), info);
+                after_paragraph = false;
+                index = end + 1;
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("$$")
+                && !rest.contains("$$")
+            {
+                if let Some(end) = (index + 1..count).find(|line| lines.get(*line).contains("$$")) {
+                    was = self.replace(index..end + 1);
+                    for context in &mut self.lines[index..=end] {
+                        context.kind = LineKind::Code;
+                        context.block = Some((index, end));
+                    }
+                    after_paragraph = false;
+                    index = end + 1;
+                    continue;
+                }
+                open = Some(index);
+            }
+            was = self.replace(index..index + 1);
+            if after_paragraph
+                && index > 0
+                && self.lines[index - 1].kind == LineKind::Text
+                && let Some(level) = setext_underline(trimmed)
+            {
+                self.lines[index].kind = LineKind::SetextUnderline;
+                self.lines[index - 1].setext = level;
+                after_paragraph = false;
+            } else if is_rule(trimmed) && !(after_paragraph && trimmed.starts_with('-')) {
+                // `---` right below a paragraph underlines a heading instead.
+                self.lines[index].kind = LineKind::Rule;
+                after_paragraph = false;
+            } else {
+                after_paragraph = is_paragraph(trimmed);
+            }
+            index += 1;
+        }
+
+        let old_done = done + change.old_end - change.new_end;
+        if done < count {
+            if change.old_end != change.new_end {
+                for context in &mut self.lines[done..] {
+                    if let Some((start, end)) = context.block {
+                        context.block = Some((change.moved(start), change.moved(end)));
+                    }
+                }
+            }
+            if let Some(line) = old_open.filter(|line| *line >= old_done) {
+                open = Some(change.moved(line));
+            }
+        }
+        self.open_math = open;
+        // The line above may have gained or lost its setext level.
+        let first = from.saturating_sub(1);
+        Splice {
+            first,
+            old_end: old_done,
+            new_end: done,
+        }
     }
-    let Some(offset) = lines[1..].iter().position(|line| line.trim_end() == "---") else {
-        return 0;
-    };
-    let end = offset.saturating_add(1);
-    for (index, context) in contexts.iter_mut().enumerate().take(end.saturating_add(1)) {
+
+    /// Clears the contexts of `range` and returns what its last line was.
+    fn replace(&mut self, range: Range<usize>) -> Option<(LineKind, u8)> {
+        let was = self
+            .lines
+            .get(range.end.saturating_sub(1))
+            .map(|context| (context.kind, context.setext));
+        for context in self.lines.get_mut(range).into_iter().flatten() {
+            *context = LineContext::default();
+        }
+        was
+    }
+}
+
+/// Whether a line of text can be underlined into a setext heading.
+fn is_paragraph(trimmed: &str) -> bool {
+    !trimmed.is_empty()
+        && heading_prefix(trimmed).is_none()
+        && list_marker(trimmed).is_none()
+        && !trimmed.starts_with('>')
+}
+
+/// The closing line of leading YAML properties.
+fn properties_end(lines: &Lines) -> Option<usize> {
+    if lines.get(0).trim_end() != "---" {
+        return None;
+    }
+    (1..lines.len()).find(|line| lines.get(*line).trim_end() == "---")
+}
+
+fn mark_properties(contexts: &mut [LineContext]) {
+    let end = contexts.len().saturating_sub(1);
+    for (index, context) in contexts.iter_mut().enumerate() {
         context.kind = if index == 0 || index == end {
             LineKind::PropertiesFence
         } else {
@@ -571,22 +699,21 @@ fn properties_block(lines: &[&str], contexts: &mut [LineContext]) -> usize {
         };
         context.block = Some((0, end));
     }
-    end.saturating_add(1)
 }
 
 fn mark_code_block(
-    lines: &[&str],
+    lines: &Lines,
     contexts: &mut [LineContext],
     (start, end): (usize, usize),
     info: &str,
 ) {
     let closed =
-        end > start && fence_open(lines[end].trim()).is_some_and(|fence| fence.2.is_empty());
+        end > start && fence_open(lines.get(end).trim()).is_some_and(|fence| fence.2.is_empty());
     let body_end = if closed { end } else { end.saturating_add(1) };
-    let body = &lines[start.saturating_add(1).min(body_end)..body_end];
-    let code = body.join("\n");
+    let body = start.saturating_add(1).min(body_end)..body_end;
+    let code = lines.join(body.clone());
     let spans = crate::code_highlight::spans(&code, Some(info));
-    let lengths: Vec<usize> = body.iter().map(|line| line.len()).collect();
+    let lengths: Vec<usize> = body.map(|line| lines.get(line).len()).collect();
     for (index, spans) in crate::code_highlight::by_line(&spans, &lengths)
         .into_iter()
         .enumerate()
@@ -627,14 +754,13 @@ pub(crate) fn fence_open(line: &str) -> Option<(char, usize, &str)> {
 }
 
 /// The closing line of the fence opened at `start`, or the last line.
-pub(crate) fn fence_end(lines: &[&str], start: usize, marker: char, run: usize) -> usize {
-    lines[start + 1..]
-        .iter()
-        .position(|line| {
-            fence_open(line.trim())
+pub(crate) fn fence_end(lines: &Lines, start: usize, marker: char, run: usize) -> usize {
+    (start + 1..lines.len())
+        .find(|line| {
+            fence_open(lines.get(*line).trim())
                 .is_some_and(|(other, len, info)| other == marker && len >= run && info.is_empty())
         })
-        .map_or(lines.len() - 1, |offset| start + 1 + offset)
+        .unwrap_or_else(|| lines.len() - 1)
 }
 
 fn setext_underline(line: &str) -> Option<u8> {

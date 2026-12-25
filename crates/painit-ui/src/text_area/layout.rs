@@ -1,36 +1,45 @@
 //! Lays the editor's rows out, redoing only what changed since the last frame.
 //!
-//! Blocks are scanned once per text revision, a line is measured again only
-//! when its text or the selection around it changed, and the rows are placed
-//! again only when a height or the set of widgets did.
+//! An edit marks the lines it rescanned, a line is measured again only when
+//! it was rescanned or the selection around it changed, and the rows are
+//! placed again only when a height, a line number or a widget did.
 
+use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 
 use super::buffer::{HeightMemo, MAX_MEASURED_LINES};
 use super::{InputMode, Pixels, TextArea, Window, editor_widgets, px};
 use crate::editor_line::{LineMetrics, RowGuess};
-use crate::editor_widgets::{Widget, WidgetKind};
+use crate::editor_lines::Splice;
+use crate::editor_widgets::WidgetKind;
 
 /// Everything that, when it differs, makes every height stale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct LayoutKey {
-    revision: u64,
-    epoch: u64,
+    styles: u64,
     width: Pixels,
     font_size: Pixels,
     line_height: Pixels,
     live_preview: bool,
 }
 
+/// The widgets as last built from the blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Shown {
+    /// The block left out because the caret is in it.
+    hidden: Option<usize>,
+}
+
 /// What the current rows were built from.
 #[derive(Debug, Default)]
 pub(super) struct LayoutCache {
-    /// Every block of the text at `blocks_revision`.
-    blocks: Vec<Widget>,
-    blocks_revision: Option<u64>,
-    /// The revision the widgets were taken from, and the block left out
-    /// because the caret is in it.
-    shown: Option<(u64, Option<usize>)>,
+    /// The lines rescanned since the last layout.
+    edited: Option<Splice>,
+    /// The widgets no longer match the blocks of the text.
+    stale_widgets: bool,
+    /// The block left out of the widgets because the caret is in it.
+    pub(super) shown: Option<Shown>,
     widget_heights: Vec<Option<Pixels>>,
     heights: Vec<Pixels>,
     key: Option<LayoutKey>,
@@ -47,7 +56,9 @@ pub(super) struct LayoutCache {
 #[cfg(test)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct LayoutWork {
-    pub(super) block_scans: usize,
+    pub(super) lines_classified: usize,
+    pub(super) lines_scanned: usize,
+    pub(super) full_passes: usize,
     pub(super) lines_measured: usize,
     pub(super) row_placements: usize,
 }
@@ -57,26 +68,46 @@ impl LayoutCache {
     pub(super) const fn invalidate(&mut self) {
         self.key = None;
     }
+
+    /// Records that an edit rescanned `lines`.
+    pub(super) fn edited(&mut self, lines: Splice, blocks_changed: bool) {
+        self.edited = Some(self.edited.map_or(lines, |earlier| earlier.then(lines)));
+        if blocks_changed {
+            self.stale_widgets = true;
+        }
+        // Keep the heights of the other lines with their lines.
+        let kept = lines.old_end.min(lines.new_end);
+        if lines.old_end <= self.heights.len() {
+            self.heights.splice(
+                kept..lines.old_end,
+                std::iter::repeat_n(px(0.0), lines.new_end - kept),
+            );
+        }
+        if let Some(revealed) = &mut self.revealed_lines {
+            *revealed = lines.moved(revealed.start)..lines.moved(revealed.end);
+        }
+    }
 }
 
 impl TextArea {
     /// Brings the widgets and rows up to date for `width`.
     pub(super) fn rebuild_rows(&mut self, width: Pixels, window: &Window) {
         let revision = self.buffer.core.revision();
+        if self.lines_revision != revision {
+            self.refresh_folds();
+        }
         if self.focus_mode {
             let active_line = self.buffer.line_column(self.buffer.cursor()).0;
             if self.layout.paragraph != Some((revision, active_line)) {
-                self.active_paragraph =
-                    painit_core::text::paragraph_lines(self.buffer.content(), active_line);
+                self.active_paragraph = self.paragraph_around(active_line);
                 self.layout.paragraph = Some((revision, active_line));
             }
         }
         let revealed = self.revealed_selection(window);
-        let widgets_changed = self.update_widgets(revision, revealed.is_some(), window);
+        let widgets_changed = self.update_widgets(revealed.is_some(), window);
 
         let key = LayoutKey {
-            revision,
-            epoch: self.buffer.shaped_cache.epoch,
+            styles: self.buffer.shaped_cache.epoch,
             width,
             font_size: self.font_size,
             line_height: self.line_height,
@@ -85,18 +116,23 @@ impl TextArea {
         let count = self.buffer.line_count();
         let full = !self.layout_settled
             || self.layout.key != Some(key)
-            || self.layout.heights.len() != count
-            || self.rows.rows.is_empty();
+            || self.layout.heights.len() != count;
+        let edited = self.layout.edited.take();
         // A block showing its source has lines to measure far from the caret.
         let shown_source = self
             .layout
             .shown
-            .and_then(|(_, hidden)| self.layout.blocks.get(hidden?))
+            .and_then(|shown| self.blocks.widgets().nth(shown.hidden?))
             .map(|block| (block.start, block.end));
         let revealed_lines = revealed.as_ref().map(|selection| {
             let first = self.buffer.line_column(selection.start).0;
             let last = self.buffer.line_column(selection.end).0;
-            let block = |line: usize| self.contexts.get(line).and_then(|context| context.block);
+            let block = |line: usize| {
+                self.contexts
+                    .lines
+                    .get(line)
+                    .and_then(|context| context.block)
+            };
             let first = block(first).map_or(first, |(start, _)| start.min(first));
             let last = block(last).map_or(last, |(_, end)| end.max(last));
             let (first, last) = shown_source.map_or((first, last), |(start, end)| {
@@ -107,15 +143,26 @@ impl TextArea {
 
         let mut dirty = Vec::new();
         if full {
+            #[cfg(test)]
+            {
+                self.layout.work.full_passes += 1;
+            }
             self.layout.key = Some(key);
             self.layout.heights.clear();
             self.layout.heights.resize(count, self.line_height);
             self.layout.widget_heights.fill(None);
             dirty.clone_from(&self.visible_lines);
-        } else if widgets_changed || self.layout.revealed != revealed {
-            let old = self.layout.revealed_lines.clone();
-            for lines in old.into_iter().chain(revealed_lines.clone()) {
-                dirty.extend(lines);
+        } else {
+            if widgets_changed || self.layout.revealed != revealed || edited.is_some() {
+                let old = self.layout.revealed_lines.clone();
+                for lines in old.into_iter().chain(revealed_lines.clone()) {
+                    dirty.extend(lines);
+                }
+            }
+            if let Some(edited) = edited {
+                dirty.extend(edited.first..edited.new_end);
+                // The first line is shaped unlike the others.
+                dirty.extend([0, edited.new_end]);
             }
             dirty.sort_unstable();
             dirty.dedup();
@@ -140,7 +187,8 @@ impl TextArea {
         } else {
             px(0.0)
         };
-        if !(full || changed || widgets_changed || self.layout.padding != padding) {
+        let unplaced = self.rows.rows.is_empty();
+        if !(full || unplaced || changed || widgets_changed || self.layout.padding != padding) {
             return;
         }
         self.layout.padding = padding;
@@ -175,20 +223,14 @@ impl TextArea {
 
     /// Picks the blocks drawn as widgets and places the table caret. Returns
     /// whether the set of widgets changed.
-    fn update_widgets(&mut self, revision: u64, revealed: bool, window: &Window) -> bool {
+    fn update_widgets(&mut self, revealed: bool, window: &Window) -> bool {
         if !self.live_preview {
             let changed = self.layout.shown.take().is_some() || !self.widgets.is_empty();
             self.widgets.clear();
             self.layout.widget_heights.clear();
             return changed;
         }
-        if self.layout.blocks_revision != Some(revision) {
-            #[cfg(test)]
-            {
-                self.layout.work.block_scans += 1;
-            }
-            self.layout.blocks = editor_widgets::detect(self.buffer.content(), usize::MAX);
-            self.layout.blocks_revision = Some(revision);
+        if std::mem::take(&mut self.layout.stale_widgets) {
             self.layout.shown = None;
         }
         let active_line = if revealed {
@@ -198,7 +240,7 @@ impl TextArea {
         };
         // Other blocks show their source under the caret. A table stays a
         // grid, except while its delimiter row is being typed.
-        let hidden = self.layout.blocks.iter().position(|block| {
+        let hidden = self.blocks.widgets().position(|block| {
             (block.start..=block.end).contains(&active_line)
                 && (block.kind != WidgetKind::Table || active_line == block.start + 1)
         });
@@ -208,39 +250,54 @@ impl TextArea {
                 *height = None;
             }
         }
-        let changed = match self.layout.shown {
-            Some((_, previous)) if previous == hidden => false,
-            Some((_, previous)) => {
-                if let Some(index) = previous
-                    && let Some(block) = self.layout.blocks.get(index)
-                {
-                    self.widgets.insert(index, block.clone());
-                    self.layout.widget_heights.insert(index, None);
-                }
-                if let Some(index) = hidden {
-                    self.widgets.remove(index);
-                    self.layout.widget_heights.remove(index);
-                }
-                true
-            }
-            None => {
-                self.widgets = self
-                    .layout
-                    .blocks
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, _)| Some(*index) != hidden)
-                    .map(|(_, block)| block.clone())
-                    .collect();
-                self.layout.widget_heights = vec![None; self.widgets.len()];
-                true
-            }
-        };
-        self.layout.shown = Some((revision, hidden));
+        let changed = self.layout.shown != Some(Shown { hidden });
+        if changed {
+            // A block that kept its source keeps its height.
+            let known: HashMap<*const u8, Option<Pixels>> = self
+                .widgets
+                .iter()
+                .zip(&self.layout.widget_heights)
+                .map(|(widget, height)| (Rc::as_ptr(&widget.source).cast::<u8>(), *height))
+                .collect();
+            self.widgets = self
+                .blocks
+                .widgets()
+                .enumerate()
+                .filter(|(index, _)| Some(*index) != hidden)
+                .map(|(_, widget)| widget)
+                .collect();
+            self.layout.widget_heights = self
+                .widgets
+                .iter()
+                .map(|widget| {
+                    known
+                        .get(&Rc::as_ptr(&widget.source).cast::<u8>())
+                        .copied()
+                        .flatten()
+                })
+                .collect();
+        }
+        self.layout.shown = Some(Shown { hidden });
         if revealed {
             self.place_table_caret(window);
         }
         changed
+    }
+
+    /// The run of non-blank lines around `line`.
+    fn paragraph_around(&self, line: usize) -> Range<usize> {
+        let blank = |line: usize| self.lines.get(line).trim().is_empty();
+        let line = line.min(self.lines.len() - 1);
+        let (mut start, mut end) = (line, line + 1);
+        if !blank(line) {
+            while start > 0 && !blank(start - 1) {
+                start -= 1;
+            }
+            while end < self.lines.len() && !blank(end) {
+                end += 1;
+            }
+        }
+        start..end
     }
 
     /// Gives the table holding the caret its editing state.

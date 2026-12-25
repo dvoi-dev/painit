@@ -39,6 +39,7 @@ pub mod code_highlight;
 pub mod declarative;
 pub mod editor_fold;
 pub mod editor_line;
+pub mod editor_lines;
 pub mod editor_preview;
 pub mod editor_widgets;
 pub mod fonts;

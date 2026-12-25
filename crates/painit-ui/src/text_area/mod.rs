@@ -34,8 +34,9 @@ use painit_core::text::EditKind;
 
 use crate::editor_fold::{FoldOptions, Foldable, Folds};
 use crate::editor_line::{BaseMetrics, EditorLine, FoldState, LineKey, LinePosition, ShapeContext};
+use crate::editor_lines::{Lines, Splice};
 use crate::editor_preview::{
-    self, EditorChrome, LineContext, LineKind, PreviewRequest, indent_columns,
+    self, Contexts, EditorChrome, LineContext, LineKind, PreviewRequest, indent_columns,
 };
 use crate::editor_widgets;
 use crate::icons::IconName;
@@ -536,9 +537,12 @@ pub struct TextArea {
     active_paragraph: Range<usize>,
     fold_options: FoldOptions,
     folds: Folds,
-    foldables: Vec<Foldable>,
+    /// The lines `contexts` and `blocks` describe, as of `lines_revision`.
+    lines: Lines,
+    lines_revision: u64,
     visible_lines: Vec<usize>,
-    contexts: Vec<LineContext>,
+    contexts: Contexts,
+    blocks: editor_widgets::Blocks,
     /// The caret offset vertical movement left behind and the pixel column
     /// it aims for, so crossing a short line does not lose the column.
     goal: Option<(usize, Pixels)>,
@@ -615,9 +619,11 @@ impl TextArea {
             active_paragraph: 0..1,
             fold_options: FoldOptions::default(),
             folds: Folds::default(),
-            foldables: Vec::new(),
+            lines: Lines::default(),
+            lines_revision: 0,
             visible_lines: vec![0],
-            contexts: vec![LineContext::default()],
+            contexts: Contexts::default(),
+            blocks: editor_widgets::Blocks::default(),
             goal: None,
             layout_settled: true,
             widgets: Vec::new(),
@@ -936,7 +942,7 @@ impl TextArea {
 
     /// Toggles the fold starting on a zero-based buffer line.
     pub fn toggle_fold_at(&mut self, line: usize, cx: &mut Context<Self>) {
-        if self.folds.toggle(&self.foldables, line) {
+        if self.folds.toggle(&self.foldables(), line) {
             self.rebuild_visible_lines();
             self.reveal_caret_row();
             self.buffer.shaped_cache.invalidate_all();
@@ -947,12 +953,12 @@ impl TextArea {
     /// Whether the fold starting on a zero-based buffer line is closed.
     #[must_use]
     pub fn is_folded_at(&self, line: usize) -> bool {
-        self.folds.is_folded(&self.foldables, line)
+        self.folded.binary_search(&line).is_ok()
     }
 
     /// Closes every foldable heading and list.
     pub fn fold_all(&mut self, cx: &mut Context<Self>) {
-        self.folds.fold_all(&self.foldables);
+        self.folds.fold_all(&self.foldables());
         self.rebuild_visible_lines();
         self.reveal_caret_row();
         self.buffer.shaped_cache.invalidate_all();
@@ -969,7 +975,7 @@ impl TextArea {
 
     /// Closes every heading fold, leaving list folds as they are.
     pub fn fold_headings(&mut self, cx: &mut Context<Self>) {
-        self.folds.fold_headings(&self.foldables);
+        self.folds.fold_headings(&self.foldables());
         self.rebuild_visible_lines();
         self.reveal_caret_row();
         self.buffer.shaped_cache.invalidate_all();
@@ -984,30 +990,110 @@ impl TextArea {
         cx.notify();
     }
 
+    /// Brings everything derived from the text up to date after an edit.
     fn refresh_folds(&mut self) {
-        self.contexts = if self.buffer.mode == InputMode::MultiLine {
-            editor_preview::line_contexts(self.buffer.content())
-        } else {
-            Vec::new()
+        self.refresh_lines();
+        if self.apply_folds() {
+            self.invalidate_rows();
+        }
+    }
+
+    /// Classifies again the lines the last edits can have changed.
+    fn refresh_lines(&mut self) {
+        self.lines_revision = self.buffer.core.revision();
+        let Some(change) = self.lines.update(self.buffer.content()) else {
+            return;
         };
-        self.foldables = crate::editor_fold::foldables_in(
-            self.buffer.content(),
-            &self.contexts,
+        let (mut rescanned, mut blocks_changed) = (change, false);
+        if self.buffer.mode == InputMode::MultiLine {
+            let classified = self.contexts.update(&self.lines, change);
+            let (scanned, differs) = self.blocks.update(&self.lines, change);
+            // Both cover `change`, so they cover one stretch together.
+            rescanned = Splice {
+                first: classified.first.min(scanned.first),
+                old_end: classified.old_end.max(scanned.old_end),
+                new_end: classified.new_end.max(scanned.new_end),
+            };
+            blocks_changed = differs;
+            #[cfg(test)]
+            {
+                self.layout.work.lines_classified += classified.new_end - classified.first;
+                self.layout.work.lines_scanned += scanned.new_end - scanned.first;
+            }
+        } else {
+            self.contexts = Contexts::default();
+        }
+        self.layout.edited(rescanned, blocks_changed);
+        // Line numbers or widgets moved, so the rows no longer describe them.
+        if blocks_changed || change.old_end != change.new_end {
+            self.rows.rows.clear();
+        }
+    }
+
+    /// Hides the lines under closed folds and returns whether that changes
+    /// more than lines appearing or going at the end.
+    fn apply_folds(&mut self) -> bool {
+        let count = self.lines.len();
+        let closed = crate::editor_fold::closed_folds(
+            &mut self.folds,
+            &self.lines,
+            &self.contexts.lines,
             self.fold_options,
         );
-        self.folds.reconcile(&self.foldables);
-        self.rebuild_visible_lines();
+        if closed.is_empty() && self.folded.is_empty() {
+            let shown = self.visible_lines.len();
+            self.visible_lines.truncate(count);
+            self.visible_lines.extend(shown..count);
+            return false;
+        }
+        let mut visible = Vec::with_capacity(count);
+        // The first line no fold has decided about yet.
+        let mut next = 0;
+        for &(line, end) in &closed {
+            // A fold inside a closed one shows nothing of its own.
+            if line >= next {
+                visible.extend(next..=line);
+            }
+            next = next.max(end.saturating_add(1));
+        }
+        visible.extend(next..count);
+        let folded: Vec<usize> = closed.iter().map(|(line, _)| *line).collect();
+        let changed = visible != self.visible_lines || folded != self.folded;
+        self.visible_lines = visible;
+        self.folded = folded;
+        changed
+    }
+
+    fn foldables(&self) -> Vec<Foldable> {
+        crate::editor_fold::foldables_in(&self.lines, &self.contexts.lines, self.fold_options)
+    }
+
+    /// The innermost and outermost closed folds that hide `line`.
+    fn folds_over(&self, line: usize) -> Option<(usize, usize)> {
+        if self.folded.is_empty() {
+            return None;
+        }
+        let foldables = self.foldables();
+        let mut over = foldables
+            .iter()
+            .filter(|foldable| {
+                foldable.line < line
+                    && foldable.end >= line
+                    && self.folded.binary_search(&foldable.line).is_ok()
+            })
+            .map(|foldable| foldable.line);
+        let outermost = over.next()?;
+        Some((over.next_back().unwrap_or(outermost), outermost))
+    }
+
+    fn invalidate_rows(&mut self) {
+        self.layout.invalidate();
+        self.rows = editor_widgets::Rows::default();
     }
 
     fn rebuild_visible_lines(&mut self) {
-        let count = self.buffer.line_count();
-        self.visible_lines = self.folds.visible_lines(&self.foldables, count);
-        if self.visible_lines.is_empty() {
-            self.visible_lines.push(0);
-        }
-        self.folded = self.folds.folded_lines(&self.foldables);
-        self.layout.invalidate();
-        self.rows = editor_widgets::Rows::default();
+        self.apply_folds();
+        self.invalidate_rows();
     }
 
     /// The selection while it should reveal Markdown markers: as long as the
@@ -1018,7 +1104,7 @@ impl TextArea {
     }
 
     fn line_key(&self, line: usize, revealed: Option<&Range<usize>>) -> LineKey {
-        let context = self.contexts.get(line).cloned().unwrap_or_default();
+        let context = self.contexts.lines.get(line).cloned().unwrap_or_default();
         let request = if !self.live_preview {
             PreviewRequest::Source
         } else if let Some(selection) = revealed {
@@ -1143,18 +1229,8 @@ impl TextArea {
         if self.visible_lines.binary_search(&line).is_ok() {
             return;
         }
-        let covering = self
-            .foldables
-            .iter()
-            .filter(|foldable| {
-                foldable.line < line
-                    && foldable.end >= line
-                    && self.folds.is_folded(&self.foldables, foldable.line)
-            })
-            .max_by_key(|foldable| foldable.line)
-            .map(|foldable| foldable.line);
-        if let Some(line) = covering {
-            self.folds.unfold(&self.foldables, line);
+        if let Some((innermost, _)) = self.folds_over(line) {
+            self.folds.unfold(&self.foldables(), innermost);
             self.rebuild_visible_lines();
         }
     }
@@ -1169,16 +1245,8 @@ impl TextArea {
         // into an inner fold hidden under it would make the next prepaint
         // reopen the outer one.
         let start = self
-            .foldables
-            .iter()
-            .filter(|foldable| {
-                foldable.line < line
-                    && foldable.end >= line
-                    && self.folds.is_folded(&self.foldables, foldable.line)
-            })
-            .map(|foldable| foldable.line)
-            .min()
-            .unwrap_or(line);
+            .folds_over(line)
+            .map_or(line, |(_, outermost)| outermost);
         self.buffer.collapse_to(self.buffer.line_start_for(start));
     }
 
