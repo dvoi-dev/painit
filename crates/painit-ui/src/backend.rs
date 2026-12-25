@@ -88,6 +88,27 @@ pub struct AudioPlaybackStatus {
     pub duration: Option<Duration>,
 }
 
+/// Where an audio recording belongs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingOwner {
+    /// Root of the vault.
+    pub root: PathBuf,
+    /// The note the recording is embedded in.
+    pub note: painit_core::NoteId,
+    /// The attachment folder setting of the vault.
+    pub folder: Option<String>,
+}
+
+/// A finished audio recording.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioRecording {
+    /// The file that keeps the recording until
+    /// [`UiBackend::forget_audio_recording`].
+    pub path: PathBuf,
+    /// The WAV data.
+    pub bytes: Vec<u8>,
+}
+
 /// What a check for a newer painit release found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppUpdateInfo {
@@ -958,29 +979,40 @@ pub trait UiBackend: Send + Sync + 'static {
         Ok(None)
     }
 
-    /// Starts recording audio into a temporary file.
+    /// Starts recording audio for `owner`. Call this from the main thread: the
+    /// recorder may end with the thread that started it.
     ///
     /// # Errors
     ///
     /// Returns [`BackendError`] when no recording tool is available or it
     /// cannot start.
-    fn start_audio_recording(&self) -> Result<(), BackendError> {
+    fn start_audio_recording(&self, _owner: &RecordingOwner) -> Result<(), BackendError> {
         Err(BackendError::Unsupported {
             feature: "audio recording",
         })
     }
 
-    /// Stops the recording and returns the captured WAV bytes.
+    /// Stops the recording and returns it. It is also kept on disk, for the
+    /// next start, until [`Self::forget_audio_recording`].
     ///
     /// # Errors
     ///
     /// Returns [`BackendError`] when no recording is in progress or the
     /// recording cannot be read.
-    fn stop_audio_recording(&self) -> Result<Vec<u8>, BackendError> {
+    fn stop_audio_recording(&self) -> Result<AudioRecording, BackendError> {
         Err(BackendError::Unsupported {
             feature: "audio recording",
         })
     }
+
+    /// Returns the recordings that a crash, a forced quit or a recorder that
+    /// ended on its own left behind, each once per process.
+    fn lost_audio_recordings(&self) -> Vec<(RecordingOwner, AudioRecording)> {
+        Vec::new()
+    }
+
+    /// Deletes the kept file of a recording that was saved or discarded.
+    fn forget_audio_recording(&self, _path: &Path) {}
 
     /// Returns whether an audio recording is in progress.
     fn audio_recording(&self) -> bool {

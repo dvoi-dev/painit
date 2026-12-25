@@ -28,6 +28,7 @@ pub mod obsidian_plugins;
 pub mod paths;
 pub mod plugin_permissions;
 pub mod recent_vaults;
+pub mod recordings;
 pub mod recovery;
 pub mod themes;
 pub mod trash;
@@ -36,7 +37,7 @@ pub mod vault_config;
 pub mod watcher;
 pub mod window_state;
 
-pub use audio::{AudioHost, AudioPlaybackStatus, audio_duration};
+pub use audio::{AudioHost, AudioPlaybackStatus, AudioRecording, audio_duration};
 pub use clipboard::{
     ClipboardFormat, parse_uri_list, read_clipboard_files, read_clipboard_html, read_clipboard_text,
 };

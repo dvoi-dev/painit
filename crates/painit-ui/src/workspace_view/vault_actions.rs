@@ -411,6 +411,7 @@ impl WorkspaceView {
                     self.prepare_file_tree_focus(cx);
                 }
                 self.start_watcher(cx);
+                self.recover_recordings(cx);
                 let saved_workspace = self
                     .session
                     .vault_settings()

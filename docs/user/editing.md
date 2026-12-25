@@ -213,6 +213,11 @@ inserts an audio embed at the cursor in that note. Recording uses the first
 available desktop capture tool (`parec`, `pw-record`, `arecord`, or `ffmpeg`)
 and reports when none is installed.
 
+Until it is saved, the recording is kept in painit's data folder
+(`~/.local/share/painit/recordings` on Linux). If painit crashes, is killed, or
+quits while recording, the recording is saved to its vault and note the next
+time you open a vault.
+
 ## Note Composer
 
 The Note Composer commands are in the command palette:

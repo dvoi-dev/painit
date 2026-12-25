@@ -9,15 +9,28 @@
 //! The host owns at most one playback process and one recording process. The
 //! UI polls [`AudioHost::playback`] for the current position and calls
 //! [`AudioHost::play`] and [`AudioHost::stop_playback`] to control it.
+//!
+//! A recording stays on disk until [`AudioHost::forget_recording`], so one that
+//! a crash or a forced quit cut off can be picked up by the next start.
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use crate::error::PlatformError;
+use crate::recordings::{RecordingFile, take_lost};
+
+/// A finished recording, which is still on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioRecording {
+    /// The file that keeps the recording until it is forgotten.
+    pub path: PathBuf,
+    /// The WAV data.
+    pub bytes: Vec<u8>,
+}
 
 /// Where one audio file currently plays, and how far along it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,26 +54,33 @@ struct PlayerProcess {
 #[derive(Debug)]
 struct RecorderProcess {
     child: Child,
-    path: PathBuf,
+    file: RecordingFile,
 }
 
 #[derive(Debug, Default)]
 struct AudioState {
     player: Option<PlayerProcess>,
     recorder: Option<RecorderProcess>,
+    /// Finished recordings the caller has not saved yet.
+    finished: Vec<RecordingFile>,
 }
 
 /// One desktop audio host shared by the UI backend.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct AudioHost {
+    recordings: PathBuf,
     state: Mutex<AudioState>,
 }
 
 impl AudioHost {
-    /// Creates a host with no process running.
+    /// Creates a host with no process running, which keeps recordings in the
+    /// folder `recordings` until they are saved.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(recordings: PathBuf) -> Self {
+        Self {
+            recordings,
+            state: Mutex::default(),
+        }
     }
 
     /// Starts playing `path`, stopping any earlier playback first.
@@ -128,13 +148,17 @@ impl AudioHost {
         result
     }
 
-    /// Starts recording into a temporary WAV file.
+    /// Starts recording. `owner` says where the recording belongs, and comes
+    /// back from [`Self::lost_recordings`] if this process does not finish it.
+    ///
+    /// Call this from a thread that lives as long as the process: on Linux the
+    /// recorder is stopped when the thread that started it ends.
     ///
     /// # Errors
     ///
     /// Returns [`PlatformError::UnsupportedDesktopFeature`] when no recording
     /// tool is installed, or an I/O error when the tool cannot start.
-    pub fn start_recording(&self) -> Result<(), PlatformError> {
+    pub fn start_recording(&self, owner: &str) -> Result<(), PlatformError> {
         let mut state = lock_state(&self.state);
         if state.recorder.is_some() {
             return Err(PlatformError::Io {
@@ -142,17 +166,21 @@ impl AudioHost {
                 message: "a recording is already in progress".to_owned(),
             });
         }
-        let path = recording_path();
-        let child = spawn_recorder(&path).ok_or(PlatformError::UnsupportedDesktopFeature {
-            feature: "audio recording",
-        })?;
-        state.recorder = Some(RecorderProcess { child, path });
+        let file = RecordingFile::create(&self.recordings, owner)?;
+        let Some(child) = spawn_recorder(file.wav()) else {
+            file.delete();
+            return Err(PlatformError::UnsupportedDesktopFeature {
+                feature: "audio recording",
+            });
+        };
+        state.recorder = Some(RecorderProcess { child, file });
         drop(state);
         Ok(())
     }
 
     /// Returns whether a recording process is still running, clearing a
-    /// recorder that exited on its own so another recording can start.
+    /// recorder that exited on its own so another recording can start. What it
+    /// recorded is then one of the [`Self::lost_recordings`].
     pub fn is_recording(&self) -> bool {
         let mut state = lock_state(&self.state);
         let Some(recorder) = state.recorder.as_mut() else {
@@ -166,21 +194,19 @@ impl AudioHost {
                 let _waited = recorder.child.wait();
             }
         }
-        let finished = state.recorder.take();
+        state.recorder = None;
         drop(state);
-        if let Some(finished) = finished {
-            let _removed = fs::remove_file(&finished.path);
-        }
         false
     }
 
-    /// Stops the recording and returns the captured WAV bytes.
+    /// Stops the recording and returns it. It stays on disk until
+    /// [`Self::forget_recording`].
     ///
     /// # Errors
     ///
     /// Returns an error when no recording is in progress, the recorder cannot
     /// be stopped, or the recording file cannot be read.
-    pub fn stop_recording(&self) -> Result<Vec<u8>, PlatformError> {
+    pub fn stop_recording(&self) -> Result<AudioRecording, PlatformError> {
         let mut state = lock_state(&self.state);
         let recorder = state.recorder.take();
         drop(state);
@@ -191,16 +217,55 @@ impl AudioHost {
             });
         };
         stop_recorder(&mut recorder.child);
-        let bytes = fs::read(&recorder.path)
-            .map_err(|error| PlatformError::io("read audio recording", &error))?;
-        let _removed = fs::remove_file(&recorder.path);
-        if bytes.is_empty() {
+        let file = recorder.file;
+        let Some(bytes) = file
+            .read()
+            .map_err(|error| PlatformError::io("read audio recording", &error))?
+        else {
+            file.delete();
             return Err(PlatformError::Io {
                 context: "read audio recording",
                 message: "the recorder wrote no audio".to_owned(),
             });
+        };
+        Ok(self.keep(file, bytes))
+    }
+
+    /// Takes over the recordings that a crash, a forced quit or a recorder
+    /// that ended on its own left behind, with their owners. Each is returned
+    /// once per process; one that is not forgotten is found again by the next.
+    pub fn lost_recordings(&self) -> Vec<(String, AudioRecording)> {
+        take_lost(&self.recordings)
+            .into_iter()
+            .filter_map(|(owner, file)| match file.read() {
+                Ok(Some(bytes)) => Some((owner, self.keep(file, bytes))),
+                Ok(None) => {
+                    file.delete();
+                    None
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "a lost recording cannot be read");
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// Deletes the recording at `path`, which was saved or discarded.
+    pub fn forget_recording(&self, path: &Path) {
+        let mut state = lock_state(&self.state);
+        let at = state.finished.iter().position(|file| file.wav() == path);
+        let file = at.map(|at| state.finished.swap_remove(at));
+        drop(state);
+        if let Some(file) = file {
+            file.delete();
         }
-        Ok(bytes)
+    }
+
+    fn keep(&self, file: RecordingFile, bytes: Vec<u8>) -> AudioRecording {
+        let path = file.wav().to_path_buf();
+        lock_state(&self.state).finished.push(file);
+        AudioRecording { path, bytes }
     }
 }
 
@@ -209,8 +274,8 @@ impl Drop for AudioHost {
         let mut state = lock_state(&self.state);
         stop_player(&mut state);
         if let Some(mut recorder) = state.recorder.take() {
+            // The file stays for the next start.
             stop_recorder(&mut recorder.child);
-            let _removed = fs::remove_file(&recorder.path);
         }
     }
 }
@@ -233,15 +298,7 @@ fn stop_recorder(child: &mut Child) {
     {
         // SIGINT lets capture tools finish the WAV header; SIGKILL would leave
         // a truncated stream.
-        if let Ok(kill) = Command::new("kill")
-            .arg("-INT")
-            .arg(child.id().to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            && kill.success()
-        {
+        if interrupt(child.id().to_string().as_ref()) {
             let deadline = Instant::now() + Duration::from_secs(2);
             while Instant::now() < deadline {
                 if matches!(child.try_wait(), Ok(Some(_))) {
@@ -255,14 +312,19 @@ fn stop_recorder(child: &mut Child) {
     let _waited = child.wait();
 }
 
-fn recording_path() -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis());
-    std::env::temp_dir().join(format!(
-        "painit-recording-{}-{stamp}.wav",
-        std::process::id()
-    ))
+/// Sends SIGINT to the process `id` and returns whether that worked.
+#[cfg(unix)]
+pub(crate) fn interrupt(id: &std::ffi::OsStr) -> bool {
+    quiet(Command::new("kill").arg("-INT").arg(id))
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn quiet(command: &mut Command) -> &mut Command {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
 }
 
 fn spawn_player(path: &Path) -> Option<Child> {
@@ -327,16 +389,38 @@ fn player_commands(path: &Path) -> Vec<Command> {
 }
 
 fn spawn_recorder(path: &Path) -> Option<Child> {
-    for mut command in recorder_commands(path) {
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if let Ok(child) = command.spawn() {
-            return Some(child);
+    let guarded = cfg!(target_os = "linux")
+        && quiet(&mut ends_with_painit(&Command::new("true")))
+            .status()
+            .is_ok_and(|status| status.success());
+    recorder_commands(path).into_iter().find_map(|mut command| {
+        if guarded {
+            // The wrapper always starts, so it cannot tell a missing tool.
+            if !is_installed(command.get_program()) {
+                return None;
+            }
+            command = ends_with_painit(&command);
         }
-    }
-    None
+        quiet(&mut command).spawn().ok()
+    })
+}
+
+/// `command` run so that the system stops it when painit ends in any way: a
+/// crash must not leave the microphone on. The recorders finish their file on
+/// SIGTERM as they do on SIGINT.
+fn ends_with_painit(command: &Command) -> Command {
+    let mut wrapped = Command::new("setpriv");
+    wrapped
+        .args(["--pdeathsig", "TERM"])
+        .arg(command.get_program())
+        .args(command.get_args());
+    wrapped
+}
+
+fn is_installed(program: &std::ffi::OsStr) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|folder| folder.join(program).is_file())
+    })
 }
 
 fn recorder_commands(path: &Path) -> Vec<Command> {
@@ -634,8 +718,8 @@ mod tests {
     )]
 
     use super::{
-        AudioHost, AudioState, RecorderProcess, audio_duration, lock_state, playback_exit,
-        player_commands,
+        AudioHost, AudioState, RecorderProcess, RecordingFile, audio_duration, ends_with_painit,
+        lock_state, playback_exit, player_commands,
     };
     use std::path::Path;
     use std::process::Command;
@@ -722,29 +806,89 @@ mod tests {
     #[test]
     fn a_recorder_that_exits_on_its_own_stops_blocking_a_new_one() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("recording.wav");
-        std::fs::write(&path, b"partial").unwrap();
-        let child = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(":")
-            .spawn()
-            .unwrap();
-        let host = AudioHost {
-            state: Mutex::new(AudioState {
-                player: None,
-                recorder: Some(RecorderProcess {
-                    child,
-                    path: path.clone(),
-                }),
-            }),
-        };
+        let host = recording(directory.path(), ":");
         let deadline = Instant::now() + Duration::from_secs(10);
         while host.is_recording() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(!host.is_recording());
         assert!(lock_state(&host.state).recorder.is_none());
-        assert!(!path.exists());
+        // What it recorded is not lost.
+        let lost = host.lost_recordings();
+        assert_eq!(lost.len(), 1);
+        assert_eq!(lost[0].0, "owner");
+        assert_eq!(lost[0].1.bytes, b"sound");
+    }
+
+    /// A host in `folder` whose recorder is the shell script `script`.
+    #[cfg(unix)]
+    fn recording(folder: &Path, script: &str) -> AudioHost {
+        let file = RecordingFile::create(folder, "owner").unwrap();
+        std::fs::write(file.wav(), b"sound").unwrap();
+        let child = Command::new("sh").args(["-c", script]).spawn().unwrap();
+        AudioHost {
+            recordings: folder.to_path_buf(),
+            state: Mutex::new(AudioState {
+                recorder: Some(RecorderProcess { child, file }),
+                ..AudioState::default()
+            }),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recording_stays_on_disk_until_it_is_forgotten() {
+        let directory = tempfile::tempdir().unwrap();
+        let host = recording(directory.path(), "exec sleep 30");
+        let next = AudioHost::new(directory.path().to_path_buf());
+        assert!(next.lost_recordings().is_empty(), "still running");
+        let stopped = host.stop_recording().unwrap();
+        assert_eq!(stopped.bytes, b"sound");
+        assert!(next.lost_recordings().is_empty(), "not saved yet");
+        // The process ends before the recording was saved.
+        drop(host);
+        let lost = next.lost_recordings();
+        assert_eq!(lost, [("owner".to_owned(), stopped.clone())]);
+        next.forget_recording(&stopped.path);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quitting_while_recording_leaves_the_recording_for_the_next_start() {
+        let directory = tempfile::tempdir().unwrap();
+        drop(recording(directory.path(), "exec sleep 30"));
+        let next = AudioHost::new(directory.path().to_path_buf());
+        assert_eq!(next.lost_recordings().len(), 1);
+    }
+
+    /// The recorder must stop even when painit is killed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_recorder_ends_with_the_process_that_started_it() {
+        let mut recorder = Command::new("sleep");
+        recorder.arg("30");
+        let recorder = ends_with_painit(&recorder);
+        let line = std::iter::once(recorder.get_program())
+            .chain(recorder.get_args())
+            .map(|part| part.to_str().unwrap())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let parent = Command::new("sh")
+            .args([
+                "-c",
+                &format!("{line} >/dev/null 2>&1 & echo $!; sleep 0.3; kill -9 $$"),
+            ])
+            .output()
+            .unwrap();
+        let id = String::from_utf8(parent.stdout).unwrap();
+        let process = Path::new("/proc").join(id.trim()).join("cmdline");
+        let runs = || std::fs::read(&process).is_ok_and(|line| line.starts_with(b"sleep"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while runs() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!runs(), "the recorder is still running");
     }
 
     #[test]
@@ -753,7 +897,7 @@ mod tests {
             audio_duration(std::path::Path::new("/no/such/file.mp3")),
             None
         );
-        let host = AudioHost::new();
+        let host = AudioHost::new(std::env::temp_dir());
         assert!(host.playback().unwrap().is_none());
     }
 

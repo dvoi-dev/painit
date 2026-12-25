@@ -19,10 +19,10 @@ use painit_core::{
 };
 
 use crate::backend::{
-    AppUpdateInfo, AppUpdateInstalled, AudioPlaybackStatus, BackendError, ChangeFeed,
-    DownloadedFile, NativeClipboard, PluginCatalog, PluginInstall, PluginKeyBinding, PluginToggle,
-    RecoverySnapshot, ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan, VaultSettings,
-    VaultTheme, VaultWindowState,
+    AppUpdateInfo, AppUpdateInstalled, AudioPlaybackStatus, AudioRecording, BackendError,
+    ChangeFeed, DownloadedFile, NativeClipboard, PluginCatalog, PluginInstall, PluginKeyBinding,
+    PluginToggle, RecordingOwner, RecoverySnapshot, ThemeDefinition, UiBackend,
+    VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme, VaultWindowState,
 };
 use crate::session::{Session, VaultSnapshot};
 
@@ -55,6 +55,8 @@ pub(crate) struct MemoryBackend {
     pub(super) audio_playing: Mutex<Option<(String, Duration, Option<Duration>)>>,
     pub(super) audio_recording: AtomicBool,
     pub(super) audio_recording_data: Mutex<Vec<u8>>,
+    pub(crate) lost_recordings: Mutex<Vec<(RecordingOwner, AudioRecording)>>,
+    pub(crate) forgotten_recordings: Mutex<Vec<PathBuf>>,
     /// How many of the next attachment writes fail.
     pub(crate) failing_attachments: std::sync::atomic::AtomicUsize,
     pub(super) plugin_keymaps: Mutex<BTreeMap<String, Vec<PluginKeyBinding>>>,
@@ -773,18 +775,32 @@ impl UiBackend for MemoryBackend {
             }))
     }
 
-    fn start_audio_recording(&self) -> Result<(), BackendError> {
+    fn start_audio_recording(&self, _owner: &RecordingOwner) -> Result<(), BackendError> {
         self.audio_recording.store(true, Ordering::Relaxed);
         Ok(())
     }
 
-    fn stop_audio_recording(&self) -> Result<Vec<u8>, BackendError> {
+    fn stop_audio_recording(&self) -> Result<AudioRecording, BackendError> {
         if !self.audio_recording.swap(false, Ordering::Relaxed) {
             return Err(BackendError::InvalidRequest {
                 message: "no recording is in progress".to_owned(),
             });
         }
-        Ok(self.audio_recording_data.lock().unwrap().clone())
+        Ok(AudioRecording {
+            path: PathBuf::from("/data/recording.wav"),
+            bytes: self.audio_recording_data.lock().unwrap().clone(),
+        })
+    }
+
+    fn lost_audio_recordings(&self) -> Vec<(RecordingOwner, AudioRecording)> {
+        std::mem::take(&mut self.lost_recordings.lock().unwrap())
+    }
+
+    fn forget_audio_recording(&self, path: &Path) {
+        self.forgotten_recordings
+            .lock()
+            .unwrap()
+            .push(path.to_path_buf());
     }
 
     fn audio_recording(&self) -> bool {

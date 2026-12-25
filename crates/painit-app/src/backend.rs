@@ -28,13 +28,41 @@ use painit_plugin_host::{
     PluginLimits, PluginTier as HostTier, PluginVault, PluginVaultError, WasmPackage, WasmPlugin,
 };
 use painit_ui::backend::{
-    AppUpdateInfo, AppUpdateInstalled, AudioPlaybackStatus as UiAudioPlaybackStatus, BackendError,
-    ChangeFeed, DownloadedFile, ObsidianPluginManifest, PluginCatalog, PluginCommand,
-    PluginInstall, PluginKeyBinding, PluginSummary, PluginTier, PluginToggle, RecoverySnapshot,
-    ThemeDefinition, UiBackend, VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme,
+    AppUpdateInfo, AppUpdateInstalled, AudioPlaybackStatus as UiAudioPlaybackStatus,
+    AudioRecording, BackendError, ChangeFeed, DownloadedFile, ObsidianPluginManifest,
+    PluginCatalog, PluginCommand, PluginInstall, PluginKeyBinding, PluginSummary, PluginTier,
+    PluginToggle, RecordingOwner, RecoverySnapshot, ThemeDefinition, UiBackend,
+    VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme,
 };
 
 use painit_core::ports::{VaultScanner, VaultStorage};
+
+/// What the file next to a recording says about where it belongs.
+fn owner_text(owner: &RecordingOwner) -> String {
+    serde_json::json!({
+        "vault": owner.root,
+        "note": owner.note.as_str(),
+        "attachments": owner.folder,
+    })
+    .to_string()
+}
+
+fn parse_owner(text: &str) -> Option<RecordingOwner> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let field = |name| Some(value.get(name)?.as_str()?.to_owned());
+    Some(RecordingOwner {
+        root: field("vault")?.into(),
+        note: painit_core::NoteId::new(field("note")?).ok()?,
+        folder: field("attachments"),
+    })
+}
+
+fn ui_recording(recording: painit_platform::AudioRecording) -> AudioRecording {
+    AudioRecording {
+        path: recording.path,
+        bytes: recording.bytes,
+    }
+}
 
 /// Desktop implementation of [`UiBackend`].
 pub(crate) struct DesktopBackend {
@@ -221,7 +249,7 @@ impl DesktopBackend {
             index_cache: None,
             runtime: Mutex::new(PluginRuntime::default()),
             vaults: Mutex::new(BTreeMap::new()),
-            audio: painit_platform::AudioHost::new(),
+            audio: painit_platform::AudioHost::new(std::env::temp_dir().join("painit-recordings")),
         }
     }
 
@@ -241,9 +269,10 @@ impl DesktopBackend {
     }
 
     /// Configures the application data directory, which holds the user's plugin
-    /// permissions.
+    /// permissions and the recordings that are not in a vault yet.
     #[must_use]
     pub(crate) fn with_data_dir(mut self, data_dir: PathBuf) -> Self {
+        self.audio = painit_platform::AudioHost::new(data_dir.join("recordings"));
         self.data_dir = Some(data_dir);
         self
     }
@@ -817,12 +846,35 @@ impl UiBackend for DesktopBackend {
             .map_err(platform_error)
     }
 
-    fn start_audio_recording(&self) -> Result<(), BackendError> {
-        self.audio.start_recording().map_err(platform_error)
+    fn start_audio_recording(&self, owner: &RecordingOwner) -> Result<(), BackendError> {
+        self.audio
+            .start_recording(&owner_text(owner))
+            .map_err(platform_error)
     }
 
-    fn stop_audio_recording(&self) -> Result<Vec<u8>, BackendError> {
-        self.audio.stop_recording().map_err(platform_error)
+    fn stop_audio_recording(&self) -> Result<AudioRecording, BackendError> {
+        self.audio
+            .stop_recording()
+            .map(ui_recording)
+            .map_err(platform_error)
+    }
+
+    fn lost_audio_recordings(&self) -> Vec<(RecordingOwner, AudioRecording)> {
+        self.audio
+            .lost_recordings()
+            .into_iter()
+            .filter_map(|(owner, recording)| {
+                let parsed = parse_owner(&owner);
+                if parsed.is_none() {
+                    tracing::warn!(path = %recording.path.display(), "a recording names no vault");
+                }
+                Some((parsed?, ui_recording(recording)))
+            })
+            .collect()
+    }
+
+    fn forget_audio_recording(&self, path: &Path) {
+        self.audio.forget_recording(path);
     }
 
     fn audio_recording(&self) -> bool {
@@ -2791,6 +2843,32 @@ mod tests {
 
         fs::write(&path, "not json").expect("write broken app json");
         assert_eq!(delete_trash_option(directory.path()), TrashOption::System);
+    }
+
+    #[test]
+    fn a_recording_owner_survives_being_written() {
+        use super::{owner_text, parse_owner};
+        use painit_ui::backend::RecordingOwner;
+
+        for folder in [None, Some("media/\"audio\"".to_owned())] {
+            let owner = RecordingOwner {
+                root: "/vaults/né w".into(),
+                note: painit_core::NoteId::new("daily/a.md").expect("id"),
+                folder,
+            };
+            assert_eq!(parse_owner(&owner_text(&owner)), Some(owner));
+        }
+        assert_eq!(parse_owner("{}"), None);
+        assert_eq!(parse_owner("cut o"), None);
+    }
+
+    #[test]
+    fn a_recording_is_not_written_into_a_vault_that_is_gone() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let gone = workspace.path().join("gone");
+        let backend = plugin_backend(workspace.path());
+        assert!(backend.write_attachment(&gone, "a.wav", b"RIFF").is_err());
+        assert!(!gone.exists());
     }
 
     #[test]

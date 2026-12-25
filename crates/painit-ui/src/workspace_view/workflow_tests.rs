@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use super::audio_actions::CloseRoute;
 use super::*;
 use crate::backend::VaultSettings;
+use crate::backend::{AudioRecording, RecordingOwner};
 use crate::session::test_support::{MemoryBackend, session_with};
 
 /// A workspace over `notes` with the first one open in the editor.
@@ -113,7 +114,10 @@ fn pdf_export_never_replaces_an_existing_file(cx: &mut gpui::TestAppContext) {
 }
 
 /// The content of the one recording `memory` holds, with its path.
+/// Its kept file has to be gone once it is in the vault.
 fn recording(memory: &MemoryBackend) -> String {
+    let forgotten = memory.forgotten_recordings.lock().expect("lock").clone();
+    assert_eq!(forgotten, [PathBuf::from("/data/recording.wav")]);
     let paths = memory.attachment_paths();
     let [path] = paths.as_slice() else {
         unreachable!("one recording, got {paths:?}");
@@ -317,6 +321,7 @@ fn discarding_the_recording_closes_the_window(cx: &mut gpui::TestAppContext) {
         });
     });
     assert_eq!(memory.attachment_paths(), Vec::<String>::new());
+    assert_eq!(memory.forgotten_recordings.lock().expect("lock").len(), 1);
 }
 
 #[gpui::test]
@@ -352,4 +357,79 @@ fn cancelling_the_discard_dialog_keeps_the_recording(cx: &mut gpui::TestAppConte
     });
     cx.run_until_parked();
     recording(&memory);
+}
+
+/// Leaves a recording for `note` in the vault `root`, as a crash does.
+fn lose_recording(memory: &MemoryBackend, root: &str, note: &str) {
+    let owner = RecordingOwner {
+        root: PathBuf::from(root),
+        note: NoteId::new(note).expect("id"),
+        folder: None,
+    };
+    let recording = AudioRecording {
+        path: PathBuf::from("/data/recording.wav"),
+        bytes: b"RIFF".to_vec(),
+    };
+    let mut lost = memory.lost_recordings.lock().expect("lock");
+    lost.push((owner, recording));
+}
+
+#[gpui::test]
+fn a_recording_that_was_cut_off_is_saved_to_its_note(cx: &mut gpui::TestAppContext) {
+    // In the open vault, and in one that is not open.
+    for root in ["/mock-vault", "/other-vault"] {
+        let note = "---\ntitle: A\n---\n# A\n";
+        let (memory, view) = workspace(cx, &[("a.md", note)], VaultSettings::default());
+        lose_recording(&memory, root, "a.md");
+        view.update(cx, |view, cx| view.recover_recordings(cx));
+        cx.run_until_parked();
+        let path = recording(&memory);
+        let saved = memory.note("a.md").expect("note");
+        assert!(saved.starts_with(note), "{saved}");
+        assert!(saved[note.len()..].contains(&path), "{saved}");
+        view.read_with(cx, |view, _| {
+            assert!(view.status.starts_with("Recovered"), "{}", view.status);
+            assert!(view.status.contains(&path), "{}", view.status);
+        });
+    }
+}
+
+#[gpui::test]
+fn a_recording_that_was_cut_off_survives_the_loss_of_its_note(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace(cx, &[("a.md", "# A\n")], VaultSettings::default());
+    lose_recording(&memory, "/mock-vault", "gone.md");
+    view.update(cx, |view, cx| view.recover_recordings(cx));
+    cx.run_until_parked();
+    recording(&memory);
+    assert_eq!(memory.note("a.md").as_deref(), Some("# A\n"));
+}
+
+#[gpui::test]
+fn a_recovered_recording_that_cannot_be_saved_stays_on_disk(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace(cx, &[("a.md", "# A\n")], VaultSettings::default());
+    memory
+        .failing_attachments
+        .store(usize::MAX, Ordering::Relaxed);
+    lose_recording(&memory, "/mock-vault", "a.md");
+    view.update(cx, |view, cx| view.recover_recordings(cx));
+    cx.run_until_parked();
+    assert!(memory.forgotten_recordings.lock().expect("lock").is_empty());
+    view.update(cx, |view, cx| {
+        assert!(
+            view.status.contains("/data/recording.wav"),
+            "{}",
+            view.status
+        );
+        assert!(view.request_close_window(cx), "closing is not held up");
+    });
+}
+
+#[gpui::test]
+fn stopping_picks_up_what_a_recorder_that_ended_left(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace(cx, &[("a.md", "# A\n")], VaultSettings::default());
+    lose_recording(&memory, "/mock-vault", "a.md");
+    view.update(cx, WorkspaceView::stop_audio_recording);
+    cx.run_until_parked();
+    let path = recording(&memory);
+    assert!(memory.note("a.md").expect("note").contains(&path));
 }
