@@ -15,6 +15,9 @@ pub(crate) use painit_core::{has_markdown_extension, is_hidden_vault_path};
 /// The largest note an embed inlines.
 pub(crate) const MAX_EMBED_BYTES: u64 = 4 * 1024 * 1024;
 
+/// Largest `.painit` JSON configuration document a view reads directly.
+pub(crate) const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+
 /// Turns a name written in vault content into a path below `root`.
 ///
 /// Returns `None` for an absolute path elsewhere, for `..`, and for a symlink
@@ -75,6 +78,36 @@ pub(crate) fn read_text(root: &Path, name: &Path, max_bytes: u64) -> Option<Stri
     std::fs::read_to_string(path).ok()
 }
 
+/// Reads a non-symlink regular vault file as text within `max_bytes`.
+///
+/// Unlike [`read_text`], this refuses symlinked files even when their target
+/// stays inside the vault. Use it for `.painit` configuration documents.
+pub(crate) fn read_regular_text(root: &Path, name: &Path, max_bytes: u64) -> Option<String> {
+    let path = resolve(root, name)?;
+    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > max_bytes {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+/// Returns whether a scan entry is a real directory, rejecting symlinked
+/// directories but allowing symlinked files that resolve inside the vault.
+///
+/// Returns `None` for symlinks that escape the vault or do not resolve, and for
+/// symlinked directories. Shared by Bases and PDF bare-name embed lookup.
+pub(crate) fn scan_entry_is_dir(
+    root: &Path,
+    path: &Path,
+    file_type: std::fs::FileType,
+) -> Option<bool> {
+    if !file_type.is_symlink() {
+        return Some(file_type.is_dir());
+    }
+    let resolved = resolve(root, path)?;
+    (!resolved.is_dir()).then_some(false)
+}
+
 /// The open vault as a view sees it: where it is, and how to save into it.
 #[derive(Clone)]
 pub struct VaultFiles {
@@ -126,7 +159,7 @@ impl VaultFiles {
 mod tests {
     use std::path::Path;
 
-    use super::{read_text, resolve};
+    use super::{read_regular_text, read_text, resolve, scan_entry_is_dir};
 
     #[test]
     fn names_from_a_vault_stay_inside_it() {
@@ -164,5 +197,61 @@ mod tests {
                 .unwrap();
             assert_eq!(resolve(&root, Path::new("dangling.md")), None);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn regular_text_and_scan_dir_helpers_reject_symlinks_and_cycles() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("vault");
+        std::fs::create_dir_all(root.join("real-dir")).unwrap();
+        std::fs::write(root.join("real-dir/file.txt"), "ok").unwrap();
+        std::os::unix::fs::symlink(root.join("real-dir"), root.join("linked-dir")).unwrap();
+        std::os::unix::fs::symlink(root.join("real-dir/file.txt"), root.join("linked-file.txt"))
+            .unwrap();
+
+        // In-vault symlinked file resolves for embeds, not for config JSON.
+        assert_eq!(
+            read_text(&root, Path::new("linked-file.txt"), 10).as_deref(),
+            Some("ok")
+        );
+        assert_eq!(
+            read_regular_text(&root, Path::new("linked-file.txt"), 10),
+            None
+        );
+        assert_eq!(
+            read_regular_text(&root, Path::new("real-dir/file.txt"), 10).as_deref(),
+            Some("ok")
+        );
+        assert_eq!(
+            read_regular_text(&root, Path::new("real-dir/file.txt"), 1),
+            None
+        );
+
+        let kind = |name: &str| {
+            std::fs::read_dir(&root)
+                .unwrap()
+                .map(|entry| entry.unwrap())
+                .find(|entry| entry.file_name().to_string_lossy() == name)
+                .unwrap()
+                .file_type()
+                .unwrap()
+        };
+        assert_eq!(
+            scan_entry_is_dir(&root, &root.join("real-dir"), kind("real-dir")),
+            Some(true)
+        );
+        assert_eq!(
+            scan_entry_is_dir(&root, &root.join("linked-dir"), kind("linked-dir")),
+            None
+        );
+        assert_eq!(
+            scan_entry_is_dir(
+                &root,
+                &root.join("linked-file.txt"),
+                kind("linked-file.txt")
+            ),
+            Some(false)
+        );
     }
 }

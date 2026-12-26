@@ -4,7 +4,6 @@
 //! document format is [`painit_core::canvas::options::CanvasConfig`]. Writes
 //! merge into the file on disk, so unknown keys and unchanged bytes survive.
 
-use std::fs;
 use std::path::PathBuf;
 
 use painit_core::canvas::options::CanvasConfig;
@@ -46,10 +45,13 @@ impl CanvasStore {
     /// document.
     #[must_use]
     pub(super) fn load(&self) -> CanvasConfig {
-        fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| parse_config::<CanvasConfig>(&text).ok())
-            .unwrap_or_default()
+        crate::vault_files::read_regular_text(
+            self.files.root(),
+            &self.path,
+            crate::vault_files::MAX_CONFIG_BYTES,
+        )
+        .and_then(|text| parse_config::<CanvasConfig>(&text).ok())
+        .unwrap_or_default()
     }
 
     /// Writes `config`, creating `.painit/` and merging into an existing file.
@@ -59,7 +61,11 @@ impl CanvasStore {
     /// Returns a diagnostic when an existing file is not valid JSON or the
     /// directory or file cannot be written.
     pub(super) fn save(&self, config: &CanvasConfig) -> Result<(), String> {
-        let existing = fs::read_to_string(&self.path).ok();
+        let existing = crate::vault_files::read_regular_text(
+            self.files.root(),
+            &self.path,
+            crate::vault_files::MAX_CONFIG_BYTES,
+        );
         let rendered = match existing.as_deref() {
             Some(text) => write_config(Some(text), config).map_err(|error| error.to_string())?,
             None => render_config(config).map_err(|error| error.to_string())?,
@@ -115,5 +121,23 @@ mod tests {
         assert_eq!(Options::from_config(&loaded).wheel, WheelBehavior::Zoom);
         assert!(loaded.extra.contains_key("customKey"));
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_canvas_config_is_not_read() {
+        let directory = tempfile::tempdir().expect("vault");
+        let files = crate::session::test_support::files_in(directory.path());
+        std::fs::create_dir_all(directory.path().join(".painit")).expect("config dir");
+        let target = directory.path().join(".painit/real.json");
+        std::fs::write(&target, r#"{"snapToGrid":true}"#).expect("target config");
+        let store = CanvasStore::for_vault(&files);
+        std::os::unix::fs::symlink(&target, store.path()).expect("canvas.json symlink");
+
+        assert_eq!(store.load(), CanvasConfig::default());
+        assert_eq!(
+            std::fs::read_to_string(&target).expect("target unchanged"),
+            r#"{"snapToGrid":true}"#
+        );
     }
 }

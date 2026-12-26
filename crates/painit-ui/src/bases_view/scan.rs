@@ -98,8 +98,7 @@ fn image_path(row: &Row, root: &Path) -> Option<PathBuf> {
 /// unreadable.
 fn load_types(root: &Path) -> TypesConfig {
     let file = Path::new(DEFAULT_CONFIG_DIR).join(TYPES_FILE);
-    crate::vault_files::resolve(root, &file)
-        .and_then(|path| std::fs::read_to_string(path).ok())
+    crate::vault_files::read_regular_text(root, &file, crate::vault_files::MAX_CONFIG_BYTES)
         .and_then(|text| parse_config(&text).ok())
         .unwrap_or_default()
 }
@@ -176,7 +175,7 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        let Some(is_dir) = scan_entry_is_dir(root, &path, file_type) else {
+        let Some(is_dir) = crate::vault_files::scan_entry_is_dir(root, &path, file_type) else {
             continue;
         };
         if is_dir {
@@ -185,16 +184,6 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
-}
-
-/// Returns whether a scan entry is a real directory, rejecting symlinked
-/// directories but allowing symlinked files that resolve inside the vault.
-fn scan_entry_is_dir(root: &Path, path: &Path, file_type: std::fs::FileType) -> Option<bool> {
-    if !file_type.is_symlink() {
-        return Some(file_type.is_dir());
-    }
-    let resolved = crate::vault_files::resolve(root, path)?;
-    (!resolved.is_dir()).then_some(false)
 }
 
 /// Lists every `.base` file under `root`, as sorted vault-relative paths.
@@ -226,7 +215,7 @@ fn walk_bases(root: &Path, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        let Some(is_dir) = scan_entry_is_dir(root, &path, file_type) else {
+        let Some(is_dir) = crate::vault_files::scan_entry_is_dir(root, &path, file_type) else {
             continue;
         };
         if is_dir {

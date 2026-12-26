@@ -3049,10 +3049,13 @@ fn resolve_in_vault(root: &Path, name: &str) -> Option<PathBuf> {
             if file_name.starts_with('.') {
                 continue;
             }
-            if path.is_symlink() && crate::vault_files::resolve(root, &path).is_none() {
+            let Ok(file_type) = entry.file_type() else {
                 continue;
-            }
-            if path.is_dir() {
+            };
+            let Some(is_dir) = crate::vault_files::scan_entry_is_dir(root, &path, file_type) else {
+                continue;
+            };
+            if is_dir {
                 stack.push(path);
             } else if file_name.eq_ignore_ascii_case(&wanted) {
                 return Some(path);
@@ -3601,6 +3604,22 @@ mod tests {
             Some(root.join("papers/report.pdf"))
         );
         assert_eq!(resolve_in_vault(&root, "missing.pdf"), None);
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                root.join("papers/report.pdf"),
+                root.join("linked-report.pdf"),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(root.join("papers"), root.join("linked-papers")).unwrap();
+            assert_eq!(
+                resolve_in_vault(&root, "linked-report.pdf"),
+                Some(root.join("linked-report.pdf")),
+                "in-vault symlinked PDF files still resolve"
+            );
+        }
+
         let _ = std::fs::remove_dir_all(&root);
     }
 

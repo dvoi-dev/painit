@@ -5,7 +5,6 @@
 //! [`painit_core::graph::GraphConfig`]. Writes merge into the file on disk, so
 //! unknown keys and unchanged bytes survive.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use painit_core::graph::{GRAPH_FILE, GraphConfig, parse_graph_config};
@@ -40,10 +39,13 @@ impl GraphStore {
     /// document.
     #[must_use]
     pub fn load(&self) -> GraphConfig {
-        fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| parse_graph_config(&text).ok())
-            .unwrap_or_default()
+        crate::vault_files::read_regular_text(
+            self.files.root(),
+            &self.path,
+            crate::vault_files::MAX_CONFIG_BYTES,
+        )
+        .and_then(|text| parse_graph_config(&text).ok())
+        .unwrap_or_default()
     }
 
     /// Writes `config`, creating `.painit/` and merging into an existing file.
@@ -52,7 +54,11 @@ impl GraphStore {
     ///
     /// Returns a diagnostic when the directory or file cannot be written.
     pub fn save(&self, config: &GraphConfig) -> Result<(), String> {
-        let existing = fs::read_to_string(&self.path).ok();
+        let existing = crate::vault_files::read_regular_text(
+            self.files.root(),
+            &self.path,
+            crate::vault_files::MAX_CONFIG_BYTES,
+        );
         let rendered = match existing.as_deref() {
             Some(text) => write_config(Some(text), config).map_err(|error| error.to_string())?,
             None => render_config(&config.full_document()).map_err(|error| error.to_string())?,
@@ -91,5 +97,23 @@ mod tests {
         assert!(contents.contains("\"collapse-filter\": true"));
         assert_eq!(store.load(), config);
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_graph_config_is_not_read_or_merged() {
+        let directory = tempfile::tempdir().expect("vault");
+        let files = crate::session::test_support::files_in(directory.path());
+        std::fs::create_dir_all(directory.path().join(".painit")).expect("config dir");
+        let target = directory.path().join(".painit/real.json");
+        std::fs::write(&target, r#"{"showTags":true}"#).expect("target config");
+        let store = GraphStore::for_vault(&files);
+        std::os::unix::fs::symlink(&target, store.path()).expect("graph.json symlink");
+
+        assert_eq!(store.load(), painit_core::graph::GraphConfig::default());
+        assert_eq!(
+            std::fs::read_to_string(&target).expect("target unchanged"),
+            r#"{"showTags":true}"#
+        );
     }
 }
