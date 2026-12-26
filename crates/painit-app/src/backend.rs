@@ -74,6 +74,9 @@ pub(crate) struct DesktopBackend {
     data_dir: Option<PathBuf>,
     index_cache: Option<IndexCacheStore>,
     runtime: Mutex<PluginRuntime>,
+    /// Serializes plugin discovery, toggling, and installation so an older
+    /// discovery cannot commit state over a newer user action.
+    plugin_mutations: Mutex<()>,
     vaults: Mutex<BTreeMap<PathBuf, FsVault>>,
     audio: painit_platform::AudioHost,
 }
@@ -248,6 +251,7 @@ impl DesktopBackend {
             data_dir: None,
             index_cache: None,
             runtime: Mutex::new(PluginRuntime::default()),
+            plugin_mutations: Mutex::new(()),
             vaults: Mutex::new(BTreeMap::new()),
             audio: painit_platform::AudioHost::new(std::env::temp_dir().join("painit-recordings")),
         }
@@ -328,6 +332,13 @@ impl DesktopBackend {
 
     fn runtime(&self) -> MutexGuard<'_, PluginRuntime> {
         match self.runtime.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn plugin_mutation(&self) -> MutexGuard<'_, ()> {
+        match self.plugin_mutations.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         }
@@ -559,6 +570,301 @@ impl DesktopBackend {
             }
         }
         (waiting, restored_wasm, failures)
+    }
+
+    fn discover_plugins_unlocked(
+        &self,
+        vault_root: Option<&Path>,
+        roots: &[PathBuf],
+    ) -> PluginCatalog {
+        let report = self.plugin_host.discover(roots);
+        let mut descriptors = BTreeMap::new();
+        for descriptor in report.plugins() {
+            descriptors.insert(descriptor.id().clone(), descriptor.clone());
+        }
+
+        let mut extra_diagnostics = Vec::new();
+        let persisted: Option<BTreeSet<PluginId>> =
+            vault_root.and_then(|root| match painit_platform::load_community_plugins(root) {
+                Ok(Some(ids)) => Some(ids.into_iter().collect()),
+                Ok(None) => None,
+                Err(error) => {
+                    extra_diagnostics.push(format!("community-plugins.json: {error}"));
+                    None
+                }
+            });
+
+        // A plugin with the same id can come from another vault or another
+        // version. Its loaded code must not outlive its descriptor.
+        let loaded_wasm_digests = self.reconcile_plugin_instances(&descriptors, vault_root);
+        let mut failures = self.drop_replaced_wasm(&descriptors, loaded_wasm_digests);
+        let (loaded, declarative_failures) = self.load_changed_declarative(&descriptors);
+        failures.extend(declarative_failures);
+        let (waiting, restored_wasm, wasm_failures) = self.restore_wasm_plugins(
+            vault_root,
+            &descriptors,
+            persisted.as_ref(),
+            &mut extra_diagnostics,
+        );
+        failures.extend(wasm_failures);
+
+        let mut runtime = self.runtime();
+        runtime
+            .descriptors
+            .retain(|id, _| descriptors.contains_key(id));
+        runtime.wasm.retain(|id, _| descriptors.contains_key(id));
+        runtime
+            .wasm_roots
+            .retain(|id, _| descriptors.contains_key(id));
+        runtime
+            .wasm_digests
+            .retain(|id, _| descriptors.contains_key(id));
+        runtime
+            .declarative
+            .retain(|id, _| descriptors.contains_key(id));
+        runtime
+            .declarative_digests
+            .retain(|id, _| descriptors.contains_key(id));
+        runtime
+            .diagnostics
+            .retain(|id, _| descriptors.contains_key(id));
+
+        for (id, extension, digest) in loaded {
+            runtime.declarative.insert(id.clone(), extension);
+            runtime.declarative_digests.insert(id.clone(), digest);
+            runtime.diagnostics.remove(&id);
+        }
+        for (id, plugin, digest) in restored_wasm {
+            runtime
+                .wasm_roots
+                .insert(id.clone(), vault_root.map(Path::to_path_buf));
+            runtime.wasm_digests.insert(id.clone(), digest);
+            runtime
+                .wasm
+                .insert(id.clone(), Arc::new(Mutex::new(plugin)));
+            runtime.diagnostics.remove(&id);
+        }
+        for (id, message) in failures {
+            let diagnostics = runtime.diagnostics.entry(id).or_default();
+            // Rediscovery retries a broken plugin every time; keep one copy
+            // of each error instead of growing the list forever.
+            if !diagnostics.contains(&message) {
+                diagnostics.push(message);
+            }
+        }
+
+        // The persisted array is authoritative when it exists; without it,
+        // declarative packs other than keymaps keep their opt-out default.
+        runtime.enabled = persisted.map_or_else(
+            || {
+                descriptors
+                    .values()
+                    .filter(|descriptor| {
+                        descriptor.tier() == HostTier::Declarative
+                            && descriptor.declarative_kind() != Some(DeclarativeKind::Keymap)
+                            && runtime.declarative.contains_key(descriptor.id())
+                    })
+                    .map(|descriptor| descriptor.id().clone())
+                    .collect()
+            },
+            |enabled| {
+                enabled
+                    .into_iter()
+                    .filter(|id| {
+                        descriptors
+                            .get(id)
+                            .is_some_and(|descriptor| match descriptor.tier() {
+                                HostTier::Declarative => runtime.declarative.contains_key(id),
+                                HostTier::Wasm => runtime.wasm.contains_key(id),
+                            })
+                    })
+                    .collect()
+            },
+        );
+        runtime.descriptors = descriptors.clone();
+
+        let mut plugins = Vec::new();
+        for (id, descriptor) in &descriptors {
+            let manifest = descriptor.manifest();
+            let enabled = runtime.enabled.contains(id);
+            let evaluator = runtime.declarative.get(id);
+            let wasm = runtime.wasm.get(id);
+            let commands = wasm.map_or_else(Vec::new, |handle| {
+                handle.lock().map_or_else(
+                    |_| Vec::new(),
+                    |plugin| {
+                        plugin
+                            .commands()
+                            .map(|command| PluginCommand {
+                                id: command.id.clone(),
+                                title: command.title.clone(),
+                            })
+                            .collect()
+                    },
+                )
+            });
+            let details = evaluator.map_or_else(Vec::new, declarative_details);
+            let mut diagnostics = runtime.diagnostics.get(id).cloned().unwrap_or_default();
+            if let Some(handle) = wasm
+                && let Ok(plugin) = handle.lock()
+            {
+                diagnostics.extend(plugin.diagnostics().iter().cloned());
+                for log in plugin.logs() {
+                    diagnostics.push(format!("{:?}: {}", log.level, log.message));
+                }
+            }
+            plugins.push(PluginSummary {
+                id: id.clone(),
+                name: manifest.name.clone(),
+                version: manifest.version.clone(),
+                tier: match descriptor.tier() {
+                    HostTier::Declarative => PluginTier::Declarative,
+                    HostTier::Wasm => PluginTier::Wasm,
+                },
+                kind: descriptor
+                    .declarative_kind()
+                    .map(|kind| kind.as_str().to_owned())
+                    .or_else(|| {
+                        descriptor
+                            .entry_point()
+                            .and_then(|entry| entry.file_name())
+                            .and_then(|name| name.to_str())
+                            .map(ToOwned::to_owned)
+                    }),
+                description: manifest.description.clone(),
+                capabilities: manifest.capabilities.clone(),
+                enabled,
+                needs_permission: waiting.contains(id),
+                commands,
+                details,
+                diagnostics,
+            });
+        }
+        plugins.sort_by(|left, right| left.id.cmp(&right.id));
+        let mut diagnostics: Vec<String> = report
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| format!("{}: {}", diagnostic.path.display(), diagnostic.message))
+            .collect();
+        diagnostics.extend(extra_diagnostics);
+        PluginCatalog {
+            plugins,
+            diagnostics,
+        }
+    }
+
+    fn set_plugin_enabled_unlocked(
+        &self,
+        vault_root: Option<&Path>,
+        id: &PluginId,
+        toggle: PluginToggle,
+    ) -> Result<(), BackendError> {
+        let descriptor = {
+            let runtime = self.runtime();
+            runtime
+                .descriptors
+                .get(id)
+                .cloned()
+                .ok_or_else(|| BackendError::Plugin {
+                    plugin: id.clone(),
+                    message: format!("plugin `{id}` was not discovered"),
+                })?
+        };
+        match toggle {
+            PluginToggle::Disable => {
+                let mut runtime = self.runtime();
+                runtime.enabled.remove(id);
+                remove_loaded_plugin(&mut runtime, id);
+            }
+            PluginToggle::Enable => match descriptor.tier() {
+                HostTier::Declarative => {
+                    let current_digest =
+                        descriptor
+                            .entry_digest()
+                            .map_err(|error| BackendError::Plugin {
+                                plugin: id.clone(),
+                                message: error.to_string(),
+                            })?;
+                    let needs_load = {
+                        let runtime = self.runtime();
+                        !runtime.declarative.contains_key(id)
+                            || runtime.declarative_digests.get(id) != Some(&current_digest)
+                    };
+                    if needs_load {
+                        let (extension, digest) = self
+                            .plugin_host
+                            .load_declarative_with_digest(&descriptor)
+                            .map_err(|error| BackendError::Plugin {
+                                plugin: id.clone(),
+                                message: error.to_string(),
+                            })?;
+                        let mut runtime = self.runtime();
+                        runtime.declarative.insert(id.clone(), extension);
+                        runtime.declarative_digests.insert(id.clone(), digest);
+                        runtime.diagnostics.remove(id);
+                    }
+                    let mut runtime = self.runtime();
+                    runtime.enabled.insert(id.clone());
+                    runtime.diagnostics.remove(id);
+                }
+                HostTier::Wasm => {
+                    let needs_load = {
+                        let runtime = self.runtime();
+                        !runtime.wasm.contains_key(id)
+                    };
+                    if needs_load {
+                        // Explicit user enable is the consent step: grant exactly the
+                        // capabilities of the manifest the user saw, for exactly
+                        // the files that are started here.
+                        let plugin_error = |message: String| BackendError::Plugin {
+                            plugin: id.clone(),
+                            message,
+                        };
+                        let package = WasmPackage::read(&descriptor)
+                            .map_err(|error| plugin_error(error.to_string()))?;
+                        let permission = permission_for(&descriptor, &package);
+                        let digest = permission.digest;
+                        let plugin = self
+                            .start_wasm(&package, &permission, vault_root)
+                            .map_err(|error| plugin_error(error.to_string()))?;
+                        if let Some(data_dir) = self.data_dir.as_deref() {
+                            painit_platform::save_plugin_permission(data_dir, permission)
+                                .map_err(platform_error)?;
+                        }
+                        let mut runtime = self.runtime();
+                        runtime
+                            .wasm_roots
+                            .insert(id.clone(), vault_root.map(Path::to_path_buf));
+                        runtime.wasm_digests.insert(id.clone(), digest);
+                        runtime
+                            .wasm
+                            .insert(id.clone(), Arc::new(Mutex::new(plugin)));
+                        runtime.diagnostics.remove(id);
+                    }
+                    let mut runtime = self.runtime();
+                    runtime.enabled.insert(id.clone());
+                    runtime.diagnostics.remove(id);
+                }
+            },
+        }
+        if let Some(root) = vault_root {
+            // The file can also name plugins that are not installed here or
+            // failed to load. Those stay as they are.
+            let persisted =
+                painit_platform::load_community_plugins(root).map_err(platform_error)?;
+            let enabled: Vec<PluginId> = persisted.map_or_else(
+                || self.runtime().enabled.iter().cloned().collect(),
+                |mut ids| {
+                    ids.retain(|existing| existing != id);
+                    if matches!(toggle, PluginToggle::Enable) {
+                        ids.push(id.clone());
+                    }
+                    ids
+                },
+            );
+            painit_platform::write_community_plugins(root, &enabled).map_err(platform_error)?;
+        }
+        Ok(())
     }
 
     fn initialize_vault(root: &Path) -> Result<(), BackendError> {
@@ -1032,188 +1338,24 @@ impl UiBackend for DesktopBackend {
 
     fn plugin_roots(&self, vault_root: Option<&Path>) -> Vec<PathBuf> {
         let mut roots = Vec::new();
-        if let Some(root) = vault_root {
-            roots.push(root.join(".painit").join("plugins"));
+        if let Some(root) = vault_root
+            && let Ok(layout) = VaultLayout::new(root)
+        {
+            let plugins = layout.plugins_dir();
+            if layout.ensure_inside(&plugins).is_ok()
+                && !std::fs::symlink_metadata(&plugins)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
+            {
+                roots.push(plugins);
+            }
         }
         roots.push(self.global_plugin_root.clone());
         roots
     }
 
     fn discover_plugins(&self, vault_root: Option<&Path>, roots: &[PathBuf]) -> PluginCatalog {
-        let report = self.plugin_host.discover(roots);
-        let mut descriptors = BTreeMap::new();
-        for descriptor in report.plugins() {
-            descriptors.insert(descriptor.id().clone(), descriptor.clone());
-        }
-
-        let mut extra_diagnostics = Vec::new();
-        let persisted: Option<BTreeSet<PluginId>> =
-            vault_root.and_then(|root| match painit_platform::load_community_plugins(root) {
-                Ok(Some(ids)) => Some(ids.into_iter().collect()),
-                Ok(None) => None,
-                Err(error) => {
-                    extra_diagnostics.push(format!("community-plugins.json: {error}"));
-                    None
-                }
-            });
-
-        // A plugin with the same id can come from another vault or another
-        // version. Its loaded code must not outlive its descriptor.
-        let loaded_wasm_digests = self.reconcile_plugin_instances(&descriptors, vault_root);
-        let mut failures = self.drop_replaced_wasm(&descriptors, loaded_wasm_digests);
-        let (loaded, declarative_failures) = self.load_changed_declarative(&descriptors);
-        failures.extend(declarative_failures);
-        let (waiting, restored_wasm, wasm_failures) = self.restore_wasm_plugins(
-            vault_root,
-            &descriptors,
-            persisted.as_ref(),
-            &mut extra_diagnostics,
-        );
-        failures.extend(wasm_failures);
-
-        let mut runtime = self.runtime();
-        runtime
-            .descriptors
-            .retain(|id, _| descriptors.contains_key(id));
-        runtime.wasm.retain(|id, _| descriptors.contains_key(id));
-        runtime
-            .wasm_roots
-            .retain(|id, _| descriptors.contains_key(id));
-        runtime
-            .wasm_digests
-            .retain(|id, _| descriptors.contains_key(id));
-        runtime
-            .declarative
-            .retain(|id, _| descriptors.contains_key(id));
-        runtime
-            .declarative_digests
-            .retain(|id, _| descriptors.contains_key(id));
-        runtime
-            .diagnostics
-            .retain(|id, _| descriptors.contains_key(id));
-
-        for (id, extension, digest) in loaded {
-            runtime.declarative.insert(id.clone(), extension);
-            runtime.declarative_digests.insert(id.clone(), digest);
-            runtime.diagnostics.remove(&id);
-        }
-        for (id, plugin, digest) in restored_wasm {
-            runtime
-                .wasm_roots
-                .insert(id.clone(), vault_root.map(Path::to_path_buf));
-            runtime.wasm_digests.insert(id.clone(), digest);
-            runtime
-                .wasm
-                .insert(id.clone(), Arc::new(Mutex::new(plugin)));
-            runtime.diagnostics.remove(&id);
-        }
-        for (id, message) in failures {
-            let diagnostics = runtime.diagnostics.entry(id).or_default();
-            // Rediscovery retries a broken plugin every time; keep one copy
-            // of each error instead of growing the list forever.
-            if !diagnostics.contains(&message) {
-                diagnostics.push(message);
-            }
-        }
-
-        // The persisted array is authoritative when it exists; without it,
-        // declarative packs other than keymaps keep their opt-out default.
-        runtime.enabled = persisted.map_or_else(
-            || {
-                descriptors
-                    .values()
-                    .filter(|descriptor| {
-                        descriptor.tier() == HostTier::Declarative
-                            && descriptor.declarative_kind() != Some(DeclarativeKind::Keymap)
-                            && runtime.declarative.contains_key(descriptor.id())
-                    })
-                    .map(|descriptor| descriptor.id().clone())
-                    .collect()
-            },
-            |enabled| {
-                enabled
-                    .into_iter()
-                    .filter(|id| {
-                        descriptors
-                            .get(id)
-                            .is_some_and(|descriptor| match descriptor.tier() {
-                                HostTier::Declarative => runtime.declarative.contains_key(id),
-                                HostTier::Wasm => runtime.wasm.contains_key(id),
-                            })
-                    })
-                    .collect()
-            },
-        );
-        runtime.descriptors = descriptors.clone();
-
-        let mut plugins = Vec::new();
-        for (id, descriptor) in &descriptors {
-            let manifest = descriptor.manifest();
-            let enabled = runtime.enabled.contains(id);
-            let evaluator = runtime.declarative.get(id);
-            let wasm = runtime.wasm.get(id);
-            let commands = wasm.map_or_else(Vec::new, |handle| {
-                handle.lock().map_or_else(
-                    |_| Vec::new(),
-                    |plugin| {
-                        plugin
-                            .commands()
-                            .map(|command| PluginCommand {
-                                id: command.id.clone(),
-                                title: command.title.clone(),
-                            })
-                            .collect()
-                    },
-                )
-            });
-            let details = evaluator.map_or_else(Vec::new, declarative_details);
-            let mut diagnostics = runtime.diagnostics.get(id).cloned().unwrap_or_default();
-            if let Some(handle) = wasm
-                && let Ok(plugin) = handle.lock()
-            {
-                diagnostics.extend(plugin.diagnostics().iter().cloned());
-                for log in plugin.logs() {
-                    diagnostics.push(format!("{:?}: {}", log.level, log.message));
-                }
-            }
-            plugins.push(PluginSummary {
-                id: id.clone(),
-                name: manifest.name.clone(),
-                version: manifest.version.clone(),
-                tier: match descriptor.tier() {
-                    HostTier::Declarative => PluginTier::Declarative,
-                    HostTier::Wasm => PluginTier::Wasm,
-                },
-                kind: descriptor
-                    .declarative_kind()
-                    .map(|kind| kind.as_str().to_owned())
-                    .or_else(|| {
-                        descriptor
-                            .entry_point()
-                            .and_then(|entry| entry.file_name())
-                            .and_then(|name| name.to_str())
-                            .map(ToOwned::to_owned)
-                    }),
-                description: manifest.description.clone(),
-                capabilities: manifest.capabilities.clone(),
-                enabled,
-                needs_permission: waiting.contains(id),
-                commands,
-                details,
-                diagnostics,
-            });
-        }
-        plugins.sort_by(|left, right| left.id.cmp(&right.id));
-        let mut diagnostics: Vec<String> = report
-            .diagnostics()
-            .iter()
-            .map(|diagnostic| format!("{}: {}", diagnostic.path.display(), diagnostic.message))
-            .collect();
-        diagnostics.extend(extra_diagnostics);
-        PluginCatalog {
-            plugins,
-            diagnostics,
-        }
+        let _guard = self.plugin_mutation();
+        self.discover_plugins_unlocked(vault_root, roots)
     }
 
     fn obsidian_plugin_manifests(&self, vault_root: Option<&Path>) -> Vec<ObsidianPluginManifest> {
@@ -1242,112 +1384,20 @@ impl UiBackend for DesktopBackend {
         id: &PluginId,
         toggle: PluginToggle,
     ) -> Result<(), BackendError> {
-        let descriptor = {
-            let runtime = self.runtime();
-            runtime
-                .descriptors
-                .get(id)
-                .cloned()
-                .ok_or_else(|| BackendError::Plugin {
-                    plugin: id.clone(),
-                    message: format!("plugin `{id}` was not discovered"),
-                })?
-        };
-        match toggle {
-            PluginToggle::Disable => {
-                let mut runtime = self.runtime();
-                runtime.enabled.remove(id);
-                remove_loaded_plugin(&mut runtime, id);
-            }
-            PluginToggle::Enable => match descriptor.tier() {
-                HostTier::Declarative => {
-                    let current_digest =
-                        descriptor
-                            .entry_digest()
-                            .map_err(|error| BackendError::Plugin {
-                                plugin: id.clone(),
-                                message: error.to_string(),
-                            })?;
-                    let needs_load = {
-                        let runtime = self.runtime();
-                        !runtime.declarative.contains_key(id)
-                            || runtime.declarative_digests.get(id) != Some(&current_digest)
-                    };
-                    if needs_load {
-                        let (extension, digest) = self
-                            .plugin_host
-                            .load_declarative_with_digest(&descriptor)
-                            .map_err(|error| BackendError::Plugin {
-                                plugin: id.clone(),
-                                message: error.to_string(),
-                            })?;
-                        let mut runtime = self.runtime();
-                        runtime.declarative.insert(id.clone(), extension);
-                        runtime.declarative_digests.insert(id.clone(), digest);
-                        runtime.diagnostics.remove(id);
-                    }
-                    let mut runtime = self.runtime();
-                    runtime.enabled.insert(id.clone());
-                    runtime.diagnostics.remove(id);
-                }
-                HostTier::Wasm => {
-                    let needs_load = {
-                        let runtime = self.runtime();
-                        !runtime.wasm.contains_key(id)
-                    };
-                    if needs_load {
-                        // Explicit user enable is the consent step: grant exactly the
-                        // capabilities of the manifest the user saw, for exactly
-                        // the files that are started here.
-                        let plugin_error = |message: String| BackendError::Plugin {
-                            plugin: id.clone(),
-                            message,
-                        };
-                        let package = WasmPackage::read(&descriptor)
-                            .map_err(|error| plugin_error(error.to_string()))?;
-                        let permission = permission_for(&descriptor, &package);
-                        let digest = permission.digest;
-                        let plugin = self
-                            .start_wasm(&package, &permission, vault_root)
-                            .map_err(|error| plugin_error(error.to_string()))?;
-                        if let Some(data_dir) = self.data_dir.as_deref() {
-                            painit_platform::save_plugin_permission(data_dir, permission)
-                                .map_err(platform_error)?;
-                        }
-                        let mut runtime = self.runtime();
-                        runtime
-                            .wasm_roots
-                            .insert(id.clone(), vault_root.map(Path::to_path_buf));
-                        runtime.wasm_digests.insert(id.clone(), digest);
-                        runtime
-                            .wasm
-                            .insert(id.clone(), Arc::new(Mutex::new(plugin)));
-                        runtime.diagnostics.remove(id);
-                    }
-                    let mut runtime = self.runtime();
-                    runtime.enabled.insert(id.clone());
-                    runtime.diagnostics.remove(id);
-                }
-            },
-        }
-        if let Some(root) = vault_root {
-            // The file can also name plugins that are not installed here or
-            // failed to load. Those stay as they are.
-            let persisted =
-                painit_platform::load_community_plugins(root).map_err(platform_error)?;
-            let enabled: Vec<PluginId> = persisted.map_or_else(
-                || self.runtime().enabled.iter().cloned().collect(),
-                |mut ids| {
-                    ids.retain(|existing| existing != id);
-                    if matches!(toggle, PluginToggle::Enable) {
-                        ids.push(id.clone());
-                    }
-                    ids
-                },
-            );
-            painit_platform::write_community_plugins(root, &enabled).map_err(platform_error)?;
-        }
-        Ok(())
+        let _guard = self.plugin_mutation();
+        self.set_plugin_enabled_unlocked(vault_root, id, toggle)
+    }
+
+    fn toggle_plugin_and_discover(
+        &self,
+        vault_root: Option<&Path>,
+        id: &PluginId,
+        toggle: PluginToggle,
+        roots: &[PathBuf],
+    ) -> Result<PluginCatalog, BackendError> {
+        let _guard = self.plugin_mutation();
+        self.set_plugin_enabled_unlocked(vault_root, id, toggle)?;
+        Ok(self.discover_plugins_unlocked(vault_root, roots))
     }
 
     fn install_plugin(
@@ -1356,6 +1406,7 @@ impl UiBackend for DesktopBackend {
         source: &Path,
         expected: Option<&PluginId>,
     ) -> Result<PluginInstall, BackendError> {
+        let _guard = self.plugin_mutation();
         let root = vault_root.ok_or_else(|| BackendError::InvalidRequest {
             message: "Open a vault to install plugins".to_owned(),
         })?;
@@ -1853,10 +1904,17 @@ fn install_plugin_from_folder(
     }
 
     let layout = VaultLayout::new(root).map_err(platform_error)?;
-    let plugins_root = layout.metadata_dir().join("plugins");
+    let plugins_root = layout.plugins_dir();
     layout
         .ensure_inside(&plugins_root)
         .map_err(platform_error)?;
+    if std::fs::symlink_metadata(&plugins_root)
+        .is_ok_and(|metadata| metadata.file_type().is_symlink())
+    {
+        return Err(BackendError::InvalidRequest {
+            message: format!("Plugin directory `{}` is a symlink", plugins_root.display()),
+        });
+    }
     let destination = plugins_root.join(id.as_str());
     layout.ensure_inside(&destination).map_err(platform_error)?;
     if destination.exists() {
@@ -2066,7 +2124,6 @@ pub(crate) fn global_plugin_root(data_dir: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
     use std::fs;
     use std::path::Path;
 
@@ -2901,5 +2958,94 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plugin_discovery_ignores_a_symlinked_vault_plugin_directory() {
+        use std::os::unix::fs::symlink;
+
+        let workspace = TempDir::new().expect("workspace");
+        let root = workspace.path().join("vault");
+        fs::create_dir_all(root.join(".painit")).expect("metadata directory");
+        let outside = TempDir::new().expect("outside directory");
+        let plugin = outside.path().join("external");
+        fs::create_dir_all(&plugin).expect("external plugin");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins/theme");
+        fs::copy(fixture.join("plugin.toml"), plugin.join("plugin.toml")).expect("copy manifest");
+        fs::copy(fixture.join("theme.toml"), plugin.join("theme.toml")).expect("copy theme");
+        symlink(outside.path(), root.join(".painit/plugins")).expect("plugin directory symlink");
+
+        let backend = plugin_backend(workspace.path());
+        let roots = backend.plugin_roots(Some(&root));
+        let catalog = backend.discover_plugins(Some(&root), &roots);
+        assert!(
+            catalog.plugins.is_empty(),
+            "a symlinked vault plugin directory must not be discovered"
+        );
+    }
+
+    #[test]
+    fn plugin_mutation_entry_points_wait_for_the_mutation_lock() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let workspace = TempDir::new().expect("workspace");
+        let root = workspace.path().join("vault");
+        fs::create_dir_all(root.join(".painit")).expect("metadata directory");
+        let backend = Arc::new(plugin_backend(workspace.path()));
+        let roots = backend.plugin_roots(Some(&root));
+        let id = PluginId::new("com.example.missing").expect("plugin id");
+        let guard = backend.plugin_mutation();
+        let finished: Vec<Arc<AtomicBool>> =
+            (0..4).map(|_| Arc::new(AtomicBool::new(false))).collect();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let mut workers = Vec::new();
+        for (index, done) in finished.iter().enumerate() {
+            let backend = Arc::clone(&backend);
+            let root = root.clone();
+            let roots = roots.clone();
+            let id = id.clone();
+            let finished = Arc::clone(done);
+            let started_tx = started_tx.clone();
+            workers.push(std::thread::spawn(move || {
+                started_tx.send(()).expect("started signal");
+                match index {
+                    0 => {
+                        let _ = backend.discover_plugins(Some(&root), &roots);
+                    }
+                    1 => {
+                        let _ = backend.set_plugin_enabled(Some(&root), &id, PluginToggle::Disable);
+                    }
+                    2 => {
+                        let _ =
+                            backend.install_plugin(Some(&root), Path::new("/does/not/exist"), None);
+                    }
+                    _ => {
+                        let _ = backend.toggle_plugin_and_discover(
+                            Some(&root),
+                            &id,
+                            PluginToggle::Disable,
+                            &roots,
+                        );
+                    }
+                }
+                finished.store(true, Ordering::SeqCst);
+            }));
+        }
+        for _ in 0..4 {
+            started_rx.recv().expect("worker started");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(
+            finished.iter().all(|done| !done.load(Ordering::SeqCst)),
+            "plugin mutations must wait while the mutation lock is held"
+        );
+        drop(guard);
+        for worker in workers {
+            worker.join().expect("worker joined");
+        }
+        assert!(finished.iter().all(|done| done.load(Ordering::SeqCst)));
     }
 }
