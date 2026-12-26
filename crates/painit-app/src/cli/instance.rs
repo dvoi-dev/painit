@@ -123,7 +123,7 @@ pub fn socket_for_name(name: &str) -> Option<PathBuf> {
 #[must_use]
 pub fn most_recent_socket() -> Option<PathBuf> {
     let directory = socket_dir()?;
-    let mut sockets: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(directory)
+    let sockets: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(directory)
         .ok()?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
@@ -133,6 +133,12 @@ pub fn most_recent_socket() -> Option<PathBuf> {
             Some((modified, path))
         })
         .collect();
+    select_most_recent_live_socket(sockets)
+}
+
+/// Picks the most recently touched socket that accepts a connection, skipping
+/// stale socket files left behind by exited processes.
+fn select_most_recent_live_socket(mut sockets: Vec<(SystemTime, PathBuf)>) -> Option<PathBuf> {
     sockets.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
     sockets
         .into_iter()
@@ -723,6 +729,52 @@ mod tests {
             Some(socket.as_path())
         );
         let _ = std::fs::remove_file(socket);
+    }
+
+    #[test]
+    fn live_socket_selection_orders_and_skips_stale_sockets() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let live_path = directory.path().join("live.sock");
+        let stale_path = directory.path().join("stale.sock");
+        let _live_listener =
+            std::os::unix::net::UnixListener::bind(&live_path).expect("bind live socket");
+        {
+            let listener =
+                std::os::unix::net::UnixListener::bind(&stale_path).expect("bind stale socket");
+            drop(listener);
+        }
+        assert!(stale_path.exists(), "stale socket file remains");
+
+        let older = UNIX_EPOCH + Duration::from_secs(10);
+        let newer = UNIX_EPOCH + Duration::from_secs(20);
+
+        // Newer stale socket first in the input must still lose to the live one.
+        assert_eq!(
+            super::select_most_recent_live_socket(vec![
+                (newer, stale_path.clone()),
+                (older, live_path.clone()),
+            ]),
+            Some(live_path.clone())
+        );
+        assert_eq!(
+            super::select_most_recent_live_socket(vec![
+                (older, live_path.clone()),
+                (newer, stale_path.clone()),
+            ]),
+            Some(live_path.clone())
+        );
+        // A live-only list must be selected, never return None.
+        assert_eq!(
+            super::select_most_recent_live_socket(vec![(older, live_path.clone())]),
+            Some(live_path)
+        );
+        assert_eq!(
+            super::select_most_recent_live_socket(vec![(newer, stale_path)]),
+            None
+        );
+        assert_eq!(super::select_most_recent_live_socket(Vec::new()), None);
     }
 
     #[test]
