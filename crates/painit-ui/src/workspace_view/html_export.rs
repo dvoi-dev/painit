@@ -97,17 +97,15 @@ fn escape_into(out: &mut String, text: &str) {
     }
 }
 
-fn safe_href(url: &str) -> bool {
+fn has_safe_scheme(url: &str, allowed_prefixes: &[&str]) -> bool {
     let trimmed = url.trim();
     if trimmed.is_empty() {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("mailto:")
-        || lower.starts_with("obsidian://")
-        || lower.starts_with("painit://")
+    if allowed_prefixes
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
     {
         return true;
     }
@@ -115,17 +113,32 @@ fn safe_href(url: &str) -> bool {
     !before.contains(':')
 }
 
+fn safe_href(url: &str) -> bool {
+    has_safe_scheme(
+        url,
+        &["http://", "https://", "mailto:", "obsidian://", "painit://"],
+    )
+}
+
+/// Allows `http(s)`, vault-relative paths, and base64 raster data images.
+///
+/// Active or document data formats such as `data:text/html` and
+/// `data:image/svg+xml` are refused, as are `file:` and drive-letter prefixes
+/// (`C:` parses as a URL scheme).
 fn safe_image_src(url: &str) -> bool {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
+    const RASTER_DATA_PREFIXES: [&str; 4] = [
+        "data:image/png;base64,",
+        "data:image/jpeg;base64,",
+        "data:image/gif;base64,",
+        "data:image/webp;base64,",
+    ];
+    if has_safe_scheme(url, &["http://", "https://"]) {
         return true;
     }
-    let before = trimmed.split(['/', '?', '#']).next().unwrap_or_default();
-    !before.contains(':')
+    let lower = url.trim().to_ascii_lowercase();
+    RASTER_DATA_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
 }
 
 fn sanitize_class(text: &str) -> String {
@@ -713,5 +726,43 @@ mod tests {
         assert!(html.contains("data"));
         assert!(html.contains("<img src=\"https://example.com/image.png\" alt=\"remote\">"));
         assert!(html.contains("<img src=\"local.png\" alt=\"\">"));
+    }
+
+    #[test]
+    fn html_export_filters_raw_html_img_sources_and_escapes_attributes() {
+        // Inline raw <img> elements produce InlineSpan::Image, unlike standalone
+        // Markdown images above, which produce block embeds.
+        let source = concat!(
+            "Before <img src=\"javascript:alert(1)\" alt=\"bad scheme\"> middle ",
+            "<img src=\"data:text/html,boom\" alt=\"data html\"> ",
+            "<img src=\"data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=\" alt=\"svg\"> ",
+            "<img src=\"https://example.com/ok.png\" alt=\"ok\" ",
+            "title=\"x&quot; onerror=&quot;alert(1)\" onerror=\"alert(2)\"> after"
+        );
+        let html = export_note_html("Safe", source);
+
+        assert!(!html.contains("javascript:"), "{html}");
+        assert!(!html.contains("data:text"), "{html}");
+        assert!(!html.contains("data:image/svg"), "{html}");
+        assert!(!html.contains("onerror=\""), "{html}");
+        assert!(html.contains("<span class=\"missing-attachment\">bad scheme</span>"));
+        assert!(html.contains("<span class=\"missing-attachment\">data html</span>"));
+        assert!(html.contains("<span class=\"missing-attachment\">svg</span>"));
+        assert!(html.contains("<img src=\"https://example.com/ok.png\" alt=\"ok\""));
+    }
+
+    #[test]
+    fn html_export_allows_raster_data_images_and_refuses_drive_letters() {
+        let source = concat!(
+            "Inline <img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"pixel\"> text\n\n",
+            "![block pixel](data:image/webp;base64,UklGRg==)\n\n",
+            "Drive <img src=\"C:/Users/me/pic.png\" alt=\"drive\">"
+        );
+        let html = export_note_html("Data images", source);
+
+        assert!(html.contains("<img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"pixel\">"));
+        assert!(html.contains("<img src=\"data:image/webp;base64,UklGRg==\" alt=\"block pixel\">"));
+        assert!(!html.contains("C:/Users"));
+        assert!(html.contains("<span class=\"missing-attachment\">drive</span>"));
     }
 }
