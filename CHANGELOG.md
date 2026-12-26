@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.5] - 2026-12-26
+
+### Fixed
+
+- platform: ignore hidden paths in watcher updates (8eb129b)
+- ui: filter exported image sources and stale sockets (2ada477)
+- plugins: serialize runtime mutations (9723222)
+- platform: apply one hidden-path and markdown policy (5419a68)
+- platform: confine vault-local reads to regular files (708bcb6)
+
 ## [0.16.4] - 2026-12-26
 
 ### Fixed
