@@ -199,11 +199,15 @@ fn formulas_are_a_namespace() {
     );
 }
 
-/// A formula that refers to itself must not hang the view.
+/// A formula that refers to itself must not hang the view: the depth limit
+/// refuses it.
 #[test]
 fn a_formula_cycle_terminates() {
     let ctx = row().with_formula("loop", "formula.loop + 1");
-    let _ = eval_str("formula.loop", &ctx);
+    assert_eq!(
+        eval_str("formula.loop", &ctx).unwrap_err().to_string(),
+        "Cannot find \"loop\" on type Formulas"
+    );
 }
 
 /// A statement that does not parse is kept as an `invalid` node and renders an

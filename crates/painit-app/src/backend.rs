@@ -3025,6 +3025,34 @@ mod tests {
         );
     }
 
+    /// A link that stays inside the vault is no path escape, so only the
+    /// symlink check keeps it out of discovery.
+    #[cfg(unix)]
+    #[test]
+    fn plugin_discovery_ignores_a_vault_plugin_directory_linked_inside_the_vault() {
+        use std::os::unix::fs::symlink;
+
+        let workspace = TempDir::new().expect("workspace");
+        let root = workspace.path().join("vault");
+        fs::create_dir_all(root.join(".painit")).expect("metadata directory");
+        let shared = root.join("shared");
+        let plugin = shared.join("internal");
+        fs::create_dir_all(&plugin).expect("plugin inside the vault");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins/theme");
+        fs::copy(fixture.join("plugin.toml"), plugin.join("plugin.toml")).expect("copy manifest");
+        fs::copy(fixture.join("theme.toml"), plugin.join("theme.toml")).expect("copy theme");
+        symlink(&shared, root.join(".painit/plugins")).expect("plugin directory symlink");
+
+        let backend = plugin_backend(workspace.path());
+        let roots = backend.plugin_roots(Some(&root));
+        let catalog = backend.discover_plugins(Some(&root), &roots);
+        assert!(
+            catalog.plugins.is_empty(),
+            "a symlinked vault plugin directory must not be discovered"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn unreadable_vault_plugin_root_is_reported_in_discovery_diagnostics() {

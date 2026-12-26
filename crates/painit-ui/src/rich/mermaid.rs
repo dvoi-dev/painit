@@ -522,18 +522,11 @@ mod tests {
         assert!(light.radius > 0.0);
     }
 
-    #[test]
-    fn a_broken_fence_builds_an_error_card() {
-        // Pele's message is data, never a panic: the card is buildable here
-        // without a window.
-        let _ = block("notADiagram", &Theme::default(), 1.0);
-    }
-
-    #[gpui::test]
-    fn painting_a_diagram_lays_it_out_in_the_background(cx: &mut gpui::TestAppContext) {
+    /// Draws one diagram in a 120 px wide column and runs its layout.
+    fn paint(source: &'static str, cx: &mut gpui::TestAppContext) {
         use gpui::{IntoElement as _, ParentElement as _, Styled as _};
 
-        struct Note;
+        struct Note(&'static str);
         impl gpui::Render for Note {
             fn render(
                 &mut self,
@@ -542,28 +535,36 @@ mod tests {
             ) -> impl gpui::IntoElement {
                 gpui::div().w(gpui::px(120.)).child(
                     DiagramElement {
-                        source: std::sync::Arc::from(SOURCE),
+                        source: std::sync::Arc::from(self.0),
                         colors: std::sync::Arc::new(colors(&Theme::default())),
                     }
                     .into_any_element(),
                 )
             }
         }
+
+        let (_view, cx) = cx.add_window_view(|_, _| Note(source));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_broken_fence_lays_out_to_an_error(cx: &mut gpui::TestAppContext) {
+        // Pele's message is data, never a panic.
+        paint("notADiagram", cx);
+        assert!(cached("notADiagram", &Theme::default()).is_some_and(|result| result.is_err()));
+    }
+
+    #[gpui::test]
+    fn painting_a_diagram_lays_it_out_in_the_background(cx: &mut gpui::TestAppContext) {
         const SOURCE: &str = "flowchart LR\n    Layout --> InTheBackground --> ThenPainted";
 
         assert!(cached(SOURCE, &Theme::default()).is_none());
         // Building the block does not lay it out either.
         let _ = block(SOURCE, &Theme::default(), 1.0);
         assert!(cached(SOURCE, &Theme::default()).is_none());
-        let (_view, cx) = cx.add_window_view(|_, _| Note);
-        cx.run_until_parked();
+        paint(SOURCE, cx);
         assert!(cached(SOURCE, &Theme::default()).is_some_and(|result| result.is_ok()));
         let narrow = painit_rich::mermaid::cached(SOURCE, 120.0, &colors(&Theme::default()));
         assert!(narrow.is_some(), "and for the width it was given");
-    }
-
-    #[test]
-    fn a_diagram_fence_builds_a_diagram_block() {
-        let _ = block("flowchart LR\n    A --> B", &Theme::default(), 1.0);
     }
 }
