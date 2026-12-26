@@ -136,9 +136,9 @@ impl Session {
             });
             return;
         }
-        let _removed = context.index.remove_note(&note_id);
+        let removed_index = context.index.remove_note(&note_id).is_ok();
         let _cache = context.cache_meta.remove(&note_id);
-        let _draft = context.drafts.remove(&note_id);
+        let removed_draft = context.drafts.remove(&note_id).is_some();
         let _forgotten = context.conflicts.forget(&note_id);
         let tab_ids: Vec<TabId> = self
             .workspace
@@ -146,10 +146,13 @@ impl Session {
             .filter(|tab| tab.note() == &note_id)
             .map(Tab::id)
             .collect();
+        let closed_tabs = !tab_ids.is_empty();
         for tab in tab_ids {
             let _removed = self.workspace.close_tab(tab);
         }
-        update.removed.push(note_id);
+        if removed_index || removed_draft || closed_tabs {
+            update.removed.push(note_id);
+        }
     }
 
     /// Moves a note's index entry, draft and tabs after an external rename.

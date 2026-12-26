@@ -2501,6 +2501,35 @@ fn hidden_removed_events_are_skipped_without_touching_session() {
 }
 
 #[test]
+fn removing_an_untracked_note_does_not_report_it_removed() {
+    let (_backend, mut session) =
+        super::test_support::session_with(&[("tracked.md", "tracked\n")], VaultSettings::default());
+    let untracked = NotePath::parse("never-indexed.md").unwrap();
+    let before = session.status().to_owned();
+
+    let update = session.apply_external_changes(vec![painit_core::VaultChange::Removed {
+        path: untracked.clone(),
+    }]);
+    assert!(update.is_empty(), "{update:?}");
+    assert_eq!(session.status(), before);
+
+    let hidden_target = NotePath::parse(".hidden/moved.md").unwrap();
+    let update = session.apply_external_changes(vec![painit_core::VaultChange::Renamed {
+        from: untracked,
+        to: hidden_target,
+    }]);
+    assert!(update.removed.is_empty(), "{update:?}");
+    assert!(update.is_empty(), "{update:?}");
+    assert_eq!(session.status(), before);
+
+    let tracked = NotePath::parse("tracked.md").unwrap();
+    let update = session.apply_external_changes(vec![painit_core::VaultChange::Removed {
+        path: tracked.clone(),
+    }]);
+    assert_eq!(update.removed, vec![NoteId::from_path(&tracked)]);
+}
+
+#[test]
 fn hidden_to_visible_chain_reads_final_target_once_without_diagnostics() {
     let (backend, mut session) =
         super::test_support::session_with(&[("visible.md", "visible\n")], VaultSettings::default());
