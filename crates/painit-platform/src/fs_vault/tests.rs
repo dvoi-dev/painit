@@ -124,11 +124,21 @@ fn scanner_skips_internal_directories_and_reports_notes() {
     fs::create_dir_all(directory.path().join(".GIT")).expect(".GIT");
     fs::create_dir_all(directory.path().join(".painit/plugins")).expect(".painit");
     fs::create_dir_all(directory.path().join(".trash")).expect(".trash");
+    fs::create_dir_all(directory.path().join(".obsidian/plugins/dataview")).expect(".obsidian");
     fs::create_dir_all(directory.path().join("notes")).expect("notes");
     fs::write(directory.path().join(".git/hidden.md"), "hidden").expect("hidden note");
     fs::write(directory.path().join(".trash/trashed.md"), "trashed").expect("trash note");
     fs::write(directory.path().join(".GIT/upper.md"), "upper").expect("upper note");
     fs::write(directory.path().join(".painit/plugins/plugin.md"), "plugin").expect("plugin note");
+    fs::write(
+        directory
+            .path()
+            .join(".obsidian/plugins/dataview/README.md"),
+        "plugin readme",
+    )
+    .expect("plugin readme");
+    fs::write(directory.path().join(".hidden.md"), "hidden root").expect("hidden root note");
+    fs::write(directory.path().join("notes/.draft.md"), "draft").expect("hidden nested note");
     fs::write(directory.path().join("notes/alpha.md"), "alpha").expect("alpha");
     fs::write(directory.path().join("notes/beta.MD"), "beta").expect("beta");
     fs::write(directory.path().join("notes/plain.txt"), "plain").expect("plain");

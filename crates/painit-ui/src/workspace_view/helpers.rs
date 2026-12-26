@@ -91,9 +91,7 @@ pub(super) fn fuzzy_score(needle: &str, haystack: &str) -> Option<f64> {
 
 /// Returns whether `value` already ends in a Markdown extension, ignoring case.
 pub(super) fn has_markdown_extension(value: &str) -> bool {
-    value
-        .rsplit_once('.')
-        .is_some_and(|(stem, extension)| !stem.is_empty() && extension.eq_ignore_ascii_case("md"))
+    crate::vault_files::has_markdown_extension(value)
 }
 
 /// Returns the label shown under a full-text result.

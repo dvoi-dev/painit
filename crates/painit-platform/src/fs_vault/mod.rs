@@ -678,6 +678,12 @@ fn collect_entry(
         ));
         return None;
     };
+    // Hidden files and folders are not part of the vault model. The file
+    // tree and Bases use the same rule, so hidden Markdown cannot appear in
+    // search or the graph while disappearing from the explorer.
+    if name.starts_with('.') {
+        return None;
+    }
 
     let file_type = match entry.file_type() {
         Ok(file_type) => file_type,
@@ -728,9 +734,6 @@ fn collect_entry(
     };
 
     if is_dir {
-        if is_internal_directory_name(name) {
-            return None;
-        }
         if link_kind == EntryLinkKind::Symlink {
             buffer.diagnostics.push(linked_folder(root, path));
             return None;
@@ -774,9 +777,6 @@ fn collect_file_entry(
     buffer: &mut ScanBuffer,
 ) {
     let is_markdown = is_markdown_name(name);
-    if !is_markdown && name.starts_with('.') {
-        return;
-    }
 
     if matches!(link_kind, EntryLinkKind::Symlink) {
         match fs::canonicalize(&path) {

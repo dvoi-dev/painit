@@ -173,15 +173,28 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         if name.starts_with('.') || name == "node_modules" || name == "target" {
             continue;
         }
-        if path.is_symlink() && crate::vault_files::resolve(root, &path).is_none() {
+        let Ok(file_type) = entry.file_type() else {
             continue;
-        }
-        if path.is_dir() {
+        };
+        let Some(is_dir) = scan_entry_is_dir(root, &path, file_type) else {
+            continue;
+        };
+        if is_dir {
             walk(root, &path, depth + 1, out);
-        } else if path.extension().is_some_and(|extension| extension == "md") {
+        } else if crate::vault_files::has_markdown_extension(name.as_ref()) {
             out.push(path);
         }
     }
+}
+
+/// Returns whether a scan entry is a real directory, rejecting symlinked
+/// directories but allowing symlinked files that resolve inside the vault.
+fn scan_entry_is_dir(root: &Path, path: &Path, file_type: std::fs::FileType) -> Option<bool> {
+    if !file_type.is_symlink() {
+        return Some(file_type.is_dir());
+    }
+    let resolved = crate::vault_files::resolve(root, path)?;
+    (!resolved.is_dir()).then_some(false)
 }
 
 /// Lists every `.base` file under `root`, as sorted vault-relative paths.
@@ -210,10 +223,13 @@ fn walk_bases(root: &Path, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         if name.starts_with('.') || name == "node_modules" || name == "target" {
             continue;
         }
-        if path.is_symlink() && crate::vault_files::resolve(root, &path).is_none() {
+        let Ok(file_type) = entry.file_type() else {
             continue;
-        }
-        if path.is_dir() {
+        };
+        let Some(is_dir) = scan_entry_is_dir(root, &path, file_type) else {
+            continue;
+        };
+        if is_dir {
             walk_bases(root, &path, depth + 1, out);
         } else if path
             .extension()
@@ -406,6 +422,53 @@ pub(super) fn parent_folder(path: &Path, root: &Path) -> String {
     relative
         .rsplit_once('/')
         .map_or_else(|| "/".to_owned(), |(folder, _)| folder.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collect_files;
+    use painit_core::settings::TypesConfig;
+
+    #[test]
+    fn collect_files_uses_case_insensitive_markdown_and_skips_symlinked_directories() {
+        let directory = tempfile::tempdir().expect("vault");
+        let root = directory.path();
+        std::fs::create_dir_all(root.join("folder")).expect("folder");
+        std::fs::write(root.join("folder/note.md"), "# Note\n").expect("note");
+        std::fs::write(root.join("upper.MD"), "# Upper\n").expect("uppercase note");
+        std::fs::write(root.join(".hidden.md"), "# Hidden\n").expect("hidden note");
+        std::fs::create_dir_all(root.join("real")).expect("real folder");
+        std::fs::write(root.join("real/inside.md"), "# Inside\n").expect("inside note");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            symlink(root.join("real"), root.join("linked-folder")).expect("folder link");
+            let outside = tempfile::tempdir().expect("outside");
+            std::fs::write(outside.path().join("secret.md"), "# Secret\n").expect("secret");
+            symlink(outside.path(), root.join("escaped-folder")).expect("escaped folder link");
+            symlink(root.join("folder/note.md"), root.join("linked-file.md")).expect("file link");
+        }
+
+        let mut paths: Vec<String> = collect_files(root, &TypesConfig::default())
+            .into_iter()
+            .map(|file| file.path.clone())
+            .collect();
+        paths.sort();
+        #[cfg(unix)]
+        let expected_files = [
+            "folder/note.md",
+            "linked-file.md",
+            "real/inside.md",
+            "upper.MD",
+        ];
+        #[cfg(not(unix))]
+        let expected_files = ["folder/note.md", "real/inside.md", "upper.MD"];
+        let mut expected: Vec<String> = expected_files.into_iter().map(str::to_owned).collect();
+        expected.sort();
+        assert_eq!(paths, expected);
+    }
 }
 
 // ---- writing ---------------------------------------------------------------
