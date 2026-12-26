@@ -283,6 +283,34 @@ impl VaultLayout {
             }
         }
     }
+
+    /// Ensures `path` is either absent or a real, non-symlink directory inside
+    /// the vault.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlatformError::VaultPathEscape`] when `path` resolves outside
+    /// the vault, [`PlatformError::InvalidVaultPath`] when `path` itself is a
+    /// symlink, and [`PlatformError::Io`] when it is a regular file or its
+    /// metadata cannot be read.
+    pub fn ensure_real_directory_inside(&self, path: &Path) -> Result<(), PlatformError> {
+        self.ensure_inside(path)?;
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                Err(PlatformError::InvalidVaultPath {
+                    path: path.to_path_buf(),
+                    reason: "directory must not be a symlink",
+                })
+            }
+            Ok(metadata) if !metadata.is_dir() => Err(PlatformError::Io {
+                context: "validate vault directory",
+                message: format!("path `{}` is not a directory", path.display()),
+            }),
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(PlatformError::io("read vault directory metadata", &error)),
+        }
+    }
 }
 
 /// Typed, non-fatal problem encountered while scanning a vault.

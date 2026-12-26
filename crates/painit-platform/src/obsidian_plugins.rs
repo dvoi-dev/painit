@@ -59,13 +59,7 @@ pub fn list_obsidian_plugin_manifests(vault_root: &Path) -> Vec<ObsidianPluginMa
     let mut manifests = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if layout.ensure_inside(&path).is_err() {
-            continue;
-        }
-        let Ok(metadata) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        if layout.ensure_real_directory_inside(&path).is_err() {
             continue;
         }
         let Some(folder) = path

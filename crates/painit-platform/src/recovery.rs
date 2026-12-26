@@ -58,8 +58,6 @@ pub fn save_snapshot(
     let directory = note_directory(root, path)?;
     fs::create_dir_all(&directory)
         .map_err(|error| PlatformError::io("create recovery directory", &error))?;
-    let layout = VaultLayout::new(root)?;
-    layout.ensure_inside(&directory)?;
 
     let created_ms = now_ms();
     let mut id = created_ms.to_string();
@@ -230,9 +228,10 @@ pub fn clear_snapshots(root: &Path, path: &str) -> Result<(), PlatformError> {
 /// Returns an error when the recovery directory cannot be removed.
 pub fn clear_recovery_history(root: &Path) -> Result<(), PlatformError> {
     let layout = VaultLayout::new(root)?;
-    let directory = layout.metadata_dir().join("recovery");
-    layout.ensure_inside(&directory)?;
-    ensure_real_directory(&directory, "clear recovery history")?;
+    let metadata = layout.metadata_dir();
+    layout.ensure_real_directory_inside(&metadata)?;
+    let directory = metadata.join("recovery");
+    layout.ensure_real_directory_inside(&directory)?;
     match fs::remove_dir_all(&directory) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -248,8 +247,12 @@ pub fn clear_recovery_history(root: &Path) -> Result<(), PlatformError> {
 /// Returns an error when a path is not vault-relative or the history cannot be
 /// moved.
 pub fn move_snapshots(root: &Path, from: &str, to: &str) -> Result<(), PlatformError> {
-    let source = note_directory(root, from)?;
-    let target = note_directory(root, to)?;
+    move_snapshots_in(&VaultLayout::new(root)?, from, to)
+}
+
+fn move_snapshots_in(layout: &VaultLayout, from: &str, to: &str) -> Result<(), PlatformError> {
+    let source = note_directory_in(layout, from)?;
+    let target = note_directory_in(layout, to)?;
     if source == target {
         return Ok(());
     }
@@ -271,7 +274,14 @@ pub fn move_snapshots(root: &Path, from: &str, to: &str) -> Result<(), PlatformE
 /// Moves the snapshots of every note below the renamed folder `to`. History is
 /// secondary to the rename that already happened, so problems are only logged.
 pub(crate) fn move_folder_snapshots(root: &Path, from: &str, to: &str) {
-    let mut pending = vec![(root.join(to), to.to_owned(), from.to_owned())];
+    let layout = match VaultLayout::new(root) {
+        Ok(layout) => layout,
+        Err(error) => {
+            tracing::warn!(%error, "could not resolve vault for history move");
+            return;
+        }
+    };
+    let mut pending = vec![(layout.root().join(to), to.to_owned(), from.to_owned())];
     while let Some((directory, new_prefix, old_prefix)) = pending.pop() {
         let Ok(entries) = fs::read_dir(&directory) else {
             continue;
@@ -286,7 +296,7 @@ pub(crate) fn move_folder_snapshots(root: &Path, from: &str, to: &str) {
             if file_type.is_dir() {
                 pending.push((entry.path(), new, old));
             } else if file_type.is_file()
-                && let Err(error) = move_snapshots(root, &old, &new)
+                && let Err(error) = move_snapshots_in(&layout, &old, &new)
             {
                 tracing::warn!(%error, note = new, "could not move local history");
             }
@@ -296,6 +306,10 @@ pub(crate) fn move_folder_snapshots(root: &Path, from: &str, to: &str) {
 
 /// Resolves the per-note recovery directory, validating the relative path.
 fn note_directory(root: &Path, path: &str) -> Result<PathBuf, PlatformError> {
+    note_directory_in(&VaultLayout::new(root)?, path)
+}
+
+fn note_directory_in(layout: &VaultLayout, path: &str) -> Result<PathBuf, PlatformError> {
     let candidate = Path::new(path);
     if path.is_empty()
         || candidate.is_absolute()
@@ -319,16 +333,12 @@ fn note_directory(root: &Path, path: &str) -> Result<PathBuf, PlatformError> {
         }
     }
     let slug = slug.trim_matches('_');
-    let layout = VaultLayout::new(root)?;
     let metadata = layout.metadata_dir();
-    layout.ensure_inside(&metadata)?;
-    ensure_real_directory(&metadata, "read recovery metadata directory")?;
+    layout.ensure_real_directory_inside(&metadata)?;
     let recovery = metadata.join("recovery");
-    layout.ensure_inside(&recovery)?;
-    ensure_real_directory(&recovery, "read recovery directory")?;
+    layout.ensure_real_directory_inside(&recovery)?;
     let directory = recovery.join(format!("{slug}-{hash:016x}"));
-    layout.ensure_inside(&directory)?;
-    ensure_real_directory(&directory, "read recovery directory")?;
+    layout.ensure_real_directory_inside(&directory)?;
     Ok(directory)
 }
 
@@ -346,7 +356,10 @@ fn snapshot_path(directory: &Path, id: &str) -> Result<PathBuf, PlatformError> {
     let file = directory.join(format!("{id}.json"));
     match fs::symlink_metadata(&file) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
-            return Err(PlatformError::VaultPathEscape { path: file });
+            return Err(PlatformError::InvalidVaultPath {
+                path: file,
+                reason: "file must not be a symlink",
+            });
         }
         Ok(metadata) if !metadata.is_file() => {
             return Err(PlatformError::Io {
@@ -393,22 +406,6 @@ fn prune(directory: &Path, keep_days: u32) -> Result<(), PlatformError> {
     Ok(())
 }
 
-/// Ensures `path` is either absent or a real directory, never a symlink.
-fn ensure_real_directory(path: &Path, context: &'static str) -> Result<(), PlatformError> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(PlatformError::VaultPathEscape {
-            path: path.to_path_buf(),
-        }),
-        Ok(metadata) if !metadata.is_dir() => Err(PlatformError::Io {
-            context,
-            message: format!("path `{}` is not a directory", path.display()),
-        }),
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(PlatformError::io(context, &error)),
-    }
-}
-
 /// Milliseconds since the Unix epoch, saturating at zero for a pre-epoch clock.
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -450,6 +447,7 @@ mod tests {
         clear_recovery_history, clear_snapshots, delete_snapshot, latest_snapshot_ms,
         list_snapshots, move_snapshots, read_snapshot, save_snapshot,
     };
+    use crate::error::PlatformError;
     use std::fs;
 
     #[test]
@@ -561,7 +559,9 @@ mod tests {
 
         assert!(save_snapshot(&root, "note.md", "text", 7).is_err());
         assert!(list_snapshots(&root, "note.md").is_err());
-        assert!(clear_recovery_history(&root).is_err());
+        let error = clear_recovery_history(&root).unwrap_err();
+        assert!(matches!(error, PlatformError::InvalidVaultPath { .. }));
+        assert!(!error.to_string().contains("escapes"), "{error}");
         assert!(root.join(".painit/real-recovery").is_dir());
     }
 
@@ -587,7 +587,9 @@ mod tests {
 
         assert!(list_snapshots(&root, "note.md").unwrap().is_empty());
         assert!(read_snapshot(&root, "note.md", &saved.id).is_err());
-        assert!(delete_snapshot(&root, "note.md", &saved.id).is_err());
+        let error = delete_snapshot(&root, "note.md", &saved.id).unwrap_err();
+        assert!(matches!(error, PlatformError::InvalidVaultPath { .. }));
+        assert!(!error.to_string().contains("escapes"), "{error}");
         assert!(target.is_file());
         assert!(snapshot.symlink_metadata().is_ok());
     }

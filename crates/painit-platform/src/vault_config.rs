@@ -562,8 +562,9 @@ fn read_optional_text(layout: &VaultLayout, path: &Path) -> Result<Option<String
     layout.ensure_inside(path)?;
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
-            return Err(PlatformError::VaultPathEscape {
+            return Err(PlatformError::InvalidVaultPath {
                 path: path.to_path_buf(),
+                reason: "file must not be a symlink",
             });
         }
         Ok(metadata) if !metadata.is_file() => {
@@ -632,6 +633,8 @@ mod tests {
     use painit_core::PluginId;
     use painit_core::settings::{AppConfig, AppearanceConfig};
     use tempfile::TempDir;
+
+    use crate::error::PlatformError;
 
     use super::{
         load_app_config, load_community_plugins, load_vault_config, write_app_config,
@@ -921,6 +924,33 @@ mod tests {
         assert_eq!(types.property_type("status"), Some("date"));
         assert_eq!(types.property_type("draft"), Some("checkbox"));
         assert!(directory.path().join(".painit/types.json").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn in_vault_symlinked_config_is_rejected_as_symlink_not_escape() {
+        use std::os::unix::fs::symlink;
+
+        let directory = vault();
+        let root = directory.path();
+        let shared = root.join("shared-config.json");
+        fs::write(&shared, "{}\n").expect("write in-vault target");
+        symlink(&shared, root.join(".painit/app.json")).expect("in-vault config symlink");
+
+        let error = load_app_config(root).unwrap_err();
+        assert!(matches!(error, PlatformError::InvalidVaultPath { .. }));
+        assert!(!error.to_string().contains("escapes"), "{error}");
+        assert!(error.to_string().contains("symlink"), "{error}");
+
+        let loaded = load_vault_config(root).expect("tolerant config load");
+        assert!(
+            loaded
+                .diagnostics
+                .iter()
+                .any(|message| message.contains("app.json") && message.contains("symlink")),
+            "diagnostic explains the symlink refusal: {:?}",
+            loaded.diagnostics
+        );
     }
 
     #[cfg(unix)]

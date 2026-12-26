@@ -1348,15 +1348,25 @@ impl UiBackend for DesktopBackend {
 
     fn plugin_roots(&self, vault_root: Option<&Path>) -> Vec<PathBuf> {
         let mut roots = Vec::new();
-        if let Some(root) = vault_root
-            && let Ok(layout) = VaultLayout::new(root)
-        {
-            let plugins = layout.plugins_dir();
-            if layout.ensure_inside(&plugins).is_ok()
-                && !std::fs::symlink_metadata(&plugins)
-                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
-            {
-                roots.push(plugins);
+        if let Some(root) = vault_root {
+            match VaultLayout::new(root) {
+                Ok(layout) => {
+                    let plugins = layout.plugins_dir();
+                    let symlink_root = std::fs::symlink_metadata(&plugins)
+                        .is_ok_and(|metadata| metadata.file_type().is_symlink());
+                    let escapes = matches!(
+                        layout.ensure_inside(&plugins),
+                        Err(PlatformError::VaultPathEscape { .. })
+                    );
+                    // Only symlinked or escaping roots are hidden from discovery;
+                    // other errors stay so discovery can report them.
+                    if !symlink_root && !escapes {
+                        roots.push(plugins);
+                    }
+                }
+                Err(_) => {
+                    roots.push(root.join(".painit").join("plugins"));
+                }
             }
         }
         roots.push(self.global_plugin_root.clone());
@@ -1916,15 +1926,13 @@ fn install_plugin_from_folder(
     let layout = VaultLayout::new(root).map_err(platform_error)?;
     let plugins_root = layout.plugins_dir();
     layout
-        .ensure_inside(&plugins_root)
-        .map_err(platform_error)?;
-    if std::fs::symlink_metadata(&plugins_root)
-        .is_ok_and(|metadata| metadata.file_type().is_symlink())
-    {
-        return Err(BackendError::InvalidRequest {
-            message: format!("Plugin directory `{}` is a symlink", plugins_root.display()),
-        });
-    }
+        .ensure_real_directory_inside(&plugins_root)
+        .map_err(|error| match error {
+            PlatformError::InvalidVaultPath { .. } => BackendError::InvalidRequest {
+                message: format!("Plugin directory `{}` is a symlink", plugins_root.display()),
+            },
+            other => platform_error(other),
+        })?;
     let destination = plugins_root.join(id.as_str());
     layout.ensure_inside(&destination).map_err(platform_error)?;
     if destination.exists() {
@@ -3006,6 +3014,44 @@ mod tests {
         assert!(
             catalog.plugins.is_empty(),
             "a symlinked vault plugin directory must not be discovered"
+        );
+        assert!(
+            !catalog
+                .diagnostics
+                .iter()
+                .any(|message| message.contains("failed to read plugin root")),
+            "symlinked plugin roots are skipped silently: {:?}",
+            catalog.diagnostics
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_vault_plugin_root_is_reported_in_discovery_diagnostics() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let workspace = TempDir::new().expect("workspace");
+        let root = workspace.path().join("vault");
+        painit_platform::VaultLayout::create(&root).expect("create vault layout");
+        let metadata_dir = root.join(".painit");
+        fs::set_permissions(&metadata_dir, fs::Permissions::from_mode(0o000))
+            .expect("lock metadata directory");
+
+        let backend = plugin_backend(workspace.path());
+        let roots = backend.plugin_roots(Some(&root));
+        let catalog = backend.discover_plugins(Some(&root), &roots);
+
+        fs::set_permissions(&metadata_dir, fs::Permissions::from_mode(0o755))
+            .expect("unlock metadata directory");
+
+        assert_eq!(catalog.plugins, []);
+        assert!(
+            catalog
+                .diagnostics
+                .iter()
+                .any(|message| message.contains("failed to read plugin root")),
+            "unreadable plugin root error must surface in diagnostics: {:?}",
+            catalog.diagnostics
         );
     }
 
