@@ -2424,3 +2424,104 @@ fn hidden_external_changes_do_not_enter_the_index() {
         Some("restored\n")
     );
 }
+
+#[test]
+fn hidden_local_writes_and_folder_moves_are_refused() {
+    let (backend, mut session) =
+        super::test_support::session_with(&[("visible.md", "visible\n")], VaultSettings::default());
+    let hidden_file = NotePath::parse(".hidden/note.md").unwrap();
+    let hidden_name = NotePath::parse(".draft.md").unwrap();
+
+    for target in [hidden_file.clone(), hidden_name.clone()] {
+        assert!(matches!(
+            session.create_note(target.clone()),
+            Err(SessionError::Vault(
+                painit_core::VaultError::InvalidNotePath { .. }
+            ))
+        ));
+        assert!(matches!(
+            session.duplicate_note(
+                &NoteId::from_path(&NotePath::parse("visible.md").unwrap()),
+                target.clone()
+            ),
+            Err(SessionError::Vault(
+                painit_core::VaultError::InvalidNotePath { .. }
+            ))
+        ));
+        assert!(matches!(
+            session.rename_note(
+                &NoteId::from_path(&NotePath::parse("visible.md").unwrap()),
+                target.clone()
+            ),
+            Err(SessionError::Vault(
+                painit_core::VaultError::InvalidNotePath { .. }
+            ))
+        ));
+    }
+    assert!(matches!(
+        session.create_folder(".archive"),
+        Err(SessionError::Vault(
+            painit_core::VaultError::InvalidFileName { .. }
+        ))
+    ));
+    assert!(matches!(
+        session.rename_folder("visible-dir", ".archive"),
+        Err(SessionError::Vault(
+            painit_core::VaultError::InvalidFileName { .. }
+        ))
+    ));
+
+    assert!(backend.note(".hidden/note.md").is_none());
+    assert!(backend.note(".draft.md").is_none());
+    assert_eq!(backend.note("visible.md").as_deref(), Some("visible\n"));
+    assert!(
+        !session
+            .index()
+            .expect("index")
+            .contains(&NoteId::from_path(&hidden_file))
+    );
+    assert!(
+        !session
+            .index()
+            .expect("index")
+            .contains(&NoteId::from_path(&hidden_name))
+    );
+}
+
+#[test]
+fn hidden_removed_events_are_skipped_without_touching_session() {
+    let (_backend, mut session) =
+        super::test_support::session_with(&[("visible.md", "visible\n")], VaultSettings::default());
+    let hidden = NotePath::parse(".hidden.md").unwrap();
+    let before = session.status().to_owned();
+    let update =
+        session.apply_external_changes(vec![painit_core::VaultChange::Removed { path: hidden }]);
+    assert!(update.is_empty(), "{update:?}");
+    assert_eq!(session.status(), before);
+}
+
+#[test]
+fn hidden_to_visible_chain_reads_final_target_once_without_diagnostics() {
+    let (backend, mut session) =
+        super::test_support::session_with(&[("visible.md", "visible\n")], VaultSettings::default());
+    backend.set_note("c.md", "final\n");
+    let hidden_a = NotePath::parse(".hidden/a.md").unwrap();
+    let b = NotePath::parse("b.md").unwrap();
+    let c = NotePath::parse("c.md").unwrap();
+
+    let update = session.apply_external_changes(vec![
+        painit_core::VaultChange::Renamed {
+            from: hidden_a,
+            to: b.clone(),
+        },
+        painit_core::VaultChange::Renamed {
+            from: b,
+            to: c.clone(),
+        },
+    ]);
+
+    assert!(update.diagnostics.is_empty(), "{update:?}");
+    let index = session.index().expect("index");
+    assert!(index.contains(&NoteId::from_path(&c)));
+    assert_eq!(index.content(&NoteId::from_path(&c)), Some("final\n"));
+}

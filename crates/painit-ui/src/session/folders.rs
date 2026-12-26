@@ -27,6 +27,7 @@ impl Session {
         path: NotePath,
         source: String,
     ) -> Result<NoteId, SessionError> {
+        painit_core::validate_visible_note_path(&path)?;
         let root = self
             .vault
             .as_ref()
@@ -376,6 +377,7 @@ impl Session {
         from: &NoteId,
         new_path: NotePath,
     ) -> Result<NoteId, SessionError> {
+        painit_core::validate_visible_note_path(&new_path)?;
         let (root, from_path, plan) = self.prepare_rename_plan(from, &new_path)?;
 
         self.backend
@@ -648,6 +650,7 @@ impl Session {
         note: &NoteId,
         path: NotePath,
     ) -> Result<NoteId, SessionError> {
+        painit_core::validate_visible_note_path(&path)?;
         if self
             .vault
             .as_ref()

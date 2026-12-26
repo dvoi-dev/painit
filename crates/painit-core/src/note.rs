@@ -344,8 +344,8 @@ pub fn validate_file_name(name: &str) -> Result<(), VaultError> {
 /// # Errors
 ///
 /// Returns [`VaultError::InvalidFileName`] when the path is empty, absolute,
-/// contains `.` or `..` or empty components, or a component is not a valid
-/// name.
+/// contains `.` or `..` or empty components, contains a dot-prefixed hidden
+/// component, or has a component that is not a valid name.
 pub fn validate_folder_path(path: &str) -> Result<(), VaultError> {
     let fail = |reason: &'static str| VaultError::InvalidFileName {
         name: path.to_owned(),
@@ -364,10 +364,57 @@ pub fn validate_folder_path(path: &str) -> Result<(), VaultError> {
         if component.is_empty() {
             return Err(fail("folder path must not contain empty components"));
         }
+        if component.starts_with('.') {
+            return Err(fail(
+                "folder path must not contain hidden dot-prefixed components",
+            ));
+        }
         validate_name_component(component).map_err(|reason| VaultError::InvalidFileName {
             name: path.to_owned(),
             reason,
         })?;
+    }
+    Ok(())
+}
+
+/// Returns whether any `/` or `\` separated segment starts with a dot.
+///
+/// Hidden paths are excluded from the note index everywhere: scanner, watcher,
+/// explorer, search, backlinks, and graph. This includes `.git`, `.painit`,
+/// `.trash`, and `.obsidian`. For a single file or directory name that is not a
+/// path, test `name.starts_with('.')` so a backslash inside a Unix file name is
+/// not mistaken for a separator.
+#[must_use]
+pub fn is_hidden_vault_path(path: &str) -> bool {
+    path.split(['/', '\\'])
+        .any(|segment| segment.starts_with('.'))
+}
+
+/// Returns whether `value` ends in a Markdown extension (`.md`), ignoring case.
+///
+/// A bare `.md` name with no stem is not a Markdown note name.
+#[must_use]
+pub fn has_markdown_extension(value: &str) -> bool {
+    value
+        .rsplit_once('.')
+        .is_some_and(|(stem, extension)| !stem.is_empty() && extension.eq_ignore_ascii_case("md"))
+}
+
+/// Ensures an already-parsed note path is outside hidden directories and not
+/// itself hidden, matching the vault index and explorer policy.
+///
+/// [`NotePath::parse`] only checks syntactic path rules, so a caller that writes
+/// or moves a note must call this before putting the note into the index.
+///
+/// # Errors
+///
+/// Returns [`VaultError::InvalidNotePath`] when any segment is dot-prefixed.
+pub fn validate_visible_note_path(path: &NotePath) -> Result<(), VaultError> {
+    if is_hidden_vault_path(path.as_str()) {
+        return Err(VaultError::InvalidNotePath {
+            path: path.as_str().to_owned(),
+            reason: "note path must not name a hidden file or folder",
+        });
     }
     Ok(())
 }
@@ -767,8 +814,9 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{
-        ContentDigest, Note, NoteContent, NoteId, NotePath, is_valid_file_name, validate_file_name,
-        validate_folder_path,
+        ContentDigest, Note, NoteContent, NoteId, NotePath, has_markdown_extension,
+        is_hidden_vault_path, is_valid_file_name, validate_file_name, validate_folder_path,
+        validate_visible_note_path,
     };
     use crate::error::VaultError;
 
@@ -958,6 +1006,39 @@ mod tests {
         assert!(validate_folder_path("Projects/Bad\\Name").is_err());
         assert!(validate_folder_path("Projects/Bad:Name").is_err());
         assert!(validate_folder_path("Projects/Trailing ").is_err());
+    }
+
+    #[test]
+    fn hidden_paths_and_extensions_follow_one_policy() {
+        assert!(is_hidden_vault_path(".hidden.md"));
+        assert!(is_hidden_vault_path("notes/.draft/note.md"));
+        assert!(is_hidden_vault_path(r"notes\.obsidian\readme.md"));
+        assert!(!is_hidden_vault_path("notes/visible.md"));
+        assert!(!is_hidden_vault_path("notes/sub.v2/note.md"));
+        assert!(is_hidden_vault_path(".well-known/note.md"));
+
+        assert!(has_markdown_extension("Note.md"));
+        assert!(has_markdown_extension("folder/Note.MD"));
+        assert!(!has_markdown_extension(".md"));
+        assert!(!has_markdown_extension("Note.markdown"));
+        assert!(!has_markdown_extension("Note"));
+
+        for hidden in [".hidden", ".obsidian/plugins", "Projects/.draft", ".git"] {
+            assert!(
+                validate_folder_path(hidden).is_err(),
+                "{hidden} must not be a writable vault folder"
+            );
+        }
+
+        for hidden_note in [".hidden.md", ".hidden/note.md", ".obsidian/a/note.md"] {
+            let path = NotePath::parse(hidden_note).expect("syntactically valid note path");
+            assert!(
+                validate_visible_note_path(&path).is_err(),
+                "{hidden_note} must be refused for writes"
+            );
+        }
+        let visible = NotePath::parse("Projects/Note.md").expect("visible note");
+        assert!(validate_visible_note_path(&visible).is_ok());
     }
 
     #[test]

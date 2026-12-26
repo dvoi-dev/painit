@@ -197,6 +197,16 @@ impl FsPluginVault {
         }
         Ok(parsed)
     }
+
+    fn write_note_path(path: &str) -> Result<NotePath, PluginVaultError> {
+        let parsed = Self::note_path(path)?;
+        if painit_core::is_hidden_vault_path(parsed.as_str()) {
+            return Err(PluginVaultError::InvalidPath {
+                path: parsed.as_str().to_owned(),
+            });
+        }
+        Ok(parsed)
+    }
 }
 
 impl PluginVault for FsPluginVault {
@@ -208,7 +218,7 @@ impl PluginVault for FsPluginVault {
     }
 
     fn write(&self, path: &str, content: &str) -> Result<(), PluginVaultError> {
-        let path = Self::note_path(path)?;
+        let path = Self::write_note_path(path)?;
         VaultStorage::write_atomically(&self.vault, &path, &NoteContent::new(content))
             .map(|_| ())
             .map_err(|error| PluginVaultError::WriteFailed {
@@ -2042,6 +2052,9 @@ fn platform_error(error: PlatformError) -> BackendError {
             message: format!("vault root `{}` is invalid: {reason}", path.display()),
         },
         PlatformError::VaultPathEscape { path } => BackendError::PathEscape { path },
+        PlatformError::InvalidVaultPath { path, reason } => BackendError::InvalidPath {
+            message: format!("invalid vault path `{}`: {reason}", path.display()),
+        },
         PlatformError::Io { context, message } => BackendError::Io { context, message },
         PlatformError::Config { message } => BackendError::Config { message },
         PlatformError::IndexCache { message } => BackendError::Io {
@@ -2556,6 +2569,16 @@ mod tests {
         assert!(vault.write("../escape.md", "x").is_err());
         assert!(vault.write(".painit/internal.md", "x").is_err());
         assert!(vault.read(".painit/internal.md").is_none());
+        assert!(vault.write(".hidden/note.md", "x").is_err());
+        assert!(vault.write("notes/.draft.md", "x").is_err());
+        assert!(vault.write(".obsidian/note.md", "x").is_err());
+        std::fs::create_dir_all(root.join(".hidden")).expect("hidden folder");
+        std::fs::write(root.join(".hidden/existing.md"), "existing").expect("existing hidden note");
+        assert_eq!(
+            vault.read(".hidden/existing.md").as_deref(),
+            Some("existing")
+        );
+        assert_eq!(vault.list(), vec!["Note.md".to_owned()]);
         assert!(vault.read("Note.md").is_some());
     }
 

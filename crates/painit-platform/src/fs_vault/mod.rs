@@ -5,9 +5,10 @@
 //! render callback and never inside an `async fn`.
 //!
 //! Writes follow the same-directory temporary file, `sync_all`, atomic rename
-//! sequence. Scans skip `.git` and `.painit`, follow no symlinked folder, and
-//! report permission, non-UTF-8, and escaped-symlink problems as non-fatal
-//! diagnostics. Storage operations additionally refuse symlinked parents and
+//! sequence. Scans skip all dot-prefixed hidden entries (including `.git` and
+//! `.painit`), follow no symlinked folder, and report permission, non-UTF-8,
+//! and escaped-symlink problems as non-fatal diagnostics. Storage operations
+//! additionally refuse symlinked parents and
 //! symlinked targets, so a vault entry can never read, write, rename, or delete
 //! content outside the canonical vault root.
 //!
@@ -26,12 +27,14 @@ use std::time::UNIX_EPOCH;
 use painit_core::settings::TrashOption;
 use painit_core::{
     ContentDigest, FileFingerprint, NoteContent, NoteFileMetadata, NotePath, ScannedNote,
-    VaultError, VaultScanner, VaultStorage,
+    VaultError, VaultScanner, VaultStorage, has_markdown_extension,
 };
 use rayon::prelude::*;
 use tracing::warn;
 
 use crate::error::PlatformError;
+
+pub use painit_core::is_hidden_vault_path;
 
 /// Directory names that hold application-internal data and must never be
 /// scanned as notes.
@@ -64,23 +67,13 @@ fn wrong_file_type(path: &Path) -> VaultError {
 /// folder validation and vault path guards must block.
 ///
 /// The scanner and watcher use [`is_hidden_vault_path`], which subsumes these
-/// names and every other dot-prefixed path.
+/// names and every other dot-prefixed path. Every entry in
+/// `INTERNAL_DIRECTORIES` starts with a dot, so the subsumption is structural.
 #[must_use]
 pub fn is_internal_directory_name(name: &str) -> bool {
     INTERNAL_DIRECTORIES
         .iter()
         .any(|internal| name.eq_ignore_ascii_case(internal))
-}
-
-/// Returns whether any `/` or `\` separated segment starts with a dot.
-///
-/// Hidden paths are excluded from the note index everywhere: the scanner,
-/// the watcher, search, backlinks, and the graph. This includes `.git`,
-/// `.painit`, `.trash`, and `.obsidian`.
-#[must_use]
-pub fn is_hidden_vault_path(path: &str) -> bool {
-    path.split(['/', '\\'])
-        .any(|segment| segment.starts_with('.'))
 }
 
 /// Maximum directory nesting depth accepted by the scanner.
@@ -690,10 +683,10 @@ fn collect_entry(
         ));
         return None;
     };
-    // Hidden files and folders are not part of the vault model. The file
-    // tree and Bases use the same rule, so hidden Markdown cannot appear in
-    // search or the graph while disappearing from the explorer.
-    if is_hidden_vault_path(name) {
+    // Hidden files and folders are not part of the vault model. Check the one
+    // entry name with `starts_with('.')` so a backslash inside a Unix file name
+    // is not treated as a path separator.
+    if name.starts_with('.') {
         return None;
     }
 
@@ -788,7 +781,7 @@ fn collect_file_entry(
     link_kind: EntryLinkKind,
     buffer: &mut ScanBuffer,
 ) {
-    let is_markdown = is_markdown_name(name);
+    let is_markdown = has_markdown_extension(name);
 
     if matches!(link_kind, EntryLinkKind::Symlink) {
         match fs::canonicalize(&path) {
@@ -854,11 +847,10 @@ fn collect_file_entry(
                 ));
             }
         }
-    } else {
+    } else if !name.starts_with('.') {
+        // `collect_entry` already rejected every hidden ancestor folder.
         let normalized = relative.replace('\\', "/");
-        if !is_hidden_vault_path(&normalized) {
-            buffer.attachments.push(normalized);
-        }
+        buffer.attachments.push(normalized);
     }
 }
 
@@ -939,11 +931,6 @@ impl VaultStorage for FsVault {
     }
 }
 
-fn is_markdown_name(name: &str) -> bool {
-    name.rsplit_once('.')
-        .is_some_and(|(stem, extension)| !stem.is_empty() && extension.eq_ignore_ascii_case("md"))
-}
-
 fn vault_io_for_path(path: PathBuf, error: io::Error) -> VaultError {
     match error.kind() {
         io::ErrorKind::NotFound => VaultError::NotFound { path },
@@ -969,17 +956,18 @@ use portable_fs::{
     storage_rename, storage_write,
 };
 
-/// Creates a folder inside a vault, rejecting absolute paths, traversal, and
-/// internal directories.
+/// Creates a folder inside a vault, rejecting absolute paths, traversal,
+/// internal directories, and hidden dot-prefixed directories.
 ///
 /// # Errors
 ///
 /// Returns [`PlatformError::VaultPathEscape`] when the target escapes the vault
-/// or names an internal directory, [`PlatformError::InvalidVaultRoot`] for a bad
-/// root, or [`PlatformError::Io`] when the directory cannot be created.
+/// or names an internal directory, [`PlatformError::InvalidVaultPath`] for a
+/// hidden folder name, [`PlatformError::InvalidVaultRoot`] for a bad root, or
+/// [`PlatformError::Io`] when the directory cannot be created.
 pub fn create_folder(root: &Path, relative: &str) -> Result<(), PlatformError> {
     let layout = VaultLayout::new(root)?;
-    let candidate = validate_folder_relative(relative)?;
+    let candidate = validate_folder_target_relative(relative)?;
     let target = layout.root().join(candidate);
     layout.ensure_inside(&target)?;
     fs::create_dir_all(&target).map_err(|error| PlatformError::io("create vault folder", &error))
@@ -997,10 +985,11 @@ pub fn create_folder(root: &Path, relative: &str) -> Result<(), PlatformError> {
 ///
 /// Returns [`PlatformError::VaultPathEscape`] when `relative` is empty,
 /// absolute, traverses out of the vault, or names an internal directory,
+/// [`PlatformError::InvalidVaultPath`] for a hidden path,
 /// and [`PlatformError::Io`] when the file already exists or cannot be
 /// written.
 pub fn write_attachment(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), PlatformError> {
-    let candidate = validate_attachment_relative(relative)?;
+    let candidate = validate_attachment_write_relative(relative)?;
     write_vault_file(root, &candidate, bytes, ExistingFile::Refuse)
 }
 
@@ -1022,7 +1011,7 @@ pub fn replace_vault_file(root: &Path, relative: &str, bytes: &[u8]) -> Result<(
     let candidate = if config_document {
         PathBuf::from(relative)
     } else {
-        validate_attachment_relative(relative)?
+        validate_attachment_write_relative(relative)?
     };
     write_vault_file(root, &candidate, bytes, ExistingFile::Replace)
 }
@@ -1197,6 +1186,17 @@ pub fn copy_attachment(root: &Path, source: &Path, relative: &str) -> Result<(),
     write_attachment(root, relative, &bytes)
 }
 
+fn validate_attachment_write_relative(relative: &str) -> Result<PathBuf, PlatformError> {
+    let candidate = validate_attachment_relative(relative)?;
+    if is_hidden_vault_path(&relative.replace('\\', "/")) {
+        return Err(PlatformError::InvalidVaultPath {
+            path: candidate,
+            reason: "attachment path must not name a hidden file or folder",
+        });
+    }
+    Ok(candidate)
+}
+
 fn validate_attachment_relative(relative: &str) -> Result<PathBuf, PlatformError> {
     let normalized = relative.replace('\\', "/");
     let candidate = Path::new(&normalized);
@@ -1215,6 +1215,20 @@ fn validate_attachment_relative(relative: &str) -> Result<PathBuf, PlatformError
         });
     }
     Ok(candidate.to_path_buf())
+}
+
+fn validate_folder_target_relative(relative: &str) -> Result<&Path, PlatformError> {
+    let candidate = validate_folder_relative(relative)?;
+    if relative
+        .split(['/', '\\'])
+        .any(|segment| segment.starts_with('.'))
+    {
+        return Err(PlatformError::InvalidVaultPath {
+            path: candidate.to_path_buf(),
+            reason: "folder path must not name a hidden folder",
+        });
+    }
+    Ok(candidate)
 }
 
 fn validate_folder_relative(relative: &str) -> Result<&Path, PlatformError> {
@@ -1293,7 +1307,7 @@ pub fn delete_folder(
 pub fn rename_folder(root: &Path, from: &str, to: &str) -> Result<(), PlatformError> {
     let layout = VaultLayout::new(root)?;
     let from_rel = validate_folder_relative(from)?;
-    let to_rel = validate_folder_relative(to)?;
+    let to_rel = validate_folder_target_relative(to)?;
     if from == to || from_rel == to_rel {
         return Ok(());
     }

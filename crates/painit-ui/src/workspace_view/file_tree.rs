@@ -166,9 +166,7 @@ pub(super) fn natural_cmp(left: &str, right: &str) -> std::cmp::Ordering {
         .then_with(|| left.cmp(right))
 }
 
-pub(super) fn is_hidden_vault_path(path: &str) -> bool {
-    crate::vault_files::is_hidden_vault_path(path)
-}
+pub(super) use crate::vault_files::is_hidden_vault_path;
 
 pub(super) fn collect_ancestor_folders(dir_path: &str, out: &mut BTreeSet<String>) {
     let mut prefix = String::new();

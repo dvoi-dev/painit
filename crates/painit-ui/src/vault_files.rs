@@ -10,21 +10,10 @@ use std::sync::Arc;
 
 use crate::backend::UiBackend;
 
+pub(crate) use painit_core::{has_markdown_extension, is_hidden_vault_path};
+
 /// The largest note an embed inlines.
 pub(crate) const MAX_EMBED_BYTES: u64 = 4 * 1024 * 1024;
-
-/// Returns whether `value` ends in a Markdown extension, ignoring case.
-pub(crate) fn has_markdown_extension(value: &str) -> bool {
-    value
-        .rsplit_once('.')
-        .is_some_and(|(stem, extension)| !stem.is_empty() && extension.eq_ignore_ascii_case("md"))
-}
-
-/// Returns whether any `/` or `\` separated segment starts with a dot.
-pub(crate) fn is_hidden_vault_path(path: &str) -> bool {
-    path.split(['/', '\\'])
-        .any(|segment| segment.starts_with('.'))
-}
 
 /// Turns a name written in vault content into a path below `root`.
 ///

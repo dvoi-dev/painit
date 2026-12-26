@@ -630,3 +630,30 @@ fn vault_entry_exists_detects_empty_folders_and_rejects_escapes() {
         Err(PlatformError::VaultPathEscape { .. })
     ));
 }
+
+#[test]
+fn hidden_paths_are_refused_for_folder_and_attachment_writes() {
+    let directory = TempDir::new().expect("temporary vault");
+    let root = directory.path();
+    for hidden in [".archive", "notes/.hidden", ".obsidian/plugins"] {
+        assert!(
+            matches!(
+                create_folder(root, hidden),
+                Err(PlatformError::InvalidVaultPath { .. })
+            ),
+            "create_folder({hidden}) must be refused"
+        );
+        assert!(!root.join(hidden).exists());
+    }
+    assert!(matches!(
+        write_attachment(root, ".assets/pic.png", b"png"),
+        Err(PlatformError::InvalidVaultPath { .. })
+    ));
+    assert!(matches!(
+        write_attachment(root, ".hidden.png", b"png"),
+        Err(PlatformError::InvalidVaultPath { .. })
+    ));
+    assert!(!root.join(".assets").exists());
+    assert!(!root.join(".hidden.png").exists());
+    assert!(create_folder(root, "visible/folder").is_ok());
+}

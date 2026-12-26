@@ -66,8 +66,9 @@ pub use markdown::{
     Document, Heading, HeadingLevel, ParseWarning, Tag, TagSource, WarningKind, WikiLink,
 };
 pub use note::{
-    ContentDigest, Note, NoteContent, NoteId, NotePath, VaultId, is_valid_file_name,
-    validate_file_name, validate_folder_path,
+    ContentDigest, Note, NoteContent, NoteId, NotePath, VaultId, has_markdown_extension,
+    is_hidden_vault_path, is_valid_file_name, validate_file_name, validate_folder_path,
+    validate_visible_note_path,
 };
 pub use outline::{SectionMove, SectionPlacement, move_section};
 pub use pdf_export::{PdfExport, export_note_pdf, export_note_pdf_with_report};

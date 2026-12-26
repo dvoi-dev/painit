@@ -21,7 +21,7 @@ use std::path::Path;
 
 use painit_core::ports::VaultStorage as _;
 use painit_core::{NoteContent, NotePath, VaultError};
-use painit_platform::{FsVault, is_internal_directory_name};
+use painit_platform::{FsVault, is_hidden_vault_path};
 use painit_ui::{LinkEdit, LinkEditMode, StartupRequest};
 
 /// One parsed URI.
@@ -357,15 +357,18 @@ fn note_file_name(name: String) -> String {
     }
 }
 
-/// Accepts only a Markdown note inside the vault and outside its internal
-/// directories.
+/// Accepts only a Markdown note inside the vault and outside hidden and
+/// internal directories.
 ///
-/// Any web page can open a `painit://` link, so a URI must never reach files
+/// Any web page can open a `painit://` link, so a URI must never create a note
+/// that the scanner, explorer, and watcher refuse to index, or reach files
 /// that other programs act on, such as `.git/config`.
 fn writable_note(path: &str) -> Result<NotePath, String> {
     let note = NotePath::parse(path).map_err(|error| error.to_string())?;
-    if note.as_str().split('/').any(is_internal_directory_name) {
-        return Err(format!("{path} is inside an internal vault directory"));
+    if is_hidden_vault_path(note.as_str()) {
+        return Err(format!(
+            "{path} is inside a hidden or internal vault directory"
+        ));
     }
     Ok(note)
 }
@@ -410,7 +413,7 @@ fn write_new_note(
 
 #[cfg(test)]
 mod tests {
-    use super::{NewFlags, Uri, names_vault, open_url, parse};
+    use super::{NewFlags, Uri, names_vault, open_url, parse, writable_note};
 
     #[test]
     fn open_accepts_both_schemes_and_a_vault_name() {
@@ -513,5 +516,19 @@ mod tests {
             open_url("Probe Vault", "img/pic.png"),
             "painit://open?vault=Probe%20Vault&file=img%2Fpic.png"
         );
+    }
+
+    #[test]
+    fn writable_note_rejects_hidden_paths() {
+        for hidden in [
+            ".hidden.md",
+            ".hidden/note.md",
+            ".git/config.md",
+            ".painit/x.md",
+            ".obsidian/app.md",
+        ] {
+            assert!(writable_note(hidden).is_err(), "{hidden} must be refused");
+        }
+        assert!(writable_note("visible/notes.md").is_ok());
     }
 }

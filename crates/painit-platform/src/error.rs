@@ -29,6 +29,15 @@ pub enum PlatformError {
         /// Canonical path that escaped the vault.
         path: PathBuf,
     },
+    /// A vault-relative path broke a naming, visibility, or entry-type rule
+    /// without leaving the vault.
+    #[error("invalid vault path `{path}`: {reason}")]
+    InvalidVaultPath {
+        /// Vault-relative or candidate path that was refused.
+        path: PathBuf,
+        /// Static explanation of the violated rule.
+        reason: &'static str,
+    },
     /// A required filesystem operation failed.
     #[error("failed to {context}: {message}")]
     Io {

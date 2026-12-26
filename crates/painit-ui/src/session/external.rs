@@ -36,7 +36,7 @@ impl Session {
                         }
                         Ok(())
                     } else if from_hidden {
-                        self.apply_modified(to, &mut update)
+                        self.apply_modified(target, &mut update)
                     } else {
                         self.apply_renamed(from, to, target, &mut update);
                         Ok(())
