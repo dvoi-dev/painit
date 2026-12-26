@@ -74,44 +74,84 @@ pub struct VaultConfig {
 /// Returns an error when `root` is not a valid vault or the metadata directory
 /// escapes the vault through a symlink.
 pub fn load_vault_config(root: &Path) -> Result<VaultConfig, PlatformError> {
-    let directory = existing_config_dir(root)?;
+    let (layout, directory) = existing_config_dir(root)?;
     let mut diagnostics = Vec::new();
 
-    let app = load_document::<AppConfig>(&directory, APP_CONFIG_FILE, &mut diagnostics)
+    let app = load_document::<AppConfig>(&layout, &directory, APP_CONFIG_FILE, &mut diagnostics)
         .unwrap_or_default();
-    let appearance =
-        load_document::<AppearanceConfig>(&directory, APPEARANCE_CONFIG_FILE, &mut diagnostics)
+    let appearance = load_document::<AppearanceConfig>(
+        &layout,
+        &directory,
+        APPEARANCE_CONFIG_FILE,
+        &mut diagnostics,
+    )
+    .unwrap_or_default();
+    let hotkeys = load_hotkeys(&layout, &directory, &mut diagnostics);
+    let core_plugins = load_optional_document::<CorePlugins>(
+        &layout,
+        &directory,
+        CORE_PLUGINS_FILE,
+        &mut diagnostics,
+    );
+    let bookmarks =
+        load_document::<Bookmarks>(&layout, &directory, BOOKMARKS_FILE, &mut diagnostics)
             .unwrap_or_default();
-    let hotkeys = load_hotkeys(&directory, &mut diagnostics);
-    let core_plugins =
-        load_optional_document::<CorePlugins>(&directory, CORE_PLUGINS_FILE, &mut diagnostics);
-    let bookmarks = load_document::<Bookmarks>(&directory, BOOKMARKS_FILE, &mut diagnostics)
-        .unwrap_or_default();
-    let daily_notes =
-        load_optional_document::<DailyNotesConfig>(&directory, DAILY_NOTES_FILE, &mut diagnostics);
-    let zk_prefixer =
-        load_optional_document::<ZkPrefixerConfig>(&directory, ZK_PREFIXER_FILE, &mut diagnostics);
+    let daily_notes = load_optional_document::<DailyNotesConfig>(
+        &layout,
+        &directory,
+        DAILY_NOTES_FILE,
+        &mut diagnostics,
+    );
+    let zk_prefixer = load_optional_document::<ZkPrefixerConfig>(
+        &layout,
+        &directory,
+        ZK_PREFIXER_FILE,
+        &mut diagnostics,
+    );
     let file_recovery = load_optional_document::<FileRecoveryConfig>(
+        &layout,
         &directory,
         FILE_RECOVERY_FILE,
         &mut diagnostics,
     );
-    let workspaces =
-        load_optional_document::<Workspaces>(&directory, WORKSPACES_FILE, &mut diagnostics);
-    let templates =
-        load_optional_document::<TemplatesConfig>(&directory, TEMPLATES_FILE, &mut diagnostics);
-    let backlink =
-        load_optional_document::<BacklinkConfig>(&directory, BACKLINK_FILE, &mut diagnostics);
-    let workspace =
-        load_optional_document::<WorkspaceConfig>(&directory, WORKSPACE_FILE, &mut diagnostics);
+    let workspaces = load_optional_document::<Workspaces>(
+        &layout,
+        &directory,
+        WORKSPACES_FILE,
+        &mut diagnostics,
+    );
+    let templates = load_optional_document::<TemplatesConfig>(
+        &layout,
+        &directory,
+        TEMPLATES_FILE,
+        &mut diagnostics,
+    );
+    let backlink = load_optional_document::<BacklinkConfig>(
+        &layout,
+        &directory,
+        BACKLINK_FILE,
+        &mut diagnostics,
+    );
+    let workspace = load_optional_document::<WorkspaceConfig>(
+        &layout,
+        &directory,
+        WORKSPACE_FILE,
+        &mut diagnostics,
+    );
     let command_palette = load_optional_document::<CommandPaletteConfig>(
+        &layout,
         &directory,
         COMMAND_PALETTE_FILE,
         &mut diagnostics,
     );
-    let switcher =
-        load_optional_document::<SwitcherConfig>(&directory, SWITCHER_FILE, &mut diagnostics);
-    let types = load_optional_document::<TypesConfig>(&directory, TYPES_FILE, &mut diagnostics);
+    let switcher = load_optional_document::<SwitcherConfig>(
+        &layout,
+        &directory,
+        SWITCHER_FILE,
+        &mut diagnostics,
+    );
+    let types =
+        load_optional_document::<TypesConfig>(&layout, &directory, TYPES_FILE, &mut diagnostics);
 
     Ok(VaultConfig {
         app,
@@ -140,9 +180,9 @@ pub fn load_vault_config(root: &Path) -> Result<VaultConfig, PlatformError> {
 /// Returns an error when `root` is not a valid vault, the metadata directory
 /// escapes it, or `app.json` exists but is unreadable or invalid JSON.
 pub fn load_app_config(root: &Path) -> Result<AppConfig, PlatformError> {
-    let directory = existing_config_dir(root)?;
+    let (layout, directory) = existing_config_dir(root)?;
     let path = directory.join(APP_CONFIG_FILE);
-    let text = read_optional_text(&path)?;
+    let text = read_optional_text(&layout, &path)?;
     parse_config_or_default(text.as_deref()).map_err(|error| config_error(&error))
 }
 
@@ -154,9 +194,9 @@ pub fn load_app_config(root: &Path) -> Result<AppConfig, PlatformError> {
 /// Returns an error when the vault or metadata directory is invalid or the
 /// file exists but is unreadable or not a JSON array of valid plugin IDs.
 pub fn load_community_plugins(root: &Path) -> Result<Option<Vec<PluginId>>, PlatformError> {
-    let directory = existing_config_dir(root)?;
+    let (layout, directory) = existing_config_dir(root)?;
     let path = directory.join(COMMUNITY_PLUGINS_FILE);
-    let Some(text) = read_optional_text(&path)? else {
+    let Some(text) = read_optional_text(&layout, &path)? else {
         return Ok(None);
     };
     parse_config::<Vec<PluginId>>(&text)
@@ -171,8 +211,8 @@ pub fn load_community_plugins(root: &Path) -> Result<Option<Vec<PluginId>>, Plat
 /// Returns an error when the vault metadata directory cannot be created, an
 /// existing file is not valid JSON, or the array cannot be rendered.
 pub fn write_community_plugins(root: &Path, plugins: &[PluginId]) -> Result<(), PlatformError> {
-    let path = writable_config_path(root, COMMUNITY_PLUGINS_FILE)?;
-    let existing = read_optional_text(&path)?;
+    let (layout, path) = writable_config_path(root, COMMUNITY_PLUGINS_FILE)?;
+    let existing = read_optional_text(&layout, &path)?;
     let rendered =
         replace_config(existing.as_deref(), &plugins).map_err(|error| config_error(&error))?;
     write_atomic(&path, &rendered)
@@ -209,8 +249,8 @@ pub fn write_appearance_config(
 /// Returns an error when the vault metadata directory cannot be created or the
 /// file cannot be rendered or replaced.
 pub fn write_hotkeys_config(root: &Path, hotkeys: &Hotkeys) -> Result<(), PlatformError> {
-    let path = writable_config_path(root, HOTKEYS_FILE)?;
-    let existing = read_optional_text(&path)?;
+    let (layout, path) = writable_config_path(root, HOTKEYS_FILE)?;
+    let existing = read_optional_text(&layout, &path)?;
     // Entries that could not be read are not in `hotkeys`, so their absence
     // does not mean the user removed them.
     let mut document = match existing.as_deref().map(parse_config::<HotkeyEntries>) {
@@ -240,9 +280,9 @@ fn read_bindings(value: &serde_json::Value) -> Result<Vec<Hotkey>, serde_json::E
 
 /// Reads `hotkeys.json` entry by entry, so that one invalid entry does not cost
 /// the others.
-fn load_hotkeys(directory: &Path, diagnostics: &mut Vec<String>) -> Hotkeys {
-    let entries =
-        load_document::<HotkeyEntries>(directory, HOTKEYS_FILE, diagnostics).unwrap_or_default();
+fn load_hotkeys(layout: &VaultLayout, directory: &Path, diagnostics: &mut Vec<String>) -> Hotkeys {
+    let entries = load_document::<HotkeyEntries>(layout, directory, HOTKEYS_FILE, diagnostics)
+        .unwrap_or_default();
     let mut hotkeys = Hotkeys::default();
     for (command, value) in entries {
         match read_bindings(&value) {
@@ -325,8 +365,8 @@ pub fn write_file_recovery_config(
 /// Returns an error when the vault metadata directory cannot be created or the
 /// file cannot be rendered or replaced.
 pub fn write_workspaces_config(root: &Path, workspaces: &Workspaces) -> Result<(), PlatformError> {
-    let path = writable_config_path(root, WORKSPACES_FILE)?;
-    let existing = read_optional_text(&path)?;
+    let (layout, path) = writable_config_path(root, WORKSPACES_FILE)?;
+    let existing = read_optional_text(&layout, &path)?;
     let rendered =
         replace_config(existing.as_deref(), workspaces).map_err(|error| config_error(&error))?;
     write_atomic(&path, &rendered)
@@ -443,37 +483,37 @@ pub fn write_vault_config(root: &Path, config: &VaultConfig) -> Result<(), Platf
 }
 
 /// Resolves `<vault>/.painit` without creating it, rejecting symlink escapes.
-fn existing_config_dir(root: &Path) -> Result<PathBuf, PlatformError> {
+fn existing_config_dir(root: &Path) -> Result<(VaultLayout, PathBuf), PlatformError> {
     let layout = VaultLayout::new(root)?;
     let directory = layout.metadata_dir();
     layout.ensure_inside(&directory)?;
-    Ok(directory)
+    Ok((layout, directory))
 }
 
-/// Resolves `<vault>/.painit`, creating the metadata directories when missing.
-fn writable_config_dir(root: &Path) -> Result<PathBuf, PlatformError> {
+/// Resolves one document inside the writable metadata directory.
+fn writable_config_path(root: &Path, file: &str) -> Result<(VaultLayout, PathBuf), PlatformError> {
     let layout = VaultLayout::new(root)?;
     layout.ensure_directories()?;
     let directory = layout.metadata_dir();
     layout.ensure_inside(&directory)?;
-    Ok(directory)
-}
-
-/// Resolves one document inside the writable metadata directory.
-fn writable_config_path(root: &Path, file: &str) -> Result<PathBuf, PlatformError> {
-    Ok(writable_config_dir(root)?.join(file))
+    Ok((layout, directory.join(file)))
 }
 
 /// Reads and parses one document, collecting a diagnostic on failure.
 ///
 /// Returns `None` when the file is missing or unparseable, so the caller can
 /// substitute the type's default.
-fn load_document<T>(directory: &Path, file: &str, diagnostics: &mut Vec<String>) -> Option<T>
+fn load_document<T>(
+    layout: &VaultLayout,
+    directory: &Path,
+    file: &str,
+    diagnostics: &mut Vec<String>,
+) -> Option<T>
 where
     T: serde::de::DeserializeOwned + Default,
 {
     let path = directory.join(file);
-    let text = match read_optional_text(&path) {
+    let text = match read_optional_text(layout, &path) {
         Ok(text) => text,
         Err(error) => {
             diagnostics.push(format!("{file}: {error}"));
@@ -491,6 +531,7 @@ where
 
 /// Reads and parses one optional document, collecting a diagnostic on failure.
 fn load_optional_document<T>(
+    layout: &VaultLayout,
     directory: &Path,
     file: &str,
     diagnostics: &mut Vec<String>,
@@ -499,7 +540,7 @@ where
     T: serde::de::DeserializeOwned,
 {
     let path = directory.join(file);
-    let text = match read_optional_text(&path) {
+    let text = match read_optional_text(layout, &path) {
         Ok(text) => text?,
         Err(error) => {
             diagnostics.push(format!("{file}: {error}"));
@@ -515,8 +556,26 @@ where
     }
 }
 
-/// Reads a file as UTF-8, treating a missing file as `None`.
-fn read_optional_text(path: &Path) -> Result<Option<String>, PlatformError> {
+/// Reads a regular file inside the vault as UTF-8, treating a missing file as
+/// `None`. Symlinks and non-file entries are rejected.
+fn read_optional_text(layout: &VaultLayout, path: &Path) -> Result<Option<String>, PlatformError> {
+    layout.ensure_inside(path)?;
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(PlatformError::VaultPathEscape {
+                path: path.to_path_buf(),
+            });
+        }
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(PlatformError::Io {
+                context: "read vault configuration",
+                message: format!("path `{}` is not a regular file", path.display()),
+            });
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(PlatformError::io("read vault configuration", &error)),
+    }
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -529,8 +588,8 @@ fn write_merged<T>(root: &Path, file: &str, value: &T) -> Result<(), PlatformErr
 where
     T: serde::Serialize,
 {
-    let path = writable_config_path(root, file)?;
-    let existing = read_optional_text(&path)?;
+    let (layout, path) = writable_config_path(root, file)?;
+    let existing = read_optional_text(&layout, &path)?;
     let rendered =
         write_config(existing.as_deref(), value).map_err(|error| config_error(&error))?;
     write_atomic(&path, &rendered)
@@ -575,8 +634,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        load_community_plugins, load_vault_config, write_app_config, write_appearance_config,
-        write_community_plugins, write_hotkeys_config,
+        load_app_config, load_community_plugins, load_vault_config, write_app_config,
+        write_appearance_config, write_community_plugins, write_hotkeys_config,
     };
 
     fn vault() -> TempDir {
@@ -862,5 +921,46 @@ mod tests {
         assert_eq!(types.property_type("status"), Some("date"));
         assert_eq!(types.property_type("draft"), Some("checkbox"));
         assert!(directory.path().join(".painit/types.json").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_config_documents_are_rejected() {
+        use std::os::unix::fs::symlink;
+
+        let directory = vault();
+        let root = directory.path();
+        let outside = TempDir::new().expect("outside directory");
+        let secret = outside.path().join("outside.json");
+        fs::write(&secret, r#"{"editor":{"defaultView":"source"}}"#).expect("outside config");
+        symlink(&secret, root.join(".painit/app.json")).expect("config symlink");
+
+        assert!(load_app_config(root).is_err());
+        let loaded = load_vault_config(root).expect("tolerant config load");
+        assert!(
+            loaded
+                .diagnostics
+                .iter()
+                .any(|message| message.contains("app.json")),
+            "the symlinked document is reported"
+        );
+        assert!(write_app_config(root, &AppConfig::default()).is_err());
+        assert_eq!(
+            fs::read_to_string(&secret).expect("outside config remains"),
+            r#"{"editor":{"defaultView":"source"}}"#
+        );
+        assert!(
+            root.join(".painit/app.json")
+                .symlink_metadata()
+                .is_ok_and(|metadata| metadata.file_type().is_symlink())
+        );
+
+        let plugins = outside.path().join("community-plugins.json");
+        fs::write(&plugins, r#"["com.example.alpha"]"#).expect("outside plugins");
+        symlink(&plugins, root.join(".painit/community-plugins.json"))
+            .expect("community plugins symlink");
+        assert!(load_community_plugins(root).is_err());
+        let id = PluginId::new("com.example.alpha").expect("plugin id");
+        assert!(write_community_plugins(root, &[id]).is_err());
     }
 }

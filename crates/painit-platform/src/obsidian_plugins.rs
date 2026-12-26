@@ -9,6 +9,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::fs_vault::VaultLayout;
+
 /// Directory holding community plugin manifests inside a vault.
 pub const OBSIDIAN_PLUGINS_DIRECTORY: &str = ".obsidian/plugins";
 
@@ -44,14 +46,26 @@ pub struct ObsidianPluginManifest {
 /// missing directory, malformed manifest, or non-directory entry is skipped.
 #[must_use]
 pub fn list_obsidian_plugin_manifests(vault_root: &Path) -> Vec<ObsidianPluginManifest> {
-    let directory = vault_root.join(OBSIDIAN_PLUGINS_DIRECTORY);
+    let Ok(layout) = VaultLayout::new(vault_root) else {
+        return Vec::new();
+    };
+    let directory = layout.root().join(OBSIDIAN_PLUGINS_DIRECTORY);
+    if layout.ensure_inside(&directory).is_err() {
+        return Vec::new();
+    }
     let Ok(entries) = fs::read_dir(&directory) else {
         return Vec::new();
     };
     let mut manifests = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_dir() {
+        if layout.ensure_inside(&path).is_err() {
+            continue;
+        }
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
             continue;
         }
         let Some(folder) = path
@@ -62,7 +76,16 @@ pub fn list_obsidian_plugin_manifests(vault_root: &Path) -> Vec<ObsidianPluginMa
             continue;
         };
         let manifest_path = path.join("manifest.json");
-        if fs::metadata(&manifest_path).is_ok_and(|metadata| metadata.len() > MAX_MANIFEST_BYTES) {
+        if layout.ensure_inside(&manifest_path).is_err() {
+            continue;
+        }
+        let Ok(metadata) = fs::symlink_metadata(&manifest_path) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink()
+            || !metadata.is_file()
+            || metadata.len() > MAX_MANIFEST_BYTES
+        {
             continue;
         }
         let Ok(text) = fs::read_to_string(&manifest_path) else {
@@ -186,5 +209,47 @@ mod tests {
     fn a_vault_without_obsidian_plugins_lists_nothing() {
         let vault = TempDir::new().expect("vault");
         assert!(list_obsidian_plugin_manifests(vault.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_manifests_and_plugin_folders_are_ignored() {
+        use std::os::unix::fs::symlink;
+
+        let vault = TempDir::new().expect("vault");
+        let outside = TempDir::new().expect("outside");
+        let plugins = vault.path().join(".obsidian/plugins");
+        fs::create_dir_all(plugins.join("good")).expect("good plugin");
+        fs::write(
+            plugins.join("good/manifest.json"),
+            r#"{"id": "good", "name": "Good"}"#,
+        )
+        .expect("good manifest");
+
+        let external_folder = outside.path().join("external-plugin");
+        fs::create_dir_all(&external_folder).expect("external plugin");
+        fs::write(
+            external_folder.join("manifest.json"),
+            r#"{"id": "external", "name": "External"}"#,
+        )
+        .expect("external manifest");
+        symlink(&external_folder, plugins.join("linked-folder")).expect("folder symlink");
+
+        fs::create_dir_all(plugins.join("linked-manifest")).expect("linked manifest folder");
+        let external_manifest = outside.path().join("manifest.json");
+        fs::write(&external_manifest, r#"{"id": "linked", "name": "Linked"}"#)
+            .expect("external manifest");
+        symlink(
+            &external_manifest,
+            plugins.join("linked-manifest/manifest.json"),
+        )
+        .expect("manifest symlink");
+
+        let manifests = list_obsidian_plugin_manifests(vault.path());
+        assert_eq!(manifests.len(), 1);
+        assert_eq!(
+            manifests.first().map(|manifest| manifest.folder.as_str()),
+            Some("good")
+        );
     }
 }

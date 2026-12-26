@@ -13,6 +13,13 @@ use crate::backend::UiBackend;
 /// The largest note an embed inlines.
 pub(crate) const MAX_EMBED_BYTES: u64 = 4 * 1024 * 1024;
 
+/// Returns whether `value` ends in a Markdown extension, ignoring case.
+pub(crate) fn has_markdown_extension(value: &str) -> bool {
+    value
+        .rsplit_once('.')
+        .is_some_and(|(stem, extension)| !stem.is_empty() && extension.eq_ignore_ascii_case("md"))
+}
+
 /// Turns a name written in vault content into a path below `root`.
 ///
 /// Returns `None` for an absolute path elsewhere, for `..`, and for a symlink
@@ -30,9 +37,34 @@ pub(crate) fn resolve(root: &Path, name: &Path) -> Option<PathBuf> {
         return None;
     }
     let path = root.join(relative);
-    match path.canonicalize() {
-        Ok(real) => real.starts_with(root.canonicalize().ok()?).then_some(path),
-        Err(_) => Some(path),
+    let canonical_root = match root.canonicalize() {
+        Ok(root) => root,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // In-memory test backends may use a placeholder root that does not
+            // exist on disk. With no real root, the lexical checks above are
+            // all that can apply.
+            let root_missing = std::fs::symlink_metadata(root)
+                .is_err_and(|metadata_error| metadata_error.kind() == std::io::ErrorKind::NotFound);
+            return root_missing.then_some(path);
+        }
+        Err(_) => return None,
+    };
+    let mut current = path.as_path();
+    loop {
+        match current.canonicalize() {
+            Ok(real) => {
+                return real.starts_with(&canonical_root).then_some(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if std::fs::symlink_metadata(current)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
+                {
+                    return None;
+                }
+                current = current.parent()?;
+            }
+            Err(_) => return None,
+        }
     }
 }
 
@@ -121,11 +153,21 @@ mod tests {
         );
         assert_eq!(read_text(&root, Path::new("note.md"), 3), None);
         assert!(resolve(&root, Path::new("not/there/yet.canvas")).is_some());
+        let missing_root = directory.path().join("mock-vault");
+        assert!(resolve(&missing_root, Path::new("Board.canvas")).is_some());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(directory.path().join("secret.md"), root.join("link.md"))
                 .unwrap();
             assert_eq!(resolve(&root, Path::new("link.md")), None);
+            let outside = directory.path().join("outside");
+            std::fs::create_dir(&outside).unwrap();
+            std::os::unix::fs::symlink(&outside, root.join("escaped")).unwrap();
+            assert_eq!(resolve(&root, Path::new("escaped/missing.md")), None);
+            assert_eq!(resolve(&root, Path::new("escaped/deeper/missing.md")), None);
+            std::os::unix::fs::symlink(outside.join("absent.md"), root.join("dangling.md"))
+                .unwrap();
+            assert_eq!(resolve(&root, Path::new("dangling.md")), None);
         }
     }
 }

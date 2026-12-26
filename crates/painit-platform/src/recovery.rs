@@ -102,6 +102,12 @@ pub fn list_snapshots(root: &Path, path: &str) -> Result<Vec<RecoverySnapshot>, 
         .map_err(|error| PlatformError::io("read recovery directory", &error))?;
     for entry in entries {
         let entry = entry.map_err(|error| PlatformError::io("read recovery entry", &error))?;
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
         let file = entry.path();
         let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) else {
             continue;
@@ -142,6 +148,12 @@ pub fn latest_snapshot_ms(root: &Path, path: &str) -> Result<Option<u64>, Platfo
     let mut newest = None;
     for entry in entries {
         let entry = entry.map_err(|error| PlatformError::io("read recovery entry", &error))?;
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
         let file = entry.path();
         if file.extension().is_none_or(|extension| extension != "json") {
             continue;
@@ -219,6 +231,8 @@ pub fn clear_snapshots(root: &Path, path: &str) -> Result<(), PlatformError> {
 pub fn clear_recovery_history(root: &Path) -> Result<(), PlatformError> {
     let layout = VaultLayout::new(root)?;
     let directory = layout.metadata_dir().join("recovery");
+    layout.ensure_inside(&directory)?;
+    ensure_real_directory(&directory, "clear recovery history")?;
     match fs::remove_dir_all(&directory) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -306,10 +320,16 @@ fn note_directory(root: &Path, path: &str) -> Result<PathBuf, PlatformError> {
     }
     let slug = slug.trim_matches('_');
     let layout = VaultLayout::new(root)?;
-    Ok(layout
-        .metadata_dir()
-        .join("recovery")
-        .join(format!("{slug}-{hash:016x}")))
+    let metadata = layout.metadata_dir();
+    layout.ensure_inside(&metadata)?;
+    ensure_real_directory(&metadata, "read recovery metadata directory")?;
+    let recovery = metadata.join("recovery");
+    layout.ensure_inside(&recovery)?;
+    ensure_real_directory(&recovery, "read recovery directory")?;
+    let directory = recovery.join(format!("{slug}-{hash:016x}"));
+    layout.ensure_inside(&directory)?;
+    ensure_real_directory(&directory, "read recovery directory")?;
+    Ok(directory)
 }
 
 /// Rejects ids that could escape the note directory.
@@ -323,7 +343,22 @@ fn snapshot_path(directory: &Path, id: &str) -> Result<PathBuf, PlatformError> {
             message: format!("invalid recovery snapshot id `{id}`"),
         });
     }
-    Ok(directory.join(format!("{id}.json")))
+    let file = directory.join(format!("{id}.json"));
+    match fs::symlink_metadata(&file) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(PlatformError::VaultPathEscape { path: file });
+        }
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(PlatformError::Io {
+                context: "read recovery snapshot",
+                message: format!("path `{}` is not a regular file", file.display()),
+            });
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(PlatformError::io("read recovery snapshot", &error)),
+    }
+    Ok(file)
 }
 
 /// Removes snapshots older than `keep_days`.
@@ -340,6 +375,12 @@ fn prune(directory: &Path, keep_days: u32) -> Result<(), PlatformError> {
         let Ok(entry) = entry else {
             continue;
         };
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
         let file = entry.path();
         let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) else {
             continue;
@@ -350,6 +391,22 @@ fn prune(directory: &Path, keep_days: u32) -> Result<(), PlatformError> {
         }
     }
     Ok(())
+}
+
+/// Ensures `path` is either absent or a real directory, never a symlink.
+fn ensure_real_directory(path: &Path, context: &'static str) -> Result<(), PlatformError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(PlatformError::VaultPathEscape {
+            path: path.to_path_buf(),
+        }),
+        Ok(metadata) if !metadata.is_dir() => Err(PlatformError::Io {
+            context,
+            message: format!("path `{}` is not a directory", path.display()),
+        }),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(PlatformError::io(context, &error)),
+    }
 }
 
 /// Milliseconds since the Unix epoch, saturating at zero for a pre-epoch clock.
@@ -384,8 +441,15 @@ fn write_atomic(path: &Path, contents: &str) -> Result<(), PlatformError> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::assert_is_empty,
+    reason = "tests assert that symlinked snapshot files produce no listed snapshots"
+)]
 mod tests {
-    use super::{latest_snapshot_ms, list_snapshots, read_snapshot, save_snapshot};
+    use super::{
+        clear_recovery_history, clear_snapshots, delete_snapshot, latest_snapshot_ms,
+        list_snapshots, move_snapshots, read_snapshot, save_snapshot,
+    };
     use std::fs;
 
     #[test]
@@ -446,5 +510,85 @@ mod tests {
             "listing still parses contents, so the broken file is skipped"
         );
         assert_eq!(latest_snapshot_ms(root, "missing.md").unwrap(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_recovery_directories_are_rejected() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("vault");
+        let outside = directory.path().join("outside");
+        fs::create_dir_all(root.join(".painit")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("kept.txt"), "keep").unwrap();
+        let saved = save_snapshot(&root, "note.md", "text", 7).unwrap();
+        let note_dir = fs::read_dir(root.join(".painit/recovery"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        fs::remove_dir_all(&note_dir).unwrap();
+        symlink(&outside, &note_dir).unwrap();
+
+        assert!(list_snapshots(&root, "note.md").is_err());
+        assert!(latest_snapshot_ms(&root, "note.md").is_err());
+        assert!(read_snapshot(&root, "note.md", &saved.id).is_err());
+        assert!(delete_snapshot(&root, "note.md", &saved.id).is_err());
+        assert!(move_snapshots(&root, "note.md", "renamed.md").is_err());
+        assert!(clear_snapshots(&root, "note.md").is_err());
+        assert!(
+            outside.join("kept.txt").is_file(),
+            "the linked directory must be left untouched"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_recovery_root_is_rejected_even_inside_the_vault() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("vault");
+        fs::create_dir_all(root.join(".painit/real-recovery")).unwrap();
+        symlink(
+            root.join(".painit/real-recovery"),
+            root.join(".painit/recovery"),
+        )
+        .unwrap();
+
+        assert!(save_snapshot(&root, "note.md", "text", 7).is_err());
+        assert!(list_snapshots(&root, "note.md").is_err());
+        assert!(clear_recovery_history(&root).is_err());
+        assert!(root.join(".painit/real-recovery").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_snapshot_files_are_not_listed_read_or_deleted() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("vault");
+        fs::create_dir_all(root.join(".painit")).unwrap();
+        let saved = save_snapshot(&root, "note.md", "text", 7).unwrap();
+        let note_dir = fs::read_dir(root.join(".painit/recovery"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let snapshot = note_dir.join(format!("{}.json", saved.id));
+        let target = root.join(".painit/snapshot-target.json");
+        fs::rename(&snapshot, &target).unwrap();
+        symlink(&target, &snapshot).unwrap();
+
+        assert!(list_snapshots(&root, "note.md").unwrap().is_empty());
+        assert!(read_snapshot(&root, "note.md", &saved.id).is_err());
+        assert!(delete_snapshot(&root, "note.md", &saved.id).is_err());
+        assert!(target.is_file());
+        assert!(snapshot.symlink_metadata().is_ok());
     }
 }
