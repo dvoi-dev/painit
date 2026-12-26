@@ -115,6 +115,19 @@ fn safe_href(url: &str) -> bool {
     !before.contains(':')
 }
 
+fn safe_image_src(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return true;
+    }
+    let before = trimmed.split(['/', '?', '#']).next().unwrap_or_default();
+    !before.contains(':')
+}
+
 fn sanitize_class(text: &str) -> String {
     text.chars()
         .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
@@ -486,17 +499,23 @@ fn render_inlines(out: &mut String, inlines: &[InlineSpan]) {
                 render_html_style(out, style, children);
             }
             InlineSpan::Image { src, alt, title } => {
-                out.push_str("<img src=\"");
-                escape_into(out, src);
-                out.push_str("\" alt=\"");
-                escape_into(out, alt);
-                out.push('"');
-                if let Some(title) = title {
-                    out.push_str(" title=\"");
-                    escape_into(out, title);
+                if safe_image_src(src) {
+                    out.push_str("<img src=\"");
+                    escape_into(out, src);
+                    out.push_str("\" alt=\"");
+                    escape_into(out, alt);
                     out.push('"');
+                    if let Some(title) = title {
+                        out.push_str(" title=\"");
+                        escape_into(out, title);
+                        out.push('"');
+                    }
+                    out.push('>');
+                } else {
+                    out.push_str("<span class=\"missing-attachment\">");
+                    escape_into(out, alt);
+                    out.push_str("</span>");
                 }
-                out.push('>');
             }
             InlineSpan::LineBreak => out.push_str("<br>"),
         }
@@ -504,7 +523,7 @@ fn render_inlines(out: &mut String, inlines: &[InlineSpan]) {
 }
 
 fn render_embed(out: &mut String, embed: &Embed) {
-    if embed.image {
+    if embed.image && safe_image_src(embed.target.as_str()) {
         out.push_str("<img src=\"");
         escape_into(out, embed.target.as_str());
         out.push_str("\" alt=\"");
@@ -681,5 +700,18 @@ mod tests {
         assert!(html.contains("click"));
         assert!(!html.contains("javascript:"));
         assert!(!html.contains("<a "));
+    }
+
+    #[test]
+    fn html_export_drops_unsafe_image_sources() {
+        let source = "![blocked](javascript:alert(1))\n\n![data](data:text/html,boom)\n\n![remote](https://example.com/image.png)\n\n![[local.png]]";
+        let html = export_note_html("Safe", source);
+
+        assert!(!html.contains("javascript:"));
+        assert!(!html.contains("data:text"));
+        assert!(html.contains("blocked"));
+        assert!(html.contains("data"));
+        assert!(html.contains("<img src=\"https://example.com/image.png\" alt=\"remote\">"));
+        assert!(html.contains("<img src=\"local.png\" alt=\"\">"));
     }
 }

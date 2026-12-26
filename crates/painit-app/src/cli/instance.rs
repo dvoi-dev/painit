@@ -134,7 +134,10 @@ pub fn most_recent_socket() -> Option<PathBuf> {
         })
         .collect();
     sockets.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
-    sockets.into_iter().next().map(|(_, path)| path)
+    sockets
+        .into_iter()
+        .map(|(_, path)| path)
+        .find(|path| is_live(path))
 }
 
 /// The live socket for a vault path or folder name, or the most recently
@@ -149,22 +152,7 @@ pub fn live_socket(vault: Option<&Path>, folder_name: Option<&str>) -> Option<Pa
         let socket = socket_for_name(name)?;
         return is_live(&socket).then_some(socket);
     }
-    let directory = socket_dir()?;
-    let mut sockets: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(directory)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("sock"))
-        .filter_map(|path| {
-            let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
-            Some((modified, path))
-        })
-        .collect();
-    sockets.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
-    sockets
-        .into_iter()
-        .map(|(_, path)| path)
-        .find(|path| is_live(path))
+    most_recent_socket()
 }
 
 fn is_live(socket: &Path) -> bool {
@@ -713,6 +701,28 @@ mod tests {
         assert_eq!(forwarded, super::Forward::Handled);
         let queued = startup::drain(&queue);
         assert_eq!(queued.len(), 1);
+    }
+
+    #[test]
+    fn stale_socket_is_not_chosen_without_a_vault() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let vault = directory.path().join("Notes");
+        std::fs::create_dir_all(&vault).expect("a vault");
+        let socket = prepare(&vault)
+            .expect("prepare the socket folder")
+            .expect("a socket folder");
+        let _ = std::fs::remove_file(&socket);
+        {
+            let listener = std::os::unix::net::UnixListener::bind(&socket)
+                .expect("bind the placeholder socket");
+            drop(listener);
+        }
+        assert!(socket.exists(), "the stale socket file remains");
+        assert_ne!(
+            super::most_recent_socket().as_deref(),
+            Some(socket.as_path())
+        );
+        let _ = std::fs::remove_file(socket);
     }
 
     #[test]
