@@ -20,6 +20,12 @@ pub(crate) fn has_markdown_extension(value: &str) -> bool {
         .is_some_and(|(stem, extension)| !stem.is_empty() && extension.eq_ignore_ascii_case("md"))
 }
 
+/// Returns whether any `/` or `\` separated segment starts with a dot.
+pub(crate) fn is_hidden_vault_path(path: &str) -> bool {
+    path.split(['/', '\\'])
+        .any(|segment| segment.starts_with('.'))
+}
+
 /// Turns a name written in vault content into a path below `root`.
 ///
 /// Returns `None` for an absolute path elsewhere, for `..`, and for a symlink

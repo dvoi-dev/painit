@@ -60,15 +60,27 @@ fn wrong_file_type(path: &Path) -> VaultError {
     ))
 }
 
-/// Returns whether `name` denotes an application-internal directory.
+/// Returns whether `name` denotes an application-internal directory that
+/// folder validation and vault path guards must block.
 ///
-/// The scanner, folder validation, and watcher all use this one predicate so
-/// membership cannot diverge between platforms or code paths.
+/// The scanner and watcher use [`is_hidden_vault_path`], which subsumes these
+/// names and every other dot-prefixed path.
 #[must_use]
 pub fn is_internal_directory_name(name: &str) -> bool {
     INTERNAL_DIRECTORIES
         .iter()
         .any(|internal| name.eq_ignore_ascii_case(internal))
+}
+
+/// Returns whether any `/` or `\` separated segment starts with a dot.
+///
+/// Hidden paths are excluded from the note index everywhere: the scanner,
+/// the watcher, search, backlinks, and the graph. This includes `.git`,
+/// `.painit`, `.trash`, and `.obsidian`.
+#[must_use]
+pub fn is_hidden_vault_path(path: &str) -> bool {
+    path.split(['/', '\\'])
+        .any(|segment| segment.starts_with('.'))
 }
 
 /// Maximum directory nesting depth accepted by the scanner.
@@ -681,7 +693,7 @@ fn collect_entry(
     // Hidden files and folders are not part of the vault model. The file
     // tree and Bases use the same rule, so hidden Markdown cannot appear in
     // search or the graph while disappearing from the explorer.
-    if name.starts_with('.') {
+    if is_hidden_vault_path(name) {
         return None;
     }
 
@@ -844,10 +856,7 @@ fn collect_file_entry(
         }
     } else {
         let normalized = relative.replace('\\', "/");
-        if !normalized
-            .split('/')
-            .any(|segment| segment.starts_with('.'))
-        {
+        if !is_hidden_vault_path(&normalized) {
             buffer.attachments.push(normalized);
         }
     }

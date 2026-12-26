@@ -2363,3 +2363,64 @@ fn a_replacement_holds_saves_and_keeps_text_typed_while_it_ran() {
         Ok(super::SaveOutcome::Conflict { .. })
     ));
 }
+
+#[test]
+fn hidden_external_changes_do_not_enter_the_index() {
+    let (backend, mut session) =
+        super::test_support::session_with(&[("visible.md", "visible\n")], VaultSettings::default());
+    backend.set_note(".hidden.md", "hidden\n");
+    backend.set_note(".obsidian/plugins/foo/README.md", "readme\n");
+    let hidden = NotePath::parse(".hidden.md").unwrap();
+    let vendor = NotePath::parse(".obsidian/plugins/foo/README.md").unwrap();
+
+    let update = session.apply_external_changes(vec![
+        painit_core::VaultChange::Created {
+            path: hidden.clone(),
+        },
+        painit_core::VaultChange::Modified {
+            path: vendor.clone(),
+        },
+    ]);
+    assert!(update.is_empty(), "{update:?}");
+    let index = session.index().expect("index");
+    assert!(!index.contains(&NoteId::from_path(&hidden)));
+    assert!(!index.contains(&NoteId::from_path(&vendor)));
+
+    let visible = NotePath::parse("visible.md").unwrap();
+    let update = session.apply_external_changes(vec![painit_core::VaultChange::Renamed {
+        from: visible.clone(),
+        to: hidden.clone(),
+    }]);
+    assert!(update.reloaded.is_empty(), "{update:?}");
+    assert_eq!(update.removed, vec![NoteId::from_path(&visible)]);
+    assert!(
+        !session
+            .index()
+            .expect("index")
+            .contains(&NoteId::from_path(&visible))
+    );
+
+    let restored = NotePath::parse("restored.md").unwrap();
+    backend.set_note("restored.md", "restored\n");
+    let update = session.apply_external_changes(vec![painit_core::VaultChange::Renamed {
+        from: hidden.clone(),
+        to: restored.clone(),
+    }]);
+    assert!(
+        update.reloaded.contains(&NoteId::from_path(&restored)),
+        "{update:?}"
+    );
+    assert!(
+        session
+            .index()
+            .expect("index")
+            .contains(&NoteId::from_path(&restored))
+    );
+    assert_eq!(
+        session
+            .index()
+            .expect("index")
+            .content(&NoteId::from_path(&restored)),
+        Some("restored\n")
+    );
+}

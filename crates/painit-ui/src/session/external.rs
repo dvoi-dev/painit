@@ -2,6 +2,7 @@ use super::{
     ConflictKind, ConflictNotice, ContentDigest, Document, ExternalUpdate, Note, NoteContent,
     NoteId, NotePath, Session, SessionError, Tab, TabId, VaultChange,
 };
+use crate::vault_files::is_hidden_vault_path;
 
 impl Session {
     /// Applies external filesystem changes to the index and drafts.
@@ -11,9 +12,15 @@ impl Session {
         for (position, change) in changes.iter().enumerate() {
             let result = match change {
                 VaultChange::Created { path } | VaultChange::Modified { path } => {
+                    if is_hidden_vault_path(path.as_str()) {
+                        continue;
+                    }
                     self.apply_modified(path, &mut update)
                 }
                 VaultChange::Removed { path } => {
+                    if is_hidden_vault_path(path.as_str()) {
+                        continue;
+                    }
                     self.apply_removed(path, &mut update);
                     Ok(())
                 }
@@ -21,8 +28,19 @@ impl Session {
                     let later = changes
                         .get(position.saturating_add(1)..)
                         .unwrap_or_default();
-                    self.apply_renamed(from, to, final_path(later, to), &mut update);
-                    Ok(())
+                    let target = final_path(later, to);
+                    let from_hidden = is_hidden_vault_path(from.as_str());
+                    if is_hidden_vault_path(to.as_str()) || is_hidden_vault_path(target.as_str()) {
+                        if !from_hidden {
+                            self.apply_removed(from, &mut update);
+                        }
+                        Ok(())
+                    } else if from_hidden {
+                        self.apply_modified(to, &mut update)
+                    } else {
+                        self.apply_renamed(from, to, target, &mut update);
+                        Ok(())
+                    }
                 }
             };
             if let Err(error) = result {

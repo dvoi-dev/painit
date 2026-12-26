@@ -34,7 +34,7 @@ use painit_core::{
 use tracing::warn;
 
 use crate::error::PlatformError;
-use crate::fs_vault::{ScanReport, is_internal_directory_name};
+use crate::fs_vault::{ScanReport, is_hidden_vault_path};
 
 /// Configuration for [`VaultWatcher`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -823,7 +823,7 @@ fn note_path_from_event(root: &Path, path: &Path) -> Option<NotePath> {
     }
     let relative = relative.to_str()?;
     let note = NotePath::parse(relative).ok()?;
-    if note.as_str().split('/').any(is_internal_directory_name) {
+    if is_hidden_vault_path(note.as_str()) {
         return None;
     }
     Some(note)
@@ -835,7 +835,7 @@ fn directory_prefix(root: &Path, path: &Path) -> Option<String> {
         return None;
     }
     let relative = relative.to_str()?.replace('\\', "/");
-    if relative.split('/').any(is_internal_directory_name) {
+    if is_hidden_vault_path(&relative) {
         return None;
     }
     if relative.ends_with('/') {
@@ -885,10 +885,7 @@ fn event_path_relevant(root: &Path, path: &Path) -> bool {
         // Paths outside the root still matter for rename pairing.
         return true;
     };
-    if relative
-        .to_str()
-        .is_some_and(|text| text.split(['/', '\\']).any(is_internal_directory_name))
-    {
+    if relative.to_str().is_some_and(is_hidden_vault_path) {
         return false;
     }
     // Most events target notes, so check the extension before paying for a
@@ -1748,6 +1745,124 @@ mod tests {
             attrs: notify::event::EventAttributes::default(),
         };
         assert!(super::should_forward_event(root, &note));
+    }
+
+    #[test]
+    fn hidden_file_events_are_ignored() {
+        use notify::event::{CreateKind, DataChange, ModifyKind, RemoveKind};
+
+        let directory = TempDir::new().expect("temporary vault");
+        let root = directory.path();
+        fs::write(root.join(".hidden.md"), "hidden").expect("hidden note");
+        fs::create_dir_all(root.join(".obsidian/plugins/dataview")).expect("plugin directory");
+        fs::write(
+            root.join(".obsidian/plugins/dataview/README.md"),
+            "plugin readme",
+        )
+        .expect("plugin readme");
+
+        for relative in [".hidden.md", ".obsidian/plugins/dataview/README.md"] {
+            let path = root.join(relative);
+            let event = |kind| notify::Event {
+                kind,
+                paths: vec![path.clone()],
+                attrs: notify::event::EventAttributes::default(),
+            };
+            let create = event(notify::EventKind::Create(CreateKind::File));
+            assert!(
+                !super::should_forward_event(root, &create),
+                "prefilter must drop {relative}"
+            );
+            let events = vec![
+                create,
+                event(notify::EventKind::Modify(ModifyKind::Data(
+                    DataChange::Content,
+                ))),
+                event(notify::EventKind::Remove(RemoveKind::File)),
+            ];
+            assert_eq!(
+                super::flush_events(root, &mut HashSet::new(), &events),
+                Vec::new(),
+                "{relative}"
+            );
+        }
+
+        assert!(crate::fs_vault::is_hidden_vault_path(
+            r"folder\.hidden\note.md"
+        ));
+        assert_eq!(
+            super::note_path_from_event(root, &root.join(".hidden.md")),
+            None
+        );
+        assert_eq!(
+            super::directory_prefix(root, &root.join(".obsidian/plugins")),
+            None
+        );
+    }
+
+    #[test]
+    fn hidden_folders_are_not_imported_or_retargeted() {
+        use notify::event::CreateKind;
+
+        for destination in [".hidden", ".obsidian/plugins"] {
+            let directory = TempDir::new().expect("temporary vault");
+            let root = directory.path();
+            fs::create_dir_all(root.join(destination)).expect("hidden parent");
+
+            let created = root.join(destination).join("created");
+            fs::create_dir_all(&created).expect("created folder");
+            fs::write(created.join("inside.md"), "inside").expect("created note");
+            let create = notify::Event {
+                kind: notify::EventKind::Create(CreateKind::Folder),
+                paths: vec![created],
+                attrs: notify::event::EventAttributes::default(),
+            };
+            assert!(
+                !super::should_forward_event(root, &create),
+                "{destination}: prefilter must drop hidden folder creation"
+            );
+            let mut known = HashSet::new();
+            assert_eq!(
+                super::flush_events(root, &mut known, std::slice::from_ref(&create)),
+                Vec::new(),
+                "{destination}"
+            );
+            assert!(known.is_empty(), "{destination}");
+
+            let source = root.join("visible");
+            fs::create_dir_all(&source).expect("visible folder");
+            fs::write(source.join("note.md"), "note").expect("visible note");
+            let target = root.join(destination).join("visible");
+            fs::rename(&source, &target).expect("rename into hidden folder");
+            let events = renamed(root, 1, "visible", &format!("{destination}/visible"));
+            let mut known = HashSet::from([note("visible/note.md")]);
+            assert_eq!(
+                super::flush_events(root, &mut known, &events),
+                vec![VaultChange::Removed {
+                    path: note("visible/note.md")
+                }],
+                "{destination}"
+            );
+            assert!(known.is_empty(), "{destination}");
+        }
+    }
+
+    #[test]
+    fn folder_renamed_out_of_a_hidden_directory_is_imported() {
+        let directory = TempDir::new().expect("temporary vault");
+        let root = directory.path();
+        fs::create_dir_all(root.join(".hidden/notes")).expect("hidden folder");
+        fs::write(root.join(".hidden/notes/note.md"), "note").expect("hidden note");
+        fs::rename(root.join(".hidden/notes"), root.join("notes")).expect("rename out of hidden");
+        let events = renamed(root, 1, ".hidden/notes", "notes");
+        let mut known = HashSet::new();
+        assert_eq!(
+            super::flush_events(root, &mut known, &events),
+            vec![VaultChange::Created {
+                path: note("notes/note.md")
+            }]
+        );
+        assert!(known.contains(&note("notes/note.md")));
     }
 
     #[test]
