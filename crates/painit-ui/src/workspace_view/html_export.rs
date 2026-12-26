@@ -756,12 +756,14 @@ mod tests {
         let source = concat!(
             "Inline <img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"pixel\"> text\n\n",
             "![block pixel](data:image/webp;base64,UklGRg==)\n\n",
+            "Inline <img src=\"data:image/svg+xml;base64,PHN2Zz4=\" alt=\"svg\"> text\n\n",
             "Drive <img src=\"C:/Users/me/pic.png\" alt=\"drive\">"
         );
         let html = export_note_html("Data images", source);
 
         assert!(html.contains("<img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"pixel\">"));
         assert!(html.contains("<img src=\"data:image/webp;base64,UklGRg==\" alt=\"block pixel\">"));
+        assert!(!html.contains("data:image/svg+xml"));
         assert!(!html.contains("C:/Users"));
         assert!(html.contains("<span class=\"missing-attachment\">drive</span>"));
     }
