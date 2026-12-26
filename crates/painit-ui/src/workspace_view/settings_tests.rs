@@ -416,7 +416,9 @@ fn plugin_manager_install_dialog_installs_and_updates(cx: &mut TestAppContext) {
         view.submit_dialog(String::new(), cx);
         assert_eq!(view.status, "Enter a plugin folder path");
         view.submit_dialog("/tmp/nord".to_owned(), cx);
+        assert_eq!(view.status, "Installing plugin...");
     });
+    cx.run_until_parked();
     view.read_with(cx, |view, _| {
         assert_eq!(view.status, "Installed plugin com.example.nord");
         assert!(matches!(view.overlay, Overlay::Settings));
@@ -430,10 +432,91 @@ fn plugin_manager_install_dialog_installs_and_updates(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| {
         view.open_dialog(DialogMode::InstallPlugin(Some(id)), cx);
         view.submit_dialog("/tmp/nord".to_owned(), cx);
+        assert_eq!(view.status, "Updating plugin com.example.nord...");
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
         let _ = view.render_settings(cx);
     });
     view.read_with(cx, |view, _| {
         assert_eq!(view.status, "Updated plugin com.example.nord");
+    });
+}
+
+#[gpui::test]
+fn plugin_install_failure_runs_off_the_ui_thread_and_reports_error(cx: &mut TestAppContext) {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use gpui::AppContext as _;
+
+    use super::WorkspaceView;
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+
+    // No plugin_install configured on MemoryBackend: install_plugin returns Err.
+    let (memory, session) = session_with(&[("a.md", "a\n")], VaultSettings::default());
+    memory.disable_watcher();
+    let backend: Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view
+    });
+
+    view.update(cx, |view, cx| {
+        view.install_plugin_from_folder(PathBuf::from("/tmp/missing"), None, cx);
+        assert_eq!(view.status, "Installing plugin...");
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_ne!(view.status, "Installing plugin...");
+        assert!(
+            view.status.contains("plugin installation"),
+            "{}",
+            view.status
+        );
+    });
+}
+
+#[gpui::test]
+fn newer_catalog_action_supersedes_an_in_flight_plugin_install(cx: &mut TestAppContext) {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use gpui::AppContext as _;
+    use painit_core::PluginId;
+
+    use super::{PluginToggle, WorkspaceView};
+    use crate::backend::{PluginInstall, UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+
+    let (memory, session) = session_with(&[("a.md", "a\n")], VaultSettings::default());
+    memory.disable_watcher();
+    let installed_id = PluginId::new("com.example.nord").expect("plugin id");
+    memory.set_plugin_install(PluginInstall {
+        id: installed_id,
+        name: "Nord Theme".to_owned(),
+        updated: false,
+    });
+    let backend: Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view
+    });
+
+    let other = PluginId::new("com.example.other").expect("other plugin id");
+    view.update(cx, |view, cx| {
+        view.install_plugin_from_folder(PathBuf::from("/tmp/nord"), None, cx);
+        // A newer plugin action advances plugin_catalog_epoch before the first
+        // background install finishes, so the install result must be dropped.
+        view.toggle_plugin(other, PluginToggle::Enable, cx);
+    });
+    cx.run_until_parked();
+
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.status, "Enabled plugin com.example.other");
     });
 }
 

@@ -433,25 +433,54 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Installs or updates one plugin from a local folder and refreshes its views.
+    /// Installs or updates one plugin from a local folder off the UI thread.
     pub(super) fn install_plugin_from_folder(
         &mut self,
         source: std::path::PathBuf,
         expected: Option<PluginId>,
         cx: &mut Context<Self>,
     ) {
-        match self.session.install_plugin(&source, expected.as_ref()) {
-            Ok(_installed) => {
-                crate::bind_vault_hotkeys(cx, Some(self.session.commands()));
-                self.status = self.session.status().to_owned();
-                let count = self.session.plugins().plugins.len();
-                self.plugin_selection = self.plugin_selection.min(count.saturating_sub(1));
-                self.theme = Theme::from_definition(self.session.theme());
-                self.apply_theme_to_inputs(cx);
-                self.refresh_plugin_panels(PanelRefreshScope::All, cx);
-            }
-            Err(error) => self.status = error.to_string(),
-        }
+        self.plugin_catalog_epoch = self.plugin_catalog_epoch.wrapping_add(1);
+        let catalog_epoch = self.plugin_catalog_epoch;
+        let roots = self.session.plugin_roots();
+        let vault_root = self.session.vault_root().map(std::path::Path::to_path_buf);
+        let backend = Arc::clone(&self.backend);
+        self.status = match expected.as_ref() {
+            Some(id) => format!("Updating plugin {id}..."),
+            None => "Installing plugin...".to_owned(),
+        };
+        let task = cx.background_spawn(async move {
+            let installed =
+                backend.install_plugin(vault_root.as_deref(), &source, expected.as_ref())?;
+            let catalog = backend.discover_plugins(vault_root.as_deref(), &roots);
+            Ok::<_, crate::backend::BackendError>((installed, catalog))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.plugin_catalog_epoch != catalog_epoch {
+                    return;
+                }
+                match result {
+                    Ok((installed, catalog)) => {
+                        this.plugin_event_senders.remove(&installed.id);
+                        this.session.finish_plugin_install(&installed, catalog);
+                        crate::bind_vault_hotkeys(cx, Some(this.session.commands()));
+                        let count = this.session.plugins().plugins.len();
+                        this.plugin_selection = this.plugin_selection.min(count.saturating_sub(1));
+                        this.theme = Theme::from_definition(this.session.theme());
+                        this.apply_theme_to_inputs(cx);
+                        this.refresh_plugin_panels(PanelRefreshScope::All, cx);
+                        this.status = this.session.status().to_owned();
+                    }
+                    Err(error) => {
+                        this.status = error.to_string();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 }
