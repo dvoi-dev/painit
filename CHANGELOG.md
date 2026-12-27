@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.6] - 2026-12-27
+
+### Fixed
+
+- ship the license texts of all third-party code (5e77609)
+- ui: align config reads and PDF scans with vault symlink policy (eed1069)
+- platform: share vault directory guards and clarify symlink errors (e57fdf0)
+- ui: report removed notes only when they were tracked (04627ad)
+- ui: install plugins off the UI thread and guard catalog epochs (db9d800)
+- ui: test raw HTML image export sources and allow raster data images (b7dc37c)
+- core: apply one hidden-path policy to vault writes and tracking (81fdcc8)
+
 ## [0.16.5] - 2026-12-26
 
 ### Fixed
