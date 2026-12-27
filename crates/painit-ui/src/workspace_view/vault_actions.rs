@@ -376,6 +376,7 @@ impl WorkspaceView {
                 self.plugin_event_senders.clear();
                 self.theme = Theme::from_definition(self.session.theme());
                 self.apply_vault_settings(cx);
+                self.load_pending_update_notes();
                 self.apply_theme_to_inputs(cx);
                 self.left_visible = true;
                 self.right_visible = true;
@@ -451,11 +452,14 @@ impl WorkspaceView {
                 self.last_saved_workspace_layout =
                     Some(workspace_node_value(self.session.workspace().root()));
                 self.restore_floating_windows(&floating, cx);
+                let had_startup_request =
+                    self.pending_startup.is_some() || self.pending_note.is_some();
                 if let Some(request) = self.pending_startup.take() {
                     self.apply_startup_action(request, cx);
                 } else if let Some(note) = self.pending_note.take() {
                     self.open_note_at_path(&note, cx);
                 }
+                self.open_update_notes_tab(had_startup_request, cx);
                 self.spawn_body_hydration(cx);
             }
             Err(error) => {

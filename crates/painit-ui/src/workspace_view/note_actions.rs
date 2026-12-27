@@ -3,7 +3,8 @@ use super::{
     App, AppToggle, ClosedTabKind, ConflictKind, ConflictNotice, ConflictResolution, Context,
     EditorSyncMode, FocusTarget, NoteId, NotePath, OpenTarget, Overlay, PaneId, SaveMode,
     SaveOutcome, Tab, TabId, TextArea, UnsavedAction, ViewMode, WorkspaceView, is_graph_view_note,
-    remap_folder_entry, remap_folder_note_id, remap_note_map, with_toggled_task,
+    is_update_notes_note, remap_folder_entry, remap_folder_note_id, remap_note_map,
+    with_toggled_task,
 };
 use crate::text_area::UpdateScope;
 use crate::workspace_window::PopoutSaveOutcome;
@@ -92,9 +93,10 @@ impl WorkspaceView {
         }
         self.close_page_preview(cx);
         let is_graph = is_graph_view_note(&note);
+        let is_update_notes = is_update_notes_note(&note);
         if self.loaded_tab == Some(tab)
             && (self.loaded_note.as_ref() == Some(&note)
-                || (is_graph && self.loaded_note.is_none()))
+                || ((is_graph || is_update_notes) && self.loaded_note.is_none()))
         {
             self.overlay = Overlay::None;
             self.pending_focus = Some(self.note_focus_target());
@@ -107,7 +109,7 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        if !is_graph {
+        if !is_graph && !is_update_notes {
             self.session.ensure_draft(&note);
             self.file_selection = Some(note.clone());
             self.update_graph_current(&note, cx);
@@ -249,6 +251,10 @@ impl WorkspaceView {
             self.pdf_views.remove(note);
             self.external_subscriptions.remove(note);
             self.dirty_externals.remove(note);
+            if is_update_notes_note(note) {
+                self.update_notes = None;
+                self.backend.clear_update_notes();
+            }
         }
         if closed_kind == ClosedTabKind::Active {
             self.loaded_tab = None;

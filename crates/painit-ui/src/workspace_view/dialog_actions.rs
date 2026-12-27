@@ -522,7 +522,8 @@ impl WorkspaceView {
                     && root
                         .and_then(|root| crate::vault_files::resolve(root, file))
                         .is_some_and(|path| path.is_file());
-                !(indexed || external || is_graph_view_note(note))
+                let update_notes = is_update_notes_note(note) && self.update_notes.is_some();
+                !(indexed || external || is_graph_view_note(note) || update_notes)
             })
             .map(Tab::id)
             .collect();

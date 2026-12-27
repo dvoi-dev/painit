@@ -34,6 +34,7 @@ pub mod spellcheck;
 pub mod suggest;
 pub mod templates;
 pub mod text;
+pub mod update_notes;
 pub mod vault;
 pub mod window_state;
 pub mod workspace;

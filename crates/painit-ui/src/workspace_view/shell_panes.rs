@@ -56,7 +56,7 @@ impl WorkspaceView {
             None
         } else {
             pane.active_tab()
-                .filter(|tab| !is_graph_view_note(tab.note()))
+                .filter(|tab| !is_graph_view_note(tab.note()) && !is_update_notes_note(tab.note()))
                 .map(|tab| self.render_pane_view_header(tab, pane_focus, cx))
         };
         let content = if self.stacked_tabs {
@@ -387,7 +387,8 @@ impl WorkspaceView {
                 self.render_static_tab(pane.id(), tab, cx)
             };
             let hover_note = tab.note().clone();
-            let hover_graph = is_graph_view_note(&hover_note);
+            let hover_virtual =
+                is_graph_view_note(&hover_note) || is_update_notes_note(&hover_note);
             row = row.child(
                 div()
                     .id(SharedString::from(format!(
@@ -436,7 +437,7 @@ impl WorkspaceView {
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
-                                if hover_graph {
+                                if hover_virtual {
                                     return;
                                 }
                                 if *hovered {
@@ -487,6 +488,7 @@ impl WorkspaceView {
             let tab_id = tab.id();
             let note = tab.note().clone();
             let is_graph_tab = is_graph_view_note(&note);
+            let is_update_notes_tab = is_update_notes_note(&note);
             let hover_note = note.clone();
             let menu_note = note.clone();
             let close_note = note.clone();
@@ -517,7 +519,7 @@ impl WorkspaceView {
                     }
                 }))
                 .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
-                    if is_graph_tab {
+                    if is_graph_tab || is_update_notes_tab {
                         return;
                     }
                     if *hovered {
@@ -633,6 +635,17 @@ impl WorkspaceView {
                     },
                 ));
             }
+            if is_update_notes_tab {
+                pill = pill.child(icon(
+                    IconName::Sparkles,
+                    13.0,
+                    if active && pane_focused {
+                        theme.primary
+                    } else {
+                        theme.muted
+                    },
+                ));
+            }
             if linked {
                 pill = pill.child(icon(IconName::Link, 12.0, theme.accent));
             }
@@ -703,6 +716,11 @@ impl WorkspaceView {
             && is_graph_view_note(tab.note())
         {
             return self.render_graph_tab(pane_id, tab.id());
+        }
+        if let Some(tab) = self.session.workspace().focused_tab()
+            && is_update_notes_note(tab.note())
+        {
+            return self.render_update_notes(cx);
         }
         let Some(note) = self.session.active_note().cloned() else {
             return div()
@@ -902,6 +920,9 @@ impl WorkspaceView {
         let theme = self.theme;
         if is_graph_view_note(tab.note()) {
             return self.render_graph_tab(pane_id, tab.id());
+        }
+        if is_update_notes_note(tab.note()) {
+            return self.render_update_notes(cx);
         }
         if let Some(external) = self.render_external(tab.note()) {
             return external;

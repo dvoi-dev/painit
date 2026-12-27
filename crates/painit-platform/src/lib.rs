@@ -34,6 +34,7 @@ pub mod spellcheck;
 pub mod themes;
 pub mod trash;
 pub mod update;
+pub mod update_notes;
 pub mod vault_config;
 pub mod watcher;
 pub mod window_state;
@@ -97,6 +98,9 @@ pub use update::{
     InstallKind, InstalledUpdate, LATEST_RELEASE_URL, RESTART_PARENT_ENV, Release, UpdateCheck,
     UpdateError, check_for_update, install_kind, install_target, install_update, restart_installed,
     wait_for_restart_parent,
+};
+pub use update_notes::{
+    UPDATE_NOTES_FILE, UpdateNotes, clear_update_notes, load_update_notes, save_update_notes,
 };
 pub use vault_config::{
     VaultConfig, load_app_config, load_community_plugins, load_vault_config, write_app_config,

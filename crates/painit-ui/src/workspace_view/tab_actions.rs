@@ -992,7 +992,7 @@ impl WorkspaceView {
         self.graph_current = None;
         self.session.replace_workspace(workspace);
         for note in notes {
-            if !is_graph_view_note(&note) {
+            if !is_graph_view_note(&note) && !is_update_notes_note(&note) {
                 self.session.ensure_draft(&note);
             }
         }

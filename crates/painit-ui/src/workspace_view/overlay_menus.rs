@@ -480,8 +480,8 @@ impl WorkspaceView {
         tab: Option<TabId>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if is_graph_view_note(note) {
-            return self.render_graph_file_menu(note, tab, cx);
+        if is_graph_view_note(note) || is_update_notes_note(note) {
+            return self.render_virtual_file_menu(note, tab, cx);
         }
         if self.session.note_path(note).is_none()
             && external_kind(std::path::Path::new(note.as_str())).is_some()
@@ -833,13 +833,18 @@ impl WorkspaceView {
         card.into_any_element()
     }
 
-    fn render_graph_file_menu(
+    fn render_virtual_file_menu(
         &self,
         note: &NoteId,
         tab: Option<TabId>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut card = self.context_menu_card("file-menu-card", "Graph view");
+        let title = if is_graph_view_note(note) {
+            "Graph view"
+        } else {
+            "Release notes"
+        };
+        let mut card = self.context_menu_card("file-menu-card", title);
         if let Some(tab) = tab {
             let label = if self.pinned_tabs.contains(&tab) {
                 "Unpin tab"

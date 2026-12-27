@@ -109,7 +109,14 @@ impl WorkspaceView {
         }
         self.status = format!("Installing painit {version}…");
         let backend = Arc::clone(&self.backend);
-        let task = cx.background_spawn(async move { backend.install_app_update() });
+        let notes = info.notes;
+        let task = cx.background_spawn(async move {
+            let installed = backend.install_app_update()?;
+            if let Err(error) = backend.store_update_notes(&installed.version, &notes) {
+                tracing::warn!(%error, "could not save update notes");
+            }
+            Ok(installed)
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -188,6 +195,114 @@ impl WorkspaceView {
     pub(super) fn dismiss_update_prompt(&mut self, cx: &mut Context<Self>) {
         self.update_prompt = UpdatePrompt::Hidden;
         cx.notify();
+    }
+
+    /// Loads the release notes saved by an installed update, if any.
+    pub(super) fn load_pending_update_notes(&mut self) {
+        if self.update_notes.is_some() {
+            return;
+        }
+        let Some(notes) = self.backend.pending_update_notes() else {
+            return;
+        };
+        let source = update_notes_markdown(&notes.version, &notes.notes);
+        self.update_notes = Some(UpdateNotesView {
+            version: notes.version,
+            parsed: parse_markdown(&source),
+        });
+    }
+
+    /// Opens the release notes tab unless it is already open.
+    ///
+    /// `keep_current_active` keeps the tab the startup request opened in front,
+    /// so a note named on the command line stays visible.
+    pub(super) fn open_update_notes_tab(
+        &mut self,
+        keep_current_active: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(version) = self
+            .update_notes
+            .as_ref()
+            .map(|notes| notes.version.clone())
+        else {
+            return;
+        };
+        let Ok(note) = NoteId::new(UPDATE_NOTES_NOTE_ID) else {
+            return;
+        };
+        if !self.session.workspace().find_tabs_by_note(&note).is_empty() {
+            return;
+        }
+        let title = format!("painit {version} release notes");
+        let previous = if keep_current_active {
+            self.session.workspace().focused_tab().map(Tab::id)
+        } else {
+            None
+        };
+        match self.session.workspace_mut().open_note(note, title) {
+            Ok(_tab) => {
+                if let Some(previous) = previous {
+                    let _ = self.session.workspace_mut().activate_tab(previous);
+                }
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(self.note_focus_target());
+                if previous.is_none() {
+                    self.status = format!("painit {version} release notes");
+                }
+            }
+            Err(error) => {
+                self.status = error.to_string();
+            }
+        }
+        cx.notify();
+    }
+
+    /// The read-only tab that shows the release notes of an installed update.
+    pub(super) fn render_update_notes(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let Some(notes) = self.update_notes.as_ref() else {
+            return div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .bg(theme.background)
+                .text_color(theme.muted)
+                .child("Release notes are no longer available")
+                .into_any_element();
+        };
+        let weak = cx.weak_entity();
+        let on_link: LinkHandler = Rc::new(move |target, app| {
+            let _ = weak.update(app, |this: &mut Self, cx| this.open_link(target, cx));
+        });
+        let on_hover: LinkHoverHandler = Rc::new(|_, _, _, _| {});
+        let body_size = FONT_TEXT * self.text_scale;
+        div()
+            .id("update-notes-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .bg(theme.background)
+            .child(
+                self.reading_options()
+                    .width
+                    .limit(div().w_full())
+                    .mx_auto()
+                    .px(px(32.0))
+                    .py(px(24.0))
+                    .child(render_parsed_markdown_hover(
+                        &notes.parsed,
+                        &theme,
+                        body_size,
+                        &on_link,
+                        &on_hover,
+                    )),
+            )
+            .into_any_element()
     }
 
     /// The small corner card that asks whether to install an available update.
@@ -314,15 +429,31 @@ impl WorkspaceView {
     }
 }
 
+/// The Markdown shown in the release notes tab.
+fn update_notes_markdown(version: &str, notes: &str) -> String {
+    let body = notes.trim();
+    if body.is_empty() {
+        format!("# painit {version}\n\nNo release notes were published for this version.\n")
+    } else {
+        format!("# painit {version}\n\n{body}\n")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use gpui::{AppContext as _, Entity, TestAppContext};
 
-    use crate::backend::{AppUpdateInfo, AppUpdateInstalled, UiBackend, VaultSettings};
+    use crate::backend::{
+        AppUpdateInfo, AppUpdateInstalled, UiBackend, UpdateNotes, VaultSettings,
+    };
     use crate::session::test_support::{MemoryBackend, session_with};
     use crate::workspace_view::{Overlay, UpdatePrompt, UpdateState, WorkspaceView};
+    use painit_core::update_notes::UPDATE_NOTES_NOTE_ID;
+    use painit_core::{NoteId, Tab};
+
+    use super::update_notes_markdown;
 
     fn build_view(
         cx: &mut TestAppContext,
@@ -618,6 +749,117 @@ mod tests {
             assert_eq!(
                 view.update_prompt,
                 UpdatePrompt::Available(available_info())
+            );
+        });
+    }
+
+    #[test]
+    fn release_notes_are_prefixed_with_the_version() {
+        assert_eq!(
+            update_notes_markdown("0.13.0", "## Fixed\n\n- Faster startup.\n"),
+            "# painit 0.13.0\n\n## Fixed\n\n- Faster startup.\n"
+        );
+        let fallback = update_notes_markdown("0.13.0", "  ");
+        assert!(fallback.contains("# painit 0.13.0"));
+        assert!(fallback.contains("No release notes were published"));
+    }
+
+    #[gpui::test]
+    fn an_installed_update_saves_its_release_notes(cx: &mut TestAppContext) {
+        let (view, memory) = build_view(cx, Ok(available_info()), Ok(installed_update()));
+        view.update(cx, WorkspaceView::check_for_updates_on_startup);
+        cx.run_until_parked();
+        view.update(cx, WorkspaceView::install_update);
+        cx.run_until_parked();
+        assert_eq!(
+            memory.pending_update_notes(),
+            Some(UpdateNotes {
+                version: "0.13.0".to_owned(),
+                notes: "Faster startup.".to_owned(),
+            })
+        );
+    }
+
+    #[gpui::test]
+    fn a_failed_install_does_not_save_release_notes(cx: &mut TestAppContext) {
+        let (view, memory) = build_view(
+            cx,
+            Ok(available_info()),
+            Err("permission denied".to_owned()),
+        );
+        view.update(cx, WorkspaceView::check_for_updates_on_startup);
+        cx.run_until_parked();
+        view.update(cx, WorkspaceView::install_update);
+        cx.run_until_parked();
+        assert_eq!(memory.pending_update_notes(), None);
+    }
+
+    #[gpui::test]
+    fn the_release_notes_tab_opens_after_a_vault_loads(cx: &mut TestAppContext) {
+        let (view, memory) = build_view(cx, Ok(available_info()), Ok(installed_update()));
+        memory.seed_update_notes("0.13.0", "## Fixed\n\n- Faster startup.\n");
+        view.update(cx, |view, cx| {
+            view.load_pending_update_notes();
+            view.open_update_notes_tab(false, cx);
+        });
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.update_notes
+                    .as_ref()
+                    .map(|notes| notes.version.as_str()),
+                Some("0.13.0")
+            );
+            let note = NoteId::new(UPDATE_NOTES_NOTE_ID).expect("release notes id");
+            let tabs = view.session.workspace().find_tabs_by_note(&note);
+            assert_eq!(tabs.len(), 1);
+            assert_eq!(
+                view.session.workspace().focused_tab().map(Tab::note),
+                Some(&note)
+            );
+            assert_eq!(view.session.active_note(), None);
+        });
+    }
+
+    #[gpui::test]
+    fn closing_the_release_notes_tab_clears_the_pending_notes(cx: &mut TestAppContext) {
+        let (view, memory) = build_view(cx, Ok(available_info()), Ok(installed_update()));
+        memory.seed_update_notes("0.13.0", "## Fixed\n\n- Faster startup.\n");
+        view.update(cx, |view, cx| {
+            view.load_pending_update_notes();
+            view.open_update_notes_tab(false, cx);
+        });
+        let note = NoteId::new(UPDATE_NOTES_NOTE_ID).expect("release notes id");
+        let tab = view.read_with(cx, |view, _| {
+            view.session
+                .workspace()
+                .find_tabs_by_note(&note)
+                .first()
+                .copied()
+                .expect("release notes tab")
+        });
+        view.update(cx, |view, cx| view.close_tab(tab, &note, cx));
+        view.read_with(cx, |view, _| {
+            assert!(view.update_notes.is_none());
+            assert_eq!(view.session.workspace().find_tabs_by_note(&note).len(), 0);
+        });
+        assert_eq!(memory.pending_update_notes(), None);
+    }
+
+    #[gpui::test]
+    fn a_startup_note_stays_active_when_release_notes_open(cx: &mut TestAppContext) {
+        let (view, memory) = build_view(cx, Ok(available_info()), Ok(installed_update()));
+        memory.seed_update_notes("0.13.0", "## Fixed\n\n- Faster startup.\n");
+        view.update(cx, |view, cx| {
+            view.open_note_at_path("notes/alpha.md", cx);
+            view.load_pending_update_notes();
+            view.open_update_notes_tab(true, cx);
+        });
+        view.read_with(cx, |view, _| {
+            let note = NoteId::new(UPDATE_NOTES_NOTE_ID).expect("release notes id");
+            assert_eq!(view.session.workspace().find_tabs_by_note(&note).len(), 1);
+            assert_eq!(
+                view.session.active_note().map(NoteId::as_str),
+                Some("notes/alpha.md")
             );
         });
     }

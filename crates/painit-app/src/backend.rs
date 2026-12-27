@@ -33,7 +33,7 @@ use painit_ui::backend::{
     AudioRecording, BackendError, ChangeFeed, DownloadedFile, ObsidianPluginManifest,
     PluginCatalog, PluginCommand, PluginInstall, PluginKeyBinding, PluginSummary, PluginTier,
     PluginToggle, RecordingOwner, RecoverySnapshot, ThemeDefinition, UiBackend,
-    VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme,
+    UpdateNotes as UiUpdateNotes, VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme,
 };
 
 use painit_core::ports::{VaultScanner, VaultStorage};
@@ -339,6 +339,11 @@ impl DesktopBackend {
         paths
             .config_dir()
             .map_err(|_| BackendError::ProjectDirsUnavailable)
+    }
+
+    /// The application directory that holds the pending update notes.
+    fn update_notes_dir(&self) -> Option<&Path> {
+        self.data_dir.as_deref().or(self.config_dir.as_deref())
     }
 
     fn runtime(&self) -> MutexGuard<'_, PluginRuntime> {
@@ -940,6 +945,30 @@ impl UiBackend for DesktopBackend {
 
     fn restart_app(&self) -> Result<(), BackendError> {
         painit_platform::restart_installed().map_err(|error| update_error(&error))
+    }
+
+    fn store_update_notes(&self, version: &str, notes: &str) -> Result<(), BackendError> {
+        let Some(directory) = self.update_notes_dir() else {
+            return Ok(());
+        };
+        painit_platform::save_update_notes(directory, version, notes).map_err(platform_error)
+    }
+
+    fn pending_update_notes(&self) -> Option<UiUpdateNotes> {
+        let directory = self.update_notes_dir()?;
+        painit_platform::load_update_notes(directory).map(|notes| UiUpdateNotes {
+            version: notes.version,
+            notes: notes.notes,
+        })
+    }
+
+    fn clear_update_notes(&self) {
+        let Some(directory) = self.update_notes_dir() else {
+            return;
+        };
+        if let Err(error) = painit_platform::clear_update_notes(directory) {
+            tracing::warn!(%error, "could not clear pending update notes");
+        }
     }
 
     fn list_encrypted_notes(&self, root: &Path) -> Result<Vec<String>, BackendError> {
@@ -2229,6 +2258,23 @@ mod tests {
             backend.list_encrypted_notes(&root).expect("list encrypted"),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn update_notes_round_trip_through_the_desktop_backend() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let data = TempDir::new().expect("data directory");
+        let backend = plugin_backend(workspace.path()).with_data_dir(data.path().to_path_buf());
+
+        assert_eq!(backend.pending_update_notes(), None);
+        backend
+            .store_update_notes("0.13.0", "## Fixed\n\n- Faster startup.\n")
+            .expect("store update notes");
+        let notes = backend.pending_update_notes().expect("pending notes");
+        assert_eq!(notes.version, "0.13.0");
+        assert_eq!(notes.notes, "## Fixed\n\n- Faster startup.\n");
+        backend.clear_update_notes();
+        assert_eq!(backend.pending_update_notes(), None);
     }
 
     /// Puts the theme fixture into `root` with `color` as its background.

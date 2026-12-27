@@ -268,6 +268,8 @@ impl WorkspaceView {
         let view = self.session.workspace().focused_tab().map_or("—", |tab| {
             if is_graph_view_note(tab.note()) {
                 "Graph"
+            } else if is_update_notes_note(tab.note()) {
+                "Release notes"
             } else {
                 match tab.view() {
                     ViewMode::Source if self.editor.read(cx).live_preview_enabled() => {

@@ -22,7 +22,7 @@ use painit_core::{
 use crate::backend::{
     AppUpdateInfo, AppUpdateInstalled, AudioPlaybackStatus, AudioRecording, BackendError,
     ChangeFeed, DownloadedFile, NativeClipboard, PluginCatalog, PluginInstall, PluginKeyBinding,
-    PluginToggle, RecordingOwner, RecoverySnapshot, ThemeDefinition, UiBackend,
+    PluginToggle, RecordingOwner, RecoverySnapshot, ThemeDefinition, UiBackend, UpdateNotes,
     VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme, VaultWindowState,
 };
 use crate::session::{Session, VaultSnapshot};
@@ -40,6 +40,7 @@ pub(crate) struct MemoryBackend {
     pub(super) existing_folders: Mutex<Vec<String>>,
     pub(super) update_check: Mutex<Option<Result<AppUpdateInfo, String>>>,
     pub(super) update_install: Mutex<Option<Result<AppUpdateInstalled, String>>>,
+    pub(super) update_notes: Mutex<Option<UpdateNotes>>,
     pub(super) restart_error: Mutex<Option<String>>,
     pub(super) restarts: Mutex<usize>,
     pub(super) downloads: Mutex<BTreeMap<String, Result<DownloadedFile, String>>>,
@@ -252,6 +253,13 @@ impl MemoryBackend {
 
     pub(crate) fn seed_update_install(&self, result: Result<AppUpdateInstalled, String>) {
         *self.update_install.lock().unwrap() = Some(result);
+    }
+
+    pub(crate) fn seed_update_notes(&self, version: &str, notes: &str) {
+        *self.update_notes.lock().unwrap() = Some(UpdateNotes {
+            version: version.to_owned(),
+            notes: notes.to_owned(),
+        });
     }
 
     pub(crate) fn seed_restart_error(&self, message: &str) {
@@ -523,6 +531,22 @@ impl UiBackend for MemoryBackend {
         }
         *self.restarts.lock().unwrap() += 1;
         Ok(())
+    }
+
+    fn store_update_notes(&self, version: &str, notes: &str) -> Result<(), BackendError> {
+        *self.update_notes.lock().unwrap() = Some(UpdateNotes {
+            version: version.to_owned(),
+            notes: notes.to_owned(),
+        });
+        Ok(())
+    }
+
+    fn pending_update_notes(&self) -> Option<UpdateNotes> {
+        self.update_notes.lock().unwrap().clone()
+    }
+
+    fn clear_update_notes(&self) {
+        *self.update_notes.lock().unwrap() = None;
     }
 
     fn load_window_state(&self, _root: &Path) -> VaultWindowState {

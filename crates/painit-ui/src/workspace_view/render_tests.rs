@@ -10,7 +10,7 @@ use crate::backend::AppUpdateInfo;
 use super::save_tests::{setup, wait_for_autosave};
 use super::{
     GitActivity, GitRepoView, NotePane, PaletteMode, SettingsTab, TogglePlugins,
-    ToggleSelectedPlugin, UpdatePrompt, WorkspaceView,
+    ToggleSelectedPlugin, UpdateNotesView, UpdatePrompt, WorkspaceView,
 };
 
 fn embed_source(view: &Entity<WorkspaceView>, cx: &mut TestAppContext) -> usize {
@@ -129,6 +129,24 @@ fn the_update_prompt_renders_in_its_available_and_installed_states(cx: &mut Test
             version: "0.13.0".to_owned(),
         };
         cx.notify();
+    });
+    window.run_until_parked();
+}
+
+#[gpui::test]
+fn the_release_notes_tab_renders(cx: &mut TestAppContext) {
+    let (view, _) = setup(cx, &[("a.md", "a\n")]);
+    let shown = view.clone();
+    let window = cx.add_window(|_, _| Shown(shown));
+    let mut window = VisualTestContext::from_window(window.into(), cx);
+    view.update(&mut window, |view, cx| {
+        view.update_notes = Some(UpdateNotesView {
+            version: "0.13.0".to_owned(),
+            parsed: crate::preview::parse_markdown(
+                "# painit 0.13.0\n\n## Fixed\n\n- Faster startup.\n",
+            ),
+        });
+        view.open_update_notes_tab(false, cx);
     });
     window.run_until_parked();
 }

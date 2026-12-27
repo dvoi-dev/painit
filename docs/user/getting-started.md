@@ -229,7 +229,9 @@ modal popup with a sidebar of tabs, a close button, and dismissal by pressing
   failed startup check stays silent, and the About tab can retry. Installing
   verifies the release archive's SHA-256 checksum and replaces the running
   executable, or the AppImage when painit runs from one; a read-only system
-  installation reports that the file could not be replaced.
+  installation reports that the file could not be replaced. After the restart,
+  the new version opens a read-only **release notes** tab with the published
+  patch notes; closing the tab discards them.
 
 Turn on **Settings → General → Open settings in a new window** (`settingsPopoutWindow`
 in `app.json`) to open the same Settings view in its own window instead of the

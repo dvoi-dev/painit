@@ -171,6 +171,14 @@ impl WorkspaceView {
         }
         if self
             .session
+            .workspace()
+            .focused_tab()
+            .is_some_and(|tab| is_update_notes_note(tab.note()))
+        {
+            return FocusTarget::Workspace;
+        }
+        if self
+            .session
             .active_note()
             .is_some_and(|note| external_kind(std::path::Path::new(note.as_str())).is_some())
         {

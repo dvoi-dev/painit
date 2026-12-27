@@ -561,13 +561,13 @@ impl Session {
 
     /// Returns the identifier of the focused tab's note.
     ///
-    /// A focused graph view tab is not a note and yields `None`.
+    /// A focused graph view or release notes tab is not a note and yields `None`.
     #[must_use]
     pub fn active_note(&self) -> Option<&NoteId> {
-        self.workspace
-            .focused_tab()
-            .map(Tab::note)
-            .filter(|note| !painit_core::graph::is_graph_view_note(note))
+        self.workspace.focused_tab().map(Tab::note).filter(|note| {
+            !painit_core::graph::is_graph_view_note(note)
+                && !painit_core::update_notes::is_update_notes_note(note)
+        })
     }
 
     /// Returns the vault's configuration directory name: `.obsidian` when the

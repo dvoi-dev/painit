@@ -133,6 +133,15 @@ pub struct AppUpdateInstalled {
     pub target: String,
 }
 
+/// Release notes saved by an installed update, waiting to be shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateNotes {
+    /// Version that was installed.
+    pub version: String,
+    /// Release notes in Markdown.
+    pub notes: String,
+}
+
 /// Bytes and response metadata for one file fetched from an external URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadedFile {
@@ -713,6 +722,30 @@ pub trait UiBackend: Send + Sync + 'static {
             feature: "application restart",
         })
     }
+
+    /// Remembers the release notes of an installed update for the next start.
+    ///
+    /// The default does nothing so headless test backends need no application
+    /// data directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the notes cannot be persisted.
+    fn store_update_notes(&self, _version: &str, _notes: &str) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    /// Returns the release notes of an installed update, if any.
+    ///
+    /// The default returns `None`.
+    fn pending_update_notes(&self) -> Option<UpdateNotes> {
+        None
+    }
+
+    /// Forgets the release notes after the user closed them.
+    ///
+    /// The default does nothing.
+    fn clear_update_notes(&self) {}
 
     /// Lists encrypted notes (`*.md.age`) in the vault, sorted by path.
     ///

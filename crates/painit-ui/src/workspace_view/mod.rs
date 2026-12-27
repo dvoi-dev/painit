@@ -24,6 +24,7 @@ use painit_core::suggest::{
     self, Accept as SuggestAcceptKind, LinkFormat, Options as SuggestOptions, Suggestion,
     Vault as SuggestVault,
 };
+use painit_core::update_notes::{UPDATE_NOTES_NOTE_ID, is_update_notes_note};
 use painit_core::{
     Backlink, CaseSensitivity, CommandId, DeclarativeUiNode, FloatingWindowState, FullTextQuery,
     NoteId, NotePath, Pane, PaneId, PaneNode, PluginId, ResyncRequirement, SearchField,
@@ -430,6 +431,15 @@ enum UpdatePrompt {
         /// Human-readable failure message.
         message: String,
     },
+}
+
+/// The read-only release notes tab shown after an installed update.
+#[derive(Debug, Clone)]
+struct UpdateNotesView {
+    /// Version whose release notes are shown.
+    version: String,
+    /// Parsed Markdown of the release notes.
+    parsed: ParsedMarkdown,
 }
 
 /// An enabled/disabled state without a boolean parameter.
@@ -878,6 +888,8 @@ pub struct WorkspaceView {
     update_state: UpdateState,
     /// The small corner prompt asking whether to install an available update.
     update_prompt: UpdatePrompt,
+    /// Release notes of the installed update, shown in a read-only tab.
+    update_notes: Option<UpdateNotesView>,
     hotkey_recording: Option<hotkeys::HotkeyRecording>,
     hotkey_interceptor: Option<Subscription>,
     hotkey_escape_consumed: bool,
@@ -1469,6 +1481,7 @@ impl WorkspaceView {
             settings_tab: SettingsTab::General,
             update_state: UpdateState::Idle,
             update_prompt: UpdatePrompt::Hidden,
+            update_notes: None,
             hotkey_recording: None,
             hotkey_interceptor: None,
             hotkey_escape_consumed: false,
