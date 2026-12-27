@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.7] - 2026-12-27
+
+### Added
+
+- ui: open release notes after an update (24359c7)
+- graph: add folder tree and Obsidian-style force layout (b295ff8)
+- ui: check for updates on startup and ask in a corner prompt (0b34879)
+- ui: link the painit website from the Help card (8794a56)
+- read and write the vault's .obsidian folder (b83af51)
+- editor: add Hunspell spell checking (e646c6f)
+- ui: wire page preview hover popover (4462fbe)
+
+### Fixed
+
+- ui: wrap long list items and scroll wide tables in the reading view (94eb600)
+- resolve post-release review findings (7135122)
+- ui: move the link hover code back into place (8c9fc34)
+
+### Performance
+
+- ui: skip hidden sidebar parses and per-keystroke copies (51e9527)
+- ui: parse and render previews with fewer allocations (8741b14)
+- core: skip capture allocation and count ASCII statistics in bytes (3c001af)
+
+### Changed
+
+- deps: update zbus 6.6.0 to 6.9.0 (bf152a6)
+
 ## [0.16.6] - 2026-12-27
 
 ### Fixed
