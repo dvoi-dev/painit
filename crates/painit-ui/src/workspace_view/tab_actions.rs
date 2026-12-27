@@ -59,6 +59,7 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
+        self.close_page_preview(cx);
         let target = target.trim();
         if let Some(task) = crate::preview::task_toggle(target) {
             if let Some(path) = task.embedded {

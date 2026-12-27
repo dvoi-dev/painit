@@ -682,6 +682,7 @@ impl WorkspaceView {
     ) -> AnyElement {
         let canvas = note.as_str().ends_with(".canvas");
         let click_note = note.clone();
+        let hover_note = note.clone();
         self.note_pane_row(id, row_index)
             .on_click(cx.listener(move |this, _event, window, cx| {
                 if let Some(index) = row_index {
@@ -692,6 +693,16 @@ impl WorkspaceView {
                     this.open_external(std::path::PathBuf::from(click_note.as_str()), cx);
                 } else {
                     this.open_note(click_note.clone(), cx);
+                }
+            }))
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                if canvas {
+                    return;
+                }
+                if *hovered {
+                    this.hover_note(hover_note.clone(), None, true, window.mouse_position(), cx);
+                } else {
+                    this.page_preview_leave(cx);
                 }
             }))
             .child(icon(

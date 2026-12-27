@@ -1106,6 +1106,14 @@ impl WorkspaceView {
             }
             let next_status = if modified {
                 "Unsaved changes"
+        if let TextAreaEvent::LinkHovered { target, position } = event {
+            if let Some(target) = target {
+                self.hover_link(target, None, true, *position, cx);
+            } else {
+                self.page_preview_leave(cx);
+            }
+            return;
+        }
             } else {
                 self.session.status()
             };
@@ -1117,6 +1125,7 @@ impl WorkspaceView {
             // something new to show, avoiding a full shell render per keystroke.
             self.refresh_suggestions(cx);
             let note_pane_follows_text = self.right_visible
+            self.sync_page_preview_editor(&content, cx);
                 && matches!(
                     self.note_pane,
                     NotePane::Outline | NotePane::Properties | NotePane::Footnotes
@@ -1237,7 +1246,6 @@ impl WorkspaceView {
         for input in self.plugin_inputs.values() {
             input.update(cx, |area, cx| area.set_colors(input_colors, cx));
         }
-        let theme = self.theme;
         for view in self.canvas_views.values() {
             view.update(cx, |view, cx| view.set_theme(theme, cx));
         }
@@ -1249,6 +1257,11 @@ impl WorkspaceView {
         }
         for view in self.audio_players.borrow().values() {
             view.update(cx, |view, cx| view.set_theme(theme, cx));
+        let theme = self.theme;
+        self.page_preview_editor.update(cx, |area, cx| {
+            area.set_colors(colors, cx);
+            area.set_theme(theme, cx);
+        });
         }
         for view in self.pdf_views.values() {
             view.update(cx, |view, cx| view.set_theme(theme, cx));

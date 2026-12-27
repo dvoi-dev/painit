@@ -26,6 +26,7 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
+        self.close_page_preview(cx);
         let behind = self.tab_to_return_to(target);
         let target = self.effective_open_target(target);
         self.commit_active_preedit(cx);
@@ -89,6 +90,7 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
+        self.close_page_preview(cx);
         let is_graph = is_graph_view_note(&note);
         if self.loaded_tab == Some(tab)
             && (self.loaded_note.as_ref() == Some(&note)

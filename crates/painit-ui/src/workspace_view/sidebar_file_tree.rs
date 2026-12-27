@@ -195,6 +195,7 @@ impl WorkspaceView {
         let menu_target = note.clone();
         let drag_target = note.clone();
         let middle_target = note.clone();
+        let hover_note = note.clone();
         let selected = self.file_selection.as_ref() == Some(note);
         let menu_active = matches!(
             &self.overlay,
@@ -278,6 +279,13 @@ impl WorkspaceView {
                     },
                 )
             })
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                if *hovered {
+                    this.hover_note(hover_note.clone(), None, true, window.mouse_position(), cx);
+                } else {
+                    this.page_preview_leave(cx);
+                }
+            }))
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {

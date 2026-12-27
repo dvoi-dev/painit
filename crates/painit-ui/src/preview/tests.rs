@@ -1322,3 +1322,39 @@ fn unclosed_delimiters_do_not_hide_later_matches() {
         ]
     );
 }
+
+#[test]
+fn parsed_sections_keep_only_the_named_heading() {
+    let parsed = parse_markdown("# One\n\nfirst\n\n## Two\n\nsecond\n\n## Three\n\nthird\n");
+    let section = parsed.section("Two").expect("section");
+    let text = format!("{:?}", section.blocks());
+    assert!(text.contains("second"), "{text}");
+    assert!(!text.contains("third"), "{text}");
+    assert!(parsed.section("Missing").is_none());
+}
+
+#[test]
+fn hover_preview_accepts_hover_handlers_and_header_actions() {
+    use gpui::{IntoElement as _, ParentElement as _};
+
+    let parsed = parse_markdown("[[Note]]\n");
+    let theme = Theme::default();
+    let handler: super::LinkHandler = Rc::new(|_, _| {});
+    let hover: super::LinkHoverHandler = Rc::new(|_, _, _, _| {});
+    let _ = super::render_hover_preview_with(
+        "Note",
+        &parsed,
+        &theme,
+        16.0,
+        &handler,
+        Some(&hover),
+        None,
+        vec![gpui::div().child("edit").into_any_element()],
+    );
+    let _ = super::render_hover_preview_editing(
+        "Note",
+        gpui::div().child("editor").into_any_element(),
+        &theme,
+        Vec::new(),
+    );
+}

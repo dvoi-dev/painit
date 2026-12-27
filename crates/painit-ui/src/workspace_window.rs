@@ -842,7 +842,9 @@ impl WorkspaceWindowView {
                 crate::text_area::PASTE_DROPPED_STATUS.clone_into(&mut self.status);
                 cx.notify();
             }
-            TextAreaEvent::Submitted { .. } | TextAreaEvent::ContextMenuRequested { .. } => {}
+            TextAreaEvent::Submitted { .. }
+            | TextAreaEvent::LinkHovered { .. }
+            | TextAreaEvent::ContextMenuRequested { .. } => {}
         }
     }
 
@@ -948,6 +950,7 @@ impl WorkspaceWindowView {
     }
 
     fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            | TextAreaEvent::LinkHovered { .. }
         if self.prompt.is_some() {
             return;
         }

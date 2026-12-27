@@ -683,7 +683,7 @@ fn text_runs(preview: &PreviewLine, context: &ShapeContext<'_>, dimming: Dimming
     if preview.spans.is_empty() {
         return vec![plain];
     }
-    let mut start = 0;
+    let mut start: usize = 0;
     preview
         .spans
         .iter()

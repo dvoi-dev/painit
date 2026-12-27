@@ -41,6 +41,7 @@ impl WorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pointer_position = event.position;
         let Some(drag) = self.sidebar_resize else {
             return;
         };
@@ -64,6 +65,9 @@ impl WorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.page_preview.is_some() {
+            self.close_page_preview(cx);
+        }
         if self.inline_rename.is_some() {
             let value = self.inline_rename_input.read(cx).content().to_owned();
             self.commit_inline_rename(&value, cx);

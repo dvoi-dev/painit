@@ -53,6 +53,8 @@ pub type CreatedLookup = Arc<dyn Fn(&str) -> Option<u64> + Send + Sync>;
 pub enum GraphEvent {
     /// A note node was clicked.
     OpenNote(String),
+    /// The pointer entered or left a note node.
+    HoverNote(Option<String>),
     /// The close button or Escape was pressed.
     Close,
 }
@@ -492,7 +494,7 @@ impl GraphView {
         self.nodes = Arc::new(graph.nodes);
         self.edges = Arc::new(graph.edges);
         self.neighbors = Arc::new(graph.neighbors);
-        self.hovered = None;
+        self.set_hovered(None, cx);
         self.drag = None;
         self.reindex();
 
@@ -762,17 +764,26 @@ impl GraphView {
             cx.notify();
         } else {
             if self.over_chrome(event.position) {
-                if self.hovered.take().is_some() {
-                    cx.notify();
-                }
+                self.set_hovered(None, cx);
                 return;
             }
             let hit = self.hit_test(event.position);
-            if hit != self.hovered {
-                self.hovered = hit;
-                cx.notify();
-            }
+            self.set_hovered(hit, cx);
         }
+    }
+
+    /// Updates the hovered node and reports note-node hover changes.
+    fn set_hovered(&mut self, hit: Option<usize>, cx: &mut Context<Self>) {
+        if hit == self.hovered {
+            return;
+        }
+        self.hovered = hit;
+        let note = hit
+            .and_then(|index| self.nodes.get(index))
+            .filter(|node| node.kind == NodeKind::Note)
+            .map(|node| node.id.clone());
+        cx.emit(GraphEvent::HoverNote(note));
+        cx.notify();
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
@@ -884,7 +895,7 @@ impl GraphView {
             self.timelapse = None;
             return;
         }
-        self.hovered = None;
+        self.set_hovered(None, cx);
         self.drag = None;
         self.timelapse = Some(Timelapse {
             steps,
@@ -1522,8 +1533,8 @@ impl gpui::Render for GraphView {
                                 handler.update(cx, |view, cx| {
                                     if over || view.drag.is_some() {
                                         view.mouse_move(event, cx);
-                                    } else if view.hovered.take().is_some() {
-                                        cx.notify();
+                                    } else {
+                                        view.set_hovered(None, cx);
                                     }
                                 });
                             }

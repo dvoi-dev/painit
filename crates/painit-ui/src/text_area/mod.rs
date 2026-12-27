@@ -40,7 +40,7 @@ use crate::editor_preview::{
 };
 use crate::editor_widgets;
 use crate::icons::IconName;
-use crate::preview::EmbedResolver;
+use crate::preview::{EmbedResolver, LinkHoverHandler};
 use crate::theme::{FONT_TEXT, FONT_UI_SMALL, LINE_HEIGHT_NORMAL, Theme};
 
 mod buffer;
@@ -189,6 +189,13 @@ pub enum TextAreaEvent {
         target: String,
     },
     /// The user right-clicked inside a multi-line editor.
+    /// The pointer entered or left a link in Live Preview.
+    LinkHovered {
+        /// The link target under the pointer, or `None` when it left one.
+        target: Option<String>,
+        /// Window coordinates of the pointer.
+        position: Point<Pixels>,
+    },
     ContextMenuRequested {
         /// Window coordinates where the context menu should open.
         position: Point<Pixels>,
@@ -563,6 +570,10 @@ pub struct TextArea {
     /// Reads the clipboard formats GPUI does not expose (HTML, copied files).
     clipboard_reader: Option<Arc<dyn Fn() -> crate::backend::NativeClipboard + Send + Sync>>,
     /// Whether pasted HTML is converted to Markdown (`autoConvertHtml`).
+    /// Called when the pointer enters or leaves a link in Live Preview.
+    link_hover: Option<LinkHoverHandler>,
+    /// The link target currently under the pointer, to report changes once.
+    hovered_link: Option<String>,
     auto_convert_html: bool,
     /// Whether Enter and Tab apply list rules (`smartIndentList`).
     smart_lists: painit_core::text::SmartLists,
@@ -643,6 +654,8 @@ impl TextArea {
     }
 
     /// Returns the current content.
+            link_hover: None,
+            hovered_link: None,
     #[must_use]
     pub fn content(&self) -> &str {
         self.buffer.content()
@@ -791,6 +804,16 @@ impl TextArea {
             cx.notify();
         }
     }
+    /// Sets the callback that reports link hover changes in Live Preview.
+    pub fn set_link_hover_handler(
+        &mut self,
+        handler: Option<LinkHoverHandler>,
+        cx: &mut Context<Self>,
+    ) {
+        self.link_hover = handler;
+        cx.notify();
+    }
+
 
     /// Where embeds are read from.
     #[cfg(test)]
@@ -3222,6 +3245,30 @@ impl TextArea {
             position: LinePosition::Later,
             dimmed: false,
         };
+            return;
+        }
+        let target = self
+            .hit_line(event.position, EditorLine::link_at)
+            .map(ToOwned::to_owned);
+        if target != self.hovered_link {
+            self.hovered_link = target.clone();
+            cx.emit(TextAreaEvent::LinkHovered {
+                target,
+                position: event.position,
+            });
+        }
+    }
+
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "GPUI hover listeners receive &bool"
+    )]
+    fn on_hover(&mut self, hovered: &bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if !*hovered && self.hovered_link.take().is_some() {
+            cx.emit(TextAreaEvent::LinkHovered {
+                target: None,
+                position: point(px(0.0), px(0.0)),
+            });
         let context = ShapeContext {
             text_font: &self.font,
             base: self.base_metrics(),

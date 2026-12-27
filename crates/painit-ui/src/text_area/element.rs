@@ -77,6 +77,7 @@ impl Render for TextArea {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_hover(cx.listener(Self::on_hover))
             .child(TextAreaElement { input: cx.entity() });
         let gutter = if self.chrome.line_numbers && !self.chrome.right_to_left {
             px(editor_preview::GUTTER_WIDTH)
@@ -92,6 +93,7 @@ impl Render for TextArea {
                 &self.theme,
                 f32::from(self.font_size),
                 self.embed_source.as_ref(),
+                self.link_hover.as_ref(),
             );
             root = root.child(
                 div()

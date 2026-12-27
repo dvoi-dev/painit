@@ -6,7 +6,7 @@ use super::*;
 pub(super) struct PreviewEmbedResolver<'a> {
     pub(super) index: &'a painit_core::VaultIndex,
     pub(super) root: &'a std::path::Path,
-    pub(super) source: Option<&'a str>,
+    pub(super) source: Option<String>,
     /// Parsed notes and canvases, loaded off the UI thread.
     pub(super) cache: &'a EmbedCache,
     /// Holds the drafts an embed shows while they are unsaved.
@@ -20,6 +20,7 @@ pub(super) struct PreviewEmbedResolver<'a> {
 impl EmbedResolver for PreviewEmbedResolver<'_> {
     fn resolve(&self, target: &str) -> Option<String> {
         self.source
+            .as_deref()
             .and_then(|source| NotePath::parse(source).ok())
             .and_then(|source| self.index.resolve_link_from(target, &source))
             .map(|resolved| resolved.path().to_owned())

@@ -386,6 +386,8 @@ impl WorkspaceView {
             } else {
                 self.render_static_tab(pane.id(), tab, cx)
             };
+            let hover_note = tab.note().clone();
+            let hover_graph = is_graph_view_note(&hover_note);
             row = row.child(
                 div()
                     .id(SharedString::from(format!(
@@ -401,6 +403,10 @@ impl WorkspaceView {
                     .border_color(theme.divider)
                     .child(
                         div()
+                            .id(SharedString::from(format!(
+                                "stacked-tab-header-{}",
+                                tab.id().value()
+                            )))
                             .relative()
                             .px(px(10.0))
                             .py(px(5.0))
@@ -429,6 +435,22 @@ impl WorkspaceView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
+                            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                                if hover_graph {
+                                    return;
+                                }
+                                if *hovered {
+                                    this.hover_note(
+                                        hover_note.clone(),
+                                        None,
+                                        true,
+                                        window.mouse_position(),
+                                        cx,
+                                    );
+                                } else {
+                                    this.page_preview_leave(cx);
+                                }
+                            }))
                             .child(tab.title().to_owned()),
                     )
                     .child(body),
@@ -465,6 +487,7 @@ impl WorkspaceView {
             let tab_id = tab.id();
             let note = tab.note().clone();
             let is_graph_tab = is_graph_view_note(&note);
+            let hover_note = note.clone();
             let menu_note = note.clone();
             let close_note = note.clone();
             let pinned = self.pinned_tabs.contains(&tab_id);
@@ -491,6 +514,22 @@ impl WorkspaceView {
                         this.finish_linking_tab(tab_id, cx);
                     } else {
                         this.activate_tab(tab_id, note.clone(), cx);
+                    }
+                }))
+                .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                    if is_graph_tab {
+                        return;
+                    }
+                    if *hovered {
+                        this.hover_note(
+                            hover_note.clone(),
+                            None,
+                            true,
+                            window.mouse_position(),
+                            cx,
+                        );
+                    } else {
+                        this.page_preview_leave(cx);
                     }
                 }))
                 .on_drag(
@@ -947,13 +986,41 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let body_size = FONT_TEXT * self.text_scale;
-        let (Some(index), Some(root)) = (self.session.index(), self.session.vault_root()) else {
-            return render_parsed_markdown_scaled(parsed, theme, body_size, on_link);
+        let weak = cx.weak_entity();
+        let source = note.clone();
+        let on_hover: LinkHoverHandler = Rc::new(move |target, hovered, window, app| {
+            let position = window.mouse_position();
+            let source = source.clone();
+            let _ = weak.update(app, |this: &mut Self, cx| {
+                this.hover_link(&target, Some(source.clone()), hovered, position, cx);
+            });
+        });
+        let Some(resolver) = self.preview_embed_resolver(parsed, note, theme, cx) else {
+            return render_parsed_markdown_hover(parsed, theme, body_size, on_link, &on_hover);
         };
         let mut resolver = PreviewEmbedResolver {
             index,
+        render_parsed_markdown_with_hover(
+            parsed,
+            theme,
+            body_size,
+            on_link,
+            &resolver,
+            Some(&on_hover),
+        )
+    }
+
+    /// Builds the embed resolver for a note's reading view or hover preview.
+    pub(super) fn preview_embed_resolver<'a>(
+        &'a self,
+        parsed: &ParsedMarkdown,
+        note: &NoteId,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<PreviewEmbedResolver<'a>> {
+        let (index, root) = (self.session.index()?, self.session.vault_root()?);
             root,
-            source: Some(note.as_str()),
+            source: Some(note.as_str().to_owned()),
             cache: &self.embed_cache,
             session: &self.session,
             bases: HashMap::new(),
@@ -1019,6 +1086,6 @@ impl WorkspaceView {
             entity.update(cx, |view, cx| view.set_theme(*theme, cx));
             resolver.audio.insert(path, entity);
         }
-        render_parsed_markdown_with(parsed, theme, body_size, on_link, &resolver)
+        Some(resolver)
     }
 }

@@ -305,6 +305,15 @@ impl WorkspaceView {
                             }
                         }
                     }
+                    crate::graph_view::GraphEvent::HoverNote(path) => {
+                        if let Some(path) = path {
+                            if let Ok(note) = NoteId::new(path) {
+                                this.hover_note(note, None, true, this.pointer_position, cx);
+                            }
+                        } else {
+                            this.page_preview_leave(cx);
+                        }
+                    }
                     crate::graph_view::GraphEvent::Close => {
                         if let Some(tab) = this.session.workspace().tab(tab_id) {
                             let note = tab.note().clone();
@@ -468,6 +477,15 @@ impl WorkspaceView {
                                     this.status = error.to_string();
                                     cx.notify();
                                 }
+                            }
+                        }
+                        crate::graph_view::GraphEvent::HoverNote(path) => {
+                            if let Some(path) = path {
+                                if let Ok(note) = NoteId::new(path) {
+                                    this.hover_note(note, None, true, this.pointer_position, cx);
+                                }
+                            } else {
+                                this.page_preview_leave(cx);
                             }
                         }
                         crate::graph_view::GraphEvent::Close => {

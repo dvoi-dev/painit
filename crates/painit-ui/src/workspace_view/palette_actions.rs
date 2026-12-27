@@ -28,6 +28,7 @@ impl WorkspaceView {
             }
             TextAreaEvent::Submitted { .. } => self.execute_palette_selection(cx),
             TextAreaEvent::LinkActivated { .. }
+            | TextAreaEvent::LinkHovered { .. }
             | TextAreaEvent::ContextMenuRequested { .. }
             | TextAreaEvent::PasteImage { .. }
             | TextAreaEvent::PasteFiles { .. }

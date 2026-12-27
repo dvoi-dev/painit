@@ -25,12 +25,35 @@ pub fn render_parsed_markdown_scaled(
     body_size: f32,
     on_link: &LinkHandler,
 ) -> AnyElement {
+    render_parsed_markdown_scaled_with(parsed, theme, body_size, on_link, None)
+}
+
+/// Renders a parsed note with a hover callback for its links and embeds.
+#[must_use]
+pub fn render_parsed_markdown_hover(
+    parsed: &ParsedMarkdown,
+    theme: &Theme,
+    body_size: f32,
+    on_link: &LinkHandler,
+    on_hover: &LinkHoverHandler,
+) -> AnyElement {
+    render_parsed_markdown_scaled_with(parsed, theme, body_size, on_link, Some(on_hover))
+}
+
+fn render_parsed_markdown_scaled_with(
+    parsed: &ParsedMarkdown,
+    theme: &Theme,
+    body_size: f32,
+    on_link: &LinkHandler,
+    on_hover: Option<&LinkHoverHandler>,
+) -> AnyElement {
     let ids = RenderIds::default();
     let embeds = EmbedTrail::default();
     let ctx = RenderCtx {
         theme,
         body_size,
         on_link,
+        on_hover,
         folds: &parsed.folded_callouts,
         resolver: None,
         ids: &ids,
@@ -53,12 +76,26 @@ pub fn render_parsed_markdown_with(
     on_link: &LinkHandler,
     resolver: &dyn EmbedResolver,
 ) -> AnyElement {
+    render_parsed_markdown_with_hover(parsed, theme, body_size, on_link, resolver, None)
+}
+
+/// Renders a parsed note with an embed resolver and a hover callback.
+#[must_use]
+pub fn render_parsed_markdown_with_hover(
+    parsed: &ParsedMarkdown,
+    theme: &Theme,
+    body_size: f32,
+    on_link: &LinkHandler,
+    resolver: &dyn EmbedResolver,
+    on_hover: Option<&LinkHoverHandler>,
+) -> AnyElement {
     let ids = RenderIds::default();
     let embeds = EmbedTrail::default();
     let ctx = RenderCtx {
         theme,
         body_size,
         on_link,
+        on_hover,
         folds: &parsed.folded_callouts,
         resolver: Some(resolver),
         ids: &ids,
@@ -80,6 +117,7 @@ pub(crate) fn render_parsed_markdown_embedded(
     theme: &Theme,
     body_size: f32,
     on_link: &LinkHandler,
+    on_hover: Option<&LinkHoverHandler>,
 ) -> AnyElement {
     let ids = RenderIds::default();
     let embeds = EmbedTrail::default();
@@ -87,6 +125,7 @@ pub(crate) fn render_parsed_markdown_embedded(
         theme,
         body_size,
         on_link,
+        on_hover,
         folds: &parsed.folded_callouts,
         resolver: None,
         ids: &ids,
@@ -109,6 +148,7 @@ pub(crate) fn render_parsed_markdown_embedded_with(
     body_size: f32,
     on_link: &LinkHandler,
     resolver: &dyn EmbedResolver,
+    on_hover: Option<&LinkHoverHandler>,
 ) -> AnyElement {
     let ids = RenderIds::default();
     let embeds = EmbedTrail::default();
@@ -116,6 +156,7 @@ pub(crate) fn render_parsed_markdown_embedded_with(
         theme,
         body_size,
         on_link,
+        on_hover,
         folds: &parsed.folded_callouts,
         resolver: Some(resolver),
         ids: &ids,
@@ -153,6 +194,7 @@ pub(crate) fn render_parsed_markdown_embedded_table_editing(
     on_link: &LinkHandler,
     resolver: Option<&dyn EmbedResolver>,
     editing: &TableEditingRender,
+    on_hover: Option<&LinkHoverHandler>,
 ) -> AnyElement {
     let ids = RenderIds::default();
     let embeds = EmbedTrail::default();
@@ -160,6 +202,7 @@ pub(crate) fn render_parsed_markdown_embedded_table_editing(
         theme,
         body_size,
         on_link,
+        on_hover,
         folds: &parsed.folded_callouts,
         resolver,
         ids: &ids,
@@ -190,14 +233,44 @@ pub fn render_hover_preview(
     body_size: f32,
     on_link: &LinkHandler,
 ) -> AnyElement {
+    render_hover_preview_with(
+        title,
+        parsed,
+        theme,
+        body_size,
+        on_link,
+        None,
+        None,
+        Vec::new(),
+    )
+}
+
+/// Renders a hover preview card with link hover handling, an embed resolver,
+/// and optional header actions.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "A hover card combines the preview surface, its handlers, and its header controls"
+)]
+#[must_use]
+pub fn render_hover_preview_with(
+    title: &str,
+    parsed: &ParsedMarkdown,
+    theme: &Theme,
+    body_size: f32,
+    on_link: &LinkHandler,
+    on_hover: Option<&LinkHoverHandler>,
+    resolver: Option<&dyn EmbedResolver>,
+    header_actions: Vec<AnyElement>,
+) -> AnyElement {
     let ids = RenderIds::default();
     let embeds = EmbedTrail::default();
     let ctx = RenderCtx {
         theme,
         body_size,
         on_link,
+        on_hover,
         folds: &parsed.folded_callouts,
-        resolver: None,
+        resolver,
         ids: &ids,
         embeds: &embeds,
         depth: 0,
@@ -206,6 +279,52 @@ pub fn render_hover_preview(
         embedded: None,
         options: parsed.options,
     };
+    hover_preview_card(
+        title,
+        theme,
+        header_actions,
+        div()
+            .id(SharedString::from(format!("hover-preview-{title}")))
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .child(render_blocks(&parsed.blocks, &ctx))
+            .into_any_element(),
+    )
+}
+
+/// Renders a hover preview card whose body is an editable text area.
+#[must_use]
+pub fn render_hover_preview_editing(
+    title: &str,
+    editor: AnyElement,
+    theme: &Theme,
+    header_actions: Vec<AnyElement>,
+) -> AnyElement {
+    hover_preview_card(
+        title,
+        theme,
+        header_actions,
+        div()
+            .id(SharedString::from(format!("hover-preview-editor-{title}")))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .p(px(12.0))
+            .child(editor)
+            .into_any_element(),
+    )
+}
+
+fn hover_preview_card(
+    title: &str,
+    theme: &Theme,
+    header_actions: Vec<AnyElement>,
+    body: AnyElement,
+) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -219,24 +338,30 @@ pub fn render_hover_preview(
         .shadow_lg()
         .child(
             div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
                 .px(px(12.0))
                 .py(px(8.0))
                 .border_b_1()
                 .border_color(theme.divider)
-                .text_size(px(FONT_UI_SMALL))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.foreground)
-                .child(SharedString::from(title.to_owned())),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(FONT_UI_SMALL))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child(SharedString::from(title.to_owned())),
+                )
+                .children(header_actions),
         )
-        .child(
-            div()
-                .id(SharedString::from(format!("hover-preview-{title}")))
-                .flex_col()
-                .flex_1()
-                .min_h(px(0.0))
-                .overflow_y_scroll()
-                .child(render_blocks(&parsed.blocks, &ctx)),
-        )
+        .child(body)
         .into_any_element()
 }
 
@@ -304,6 +429,7 @@ struct RenderCtx<'a> {
     theme: &'a Theme,
     body_size: f32,
     on_link: &'a LinkHandler,
+    on_hover: Option<&'a LinkHoverHandler>,
     folds: &'a Arc<Mutex<HashSet<usize>>>,
     resolver: Option<&'a dyn EmbedResolver>,
     ids: &'a RenderIds,
@@ -1221,7 +1347,8 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
                 .into_any_element(),
         };
         ctx.embeds.leave();
-        return div()
+        let element = div()
+            .id(ctx.ids.id("embed"))
             .w_full()
             .my(px(6.0))
             .px(px(12.0))
@@ -1230,8 +1357,8 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
             .border_l(px(3.0))
             .border_color(theme.accent)
             .bg(theme.panel)
-            .child(content)
-            .into_any_element();
+            .child(content);
+        return attach_link_hover(element, &embed.target, ctx.on_hover).into_any_element();
     }
 
     let text = if embed.image {
@@ -1242,7 +1369,8 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
             .clone()
             .unwrap_or_else(|| format!("![[{}]]", embed.target))
     };
-    div()
+    let element = div()
+        .id(ctx.ids.id("embed"))
         .my(px(4.0))
         .px(px(10.0))
         .py(px(8.0))
@@ -1252,8 +1380,8 @@ fn render_embed(embed: &Embed, ctx: &RenderCtx<'_>) -> AnyElement {
         .border_color(theme.border)
         .text_color(theme.muted)
         .text_size(px(body_size * 0.9))
-        .child(SharedString::from(text))
-        .into_any_element()
+        .child(SharedString::from(text));
+    attach_link_hover(element, &embed.target, ctx.on_hover).into_any_element()
 }
 
 /// Stands in for an embed that is still being read.
@@ -1787,6 +1915,7 @@ fn render_inlines(
         theme,
         body_size,
         on_link,
+        on_hover,
         resolver,
         ids,
         ..
@@ -1871,6 +2000,7 @@ fn render_inlines(
             InlineSpan::WikiLink { target, label } => {
                 let handler = Rc::clone(on_link);
                 let click_target = target.clone();
+                let hover_target = target.clone();
                 let resolved = resolver.is_none_or(|res| res.resolve(target).is_some());
                 let (base_color, hover_color) = if resolved {
                     (theme.primary, theme.accent)
@@ -1880,33 +2010,34 @@ fn render_inlines(
                 push_words(&mut tokens, label, |word| {
                     let handler = Rc::clone(&handler);
                     let click_target = click_target.clone();
-                    div()
+                    let element = div()
                         .id(ids.id("wikilink"))
                         .text_color(base_color)
                         .underline()
                         .cursor_pointer()
                         .hover(move |style| style.text_color(hover_color))
                         .child(SharedString::from(word.to_owned()))
-                        .on_click(move |_event, _window, cx| handler(click_target.clone(), cx))
-                        .into_any_element()
+                        .on_click(move |_event, _window, cx| handler(click_target.clone(), cx));
+                    attach_link_hover(element, &hover_target, on_hover).into_any_element()
                 });
             }
             InlineSpan::Link { text, url } => {
                 let handler = Rc::clone(on_link);
                 let click_target = url.clone();
+                let hover_target = url.clone();
                 let hover_color = theme.accent;
                 push_words(&mut tokens, text, |word| {
                     let handler = Rc::clone(&handler);
                     let click_target = click_target.clone();
-                    div()
+                    let element = div()
                         .id(ids.id("link"))
                         .text_color(theme.primary)
                         .underline()
                         .cursor_pointer()
                         .hover(move |style| style.text_color(hover_color))
                         .child(SharedString::from(word.to_owned()))
-                        .on_click(move |_event, _window, cx| handler(click_target.clone(), cx))
-                        .into_any_element()
+                        .on_click(move |_event, _window, cx| handler(click_target.clone(), cx));
+                    attach_link_hover(element, &hover_target, on_hover).into_any_element()
                 });
             }
             InlineSpan::Embed(embed) => {
@@ -1934,14 +2065,15 @@ fn render_inlines(
                     .label
                     .clone()
                     .unwrap_or_else(|| format!("![[{}]]", embed.target));
+                let element = div()
+                    .id(ids.id("embed"))
+                    .px(px(4.0))
+                    .rounded(px(RADIUS_S))
+                    .bg(theme.panel_alt)
+                    .text_color(theme.muted)
+                    .child(SharedString::from(text));
                 tokens.push(InlineToken::atomic(
-                    div()
-                        .px(px(4.0))
-                        .rounded(px(RADIUS_S))
-                        .bg(theme.panel_alt)
-                        .text_color(theme.muted)
-                        .child(SharedString::from(text))
-                        .into_any_element(),
+                    attach_link_hover(element, &embed.target, on_hover).into_any_element(),
                 ));
             }
             InlineSpan::Html { style, children } => {
@@ -2066,6 +2198,22 @@ fn render_inlines(
             ),
         })
         .collect()
+}
+
+/// Attaches a link hover callback to a stateful element, when one is set.
+fn attach_link_hover(
+    element: gpui::Stateful<gpui::Div>,
+    target: &str,
+    on_hover: Option<&LinkHoverHandler>,
+) -> gpui::Stateful<gpui::Div> {
+    let Some(handler) = on_hover else {
+        return element;
+    };
+    let handler = Rc::clone(handler);
+    let target = target.to_owned();
+    element.on_hover(move |hovered, window, cx| {
+        handler(target.clone(), *hovered, window, cx);
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

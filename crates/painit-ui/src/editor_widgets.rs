@@ -35,7 +35,7 @@ use gpui::{AnyElement, IntoElement, ParentElement, Pixels, Styled, div, px};
 use crate::editor_lines::{Lines, Splice};
 use crate::editor_preview::{fence_end, fence_open};
 use crate::media::{self, MediaKind};
-use crate::preview::{self, EmbedResolver, LinkHandler, ParsedMarkdown};
+use crate::preview::{self, EmbedResolver, LinkHandler, LinkHoverHandler, ParsedMarkdown};
 use crate::theme::{FONT_TEXT, LINE_HEIGHT_NORMAL, Theme};
 
 /// Room above and below a widget, in pixels.
@@ -541,6 +541,7 @@ impl Widget {
         theme: &Theme,
         font_size: f32,
         embed: Option<&Rc<dyn EmbedResolver>>,
+        on_hover: Option<&LinkHoverHandler>,
     ) -> AnyElement {
         let scale = font_size / FONT_TEXT;
         match self.kind {
@@ -578,6 +579,7 @@ impl Widget {
                         &link_handler(),
                         embed.map(Rc::as_ref),
                         &editing,
+                        on_hover,
                     );
                 }
                 match embed {
@@ -587,12 +589,14 @@ impl Widget {
                         font_size,
                         &link_handler(),
                         resolver.as_ref(),
+                        on_hover,
                     ),
                     None => preview::render_parsed_markdown_embedded(
                         &parsed,
                         theme,
                         font_size,
                         &link_handler(),
+                        on_hover,
                     ),
                 }
             }

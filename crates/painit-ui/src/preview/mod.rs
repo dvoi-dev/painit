@@ -75,8 +75,9 @@ pub(crate) use render::{
     syntax_color,
 };
 pub use render::{
-    render_hover_preview, render_markdown, render_parsed_markdown, render_parsed_markdown_scaled,
-    render_parsed_markdown_with,
+    render_hover_preview, render_hover_preview_editing, render_hover_preview_with, render_markdown,
+    render_parsed_markdown, render_parsed_markdown_hover, render_parsed_markdown_scaled,
+    render_parsed_markdown_with, render_parsed_markdown_with_hover,
 };
 
 /// Maximum indentation depth applied visually to nested list items.
@@ -90,6 +91,12 @@ const MAX_EMBED_DEPTH: usize = 4;
 
 /// Callback invoked when a rendered wikilink or embed placeholder is clicked.
 pub type LinkHandler = Rc<dyn Fn(String, &mut gpui::App)>;
+
+/// Callback invoked when the pointer enters or leaves a rendered link.
+///
+/// The target is the link or embed target as written in the note, and the
+/// boolean is `true` on hover start and `false` on hover end.
+pub type LinkHoverHandler = Rc<dyn Fn(String, bool, &mut gpui::Window, &mut gpui::App)>;
 
 /// `on_link` target prefix for a task checkbox click. The note's one-based
 /// source line follows, then `:` and the note's path when it is embedded.
@@ -281,6 +288,20 @@ impl ParsedMarkdown {
     #[must_use]
     pub fn blocks(&self) -> &[MarkdownBlock] {
         &self.blocks
+    }
+
+    /// Returns the part of the note a `#heading` or `#^block` subpath names.
+    ///
+    /// `None` means the note has no such heading or block.
+    #[must_use]
+    pub fn section(&self, subpath: &str) -> Option<Self> {
+        let blocks = render::embed_section(&self.blocks, subpath)?;
+        Some(Self {
+            blocks,
+            thematic_breaks: Vec::new(),
+            folded_callouts: Arc::new(Mutex::new(HashSet::new())),
+            options: self.options,
+        })
     }
 
     /// Byte offsets in the source where top-level thematic-break lines start.

@@ -43,8 +43,9 @@ use crate::panes::{
     unlinked_incoming_with_context,
 };
 use crate::preview::{
-    CanvasEmbed, EmbedCache, EmbedResolver, FootnoteSummary, LinkHandler, ParsedMarkdown,
-    ReadingOptions, parse_markdown, render_parsed_markdown_scaled, render_parsed_markdown_with,
+    CanvasEmbed, EmbedCache, EmbedResolver, FootnoteSummary, LinkHandler, LinkHoverHandler,
+    ParsedMarkdown, ReadingOptions, parse_markdown, parse_note, render_hover_preview_editing,
+    render_hover_preview_with, render_parsed_markdown_hover, render_parsed_markdown_with_hover,
 };
 use crate::session::{
     ConflictKind, ConflictNotice, ConflictResolution, SaveMode, SaveOutcome, Session, SessionError,
@@ -84,6 +85,7 @@ mod overlay_dialogs;
 mod overlay_menus;
 mod overlay_palette;
 mod overlays;
+mod page_preview;
 mod palette_actions;
 mod pane_cache;
 mod pane_options;
@@ -164,6 +166,7 @@ use helpers::{
     step_list_selection, subpath_line, system_path, with_toggled_task, workspace_node_value,
 };
 use pane_cache::{
+use page_preview::{PagePreview, PagePreviewTarget};
     BacklinkCacheKey, BacklinkTimes, CachedPreview, DocBacklinkCache, DocBacklinkCacheKey,
     FileTreeCacheKey, FileTreeRow, FootnoteCacheKey, IndexCacheKey, MentionCache, MentionCacheKey,
     PaletteCache, PaletteCacheKey, PaneDocument, PanelState, SearchCacheKey, SidebarCache,
@@ -708,6 +711,24 @@ pub struct WorkspaceView {
     suggest_popover: SuggestPopover,
     slash_popover: SlashPopover,
     focus_mode: bool,
+    /// The open page preview popover, if any.
+    page_preview: Option<PagePreview>,
+    /// A hovered target waiting for the preview delay.
+    page_preview_pending: Option<PagePreviewTarget>,
+    /// Pointer position where the pending preview was requested.
+    page_preview_position: gpui::Point<gpui::Pixels>,
+    /// Timer that opens the pending page preview.
+    page_preview_show_task: Option<Task<()>>,
+    /// Timer that closes the page preview after the pointer leaves.
+    page_preview_hide_task: Option<Task<()>>,
+    /// Whether the pointer is over the open page preview card.
+    page_preview_hovered: bool,
+    /// Editor used for editing inside the page preview popover.
+    page_preview_editor: Entity<TextArea>,
+    /// Generation of the content loaded into the page preview editor.
+    page_preview_editor_generation: u64,
+    /// Last pointer position seen by the workspace root.
+    pointer_position: gpui::Point<gpui::Pixels>,
     typewriter: bool,
     status_stats: Option<StatusStatistics>,
     find_visible: bool,
@@ -1026,6 +1047,21 @@ impl WorkspaceView {
             area
         });
         let search_input = cx.new(|cx| {
+        let page_preview_editor = cx.new(|cx| {
+            let mut area = TextArea::new(cx, InputMode::MultiLine, "", colors);
+            area.set_key_context("Editor");
+            area
+        });
+        let weak = cx.weak_entity();
+        let link_hover: LinkHoverHandler = Rc::new(move |target, hovered, window, app| {
+            let position = window.mouse_position();
+            let _ = weak.update(app, |this: &mut Self, cx| {
+                this.hover_link(&target, None, hovered, position, cx);
+            });
+        });
+        editor.update(cx, |editor, cx| {
+            editor.set_link_hover_handler(Some(link_hover), cx);
+        });
             let mut area = TextArea::new(cx, InputMode::SingleLine, "Search notes…", input_colors);
             area.set_key_context("SearchInput");
             area
@@ -1105,6 +1141,12 @@ impl WorkspaceView {
                 if let TextAreaEvent::Submitted { content } = event {
                     this.begin_open_vault(PathBuf::from(content), cx);
                 }
+        subscriptions.push(cx.subscribe(
+            &page_preview_editor,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
+                this.on_page_preview_editor_event(event, cx);
+            },
+        ));
             },
         ));
         subscriptions.push(cx.observe(&editor, |this: &mut Self, _editor, cx| {
@@ -1127,6 +1169,7 @@ impl WorkspaceView {
                 | TextAreaEvent::PasteDropped => {}
             },
         ));
+                | TextAreaEvent::LinkHovered { .. }
         subscriptions.push(cx.subscribe(
             &backlink_filter_input,
             |this: &mut Self, entity, event: &TextAreaEvent, cx| {
@@ -1297,6 +1340,15 @@ impl WorkspaceView {
             find_visible: false,
             find_regex: false,
             find_case_sensitive: true,
+            page_preview: None,
+            page_preview_pending: None,
+            page_preview_position: gpui::point(px(0.0), px(0.0)),
+            page_preview_show_task: None,
+            page_preview_hide_task: None,
+            page_preview_hovered: false,
+            page_preview_editor,
+            page_preview_editor_generation: 0,
+            pointer_position: gpui::point(px(0.0), px(0.0)),
             loading: false,
             vault_open_generation: 0,
             status: "Ready".to_owned(),
@@ -1439,6 +1491,10 @@ impl Render for WorkspaceView {
         let theme = self.theme;
         let mut root = div()
             .id("painit-root")
+            self.refresh_page_preview(cx);
+        }
+        if !matches!(self.overlay, Overlay::None) && self.page_preview.is_some() {
+            self.close_page_preview(cx);
             .track_focus(&self.workspace_focus)
             .key_context("Workspace")
             .flex()
@@ -1590,6 +1646,7 @@ impl Render for WorkspaceView {
             );
         }
 
-        root.child(self.render_overlay(window, cx))
+        root.child(self.render_page_preview(window, cx))
+            .child(self.render_overlay(window, cx))
     }
 }

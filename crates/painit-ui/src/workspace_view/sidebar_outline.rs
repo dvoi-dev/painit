@@ -180,11 +180,14 @@ impl WorkspaceView {
             .flex_1()
             .min_h(px(0.0))
             .overflow_y_scroll();
+        let preview_note = self.session.active_note().cloned();
         for row in &rows {
             let entry = row.entry;
             let line = entry.line;
             let active = self.active_heading == Some(line);
             let title: SharedString = entry.text.clone().into();
+            let hover_note = preview_note.clone();
+            let hover_heading = entry.text.clone();
             let mut element = div()
                 .id(SharedString::from(format!("outline-{line}")))
                 .relative()
@@ -205,6 +208,21 @@ impl WorkspaceView {
                 .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
                 .on_click(cx.listener(move |this, _event, _window, cx| {
                     this.jump_to_heading(line, cx);
+                }))
+                .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                    if *hovered {
+                        if let Some(note) = hover_note.clone() {
+                            this.hover_heading(
+                                note,
+                                hover_heading.clone(),
+                                true,
+                                window.mouse_position(),
+                                cx,
+                            );
+                        }
+                    } else {
+                        this.page_preview_leave(cx);
+                    }
                 }))
                 .on_drag(
                     OutlineDrag {

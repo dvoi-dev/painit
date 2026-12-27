@@ -335,6 +335,10 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
+        if self.page_preview.is_some() {
+            self.close_page_preview(cx);
+            return;
+        }
         if !self.slash_popover.is_empty() || !self.suggest_popover.is_empty() {
             self.slash_popover.clear();
             self.suggest_popover.clear();
