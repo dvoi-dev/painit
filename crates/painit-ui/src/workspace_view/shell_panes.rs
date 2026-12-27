@@ -1000,8 +1000,6 @@ impl WorkspaceView {
         let Some(resolver) = self.preview_embed_resolver(parsed, note, theme, cx) else {
             return render_parsed_markdown_hover(parsed, theme, body_size, on_link, &on_hover);
         };
-        let mut resolver = PreviewEmbedResolver {
-            index,
         render_parsed_markdown_with_hover(
             parsed,
             theme,
@@ -1021,6 +1019,8 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Option<PreviewEmbedResolver<'a>> {
         let (index, root) = (self.session.index()?, self.session.vault_root()?);
+        let mut resolver = PreviewEmbedResolver {
+            index,
             root,
             source: Some(note.as_str().to_owned()),
             cache: &self.embed_cache,
