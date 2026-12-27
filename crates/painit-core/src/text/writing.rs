@@ -30,8 +30,12 @@ pub struct TextStatistics {
 #[must_use]
 pub fn statistics(text: &str) -> TextStatistics {
     let body = split_document(text).body;
-    let words = count_words(body);
-    let characters = body.chars().count();
+    // Most notes are ASCII; counting bytes there skips UTF-8 decoding and the
+    // Unicode tables on every keystroke.
+    let (words, characters) = count_words_ascii(body).map_or_else(
+        || (count_words(body), body.chars().count()),
+        |words| (words, body.len()),
+    );
     let reading_minutes =
         u32::try_from(words.div_ceil(READING_WORDS_PER_MINUTE)).unwrap_or(u32::MAX);
     TextStatistics {
@@ -39,6 +43,27 @@ pub fn statistics(text: &str) -> TextStatistics {
         characters,
         reading_minutes,
     }
+}
+
+/// Counts words in ASCII text, where a character is a byte. Returns `None`
+/// when the text holds a non-ASCII byte.
+fn count_words_ascii(text: &str) -> Option<usize> {
+    let mut words = 0_usize;
+    let mut in_word = false;
+    for byte in text.bytes() {
+        if !byte.is_ascii() {
+            return None;
+        }
+        if byte.is_ascii_alphanumeric() {
+            if !in_word {
+                words = words.saturating_add(1);
+                in_word = true;
+            }
+        } else if !(in_word && (byte == b'\'' || byte == b'-')) {
+            in_word = false;
+        }
+    }
+    Some(words)
 }
 
 /// Counts words as runs of Unicode alphanumeric characters.
@@ -129,6 +154,22 @@ mod tests {
             stats.characters,
             "don't well-known — two/three 42 café".chars().count()
         );
+    }
+
+    #[test]
+    fn ascii_and_unicode_paths_agree() {
+        for text in [
+            "",
+            "plain ascii words and 123 numbers",
+            "don't well-known -dash- 'quoted' a--b",
+            "---\ntitle: x\n---\nbody words",
+        ] {
+            let body = crate::frontmatter::split_document(text).body;
+            assert!(body.is_ascii());
+            let ascii = super::count_words_ascii(body).expect("ascii text");
+            let unicode = super::count_words(body);
+            assert_eq!(ascii, unicode, "{text:?}");
+        }
     }
 
     #[test]

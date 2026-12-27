@@ -48,15 +48,19 @@ impl CPattern {
         if from > text.len() || !text.is_char_boundary(from) {
             return None;
         }
+        if !self.lookbehind() {
+            // A plain match needs no capture slots; `find_from_pos` skips
+            // allocating them, which is most of the cost on a large block.
+            let found = re.find_from_pos(text, from).ok()??;
+            return Some((found.start(), found.end()));
+        }
         let caps = re.captures_from_pos(text, from).ok()??;
         let whole = caps.get(0)?;
         let (mut start, end) = (whole.start(), whole.end());
-        if self.lookbehind() {
-            // Prism takes the first group's length off the front of the
-            // match; a group that did not participate takes nothing.
-            if let Some(g) = caps.get(1) {
-                start += g.end() - g.start();
-            }
+        // Prism takes the first group's length off the front of the match; a
+        // group that did not participate takes nothing.
+        if let Some(g) = caps.get(1) {
+            start += g.end() - g.start();
         }
         Some((start, end))
     }
