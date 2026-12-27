@@ -530,6 +530,48 @@ pub(crate) fn inlines_text(inlines: &[InlineSpan]) -> String {
         .collect::<String>()
 }
 
+/// Counts the visible characters of inline spans without building the text.
+pub(crate) fn inlines_chars(inlines: &[InlineSpan]) -> usize {
+    inlines
+        .iter()
+        .map(|span| match span {
+            InlineSpan::Text(text)
+            | InlineSpan::Code(text)
+            | InlineSpan::Bold(text)
+            | InlineSpan::Italic(text)
+            | InlineSpan::Strike(text)
+            | InlineSpan::Tag(text)
+            | InlineSpan::BlockRef(text)
+            | InlineSpan::Highlight { text, .. }
+            | InlineSpan::Math { tex: text, .. }
+            | InlineSpan::Link { text, .. } => text.chars().count(),
+            InlineSpan::WikiLink { target, label } => {
+                if label.is_empty() {
+                    target.chars().count()
+                } else {
+                    label.chars().count()
+                }
+            }
+            InlineSpan::Embed(embed) => embed
+                .label
+                .as_deref()
+                .unwrap_or(embed.target.as_str())
+                .chars()
+                .count(),
+            InlineSpan::FootnoteRef { number, .. } => number.to_string().len().saturating_add(2),
+            InlineSpan::Html { children, .. } => inlines_chars(children),
+            InlineSpan::Image { alt, src, .. } => {
+                if alt.is_empty() {
+                    src.chars().count()
+                } else {
+                    alt.chars().count()
+                }
+            }
+            InlineSpan::LineBreak => 1,
+        })
+        .sum()
+}
+
 /// Collapses runs of whitespace into single spaces and trims the ends.
 fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")

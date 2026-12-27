@@ -15,11 +15,10 @@ pub fn parse_note(source: &str, options: ReadingOptions) -> ParsedMarkdown {
     let line_base = usize::try_from(split.body_first_line)
         .unwrap_or(1)
         .saturating_sub(1);
-    let raw: Vec<String> = body
-        .split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned())
-        .collect();
-    let lines = mask_comments(&raw);
+    let lines = mask_comments(
+        body.split('\n')
+            .map(|line| line.strip_suffix('\r').unwrap_or(line)),
+    );
     let line_offsets = source_line_offsets(body, body_offset);
     let mut footnotes = Footnotes {
         line_breaks: options.line_breaks,
@@ -35,7 +34,7 @@ pub fn parse_note(source: &str, options: ReadingOptions) -> ParsedMarkdown {
     );
     let mut blocks = blocks;
     append_footnotes(&mut blocks, footnotes);
-    if let Some(block) = property_block(source, split.frontmatter, options.properties) {
+    if let Some(block) = property_block(split.frontmatter, options.properties) {
         blocks.insert(0, block);
     }
     ParsedMarkdown {
@@ -58,11 +57,7 @@ fn source_line_offsets(body: &str, body_offset: usize) -> Vec<usize> {
 }
 
 /// The frontmatter as a block above the note.
-fn property_block(
-    source: &str,
-    yaml: Option<&str>,
-    display: PropertyDisplay,
-) -> Option<MarkdownBlock> {
+fn property_block(yaml: Option<&str>, display: PropertyDisplay) -> Option<MarkdownBlock> {
     let yaml = yaml?;
     match display {
         PropertyDisplay::Hidden => None,
@@ -71,9 +66,11 @@ fn property_block(
             lines: yaml.lines().map(ToOwned::to_owned).collect(),
         }),
         PropertyDisplay::Table => {
-            let document = painit_core::Document::parse(source, "");
+            // Only the frontmatter is needed here; parsing the whole note
+            // again would repeat the body scan for nothing.
+            let frontmatter = painit_core::parse_yaml(yaml).unwrap_or_default();
             let cell = |text: &str| vec![InlineSpan::Text(text.to_owned())];
-            let rows: Vec<_> = crate::panes::property_rows(&document.frontmatter)
+            let rows: Vec<_> = crate::panes::property_rows(&frontmatter)
                 .into_iter()
                 .map(|row| {
                     vec![
@@ -1185,14 +1182,14 @@ fn append_footnotes(blocks: &mut Vec<MarkdownBlock>, mut footnotes: Footnotes) {
     blocks.push(MarkdownBlock::Footnotes { notes });
 }
 
-fn mask_comments(lines: &[String]) -> Vec<String> {
-    let mut out = Vec::with_capacity(lines.len());
+fn mask_comments<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut out = Vec::new();
     let mut in_comment = false;
     let mut fence: Option<(u8, usize)> = None;
     for line in lines {
         let trimmed = line.trim();
         if let Some((marker, length)) = fence {
-            out.push(line.clone());
+            out.push(line.to_owned());
             if closes_fence(trimmed, marker, length) {
                 fence = None;
             }
@@ -1200,52 +1197,52 @@ fn mask_comments(lines: &[String]) -> Vec<String> {
         }
         if let Some((marker, length, _)) = fence_start(trimmed) {
             fence = Some((marker, length));
-            out.push(line.clone());
+            out.push(line.to_owned());
             continue;
         }
+        // Most lines hold neither a comment nor code, so they pass through
+        // without a scan or a second allocation.
+        if !in_comment && !line.contains('%') && !line.contains('`') {
+            out.push(line.to_owned());
+            continue;
+        }
+        let bytes = line.as_bytes();
         let mut masked = String::with_capacity(line.len());
-        let characters: Vec<char> = line.chars().collect();
         let mut cursor = 0_usize;
+        let mut copied = 0_usize;
         let mut in_code = false;
-        while cursor < characters.len() {
+        while cursor < bytes.len() {
             if in_comment {
-                if characters.get(cursor) == Some(&'%')
-                    && characters.get(cursor.saturating_add(1)) == Some(&'%')
-                {
+                if bytes.get(cursor) == Some(&b'%') && bytes.get(cursor + 1) == Some(&b'%') {
                     in_comment = false;
-                    cursor = cursor.saturating_add(2);
+                    cursor += 2;
+                    copied = cursor;
                 } else {
-                    cursor = cursor.saturating_add(1);
+                    cursor += 1;
                 }
                 continue;
             }
-            if !in_code
-                && characters.get(cursor) == Some(&'%')
-                && characters.get(cursor.saturating_add(1)) == Some(&'%')
+            if !in_code && bytes.get(cursor) == Some(&b'%') && bytes.get(cursor + 1) == Some(&b'%')
             {
+                masked.push_str(line.get(copied..cursor).unwrap_or_default());
                 in_comment = true;
-                cursor = cursor.saturating_add(2);
+                cursor += 2;
                 continue;
             }
-            if characters.get(cursor) == Some(&'`') {
-                let run = characters
-                    .get(cursor..)
-                    .map_or(0, |rest| rest.iter().take_while(|ch| **ch == '`').count());
-                masked.extend(
-                    characters
-                        .get(cursor..cursor.saturating_add(run))
-                        .unwrap_or(&[]),
-                );
+            if bytes.get(cursor) == Some(&b'`') {
+                let run = bytes.get(cursor..).map_or(0, |rest| {
+                    rest.iter().take_while(|byte| **byte == b'`').count()
+                });
+                cursor += run;
                 if run == 1 {
                     in_code = !in_code;
                 }
-                cursor = cursor.saturating_add(run);
                 continue;
             }
-            if let Some(ch) = characters.get(cursor) {
-                masked.push(*ch);
-            }
-            cursor = cursor.saturating_add(1);
+            cursor += 1;
+        }
+        if !in_comment {
+            masked.push_str(line.get(copied..).unwrap_or_default());
         }
         out.push(masked);
     }

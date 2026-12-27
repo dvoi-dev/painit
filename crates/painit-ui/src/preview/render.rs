@@ -357,7 +357,7 @@ fn hover_preview_card(
                         .text_size(px(FONT_UI_SMALL))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.foreground)
-                        .child(SharedString::from(title.to_owned())),
+                        .child(SharedString::from(title)),
                 )
                 .children(header_actions),
         )
@@ -722,20 +722,16 @@ fn render_table(
     let mut widths = vec![0_usize; columns];
     for (index, cell) in header.iter().enumerate() {
         if let Some(width) = widths.get_mut(index) {
-            let chars = active_text(0, index).map_or_else(
-                || super::inlines_text(cell).chars().count(),
-                |text| text.chars().count(),
-            );
+            let chars = active_text(0, index)
+                .map_or_else(|| super::inlines_chars(cell), |text| text.chars().count());
             *width = (*width).max(chars);
         }
     }
     for (row_index, row) in rows.iter().enumerate() {
         for (index, cell) in row.iter().enumerate() {
             if let Some(width) = widths.get_mut(index) {
-                let chars = active_text(row_index.saturating_add(1), index).map_or_else(
-                    || super::inlines_text(cell).chars().count(),
-                    |text| text.chars().count(),
-                );
+                let chars = active_text(row_index.saturating_add(1), index)
+                    .map_or_else(|| super::inlines_chars(cell), |text| text.chars().count());
                 *width = (*width).max(chars);
             }
         }
@@ -874,11 +870,7 @@ fn table_cell_raw(
 ) -> AnyElement {
     let mut words = div().w_full().flex().flex_wrap();
     for word in text.split_inclusive(' ') {
-        words = words.child(
-            div()
-                .opacity(0.0)
-                .child(SharedString::from(word.to_owned())),
-        );
+        words = words.child(div().opacity(0.0).child(SharedString::from(word)));
     }
     table_cell_content(words.into_any_element(), alignment, edge, basis, ctx)
 }
@@ -1002,11 +994,7 @@ fn render_preformatted(text: &str, ctx: &RenderCtx<'_>) -> AnyElement {
         .text_size(px(FONT_UI_SMALL * scale))
         .text_color(theme.code);
     for line in text.split('\n') {
-        block = block.child(
-            div()
-                .child(SharedString::from(line.to_owned()))
-                .into_any_element(),
-        );
+        block = block.child(div().child(SharedString::from(line)).into_any_element());
     }
     block.into_any_element()
 }
@@ -1125,7 +1113,7 @@ fn render_html_table(
                 .pb(px(4.0))
                 .text_size(px(ctx.body_size * 0.9))
                 .text_color(theme.muted)
-                .children(render_inlines(caption, None, ctx)),
+                .children(render_inlines_wrapped(caption, None, ctx)),
         );
     }
     wrapper.into_any_element()
@@ -1440,7 +1428,7 @@ fn remote_image(url: &str, label: &str, ctx: &RenderCtx<'_>) -> AnyElement {
         .text_color(ctx.theme.primary)
         .cursor_pointer()
         .on_click(move |_event, _window, cx| handler(target.clone(), cx))
-        .child(SharedString::from(text.to_owned()))
+        .child(SharedString::from(text))
         .into_any_element()
 }
 
@@ -1655,7 +1643,7 @@ fn render_code_block(lines: &[String], language: Option<&str>, ctx: &RenderCtx<'
     if crate::rich::mermaid::is_mermaid(language) {
         return crate::rich::mermaid::block(&lines.join("\n"), theme, scale);
     }
-    let code = lines.join("\n");
+    let code: std::rc::Rc<str> = lines.join("\n").into();
     let mut block = div()
         .w_full()
         .flex()
@@ -1688,7 +1676,7 @@ fn render_code_block(lines: &[String], language: Option<&str>, ctx: &RenderCtx<'
     } else {
         header = header.child(div());
     }
-    let copy_code = code.clone();
+    let copy_code = std::rc::Rc::clone(&code);
     let copy = div()
         .id(ctx.ids.id("code-copy"))
         .flex()
@@ -1699,7 +1687,7 @@ fn render_code_block(lines: &[String], language: Option<&str>, ctx: &RenderCtx<'
         .text_color(theme.muted)
         .hover(|style| style.bg(theme.hover))
         .on_click(move |_event, _window, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_code.clone()));
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_code.to_string()));
         })
         .child(icon(IconName::Copy, 13.0, theme.muted));
     block = block.child(header.child(copy));
@@ -1711,7 +1699,7 @@ fn render_code_block(lines: &[String], language: Option<&str>, ctx: &RenderCtx<'
         } else {
             div()
                 .child(
-                    StyledText::new(SharedString::from(line.clone())).with_highlights(highlights),
+                    StyledText::new(SharedString::from(line.as_str())).with_highlights(highlights),
                 )
                 .into_any_element()
         };
@@ -1774,7 +1762,7 @@ fn math_element(
                 .font_family(crate::fonts::mono())
                 .text_size(px(size * 0.8))
                 .text_color(crate::rich::math::error_color())
-                .child(SharedString::from(tex.to_owned()))
+                .child(SharedString::from(tex))
                 .into_any_element()
         },
         |formula| {
@@ -1902,11 +1890,92 @@ fn render_paragraph(
         .into_any_element()
 }
 
+/// Whether every span is plain styled text that one `StyledText` can draw.
+fn text_only_spans(inlines: &[InlineSpan]) -> bool {
+    !inlines.is_empty()
+        && inlines.iter().all(|span| {
+            matches!(
+                span,
+                InlineSpan::Text(_)
+                    | InlineSpan::Bold(_)
+                    | InlineSpan::Italic(_)
+                    | InlineSpan::Strike(_)
+            )
+        })
+}
+
+/// Draws a run of text-only spans as one shaped text element.
+///
+/// Word-sized flex items are needed when a paragraph mixes text with inline
+/// widgets (links, code, tags), but a paragraph of plain or emphasised text
+/// wraps natively inside one `StyledText` and costs a fraction of the
+/// elements.
+fn render_text_only(inlines: &[InlineSpan], color: Hsla) -> AnyElement {
+    let mut text = String::new();
+    let mut highlights = Vec::new();
+    for span in inlines {
+        let start = text.len();
+        let (content, style) = match span {
+            InlineSpan::Text(content) => (content.as_str(), None),
+            InlineSpan::Bold(content) => (
+                content.as_str(),
+                Some(HighlightStyle {
+                    font_weight: Some(FontWeight::BOLD),
+                    ..HighlightStyle::default()
+                }),
+            ),
+            InlineSpan::Italic(content) => (
+                content.as_str(),
+                Some(HighlightStyle {
+                    font_style: Some(gpui::FontStyle::Italic),
+                    font_weight: Some(FontWeight::NORMAL),
+                    ..HighlightStyle::default()
+                }),
+            ),
+            InlineSpan::Strike(content) => (
+                content.as_str(),
+                Some(HighlightStyle {
+                    strikethrough: Some(gpui::StrikethroughStyle {
+                        thickness: px(1.0),
+                        ..Default::default()
+                    }),
+                    ..HighlightStyle::default()
+                }),
+            ),
+            _ => continue,
+        };
+        text.push_str(content);
+        if let Some(style) = style {
+            highlights.push((start..text.len(), style));
+        }
+    }
+    let styled = StyledText::new(SharedString::from(text)).with_highlights(highlights);
+    div()
+        .w_full()
+        .text_color(color)
+        .child(styled)
+        .into_any_element()
+}
+
+/// Renders inline spans, using one shaped text element when nothing in them
+/// needs a widget of its own.
+fn render_inlines(
+    inlines: &[InlineSpan],
+    base_color: Option<Hsla>,
+    ctx: &RenderCtx<'_>,
+) -> Vec<AnyElement> {
+    let color = base_color.unwrap_or(ctx.theme.foreground);
+    if text_only_spans(inlines) {
+        return vec![render_text_only(inlines, color)];
+    }
+    render_inlines_wrapped(inlines, base_color, ctx)
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "Inline rendering is one exhaustive match over InlineSpan so no variant silently drops"
 )]
-fn render_inlines(
+fn render_inlines_wrapped(
     inlines: &[InlineSpan],
     base_color: Option<Hsla>,
     ctx: &RenderCtx<'_>,
@@ -1958,7 +2027,7 @@ fn render_inlines(
                     div()
                         .text_color(color)
                         .line_through()
-                        .child(SharedString::from(word.to_owned()))
+                        .child(SharedString::from(word))
                         .into_any_element()
                 });
             }
@@ -1980,7 +2049,7 @@ fn render_inlines(
                         .rounded(px(RADIUS_S))
                         .px(px(2.0))
                         .text_color(color)
-                        .child(SharedString::from(word.to_owned()))
+                        .child(SharedString::from(word))
                         .into_any_element()
                 });
             }
@@ -1994,7 +2063,7 @@ fn render_inlines(
                     .border_color(theme.border)
                     .text_size(px(body_size * 0.85))
                     .text_color(theme.primary)
-                    .child(SharedString::from(tag.clone()))
+                    .child(SharedString::from(tag.as_str()))
                     .into_any_element(),
             )),
             InlineSpan::WikiLink { target, label } => {
@@ -2016,7 +2085,7 @@ fn render_inlines(
                         .underline()
                         .cursor_pointer()
                         .hover(move |style| style.text_color(hover_color))
-                        .child(SharedString::from(word.to_owned()))
+                        .child(SharedString::from(word))
                         .on_click(move |_event, _window, cx| handler(click_target.clone(), cx));
                     attach_link_hover(element, &hover_target, on_hover).into_any_element()
                 });
@@ -2035,7 +2104,7 @@ fn render_inlines(
                         .underline()
                         .cursor_pointer()
                         .hover(move |style| style.text_color(hover_color))
-                        .child(SharedString::from(word.to_owned()))
+                        .child(SharedString::from(word))
                         .on_click(move |_event, _window, cx| handler(click_target.clone(), cx));
                     attach_link_hover(element, &hover_target, on_hover).into_any_element()
                 });
@@ -2087,7 +2156,7 @@ fn render_inlines(
                     ..*ctx
                 };
                 let child_color = style.color.as_deref().and_then(css_color).unwrap_or(color);
-                let rendered = render_inlines(children, Some(child_color), &child_ctx);
+                let rendered = render_inlines_wrapped(children, Some(child_color), &child_ctx);
                 let mut element = div()
                     .flex()
                     .flex_row()
@@ -2308,7 +2377,7 @@ fn push_plain(tokens: &mut Vec<InlineToken<AnyElement>>, text: &str, color: Hsla
     push_words(tokens, text, |word| {
         div()
             .text_color(color)
-            .child(SharedString::from(word.to_owned()))
+            .child(SharedString::from(word))
             .into_any_element()
     });
 }
@@ -2326,9 +2395,7 @@ fn push_emphasis(
     emphasis: Emphasis,
 ) {
     push_words(tokens, text, |word| {
-        let mut element = div()
-            .text_color(color)
-            .child(SharedString::from(word.to_owned()));
+        let mut element = div().text_color(color).child(SharedString::from(word));
         element = match emphasis {
             Emphasis::Bold => element.font_weight(FontWeight::BOLD),
             Emphasis::Italic => element.italic().font_weight(FontWeight::NORMAL),

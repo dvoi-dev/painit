@@ -45,7 +45,10 @@ struct Large {
 
 #[derive(Default)]
 struct Highlighter {
-    small: HashMap<(String, String), LineSpans>,
+    /// Language info string -> code -> lines. Nested so a lookup borrows both
+    /// keys instead of cloning the whole block on every frame.
+    small: HashMap<String, HashMap<String, LineSpans>>,
+    small_len: usize,
     /// Most recently used first.
     large: VecDeque<Large>,
     /// Runs the background work; without it everything is highlighted at once.
@@ -95,15 +98,19 @@ pub(crate) fn lines(code: &str, info: Option<&str>) -> (LineSpans, bool) {
 
 impl Highlighter {
     fn small(&mut self, code: &str, info: &str) -> LineSpans {
-        let key = (info.to_owned(), code.to_owned());
-        if let Some(lines) = self.small.get(&key) {
+        if let Some(lines) = self.small.get(info).and_then(|by_code| by_code.get(code)) {
             return Rc::clone(lines);
         }
         let lines: LineSpans = highlight_lines(code, info).into();
-        if self.small.len() >= MAX_BLOCKS {
+        if self.small_len >= MAX_BLOCKS {
             self.small.clear();
+            self.small_len = 0;
         }
-        self.small.insert(key, Rc::clone(&lines));
+        self.small
+            .entry(info.to_owned())
+            .or_default()
+            .insert(code.to_owned(), Rc::clone(&lines));
+        self.small_len += 1;
         lines
     }
 

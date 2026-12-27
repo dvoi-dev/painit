@@ -308,6 +308,37 @@ fn comments_are_hidden_but_code_is_literal() {
 }
 
 #[test]
+fn comments_span_lines_and_leave_code_spans_alone() {
+    assert_eq!(
+        parse_markdown("before %% hidden\nstill hidden %% after\n").blocks(),
+        &[
+            MarkdownBlock::Paragraph {
+                inlines: vec![InlineSpan::Text("before after".to_owned())],
+            },
+            MarkdownBlock::Blank,
+        ]
+    );
+    assert_eq!(
+        parse_markdown("a %%x%% b %%y%% c\n").blocks(),
+        &[
+            MarkdownBlock::Paragraph {
+                inlines: vec![InlineSpan::Text("a  b  c".to_owned())],
+            },
+            MarkdownBlock::Blank,
+        ]
+    );
+    assert_eq!(
+        parse_markdown("`a %% b` %%c%%\n").blocks(),
+        &[
+            MarkdownBlock::Paragraph {
+                inlines: vec![InlineSpan::Code("a %% b".to_owned())],
+            },
+            MarkdownBlock::Blank,
+        ]
+    );
+}
+
+#[test]
 fn callouts_carry_fold_and_nested_blocks() {
     let parsed = parse_markdown("> [!tip]- Read me\n> Body text\n");
     assert!(matches!(
@@ -1356,5 +1387,48 @@ fn hover_preview_accepts_hover_handlers_and_header_actions() {
         gpui::div().child("editor").into_any_element(),
         &theme,
         Vec::new(),
+    );
+}
+
+struct ParagraphProbe {
+    parsed: super::ParsedMarkdown,
+}
+
+impl gpui::Render for ParagraphProbe {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
+
+        let theme = Theme::default();
+        let handler: super::LinkHandler = Rc::new(|_, _| {});
+        gpui::div()
+            .w(gpui::px(180.0))
+            .debug_selector(|| "paragraph-probe".into())
+            .child(super::render_parsed_markdown_scaled(
+                &self.parsed,
+                &theme,
+                16.0,
+                &handler,
+            ))
+    }
+}
+
+#[gpui::test]
+fn text_only_paragraphs_wrap_inside_their_width(cx: &mut gpui::TestAppContext) {
+    let source = "one two three four five six seven eight nine ten eleven twelve thirteen \
+                  fourteen fifteen sixteen seventeen eighteen nineteen twenty";
+    let parsed = parse_markdown(source);
+    let (_view, visual) = cx.add_window_view(|_window, _cx| ParagraphProbe { parsed });
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    let bounds = visual
+        .debug_bounds("paragraph-probe")
+        .expect("paragraph probe bounds");
+    assert!(
+        bounds.size.height > gpui::px(40.0),
+        "a long text-only paragraph wraps instead of overflowing: {bounds:?}"
     );
 }
