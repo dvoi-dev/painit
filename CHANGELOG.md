@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.8] - 2026-12-28
+
+### Fixed
+
+- ui: scroll wide Live Preview tables horizontally without clipping (31da3ed)
+- update: raise the release download limit to 256 MiB (3526fd5)
+
 ## [0.16.7] - 2026-12-27
 
 ### Added
