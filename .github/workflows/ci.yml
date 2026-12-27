@@ -165,3 +165,11 @@ jobs:
 
       - name: Run cargo-deny check
         run: cargo deny --all-features check
+
+      - name: Install cargo-about
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        with:
+          tool: cargo-about@0.9.3
+
+      - name: Check that THIRD_PARTY_LICENSES.txt is current
+        run: ./scripts/third-party-licenses.sh --check

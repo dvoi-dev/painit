@@ -8,6 +8,7 @@ edition = "2024"
 rust-version = "1.100"
 authors = ["painit contributors"]
 license = "MIT"
+publish = false
 repository = "https://github.com/dvoi-dev/painit"
 
 [workspace.dependencies]

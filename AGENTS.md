@@ -24,7 +24,7 @@ This file is the entry point for agents and contributors. The rules left here ar
 - Decide how to implement a request, including architecture and file layout, and read an ambiguous request the most likely way, saying so.
 - Fix anything you notice is broken or out of date, anywhere, in its own commit.
 - Change these rules when the project needs it; name rule changes in the commit.
-- Add or update dependencies when `cargo deny check` passes.
+- Add or update dependencies when `cargo deny check` passes; then run `scripts/third-party-licenses.sh` and commit the result.
 - Run a `PATCH` or `MINOR` release through `scripts/release-next.py` when `ci.yml` on `main` is green.
 - Put several topics in one commit or PR when they belong together.
 

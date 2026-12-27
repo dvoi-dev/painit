@@ -147,7 +147,7 @@ jobs:
             install -Dm644 "assets/icons/painit-$size.png" \
               "$root/share/icons/hicolor/${size}x${size}/apps/painit.png"
           done
-          install -Dm644 LICENSE THIRD_PARTY_NOTICES.md \
+          install -Dm644 LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.txt \
             assets/fonts/LICENSE-Inter.txt assets/fonts/OFL-KaTeX.txt assets/fonts/FONT_NOTICE-KaTeX.txt \
             -t "$root/share/licenses/painit"
           if ldd "$root/bin/painit" | grep 'not found'; then exit 1; fi
@@ -182,6 +182,7 @@ jobs:
           appdir="$RUNNER_TEMP/painit.AppDir"
           mkdir -p "$appdir/usr"
           cp -a "dist/$NAME/." "$appdir/usr/"
+          install -Dm644 assets/linux/APPIMAGE_RUNTIME_LICENSES.txt -t "$appdir/usr/share/licenses/painit"
           ln -s usr/bin/painit "$appdir/AppRun"
           ln -s usr/share/applications/painit.desktop "$appdir/painit.desktop"
           ln -s usr/share/icons/hicolor/256x256/apps/painit.png "$appdir/painit.png"

@@ -12,6 +12,7 @@ ICON_SIZES=(16 32 48 64 128 256 512 1024)
 LICENSE_FILES=(
   LICENSE
   THIRD_PARTY_NOTICES.md
+  THIRD_PARTY_LICENSES.txt
   assets/fonts/LICENSE-Inter.txt
   assets/fonts/OFL-KaTeX.txt
   assets/fonts/FONT_NOTICE-KaTeX.txt

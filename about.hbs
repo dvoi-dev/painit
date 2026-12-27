@@ -1,0 +1,24 @@
+Third-party licenses
+====================
+
+painit binaries include the Rust crates listed below. Each section gives a
+license text and the crates distributed under it, with a link to the source of
+that exact version. Crates under the Mozilla Public License are used unmodified;
+their source is available at the same link.
+
+Fonts, data files, and adapted code are listed in THIRD_PARTY_NOTICES.md.
+
+{{#each licenses}}
+--------------------------------------------------------------------------------
+{{{name}}} ({{{id}}})
+
+Used by:
+{{#each used_by}}
+  {{{crate.name}}} {{{crate.version}}} - https://crates.io/api/v1/crates/{{{crate.name}}}/{{{crate.version}}}/download
+{{#if crate.authors}}    Authors: {{#each crate.authors}}{{{this}}}; {{/each}}
+{{/if}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}
