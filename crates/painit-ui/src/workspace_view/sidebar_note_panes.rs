@@ -735,7 +735,7 @@ impl WorkspaceView {
     ) -> AnyElement {
         let theme = self.theme;
         let selected = navigation.is_some_and(|nav| self.backlink_selection == Some(nav.index));
-        let element_id = SharedString::from(id.clone());
+        let element_id = SharedString::from(id.as_str());
         let link_id = SharedString::from(format!("mention-link-{id}"));
         let link_button = mention_link.map(|link| {
             let source = note.clone();
@@ -864,11 +864,7 @@ impl WorkspaceView {
             Rc::new(move |id, value, _placeholder| {
                 let key = format!("{prefix}{id}");
                 let inner = inputs.get(&key).map_or_else(
-                    || {
-                        div()
-                            .child(SharedString::from(value.to_owned()))
-                            .into_any_element()
-                    },
+                    || div().child(SharedString::from(value)).into_any_element(),
                     |entity| entity.clone().into_any_element(),
                 );
                 div()

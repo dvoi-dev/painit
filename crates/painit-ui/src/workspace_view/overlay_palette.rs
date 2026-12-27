@@ -26,9 +26,7 @@ fn palette_highlighted_text(text: &str, ranges: &[Range<usize>], theme: &Theme) 
         })
         .collect();
     if highlights.is_empty() {
-        return div()
-            .child(SharedString::from(text.to_owned()))
-            .into_any_element();
+        return div().child(SharedString::from(text)).into_any_element();
     }
     StyledText::new(text.to_owned())
         .with_highlights(highlights)

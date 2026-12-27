@@ -341,7 +341,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
-        let element_id = SharedString::from(id.clone());
+        let element_id = SharedString::from(id.as_str());
         let link_id = SharedString::from(format!("{id}-link"));
         let link_button = mention_link.map(|link| {
             let source = note.clone();

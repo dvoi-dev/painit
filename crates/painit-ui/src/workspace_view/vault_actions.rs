@@ -1052,6 +1052,9 @@ impl WorkspaceView {
 
     /// Repaints the outline when the caret enters another section.
     pub(super) fn track_active_heading(&mut self, cx: &mut Context<Self>) {
+        if !self.right_visible || self.note_pane != NotePane::Outline {
+            return;
+        }
         let caret = self.editor.read(cx).cursor_position().line;
         let active = self
             .pane_document
@@ -1132,7 +1135,7 @@ impl WorkspaceView {
             let content = self.editor.read(cx).content().to_owned();
             self.sync_page_preview_editor(&content, cx);
             let stats = painit_core::text::statistics(&content);
-            let modified = self.session.set_note_content(&loaded, content.clone());
+            let modified = self.session.set_note_content(&loaded, content);
             if self.note_open_in_windows(&loaded) {
                 self.sync_workspace_windows_from_session(cx);
             }

@@ -791,25 +791,26 @@ impl WorkspaceView {
     /// Recomputes the `/` slash menu, or the `[[`, `![[` or `#` suggestion
     /// list, for the caret.
     pub(super) fn refresh_suggestions(&mut self, cx: &Context<Self>) {
-        if let Some((line, _, column)) = self.suggest_line(cx)
-            && let Some(triggered) = painit_core::slash::trigger(&line, column)
-        {
+        let Some((line, _, column)) = self.suggest_line(cx) else {
+            self.slash_popover.clear();
+            self.suggest_popover.clear();
+            return;
+        };
+        if let Some(triggered) = painit_core::slash::trigger(&line, column) {
             let rows = self.slash_rows(triggered.query);
             self.slash_popover.set_rows(rows);
             self.suggest_popover.clear();
             return;
         }
         self.slash_popover.clear();
-        match self.compute_suggestions(cx) {
+        match self.suggestions_for_line(&line, column) {
             Some(next) => self.suggest_popover.set_rows(next),
             None => self.suggest_popover.clear(),
         }
     }
 
-    /// Returns the suggestion rows for the caret, if a suggester fired.
-    pub(super) fn compute_suggestions(&self, cx: &Context<Self>) -> Option<Vec<Suggestion>> {
-        let (line, _, column) = self.suggest_line(cx)?;
-        let triggered = suggest::trigger(&line, column)?;
+    fn suggestions_for_line(&self, line: &str, column: usize) -> Option<Vec<Suggestion>> {
+        let triggered = suggest::trigger(line, column)?;
         let index = self.session.index()?;
         let source = self
             .session

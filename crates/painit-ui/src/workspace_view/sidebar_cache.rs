@@ -333,10 +333,19 @@ impl WorkspaceView {
                     }
                     self.sidebar_cache.mentions.outgoing_key = Some(mention_key);
                 }
-                let stale_document = self
-                    .pane_document
-                    .as_ref()
-                    .is_none_or(|cached| cached.note != *note || cached.revision != revision);
+                // The outline and properties panes are the only readers of the
+                // parsed document, so a hidden sidebar does not pay for a full
+                // parse on every keystroke.
+                let needs_document = self.right_visible
+                    && matches!(
+                        self.note_pane,
+                        NotePane::Outline | NotePane::Properties | NotePane::Plugins
+                    );
+                let stale_document = needs_document
+                    && self
+                        .pane_document
+                        .as_ref()
+                        .is_none_or(|cached| cached.note != *note || cached.revision != revision);
                 if stale_document {
                     if let Some(content) = self.session.note_content(note) {
                         let title = self

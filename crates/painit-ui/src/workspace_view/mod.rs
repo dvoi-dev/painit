@@ -1493,6 +1493,9 @@ impl Render for WorkspaceView {
         if self.session.vault().is_some() {
             self.refresh_live_embeds(cx);
             self.refresh_sidebar_cache();
+            if self.right_visible && self.note_pane == NotePane::Outline {
+                self.track_active_heading(cx);
+            }
             self.refresh_preview_cache();
             self.refresh_status_statistics();
             self.refresh_page_preview(cx);
