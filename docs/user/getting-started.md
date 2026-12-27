@@ -58,7 +58,7 @@ painit://new?vault=Notes&file=Scratch&content=Hello
 vault's Daily notes folder, format, and template when it does not exist yet.
 
 `new` writes Markdown notes only: it refuses other file types, `.git`,
-`.painit`, `.trash`, and symlinks. Add `&append`, `&prepend`, or `&overwrite`
+`.painit`, `.obsidian`, `.trash`, and symlinks. Add `&append`, `&prepend`, or `&overwrite`
 to change a note that already exists. Any web page can open such a link, so
 painit shows the change and asks before it touches the note, and file recovery
 keeps the text from before the change.
@@ -104,12 +104,25 @@ Useful first moves:
 
 The full list is in [Keyboard shortcuts](hotkeys.md).
 
-## The `.painit` folder
+## The configuration folder
 
-Each vault gets a `.painit/` directory beside its notes. It never replaces or
-reads `.obsidian/`. Files are written sparsely, in Obsidian-compatible JSON:
-a key appears only when it differs from the default, and keys painit does not
-model are preserved when it saves.
+A vault that already has an `.obsidian/` directory uses it for every
+Obsidian-compatible document, so an existing Obsidian vault opens with its
+settings, workspace layout, saved workspaces, graph, themes, and snippets, and
+changes painit makes are written back where Obsidian reads them. Every other
+vault gets painit's own `.painit/` directory beside its notes. A vault that
+has both uses `.obsidian/`.
+
+painit-only data stays in `.painit/` even for an Obsidian vault: installed
+plugins under `.painit/plugins/`, the enabled painit plugin list in
+`.painit/community-plugins.json`, file-recovery snapshots under
+`.painit/recovery/`, and the encryption recipient. Obsidian's own
+`.obsidian/plugins/` manifests are listed read-only in Settings.
+
+Files are written sparsely, in Obsidian-compatible JSON: a key appears only
+when it differs from the default, and keys painit does not model are preserved
+when it saves. The paths below are relative to the vault's configuration
+directory (`.obsidian/` or `.painit/`).
 
 | Path | Purpose |
 | --- | --- |
@@ -127,10 +140,12 @@ model are preserved when it saves.
 | `workspaces.json` | Saved workspace layouts |
 | `templates.json` | Template folder (`folder`), `dateFormat`, and `timeFormat` |
 | `backlink.json` | Backlinks plugin options (`backlinkInDocument`) |
-| `workspace.json` | Persisted per-pane state such as Backlinks sort, filter, context, and folds, plus hidden ribbon items |
+| `workspace.json` | Persisted per-pane state such as Backlinks sort, filter, context, and folds, plus hidden ribbon items; on an Obsidian vault it also carries the open tabs and splits in Obsidian's `main` layout |
 | `types.json` | Property types (`types`, Obsidian's registered names) overriding inferred kinds in the Properties and All properties panes |
 
-Derived index caches live outside the vault in your OS cache directory so `.painit/` stays clean for Git and file sync; deleting the cache directory is safe because painit rebuilds it automatically on the next open.
+Derived index caches live outside the vault in your OS cache directory so the
+configuration directory stays clean for Git and file sync; deleting the cache
+directory is safe because painit rebuilds it automatically on the next open.
 
 Common `app.json` keys include `vimMode`, `livePreview`,
 `defaultViewMode` (`source` or `preview`), `showLineNumber`,
@@ -163,8 +178,8 @@ light, or `system`), `accentColor`, `baseFontSize`, `showRibbon`,
 `showViewHeader`, and the
 `interfaceFontFamily`, `textFontFamily`, and `monospaceFontFamily` lists.
 It also stores `cssTheme`, the id of the selected theme in
-`.painit/themes/`, and `enabledCssSnippets`, the enabled names from
-`.painit/snippets/`. The **Appearance** tab in Settings manages themes and
+the configuration directory's `themes/`, and `enabledCssSnippets`, the enabled
+names from its `snippets/`. The **Appearance** tab in Settings manages themes and
 CSS snippets, toggles the left ribbon and the view header, and adjusts the
 vault's base font size, including a **High contrast** accessibility palette
 with black backgrounds, white text, and a yellow accent; without a selected
@@ -205,7 +220,7 @@ modal popup with a sidebar of tabs, a close button, and dismissal by pressing
 - **Hotkeys** – the effective binding of every named command.
 - **Core plugins** and **Community plugins** – plugin state.
 - **Daily notes**, **Unique notes**, and **File recovery** – the matching
-  `.painit` documents.
+  configuration documents.
 - **About** – the running version, a **Check for updates** button, and, when
   GitHub Releases has a newer painit, the release notes, an **Install** button,
   and a **Restart painit** button. Installing verifies the release archive's

@@ -49,7 +49,7 @@ With Vim mode on, normal-mode keys are handled by the Vim state machine; see
 ## Workspace
 
 These are the default bindings of catalog commands, so you can change them in
-Settings → Hotkeys or in `.painit/hotkeys.json`.
+Settings → Hotkeys or in `hotkeys.json`.
 
 | Key | Action |
 | --- | --- |
@@ -181,12 +181,12 @@ Two commands can share a combination. When you record one that another command
 already uses, the status message names that command. While the note editor is
 focused, its own commands win; otherwise the one listed last does.
 
-The new binding is saved immediately to `.painit/hotkeys.json` and applied to
+The new binding is saved immediately to `hotkeys.json` and applied to
 open windows without restarting.
 
 ## Overriding a binding in the file
 
-Edit `.painit/hotkeys.json`. The file maps a command id to a list of bindings:
+Edit `hotkeys.json`. The file maps a command id to a list of bindings:
 
 ```json
 {

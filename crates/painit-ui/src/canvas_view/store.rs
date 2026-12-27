@@ -1,4 +1,4 @@
-//! Reads and writes a vault's `.painit/canvas.json`.
+//! Reads and writes a vault's `canvas.json` in its configuration directory.
 //!
 //! The view reads the file itself and saves it through the backend; the
 //! document format is [`painit_core::canvas::options::CanvasConfig`]. Writes
@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use painit_core::canvas::options::CanvasConfig;
-use painit_core::settings::{DEFAULT_CONFIG_DIR, parse_config, render_config, write_config};
+use painit_core::settings::{parse_config, render_config, write_config};
 
 use crate::vault_files::VaultFiles;
 
@@ -27,10 +27,7 @@ impl CanvasStore {
     pub(super) fn for_vault(files: &VaultFiles) -> Self {
         Self {
             files: files.clone(),
-            path: files
-                .root()
-                .join(DEFAULT_CONFIG_DIR)
-                .join(CANVAS_CONFIG_FILE),
+            path: files.config_path(CANVAS_CONFIG_FILE),
         }
     }
 
@@ -54,7 +51,8 @@ impl CanvasStore {
         .unwrap_or_default()
     }
 
-    /// Writes `config`, creating `.painit/` and merging into an existing file.
+    /// Writes `config`, creating the configuration directory and merging into
+    /// an existing file.
     ///
     /// # Errors
     ///
@@ -139,5 +137,28 @@ mod tests {
             std::fs::read_to_string(&target).expect("target unchanged"),
             r#"{"snapToGrid":true}"#
         );
+    }
+
+    #[test]
+    fn an_obsidian_vault_reads_and_writes_dot_obsidian_canvas_json() {
+        let directory = tempfile::tempdir().expect("vault");
+        std::fs::create_dir_all(directory.path().join(".obsidian")).expect("config dir");
+        std::fs::write(
+            directory.path().join(".obsidian/canvas.json"),
+            r#"{"snapToGrid":true,"customKey":1}"#,
+        )
+        .expect("seed canvas.json");
+        let store =
+            CanvasStore::for_vault(&crate::session::test_support::files_in(directory.path()));
+        assert_eq!(store.path(), directory.path().join(".obsidian/canvas.json"));
+
+        let config = store.load();
+        assert_eq!(config.snap_to_grid, Some(true));
+        store.save(&config).expect("canvas.json writes");
+        let written =
+            std::fs::read_to_string(directory.path().join(".obsidian/canvas.json")).expect("read");
+        assert!(written.contains("\"snapToGrid\": true"));
+        assert!(written.contains("\"customKey\": 1"));
+        assert!(!directory.path().join(".painit").exists());
     }
 }

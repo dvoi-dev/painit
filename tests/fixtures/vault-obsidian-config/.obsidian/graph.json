@@ -1,0 +1,12 @@
+{
+  "search": "",
+  "showTags": true,
+  "showAttachments": true,
+  "hideUnresolved": false,
+  "showOrphans": true,
+  "colorGroups": [],
+  "showArrow": false,
+  "unknownGraphKey": {
+    "kept": true
+  }
+}

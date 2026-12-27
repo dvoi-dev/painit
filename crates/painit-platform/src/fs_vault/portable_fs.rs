@@ -194,13 +194,14 @@ pub(super) fn storage_fingerprint(
     ))
 }
 
-pub(super) fn ensure_layout_directories(root: &Path) -> Result<(), PlatformError> {
-    ensure_directory_inside(root, &[".painit"])
-        .and_then(|()| ensure_directory_inside(root, &[".painit", "plugins"]))
-        .map_err(|error| PlatformError::Io {
-            context: "create vault metadata directories",
-            message: error.to_string(),
-        })
+pub(super) fn ensure_layout_directories(
+    root: &Path,
+    components: &[&str],
+) -> Result<(), PlatformError> {
+    ensure_directory_inside(root, components).map_err(|error| PlatformError::Io {
+        context: "create vault configuration directories",
+        message: error.to_string(),
+    })
 }
 
 #[cfg(windows)]

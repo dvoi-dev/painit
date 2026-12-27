@@ -3273,6 +3273,184 @@ fn toggle_spellcheck_command_is_registered() {
 }
 
 #[gpui::test]
+fn opening_an_obsidian_vault_restores_its_workspace_tabs(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+
+    use gpui::AppContext as _;
+
+    use crate::backend::{UiBackend, VaultSettings, VaultWindowState};
+    use crate::session::load_vault;
+    use crate::session::test_support::session_with;
+    use painit_core::settings::WorkspaceConfig;
+
+    let mut workspace = WorkspaceConfig::default();
+    workspace.extra.insert(
+        "main".to_owned(),
+        serde_json::json!({
+            "id": "main",
+            "type": "split",
+            "direction": "vertical",
+            "children": [{
+                "id": "tabs",
+                "type": "tabs",
+                "children": [
+                    {
+                        "id": "alpha",
+                        "type": "leaf",
+                        "state": {
+                            "type": "markdown",
+                            "state": {"file": "Notes/Alpha.md", "mode": "source"},
+                            "title": "Alpha",
+                            "active": true
+                        }
+                    },
+                    {
+                        "id": "beta",
+                        "type": "leaf",
+                        "state": {
+                            "type": "markdown",
+                            "state": {"file": "Notes/Beta.md", "mode": "preview"},
+                            "title": "Beta"
+                        }
+                    }
+                ]
+            }]
+        }),
+    );
+    workspace
+        .extra
+        .insert("active".to_owned(), serde_json::json!("alpha"));
+    let settings = VaultSettings {
+        workspace: Some(workspace),
+        ..VaultSettings::default()
+    };
+    let (memory, session) = session_with(
+        &[
+            ("Notes/Alpha.md", "# Alpha\n"),
+            ("Notes/Beta.md", "# Beta\n"),
+        ],
+        settings,
+    );
+    memory.disable_watcher();
+    let snapshot = load_vault(memory.as_ref(), "/mock-vault".into()).expect("snapshot");
+    let backend: Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = super::WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.finish_open_vault(Ok(snapshot), VaultWindowState::default(), cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        let notes: Vec<&str> = view
+            .session
+            .workspace()
+            .tabs()
+            .map(|tab| tab.note().as_str())
+            .collect();
+        assert_eq!(notes, ["Notes/Alpha.md", "Notes/Beta.md"]);
+        let active = view.session.workspace().focused_tab().expect("active tab");
+        assert_eq!(active.note().as_str(), "Notes/Alpha.md");
+        assert_eq!(active.view(), ViewMode::Source);
+        let beta = view
+            .session
+            .workspace()
+            .tabs()
+            .find(|tab| tab.note().as_str() == "Notes/Beta.md")
+            .expect("beta tab");
+        assert_eq!(beta.view(), ViewMode::Preview);
+    });
+}
+
+#[gpui::test]
+fn saving_window_state_writes_the_obsidian_workspace_layout(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n")]);
+    view.update(cx, |view, _cx| {
+        view.workspace_layout_ready = true;
+        view.save_window_state_now();
+    });
+    let layouts = memory.workspace_layouts();
+    assert_eq!(layouts.len(), 1);
+    let (layout, active) = &layouts[0];
+    assert_eq!(layout["tabs"][0]["note"], "alpha.md");
+    assert_eq!(active.as_deref(), Some("alpha.md"));
+}
+
+#[gpui::test]
+fn loading_an_obsidian_saved_workspace_restores_its_tabs(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+
+    use gpui::AppContext as _;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use painit_core::settings::Workspaces;
+
+    let mut workspaces = Workspaces::default();
+    workspaces.insert(
+        "obsidian",
+        serde_json::json!({
+            "main": {
+                "id": "main",
+                "type": "split",
+                "direction": "vertical",
+                "children": [{
+                    "id": "tabs",
+                    "type": "tabs",
+                    "children": [{
+                        "id": "beta",
+                        "type": "leaf",
+                        "state": {
+                            "type": "markdown",
+                            "state": {"file": "Notes/Beta.md", "mode": "source"},
+                            "title": "Beta"
+                        }
+                    }]
+                }]
+            }
+        }),
+    );
+    workspaces.active = Some("obsidian".to_owned());
+    let settings = VaultSettings {
+        workspaces: Some(workspaces),
+        ..VaultSettings::default()
+    };
+    let (memory, session) = session_with(
+        &[
+            ("Notes/Alpha.md", "# Alpha\n"),
+            ("Notes/Beta.md", "# Beta\n"),
+        ],
+        settings,
+    );
+    memory.disable_watcher();
+    let backend: Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = super::WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.load_workspace_named("obsidian", cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        let notes: Vec<&str> = view
+            .session
+            .workspace()
+            .tabs()
+            .map(|tab| tab.note().as_str())
+            .collect();
+        assert_eq!(notes, ["Notes/Beta.md"]);
+    });
+}
+
+#[gpui::test]
 fn open_in_new_window_reports_views_that_stay_in_the_main_window(cx: &mut gpui::TestAppContext) {
     let (_memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n")]);
     view.update(cx, |view, cx| {

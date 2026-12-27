@@ -1,0 +1,36 @@
+{
+  "workspaces": {
+    "research": {
+      "main": {
+        "id": "main",
+        "type": "split",
+        "direction": "vertical",
+        "children": [
+          {
+            "id": "tabs",
+            "type": "tabs",
+            "children": [
+              {
+                "id": "beta",
+                "type": "leaf",
+                "state": {
+                  "type": "markdown",
+                  "state": {
+                    "file": "Notes/Beta.md",
+                    "mode": "source"
+                  },
+                  "title": "Beta"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "active": "beta",
+      "lastOpenFiles": [
+        "Notes/Beta.md"
+      ]
+    }
+  },
+  "active": "research"
+}

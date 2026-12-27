@@ -570,6 +570,36 @@ impl Session {
             .filter(|note| !painit_core::graph::is_graph_view_note(note))
     }
 
+    /// Returns the vault's configuration directory name: `.obsidian` when the
+    /// vault has one, otherwise painit's `.painit`.
+    #[must_use]
+    pub fn config_dir_name(&self) -> &'static str {
+        self.vault_root().map_or(
+            painit_core::settings::DEFAULT_CONFIG_DIR,
+            crate::vault_files::config_dir_name,
+        )
+    }
+
+    /// Keeps the in-memory `workspace.json` document in step with the layout
+    /// painit just wrote to an Obsidian vault.
+    pub fn sync_workspace_document(&mut self, document: &serde_json::Value) {
+        let Some(context) = self.vault.as_mut() else {
+            return;
+        };
+        let workspace = context
+            .settings
+            .workspace
+            .get_or_insert_with(Default::default);
+        let Some(object) = document.as_object() else {
+            return;
+        };
+        for key in ["main", "active", "lastOpenFiles"] {
+            if let Some(value) = object.get(key) {
+                workspace.extra.insert(key.to_owned(), value.clone());
+            }
+        }
+    }
+
     /// Returns the note content draft for a note.
     #[must_use]
     pub fn note_content(&self, note: &NoteId) -> Option<&str> {

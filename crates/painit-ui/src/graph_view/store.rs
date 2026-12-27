@@ -1,4 +1,4 @@
-//! Reads and writes a vault's `.painit/graph.json`.
+//! Reads and writes a vault's `graph.json` in its configuration directory.
 //!
 //! The view reads the file itself and saves it through the backend; the
 //! document format is
@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use painit_core::graph::{GRAPH_FILE, GraphConfig, parse_graph_config};
-use painit_core::settings::{DEFAULT_CONFIG_DIR, render_config, write_config};
+use painit_core::settings::{render_config, write_config};
 
 use crate::vault_files::VaultFiles;
 
@@ -25,7 +25,7 @@ impl GraphStore {
     pub fn for_vault(files: &VaultFiles) -> Self {
         Self {
             files: files.clone(),
-            path: files.root().join(DEFAULT_CONFIG_DIR).join(GRAPH_FILE),
+            path: files.config_path(GRAPH_FILE),
         }
     }
 
@@ -48,7 +48,8 @@ impl GraphStore {
         .unwrap_or_default()
     }
 
-    /// Writes `config`, creating `.painit/` and merging into an existing file.
+    /// Writes `config`, creating the configuration directory and merging into
+    /// an existing file.
     ///
     /// # Errors
     ///
@@ -115,5 +116,29 @@ mod tests {
             std::fs::read_to_string(&target).expect("target unchanged"),
             r#"{"showTags":true}"#
         );
+    }
+
+    #[test]
+    fn an_obsidian_vault_reads_and_writes_dot_obsidian_graph_json() {
+        let directory = tempfile::tempdir().expect("vault");
+        std::fs::create_dir_all(directory.path().join(".obsidian")).expect("config dir");
+        std::fs::write(
+            directory.path().join(".obsidian/graph.json"),
+            r#"{"showTags":true,"futureKey":1}"#,
+        )
+        .expect("seed graph.json");
+        let store =
+            GraphStore::for_vault(&crate::session::test_support::files_in(directory.path()));
+        assert_eq!(store.path(), directory.path().join(".obsidian/graph.json"));
+
+        let mut config = store.load();
+        assert!(config.show_tags());
+        config.show_arrow = Some(true);
+        store.save(&config).expect("graph.json writes");
+        let written =
+            std::fs::read_to_string(directory.path().join(".obsidian/graph.json")).expect("read");
+        assert!(written.contains("\"showArrow\": true"));
+        assert!(written.contains("\"futureKey\": 1"));
+        assert!(!directory.path().join(".painit").exists());
     }
 }

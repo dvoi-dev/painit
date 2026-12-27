@@ -65,7 +65,7 @@ extension), and `file.folder` of a file at the vault root is `/`.
 
 A frontmatter string written as `YYYY-MM-DD`, optionally followed by a time,
 is a date: `due.year`, `due - today()` and `due + "1 week"` work on it. A
-property declared as text, list, tags, or aliases in `.painit/types.json`
+property declared as text, list, tags, or aliases in `types.json`
 stays a string, as does a time with a zone such as `Z` or `+02:00`.
 
 ## Formulas and summaries

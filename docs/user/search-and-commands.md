@@ -19,7 +19,7 @@ When you type a query, unresolved `[[wikilinks]]` in the vault appear as
 `Shift+Enter` creates a note named by the typed query, adding `.md` when it is
 missing; if that note already exists it opens instead of duplicating it.
 
-**Settings → Quick switcher** edits `.painit/switcher.json`: **Show existing
+**Settings → Quick switcher** edits `switcher.json`: **Show existing
 only** hides unresolved link targets, **Show attachments** adds non-Markdown
 files such as canvases, PDFs, images, and audio, and **Show all file types**
 also includes other attachment extensions.
@@ -113,13 +113,13 @@ in all files** (`global-search:open`) opens the Search pane itself.
 
 Press `Mod+P`. The palette lists the commands painit supports, with each
 command's first key binding on the right, plus commands contributed by enabled
-plugins. With an empty query, commands pinned in `.painit/command-palette.json`
+plugins. With an empty query, commands pinned in `command-palette.json`
 come first in that file's order (marked **PINNED**), then the commands you ran
 in this session, most recent first, then the rest by name. Type to filter, use
 `Up`/`Down`, and press `Enter` to run.
 
 **Settings → Command palette** lists every command with a pin toggle that
-adds or removes its id in `.painit/command-palette.json`.
+adds or removes its id in `command-palette.json`.
 
 Useful entries include:
 
@@ -185,7 +185,7 @@ active note:
   six file orders, and **Filter** shows an in-pane search field that filters the
   linked and unlinked groups. Each unlinked mention has a **Link** button that
   replaces the mention with a link in the vault's link format. The pane's sort,
-  context, filter, and fold state is saved per vault in `.painit/workspace.json`.
+  context, filter, and fold state is saved per vault in `workspace.json`.
 - **Outgoing links** lists the links in this note and unlinked mentions of
   other notes; unlinked mentions there also have a **Link** button.
 - **Properties** shows the frontmatter keys and values and edits them in every
@@ -213,7 +213,7 @@ paths. The choices are saved in `workspace.json`.
 
 Backlinks can also appear at the bottom of each note: turn on **Settings →
 Backlinks → Show backlinks at the bottom of notes** (`backlinkInDocument` in
-`.painit/backlink.json`), or run **Backlinks: Toggle backlinks in document**
+`backlink.json`), or run **Backlinks: Toggle backlinks in document**
 (`backlink:toggle-backlinks-in-document`) to flip the active note's block.
 The block lists the same linked and unlinked mentions with clickable rows, a
 **Link** button on unlinked mentions, and its own **More context** and sort

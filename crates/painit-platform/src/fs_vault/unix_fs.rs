@@ -438,11 +438,14 @@ pub(super) fn storage_fingerprint(
     ))
 }
 
-pub(super) fn ensure_layout_directories(root: &Path) -> Result<(), PlatformError> {
+pub(super) fn ensure_layout_directories(
+    root: &Path,
+    components: &[&str],
+) -> Result<(), PlatformError> {
     let mut current = open(root, DIR_FLAGS, Mode::empty())
         .map_err(|error| PlatformError::io("open vault root", &io::Error::from(error)))?;
     let mut walked = root.to_path_buf();
-    for component in [".painit", "plugins"] {
+    for &component in components {
         walked.push(component);
         current = match openat(&current, component, DIR_FLAGS, Mode::empty()) {
             Ok(directory) => directory,
@@ -451,13 +454,16 @@ pub(super) fn ensure_layout_directories(root: &Path) -> Result<(), PlatformError
                     Ok(()) | Err(Errno::EXIST) => {}
                     Err(error) => {
                         return Err(PlatformError::io(
-                            "create vault metadata directories",
+                            "create vault configuration directories",
                             &io::Error::from(error),
                         ));
                     }
                 }
                 openat(&current, component, DIR_FLAGS, Mode::empty()).map_err(|error| {
-                    PlatformError::io("create vault metadata directories", &io::Error::from(error))
+                    PlatformError::io(
+                        "create vault configuration directories",
+                        &io::Error::from(error),
+                    )
                 })?
             }
             Err(Errno::LOOP | Errno::NOTDIR) => {
@@ -465,7 +471,7 @@ pub(super) fn ensure_layout_directories(root: &Path) -> Result<(), PlatformError
             }
             Err(error) => {
                 return Err(PlatformError::io(
-                    "create vault metadata directories",
+                    "create vault configuration directories",
                     &io::Error::from(error),
                 ));
             }

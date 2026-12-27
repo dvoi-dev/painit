@@ -166,8 +166,8 @@ use helpers::{
     restore_workspace_node, search_field_label, stamp_from, status_statistics_labels,
     step_list_selection, subpath_line, system_path, with_toggled_task, workspace_node_value,
 };
-use pane_cache::{
 use page_preview::{PagePreview, PagePreviewTarget};
+use pane_cache::{
     BacklinkCacheKey, BacklinkTimes, CachedPreview, DocBacklinkCache, DocBacklinkCacheKey,
     FileTreeCacheKey, FileTreeRow, FootnoteCacheKey, IndexCacheKey, MentionCache, MentionCacheKey,
     PaletteCache, PaletteCacheKey, PaneDocument, PanelState, SearchCacheKey, SidebarCache,
@@ -711,7 +711,6 @@ pub struct WorkspaceView {
     backlink_times: RefCell<BacklinkTimes>,
     suggest_popover: SuggestPopover,
     slash_popover: SlashPopover,
-    focus_mode: bool,
     /// The open page preview popover, if any.
     page_preview: Option<PagePreview>,
     /// A hovered target waiting for the preview delay.
@@ -730,6 +729,7 @@ pub struct WorkspaceView {
     page_preview_editor_generation: u64,
     /// Last pointer position seen by the workspace root.
     pointer_position: gpui::Point<gpui::Pixels>,
+    focus_mode: bool,
     typewriter: bool,
     status_stats: Option<StatusStatistics>,
     find_visible: bool,
@@ -798,6 +798,12 @@ pub struct WorkspaceView {
     zoom_level: f32,
     /// Debounced writer for the per-vault window state file.
     window_state_save_task: Option<Task<()>>,
+    /// Whether the vault's workspace layout has been restored, so saving the
+    /// layout cannot overwrite an Obsidian workspace before it is read.
+    workspace_layout_ready: bool,
+    /// The last workspace layout written to the vault, so an unchanged layout
+    /// does not rewrite an Obsidian `workspace.json`.
+    last_saved_workspace_layout: Option<serde_json::Value>,
     /// Layout and floating windows preserved across `app:reload`.
     pending_reload: Option<PendingReload>,
     text_scale: f32,
@@ -1044,12 +1050,6 @@ impl WorkspaceView {
             area.set_clipboard_reader(Arc::new(move || native_backend.read_native_clipboard()));
             area
         });
-        let welcome_input = cx.new(|cx| {
-            let mut area = TextArea::new(cx, InputMode::SingleLine, "/path/to/vault", input_colors);
-            area.set_key_context("DialogInput");
-            area
-        });
-        let search_input = cx.new(|cx| {
         let page_preview_editor = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::MultiLine, "", colors);
             area.set_key_context("Editor");
@@ -1065,6 +1065,12 @@ impl WorkspaceView {
         editor.update(cx, |editor, cx| {
             editor.set_link_hover_handler(Some(link_hover), cx);
         });
+        let welcome_input = cx.new(|cx| {
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "/path/to/vault", input_colors);
+            area.set_key_context("DialogInput");
+            area
+        });
+        let search_input = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::SingleLine, "Search notes…", input_colors);
             area.set_key_context("SearchInput");
             area
@@ -1139,17 +1145,17 @@ impl WorkspaceView {
             |this: &mut Self, _entity, event: &TextAreaEvent, cx| this.on_editor_event(event, cx),
         ));
         subscriptions.push(cx.subscribe(
-            &welcome_input,
-            |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
-                if let TextAreaEvent::Submitted { content } = event {
-                    this.begin_open_vault(PathBuf::from(content), cx);
-                }
-        subscriptions.push(cx.subscribe(
             &page_preview_editor,
             |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
                 this.on_page_preview_editor_event(event, cx);
             },
         ));
+        subscriptions.push(cx.subscribe(
+            &welcome_input,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
+                if let TextAreaEvent::Submitted { content } = event {
+                    this.begin_open_vault(PathBuf::from(content), cx);
+                }
             },
         ));
         subscriptions.push(cx.observe(&editor, |this: &mut Self, _editor, cx| {
@@ -1166,13 +1172,13 @@ impl WorkspaceView {
                     this.commit_search_query(content.clone(), cx);
                 }
                 TextAreaEvent::LinkActivated { .. }
+                | TextAreaEvent::LinkHovered { .. }
                 | TextAreaEvent::ContextMenuRequested { .. }
                 | TextAreaEvent::PasteImage { .. }
                 | TextAreaEvent::PasteFiles { .. }
                 | TextAreaEvent::PasteDropped => {}
             },
         ));
-                | TextAreaEvent::LinkHovered { .. }
         subscriptions.push(cx.subscribe(
             &backlink_filter_input,
             |this: &mut Self, entity, event: &TextAreaEvent, cx| {
@@ -1337,13 +1343,6 @@ impl WorkspaceView {
             backlink_times: RefCell::default(),
             suggest_popover: SuggestPopover::new(),
             slash_popover: SlashPopover::new(),
-            focus_mode: false,
-            typewriter: false,
-            spellcheck: spellcheck::SpellcheckState::default(),
-            status_stats: None,
-            find_visible: false,
-            find_regex: false,
-            find_case_sensitive: true,
             page_preview: None,
             page_preview_pending: None,
             page_preview_position: gpui::point(px(0.0), px(0.0)),
@@ -1353,6 +1352,13 @@ impl WorkspaceView {
             page_preview_editor,
             page_preview_editor_generation: 0,
             pointer_position: gpui::point(px(0.0), px(0.0)),
+            focus_mode: false,
+            typewriter: false,
+            spellcheck: spellcheck::SpellcheckState::default(),
+            status_stats: None,
+            find_visible: false,
+            find_regex: false,
+            find_case_sensitive: true,
             loading: false,
             vault_open_generation: 0,
             status: "Ready".to_owned(),
@@ -1398,6 +1404,8 @@ impl WorkspaceView {
             main_window: None,
             zoom_level: 0.0,
             window_state_save_task: None,
+            workspace_layout_ready: false,
+            last_saved_workspace_layout: None,
             pending_reload: None,
             text_scale: 1.0,
             left_sidebar_width: SIDEBAR_WIDTH,
@@ -1487,6 +1495,10 @@ impl Render for WorkspaceView {
             self.refresh_sidebar_cache();
             self.refresh_preview_cache();
             self.refresh_status_statistics();
+            self.refresh_page_preview(cx);
+        }
+        if !matches!(self.overlay, Overlay::None) && self.page_preview.is_some() {
+            self.close_page_preview(cx);
         }
         self.refresh_suggestions(cx);
         if matches!(self.overlay, Overlay::Palette(_)) {
@@ -1495,10 +1507,6 @@ impl Render for WorkspaceView {
         let theme = self.theme;
         let mut root = div()
             .id("painit-root")
-            self.refresh_page_preview(cx);
-        }
-        if !matches!(self.overlay, Overlay::None) && self.page_preview.is_some() {
-            self.close_page_preview(cx);
             .track_focus(&self.workspace_focus)
             .key_context("Workspace")
             .flex()

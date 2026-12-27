@@ -1,0 +1,9 @@
+{
+  "theme": "obsidian",
+  "baseFontSize": 16,
+  "cssTheme": "minimal",
+  "enabledCssSnippets": [
+    "wide-tables"
+  ],
+  "unknownAppearanceKey": "kept"
+}

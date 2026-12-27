@@ -8,6 +8,8 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+use painit_core::settings::{DEFAULT_CONFIG_DIR, OBSIDIAN_CONFIG_DIR};
+
 use crate::backend::UiBackend;
 
 pub(crate) use painit_core::{has_markdown_extension, is_hidden_vault_path};
@@ -15,8 +17,23 @@ pub(crate) use painit_core::{has_markdown_extension, is_hidden_vault_path};
 /// The largest note an embed inlines.
 pub(crate) const MAX_EMBED_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Largest `.painit` JSON configuration document a view reads directly.
+/// Largest JSON configuration document a view reads directly.
 pub(crate) const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+
+/// Returns the vault's configuration directory name: `.obsidian` when the
+/// vault has a real `.obsidian` directory, otherwise painit's `.painit`.
+///
+/// A symlinked or non-directory `.obsidian` is ignored, matching the platform
+/// layout so a view never reads through a link the backend would refuse.
+#[must_use]
+pub(crate) fn config_dir_name(root: &Path) -> &'static str {
+    match std::fs::symlink_metadata(root.join(OBSIDIAN_CONFIG_DIR)) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            OBSIDIAN_CONFIG_DIR
+        }
+        _ => DEFAULT_CONFIG_DIR,
+    }
+}
 
 /// Turns a name written in vault content into a path below `root`.
 ///
@@ -135,6 +152,13 @@ impl VaultFiles {
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Returns the path of one document in the vault's configuration
+    /// directory.
+    #[must_use]
+    pub(crate) fn config_path(&self, file: &str) -> PathBuf {
+        self.root.join(config_dir_name(&self.root)).join(file)
     }
 
     /// Writes a file inside the vault, replacing the one that is there.

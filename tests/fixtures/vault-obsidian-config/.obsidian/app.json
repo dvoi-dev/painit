@@ -1,0 +1,18 @@
+{
+  "livePreview": true,
+  "showLineNumber": true,
+  "showIndentGuide": true,
+  "vimMode": false,
+  "attachmentFolderPath": "Assets",
+  "userIgnoreFilters": [
+    "archive/"
+  ],
+  "unknownFutureKey": {
+    "enabled": true,
+    "nested": [
+      1,
+      2,
+      3
+    ]
+  }
+}

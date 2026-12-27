@@ -1,0 +1,55 @@
+{
+  "main": {
+    "id": "main",
+    "type": "split",
+    "direction": "vertical",
+    "children": [
+      {
+        "id": "tabs",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "alpha",
+            "type": "leaf",
+            "state": {
+              "type": "markdown",
+              "state": {
+                "file": "Notes/Alpha.md",
+                "mode": "source",
+                "source": true
+              },
+              "title": "Alpha",
+              "icon": "lucide-file",
+              "active": true
+            }
+          },
+          {
+            "id": "beta",
+            "type": "leaf",
+            "state": {
+              "type": "markdown",
+              "state": {
+                "file": "Notes/Beta.md",
+                "mode": "preview",
+                "source": false
+              },
+              "title": "Beta",
+              "icon": "lucide-file"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "left": {
+    "id": "left",
+    "type": "split",
+    "direction": "vertical",
+    "children": []
+  },
+  "active": "alpha",
+  "lastOpenFiles": [
+    "Notes/Alpha.md",
+    "Notes/Beta.md"
+  ]
+}

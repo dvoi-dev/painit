@@ -93,7 +93,7 @@ pub use search::{
 pub use settings::{
     AppConfig, AppearanceConfig, BackgroundStyle, Bookmark, Bookmarks, Canvas, ConfigError,
     CorePlugin, CorePlugins, DEFAULT_CONFIG_DIR, Edge, EndStyle, Hotkey, Hotkeys, Node, NodeType,
-    Side,
+    OBSIDIAN_CONFIG_DIR, Side, config_dir_name,
 };
 pub use spellcheck::{
     DictionaryFiles, DictionaryInfo, Misspelling, SpellChecker, SpellcheckError, Word,

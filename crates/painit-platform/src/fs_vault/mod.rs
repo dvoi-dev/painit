@@ -5,8 +5,9 @@
 //! render callback and never inside an `async fn`.
 //!
 //! Writes follow the same-directory temporary file, `sync_all`, atomic rename
-//! sequence. Scans skip all dot-prefixed hidden entries (including `.git` and
-//! `.painit`), follow no symlinked folder, and report permission, non-UTF-8,
+//! sequence. Scans skip all dot-prefixed hidden entries (including `.git`,
+//! `.painit`, and `.obsidian`), follow no symlinked folder, and report
+//! permission, non-UTF-8,
 //! and escaped-symlink problems as non-fatal diagnostics. Storage operations
 //! additionally refuse symlinked parents and
 //! symlinked targets, so a vault entry can never read, write, rename, or delete
@@ -24,7 +25,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use painit_core::settings::TrashOption;
+use painit_core::settings::{DEFAULT_CONFIG_DIR, OBSIDIAN_CONFIG_DIR, TrashOption};
 use painit_core::{
     ContentDigest, FileFingerprint, NoteContent, NoteFileMetadata, NotePath, ScannedNote,
     VaultError, VaultScanner, VaultStorage, has_markdown_extension,
@@ -40,7 +41,12 @@ pub use painit_core::is_hidden_vault_path;
 /// scanned as notes.
 pub(crate) const LOCAL_TRASH_DIRECTORY: &str = ".trash";
 
-const INTERNAL_DIRECTORIES: [&str; 3] = [".git", ".painit", LOCAL_TRASH_DIRECTORY];
+const INTERNAL_DIRECTORIES: [&str; 4] = [
+    ".git",
+    DEFAULT_CONFIG_DIR,
+    OBSIDIAN_CONFIG_DIR,
+    LOCAL_TRASH_DIRECTORY,
+];
 
 /// Full path of `path` under the vault `root`.
 fn target_path(root: &Path, path: &NotePath) -> PathBuf {
@@ -212,10 +218,37 @@ impl VaultLayout {
         &self.root
     }
 
-    /// Returns the vault metadata directory (`<vault>/.painit`).
+    /// Returns painit's own metadata directory (`<vault>/.painit`).
+    ///
+    /// This holds painit-only data such as installed plugins, recovery
+    /// snapshots, and the encryption recipient. Obsidian-compatible settings
+    /// live in [`VaultLayout::config_dir`] instead.
     #[must_use]
     pub fn metadata_dir(&self) -> PathBuf {
-        self.root.join(".painit")
+        self.root.join(DEFAULT_CONFIG_DIR)
+    }
+
+    /// Returns the vault's configuration directory.
+    ///
+    /// A vault that already has a real `.obsidian/` directory uses it, so an
+    /// existing Obsidian vault opens with its settings, workspace, and graph
+    /// and painit writes changes back where Obsidian reads them. Every other
+    /// vault uses painit's own `.painit/`. A symlinked or non-directory
+    /// `.obsidian` is ignored so painit never follows a link out of the vault.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlatformError::VaultPathEscape`] when the selected directory
+    /// resolves outside the vault.
+    pub fn config_dir(&self) -> Result<PathBuf, PlatformError> {
+        let obsidian = self.root.join(OBSIDIAN_CONFIG_DIR);
+        match fs::symlink_metadata(&obsidian) {
+            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+                self.ensure_inside(&obsidian)?;
+                Ok(obsidian)
+            }
+            _ => Ok(self.metadata_dir()),
+        }
     }
 
     /// Returns the vault-local plugin directory (`<vault>/.painit/plugins`).
@@ -224,16 +257,34 @@ impl VaultLayout {
         self.metadata_dir().join("plugins")
     }
 
-    /// Creates the metadata and plugin directories after verifying that every
-    /// existing component stays inside the vault root.
+    /// Creates the configuration directory, plus painit's plugin directory
+    /// when the vault uses `.painit/`, after verifying that every existing
+    /// component stays inside the vault root.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlatformError::VaultPathEscape`] when a symlinked
+    /// configuration component resolves outside the vault, and
+    /// [`PlatformError::Io`] when the directories cannot be created or
+    /// resolved.
+    pub fn ensure_directories(&self) -> Result<(), PlatformError> {
+        if self.config_dir()? == self.root.join(OBSIDIAN_CONFIG_DIR) {
+            ensure_layout_directories(&self.root, &[OBSIDIAN_CONFIG_DIR])
+        } else {
+            self.ensure_metadata_directories()
+        }
+    }
+
+    /// Creates painit's own `.painit/` and `.painit/plugins/` directories
+    /// without touching an Obsidian configuration directory.
     ///
     /// # Errors
     ///
     /// Returns [`PlatformError::VaultPathEscape`] when a symlinked `.painit`
     /// component resolves outside the vault, and [`PlatformError::Io`] when the
     /// directories cannot be created or resolved.
-    pub fn ensure_directories(&self) -> Result<(), PlatformError> {
-        ensure_layout_directories(&self.root)
+    pub fn ensure_metadata_directories(&self) -> Result<(), PlatformError> {
+        ensure_layout_directories(&self.root, &[DEFAULT_CONFIG_DIR, "plugins"])
     }
 
     /// Resolves the nearest existing ancestor of `path` and verifies that it
@@ -1030,12 +1081,20 @@ pub fn write_attachment(root: &Path, relative: &str, bytes: &[u8]) -> Result<(),
 /// # Errors
 ///
 /// Returns [`PlatformError::VaultPathEscape`] when `relative` leaves the
-/// vault, is a symlink, or names an internal file other than a `.painit` JSON
-/// document, and [`PlatformError::Io`] when the write fails.
+/// vault, is a symlink, or names an internal file other than a `.painit` or
+/// `.obsidian` JSON document, and [`PlatformError::Io`] when the write fails.
 pub fn replace_vault_file(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), PlatformError> {
-    let config_document = relative.strip_prefix(".painit/").is_some_and(|name| {
-        !name.contains(['/', '\\']) && Path::new(name).extension().is_some_and(|end| end == "json")
-    });
+    let config_document = [DEFAULT_CONFIG_DIR, OBSIDIAN_CONFIG_DIR]
+        .iter()
+        .any(|directory| {
+            relative
+                .strip_prefix(directory)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .is_some_and(|name| {
+                    !name.contains(['/', '\\'])
+                        && Path::new(name).extension().is_some_and(|end| end == "json")
+                })
+        });
     let candidate = if config_document {
         PathBuf::from(relative)
     } else {

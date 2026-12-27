@@ -26,7 +26,7 @@ controls:
   same file, from 1 to 120 (default 5).
 - **History length** – the days a snapshot is kept, from 1 to 365 (default 7).
 
-The values are stored in `.painit/file-recovery.json` as `intervalMinutes` and
+The values are stored in `file-recovery.json` as `intervalMinutes` and
 `keepDays`; unknown keys in the file are preserved. The **File recovery** core
 plugin can be turned off in **Settings → Core plugins**.
 

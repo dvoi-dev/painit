@@ -154,6 +154,30 @@ impl WorkspaceView {
         if let Err(error) = self.backend.save_window_state(&root, &state) {
             tracing::warn!(%error, vault = %root.display(), "could not save window state");
         }
+        if !self.workspace_layout_ready {
+            return;
+        }
+        let layout = workspace_node_value(self.session.workspace().root());
+        if self.last_saved_workspace_layout.as_ref() == Some(&layout) {
+            return;
+        }
+        let active = self
+            .session
+            .active_note()
+            .map(|note| note.as_str().to_owned());
+        match self
+            .backend
+            .save_workspace_layout(&root, &layout, active.as_deref())
+        {
+            Ok(Some(document)) => {
+                self.session.sync_workspace_document(&document);
+                self.last_saved_workspace_layout = Some(layout);
+            }
+            Ok(None) => self.last_saved_workspace_layout = Some(layout),
+            Err(error) => {
+                tracing::warn!(%error, vault = %root.display(), "could not save workspace layout");
+            }
+        }
     }
 
     /// Updates one secondary window's geometry and saves it.

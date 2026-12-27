@@ -14,3 +14,9 @@ drop) with notes for link resolution, backlinks, search, switcher ranking, and
 templates, plus a canonical `.canvas` and `.base` file for byte-for-byte
 round-trip checks. Tests copy it into a temporary directory before writing; the
 tracked fixture is never modified.
+
+[`fixtures/vault-obsidian-config/`](fixtures/vault-obsidian-config/) is a
+byte-stable Obsidian vault with `.obsidian/` settings, a workspace layout,
+saved workspaces, graph settings, a theme, and a CSS snippet. The same test
+file checks that painit reads them and writes changes back to `.obsidian/`
+without creating `.painit/`.

@@ -1,5 +1,6 @@
-//! Vault-local themes and CSS snippets in `.painit/themes/` and
-//! `.painit/snippets/`.
+//! Vault-local themes and CSS snippets in the vault's configuration directory:
+//! `.obsidian/themes/` and `.obsidian/snippets/` for an Obsidian vault, or
+//! `.painit/themes/` and `.painit/snippets/` otherwise.
 //!
 //! A theme is either a directory `<themes>/<id>/` holding `theme.css` and an
 //! optional `manifest.json` (`name`, `author`, `version`), the layout
@@ -7,9 +8,8 @@
 //! `<snippets>/<name>.css` files. `appearance.json` selects the theme by its
 //! `cssTheme` id and the snippets by their `enabledCssSnippets` names.
 //!
-//! Nothing here reads any other configuration directory; the vault's own `.painit/` is
-//! the only source. Entry points are confined to the vault so a symlink cannot
-//! pull a file from outside it into the theme cascade.
+//! Entry points are confined to the vault so a symlink cannot pull a file from
+//! outside it into the theme cascade.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -21,9 +21,9 @@ use serde::Deserialize;
 use crate::error::PlatformError;
 use crate::fs_vault::VaultLayout;
 
-/// Directory inside `.painit/` that holds installed themes.
+/// Directory inside the configuration directory that holds installed themes.
 pub const THEMES_DIRECTORY: &str = "themes";
-/// Directory inside `.painit/` that holds CSS snippets.
+/// Directory inside the configuration directory that holds CSS snippets.
 pub const SNIPPETS_DIRECTORY: &str = "snippets";
 /// Stylesheet file name inside a theme directory.
 pub const THEME_CSS_FILE: &str = "theme.css";
@@ -36,7 +36,7 @@ pub const MAX_SNIPPET_CSS_BYTES: usize = 512 * 1024;
 /// Largest `manifest.json` read for a theme's name and author.
 const MAX_THEME_MANIFEST_BYTES: usize = 64 * 1024;
 
-/// One theme installed in `<vault>/.painit/themes/`.
+/// One theme installed in the vault's themes directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultTheme {
     /// Stable theme id, written to `appearance.json` as `cssTheme`: the
@@ -60,7 +60,7 @@ struct ThemeManifest {
     version: Option<String>,
 }
 
-/// Lists the themes installed in `<vault>/.painit/themes/`.
+/// Lists the themes installed in the vault's themes directory.
 ///
 /// Directory themes (`<id>/theme.css`) take precedence over a flat
 /// `<id>.css` file with the same id. Hidden entries and entries that resolve
@@ -174,7 +174,7 @@ pub fn read_vault_theme_css(root: &Path, id: &str) -> Result<Option<String>, Pla
     read_bounded(&flat_theme, MAX_THEME_CSS_BYTES)
 }
 
-/// Lists the CSS snippet names in `<vault>/.painit/snippets/`.
+/// Lists the CSS snippet names in the vault's snippets directory.
 ///
 /// Names are file stems without the `.css` extension, which is the spelling
 /// `appearance.json` stores in `enabledCssSnippets`. A missing directory is
@@ -237,10 +237,11 @@ pub fn read_css_snippet(root: &Path, name: &str) -> Result<Option<String>, Platf
     read_bounded(&path, MAX_SNIPPET_CSS_BYTES)
 }
 
-/// Resolves one subdirectory of `.painit/` without creating it.
+/// Resolves one subdirectory of the configuration directory without creating
+/// it.
 fn metadata_subdirectory(root: &Path, name: &str) -> Result<(VaultLayout, PathBuf), PlatformError> {
     let layout = VaultLayout::new(root)?;
-    let directory = layout.metadata_dir().join(name);
+    let directory = layout.config_dir()?.join(name);
     layout.ensure_inside(&directory)?;
     Ok((layout, directory))
 }
@@ -325,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_directory_and_flat_themes_and_ignores_obsidian() {
+    fn lists_directory_and_flat_themes() {
         let directory = vault();
         let themes = directory.path().join(".painit/themes");
         fs::create_dir_all(themes.join("nord")).expect("theme directory");
@@ -345,12 +346,6 @@ mod tests {
             "body { --text-normal: #eee8d5; }",
         )
         .expect("flat theme");
-        fs::create_dir_all(directory.path().join(".obsidian/themes/hidden")).expect("obsidian");
-        fs::write(
-            directory.path().join(".obsidian/themes/hidden/theme.css"),
-            "body { --color-base-00: #000000; }",
-        )
-        .expect("obsidian theme");
 
         let listed = list_vault_themes(directory.path()).expect("list themes");
         let ids: Vec<&str> = listed.iter().map(|theme| theme.id.as_str()).collect();
@@ -372,6 +367,58 @@ mod tests {
                 .expect("read flat theme")
                 .as_deref(),
             Some("body { --text-normal: #eee8d5; }")
+        );
+    }
+
+    #[test]
+    fn reads_themes_and_snippets_from_dot_obsidian_when_present() {
+        let directory = TempDir::new().expect("temporary vault");
+        let root = directory.path();
+        fs::create_dir_all(root.join(".obsidian/themes/minimal")).expect("obsidian theme");
+        fs::write(
+            root.join(".obsidian/themes/minimal/theme.css"),
+            "body { --color-base-00: #000000; }",
+        )
+        .expect("theme css");
+        fs::write(
+            root.join(".obsidian/themes/minimal/manifest.json"),
+            r#"{"name": "Minimal", "author": "Steph Ango", "version": "7.0.0"}"#,
+        )
+        .expect("manifest");
+        fs::create_dir_all(root.join(".obsidian/snippets")).expect("obsidian snippets");
+        fs::write(
+            root.join(".obsidian/snippets/wide-tables.css"),
+            "body { --text-normal: #fff; }",
+        )
+        .expect("snippet");
+        fs::create_dir_all(root.join(".painit/themes/painit-only")).expect("painit theme");
+        fs::write(root.join(".painit/themes/painit-only/theme.css"), "body {}")
+            .expect("painit theme css");
+
+        let themes = list_vault_themes(root).expect("list themes");
+        assert_eq!(
+            themes
+                .iter()
+                .map(|theme| theme.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["minimal"]
+        );
+        assert_eq!(themes[0].name, "Minimal");
+        assert_eq!(
+            read_vault_theme_css(root, "minimal")
+                .expect("read theme")
+                .as_deref(),
+            Some("body { --color-base-00: #000000; }")
+        );
+        assert_eq!(
+            list_css_snippets(root).expect("list snippets"),
+            vec!["wide-tables".to_owned()]
+        );
+        assert_eq!(
+            read_css_snippet(root, "wide-tables")
+                .expect("read snippet")
+                .as_deref(),
+            Some("body { --text-normal: #fff; }")
         );
     }
 

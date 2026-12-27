@@ -1,8 +1,11 @@
-//! Per-vault `.painit` configuration: loading and merge-preserving writes.
+//! Per-vault configuration: loading and merge-preserving writes.
 //!
-//! Every document lives in `<vault>/.painit/`, never in another config directory. The
-//! formats and merge rules come from [`painit_core::settings`]; this module owns
-//! only the filesystem side, so parse and render behaviour stays testable
+//! Obsidian-compatible documents live in the vault's configuration directory:
+//! `<vault>/.obsidian/` when the vault already has one, otherwise
+//! `<vault>/.painit/`. painit-only documents such as `community-plugins.json`
+//! stay in `<vault>/.painit/` so Obsidian never reads painit's plugin list.
+//! The formats and merge rules come from [`painit_core::settings`]; this module
+//! owns only the filesystem side, so parse and render behaviour stays testable
 //! headlessly in `painit-core`.
 //!
 //! Loading is tolerant: a missing file means defaults, and an unparseable file
@@ -21,15 +24,17 @@ use painit_core::settings::{
     BOOKMARKS_FILE, BacklinkConfig, Bookmarks, COMMAND_PALETTE_FILE, COMMUNITY_PLUGINS_FILE,
     CORE_PLUGINS_FILE, CommandPaletteConfig, ConfigError, CorePlugins, DAILY_NOTES_FILE,
     DailyNotesConfig, FILE_RECOVERY_FILE, FileRecoveryConfig, HOTKEYS_FILE, Hotkey, Hotkeys,
-    SWITCHER_FILE, SwitcherConfig, TEMPLATES_FILE, TYPES_FILE, TemplatesConfig, TypesConfig,
-    WORKSPACE_FILE, WORKSPACES_FILE, WorkspaceConfig, Workspaces, ZK_PREFIXER_FILE,
-    ZkPrefixerConfig, parse_config, parse_config_or_default, replace_config, write_config,
+    OBSIDIAN_CONFIG_DIR, SWITCHER_FILE, SwitcherConfig, TEMPLATES_FILE, TYPES_FILE,
+    TemplatesConfig, TypesConfig, WORKSPACE_FILE, WORKSPACES_FILE, WorkspaceConfig, Workspaces,
+    ZK_PREFIXER_FILE, ZkPrefixerConfig, parse_config, parse_config_or_default, render_config,
+    replace_config, update_obsidian_workspace, write_config,
 };
 
 use crate::error::PlatformError;
 use crate::fs_vault::VaultLayout;
 
-/// Every configuration document painit reads from `<vault>/.painit/`.
+/// Every configuration document painit reads from the vault's configuration
+/// directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VaultConfig {
     /// `app.json`: Editor plus Files and links settings.
@@ -66,8 +71,8 @@ pub struct VaultConfig {
     pub diagnostics: Vec<String>,
 }
 
-/// Reads every `.painit` document for `root`, falling back to defaults for
-/// missing or unparseable files.
+/// Reads every configuration document for `root`, falling back to defaults
+/// for missing or unparseable files.
 ///
 /// # Errors
 ///
@@ -194,7 +199,7 @@ pub fn load_app_config(root: &Path) -> Result<AppConfig, PlatformError> {
 /// Returns an error when the vault or metadata directory is invalid or the
 /// file exists but is unreadable or not a JSON array of valid plugin IDs.
 pub fn load_community_plugins(root: &Path) -> Result<Option<Vec<PluginId>>, PlatformError> {
-    let (layout, directory) = existing_config_dir(root)?;
+    let (layout, directory) = existing_metadata_dir(root)?;
     let path = directory.join(COMMUNITY_PLUGINS_FILE);
     let Some(text) = read_optional_text(&layout, &path)? else {
         return Ok(None);
@@ -211,7 +216,7 @@ pub fn load_community_plugins(root: &Path) -> Result<Option<Vec<PluginId>>, Plat
 /// Returns an error when the vault metadata directory cannot be created, an
 /// existing file is not valid JSON, or the array cannot be rendered.
 pub fn write_community_plugins(root: &Path, plugins: &[PluginId]) -> Result<(), PlatformError> {
-    let (layout, path) = writable_config_path(root, COMMUNITY_PLUGINS_FILE)?;
+    let (layout, path) = writable_metadata_path(root, COMMUNITY_PLUGINS_FILE)?;
     let existing = read_optional_text(&layout, &path)?;
     let rendered =
         replace_config(existing.as_deref(), &plugins).map_err(|error| config_error(&error))?;
@@ -435,6 +440,45 @@ pub fn write_types_config(root: &Path, config: &TypesConfig) -> Result<(), Platf
     write_merged(root, TYPES_FILE, config)
 }
 
+/// Updates `workspace.json` in the vault's configuration directory with
+/// painit's main workspace layout in Obsidian's format.
+///
+/// Does nothing for a vault that uses `.painit/`, because Obsidian does not
+/// read that directory. Returns the updated document when one was written, so
+/// the caller can keep its in-memory copy in sync.
+///
+/// # Errors
+///
+/// Returns an error when the configuration directory cannot be created, an
+/// existing `workspace.json` is not valid JSON, or the document cannot be
+/// rendered or replaced.
+pub fn write_obsidian_workspace_layout(
+    root: &Path,
+    layout: &serde_json::Value,
+    active_note: Option<&str>,
+) -> Result<Option<serde_json::Value>, PlatformError> {
+    let layout_ctx = VaultLayout::new(root)?;
+    let config_dir = layout_ctx.config_dir()?;
+    if config_dir.file_name().and_then(|name| name.to_str()) != Some(OBSIDIAN_CONFIG_DIR) {
+        return Ok(None);
+    }
+    layout_ctx.ensure_directories()?;
+    layout_ctx.ensure_inside(&config_dir)?;
+    let path = config_dir.join(WORKSPACE_FILE);
+    let existing = read_optional_text(&layout_ctx, &path)?;
+    let document = existing
+        .as_deref()
+        .map(parse_config::<serde_json::Value>)
+        .transpose()
+        .map_err(|error| config_error(&error))?;
+    let updated = update_obsidian_workspace(document.as_ref(), layout, active_note);
+    let rendered = render_config(&updated).map_err(|error| config_error(&error))?;
+    if existing.as_deref() != Some(rendered.as_str()) {
+        write_atomic(&path, &rendered)?;
+    }
+    Ok(Some(updated))
+}
+
 /// Writes every document in `config`.
 ///
 /// # Errors
@@ -482,18 +526,39 @@ pub fn write_vault_config(root: &Path, config: &VaultConfig) -> Result<(), Platf
     Ok(())
 }
 
-/// Resolves `<vault>/.painit` without creating it, rejecting symlink escapes.
+/// Resolves the vault's configuration directory without creating it,
+/// rejecting symlink escapes.
 fn existing_config_dir(root: &Path) -> Result<(VaultLayout, PathBuf), PlatformError> {
+    let layout = VaultLayout::new(root)?;
+    let directory = layout.config_dir()?;
+    layout.ensure_inside(&directory)?;
+    Ok((layout, directory))
+}
+
+/// Resolves one document inside the writable configuration directory.
+fn writable_config_path(root: &Path, file: &str) -> Result<(VaultLayout, PathBuf), PlatformError> {
+    let layout = VaultLayout::new(root)?;
+    layout.ensure_directories()?;
+    let directory = layout.config_dir()?;
+    layout.ensure_inside(&directory)?;
+    Ok((layout, directory.join(file)))
+}
+
+/// Resolves painit's own `.painit` directory without creating it.
+fn existing_metadata_dir(root: &Path) -> Result<(VaultLayout, PathBuf), PlatformError> {
     let layout = VaultLayout::new(root)?;
     let directory = layout.metadata_dir();
     layout.ensure_inside(&directory)?;
     Ok((layout, directory))
 }
 
-/// Resolves one document inside the writable metadata directory.
-fn writable_config_path(root: &Path, file: &str) -> Result<(VaultLayout, PathBuf), PlatformError> {
+/// Resolves one document inside painit's writable `.painit` directory.
+fn writable_metadata_path(
+    root: &Path,
+    file: &str,
+) -> Result<(VaultLayout, PathBuf), PlatformError> {
     let layout = VaultLayout::new(root)?;
-    layout.ensure_directories()?;
+    layout.ensure_metadata_directories()?;
     let directory = layout.metadata_dir();
     layout.ensure_inside(&directory)?;
     Ok((layout, directory.join(file)))
@@ -639,6 +704,7 @@ mod tests {
     use super::{
         load_app_config, load_community_plugins, load_vault_config, write_app_config,
         write_appearance_config, write_community_plugins, write_hotkeys_config,
+        write_obsidian_workspace_layout,
     };
 
     fn vault() -> TempDir {
@@ -648,7 +714,7 @@ mod tests {
     }
 
     #[test]
-    fn loading_reads_dot_painit_and_ignores_dot_obsidian() {
+    fn loading_prefers_dot_obsidian_when_present() {
         let directory = vault();
         fs::create_dir_all(directory.path().join(".obsidian")).expect("obsidian directory");
         fs::write(
@@ -663,9 +729,143 @@ mod tests {
         .expect("write painit appearance");
 
         let loaded = load_vault_config(directory.path()).expect("load configuration");
+        assert_eq!(loaded.appearance.base_font_size, Some(30));
+        assert_eq!(loaded.appearance.theme, None);
+        assert_eq!(loaded.diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn loading_falls_back_to_dot_painit_without_dot_obsidian() {
+        let directory = vault();
+        fs::write(
+            directory.path().join(".painit/appearance.json"),
+            r#"{"theme": "moonstone", "baseFontSize": 18}"#,
+        )
+        .expect("write painit appearance");
+
+        let loaded = load_vault_config(directory.path()).expect("load configuration");
         assert_eq!(loaded.appearance.base_font_size, Some(18));
         assert_eq!(loaded.appearance.theme.as_deref(), Some("moonstone"));
-        assert_eq!(loaded.diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn writing_uses_dot_obsidian_and_never_creates_dot_painit() {
+        let directory = TempDir::new().expect("temporary vault");
+        let root = directory.path();
+        fs::create_dir_all(root.join(".obsidian")).expect("obsidian directory");
+        fs::write(
+            root.join(".obsidian/app.json"),
+            r#"{"vimMode": false, "futureKey": true}"#,
+        )
+        .expect("write obsidian app");
+
+        let mut app = AppConfig {
+            vim_mode: Some(true),
+            ..AppConfig::default()
+        };
+        write_app_config(root, &app).expect("write app");
+        let written = fs::read_to_string(root.join(".obsidian/app.json")).expect("read app");
+        assert!(written.contains("\"vimMode\": true"));
+        assert!(written.contains("\"futureKey\": true"));
+        assert!(!root.join(".painit").exists());
+
+        app.vim_mode = Some(false);
+        write_app_config(root, &app).expect("second write");
+        assert!(!root.join(".painit").exists());
+    }
+
+    #[test]
+    fn community_plugins_stay_in_dot_painit_for_an_obsidian_vault() {
+        let directory = TempDir::new().expect("temporary vault");
+        let root = directory.path();
+        fs::create_dir_all(root.join(".obsidian")).expect("obsidian directory");
+        let id = PluginId::new("com.example.alpha").expect("plugin id");
+        write_community_plugins(root, std::slice::from_ref(&id)).expect("write plugins");
+
+        assert!(root.join(".painit/community-plugins.json").is_file());
+        assert!(!root.join(".obsidian/community-plugins.json").exists());
+        assert_eq!(
+            load_community_plugins(root).expect("load plugins"),
+            Some(vec![id])
+        );
+    }
+
+    #[test]
+    fn obsidian_workspace_layout_updates_main_and_preserves_other_keys() {
+        let directory = TempDir::new().expect("temporary vault");
+        let root = directory.path();
+        fs::create_dir_all(root.join(".obsidian")).expect("obsidian directory");
+        fs::write(
+            root.join(".obsidian/workspace.json"),
+            r#"{
+  "main": {"id": "old", "type": "split", "children": [], "direction": "vertical"},
+  "left": {"id": "left", "type": "split", "children": [], "direction": "vertical"},
+  "active": "old",
+  "lastOpenFiles": ["Notes/Alpha.md"]
+}"#,
+        )
+        .expect("write workspace");
+
+        let layout = serde_json::json!({
+            "type": "leaf",
+            "active": 0,
+            "tabs": [
+                {"note": "Notes/Beta.md", "title": "Beta", "view": "source"}
+            ]
+        });
+        let updated = write_obsidian_workspace_layout(root, &layout, Some("Notes/Beta.md"))
+            .expect("write layout")
+            .expect("obsidian vault");
+        assert_eq!(updated["left"]["id"], "left");
+        assert_eq!(updated["main"]["type"], "split");
+        assert_eq!(
+            updated["main"]["children"][0]["children"][0]["state"]["state"]["file"],
+            "Notes/Beta.md"
+        );
+        assert_eq!(
+            updated["lastOpenFiles"],
+            serde_json::json!(["Notes/Beta.md", "Notes/Alpha.md"])
+        );
+        let written: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(root.join(".obsidian/workspace.json")).expect("read"),
+        )
+        .expect("parse");
+        assert_eq!(written, updated);
+    }
+
+    #[test]
+    fn obsidian_workspace_layout_skips_a_painit_vault() {
+        let directory = vault();
+        let layout = serde_json::json!({"type": "leaf", "active": 0, "tabs": []});
+        assert_eq!(
+            write_obsidian_workspace_layout(directory.path(), &layout, None)
+                .expect("skip painit vault"),
+            None
+        );
+        assert!(!directory.path().join(".painit/workspace.json").exists());
+    }
+
+    #[test]
+    fn writing_every_document_uses_dot_obsidian() {
+        let directory = TempDir::new().expect("temporary vault");
+        let root = directory.path();
+        fs::create_dir_all(root.join(".obsidian")).expect("obsidian directory");
+        let mut config = super::VaultConfig::default();
+        config.app.vim_mode = Some(true);
+        config.appearance.base_font_size = Some(18);
+        config.workspace = Some(painit_core::settings::WorkspaceConfig::default());
+        super::write_vault_config(root, &config).expect("write every document");
+
+        for file in [
+            "app.json",
+            "appearance.json",
+            "hotkeys.json",
+            "bookmarks.json",
+            "workspace.json",
+        ] {
+            assert!(root.join(".obsidian").join(file).is_file(), "{file}");
+        }
+        assert!(!root.join(".painit").exists());
     }
 
     #[test]

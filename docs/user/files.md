@@ -2,7 +2,7 @@
 
 The **Files** pane shows the vault as a folder tree: folders first, then the
 notes and vault files inside each folder. Hidden paths, such as `.git` and
-`.painit`, are not listed.
+`.painit` or `.obsidian`, are not listed.
 
 ## Creating files and folders
 

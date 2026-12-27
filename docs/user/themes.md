@@ -1,15 +1,17 @@
 # Themes and CSS snippets
 
 painit's default look is its own **monochrome** dark palette. Vault themes
-and CSS snippets live in the vault's `.painit/` directory, never in
-`.obsidian/`, and are managed from **Settings → Appearance**.
+and CSS snippets live in the vault's configuration directory: `.obsidian/` when
+the vault has one, otherwise `.painit/`. They are managed from
+**Settings → Appearance**.
 
 ## Installing a theme
 
-A theme is either a directory or a single file under `.painit/themes/`:
+A theme is either a directory or a single file under `themes/` in the
+configuration directory:
 
 ```text
-.painit/themes/
+.obsidian/themes/   (or .painit/themes/)
   nord/
     theme.css
     manifest.json
@@ -53,9 +55,9 @@ default.
 ## Managing themes in Settings
 
 **Settings → Appearance** lists the default palette and every installed theme.
-Selecting a row writes `cssTheme` to `.painit/appearance.json` and applies the
+Selecting a row writes `cssTheme` to `appearance.json` and applies the
 theme immediately; selecting **Default** writes an empty string. **Rescan**
-re-reads `.painit/themes/` and `.painit/snippets/` after files change on disk.
+re-reads the themes and snippets directories after files change on disk.
 
 **Browse** in the Themes header opens the **Theme browser** modal with the
 default palette, every installed vault theme, and declarative theme plugins.
@@ -65,18 +67,18 @@ plugin first.
 
 The active theme applies to open workspace windows, canvases, bases,
 PDF views, and the graph as well as the main workspace. An enabled declarative
-theme plugin is still used when no `.painit/themes/` theme is selected.
+theme plugin is still used when no vault theme is selected.
 
 **High contrast** in **Settings → Appearance → Interface** (or the Theme
 browser) applies a black-background, white-text, yellow-accent palette on top
-of the active theme and stores `highContrast` in `.painit/appearance.json`.
+of the active theme and stores `highContrast` in `appearance.json`.
 
 ## Accent color
 
 **Settings → Appearance** also includes an **Accent color** picker with a
 **Default** reset swatch, eight preset colours, and a **Custom hex** editor
 (`#RGB` or `#RRGGBB`). Choosing a colour saves `accentColor` to
-`.painit/appearance.json` and overrides `accent`, `accent-hover`, `on-primary`
+`appearance.json` and overrides `accent`, `accent-hover`, `on-primary`
 (picked automatically for contrast), `primary`, `secondary`, `link`, and
 `selection` on top of the active theme across all open windows. Selecting
 **Default** or **Reset** clears `accentColor` and restores the active theme's
@@ -84,14 +86,14 @@ accent.
 
 ## CSS snippets
 
-Files in `.painit/snippets/<name>.css` appear as toggles in the same tab.
+Files in `snippets/<name>.css` appear as toggles in the same tab.
 Enabling one writes its name to `enabledCssSnippets` in `appearance.json`; the
 snippet is applied after the active theme, so its tokens win. Snippets use the
 same custom-property scanner as themes; declare overrides on `.theme-dark` (or
 `body.theme-dark`) so they outrank the built-in dark declarations:
 
 ```css
-/* .painit/snippets/wide-tables.css */
+/* .obsidian/snippets/wide-tables.css */
 .theme-dark {
   --text-normal: #eceff4;
 }
@@ -104,8 +106,8 @@ itself stays on disk.
 
 | Path | Purpose |
 | --- | --- |
-| `.painit/themes/<id>/theme.css` | A directory theme's stylesheet |
-| `.painit/themes/<id>/manifest.json` | Optional `name`, `author`, and `version` |
-| `.painit/themes/<id>.css` | A single-file theme |
-| `.painit/snippets/<name>.css` | A CSS snippet |
-| `.painit/appearance.json` | `cssTheme` and `enabledCssSnippets` selection |
+| `themes/<id>/theme.css` | A directory theme's stylesheet |
+| `themes/<id>/manifest.json` | Optional `name`, `author`, and `version` |
+| `themes/<id>.css` | A single-file theme |
+| `snippets/<name>.css` | A CSS snippet |
+| `appearance.json` | `cssTheme` and `enabledCssSnippets` selection |

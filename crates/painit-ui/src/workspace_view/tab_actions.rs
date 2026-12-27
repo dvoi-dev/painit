@@ -882,11 +882,25 @@ impl WorkspaceView {
             .filter_map(|tab| self.session.workspace().tab(*tab))
             .map(|tab| tab.note().as_str().to_owned())
             .collect();
-        let layout = json!({
-            "root": workspace_node_value(self.session.workspace().root()),
+        let root = workspace_node_value(self.session.workspace().root());
+        let active = self
+            .session
+            .active_note()
+            .map(|note| note.as_str().to_owned());
+        let obsidian =
+            painit_core::settings::update_obsidian_workspace(None, &root, active.as_deref());
+        let mut layout = json!({
+            "root": root,
             "stacked": self.stacked_tabs,
             "pinned": pinned,
         });
+        if let Some(object) = layout.as_object_mut() {
+            for key in ["main", "active", "lastOpenFiles"] {
+                if let Some(value) = obsidian.get(key) {
+                    object.insert(key.to_owned(), value.clone());
+                }
+            }
+        }
         saved.insert(name.to_owned(), layout);
         saved.active = Some(name.to_owned());
         settings.workspaces = Some(saved);
@@ -934,14 +948,18 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        let Some(root) = layout.get("root") else {
+        let root = layout
+            .get("root")
+            .cloned()
+            .or_else(|| painit_core::settings::obsidian_workspace_layout(&layout));
+        let Some(root) = root else {
             self.status = "Saved workspace has no layout".to_owned();
             cx.notify();
             return;
         };
         let mut workspace = Workspace::new();
         let first = workspace.focused_pane_id();
-        if let Err(error) = restore_workspace_node(&mut workspace, first, root) {
+        if let Err(error) = restore_workspace_node(&mut workspace, first, &root) {
             self.status = error;
             cx.notify();
             return;

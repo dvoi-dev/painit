@@ -15,8 +15,8 @@ decisions, see the [documentation hub](../README.md) and [ADR-0005](../adr/0005-
 
 | Page | What it covers |
 | --- | --- |
-| [Getting started](getting-started.md) | Opening or creating a vault, the workspace layout, and `.painit` settings |
-| [Themes and CSS snippets](themes.md) | Installing vault themes in `.painit/themes/`, writing theme CSS, and toggling CSS snippets |
+| [Getting started](getting-started.md) | Opening or creating a vault, the workspace layout, and `.painit`/`.obsidian` settings |
+| [Themes and CSS snippets](themes.md) | Installing vault themes, writing theme CSS, and toggling CSS snippets |
 | [The Files pane](files.md) | File explorer sorting, creation, copy paths, search in folder, and open/reveal actions |
 | [Vaults, diagnostics, and encryption](vaults.md) | Switching vaults, recent-vault list, vault health check, and age encryption for notes and folders |
 | [Editing notes](editing.md) | Source mode, Reading view, Live Preview, smart lists, tables, and Vim mode |
@@ -33,12 +33,13 @@ decisions, see the [documentation hub](../README.md) and [ADR-0005](../adr/0005-
 | [Slides](slides.md) | Presenting a note as slides, controls, and shortcuts |
 | [File recovery](file-recovery.md) | Local history snapshots: settings, opening, previewing, restoring, and deleting |
 | [Git manager](git.md) | The default-on Git core plugin: repository status, committing changes, per-note version history, diffs, and restoring a version |
-| [Keyboard shortcuts](hotkeys.md) | Fixed editing keys, the command catalog, Settings → Hotkeys editing, and `.painit/hotkeys.json` overrides |
+| [Keyboard shortcuts](hotkeys.md) | Fixed editing keys, the command catalog, Settings → Hotkeys editing, and `hotkeys.json` overrides |
 
 ## Conventions used here
 
 - **`Mod`** means `Ctrl` on Linux and Windows and `Cmd` on macOS.
-- Paths such as `.painit/app.json` are relative to a vault's root folder.
+- Paths such as `app.json` are relative to a vault's root folder;
+  Obsidian vaults use `.obsidian/` instead of `.painit/`.
 - A **note** is a `.md` file in the vault. Files with other extensions open
   in their own views (PDF) or as cards when embedded.
 - Commands and keys named in this guide are the ones the desktop shell

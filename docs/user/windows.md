@@ -84,7 +84,8 @@ application configuration directory and restored when the vault opens again.
 ## Saved workspace layouts
 
 The workspace commands save and load named layouts of the main window's tabs
-and splits in `.painit/workspaces.json`:
+and splits in `workspaces.json` in the vault's configuration directory
+(`.obsidian/` or `.painit/`):
 
 - **Workspaces: Save layout** (`workspaces:save`) asks for a name and saves the
   current tab groups, splits, stacked-tab mode, and pinned tabs; an existing

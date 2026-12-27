@@ -231,6 +231,8 @@ impl WorkspaceView {
         self.overlay = Overlay::None;
         self.inline_rename = None;
         self.flush_window_state_now(cx);
+        self.workspace_layout_ready = false;
+        self.last_saved_workspace_layout = None;
         self.cancel_autosave();
         self.cache_flush_task = None;
         let prev_key = IndexCacheKey::from_vault_key(self.session.cache_key());
@@ -412,14 +414,40 @@ impl WorkspaceView {
                 }
                 self.start_watcher(cx);
                 self.recover_recordings(cx);
-                let saved_workspace = self
-                    .session
-                    .vault_settings()
-                    .and_then(|settings| settings.workspaces.as_ref())
-                    .is_some_and(|workspaces| workspaces.active.is_some());
-                if !reloading && saved_workspace && self.session.workspace().tab_count() == 0 {
-                    self.load_workspace(cx);
+                if !reloading && self.session.workspace().tab_count() == 0 {
+                    let obsidian_layout = self
+                        .session
+                        .vault_settings()
+                        .and_then(|settings| settings.workspace.as_ref())
+                        .and_then(|workspace| {
+                            let main = workspace.extra.get("main")?;
+                            let active = workspace
+                                .extra
+                                .get("active")
+                                .and_then(serde_json::Value::as_str);
+                            painit_core::settings::obsidian_workspace_main_layout(main, active)
+                        });
+                    if let Some(layout) = obsidian_layout {
+                        self.restore_main_workspace_layout(
+                            &layout,
+                            WindowFlag::from(false),
+                            Vec::new(),
+                            cx,
+                        );
+                    } else {
+                        let saved_workspace = self
+                            .session
+                            .vault_settings()
+                            .and_then(|settings| settings.workspaces.as_ref())
+                            .is_some_and(|workspaces| workspaces.active.is_some());
+                        if saved_workspace {
+                            self.load_workspace(cx);
+                        }
+                    }
                 }
+                self.workspace_layout_ready = true;
+                self.last_saved_workspace_layout =
+                    Some(workspace_node_value(self.session.workspace().root()));
                 self.restore_floating_windows(&floating, cx);
                 if let Some(request) = self.pending_startup.take() {
                     self.apply_startup_action(request, cx);
@@ -1081,6 +1109,14 @@ impl WorkspaceView {
             self.open_link(target.clone(), cx);
             return;
         }
+        if let TextAreaEvent::LinkHovered { target, position } = event {
+            if let Some(target) = target {
+                self.hover_link(target, None, true, *position, cx);
+            } else {
+                self.page_preview_leave(cx);
+            }
+            return;
+        }
         if let TextAreaEvent::Changed { generation } = event {
             if *generation != self.editor_generation {
                 return;
@@ -1092,6 +1128,7 @@ impl WorkspaceView {
                 return;
             }
             let content = self.editor.read(cx).content().to_owned();
+            self.sync_page_preview_editor(&content, cx);
             let stats = painit_core::text::statistics(&content);
             let modified = self.session.set_note_content(&loaded, content.clone());
             if self.note_open_in_windows(&loaded) {
@@ -1113,14 +1150,6 @@ impl WorkspaceView {
             }
             let next_status = if modified {
                 "Unsaved changes"
-        if let TextAreaEvent::LinkHovered { target, position } = event {
-            if let Some(target) = target {
-                self.hover_link(target, None, true, *position, cx);
-            } else {
-                self.page_preview_leave(cx);
-            }
-            return;
-        }
             } else {
                 self.session.status()
             };
@@ -1132,7 +1161,6 @@ impl WorkspaceView {
             // something new to show, avoiding a full shell render per keystroke.
             self.refresh_suggestions(cx);
             let note_pane_follows_text = self.right_visible
-            self.sync_page_preview_editor(&content, cx);
                 && matches!(
                     self.note_pane,
                     NotePane::Outline | NotePane::Properties | NotePane::Footnotes
@@ -1233,6 +1261,11 @@ impl WorkspaceView {
         let colors = TextAreaColors::from_theme(&self.theme);
         self.editor
             .update(cx, |area, cx| area.set_colors(colors, cx));
+        let theme = self.theme;
+        self.page_preview_editor.update(cx, |area, cx| {
+            area.set_colors(colors, cx);
+            area.set_theme(theme, cx);
+        });
         let input_colors = single_line_input_colors(&self.theme);
         for input in [
             self.welcome_input.clone(),
@@ -1264,11 +1297,6 @@ impl WorkspaceView {
         }
         for view in self.audio_players.borrow().values() {
             view.update(cx, |view, cx| view.set_theme(theme, cx));
-        let theme = self.theme;
-        self.page_preview_editor.update(cx, |area, cx| {
-            area.set_colors(colors, cx);
-            area.set_theme(theme, cx);
-        });
         }
         for view in self.pdf_views.values() {
             view.update(cx, |view, cx| view.set_theme(theme, cx));

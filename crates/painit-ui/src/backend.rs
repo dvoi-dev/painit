@@ -24,11 +24,12 @@ use painit_core::{
 };
 use thiserror::Error;
 
-/// Per-vault configuration loaded from `<vault>/.painit/`.
+/// Per-vault configuration loaded from the vault's configuration directory.
 ///
-/// The documents follow the standard settings shapes, but painit always reads and writes
-/// them from its own metadata directory. Every typed document is sparse: a
-/// missing key means the default, and unknown keys are preserved.
+/// The documents follow the standard settings shapes and live in `.obsidian/`
+/// when the vault has one, otherwise in painit's `.painit/`. Every typed
+/// document is sparse: a missing key means the default, and unknown keys are
+/// preserved.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VaultSettings {
     /// `app.json`: Editor plus Files and links settings.
@@ -893,6 +894,26 @@ pub trait UiBackend: Send + Sync + 'static {
         _state: &VaultWindowState,
     ) -> Result<(), BackendError> {
         Ok(())
+    }
+
+    /// Writes painit's main workspace layout into the vault's `workspace.json`
+    /// in Obsidian's format.
+    ///
+    /// Returns the updated document when the vault uses `.obsidian/`, or
+    /// `None` when it uses `.painit/` and Obsidian would not read it. The
+    /// default does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the document cannot be read, rendered, or
+    /// written.
+    fn save_workspace_layout(
+        &self,
+        _root: &Path,
+        _layout: &serde_json::Value,
+        _active_note: Option<&str>,
+    ) -> Result<Option<serde_json::Value>, BackendError> {
+        Ok(None)
     }
 
     /// Saves a local-history snapshot for `path`.

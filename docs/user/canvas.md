@@ -21,7 +21,7 @@ to the 20-unit grid and to nearby cards while dragging; hold `Alt` while
 dragging to turn snapping off. A card's text can be edited in place:
 double-click a text card, or select it and press `Enter`.
 
-**Settings → Canvas** edits `.painit/canvas.json`: snap to grid and snap to
+**Settings → Canvas** edits `canvas.json`: snap to grid and snap to
 objects toggles, default mouse wheel behavior, when card names show, and what
 Ctrl+drag on the background does. Changes save immediately and apply to open
 canvas tabs.
@@ -84,7 +84,7 @@ Click **Settings** in the controls to open the canvas view settings:
 - **Read-only** – stops edits in this view without changing the file; the
   setting is per view and is not saved.
 
-The saved options live in `.painit/canvas.json` under Obsidian's keys
+The saved options live in `canvas.json` under Obsidian's keys
 (`defaultWheelBehavior`, `zoomBreakpoint`, `snapToGrid`, `snapToObjects`), and
 unknown keys in that file are kept. A canvas reads them when it opens.
 

@@ -5,7 +5,7 @@
 
 use super::*;
 use painit_core::bases::funcs::time::parse_date;
-use painit_core::settings::{DEFAULT_CONFIG_DIR, TYPES_FILE, parse_config};
+use painit_core::settings::{TYPES_FILE, parse_config};
 
 pub(crate) fn resolve_path(path: &Path, vault_root: &Path) -> PathBuf {
     if path.is_absolute() {
@@ -97,7 +97,7 @@ fn image_path(row: &Row, root: &Path) -> Option<PathBuf> {
 /// The vault's `types.json`, or no declared types when it is missing or
 /// unreadable.
 fn load_types(root: &Path) -> TypesConfig {
-    let file = Path::new(DEFAULT_CONFIG_DIR).join(TYPES_FILE);
+    let file = Path::new(crate::vault_files::config_dir_name(root)).join(TYPES_FILE);
     crate::vault_files::read_regular_text(root, &file, crate::vault_files::MAX_CONFIG_BYTES)
         .and_then(|text| parse_config(&text).ok())
         .unwrap_or_default()

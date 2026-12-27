@@ -14,7 +14,8 @@ workspace. `Esc` closes the tab.
   (when a note is centred), and the gear button that opens the graph settings
   popover.
 - The settings popover closes with its close button, `Esc`, or a click on the
-  graph canvas. Changes are still written back to `.painit/graph.json`.
+  graph canvas. Changes are still written back to `graph.json` in the vault's
+  configuration directory (`.obsidian/` or `.painit/`).
 
 ## Global and local graphs
 
@@ -27,7 +28,7 @@ workspace. `Esc` closes the tab.
   note tab as it opens other notes; **Unlink tab** detaches it.
 - **Sidebar local graph:** the right sidebar's graph tab shows a local graph of
   the active note and follows you as you open notes. Its shown state is saved
-  in `.painit/workspace.json` under the `localgraph` pane, so it comes back
+  in `workspace.json` under the `localgraph` pane, so it comes back
   when the vault reopens.
 - Clicking a note node opens that note in a tab. Hovering a node highlights its
   immediate neighbourhood, draws attention halos, and dims the rest.
@@ -35,7 +36,7 @@ workspace. `Esc` closes the tab.
   moving around it.
 - Drag empty space to pan, and use the wheel or the toolbar to zoom around the
   cursor. **Fit** or `0` frames the whole graph again.
-- The filters and sliders are written back to `.painit/graph.json`, so your
+- The filters and sliders are written back to `graph.json`, so your
   settings survive a restart. Unknown keys in that file are preserved.
 
 ## Filters
@@ -84,13 +85,13 @@ The layout is a force simulation. The sliders control it:
 - **Link distance** sets the preferred edge length.
 
 **Restore default settings** resets the sliders and filters. The settings are
-persisted in `.painit/graph.json` with Obsidian's key names (`showTags`,
+persisted in `graph.json` with Obsidian's key names (`showTags`,
 `showOrphans`, `colorGroups`, and so on), so a vault can be shared between the
 applications. `showFolders` is a painit extension; Obsidian preserves it as an
 unknown key.
 
 ## Colours
 
-`colorGroups` in `.painit/graph.json` maps a query (a tag, a path, or a
+`colorGroups` in `graph.json` maps a query (a tag, a path, or a
 search expression) to a colour. A note in a matching group is drawn in that
 colour, which makes clusters visible without changing the notes themselves.

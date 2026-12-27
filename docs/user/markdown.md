@@ -17,7 +17,7 @@ below render in Reading view and in embeds.
 A trailing `^block-id` on its own line gives a block an ID. `((block-id))`
 references a block inline, and a wikilink can point at one with `#^`.
 
-Link settings in `.painit/app.json` decide how new links are written:
+Link settings in `app.json` decide how new links are written:
 `useMarkdownLinks`, `newLinkFormat` (`shortest`, `relative`, or `absolute`),
 and `alwaysUpdateLinks` (update links when a file is renamed).
 

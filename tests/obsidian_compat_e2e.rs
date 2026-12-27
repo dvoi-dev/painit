@@ -8,6 +8,9 @@
 //! * `.painit` configuration load/save keeps known and unknown keys while
 //!   changing values (`app.json`, `hotkeys.json`, `bookmarks.json`,
 //!   `graph.json`).
+//! * an existing `.obsidian/` vault loads its settings, workspace, saved
+//!   workspaces, graph, theme, and snippets, and writes changes back there
+//!   without creating `.painit/`.
 //! * links resolve to notes and backlinks, then survive a rename with the
 //!   rewritten wikilinks.
 //! * full-text search and switcher ranking see the same notes.
@@ -51,13 +54,19 @@ const NOTES: [(&str, &str); 3] = [
     ("Notes/Gamma.md", "Gamma"),
 ];
 
-fn fixture_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/vault-obsidian-compat")
+fn fixture_dir(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(name)
 }
 
 fn temp_vault() -> TempDir {
+    temp_vault_from("vault-obsidian-compat")
+}
+
+fn temp_vault_from(name: &str) -> TempDir {
     let directory = TempDir::new().expect("temporary vault");
-    copy_tree(&fixture_dir(), directory.path());
+    copy_tree(&fixture_dir(name), directory.path());
     directory
 }
 
@@ -207,6 +216,105 @@ fn painit_settings_load_and_save_known_and_unknown_keys() {
     assert_eq!(graph_reloaded.show_tags, Some(true));
     assert_eq!(graph_reloaded.search.as_deref(), Some("needle"));
     assert!(graph_reloaded.extra.contains_key("unknownGraphKey"));
+}
+
+#[test]
+fn obsidian_vault_settings_workspace_and_graph_round_trip() {
+    let vault = temp_vault_from("vault-obsidian-config");
+    let root = vault.path();
+
+    let config = painit_platform::load_vault_config(root).expect("load obsidian config");
+    assert_eq!(config.app.live_preview, Some(true));
+    assert!(config.app.extra.contains_key("unknownFutureKey"));
+    assert_eq!(config.appearance.base_font_size, Some(16));
+    assert_eq!(config.appearance.css_theme.as_deref(), Some("minimal"));
+    assert!(config.appearance.extra.contains_key("unknownAppearanceKey"));
+    assert_eq!(
+        config
+            .hotkeys
+            .get("editor:toggle-bold")
+            .and_then(|bindings| bindings.first())
+            .map(|binding| binding.key.as_str()),
+        Some("B")
+    );
+    assert!(config.bookmarks.has_file("Notes/Alpha.md"));
+    assert!(
+        config
+            .bookmarks
+            .to_value()
+            .get("unknownBookmarkKey")
+            .is_some()
+    );
+
+    // The current workspace layout and the saved layout both convert from
+    // Obsidian's `main` tree.
+    let workspace = config.workspace.clone().expect("workspace.json");
+    assert!(workspace.extra.contains_key("main"));
+    let layout = painit_core::settings::obsidian_workspace_layout(&serde_json::Value::Object(
+        workspace.extra.clone(),
+    ))
+    .expect("workspace layout");
+    assert_eq!(layout["tabs"][0]["note"], "Notes/Alpha.md");
+    assert_eq!(layout["tabs"][1]["note"], "Notes/Beta.md");
+    assert_eq!(layout["tabs"][1]["view"], "preview");
+    let workspaces = config.workspaces.clone().expect("workspaces.json");
+    assert_eq!(workspaces.active.as_deref(), Some("research"));
+    let saved = workspaces.get("research").expect("saved workspace");
+    assert!(
+        painit_core::settings::obsidian_workspace_layout(saved).is_some(),
+        "saved Obsidian workspace converts"
+    );
+
+    // Themes and snippets come from `.obsidian/`.
+    let themes = painit_platform::list_vault_themes(root).expect("list themes");
+    assert_eq!(
+        themes
+            .iter()
+            .map(|theme| theme.id.as_str())
+            .collect::<Vec<_>>(),
+        ["minimal"]
+    );
+    assert_eq!(
+        painit_platform::list_css_snippets(root).expect("list snippets"),
+        ["wide-tables"]
+    );
+
+    // A settings change writes back to `.obsidian/` and keeps unknown keys.
+    let mut app = config.app.clone();
+    app.live_preview = Some(false);
+    painit_platform::write_app_config(root, &app).expect("write app.json");
+    let written = read(root, ".obsidian/app.json");
+    assert!(written.contains("\"livePreview\": false"));
+    assert!(written.contains("unknownFutureKey"));
+    assert!(!root.join(".painit").exists());
+
+    // Writing painit's layout updates `main` and keeps Obsidian's other keys.
+    let updated =
+        painit_platform::write_obsidian_workspace_layout(root, &layout, Some("Notes/Alpha.md"))
+            .expect("write workspace layout")
+            .expect("obsidian vault");
+    assert!(updated.get("left").is_some());
+    let written_workspace = read(root, ".obsidian/workspace.json");
+    assert!(written_workspace.contains("\"main\""));
+    assert!(written_workspace.contains("\"left\""));
+    assert!(written_workspace.contains("Notes/Alpha.md"));
+    assert!(!root.join(".painit").exists());
+
+    // Graph settings round-trip in `.obsidian/graph.json`.
+    let graph_text = read(root, ".obsidian/graph.json");
+    let mut graph = parse_graph_config(&graph_text).expect("parse graph.json");
+    assert!(graph.show_tags());
+    assert!(graph.extra.contains_key("unknownGraphKey"));
+    graph.show_tags = Some(false);
+    fs::write(
+        root.join(".obsidian/graph.json"),
+        graph.render().expect("render graph.json"),
+    )
+    .expect("save graph.json");
+    let reloaded =
+        parse_graph_config(&read(root, ".obsidian/graph.json")).expect("reparse graph.json");
+    assert_eq!(reloaded.show_tags, Some(false));
+    assert!(reloaded.extra.contains_key("unknownGraphKey"));
 }
 
 #[test]

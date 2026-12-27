@@ -44,6 +44,8 @@ pub(crate) struct MemoryBackend {
     pub(super) restarts: Mutex<usize>,
     pub(super) downloads: Mutex<BTreeMap<String, Result<DownloadedFile, String>>>,
     pub(super) window_state: Mutex<VaultWindowState>,
+    pub(super) workspace_layouts: Mutex<Vec<(serde_json::Value, Option<String>)>>,
+    pub(super) settings: Mutex<VaultSettings>,
     pub(super) watcher_disabled: AtomicBool,
     pub(super) reseeded: Arc<Mutex<Vec<NotePath>>>,
     /// A note that is written the moment the vault is watched.
@@ -114,6 +116,14 @@ impl MemoryBackend {
 
     pub(crate) fn set_window_state(&self, state: VaultWindowState) {
         *self.window_state.lock().unwrap() = state;
+    }
+
+    pub(crate) fn workspace_layouts(&self) -> Vec<(serde_json::Value, Option<String>)> {
+        self.workspace_layouts.lock().unwrap().clone()
+    }
+
+    pub(crate) fn set_settings(&self, settings: VaultSettings) {
+        *self.settings.lock().unwrap() = settings;
     }
 
     /// Configures what `install_plugin` returns in tests.
@@ -525,6 +535,36 @@ impl UiBackend for MemoryBackend {
         state: &VaultWindowState,
     ) -> Result<(), BackendError> {
         *self.window_state.lock().unwrap() = state.clone();
+        Ok(())
+    }
+
+    fn save_workspace_layout(
+        &self,
+        _root: &Path,
+        layout: &serde_json::Value,
+        active_note: Option<&str>,
+    ) -> Result<Option<serde_json::Value>, BackendError> {
+        self.workspace_layouts
+            .lock()
+            .unwrap()
+            .push((layout.clone(), active_note.map(str::to_owned)));
+        Ok(Some(painit_core::settings::update_obsidian_workspace(
+            None,
+            layout,
+            active_note,
+        )))
+    }
+
+    fn load_vault_settings(&self, _root: &Path) -> VaultSettings {
+        self.settings.lock().unwrap().clone()
+    }
+
+    fn save_vault_settings(
+        &self,
+        _root: &Path,
+        settings: &VaultSettings,
+    ) -> Result<(), BackendError> {
+        *self.settings.lock().unwrap() = settings.clone();
         Ok(())
     }
 
@@ -1231,6 +1271,7 @@ pub(crate) fn session_at(
     settings: VaultSettings,
 ) -> (Arc<MemoryBackend>, Session) {
     let backend = Arc::new(MemoryBackend::default());
+    backend.set_settings(settings.clone());
     let mut index = VaultIndex::new();
     for (raw_path, body) in notes {
         backend.set_note(raw_path, body);

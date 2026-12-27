@@ -53,6 +53,10 @@ impl WorkspaceView {
     /// Renders the per-vault appearance controls.
     pub(super) fn render_appearance_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        let config_dir = self.session.config_dir_name();
+        let themes_subtitle = format!("Installed in {config_dir}/themes/");
+        let snippets_empty = format!("No CSS snippets in {config_dir}/snippets/");
+        let snippets_subtitle = format!("Custom properties from {config_dir}/snippets/");
         let settings = self.session.vault_settings();
         let active_theme = settings
             .and_then(|settings| settings.appearance.css_theme.as_deref())
@@ -98,7 +102,7 @@ impl WorkspaceView {
                 detail.push_str(version);
             }
             if detail.is_empty() {
-                detail.push_str("CSS theme in .painit/themes/");
+                detail.push_str(&format!("CSS theme in {config_dir}/themes/"));
             }
             let display_name = entry.name.clone();
             let row_id = format!("appearance-theme-{}", entry.id);
@@ -116,7 +120,7 @@ impl WorkspaceView {
         let themes_section = self.settings_card(
             Some((
                 "Themes",
-                Some("Installed in .painit/themes/"),
+                Some(themes_subtitle.as_str()),
                 Some(
                     div()
                         .flex()
@@ -160,7 +164,7 @@ impl WorkspaceView {
                         div()
                             .text_size(px(FONT_UI_SMALLER))
                             .text_color(theme.muted)
-                            .child("No CSS snippets in .painit/snippets/"),
+                            .child(snippets_empty.clone()),
                     )
                     .into_any_element(),
             ]
@@ -205,7 +209,7 @@ impl WorkspaceView {
                                     div()
                                         .text_size(px(FONT_UI_SMALLER))
                                         .text_color(theme.muted)
-                                        .child(format!(".painit/snippets/{snippet}.css")),
+                                        .child(format!("{config_dir}/snippets/{snippet}.css")),
                                 ),
                         )
                         .child(self.render_toggle_switch(
@@ -220,11 +224,7 @@ impl WorkspaceView {
                 .collect()
         };
         let snippets_section = self.settings_card(
-            Some((
-                "CSS snippets",
-                Some("Custom properties from .painit/snippets/"),
-                None,
-            )),
+            Some(("CSS snippets", Some(snippets_subtitle.as_str()), None)),
             snippet_rows,
         );
 
@@ -355,6 +355,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
+        let config_dir = self.session.config_dir_name();
         let default_selected = active_accent.is_none();
         let mut swatches = div()
             .flex()
@@ -492,7 +493,9 @@ impl WorkspaceView {
                         div()
                             .text_size(px(FONT_UI_SMALLER))
                             .text_color(theme.muted)
-                            .child("Saved as accentColor in .painit/appearance.json"),
+                            .child(format!(
+                                "Saved as accentColor in {config_dir}/appearance.json"
+                            )),
                     ),
             )
             .child(

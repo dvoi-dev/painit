@@ -85,8 +85,8 @@ a Wasm plugin's requested capabilities are granted only when you enable it
 the plugin host; no plugin code runs.
 
 - **Themes (`kind = "theme"`):** a named palette of hexadecimal colour tokens.
-  An enabled theme plugin supplies the active colour theme when no CSS theme
-  in `.painit/themes/` is selected ([Themes and CSS
+  An enabled theme plugin supplies the active colour theme when no vault CSS
+  theme is selected ([Themes and CSS
   snippets](themes.md)).
 - **Keymaps (`kind = "keymap"`):** a JSON object with a `bindings` list of
   `command` and `keys` chords, such as `<C-s>`. Keymaps require the
@@ -95,7 +95,7 @@ the plugin host; no plugin code runs.
   command registry when the vault opens and when the plugin is enabled or
   disabled. Chords use `<C-…>` (Mod), `<S-…>`, `<A-…>` and `<M-…>`; bindings
   whose command painit does not implement are ignored, and a user override in
-  `.painit/hotkeys.json` still wins.
+  `hotkeys.json` still wins.
 - **Snippets (`kind = "snippets"`):** a TOML pack of Markdown snippet
   `trigger` and `body` entries, with an optional `description`.
 
@@ -163,7 +163,7 @@ Open Settings with `Mod+,`, or go straight to the community plugins with
 `Mod+Shift+P`, and use:
 
 - **Core plugins** – enable or disable painit's built-in plugins, written to
-  `.painit/core-plugins.json`. Disabled core plugins drop their commands from
+  `core-plugins.json`. Disabled core plugins drop their commands from
   the command palette.
 - **Community plugins** – lists every discovered plugin with its version, tier
   badge, identifier, description, requested capabilities, and any details or

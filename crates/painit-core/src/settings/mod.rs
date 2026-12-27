@@ -1,7 +1,8 @@
-//! painit's per-vault settings in the `.painit` directory and the JSON Canvas format.
+//! painit's per-vault settings and the JSON Canvas format.
 //!
-//! Settings live in `.painit/`, never in another app's hidden directory.
-//! The file formats (`app.json`, `hotkeys.json`, ...) keep the usual JSON
+//! Settings live in the vault's configuration directory: `.obsidian/` when the
+//! vault already has one, otherwise painit's own `.painit/`. The file formats
+//! (`app.json`, `hotkeys.json`, ...) keep the usual JSON
 //! shapes so values map one-to-one. Configuration files are sparse: a key appears
 //! only once its value differs from the default, so every typed field here is optional
 //! and unknown keys are kept in an `extra` map. Reading and writing stay pure:
@@ -30,6 +31,7 @@ mod canvas;
 mod command_palette;
 mod core_plugins;
 mod hotkeys;
+mod obsidian_workspace;
 mod plugins;
 mod switcher;
 mod types;
@@ -47,6 +49,10 @@ pub use canvas::{BackgroundStyle, Canvas, Edge, EndStyle, Node, NodeType, Side, 
 pub use command_palette::CommandPaletteConfig;
 pub use core_plugins::{CORE_PLUGINS, CorePlugin, CorePlugins};
 pub use hotkeys::{Hotkey, Hotkeys};
+pub use obsidian_workspace::{
+    obsidian_workspace_layout, obsidian_workspace_main, obsidian_workspace_main_layout,
+    update_obsidian_workspace,
+};
 pub use plugins::{
     DAILY_NOTE_DEFAULT_FORMAT, DailyNotesConfig, FILE_RECOVERY_DEFAULT_INTERVAL,
     FILE_RECOVERY_DEFAULT_KEEP_DAYS, FileRecoveryConfig, TEMPLATES_DEFAULT_DATE_FORMAT,
@@ -57,9 +63,22 @@ pub use switcher::SwitcherConfig;
 pub use types::{PROPERTY_TYPES, TypesConfig};
 pub use workspace::{BacklinkConfig, PaneState, WorkspaceConfig};
 
-/// Name of the per-vault settings directory. painit keeps its own settings
-/// separate from other tools' configuration directories.
+/// Name of painit's own per-vault settings directory.
 pub const DEFAULT_CONFIG_DIR: &str = ".painit";
+
+/// Name of the configuration directory Obsidian uses for a vault.
+pub const OBSIDIAN_CONFIG_DIR: &str = ".obsidian";
+
+/// Returns the configuration directory name for a vault: `.obsidian` when the
+/// vault already has one, otherwise painit's `.painit`.
+#[must_use]
+pub const fn config_dir_name(has_obsidian: bool) -> &'static str {
+    if has_obsidian {
+        OBSIDIAN_CONFIG_DIR
+    } else {
+        DEFAULT_CONFIG_DIR
+    }
+}
 
 /// File name of `app.json` inside the configuration directory.
 pub const APP_CONFIG_FILE: &str = "app.json";

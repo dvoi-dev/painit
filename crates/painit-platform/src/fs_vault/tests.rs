@@ -10,8 +10,8 @@ use super::FileDiagnosticKind;
 use super::xdg_reveal_target;
 use super::{
     FingerprintScan, FsVault, VaultLayout, copy_attachment, create_folder, default_open_command,
-    delete_folder, open_in_default_app, read_attachment_text, rename_folder, reveal_command,
-    show_in_file_manager, vault_entry_exists, write_attachment,
+    delete_folder, open_in_default_app, read_attachment_text, rename_folder, replace_vault_file,
+    reveal_command, show_in_file_manager, vault_entry_exists, write_attachment,
 };
 use crate::error::PlatformError;
 
@@ -219,6 +219,71 @@ fn layout_rejects_paths_that_escape_the_vault() {
             Err(crate::PlatformError::VaultPathEscape { .. })
         ));
     }
+}
+
+#[test]
+fn layout_uses_dot_obsidian_when_present_and_creates_only_it() {
+    let directory = TempDir::new().expect("temporary vault");
+    let root = directory.path();
+    fs::create_dir_all(root.join(".obsidian")).expect("obsidian directory");
+    let layout = VaultLayout::new(root).expect("layout");
+    assert_eq!(
+        layout.config_dir().expect("config dir"),
+        root.canonicalize().expect("canonical").join(".obsidian")
+    );
+    layout.ensure_directories().expect("ensure directories");
+    assert!(root.join(".obsidian").is_dir());
+    assert!(!root.join(".painit").exists());
+}
+
+#[test]
+fn layout_uses_dot_painit_without_dot_obsidian() {
+    let directory = TempDir::new().expect("temporary vault");
+    let root = directory.path();
+    let layout = VaultLayout::new(root).expect("layout");
+    assert_eq!(
+        layout.config_dir().expect("config dir"),
+        root.canonicalize().expect("canonical").join(".painit")
+    );
+    layout.ensure_directories().expect("ensure directories");
+    assert!(root.join(".painit/plugins").is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_dot_obsidian_is_ignored() {
+    use std::os::unix::fs::symlink;
+
+    let directory = TempDir::new().expect("temporary vault");
+    let outside = TempDir::new().expect("outside directory");
+    symlink(outside.path(), directory.path().join(".obsidian")).expect("obsidian symlink");
+    let layout = VaultLayout::new(directory.path()).expect("layout");
+    assert_eq!(
+        layout.config_dir().expect("config dir"),
+        directory
+            .path()
+            .canonicalize()
+            .expect("canonical")
+            .join(".painit")
+    );
+}
+
+#[test]
+fn replace_vault_file_allows_config_json_in_both_config_directories() {
+    let directory = TempDir::new().expect("temporary vault");
+    let root = directory.path();
+    fs::create_dir_all(root.join(".obsidian")).expect("obsidian directory");
+
+    replace_vault_file(root, ".obsidian/app.json", b"{}").expect("obsidian config");
+    assert_eq!(
+        fs::read_to_string(root.join(".obsidian/app.json")).expect("read"),
+        "{}"
+    );
+    replace_vault_file(root, ".painit/app.json", b"{}").expect("painit config");
+    assert!(root.join(".painit/app.json").is_file());
+    assert!(replace_vault_file(root, ".obsidian/note.md", b"x").is_err());
+    assert!(replace_vault_file(root, ".obsidian/plugins/app.json", b"{}").is_err());
+    assert!(replace_vault_file(root, ".obsidian/app.txt", b"x").is_err());
 }
 
 #[test]
@@ -635,7 +700,7 @@ fn vault_entry_exists_detects_empty_folders_and_rejects_escapes() {
 fn hidden_paths_are_refused_for_folder_and_attachment_writes() {
     let directory = TempDir::new().expect("temporary vault");
     let root = directory.path();
-    for hidden in [".archive", "notes/.hidden", ".obsidian/plugins"] {
+    for hidden in [".archive", "notes/.hidden"] {
         assert!(
             matches!(
                 create_folder(root, hidden),
@@ -645,6 +710,11 @@ fn hidden_paths_are_refused_for_folder_and_attachment_writes() {
         );
         assert!(!root.join(hidden).exists());
     }
+    assert!(matches!(
+        create_folder(root, ".obsidian/plugins"),
+        Err(PlatformError::VaultPathEscape { .. })
+    ));
+    assert!(!root.join(".obsidian").exists());
     assert!(matches!(
         write_attachment(root, ".assets/pic.png", b"png"),
         Err(PlatformError::InvalidVaultPath { .. })
