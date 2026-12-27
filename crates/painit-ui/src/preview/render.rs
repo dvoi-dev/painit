@@ -63,6 +63,7 @@ fn render_parsed_markdown_scaled_with(
         active_table: None,
         embedded: None,
         options: parsed.options,
+        table_scroll: true,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -105,6 +106,7 @@ pub fn render_parsed_markdown_with_hover(
         active_table: None,
         embedded: None,
         options: parsed.options,
+        table_scroll: true,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -135,6 +137,7 @@ pub(crate) fn render_parsed_markdown_embedded(
         active_table: None,
         embedded: None,
         options: parsed.options,
+        table_scroll: false,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -166,6 +169,7 @@ pub(crate) fn render_parsed_markdown_embedded_with(
         active_table: None,
         embedded: None,
         options: parsed.options,
+        table_scroll: false,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -212,6 +216,7 @@ pub(crate) fn render_parsed_markdown_embedded_table_editing(
         active_table: Some(editing),
         embedded: None,
         options: parsed.options,
+        table_scroll: false,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -278,6 +283,7 @@ pub fn render_hover_preview_with(
         active_table: None,
         embedded: None,
         options: parsed.options,
+        table_scroll: false,
     };
     hover_preview_card(
         title,
@@ -441,6 +447,10 @@ struct RenderCtx<'a> {
     /// Vault path of the embedded note being rendered.
     embedded: Option<&'a str>,
     options: ReadingOptions,
+    /// Whether wide tables scroll horizontally instead of squeezing their
+    /// columns. Live Preview tables keep the squeezed layout so the editor's
+    /// cell geometry still lines up with them.
+    table_scroll: bool,
 }
 
 impl RenderCtx<'_> {
@@ -740,6 +750,11 @@ fn render_table(
         .iter()
         .map(|&chars| px(table_basis_width(chars, ctx.body_size)))
         .collect();
+    // The table's natural width: every column at its content basis plus the
+    // table's own left and right borders. When the reading pane is narrower,
+    // the table keeps this width and scrolls horizontally instead of squeezing
+    // its columns into tall wrapped rows.
+    let natural_width: f32 = bases.iter().map(|width| f32::from(*width)).sum::<f32>() + 2.0;
     let basis_at = |index: usize| {
         bases
             .get(index)
@@ -747,6 +762,7 @@ fn render_table(
             .unwrap_or(px(TABLE_MIN_CELL_WIDTH))
     };
     let mut table = div()
+        .debug_selector(|| "preview-table".into())
         .w_full()
         .flex()
         .flex_col()
@@ -755,6 +771,9 @@ fn render_table(
         .overflow_hidden()
         .border_1()
         .border_color(theme.border);
+    if ctx.table_scroll {
+        table = table.min_w(px(natural_width));
+    }
     let header_last = header.len().saturating_sub(1);
     table = table.child(
         div()
@@ -801,7 +820,17 @@ fn render_table(
             table_cell(cell, alignment, edge, basis_at(ix), ctx)
         })));
     }
-    table.into_any_element()
+    if ctx.table_scroll {
+        div()
+            .id(ctx.ids.id("table-scroll"))
+            .debug_selector(|| "table-scroll".into())
+            .w_full()
+            .overflow_x_scroll()
+            .child(table.flex_none())
+            .into_any_element()
+    } else {
+        table.into_any_element()
+    }
 }
 
 /// Narrowest a rendered table cell may be.
@@ -946,6 +975,7 @@ fn render_html_details(
                 .child(
                     div()
                         .flex_1()
+                        .min_w(px(0.0))
                         .flex()
                         .flex_wrap()
                         .items_center()
@@ -1866,6 +1896,7 @@ fn render_list_item(item: &ListItem, ctx: &RenderCtx<'_>) -> AnyElement {
         .child(
             div()
                 .flex_1()
+                .min_w(px(0.0))
                 .flex()
                 .flex_wrap()
                 .items_center()

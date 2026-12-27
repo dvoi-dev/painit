@@ -1404,15 +1404,16 @@ impl gpui::Render for ParagraphProbe {
 
         let theme = Theme::default();
         let handler: super::LinkHandler = Rc::new(|_, _| {});
-        gpui::div()
-            .w(gpui::px(180.0))
-            .debug_selector(|| "paragraph-probe".into())
-            .child(super::render_parsed_markdown_scaled(
-                &self.parsed,
-                &theme,
-                16.0,
-                &handler,
-            ))
+        gpui::div().w(gpui::px(180.0)).flex().flex_col().child(
+            gpui::div()
+                .debug_selector(|| "paragraph-probe".into())
+                .child(super::render_parsed_markdown_scaled(
+                    &self.parsed,
+                    &theme,
+                    16.0,
+                    &handler,
+                )),
+        )
     }
 }
 
@@ -1430,5 +1431,175 @@ fn text_only_paragraphs_wrap_inside_their_width(cx: &mut gpui::TestAppContext) {
     assert!(
         bounds.size.height > gpui::px(40.0),
         "a long text-only paragraph wraps instead of overflowing: {bounds:?}"
+    );
+}
+
+struct ContentProbe {
+    parsed: super::ParsedMarkdown,
+    width: f32,
+    embedded: bool,
+}
+
+impl gpui::Render for ContentProbe {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
+
+        let theme = Theme::default();
+        let handler: super::LinkHandler = Rc::new(|_, _| {});
+        let content = if self.embedded {
+            super::render::render_parsed_markdown_embedded(
+                &self.parsed,
+                &theme,
+                16.0,
+                &handler,
+                None,
+            )
+        } else {
+            super::render_parsed_markdown_scaled(&self.parsed, &theme, 16.0, &handler)
+        };
+        gpui::div().w(gpui::px(self.width)).flex().flex_col().child(
+            gpui::div()
+                .debug_selector(|| "content-probe".into())
+                .child(content),
+        )
+    }
+}
+
+#[gpui::test]
+fn long_list_items_wrap_inside_their_width(cx: &mut gpui::TestAppContext) {
+    let source = "1. Äußere Loop automatisieren: Erst dann Orchestrierung ergänzen (z. B. \
+                  Connectors, Routines mit Cursor Cloud Agents, automatisches \
+                  Release-Fuzzing mit Fix-PRs und automatischem Merge).\n";
+    let parsed = parse_markdown(source);
+    let (_view, visual) = cx.add_window_view(|_window, _cx| ContentProbe {
+        parsed,
+        width: 300.0,
+        embedded: false,
+    });
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    let bounds = visual
+        .debug_bounds("content-probe")
+        .expect("content probe bounds");
+    assert!(
+        bounds.size.height > gpui::px(120.0),
+        "a long list item wraps instead of overflowing: {bounds:?}"
+    );
+}
+
+#[gpui::test]
+fn long_details_summaries_wrap_inside_their_width(cx: &mut gpui::TestAppContext) {
+    let source = "<details>\n<summary>one two three four five six seven eight nine ten \
+                  eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen \
+                  nineteen twenty</summary>\n\nbody\n</details>\n";
+    let parsed = parse_markdown(source);
+    let (_view, visual) = cx.add_window_view(|_window, _cx| ContentProbe {
+        parsed,
+        width: 300.0,
+        embedded: false,
+    });
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    let bounds = visual
+        .debug_bounds("content-probe")
+        .expect("content probe bounds");
+    assert!(
+        bounds.size.height > gpui::px(120.0),
+        "a long details summary wraps instead of overflowing: {bounds:?}"
+    );
+}
+
+#[gpui::test]
+fn wide_tables_scroll_instead_of_squeezing_columns(cx: &mut gpui::TestAppContext) {
+    let source = "| Rang | Konsolidiertes Problemfeld | Zentrale verifizierte Belege (2025/2026) | \
+                  Lösungsstatus (Kat. A-C) | Existierende Lösungen (Auswahl) | Ungelöste \
+                  Kernlücken (White Spaces) | Chance für Software-Lösungen |\n\
+                  | --- | --- | --- | --- | --- | --- | --- |\n\
+                  | 1 | Bürokratie, Behörden & Regulierung | 65 % Top-Risiko (DMB); 58 % \
+                  Investitionshemmnis (KfW) | C (Behörden/Recht) / B (RegTech) | ELSTER, DATEV, \
+                  Lexware, Clockodo | Kein flächendeckendes Once-Only/NOOTS | Sehr hoch |\n";
+    let parsed = parse_markdown(source);
+    let natural_width = parsed
+        .blocks()
+        .iter()
+        .find_map(|block| match block {
+            MarkdownBlock::Table { header, rows, .. } => {
+                let columns = header
+                    .len()
+                    .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+                let mut chars = vec![0_usize; columns];
+                for (index, cell) in header.iter().enumerate() {
+                    if let Some(width) = chars.get_mut(index) {
+                        *width = (*width).max(super::inlines_chars(cell));
+                    }
+                }
+                for row in rows {
+                    for (index, cell) in row.iter().enumerate() {
+                        if let Some(width) = chars.get_mut(index) {
+                            *width = (*width).max(super::inlines_chars(cell));
+                        }
+                    }
+                }
+                Some(
+                    chars
+                        .iter()
+                        .map(|&chars| super::render::table_basis_width(chars, 16.0))
+                        .sum::<f32>()
+                        + 2.0,
+                )
+            }
+            _ => None,
+        })
+        .expect("a table");
+    let (_view, visual) = cx.add_window_view(|_window, _cx| ContentProbe {
+        parsed,
+        width: 500.0,
+        embedded: false,
+    });
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    let scroll = visual
+        .debug_bounds("table-scroll")
+        .expect("table scroll bounds");
+    let table = visual.debug_bounds("preview-table").expect("table bounds");
+    assert!(
+        (f32::from(scroll.size.width) - 452.0).abs() < 1.0,
+        "the scroll container keeps the pane width: {scroll:?}"
+    );
+    assert!(
+        (f32::from(table.size.width) - natural_width).abs() < 2.0,
+        "a wide table keeps its natural width: {table:?} vs {natural_width}"
+    );
+    assert!(
+        table.size.width > scroll.size.width,
+        "the table overflows the scroll container so it can scroll: {table:?} {scroll:?}"
+    );
+}
+
+#[gpui::test]
+fn live_preview_tables_still_fit_the_editor_width(cx: &mut gpui::TestAppContext) {
+    let source = "| Rang | Konsolidiertes Problemfeld | Zentrale verifizierte Belege (2025/2026) | \
+                  Lösungsstatus (Kat. A-C) | Existierende Lösungen (Auswahl) | Ungelöste \
+                  Kernlücken (White Spaces) | Chance für Software-Lösungen |\n\
+                  | --- | --- | --- | --- | --- | --- | --- |\n\
+                  | 1 | Bürokratie, Behörden & Regulierung | 65 % Top-Risiko (DMB); 58 % \
+                  Investitionshemmnis (KfW) | C (Behörden/Recht) / B (RegTech) | ELSTER, DATEV, \
+                  Lexware, Clockodo | Kein flächendeckendes Once-Only/NOOTS | Sehr hoch |\n";
+    let parsed = parse_markdown(source);
+    let (_view, visual) = cx.add_window_view(|_window, _cx| ContentProbe {
+        parsed,
+        width: 500.0,
+        embedded: true,
+    });
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    let table = visual.debug_bounds("preview-table").expect("table bounds");
+    assert!(
+        table.size.width <= gpui::px(500.0),
+        "a live preview table squeezes to the editor width: {table:?}"
     );
 }
