@@ -199,6 +199,7 @@ pub fn launch_app_with_startup(
                     });
                     let close_view = view.clone();
                     view.update(cx, |view, cx| view.watch_window_focus(window, cx));
+                    view.update(cx, WorkspaceView::check_for_updates_on_startup);
                     window.on_window_should_close(cx, move |_window, cx| {
                         close_view.update(cx, WorkspaceView::request_close_window)
                     });

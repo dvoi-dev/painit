@@ -5,10 +5,12 @@ use std::rc::Rc;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use painit_core::NoteId;
 
+use crate::backend::AppUpdateInfo;
+
 use super::save_tests::{setup, wait_for_autosave};
 use super::{
     GitActivity, GitRepoView, NotePane, PaletteMode, SettingsTab, TogglePlugins,
-    ToggleSelectedPlugin, WorkspaceView,
+    ToggleSelectedPlugin, UpdatePrompt, WorkspaceView,
 };
 
 fn embed_source(view: &Entity<WorkspaceView>, cx: &mut TestAppContext) -> usize {
@@ -104,6 +106,31 @@ fn git_runs_in_the_background(cx: &mut TestAppContext) {
         assert_eq!(view.git_activity, GitActivity::Idle);
         assert_eq!(view.git_repo, Some(GitRepoView::NotRepository));
     });
+}
+
+#[gpui::test]
+fn the_update_prompt_renders_in_its_available_and_installed_states(cx: &mut TestAppContext) {
+    let (view, _) = setup(cx, &[("a.md", "a\n")]);
+    let shown = view.clone();
+    let window = cx.add_window(|_, _| Shown(shown));
+    let mut window = VisualTestContext::from_window(window.into(), cx);
+    view.update(&mut window, |view, cx| {
+        view.update_prompt = UpdatePrompt::Available(AppUpdateInfo {
+            current_version: "0.12.0".to_owned(),
+            latest_version: "0.13.0".to_owned(),
+            notes: String::new(),
+            available: true,
+        });
+        cx.notify();
+    });
+    window.run_until_parked();
+    view.update(&mut window, |view, cx| {
+        view.update_prompt = UpdatePrompt::Installed {
+            version: "0.13.0".to_owned(),
+        };
+        cx.notify();
+    });
+    window.run_until_parked();
 }
 
 /// Starting a plugin runs its code, so the user has to see which one it is.

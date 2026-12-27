@@ -223,11 +223,13 @@ modal popup with a sidebar of tabs, a close button, and dismissal by pressing
   configuration documents.
 - **About** – the running version, a **Check for updates** button, and, when
   GitHub Releases has a newer painit, the release notes, an **Install** button,
-  and a **Restart painit** button. Installing verifies the release archive's
-  SHA-256 checksum and replaces the running executable, or the AppImage when
-  painit runs from one; a read-only system installation reports that the file
-  could not be replaced. Nothing is checked or downloaded until you press the
-  button.
+  and a **Restart painit** button. painit checks for a newer release once when
+  it starts; when one is available, a small card in the bottom-right corner
+  asks whether to install it, with **Install** and **Not now** buttons. A
+  failed startup check stays silent, and the About tab can retry. Installing
+  verifies the release archive's SHA-256 checksum and replaces the running
+  executable, or the AppImage when painit runs from one; a read-only system
+  installation reports that the file could not be replaced.
 
 Turn on **Settings → General → Open settings in a new window** (`settingsPopoutWindow`
 in `app.json`) to open the same Settings view in its own window instead of the

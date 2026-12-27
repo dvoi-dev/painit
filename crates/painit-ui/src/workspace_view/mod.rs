@@ -408,6 +408,30 @@ enum UpdateState {
     },
 }
 
+/// The small corner prompt that asks whether to install an available update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UpdatePrompt {
+    /// No prompt is shown.
+    Hidden,
+    /// A newer release is available and the user has not answered yet.
+    Available(AppUpdateInfo),
+    /// The user chose to install; the download is running.
+    Installing {
+        /// Version being installed.
+        version: String,
+    },
+    /// The update is installed and waiting for a restart.
+    Installed {
+        /// Version now on disk.
+        version: String,
+    },
+    /// The install failed; the prompt shows the error until dismissed.
+    Failed {
+        /// Human-readable failure message.
+        message: String,
+    },
+}
+
 /// An enabled/disabled state without a boolean parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OnOff {
@@ -852,6 +876,8 @@ pub struct WorkspaceView {
     stacked_tabs: bool,
     settings_tab: SettingsTab,
     update_state: UpdateState,
+    /// The small corner prompt asking whether to install an available update.
+    update_prompt: UpdatePrompt,
     hotkey_recording: Option<hotkeys::HotkeyRecording>,
     hotkey_interceptor: Option<Subscription>,
     hotkey_escape_consumed: bool,
@@ -1442,6 +1468,7 @@ impl WorkspaceView {
             stacked_tabs: false,
             settings_tab: SettingsTab::General,
             update_state: UpdateState::Idle,
+            update_prompt: UpdatePrompt::Hidden,
             hotkey_recording: None,
             hotkey_interceptor: None,
             hotkey_escape_consumed: false,
@@ -1623,6 +1650,8 @@ impl Render for WorkspaceView {
                 .child(self.render_body(cx))
                 .child(self.render_status_bar(cx));
         }
+
+        root = root.child(self.render_update_prompt(cx));
 
         if self.loading {
             root = root.child(
