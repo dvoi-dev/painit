@@ -29,6 +29,8 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([gpui::KeyBinding::new("escape", Close, Some("Help"))]);
 }
 
+/// The project website.
+pub const WEBSITE_URL: &str = "https://painit.damavoi.me/";
 /// The project manual: painit's README, the help page for a repository-first
 /// project.
 pub const MANUAL_URL: &str = "https://github.com/dvoi-dev/painit#readme";
@@ -86,13 +88,20 @@ pub struct HelpRow {
     pub action: HelpAction,
 }
 
-/// The rows in display order: help first, the issue tracker last.
+/// The rows in display order: the website first, the issue tracker last.
 pub const ROWS: &[HelpRow] = &[
+    HelpRow {
+        title: "Website",
+        blurb: "painit's home on the web: downloads, documentation, and what is new.",
+        button: "Visit",
+        primary: true,
+        action: HelpAction::Url(WEBSITE_URL),
+    },
     HelpRow {
         title: "Manual",
         blurb: "Read the painit manual: what the app does with a vault, and what it does not yet.",
         button: "Visit",
-        primary: true,
+        primary: false,
         action: HelpAction::Url(MANUAL_URL),
     },
     HelpRow {
@@ -268,16 +277,23 @@ pub fn render_help(theme: &Theme, on_action: &HelpHandler) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{HelpAction, HelpDispatch, ISSUES_URL, MANUAL_URL, ROWS, classify_target};
+    use super::{
+        HelpAction, HelpDispatch, ISSUES_URL, MANUAL_URL, ROWS, WEBSITE_URL, classify_target,
+    };
 
     #[test]
     fn the_help_card_has_the_expected_rows_and_targets() {
-        assert_eq!(ROWS.len(), 3);
+        assert_eq!(ROWS.len(), 4);
         let Some(first) = ROWS.first() else {
             return;
         };
-        assert_eq!(first.action, HelpAction::Url(super::MANUAL_URL));
+        assert_eq!(first.action, HelpAction::Url(WEBSITE_URL));
         assert!(first.primary);
+        let Some(second) = ROWS.get(1) else {
+            return;
+        };
+        assert_eq!(second.action, HelpAction::Url(MANUAL_URL));
+        assert!(!second.primary);
         let Some(last) = ROWS.last() else {
             return;
         };
@@ -286,11 +302,12 @@ mod tests {
         let Some(third) = ROWS.get(2) else {
             return;
         };
-        assert_eq!(third.action.target(), super::ISSUES_URL);
+        assert_eq!(third.action.target(), super::SOURCE_URL);
     }
 
     #[test]
     fn help_targets_open_only_safe_urls() {
+        assert_eq!(classify_target(WEBSITE_URL), HelpDispatch::OpenUrl);
         assert_eq!(classify_target(MANUAL_URL), HelpDispatch::OpenUrl);
         assert_eq!(classify_target(ISSUES_URL), HelpDispatch::OpenUrl);
         assert_eq!(classify_target("http://example.com"), HelpDispatch::OpenUrl);
