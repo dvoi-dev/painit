@@ -224,6 +224,14 @@ fn obsidian_vault_settings_workspace_and_graph_round_trip() {
     let root = vault.path();
 
     let config = painit_platform::load_vault_config(root).expect("load obsidian config");
+    assert_loaded_settings(&config);
+    let layout = assert_loaded_layouts(&config);
+    assert_themes_come_from_dot_obsidian(root);
+    assert_writes_go_to_dot_obsidian(root, config.app, &layout);
+    assert_graph_round_trip(root);
+}
+
+fn assert_loaded_settings(config: &painit_platform::VaultConfig) {
     assert_eq!(config.app.live_preview, Some(true));
     assert!(config.app.extra.contains_key("unknownFutureKey"));
     assert_eq!(config.appearance.base_font_size, Some(16));
@@ -245,13 +253,15 @@ fn obsidian_vault_settings_workspace_and_graph_round_trip() {
             .get("unknownBookmarkKey")
             .is_some()
     );
+}
 
+fn assert_loaded_layouts(config: &painit_platform::VaultConfig) -> serde_json::Value {
     // The current workspace layout and the saved layout both convert from
     // Obsidian's `main` tree.
     let workspace = config.workspace.clone().expect("workspace.json");
     assert!(workspace.extra.contains_key("main"));
     let layout = painit_core::settings::obsidian_workspace_layout(&serde_json::Value::Object(
-        workspace.extra.clone(),
+        workspace.extra,
     ))
     .expect("workspace layout");
     assert_eq!(layout["tabs"][0]["note"], "Notes/Alpha.md");
@@ -264,7 +274,10 @@ fn obsidian_vault_settings_workspace_and_graph_round_trip() {
         painit_core::settings::obsidian_workspace_layout(saved).is_some(),
         "saved Obsidian workspace converts"
     );
+    layout
+}
 
+fn assert_themes_come_from_dot_obsidian(root: &std::path::Path) {
     // Themes and snippets come from `.obsidian/`.
     let themes = painit_platform::list_vault_themes(root).expect("list themes");
     assert_eq!(
@@ -278,9 +291,14 @@ fn obsidian_vault_settings_workspace_and_graph_round_trip() {
         painit_platform::list_css_snippets(root).expect("list snippets"),
         ["wide-tables"]
     );
+}
 
+fn assert_writes_go_to_dot_obsidian(
+    root: &std::path::Path,
+    mut app: painit_core::settings::AppConfig,
+    layout: &serde_json::Value,
+) {
     // A settings change writes back to `.obsidian/` and keeps unknown keys.
-    let mut app = config.app.clone();
     app.live_preview = Some(false);
     painit_platform::write_app_config(root, &app).expect("write app.json");
     let written = read(root, ".obsidian/app.json");
@@ -290,7 +308,7 @@ fn obsidian_vault_settings_workspace_and_graph_round_trip() {
 
     // Writing painit's layout updates `main` and keeps Obsidian's other keys.
     let updated =
-        painit_platform::write_obsidian_workspace_layout(root, &layout, Some("Notes/Alpha.md"))
+        painit_platform::write_obsidian_workspace_layout(root, layout, Some("Notes/Alpha.md"))
             .expect("write workspace layout")
             .expect("obsidian vault");
     assert!(updated.get("left").is_some());
@@ -299,7 +317,9 @@ fn obsidian_vault_settings_workspace_and_graph_round_trip() {
     assert!(written_workspace.contains("\"left\""));
     assert!(written_workspace.contains("Notes/Alpha.md"));
     assert!(!root.join(".painit").exists());
+}
 
+fn assert_graph_round_trip(root: &std::path::Path) {
     // Graph settings round-trip in `.obsidian/graph.json`.
     let graph_text = read(root, ".obsidian/graph.json");
     let mut graph = parse_graph_config(&graph_text).expect("parse graph.json");

@@ -91,8 +91,17 @@ Each dictionary is a pair of `<id>.aff` and `<id>.dic` files. The first
 directory that has a given id wins. **Settings → Editor** lists the available
 dictionaries as chips; pick one or more to write their ids to
 `spellcheckLanguages` in `app.json`. With no ids configured, painit picks the
-dictionary matching the system locale, or the first available one. **Rescan**
+dictionary matching the system locale, or the first available one; choosing
+another language keeps that one selected too. Obsidian's `en-US` spelling of an
+id matches the `en_US` files. **Rescan**
 re-reads the directories, and **Clear** removes the vault's custom words.
+
+## Page preview
+
+With the **Page preview** core plugin on, hover a link, embed, tab, file, outline
+heading, or graph node to preview its note; in the editor, hold Ctrl (Cmd on
+macOS) while moving over the link. The pencil button edits the note inside the
+popover.
 
 ## Status bar counts
 

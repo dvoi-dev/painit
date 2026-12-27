@@ -267,7 +267,7 @@ mod tests {
         write_dictionary(&first, "de_DE");
         write_dictionary(&second, "en_US");
         write_dictionary(&second, "fr_FR");
-        let found = discover_in_directories(&[first.clone(), second.clone()]);
+        let found = discover_in_directories(&[first.clone(), second]);
         let ids: Vec<&str> = found.iter().map(|d| d.info.id.as_str()).collect();
         assert_eq!(ids, ["de_DE", "en_US", "fr_FR"]);
         let english = found.iter().find(|d| d.info.id == "en_US").unwrap();
@@ -281,7 +281,7 @@ mod tests {
         let dir = temp.path().join("dicts");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("en_US.aff"), "SET UTF-8\n").unwrap();
-        assert!(discover_in_directories(&[dir]).is_empty());
+        assert_eq!(discover_in_directories(&[dir]), []);
     }
 
     #[test]

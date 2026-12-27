@@ -13,14 +13,17 @@ use super::*;
 /// The spellcheck settings the current checker was built from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SpellcheckConfig {
+    /// The vault, whose own dictionaries shadow the installed ones.
+    root: Option<std::path::PathBuf>,
     enabled: bool,
     languages: Option<Vec<String>>,
     custom: Vec<String>,
 }
 
 impl SpellcheckConfig {
-    fn from_app(app: &painit_core::settings::AppConfig) -> Self {
+    fn from_app(app: &painit_core::settings::AppConfig, root: Option<&Path>) -> Self {
         Self {
+            root: root.map(Path::to_path_buf),
             enabled: app.spellcheck_enabled(),
             languages: app.spellcheck_languages.clone(),
             custom: app.spellcheck_words().to_vec(),
@@ -75,7 +78,7 @@ impl WorkspaceView {
             .map_or_else(painit_core::settings::AppConfig::default, |settings| {
                 settings.app.clone()
             });
-        let config = SpellcheckConfig::from_app(&app);
+        let config = SpellcheckConfig::from_app(&app, self.session.vault_root());
         if !force
             && !self.spellcheck.loading
             && self.spellcheck.discovered
@@ -155,13 +158,21 @@ impl WorkspaceView {
             return;
         };
         let mut app = settings.app.clone();
-        let mut languages = app.spellcheck_languages.clone().unwrap_or_default();
+        // Without a configured list, the change applies to the default in use.
+        let mut languages = app
+            .spellcheck_languages
+            .clone()
+            .filter(|list| !list.is_empty())
+            .unwrap_or_else(|| self.spellcheck.selected.clone());
         if enabled {
-            if !languages.iter().any(|language| language == id) {
+            if !languages
+                .iter()
+                .any(|language| same_dictionary(language, id))
+            {
                 languages.push(id.to_owned());
             }
         } else {
-            languages.retain(|language| language != id);
+            languages.retain(|language| !same_dictionary(language, id));
         }
         app.spellcheck_languages = Some(languages);
         match self.session.update_app(app.clone()) {
@@ -192,9 +203,9 @@ impl WorkspaceView {
                 if let Some(checker) = &self.spellcheck.checker {
                     checker.add_word(&word);
                 }
-                self.spellcheck.applied = Some(SpellcheckConfig::from_app(&app));
-                self.editor
-                    .update(cx, |area, cx| area.invalidate_spellcheck(cx));
+                self.spellcheck.applied =
+                    Some(SpellcheckConfig::from_app(&app, self.session.vault_root()));
+                self.editor.update(cx, TextArea::invalidate_spellcheck);
                 self.apply_editor_config_to_workspace_windows(cx);
                 self.refresh_spellcheck(cx);
                 self.status = format!("Added `{word}` to the dictionary");
@@ -232,6 +243,7 @@ impl WorkspaceView {
     }
 
     /// Whether a dictionary is loaded and spellcheck is active.
+    #[cfg(test)]
     pub(super) fn spellcheck_active(&self) -> bool {
         self.spellcheck.checker.is_some()
     }
@@ -245,15 +257,13 @@ fn load_spellcheck(
 ) -> SpellcheckLoad {
     let available = backend.spellcheck_dictionaries(Some(root));
     let selected = select_languages(backend.as_ref(), &available, config.languages.as_deref());
-    let mut error = None;
-    if config
-        .languages
-        .as_ref()
-        .is_some_and(|list| !list.is_empty())
-        && selected.is_empty()
-    {
-        error = Some("The configured spellcheck dictionaries are not installed".to_owned());
-    }
+    let missing = selected.is_empty()
+        && config
+            .languages
+            .as_ref()
+            .is_some_and(|list| !list.is_empty());
+    let mut error =
+        missing.then(|| "The configured spellcheck dictionaries are not installed".to_owned());
     let checker = if config.enabled && !selected.is_empty() {
         load_checker(
             backend.as_ref(),
@@ -279,17 +289,28 @@ fn select_languages(
     available: &[DictionaryInfo],
     configured: Option<&[String]>,
 ) -> Vec<String> {
-    match configured {
+    match configured.filter(|list| !list.is_empty()) {
         Some(list) => list
             .iter()
-            .filter(|id| available.iter().any(|dictionary| &dictionary.id == *id))
-            .cloned()
+            .filter_map(|id| {
+                available
+                    .iter()
+                    .find(|dictionary| same_dictionary(&dictionary.id, id))
+            })
+            .map(|dictionary| dictionary.id.clone())
             .collect(),
         None => backend
             .default_spellcheck_language(available)
             .into_iter()
             .collect(),
     }
+}
+
+/// Whether two ids name one dictionary: Obsidian writes `en-US` where the
+/// Hunspell files are `en_US`.
+fn same_dictionary(left: &str, right: &str) -> bool {
+    left.replace('-', "_")
+        .eq_ignore_ascii_case(&right.replace('-', "_"))
 }
 
 /// Reads and parses the selected dictionaries.

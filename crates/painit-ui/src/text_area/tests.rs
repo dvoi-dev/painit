@@ -201,7 +201,10 @@ fn spellcheck_marks_prose_and_skips_inline_code(cx: &mut gpui::TestAppContext) {
         let line = editor.buffer.shaped_cache.get(0).expect("line shaped");
         let ranges = line.misspelling_ranges();
         assert_eq!(ranges.len(), 1, "{ranges:?}");
-        assert_eq!(&line.preview.text[ranges[0].clone()], "wrold");
+        assert_eq!(
+            line.preview.text.get(ranges.first().cloned().unwrap()),
+            Some("wrold")
+        );
     });
 
     visual.update(|_window, cx| {
@@ -214,7 +217,10 @@ fn spellcheck_marks_prose_and_skips_inline_code(cx: &mut gpui::TestAppContext) {
         let line = editor.buffer.shaped_cache.get(0).expect("line shaped");
         let ranges = line.misspelling_ranges();
         assert_eq!(ranges.len(), 1, "{ranges:?}");
-        assert_eq!(&line.preview.text[ranges[0].clone()], "wrold");
+        assert_eq!(
+            line.preview.text.get(ranges.first().cloned().unwrap()),
+            Some("wrold")
+        );
     });
 
     visual.update(|_window, cx| {
@@ -225,7 +231,50 @@ fn spellcheck_marks_prose_and_skips_inline_code(cx: &mut gpui::TestAppContext) {
     visual.run_until_parked();
     editor.read_with(&*visual, |editor, _| {
         let line = editor.buffer.shaped_cache.get(0).expect("line shaped");
-        assert!(line.misspelling_ranges().is_empty());
+        assert_eq!(
+            line.misspelling_ranges(),
+            Vec::<std::ops::Range<usize>>::new()
+        );
+    });
+}
+
+#[gpui::test]
+fn a_misspelling_keeps_hidden_markers_out_of_its_range(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+
+    use painit_core::spellcheck::SpellChecker;
+
+    let checker = Arc::new(SpellChecker::from_sources("SET UTF-8\n", "1\nhello\n", &[]).unwrap());
+    let source = "hello\n\nhello **wrold** hello";
+    let (editor, visual) = cx.add_window_view(|_window, cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content(source, cx);
+        editor.set_spellcheck(Some(checker.clone()), cx);
+        editor
+    });
+    visual.update(|_window, cx| editor.update(cx, |_, cx| cx.notify()));
+    visual.run_until_parked();
+    let (position, start) = editor.read_with(&*visual, |editor, _| {
+        let line = editor.buffer.shaped_cache.get(2).expect("line shaped");
+        let bounds = editor.last_bounds.expect("painted");
+        let row = editor.rows.rows.iter().find(|row| row.line == 2).unwrap();
+        // Walk the row until the pointer lands on the misspelled word.
+        let position = (0..400_u16)
+            .map(|x| {
+                gpui::point(
+                    bounds.left() + gpui::px(f32::from(x)),
+                    bounds.top() + row.top + gpui::px(4.0),
+                )
+            })
+            .find(|position| editor.misspelling_at(*position).is_some())
+            .expect("a misspelled word on the line");
+        assert_eq!(line.misspelling_ranges().len(), 1);
+        (position, editor.buffer.line_start_for(2))
+    });
+    editor.read_with(&*visual, |editor, _| {
+        let found = editor.misspelling_at(position).expect("misspelling");
+        assert!(found.range.start >= start);
+        assert_eq!(&editor.content()[found.range], "wrold");
     });
 }
 

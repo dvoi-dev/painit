@@ -178,8 +178,7 @@ impl WorkspaceView {
                 *position,
                 link_target.as_deref(),
                 *submenu,
-                misspelling.as_ref(),
-                suggestions,
+                (misspelling.as_ref(), suggestions),
                 window,
                 cx,
             );

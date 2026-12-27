@@ -3235,8 +3235,14 @@ fn spellcheck_loads_dictionaries_toggles_and_adds_custom_words(cx: &mut gpui::Te
         assert!(checker.check("wrold"));
     });
 
+    // Adding a language keeps the default one that was in use.
     view.update(cx, |view, cx| {
         view.set_spellcheck_language("de_DE", true, cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        assert_eq!(view.spellcheck.selected, ["en_US", "de_DE"]);
+        view.set_spellcheck_language("en-US", false, cx);
     });
     cx.run_until_parked();
     view.update(cx, |view, cx| {

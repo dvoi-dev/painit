@@ -231,6 +231,8 @@ impl WorkspaceView {
         self.overlay = Overlay::None;
         self.inline_rename = None;
         self.flush_window_state_now(cx);
+        // The next vault may hold a note with the same id.
+        self.close_page_preview(cx);
         self.workspace_layout_ready = false;
         self.last_saved_workspace_layout = None;
         self.cancel_autosave();

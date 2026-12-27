@@ -409,7 +409,8 @@ impl AppConfig {
 
     /// Removes every custom spellcheck word.
     pub fn clear_spellcheck_words(&mut self) {
-        self.spellcheck_dictionary = None;
+        // An empty list, not a missing key: merging keeps keys that are absent.
+        self.spellcheck_dictionary = Some(Vec::new());
     }
 
     /// The indentation string derived from `useTab` and `tabSize`.
@@ -679,7 +680,8 @@ mod tests {
             serde_json::to_value(&config).unwrap(),
             serde_json::json!({
                 "spellcheck": true,
-                "spellcheckLanguages": ["en_US", "de_DE"]
+                "spellcheckLanguages": ["en_US", "de_DE"],
+                "spellcheckDictionary": []
             })
         );
         assert!(AppConfig::default().spellcheck_enabled());

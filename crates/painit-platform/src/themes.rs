@@ -403,7 +403,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["minimal"]
         );
-        assert_eq!(themes[0].name, "Minimal");
+        assert_eq!(themes.first().expect("theme").name, "Minimal");
         assert_eq!(
             read_vault_theme_css(root, "minimal")
                 .expect("read theme")

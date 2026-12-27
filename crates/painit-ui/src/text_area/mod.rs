@@ -3219,7 +3219,7 @@ impl TextArea {
         let link_target = self
             .hit_line(event.position, EditorLine::link_at)
             .map(ToOwned::to_owned);
-        let misspelling = self.hit_line(event.position, EditorLine::misspelling_at);
+        let misspelling = self.misspelling_at(event.position);
         cx.emit(TextAreaEvent::ContextMenuRequested {
             position: event.position,
             link_target,
@@ -3247,8 +3247,10 @@ impl TextArea {
             cx.notify();
             return;
         }
+        let previewing = event.modifiers.secondary(cx);
         let target = self
             .hit_line(event.position, EditorLine::link_at)
+            .filter(|_| previewing)
             .map(ToOwned::to_owned);
         if target != self.hovered_link {
             self.hovered_link = target.clone();
@@ -3347,6 +3349,16 @@ impl TextArea {
         let row = self.rows.rows.get(row).filter(|row| row.widget.is_none())?;
         let line = self.buffer.shaped_cache.get(row.line)?;
         ask(line, line_point(line, row, position, self.chrome, bounds))
+    }
+
+    /// The misspelled word at `position`, with its range in the whole buffer.
+    fn misspelling_at(&self, position: Point<Pixels>) -> Option<Misspelling> {
+        let mut found = self.hit_line(position, EditorLine::misspelling_at)?;
+        let bounds = self.last_bounds?;
+        let row = self.rows.row_at(position.y - bounds.top())?;
+        let start = self.buffer.line_start_for(self.rows.rows.get(row)?.line);
+        found.range = found.range.start + start..found.range.end + start;
+        Some(found)
     }
 
     /// The source offset of the state character of the checkbox at `position`.

@@ -242,11 +242,11 @@ impl WorkspaceView {
         position: gpui::Point<gpui::Pixels>,
         link_target: Option<&str>,
         submenu: Option<EditorSubmenu>,
-        misspelling: Option<&Misspelling>,
-        suggestions: &[String],
+        spelling: (Option<&Misspelling>, &[String]),
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let (misspelling, suggestions) = spelling;
         let viewport = window.viewport_size();
         let link = link_action_context(link_target);
         let table = self.editor_table_context(cx);

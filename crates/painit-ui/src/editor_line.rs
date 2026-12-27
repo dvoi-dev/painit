@@ -887,7 +887,10 @@ fn line_misspellings(
             continue;
         }
         let source_start = preview.source_index(word.range.start);
-        let source_end = preview.source_index(word.range.end);
+        // Map the last character, not the position after it: that one lies
+        // past any hidden marker, such as a closing `**`.
+        let last = word.text.chars().next_back().map_or(0, char::len_utf8);
+        let source_end = preview.source_index(word.range.end - last) + last;
         out.push(LineMisspelling {
             range: word.range,
             source_range: source_start..source_end,

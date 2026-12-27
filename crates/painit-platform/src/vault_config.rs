@@ -816,15 +816,17 @@ mod tests {
         let updated = write_obsidian_workspace_layout(root, &layout, Some("Notes/Beta.md"))
             .expect("write layout")
             .expect("obsidian vault");
-        assert_eq!(updated["left"]["id"], "left");
-        assert_eq!(updated["main"]["type"], "split");
+        assert_eq!(updated.pointer("/left/id"), Some(&"left".into()));
+        assert_eq!(updated.pointer("/main/type"), Some(&"split".into()));
         assert_eq!(
-            updated["main"]["children"][0]["children"][0]["state"]["state"]["file"],
-            "Notes/Beta.md"
+            updated
+                .pointer("/main/children/0/children/0/state/state/file")
+                .and_then(serde_json::Value::as_str),
+            Some("Notes/Beta.md")
         );
         assert_eq!(
-            updated["lastOpenFiles"],
-            serde_json::json!(["Notes/Beta.md", "Notes/Alpha.md"])
+            updated.get("lastOpenFiles"),
+            Some(&serde_json::json!(["Notes/Beta.md", "Notes/Alpha.md"]))
         );
         let written: serde_json::Value = serde_json::from_str(
             &fs::read_to_string(root.join(".obsidian/workspace.json")).expect("read"),

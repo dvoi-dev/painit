@@ -198,8 +198,7 @@ impl SpellChecker {
     pub fn custom_words(&self) -> Vec<String> {
         self.custom
             .read()
-            .map(|custom| custom.iter().cloned().collect())
-            .unwrap_or_default()
+            .map_or_else(|_| Vec::new(), |custom| custom.iter().cloned().collect())
     }
 }
 
@@ -252,7 +251,7 @@ fn encoding_for_label(label: &str) -> Option<&'static Encoding> {
     let normalized = label.replace(['-', '_'], "");
     let encoding = match normalized.as_str() {
         "UTF8" => UTF_8,
-        "ISO88591" | "LATIN1" => WINDOWS_1252,
+        "ISO88591" | "LATIN1" | "ISO885912" | "CP1252" | "WINDOWS1252" => WINDOWS_1252,
         "ISO88592" => ISO_8859_2,
         "ISO88593" => ISO_8859_3,
         "ISO88594" => ISO_8859_4,
@@ -260,10 +259,9 @@ fn encoding_for_label(label: &str) -> Option<&'static Encoding> {
         "ISO88596" => ISO_8859_6,
         "ISO88597" => ISO_8859_7,
         "ISO88598" => ISO_8859_8,
-        "ISO88599" => WINDOWS_1254,
+        "ISO88599" | "CP1254" | "WINDOWS1254" => WINDOWS_1254,
         "ISO885910" => ISO_8859_10,
         "ISO885911" => WINDOWS_874,
-        "ISO885912" => WINDOWS_1252,
         "ISO885913" => ISO_8859_13,
         "ISO885914" => ISO_8859_14,
         "ISO885915" => ISO_8859_15,
@@ -272,17 +270,14 @@ fn encoding_for_label(label: &str) -> Option<&'static Encoding> {
         "KOI8U" => KOI8_U,
         "CP1250" | "WINDOWS1250" => WINDOWS_1250,
         "CP1251" | "WINDOWS1251" => WINDOWS_1251,
-        "CP1252" | "WINDOWS1252" => WINDOWS_1252,
         "CP1253" | "WINDOWS1253" => WINDOWS_1253,
-        "CP1254" | "WINDOWS1254" => WINDOWS_1254,
         "CP1255" | "WINDOWS1255" => WINDOWS_1255,
         "CP1256" | "WINDOWS1256" => WINDOWS_1256,
         "CP1257" | "WINDOWS1257" => WINDOWS_1257,
         "CP1258" | "WINDOWS1258" => WINDOWS_1258,
         "SHIFTJIS" | "SJIS" => SHIFT_JIS,
         "EUCJP" => EUC_JP,
-        "GBK" | "GB2312" => GB18030,
-        "GB18030" => GB18030,
+        "GBK" | "GB2312" | "GB18030" => GB18030,
         "BIG5" => BIG5,
         "EUCKR" => EUC_KR,
         _ => return None,
@@ -293,10 +288,8 @@ fn encoding_for_label(label: &str) -> Option<&'static Encoding> {
 /// Decodes UTF-8, falling back to Windows-1252 for legacy dictionaries.
 fn decode_utf8_or_latin1(bytes: &[u8]) -> String {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_owned(),
-        Err(_) => WINDOWS_1252.decode(bytes).0.into_owned(),
-    }
+    std::str::from_utf8(bytes)
+        .map_or_else(|_| WINDOWS_1252.decode(bytes).0.into_owned(), str::to_owned)
 }
 
 /// Returns the words of `text` that are worth spell checking.
@@ -378,7 +371,7 @@ fn looks_like_url_word(text: &str, range: Range<usize>) -> bool {
         || (token.contains('@') && token.contains('.'))
 }
 
-fn is_url_character(character: char) -> bool {
+const fn is_url_character(character: char) -> bool {
     character.is_ascii_alphanumeric()
         || matches!(
             character,
@@ -432,130 +425,93 @@ fn overlaps_any(range: &Range<usize>, ranges: &[Range<usize>]) -> bool {
 /// hides most of these markers and uses the preview styles instead.
 #[must_use]
 pub fn markdown_skip_ranges(text: &str) -> Vec<Range<usize>> {
-    let bytes = text.as_bytes();
     let mut ranges = Vec::new();
     let mut index = 0;
-    while index < bytes.len() {
-        let rest = text.get(index..).unwrap_or_default();
-        let Some(character) = rest.chars().next() else {
-            break;
-        };
-        let next = index + character.len_utf8();
-        match character {
-            '`' => {
-                let run = rest
-                    .chars()
-                    .take_while(|character| *character == '`')
-                    .count();
-                let marker = "`".repeat(run);
-                if let Some(close) = rest.get(run..).and_then(|body| body.find(&marker)) {
-                    let end = index + run + close + run;
-                    ranges.push(index..end);
-                    index = end;
-                } else {
-                    index = next;
-                }
-            }
-            '$' => {
-                let double = rest.starts_with("$$");
-                let marker = if double { "$$" } else { "$" };
-                let body_start = index + marker.len();
-                if let Some(body) = text.get(body_start..)
-                    && let Some(close) = find_math_close(body, marker)
-                {
-                    let end = body_start + close + marker.len();
-                    ranges.push(index..end);
-                    index = end;
-                } else {
-                    index = next;
-                }
-            }
-            '<' => {
-                if let Some(close) = rest.find('>') {
-                    let inner = rest.get(1..close).unwrap_or_default();
-                    let looks_like_tag = inner
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!'));
-                    if looks_like_tag && !inner.contains('\n') {
-                        let end = index + close + 1;
-                        ranges.push(index..end);
-                        index = end;
-                        continue;
-                    }
-                }
-                index = next;
-            }
-            '[' => {
-                if rest.starts_with("[[")
-                    && let Some(close) = rest.get(2..).and_then(|body| body.find("]]"))
-                {
-                    let end = index + 2 + close + 2;
-                    ranges.push(index..end);
-                    index = end;
-                    continue;
-                }
-                index = next;
-            }
-            ']' => {
-                if rest.starts_with("](")
-                    && let Some(close) = find_paren_close(rest.get(2..).unwrap_or_default())
-                {
-                    let end = index + 2 + close + 1;
-                    ranges.push(index..end);
-                    index = end;
-                    continue;
-                }
-                index = next;
-            }
-            '%' => {
-                if rest.starts_with("%%")
-                    && let Some(close) = rest.get(2..).and_then(|body| body.find("%%"))
-                {
-                    let end = index + 2 + close + 2;
-                    ranges.push(index..end);
-                    index = end;
-                    continue;
-                }
-                index = next;
-            }
-            '#' => {
-                let preceded_by_boundary = text
-                    .get(..index)
-                    .and_then(|prefix| prefix.chars().next_back())
-                    .is_none_or(|previous| {
-                        previous.is_whitespace() || previous.is_ascii_punctuation()
-                    });
-                let tag_len: usize = rest
-                    .chars()
-                    .skip(1)
-                    .take_while(|character| {
-                        character.is_alphanumeric() || matches!(character, '_' | '-' | '/')
-                    })
-                    .map(char::len_utf8)
-                    .sum();
-                if preceded_by_boundary && tag_len > 0 {
-                    let end = index + 1 + tag_len;
-                    ranges.push(index..end);
-                    index = end;
-                    continue;
-                }
-                index = next;
-            }
-            'h' if rest.starts_with("http://") || rest.starts_with("https://") => {
-                let end = url_end(text, index);
-                ranges.push(index..end);
-                index = end;
-            }
-            'w' if rest.starts_with("www.") => {
-                let end = url_end(text, index);
-                ranges.push(index..end);
-                index = end;
-            }
-            _ => index = next,
+    while let Some(character) = text.get(index..).and_then(|rest| rest.chars().next()) {
+        if let Some(end) = syntax_end(text, index, character) {
+            ranges.push(index..end);
+            index = end;
+        } else {
+            index += character.len_utf8();
         }
     }
     ranges
+}
+
+/// The end of the syntax that starts with `character` at `index`, if any.
+fn syntax_end(text: &str, index: usize, character: char) -> Option<usize> {
+    let rest = text.get(index..)?;
+    let length = match character {
+        '`' => code_span_length(rest),
+        '$' => math_length(rest),
+        '<' => tag_length(rest),
+        '[' => delimited_length(rest, "[[", "]]"),
+        ']' => link_target_length(rest),
+        '%' => delimited_length(rest, "%%", "%%"),
+        '#' => hashtag_length(text.get(..index)?, rest),
+        'h' if rest.starts_with("http://") || rest.starts_with("https://") => {
+            Some(url_end(text, index) - index)
+        }
+        'w' if rest.starts_with("www.") => Some(url_end(text, index) - index),
+        _ => None,
+    };
+    length.map(|length| index + length)
+}
+
+/// The length of the inline code span opening `rest`.
+fn code_span_length(rest: &str) -> Option<usize> {
+    let run = rest
+        .chars()
+        .take_while(|character| *character == '`')
+        .count();
+    let marker = "`".repeat(run);
+    let close = rest.get(run..)?.find(&marker)?;
+    Some(run + close + run)
+}
+
+/// The length of the math span opening `rest`.
+fn math_length(rest: &str) -> Option<usize> {
+    let marker = if rest.starts_with("$$") { "$$" } else { "$" };
+    let close = find_math_close(rest.get(marker.len()..)?, marker)?;
+    Some(marker.len() + close + marker.len())
+}
+
+/// The length of the HTML tag or comment opening `rest`.
+fn tag_length(rest: &str) -> Option<usize> {
+    let close = rest.find('>')?;
+    let inner = rest.get(1..close)?;
+    let looks_like_tag = inner
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!'));
+    (looks_like_tag && !inner.contains('\n')).then_some(close + 1)
+}
+
+/// The length of a span from `open` to the next `close`.
+fn delimited_length(rest: &str, open: &str, close: &str) -> Option<usize> {
+    let body = rest.strip_prefix(open)?;
+    Some(open.len() + body.find(close)? + close.len())
+}
+
+/// The length of the `](target)` half of a Markdown link.
+fn link_target_length(rest: &str) -> Option<usize> {
+    let close = find_paren_close(rest.strip_prefix("](")?)?;
+    Some(2 + close + 1)
+}
+
+/// The length of the `#tag` opening `rest`, which follows `before`.
+fn hashtag_length(before: &str, rest: &str) -> Option<usize> {
+    let at_boundary = before
+        .chars()
+        .next_back()
+        .is_none_or(|previous| previous.is_whitespace() || previous.is_ascii_punctuation());
+    let tag: usize = rest
+        .chars()
+        .skip(1)
+        .take_while(|character| character.is_alphanumeric() || matches!(character, '_' | '-' | '/'))
+        .map(char::len_utf8)
+        .sum();
+    (at_boundary && tag > 0).then_some(1 + tag)
 }
 
 /// Finds the closing `$` or `$$` of inline math, rejecting currency.
@@ -615,10 +571,10 @@ pub fn dictionary_name(id: &str) -> String {
     let Some(language_name) = language_name(language) else {
         return id.to_owned();
     };
-    match region.and_then(region_name) {
-        Some(region_name) => format!("{language_name} ({region_name})"),
-        None => language_name.to_owned(),
-    }
+    region.and_then(region_name).map_or_else(
+        || language_name.to_owned(),
+        |region_name| format!("{language_name} ({region_name})"),
+    )
 }
 
 fn language_name(code: &str) -> Option<&'static str> {
@@ -831,8 +787,9 @@ mod tests {
         let text = "hello wrods world";
         let found = misspellings(text, &checker, &[]);
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].word, "wrods");
-        assert_eq!(&text[found[0].range.clone()], "wrods");
+        let first = found.first().expect("one misspelling");
+        assert_eq!(first.word, "wrods");
+        assert_eq!(text.get(first.range.clone()), Some("wrods"));
     }
 
     #[test]

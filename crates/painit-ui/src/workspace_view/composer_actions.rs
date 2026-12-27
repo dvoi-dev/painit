@@ -308,6 +308,17 @@ impl WorkspaceView {
         if self.block_for_overlay(cx) {
             return;
         }
+        // A popover being edited holds the focus: clicking outside closes it.
+        if self
+            .page_preview
+            .as_ref()
+            .is_some_and(|preview| preview.editing)
+        {
+            self.page_preview_editor
+                .update(cx, |editor, cx| command.apply(editor, cx));
+            cx.notify();
+            return;
+        }
         let Some(note) = self.session.active_note().cloned() else {
             self.status = "Open a note first".to_owned();
             cx.notify();

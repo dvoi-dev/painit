@@ -42,10 +42,15 @@ pub fn obsidian_workspace_main_layout(main: &Value, active: Option<&str>) -> Opt
 /// its main area.
 #[must_use]
 pub fn obsidian_workspace_main(painit_root: &Value, active_note: Option<&str>) -> Value {
+    obsidian_main(painit_root, active_note).0
+}
+
+/// Builds the `main` split and returns it with the focused leaf's id.
+fn obsidian_main(painit_root: &Value, active_note: Option<&str>) -> (Value, Option<String>) {
     let mut ids = ObsidianIds::default();
     let mut active_leaf = None;
     let node = painit_node_to_obsidian(painit_root, active_note, &mut ids, &mut active_leaf);
-    match node.get("type").and_then(Value::as_str) {
+    let main = match node.get("type").and_then(Value::as_str) {
         Some("split") => node,
         _ => json!({
             "id": ids.next(),
@@ -53,7 +58,8 @@ pub fn obsidian_workspace_main(painit_root: &Value, active_note: Option<&str>) -
             "children": [node],
             "direction": "vertical",
         }),
-    }
+    };
+    (main, active_leaf)
 }
 
 /// Updates an Obsidian `workspace.json` document with painit's main workspace
@@ -72,18 +78,7 @@ pub fn update_obsidian_workspace(
         Some(Value::Object(object)) => Value::Object(object.clone()),
         _ => Value::Object(Map::new()),
     };
-    let mut ids = ObsidianIds::default();
-    let mut active_leaf = None;
-    let node = painit_node_to_obsidian(painit_root, active_note, &mut ids, &mut active_leaf);
-    let main = match node.get("type").and_then(Value::as_str) {
-        Some("split") => node,
-        _ => json!({
-            "id": ids.next(),
-            "type": "split",
-            "children": [node],
-            "direction": "vertical",
-        }),
-    };
+    let (main, active_leaf) = obsidian_main(painit_root, active_note);
     let Some(object) = updated.as_object_mut() else {
         return updated;
     };
@@ -138,18 +133,21 @@ fn convert_obsidian_node(node: &Value, active: Option<&str>) -> Option<Value> {
         }
         "tabs" => {
             let children = node.get("children")?.as_array()?;
-            convert_obsidian_tabs(children, active)
+            let current = node.get("currentTab").and_then(Value::as_u64);
+            let current = current.and_then(|index| usize::try_from(index).ok());
+            convert_obsidian_tabs(children, active, current.unwrap_or(0))
         }
-        "leaf" => convert_obsidian_tabs(std::slice::from_ref(node), active),
+        "leaf" => convert_obsidian_tabs(std::slice::from_ref(node), active, 0),
         _ => None,
     }
 }
 
 /// Converts the leaves of one Obsidian `tabs` node into a painit leaf.
-fn convert_obsidian_tabs(leaves: &[Value], active: Option<&str>) -> Option<Value> {
+fn convert_obsidian_tabs(leaves: &[Value], active: Option<&str>, current: usize) -> Option<Value> {
     let mut tabs = Vec::new();
     let mut active_index = None;
-    for leaf in leaves {
+    let mut current_index = None;
+    for (position, leaf) in leaves.iter().enumerate() {
         let Some(tab) = convert_obsidian_leaf(leaf) else {
             continue;
         };
@@ -162,6 +160,9 @@ fn convert_obsidian_tabs(leaves: &[Value], active: Option<&str>) -> Option<Value
         if is_active {
             active_index = Some(tabs.len());
         }
+        if position == current {
+            current_index = Some(tabs.len());
+        }
         tabs.push(tab);
     }
     if tabs.is_empty() {
@@ -169,7 +170,7 @@ fn convert_obsidian_tabs(leaves: &[Value], active: Option<&str>) -> Option<Value
     }
     Some(json!({
         "type": "leaf",
-        "active": active_index.unwrap_or(0),
+        "active": active_index.or(current_index).unwrap_or(0),
         "tabs": tabs,
     }))
 }
@@ -284,6 +285,7 @@ fn painit_leaf_to_obsidian(
             })
         });
     let mut leaves = Vec::new();
+    let mut current = 0;
     for (index, tab) in tabs.iter().enumerate() {
         let Some(note_id) = tab.get("note").and_then(Value::as_str) else {
             continue;
@@ -296,7 +298,11 @@ fn painit_leaf_to_obsidian(
         let is_active = active == Some(index);
         let id = ids.next();
         if is_active {
-            *active_leaf = Some(id.clone());
+            current = leaves.len();
+            // Every group has a visible tab; the focused note's one wins.
+            if active_leaf.is_none() || active_note == Some(note_id) {
+                *active_leaf = Some(id.clone());
+            }
         }
         let (kind, inner, icon) = obsidian_leaf_state(note_id, view);
         leaves.push(json!({
@@ -328,6 +334,7 @@ fn painit_leaf_to_obsidian(
         "id": ids.next(),
         "type": "tabs",
         "children": leaves,
+        "currentTab": current,
     })
 }
 
@@ -351,7 +358,8 @@ fn obsidian_leaf_state(note: &str, view: &str) -> (&'static str, Value, &'static
         json!({
             "file": note,
             "mode": if preview { "preview" } else { "source" },
-            "source": !preview,
+            // `true` is Obsidian's raw source mode; painit edits in Live Preview.
+            "source": false,
         }),
         "lucide-file",
     )
@@ -567,7 +575,7 @@ mod tests {
             left["children"][0]["state"]["state"]["file"],
             "Notes/Alpha.md"
         );
-        assert_eq!(left["children"][0]["state"]["state"]["source"], true);
+        assert_eq!(left["children"][0]["state"]["state"]["source"], false);
         assert_eq!(left["children"][1]["state"]["state"]["mode"], "preview");
         assert_eq!(left["children"][1]["state"]["active"], true);
         let right = &main["children"][1];
@@ -626,6 +634,31 @@ mod tests {
             obsidian_workspace_main_layout(&saved["main"], None).expect("main"),
             layout
         );
+    }
+
+    #[test]
+    fn each_tab_group_keeps_its_visible_tab_and_the_focused_one_is_active() {
+        let leaf = |notes: [&str; 2]| {
+            json!({
+                "type": "leaf",
+                "active": 1,
+                "tabs": [{"note": notes[0]}, {"note": notes[1]}]
+            })
+        };
+        let painit = json!({
+            "type": "split",
+            "axis": "horizontal",
+            "first": leaf(["a.md", "b.md"]),
+            "second": leaf(["c.md", "d.md"])
+        });
+        let written = update_obsidian_workspace(None, &painit, Some("b.md"));
+        let groups = &written["main"]["children"];
+        assert_eq!(groups[0]["currentTab"], 1);
+        assert_eq!(groups[1]["currentTab"], 1);
+        assert_eq!(written["active"], groups[0]["children"][1]["id"]);
+        let read = obsidian_workspace_layout(&written).expect("layout");
+        assert_eq!(read["first"]["active"], 1);
+        assert_eq!(read["second"]["active"], 1);
     }
 
     #[test]

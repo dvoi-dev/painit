@@ -128,6 +128,9 @@ impl WorkspaceView {
         position: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
+        if !self.session.core_plugin_enabled("page-preview") {
+            return;
+        }
         if self
             .page_preview
             .as_ref()
@@ -277,6 +280,16 @@ impl WorkspaceView {
             }
             return;
         };
+        // A reload from disk must reach the popover editor too, or the next
+        // keystroke there writes the old text back over it.
+        if self
+            .page_preview
+            .as_ref()
+            .is_some_and(|preview| preview.editing)
+            && self.page_preview_editor.read(cx).content() != content
+        {
+            self.load_page_preview_editor(content.clone(), cx);
+        }
         let parsed = self.parse_page_preview(&content, &note);
         let parsed = match &subpath {
             Some(subpath) => parsed.section(subpath).unwrap_or(parsed),
@@ -321,19 +334,14 @@ impl WorkspaceView {
             self.refresh_page_preview(cx);
         } else {
             self.session.ensure_draft(&note);
-            let content = self
-                .session
-                .note_content(&note)
-                .unwrap_or_default()
-                .to_owned();
-            self.page_preview_editor_generation =
-                self.page_preview_editor_generation.wrapping_add(1);
-            let generation = self.page_preview_editor_generation;
+            // Without a draft, typed text would have nowhere to go.
+            let Some(content) = self.session.note_content(&note).map(ToOwned::to_owned) else {
+                return;
+            };
             let colors = TextAreaColors::from_theme(&self.theme);
-            self.page_preview_editor.update(cx, |editor, cx| {
-                editor.set_colors(colors, cx);
-                editor.load_content_with_generation(content, generation, cx);
-            });
+            self.page_preview_editor
+                .update(cx, |editor, cx| editor.set_colors(colors, cx));
+            self.load_page_preview_editor(content, cx);
             if let Some(preview) = self.page_preview.as_mut() {
                 preview.editing = true;
             }
@@ -398,6 +406,10 @@ impl WorkspaceView {
         if self.page_preview_editor.read(cx).content() == content {
             return;
         }
+        self.load_page_preview_editor(content.to_owned(), cx);
+    }
+
+    fn load_page_preview_editor(&mut self, content: String, cx: &mut Context<Self>) {
         self.page_preview_editor_generation = self.page_preview_editor_generation.wrapping_add(1);
         let generation = self.page_preview_editor_generation;
         self.page_preview_editor.update(cx, |editor, cx| {
@@ -704,5 +716,56 @@ mod tests {
             assert!(!preview.editing);
         });
         assert!(preview_text(&view, cx).contains("new"));
+    }
+
+    #[gpui::test]
+    fn a_disabled_page_preview_plugin_opens_nothing(cx: &mut TestAppContext) {
+        let (view, _) = setup(cx, &[("a.md", "[[b]]\n"), ("b.md", "body\n")]);
+        view.update(cx, |view, cx| {
+            view.set_core_plugin("page-preview", OnOff::Off, cx);
+        });
+        hover_link(&view, cx, "b");
+        advance(cx, 400);
+        assert!(view.read_with(cx, |view, _| view.page_preview.is_none()));
+    }
+
+    #[gpui::test]
+    fn a_change_from_outside_reaches_the_popover_editor(cx: &mut TestAppContext) {
+        let (view, _) = setup(cx, &[("a.md", "[[b]]\n"), ("b.md", "old\n")]);
+        hover_link(&view, cx, "b");
+        advance(cx, 400);
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| view.toggle_page_preview_edit(window, cx));
+        });
+        view.update(cx, |view, cx| {
+            view.session
+                .set_note_content(&NoteId::new("b.md").unwrap(), "outside\n".to_owned());
+            view.refresh_page_preview(cx);
+            assert_eq!(view.page_preview_editor.read(cx).content(), "outside\n");
+        });
+    }
+
+    #[gpui::test]
+    fn formatting_while_editing_the_popover_leaves_the_open_note_alone(cx: &mut TestAppContext) {
+        let (view, _) = setup(cx, &[("a.md", "[[b]]\n"), ("b.md", "word\n")]);
+        hover_link(&view, cx, "b");
+        advance(cx, 400);
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| view.toggle_page_preview_edit(window, cx));
+        });
+        view.update(cx, |view, cx| {
+            view.page_preview_editor
+                .update(cx, |editor, cx| editor.set_selection(0, 4, cx));
+            let command = super::super::editor_command_for("editor:toggle-bold").unwrap();
+            view.execute_editor_command(command, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            let note = NoteId::new("b.md").unwrap();
+            assert_eq!(view.session.note_content(&note), Some("**word**\n"));
+            assert_eq!(view.editor.read(cx).content(), "[[b]]\n");
+        });
     }
 }

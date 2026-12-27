@@ -415,13 +415,6 @@ impl WorkspaceView {
 
     fn render_spellcheck_languages_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let app = self
-            .session
-            .vault_settings()
-            .map_or_else(painit_core::settings::AppConfig::default, |settings| {
-                settings.app.clone()
-            });
-        let selected = app.spellcheck_languages();
         let mut chips = div()
             .flex()
             .flex_row()
@@ -429,7 +422,7 @@ impl WorkspaceView {
             .items_center()
             .gap(px(4.0));
         for dictionary in &self.spellcheck.available {
-            let active = selected.iter().any(|id| id == &dictionary.id);
+            let active = self.spellcheck.selected.contains(&dictionary.id);
             let id = dictionary.id.clone();
             chips = chips.child(
                 div()

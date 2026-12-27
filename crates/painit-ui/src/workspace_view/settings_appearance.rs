@@ -102,7 +102,7 @@ impl WorkspaceView {
                 detail.push_str(version);
             }
             if detail.is_empty() {
-                detail.push_str(&format!("CSS theme in {config_dir}/themes/"));
+                detail = format!("CSS theme in {config_dir}/themes/");
             }
             let display_name = entry.name.clone();
             let row_id = format!("appearance-theme-{}", entry.id);
