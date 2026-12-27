@@ -28,9 +28,9 @@ pub const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/dvoi-dev/pain
 pub const RESTART_PARENT_ENV: &str = "PAINIT_RESTART_PID";
 
 /// Largest release archive accepted from the download.
-const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 /// Largest single file allowed inside the release archive.
-const MAX_BINARY_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
 /// Largest API or checksum response accepted.
 const MAX_TEXT_BYTES: u64 = 1024 * 1024;
 
@@ -59,7 +59,7 @@ pub enum UpdateError {
         message: String,
     },
     /// The server answered with more data than painit accepts.
-    #[error("the release server sent more than {limit} bytes")]
+    #[error("the release server sent more than {} MiB", limit / (1024 * 1024))]
     ResponseTooLarge {
         /// Byte limit that was exceeded.
         limit: u64,
@@ -578,6 +578,17 @@ mod tests {
   ]
 }}"#
         )
+    }
+
+    #[test]
+    fn the_size_limit_error_names_the_limit_in_mib() {
+        let error = UpdateError::ResponseTooLarge {
+            limit: 256 * 1024 * 1024,
+        };
+        assert_eq!(
+            error.to_string(),
+            "the release server sent more than 256 MiB"
+        );
     }
 
     #[test]
