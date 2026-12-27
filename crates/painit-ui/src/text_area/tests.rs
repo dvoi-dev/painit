@@ -1767,3 +1767,68 @@ fn typing_in_a_large_code_block_waits_for_no_highlighting(cx: &mut gpui::TestApp
     }
     assert_ne!(kinds(visual, middle + 100), colored);
 }
+
+#[gpui::test]
+fn clicking_a_scrolled_table_cell_lands_in_that_cell(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent};
+
+    let source = "| Rang | Konsolidiertes Problemfeld | Zentrale verifizierte Belege (2025/2026) | Lösungsstatus (Kat. A-C) | Existierende Lösungen (Auswahl) | Ungelöste Kernlücken (White Spaces) | Chance für Software-Lösungen |\n| --- | --- | --- | --- | --- | --- | --- |\n| 1 | Bürokratie, Behörden & Regulierung | 65 % Top-Risiko (DMB); 58 % Investitionshemmnis (KfW) | C (Behörden/Recht) / B (RegTech) | ELSTER, DATEV, Lexware, Clockodo | Kein flächendeckendes Once-Only/NOOTS | Sehr hoch |";
+    let (editor, visual) = cx.add_window_view(|_window, cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content(source, cx);
+        editor
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            let bounds = editor.last_bounds.expect("the editor was laid out");
+            let width = super::element::content_width(bounds, editor.chrome);
+            let row = editor
+                .rows
+                .rows
+                .iter()
+                .find(|row| row.widget.is_some())
+                .copied()
+                .expect("the table row was laid out");
+            let widget_index = row.widget.expect("the table is a widget");
+            let widget = editor.widgets.get(widget_index).expect("the table widget");
+            let geometry = widget
+                .table_geometry(width, f32::from(editor.font_size), window)
+                .expect("the table has geometry");
+            let handle = editor
+                .layout
+                .table_scroll(widget_index)
+                .expect("the table has a scroll handle");
+            handle.set_offset(gpui::point(gpui::px(-200.0), gpui::px(0.0)));
+            let column = geometry
+                .columns
+                .get(1)
+                .expect("the table has a second column");
+            let body = geometry.rows.get(1).expect("the table has a body row");
+            let left = if editor.chrome.line_numbers && !editor.chrome.right_to_left {
+                bounds.left() + gpui::px(crate::editor_preview::GUTTER_WIDTH)
+            } else {
+                bounds.left()
+            };
+            let scroll_x = handle.offset().x;
+            let click = MouseDownEvent {
+                button: MouseButton::Left,
+                position: gpui::point(
+                    left + gpui::px(column.x + column.width / 2.0) + scroll_x,
+                    bounds.top() + row.top + gpui::px(body.top + body.height / 2.0),
+                ),
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            editor.on_mouse_down(&click, window, cx);
+            let at = painit_core::text::table::table_at(editor.content(), editor.cursor_offset())
+                .expect("the caret stays in the table");
+            assert_eq!(
+                (at.row, at.col),
+                (1, 1),
+                "a click on a scrolled table lands in the cell under the pointer"
+            );
+        });
+    });
+}

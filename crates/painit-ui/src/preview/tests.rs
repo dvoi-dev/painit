@@ -1438,6 +1438,7 @@ struct ContentProbe {
     parsed: super::ParsedMarkdown,
     width: f32,
     embedded: bool,
+    scroll: gpui::ScrollHandle,
 }
 
 impl gpui::Render for ContentProbe {
@@ -1457,6 +1458,7 @@ impl gpui::Render for ContentProbe {
                 16.0,
                 &handler,
                 None,
+                Some(&self.scroll),
             )
         } else {
             super::render_parsed_markdown_scaled(&self.parsed, &theme, 16.0, &handler)
@@ -1479,6 +1481,7 @@ fn long_list_items_wrap_inside_their_width(cx: &mut gpui::TestAppContext) {
         parsed,
         width: 300.0,
         embedded: false,
+        scroll: gpui::ScrollHandle::new(),
     });
     visual.update(|window, _| window.refresh());
     visual.run_until_parked();
@@ -1501,6 +1504,7 @@ fn long_details_summaries_wrap_inside_their_width(cx: &mut gpui::TestAppContext)
         parsed,
         width: 300.0,
         embedded: false,
+        scroll: gpui::ScrollHandle::new(),
     });
     visual.update(|window, _| window.refresh());
     visual.run_until_parked();
@@ -1559,6 +1563,7 @@ fn wide_tables_scroll_instead_of_squeezing_columns(cx: &mut gpui::TestAppContext
         parsed,
         width: 500.0,
         embedded: false,
+        scroll: gpui::ScrollHandle::new(),
     });
     visual.update(|window, _| window.refresh());
     visual.run_until_parked();
@@ -1581,7 +1586,7 @@ fn wide_tables_scroll_instead_of_squeezing_columns(cx: &mut gpui::TestAppContext
 }
 
 #[gpui::test]
-fn live_preview_tables_still_fit_the_editor_width(cx: &mut gpui::TestAppContext) {
+fn live_preview_tables_scroll_instead_of_squeezing(cx: &mut gpui::TestAppContext) {
     let source = "| Rang | Konsolidiertes Problemfeld | Zentrale verifizierte Belege (2025/2026) | \
                   Lösungsstatus (Kat. A-C) | Existierende Lösungen (Auswahl) | Ungelöste \
                   Kernlücken (White Spaces) | Chance für Software-Lösungen |\n\
@@ -1594,12 +1599,167 @@ fn live_preview_tables_still_fit_the_editor_width(cx: &mut gpui::TestAppContext)
         parsed,
         width: 500.0,
         embedded: true,
+        scroll: gpui::ScrollHandle::new(),
     });
     visual.update(|window, _| window.refresh());
     visual.run_until_parked();
+    let scroll = visual
+        .debug_bounds("table-scroll")
+        .expect("table scroll bounds");
     let table = visual.debug_bounds("preview-table").expect("table bounds");
     assert!(
-        table.size.width <= gpui::px(500.0),
-        "a live preview table squeezes to the editor width: {table:?}"
+        (f32::from(scroll.size.width) - 500.0).abs() < 1.0,
+        "the scroll container keeps the editor width: {scroll:?}"
     );
+    assert!(
+        table.size.width > scroll.size.width,
+        "a live preview table keeps its natural width and scrolls: {table:?} {scroll:?}"
+    );
+}
+
+struct TableScrollProbe {
+    parsed: super::ParsedMarkdown,
+    outer: gpui::ScrollHandle,
+    table: gpui::ScrollHandle,
+}
+
+impl gpui::Render for TableScrollProbe {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{
+            InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _,
+            Styled as _,
+        };
+
+        let theme = Theme::default();
+        let handler: super::LinkHandler = Rc::new(|_, _| {});
+        let content = super::render::render_parsed_markdown_embedded(
+            &self.parsed,
+            &theme,
+            16.0,
+            &handler,
+            None,
+            Some(&self.table),
+        );
+        gpui::div()
+            .id("outer-scroll")
+            .w(gpui::px(500.0))
+            .h(gpui::px(200.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.outer)
+            .child(gpui::div().h(gpui::px(1000.0)).child(content))
+    }
+}
+
+#[gpui::test]
+fn a_wheel_over_a_scrollable_table_scrolls_only_the_table(cx: &mut gpui::TestAppContext) {
+    let source = "| Rang | Konsolidiertes Problemfeld | Zentrale verifizierte Belege (2025/2026) | \
+                  Lösungsstatus (Kat. A-C) | Existierende Lösungen (Auswahl) | Ungelöste \
+                  Kernlücken (White Spaces) | Chance für Software-Lösungen |\n\
+                  | --- | --- | --- | --- | --- | --- | --- |\n\
+                  | 1 | Bürokratie, Behörden & Regulierung | 65 % Top-Risiko (DMB); 58 % \
+                  Investitionshemmnis (KfW) | C (Behörden/Recht) / B (RegTech) | ELSTER, DATEV, \
+                  Lexware, Clockodo | Kein flächendeckendes Once-Only/NOOTS | Sehr hoch |\n";
+    let parsed = parse_markdown(source);
+    let outer = gpui::ScrollHandle::new();
+    let table = gpui::ScrollHandle::new();
+    let (_view, visual) = cx.add_window_view(|_window, _cx| TableScrollProbe {
+        parsed,
+        outer: outer.clone(),
+        table: table.clone(),
+    });
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    let scroll = visual
+        .debug_bounds("table-scroll")
+        .expect("table scroll bounds");
+    let point = gpui::point(
+        scroll.origin.x + scroll.size.width / 2.0,
+        scroll.origin.y + scroll.size.height / 2.0,
+    );
+    visual.simulate_event(gpui::ScrollEvent {
+        position: point,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-40.0))),
+        ..Default::default()
+    });
+    visual.run_until_parked();
+    assert!(
+        table.offset().x < gpui::px(0.0),
+        "the table scrolls horizontally: {:?}",
+        table.offset()
+    );
+    assert_eq!(
+        outer.offset().y,
+        gpui::px(0.0),
+        "the page does not scroll with the table: {:?}",
+        outer.offset()
+    );
+}
+
+struct LiveTableProbe {
+    source: String,
+    width: f32,
+    scroll: gpui::ScrollHandle,
+}
+
+impl gpui::Render for LiveTableProbe {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
+
+        let theme = Theme::default();
+        let widget = crate::editor_widgets::detect(&self.source, 99).remove(0);
+        let height = widget.height(
+            gpui::px(self.width),
+            16.0,
+            gpui::px(24.0),
+            &theme,
+            None,
+            window,
+        );
+        let element = widget.element(&theme, 16.0, None, None, Some(&self.scroll));
+        gpui::div()
+            .w(gpui::px(self.width))
+            .h(height)
+            .font(gpui::font(crate::fonts::UI_FONT))
+            .text_size(gpui::px(16.0))
+            .line_height(gpui::px(24.0))
+            .overflow_hidden()
+            .debug_selector(|| "row-probe".into())
+            .child(element)
+    }
+}
+
+#[gpui::test]
+fn live_preview_tables_fit_their_row_height(cx: &mut gpui::TestAppContext) {
+    let source = "| flag | meaning | default |\n| --- | --- | --- |\n| -d, --delay | Pause zwischen Video-Frames in ms | automatisch |\n| -h, --help | Hilfe | - |";
+    for width in [360.0_f32, 500.0, 900.0] {
+        let (_view, visual) = cx.add_window_view(|_window, _cx| LiveTableProbe {
+            source: source.to_owned(),
+            width,
+            scroll: gpui::ScrollHandle::new(),
+        });
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+        let row = visual.debug_bounds("row-probe").expect("row bounds");
+        let table = visual.debug_bounds("preview-table").expect("table bounds");
+        // The table's bounds exclude its 6px top and bottom margins.
+        assert!(
+            table.size.height + gpui::px(12.0) <= row.size.height + gpui::px(0.5),
+            "width={width}: table {table:?} taller than row {row:?}"
+        );
+        let scroll = visual
+            .debug_bounds("table-scroll")
+            .expect("table scroll bounds");
+        assert!(
+            (f32::from(scroll.size.width) - width).abs() < 1.0,
+            "width={width}: the scroll container keeps the row width: {scroll:?}"
+        );
+    }
 }

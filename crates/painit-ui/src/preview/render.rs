@@ -64,6 +64,7 @@ fn render_parsed_markdown_scaled_with(
         embedded: None,
         options: parsed.options,
         table_scroll: true,
+        table_scroll_handle: None,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -107,6 +108,7 @@ pub fn render_parsed_markdown_with_hover(
         embedded: None,
         options: parsed.options,
         table_scroll: true,
+        table_scroll_handle: None,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -120,6 +122,7 @@ pub(crate) fn render_parsed_markdown_embedded(
     body_size: f32,
     on_link: &LinkHandler,
     on_hover: Option<&LinkHoverHandler>,
+    table_scroll: Option<&gpui::ScrollHandle>,
 ) -> AnyElement {
     let ids = RenderIds::default();
     let embeds = EmbedTrail::default();
@@ -137,7 +140,8 @@ pub(crate) fn render_parsed_markdown_embedded(
         active_table: None,
         embedded: None,
         options: parsed.options,
-        table_scroll: false,
+        table_scroll: table_scroll.is_some(),
+        table_scroll_handle: table_scroll,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -152,6 +156,7 @@ pub(crate) fn render_parsed_markdown_embedded_with(
     on_link: &LinkHandler,
     resolver: &dyn EmbedResolver,
     on_hover: Option<&LinkHoverHandler>,
+    table_scroll: Option<&gpui::ScrollHandle>,
 ) -> AnyElement {
     let ids = RenderIds::default();
     let embeds = EmbedTrail::default();
@@ -169,7 +174,8 @@ pub(crate) fn render_parsed_markdown_embedded_with(
         active_table: None,
         embedded: None,
         options: parsed.options,
-        table_scroll: false,
+        table_scroll: table_scroll.is_some(),
+        table_scroll_handle: table_scroll,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -191,6 +197,10 @@ pub(crate) struct TableEditingRender {
 /// text; the text area paints the editable cell and caret at the same
 /// rectangle.
 #[must_use]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the table editing renderer threads the theme, resolver, editing state and scroll handle from the editor"
+)]
 pub(crate) fn render_parsed_markdown_embedded_table_editing(
     parsed: &ParsedMarkdown,
     theme: &Theme,
@@ -199,6 +209,7 @@ pub(crate) fn render_parsed_markdown_embedded_table_editing(
     resolver: Option<&dyn EmbedResolver>,
     editing: &TableEditingRender,
     on_hover: Option<&LinkHoverHandler>,
+    table_scroll: Option<&gpui::ScrollHandle>,
 ) -> AnyElement {
     let ids = RenderIds::default();
     let embeds = EmbedTrail::default();
@@ -216,7 +227,8 @@ pub(crate) fn render_parsed_markdown_embedded_table_editing(
         active_table: Some(editing),
         embedded: None,
         options: parsed.options,
-        table_scroll: false,
+        table_scroll: table_scroll.is_some(),
+        table_scroll_handle: table_scroll,
     };
     render_blocks(&parsed.blocks, &ctx)
 }
@@ -284,6 +296,7 @@ pub fn render_hover_preview_with(
         embedded: None,
         options: parsed.options,
         table_scroll: false,
+        table_scroll_handle: None,
     };
     hover_preview_card(
         title,
@@ -448,9 +461,14 @@ struct RenderCtx<'a> {
     embedded: Option<&'a str>,
     options: ReadingOptions,
     /// Whether wide tables scroll horizontally instead of squeezing their
-    /// columns. Live Preview tables keep the squeezed layout so the editor's
-    /// cell geometry still lines up with them.
+    /// columns. Live Preview tables pass a scroll handle so the editor can
+    /// follow the offset; hover previews and nested embeds keep the squeezed
+    /// layout.
     table_scroll: bool,
+    /// The scroll handle of a Live Preview table's horizontal scroll
+    /// container, so the editor can follow its offset when placing the active
+    /// cell and mapping clicks.
+    table_scroll_handle: Option<&'a gpui::ScrollHandle>,
 }
 
 impl RenderCtx<'_> {
@@ -790,9 +808,9 @@ fn render_table(
                 };
                 let alignment = alignments.get(ix).copied().unwrap_or(TableAlignment::None);
                 if let Some(text) = active_text(0, ix) {
-                    return table_cell_raw(text, alignment, edge, basis_at(ix), ctx);
+                    return table_cell_raw(text, alignment, edge, basis_at(ix), ctx, 0, ix);
                 }
-                table_cell(cell, alignment, edge, basis_at(ix), ctx)
+                table_cell(cell, alignment, edge, basis_at(ix), ctx, 0, ix)
             })),
     );
     for (row_ix, row) in rows.iter().enumerate() {
@@ -815,19 +833,59 @@ fn render_table(
             };
             let alignment = alignments.get(ix).copied().unwrap_or(TableAlignment::None);
             if let Some(text) = active_text(row_ix.saturating_add(1), ix) {
-                return table_cell_raw(text, alignment, edge, basis_at(ix), ctx);
+                return table_cell_raw(
+                    text,
+                    alignment,
+                    edge,
+                    basis_at(ix),
+                    ctx,
+                    row_ix.saturating_add(1),
+                    ix,
+                );
             }
-            table_cell(cell, alignment, edge, basis_at(ix), ctx)
+            table_cell(
+                cell,
+                alignment,
+                edge,
+                basis_at(ix),
+                ctx,
+                row_ix.saturating_add(1),
+                ix,
+            )
         })));
     }
     if ctx.table_scroll {
-        div()
+        // The scroll container measures its own width so a wheel over a table
+        // that fits still scrolls the page, while a wheel over a table that
+        // overflows scrolls only the table horizontally.
+        let scroll_width = Rc::new(Cell::new(0.0_f32));
+        let measured = Rc::clone(&scroll_width);
+        let checked = Rc::clone(&scroll_width);
+        let mut scroll = div()
             .id(ctx.ids.id("table-scroll"))
             .debug_selector(|| "table-scroll".into())
             .w_full()
             .overflow_x_scroll()
-            .child(table.flex_none())
-            .into_any_element()
+            .on_scroll(move |_, _, cx| {
+                if natural_width > checked.get() {
+                    cx.stop_propagation();
+                }
+            })
+            .child(
+                gpui::canvas(
+                    move |bounds, _window, _cx| {
+                        measured.set(f32::from(bounds.size.width));
+                    },
+                    |_, (), _, _| {},
+                )
+                .w_full()
+                .h(px(0.0)),
+            )
+            .child(table.flex_none());
+        if let Some(handle) = ctx.table_scroll_handle {
+            scroll = scroll.track_scroll(handle);
+        }
+        scroll.into_any_element()
     } else {
         table.into_any_element()
     }
@@ -848,36 +906,14 @@ pub(crate) fn table_basis_width(chars: usize, font_size: f32) -> f32 {
         .clamp(TABLE_MIN_CELL_WIDTH, MAX_CELL_WIDTH)
 }
 
-/// The width each column gets from its content basis in `available` pixels:
-/// spare room grows every column equally, while a narrow table shrinks the
-/// longer columns first down to the minimum cell width.
-pub(crate) fn table_flex_widths(basis: &[f32], available: f32) -> Vec<f32> {
-    let total: f32 = basis.iter().sum();
-    let count = f32::from(u16::try_from(basis.len()).unwrap_or(u16::MAX)).max(1.0);
-    let available = available.max(0.0);
-    if total <= available {
-        let extra = (available - total) / count;
-        return basis
-            .iter()
-            .map(|width| (*width + extra).max(TABLE_MIN_CELL_WIDTH))
-            .collect();
-    }
-    if total <= 0.0 {
-        return vec![TABLE_MIN_CELL_WIDTH; basis.len()];
-    }
-    let scale = available / total;
-    basis
-        .iter()
-        .map(|width| (width * scale).max(TABLE_MIN_CELL_WIDTH))
-        .collect()
-}
-
 fn table_cell(
     inlines: &[InlineSpan],
     alignment: TableAlignment,
     edge: ColumnEdge,
     basis: gpui::Pixels,
     ctx: &RenderCtx<'_>,
+    row: usize,
+    col: usize,
 ) -> AnyElement {
     let content = div()
         .w_full()
@@ -885,7 +921,7 @@ fn table_cell(
         .flex_wrap()
         .children(render_inlines(inlines, None, ctx))
         .into_any_element();
-    table_cell_content(content, alignment, edge, basis, ctx)
+    table_cell_content(content, alignment, edge, basis, ctx, row, col)
 }
 
 /// A cell whose text keeps its layout but is invisible, while Live Preview
@@ -896,12 +932,22 @@ fn table_cell_raw(
     edge: ColumnEdge,
     basis: gpui::Pixels,
     ctx: &RenderCtx<'_>,
+    row: usize,
+    col: usize,
 ) -> AnyElement {
     let mut words = div().w_full().flex().flex_wrap();
     for word in text.split_inclusive(' ') {
         words = words.child(div().opacity(0.0).child(SharedString::from(word)));
     }
-    table_cell_content(words.into_any_element(), alignment, edge, basis, ctx)
+    table_cell_content(
+        words.into_any_element(),
+        alignment,
+        edge,
+        basis,
+        ctx,
+        row,
+        col,
+    )
 }
 
 fn table_cell_content(
@@ -910,9 +956,12 @@ fn table_cell_content(
     edge: ColumnEdge,
     basis: gpui::Pixels,
     ctx: &RenderCtx<'_>,
+    row: usize,
+    col: usize,
 ) -> AnyElement {
     let theme = ctx.theme;
     let mut cell = div()
+        .debug_selector(move || format!("preview-cell-{row}-{col}"))
         .flex_grow(1.0)
         .flex_shrink(1.0)
         .flex_basis(basis)

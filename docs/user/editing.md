@@ -46,7 +46,8 @@ the Markdown in place:
 - quotes, rules, list bullets, and nested lists get bars, lines, and guides;
 - fenced code has a background and syntax colours;
 - tables, callouts, images, embeds, Mermaid, and `$$` display math are drawn
-  as blocks, and each table column grows to fit its widest cell;
+  as blocks, and each table column grows to fit its widest cell; a table wider
+  than the editor scrolls horizontally instead of squeezing its columns;
 - inline math is typeset in place with its `$` delimiters hidden; the source
   shows while the caret or selection touches the formula.
 

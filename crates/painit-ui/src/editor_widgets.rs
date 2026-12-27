@@ -30,7 +30,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use gpui::{AnyElement, IntoElement, ParentElement, Pixels, Styled, div, px};
+use gpui::{AnyElement, IntoElement, ParentElement, Pixels, SharedString, Styled, Window, div, px};
 
 use crate::editor_lines::{Lines, Splice};
 use crate::editor_preview::{fence_end, fence_open};
@@ -147,7 +147,13 @@ impl TableGeometry {
         const CELL_PAD_Y: f32 = 6.0;
         let column = self.columns.get(col)?;
         let row = self.rows.get(row)?;
-        let width = CELL_PAD_X.mul_add(-2.0, column.width).max(1.0);
+        // Inner cells draw their right border inside their width.
+        let border = if col.saturating_add(1) < self.columns.len() {
+            1.0
+        } else {
+            0.0
+        };
+        let width = CELL_PAD_X.mul_add(-2.0, column.width - border).max(1.0);
         let height = CELL_PAD_Y.mul_add(-2.0, row.height).max(1.0);
         Some((
             px(column.x + CELL_PAD_X),
@@ -468,6 +474,7 @@ impl Widget {
         line_height: Pixels,
         theme: &Theme,
         embed: Option<&dyn EmbedResolver>,
+        window: &Window,
     ) -> Pixels {
         let width = f32::from(width).max(1.0);
         let lines = self.source.split('\n').count().max(1);
@@ -495,7 +502,7 @@ impl Widget {
                 let active = self.active_table_cell().and_then(|(row, col, range)| {
                     self.source.get(range).map(|text| (row, col, text))
                 });
-                table_height(&self.source, width, font_size, active)
+                table_height(&self.source, width, font_size, active, window)
             }
             WidgetKind::Callout => {
                 let inner_width = (width - 28.0).max(font_size);
@@ -527,11 +534,22 @@ impl Widget {
 
     /// Where this table's cells sit at `width`, or `None` for another widget.
     #[must_use]
-    pub(crate) fn table_geometry(&self, width: Pixels, font_size: f32) -> Option<TableGeometry> {
+    pub(crate) fn table_geometry(
+        &self,
+        width: Pixels,
+        font_size: f32,
+        window: &Window,
+    ) -> Option<TableGeometry> {
         let active = self
             .active_table_cell()
             .and_then(|(row, col, range)| self.source.get(range).map(|text| (row, col, text)));
-        table_geometry(&self.source, f32::from(width).max(1.0), font_size, active)
+        table_geometry(
+            &self.source,
+            f32::from(width).max(1.0),
+            font_size,
+            active,
+            window,
+        )
     }
 
     /// The widget as a GPUI element, at the width its row gives it.
@@ -542,6 +560,7 @@ impl Widget {
         font_size: f32,
         embed: Option<&Rc<dyn EmbedResolver>>,
         on_hover: Option<&LinkHoverHandler>,
+        table_scroll: Option<&gpui::ScrollHandle>,
     ) -> AnyElement {
         let scale = font_size / FONT_TEXT;
         match self.kind {
@@ -580,6 +599,7 @@ impl Widget {
                         embed.map(Rc::as_ref),
                         &editing,
                         on_hover,
+                        table_scroll,
                     );
                 }
                 match embed {
@@ -590,6 +610,7 @@ impl Widget {
                         &link_handler(),
                         resolver.as_ref(),
                         on_hover,
+                        table_scroll,
                     ),
                     None => preview::render_parsed_markdown_embedded(
                         &parsed,
@@ -597,6 +618,7 @@ impl Widget {
                         font_size,
                         &link_handler(),
                         on_hover,
+                        table_scroll,
                     ),
                 }
             }
@@ -694,8 +716,9 @@ fn table_height(
     width: f32,
     font_size: f32,
     active_cell: Option<(usize, usize, &str)>,
+    window: &Window,
 ) -> Pixels {
-    table_geometry(source, width, font_size, active_cell).map_or_else(
+    table_geometry(source, width, font_size, active_cell, window).map_or_else(
         || px(font_size * LINE_HEIGHT_NORMAL),
         |geometry| geometry.height,
     )
@@ -703,6 +726,10 @@ fn table_height(
 
 /// Where a pipe table's rows and columns sit, matching
 /// `preview::render_table`'s flex layout.
+///
+/// The table keeps its natural column widths and scrolls horizontally when
+/// `width` is narrower than the table, so the geometry reports the scrolled
+/// content's columns.
 ///
 /// The active cell, when one is being edited, contributes its raw source
 /// instead of its rendered text, so the editable cell and the table agree on
@@ -712,6 +739,7 @@ fn table_geometry(
     width: f32,
     font_size: f32,
     active_cell: Option<(usize, usize, &str)>,
+    window: &Window,
 ) -> Option<TableGeometry> {
     // Every constant here mirrors a value in `preview::render::render_table`.
     const BORDER: f32 = 1.0;
@@ -719,9 +747,6 @@ fn table_geometry(
     const CELL_PAD_X: f32 = 10.0;
     const CELL_PAD_Y: f32 = 6.0;
     const MIN_CELL_WIDTH: f32 = 60.0;
-    // Average advance of the UI font as a fraction of the font size. It errs
-    // wide so wrapping can only overstate a row's height, never clip it.
-    const CHAR_WIDTH: f32 = 0.6;
 
     let parsed = parsed_source(source);
     let (header, body) = parsed.blocks().iter().find_map(|block| match block {
@@ -781,15 +806,26 @@ fn table_geometry(
         .iter()
         .map(|&chars| preview::render::table_basis_width(chars, font_size))
         .collect();
-    let borders = BORDER.mul_add(columns.saturating_sub(1) as f32, BORDER * 2.0);
-    let widths = preview::render::table_flex_widths(&basis, (width - borders).max(0.0));
+    // The table keeps its natural width and scrolls horizontally when the
+    // editor is narrower; when it fits, the columns share the spare room.
+    let natural_width: f32 = BORDER.mul_add(2.0, basis.iter().sum::<f32>());
+    let widths: Vec<f32> = if natural_width <= width {
+        let extra = (width - natural_width) / columns as f32;
+        basis.iter().map(|width| width + extra).collect()
+    } else {
+        basis
+    };
     let line_height = font_size * LINE_HEIGHT_NORMAL;
+    let mut normal = gpui::font(crate::fonts::UI_FONT);
+    normal.weight = gpui::FontWeight::NORMAL;
+    let mut semibold = normal.clone();
+    semibold.weight = gpui::FontWeight::SEMIBOLD;
 
     let mut columns_geometry = Vec::with_capacity(columns);
     let mut x = BORDER;
     for width in &widths {
         columns_geometry.push(TableColumnGeometry { x, width: *width });
-        x += *width + BORDER;
+        x += *width;
     }
     let mut rows_geometry = Vec::with_capacity(row_count);
     let mut top = MARGIN_Y + BORDER;
@@ -798,6 +834,7 @@ fn table_geometry(
             // Body rows draw `border_t_1`.
             top += BORDER;
         }
+        let font = if index == 0 { &semibold } else { &normal };
         let wrapped = row
             .iter()
             .enumerate()
@@ -807,8 +844,14 @@ fn table_geometry(
                     .copied()
                     .unwrap_or(MIN_CELL_WIDTH)
                     .max(MIN_CELL_WIDTH);
-                let cell_width = CELL_PAD_X.mul_add(-2.0, column_width).max(1.0);
-                wrapped_lines(cell, cell_width, font_size, CHAR_WIDTH)
+                // Inner cells draw their right border inside their width.
+                let border = if column.saturating_add(1) < columns {
+                    BORDER
+                } else {
+                    0.0
+                };
+                let cell_width = CELL_PAD_X.mul_add(-2.0, column_width - border).max(1.0);
+                wrapped_lines_in(cell, font, font_size, cell_width, window)
             })
             .max()
             .unwrap_or(0);
@@ -824,62 +867,46 @@ fn table_geometry(
     })
 }
 
-/// How many lines one cell's text occupies at `width`.
-fn wrapped_lines(cell: &str, width: f32, font_size: f32, char_width: f32) -> usize {
+/// How many lines one cell's text occupies at `width`, measured with the same
+/// text system that lays the rendered cell out.
+fn wrapped_lines_in(
+    cell: &str,
+    font: &gpui::Font,
+    font_size: f32,
+    width: f32,
+    window: &Window,
+) -> usize {
     if cell.trim().is_empty() {
         return 0;
     }
-    let advance = font_size * char_width;
-    let space = advance * 0.5;
-    let mut lines = 1_usize;
-    let mut used = 0.0_f32;
-    for word in cell.split_whitespace() {
-        let word_width: f32 = word.chars().map(|ch| glyph_width(ch, advance)).sum();
-        if used > 0.0 && used + space + word_width > width {
-            lines = lines.saturating_add(1);
-            used = 0.0;
-        }
-        if word_width > width {
-            let chunks = (word_width / width).ceil().max(1.0);
-            let chunks = chunks as usize;
-            lines = lines.saturating_add(chunks.saturating_sub(1));
-            used = (chunks.saturating_sub(1) as f32).mul_add(-width, word_width);
-        } else {
-            used = if used > 0.0 {
-                used + space + word_width
-            } else {
-                word_width
-            };
-        }
-    }
-    lines
-}
-
-/// Approximate advance width of one character.
-fn glyph_width(ch: char, advance: f32) -> f32 {
-    if ch.is_whitespace() {
-        advance * 0.5
-    } else if is_wide_char(ch) {
-        advance * 2.0
-    } else {
-        advance
-    }
-}
-
-/// Whether a character takes a full-width cell, as CJK text and emoji do.
-fn is_wide_char(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x1100..=0x115F
-            | 0x2E80..=0xA4CF
-            | 0xAC00..=0xD7A3
-            | 0xF900..=0xFAFF
-            | 0xFE30..=0xFE4F
-            | 0xFF00..=0xFF60
-            | 0xFFE0..=0xFFE6
-            | 0x1F300..=0x1FAFF
-            | 0x20000..=0x3FFFD
-    )
+    let run = gpui::TextRun {
+        len: cell.len(),
+        font: font.clone(),
+        color: gpui::Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    // `shape_text` lets trailing whitespace hang past the wrap width, while a
+    // rendered cell counts the space the parser keeps after the cell text.
+    // Shrink the width by one space so the measured line count matches.
+    let wrap_width = font_size.mul_add(-0.25, width).max(1.0);
+    window
+        .text_system()
+        .shape_text(
+            SharedString::from(cell.to_owned()),
+            px(font_size),
+            &[run],
+            Some(px(wrap_width)),
+            None,
+        )
+        .map_or(1, |lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries().len().saturating_add(1))
+                .sum::<usize>()
+                .max(1)
+        })
 }
 
 fn media_height(

@@ -2,6 +2,24 @@
 
 use super::*;
 
+struct Probe;
+
+impl gpui::Render for Probe {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        gpui::div()
+    }
+}
+
+/// Runs `f` with a window, so text measurement uses the real text system.
+fn with_window<R>(cx: &mut gpui::TestAppContext, f: impl FnOnce(&gpui::Window) -> R) -> R {
+    let (_view, visual) = cx.add_window_view(|_window, _cx| Probe);
+    visual.update(|window, _cx| f(window))
+}
+
 fn kinds(source: &str, active: usize) -> Vec<(WidgetKind, usize, usize)> {
     detect(source, active)
         .into_iter()
@@ -65,90 +83,96 @@ fn a_table_stays_a_widget_on_the_caret_line() {
     assert_eq!(kinds(source, 99), vec![(WidgetKind::Table, 0, 2)]);
 }
 
-#[test]
-fn table_geometry_locates_cells_and_their_text_rects() {
+#[gpui::test]
+fn table_geometry_locates_cells_and_their_text_rects(cx: &mut gpui::TestAppContext) {
     let source = "| a | b |\n| --- | --- |\n| 1 | 2 |";
     let widget = detect(source, 99).remove(0);
-    let geometry = widget
-        .table_geometry(px(400.0), 16.0)
-        .expect("a table has geometry");
-    assert_eq!(geometry.columns.len(), 2);
-    assert_eq!(geometry.rows.len(), 2);
-    let (x, y, width, height) = geometry
-        .cell_text_rect(0, 0)
-        .expect("the header cell has a rect");
-    assert!(x > px(0.0) && y > px(0.0));
-    assert!(width > px(0.0) && height > px(0.0));
-    let column = *geometry
-        .columns
-        .get(1)
-        .expect("the table has a second column");
-    let row = *geometry.rows.get(1).expect("the table has a body row");
-    assert_eq!(
-        geometry.locate(
-            px(column.x + column.width / 2.0),
-            px(row.top + row.height / 2.0)
-        ),
-        Some((1, 1))
-    );
+    with_window(cx, |window| {
+        let geometry = widget
+            .table_geometry(px(400.0), 16.0, window)
+            .expect("a table has geometry");
+        assert_eq!(geometry.columns.len(), 2);
+        assert_eq!(geometry.rows.len(), 2);
+        let (x, y, width, height) = geometry
+            .cell_text_rect(0, 0)
+            .expect("the header cell has a rect");
+        assert!(x > px(0.0) && y > px(0.0));
+        assert!(width > px(0.0) && height > px(0.0));
+        let column = *geometry
+            .columns
+            .get(1)
+            .expect("the table has a second column");
+        let row = *geometry.rows.get(1).expect("the table has a body row");
+        assert_eq!(
+            geometry.locate(
+                px(column.x + column.width / 2.0),
+                px(row.top + row.height / 2.0)
+            ),
+            Some((1, 1))
+        );
+    });
 }
 
-#[test]
-fn the_active_cell_reads_its_source_text() {
+#[gpui::test]
+fn the_active_cell_reads_its_source_text(cx: &mut gpui::TestAppContext) {
     let source = "| a | b |\n| --- | --- |\n| **bold** | y |";
     let mut widget = detect(source, 99).remove(0);
-    let parsed_width = widget
-        .table_geometry(px(900.0), 16.0)
-        .expect("a table has geometry")
-        .columns
-        .first()
-        .expect("the table has a first column")
-        .width;
-    let cursor = source.find("bold").expect("the cell has text");
-    widget.editing = Some(TableCaret {
-        cursor,
-        selection: None,
-        focused: true,
+    with_window(cx, |window| {
+        let parsed_width = widget
+            .table_geometry(px(900.0), 16.0, window)
+            .expect("a table has geometry")
+            .columns
+            .first()
+            .expect("the table has a first column")
+            .width;
+        let cursor = source.find("bold").expect("the cell has text");
+        widget.editing = Some(TableCaret {
+            cursor,
+            selection: None,
+            focused: true,
+        });
+        assert_eq!(
+            widget
+                .active_table_cell()
+                .map(|(row, col, range)| (row, col, &source[range])),
+            Some((1, 0, "**bold**"))
+        );
+        let editing_width = widget
+            .table_geometry(px(900.0), 16.0, window)
+            .expect("a table has geometry")
+            .columns
+            .first()
+            .expect("the table has a first column")
+            .width;
+        assert!(editing_width > parsed_width);
     });
-    assert_eq!(
-        widget
-            .active_table_cell()
-            .map(|(row, col, range)| (row, col, &source[range])),
-        Some((1, 0, "**bold**"))
-    );
-    let editing_width = widget
-        .table_geometry(px(900.0), 16.0)
-        .expect("a table has geometry")
-        .columns
-        .first()
-        .expect("the table has a first column")
-        .width;
-    assert!(editing_width > parsed_width);
 }
 
-#[test]
-fn a_widget_collapses_its_lines_to_one_row() {
+#[gpui::test]
+fn a_widget_collapses_its_lines_to_one_row(cx: &mut gpui::TestAppContext) {
     let source = "a\n```mermaid\nflowchart LR\nA --> B\n```\nb";
     let widgets = detect(source, 0);
     let visible: Vec<usize> = (0..6).collect();
     let theme = Theme::default();
-    let rows = layout(
-        &visible,
-        &widgets,
-        &[],
-        px(24.0),
-        &|_| px(24.0),
-        &|widget| {
-            widgets.get(widget).map_or(px(24.0), |widget| {
-                widget.height(px(600.0), 16.0, px(24.0), &theme, None)
-            })
-        },
-    );
-    assert_eq!(rows.rows.len(), 3);
-    let lines: Vec<usize> = rows.rows.iter().map(|row| row.line).collect();
-    assert_eq!(lines, vec![0, 1, 5]);
-    assert!(rows.rows.get(1).is_some_and(|row| row.widget.is_some()));
-    assert!(rows.height > px(24.0));
+    with_window(cx, |window| {
+        let rows = layout(
+            &visible,
+            &widgets,
+            &[],
+            px(24.0),
+            &|_| px(24.0),
+            &|widget| {
+                widgets.get(widget).map_or(px(24.0), |widget| {
+                    widget.height(px(600.0), 16.0, px(24.0), &theme, None, window)
+                })
+            },
+        );
+        assert_eq!(rows.rows.len(), 3);
+        let lines: Vec<usize> = rows.rows.iter().map(|row| row.line).collect();
+        assert_eq!(lines, vec![0, 1, 5]);
+        assert!(rows.rows.get(1).is_some_and(|row| row.widget.is_some()));
+        assert!(rows.height > px(24.0));
+    });
 }
 
 #[test]
@@ -166,11 +190,15 @@ fn a_folded_block_is_not_a_widget() {
     assert_eq!(rows.rows, Vec::new());
 }
 
-#[test]
-fn widget_heights_are_positive() {
+#[gpui::test]
+fn widget_heights_are_positive(cx: &mut gpui::TestAppContext) {
     let source = "```mermaid\nflowchart LR\n    A --> B\n```";
     let widget = detect(source, 99).remove(0);
-    assert!(widget.height(px(600.0), 16.0, px(24.0), &Theme::default(), None) > px(0.0));
+    with_window(cx, |window| {
+        assert!(
+            widget.height(px(600.0), 16.0, px(24.0), &Theme::default(), None, window) > px(0.0)
+        );
+    });
 }
 
 #[test]
@@ -206,36 +234,52 @@ fn a_line_is_covered_by_its_own_row_or_the_widget_over_it() {
     );
 }
 
-#[test]
-fn a_table_widget_grows_when_its_cells_wrap() {
+#[gpui::test]
+fn a_table_widget_keeps_its_natural_width_and_scrolls(cx: &mut gpui::TestAppContext) {
     let source = "| flag | meaning | default |\n| --- | --- | --- |\n| -d, --delay | Pause between video frames in ms | automatic |";
     let widget = detect(source, 99).remove(0);
     let theme = Theme::default();
-    let wide = widget.height(px(900.0), 16.0, px(24.0), &theme, None);
-    let narrow = widget.height(px(360.0), 16.0, px(24.0), &theme, None);
-    assert!(narrow > wide, "{narrow:?} should exceed {wide:?}");
-    // Two rows with one line each: margins, borders, padding and text lines.
-    let one_line = px(2.0_f32.mul_add(12.0 + 24.0, 12.0 + 2.0) + 1.0);
-    assert!(wide >= one_line, "{wide:?} < {one_line:?}");
-    // The narrow middle cell wraps to several lines, not just two.
-    let wrapped = 3.0_f32.mul_add(24.0, 2.0_f32.mul_add(12.0, 12.0 + 2.0)) + 1.0;
-    assert!(narrow >= px(wrapped));
+    with_window(cx, |window| {
+        let wide = widget.height(px(900.0), 16.0, px(24.0), &theme, None, window);
+        let narrow = widget.height(px(360.0), 16.0, px(24.0), &theme, None, window);
+        // Two rows with one line each: margins, borders, padding and text lines.
+        let one_line = px(2.0_f32.mul_add(12.0 + 24.0, 12.0 + 2.0) + 1.0);
+        assert!(wide >= one_line, "{wide:?} < {one_line:?}");
+        assert!(narrow >= one_line, "{narrow:?} < {one_line:?}");
+        let geometry = widget
+            .table_geometry(px(360.0), 16.0, window)
+            .expect("a table has geometry");
+        let total: f32 = geometry
+            .columns
+            .iter()
+            .map(|column| column.width)
+            .sum::<f32>()
+            + 2.0;
+        assert!(
+            total > 360.0,
+            "the table keeps its natural width and scrolls: {total}"
+        );
+    });
 }
 
-#[test]
-fn a_table_widget_is_tall_enough_for_all_its_rows_and_its_bottom_border() {
+#[gpui::test]
+fn a_table_widget_is_tall_enough_for_all_its_rows_and_its_bottom_border(
+    cx: &mut gpui::TestAppContext,
+) {
     let mut source = String::from("| a | b |\n| --- | --- |");
     for _ in 0..20 {
         source.push_str("\n| 1 | 2 |");
     }
     let widget = detect(&source, 99).remove(0);
-    let height = widget.height(px(800.0), 16.0, px(24.0), &Theme::default(), None);
-    // 12 margins + 2 outer border + 21 rows * (12 padding + 24 line) + 20 row borders.
-    let expected = 21.0_f32.mul_add(36.0, 12.0 + 2.0) + 20.0;
-    assert!(
-        f32::from(height) >= expected - 0.01,
-        "{height:?} < {expected}"
-    );
+    with_window(cx, |window| {
+        let height = widget.height(px(800.0), 16.0, px(24.0), &Theme::default(), None, window);
+        // 12 margins + 2 outer border + 21 rows * (12 padding + 24 line) + 20 row borders.
+        let expected = 21.0_f32.mul_add(36.0, 12.0 + 2.0) + 20.0;
+        assert!(
+            f32::from(height) >= expected - 0.01,
+            "{height:?} < {expected}"
+        );
+    });
 }
 
 #[test]

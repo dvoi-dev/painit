@@ -3283,18 +3283,27 @@ impl TextArea {
             .rows
             .row_at(relative_y)
             .and_then(|index| self.rows.rows.get(index))?;
-        let widget = self.widgets.get(row.widget?)?;
+        let widget_index = row.widget?;
+        let widget = self.widgets.get(widget_index)?;
         if widget.kind != editor_widgets::WidgetKind::Table {
             return None;
         }
         let width = content_width(bounds, self.chrome);
-        let geometry = widget.table_geometry(width, f32::from(self.font_size))?;
+        let geometry = widget.table_geometry(width, f32::from(self.font_size), window)?;
         let left = if self.chrome.line_numbers && !self.chrome.right_to_left {
             bounds.left() + px(editor_preview::GUTTER_WIDTH)
         } else {
             bounds.left()
         };
-        let x = position.x - left;
+        let content_x = position.x - left;
+        if content_x < px(0.0) || content_x > width {
+            return None;
+        }
+        let scroll_x = self
+            .layout
+            .table_scroll(widget_index)
+            .map_or(px(0.0), |handle| handle.offset().x);
+        let x = content_x - scroll_x;
         let y = relative_y - row.top;
         let (cell_row, cell_col) = geometry.locate(x, y)?;
         let at = painit_core::text::table::table_at(&widget.source, 0)?;
@@ -3330,7 +3339,7 @@ impl TextArea {
             painit_core::text::Alignment::Left | painit_core::text::Alignment::None => px(0.0),
         };
         let local = point(
-            position.x - (left + tx + offset_x),
+            position.x - (left + scroll_x + tx + offset_x),
             position.y - (bounds.top() + row.top + ty),
         );
         let column = line.source_at(local).min(text.len());

@@ -85,15 +85,20 @@ impl Render for TextArea {
             px(0.0)
         };
         for row in self.rows.rows.iter().copied() {
-            let Some(widget) = row.widget.and_then(|index| self.widgets.get(index)) else {
+            let Some(widget_index) = row.widget else {
                 continue;
             };
+            let Some(widget) = self.widgets.get(widget_index) else {
+                continue;
+            };
+            let scroll = self.layout.table_scroll(widget_index);
             let dimmed = self.focus_mode && !self.active_paragraph.contains(&widget.start);
             let element = widget.element(
                 &self.theme,
                 f32::from(self.font_size),
                 self.embed_source.as_ref(),
                 self.link_hover.as_ref(),
+                scroll,
             );
             root = root.child(
                 div()
@@ -112,7 +117,9 @@ impl Render for TextArea {
                     })
                     .child(element),
             );
-            if let Some(overlay) = active_table_cell_overlay(self, widget, row, width, gutter) {
+            if let Some(overlay) =
+                active_table_cell_overlay(self, widget, row, width, gutter, scroll, window)
+            {
                 root = root.child(overlay);
             }
         }
@@ -127,12 +134,15 @@ fn active_table_cell_overlay(
     row: editor_widgets::Row,
     width: Pixels,
     gutter: Pixels,
+    scroll: Option<&gpui::ScrollHandle>,
+    window: &Window,
 ) -> Option<gpui::AnyElement> {
     let caret = widget.editing.as_ref()?;
     let (cell_row, cell_col, cell_range) = widget.active_table_cell()?;
     let cell_text = widget.source.get(cell_range.clone())?;
-    let geometry = widget.table_geometry(width, f32::from(input.font_size))?;
+    let geometry = widget.table_geometry(width, f32::from(input.font_size), window)?;
     let (x, y, cell_width, cell_height) = geometry.cell_text_rect(cell_row, cell_col)?;
+    let scroll_x = scroll.map_or(px(0.0), |handle| handle.offset().x);
     let cursor = caret
         .cursor
         .saturating_sub(cell_range.start)
@@ -184,12 +194,21 @@ fn active_table_cell_overlay(
     Some(
         div()
             .absolute()
-            .left(gutter + x)
-            .top(row.top + y)
-            .w(cell_width)
-            .h(cell_height)
+            .top(row.top)
+            .left(gutter)
+            .right(px(8.0))
+            .h(row.height)
             .overflow_hidden()
-            .child(element)
+            .child(
+                div()
+                    .absolute()
+                    .left(x + scroll_x)
+                    .top(y)
+                    .w(cell_width)
+                    .h(cell_height)
+                    .overflow_hidden()
+                    .child(element),
+            )
             .into_any_element(),
     )
 }

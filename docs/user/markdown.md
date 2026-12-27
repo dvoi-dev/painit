@@ -94,7 +94,8 @@ Without a title, the type name supplies one.
 - Setext headings underline the line above: `===` makes a level 1 heading and
   `---` a level 2 heading.
 - Pipe tables use the usual header and delimiter rows, and the column
-  alignment comes from `:--`, `:-:`, and `--:`.
+  alignment comes from `:--`, `:-:`, and `--:`. A table wider than the pane
+  scrolls horizontally instead of squeezing its columns.
 - `---`, `***`, and `___` draw a horizontal rule.
 - Footnotes use `[^label]` and a definition such as `[^label]: text`. The
   Reading view gathers definitions into a numbered footnote section, and the

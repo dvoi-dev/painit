@@ -41,6 +41,9 @@ pub(super) struct LayoutCache {
     /// The block left out of the widgets because the caret is in it.
     pub(super) shown: Option<Shown>,
     widget_heights: Vec<Option<Pixels>>,
+    /// The horizontal scroll handle of each table widget, aligned with the
+    /// widgets so the editor can follow a scrolled table's offset.
+    table_scrolls: Vec<Option<gpui::ScrollHandle>>,
     heights: Vec<Pixels>,
     key: Option<LayoutKey>,
     /// The selection the heights reveal markers for, and its lines.
@@ -67,6 +70,11 @@ impl LayoutCache {
     /// Forces the next layout to measure and place everything.
     pub(super) const fn invalidate(&mut self) {
         self.key = None;
+    }
+
+    /// The horizontal scroll handle of the widget at `index`, if it is a table.
+    pub(super) fn table_scroll(&self, index: usize) -> Option<&gpui::ScrollHandle> {
+        self.table_scrolls.get(index).and_then(Option::as_ref)
     }
 
     /// Records that an edit rescanned `lines`.
@@ -178,7 +186,7 @@ impl TextArea {
 
         let mut budget = MAX_MEASURED_LINES;
         let mut changed = self.measure_lines(&dirty, width, revealed.as_ref(), &mut budget, window);
-        changed |= self.measure_widgets(width);
+        changed |= self.measure_widgets(width, window);
         self.layout_settled = budget > 0;
 
         let padding = if self.typewriter {
@@ -233,6 +241,7 @@ impl TextArea {
             let changed = self.layout.shown.take().is_some() || !self.widgets.is_empty();
             self.widgets.clear();
             self.layout.widget_heights.clear();
+            self.layout.table_scrolls.clear();
             return changed;
         }
         if std::mem::take(&mut self.layout.stale_widgets) {
@@ -264,6 +273,13 @@ impl TextArea {
                 .zip(&self.layout.widget_heights)
                 .map(|(widget, height)| (Rc::as_ptr(&widget.source).cast::<u8>(), *height))
                 .collect();
+            // A table that stays at the same line keeps its scroll offset.
+            let known_scrolls: HashMap<usize, gpui::ScrollHandle> = self
+                .widgets
+                .iter()
+                .zip(&self.layout.table_scrolls)
+                .filter_map(|(widget, scroll)| scroll.clone().map(|scroll| (widget.start, scroll)))
+                .collect();
             self.widgets = self
                 .blocks
                 .widgets()
@@ -279,6 +295,18 @@ impl TextArea {
                         .get(&Rc::as_ptr(&widget.source).cast::<u8>())
                         .copied()
                         .flatten()
+                })
+                .collect();
+            self.layout.table_scrolls = self
+                .widgets
+                .iter()
+                .map(|widget| {
+                    (widget.kind == WidgetKind::Table).then(|| {
+                        known_scrolls
+                            .get(&widget.start)
+                            .cloned()
+                            .unwrap_or_default()
+                    })
                 })
                 .collect();
         }
@@ -434,7 +462,7 @@ impl TextArea {
     /// Works out the widget heights that are not known, and returns whether
     /// any changed. Embeds and diagrams load in the background, so theirs are
     /// asked for every frame.
-    fn measure_widgets(&mut self, width: Pixels) -> bool {
+    fn measure_widgets(&mut self, width: Pixels, window: &Window) -> bool {
         let width = width.max(px(1.0));
         let mut changed = false;
         for (widget, slot) in self.widgets.iter().zip(&mut self.layout.widget_heights) {
@@ -450,6 +478,7 @@ impl TextArea {
                 self.line_height,
                 &self.theme,
                 self.embed_source.as_deref(),
+                window,
             );
             changed |= *slot != Some(height);
             *slot = Some(height);
