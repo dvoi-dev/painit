@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use painit_core::git::{FileDiff, GitCommit, GitStatus};
+use painit_core::spellcheck::{DictionaryFiles, DictionaryInfo};
 use painit_core::{
     CacheLoadStats, CommandId, ContentDigest, Document, Note, NoteContent, NoteFileMetadata,
     NotePath, PluginId, ScannedNote, UiEvent, UiPanel, Vault, VaultChangeBatch, VaultId,
@@ -87,6 +88,8 @@ pub(crate) struct MemoryBackend {
     pub(super) encrypt_folder_calls: Mutex<Vec<String>>,
     pub(super) decrypt_note_calls: Mutex<Vec<String>>,
     pub(super) decrypt_folder_calls: Mutex<Vec<String>>,
+    pub(crate) spellcheck_dictionaries: Mutex<Vec<DictionaryInfo>>,
+    pub(crate) spellcheck_files: Mutex<BTreeMap<String, DictionaryFiles>>,
 }
 
 impl MemoryBackend {
@@ -126,6 +129,24 @@ impl MemoryBackend {
     /// Configures the notices that `take_plugin_notices` returns in tests.
     pub(crate) fn set_plugin_notices(&self, notices: Vec<String>) {
         *self.plugin_notices.lock().unwrap() = notices;
+    }
+
+    /// Seeds one Hunspell dictionary for spellcheck tests.
+    pub(crate) fn set_spellcheck_dictionary(&self, id: &str, name: &str, aff: &str, dic: &str) {
+        self.spellcheck_dictionaries
+            .lock()
+            .unwrap()
+            .push(DictionaryInfo {
+                id: id.to_owned(),
+                name: name.to_owned(),
+            });
+        self.spellcheck_files.lock().unwrap().insert(
+            id.to_owned(),
+            DictionaryFiles {
+                aff: aff.as_bytes().to_vec(),
+                dic: dic.as_bytes().to_vec(),
+            },
+        );
     }
 
     /// Configures what `check_plugin_command` reports for a command id.
@@ -436,6 +457,18 @@ impl ChangeFeed for NoopFeed {
 }
 
 impl UiBackend for MemoryBackend {
+    fn spellcheck_dictionaries(&self, _vault_root: Option<&Path>) -> Vec<DictionaryInfo> {
+        self.spellcheck_dictionaries.lock().unwrap().clone()
+    }
+
+    fn read_spellcheck_dictionary(
+        &self,
+        _vault_root: Option<&Path>,
+        id: &str,
+    ) -> Result<Option<DictionaryFiles>, BackendError> {
+        Ok(self.spellcheck_files.lock().unwrap().get(id).cloned())
+    }
+
     fn read_native_clipboard(&self) -> NativeClipboard {
         self.native_clipboard.lock().unwrap().clone()
     }

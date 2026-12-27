@@ -72,6 +72,23 @@ pub struct AppConfig {
     /// Whether spellcheck is on in the editor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spellcheck: Option<bool>,
+    /// Hunspell dictionary ids spellcheck uses, such as `en_US`.
+    ///
+    /// An empty or missing list lets the editor pick a dictionary matching
+    /// the system locale.
+    #[serde(
+        default,
+        rename = "spellcheckLanguages",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub spellcheck_languages: Option<Vec<String>>,
+    /// Words the user added to the dictionary.
+    #[serde(
+        default,
+        rename = "spellcheckDictionary",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub spellcheck_dictionary: Option<Vec<String>>,
     /// Whether brackets and quotes are paired while typing.
     #[serde(
         default,
@@ -348,6 +365,53 @@ impl AppConfig {
         }
     }
 
+    /// Whether spellcheck is on in the editor, defaulting to on.
+    #[must_use]
+    pub const fn spellcheck_enabled(&self) -> bool {
+        match self.spellcheck {
+            Some(false) => false,
+            Some(true) | None => true,
+        }
+    }
+
+    /// The configured spellcheck dictionary ids, empty when none are set.
+    #[must_use]
+    pub fn spellcheck_languages(&self) -> &[String] {
+        self.spellcheck_languages.as_deref().unwrap_or(&[])
+    }
+
+    /// The custom spellcheck words, empty when none are set.
+    #[must_use]
+    pub fn spellcheck_words(&self) -> &[String] {
+        self.spellcheck_dictionary.as_deref().unwrap_or(&[])
+    }
+
+    /// Adds a word to the custom spellcheck dictionary.
+    ///
+    /// Returns whether the word was new. Matching is case-insensitive, so
+    /// adding `GitHub` when `github` is already present changes nothing.
+    pub fn add_spellcheck_word(&mut self, word: &str) -> bool {
+        let word = word.trim();
+        if word.is_empty() {
+            return false;
+        }
+        let lower = word.to_lowercase();
+        let words = self.spellcheck_dictionary.get_or_insert_with(Vec::new);
+        if words
+            .iter()
+            .any(|existing| existing.to_lowercase() == lower)
+        {
+            return false;
+        }
+        words.push(word.to_owned());
+        true
+    }
+
+    /// Removes every custom spellcheck word.
+    pub fn clear_spellcheck_words(&mut self) {
+        self.spellcheck_dictionary = None;
+    }
+
     /// The indentation string derived from `useTab` and `tabSize`.
     ///
     /// `useTab` selects a literal tab; otherwise `tabSize` spaces are used,
@@ -586,6 +650,45 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&config).unwrap(),
             serde_json::json!({"formatOnSave": true})
+        );
+    }
+
+    #[test]
+    fn spellcheck_settings_round_trip_and_custom_words_dedupe() {
+        let mut config: AppConfig = parse_config(
+            r#"{"spellcheck":true,"spellcheckLanguages":["en_US","de_DE"],"spellcheckDictionary":["GitHub"]}"#,
+        )
+        .unwrap();
+        assert!(config.spellcheck_enabled());
+        assert_eq!(config.spellcheck_languages(), ["en_US", "de_DE"]);
+        assert_eq!(config.spellcheck_words(), ["GitHub"]);
+        assert!(!config.add_spellcheck_word("github"));
+        assert!(config.add_spellcheck_word("GitLab"));
+        assert_eq!(config.spellcheck_words(), ["GitHub", "GitLab"]);
+        assert_eq!(
+            serde_json::to_value(&config).unwrap(),
+            serde_json::json!({
+                "spellcheck": true,
+                "spellcheckLanguages": ["en_US", "de_DE"],
+                "spellcheckDictionary": ["GitHub", "GitLab"]
+            })
+        );
+        config.clear_spellcheck_words();
+        assert!(config.spellcheck_words().is_empty());
+        assert_eq!(
+            serde_json::to_value(&config).unwrap(),
+            serde_json::json!({
+                "spellcheck": true,
+                "spellcheckLanguages": ["en_US", "de_DE"]
+            })
+        );
+        assert!(AppConfig::default().spellcheck_enabled());
+        assert!(
+            !AppConfig {
+                spellcheck: Some(false),
+                ..AppConfig::default()
+            }
+            .spellcheck_enabled()
         );
     }
 

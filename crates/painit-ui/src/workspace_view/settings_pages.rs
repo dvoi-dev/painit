@@ -376,6 +376,7 @@ impl WorkspaceView {
                 })
                 .collect(),
         );
+        let spellcheck_card = self.render_spellcheck_settings(cx);
 
         div()
             .w_full()
@@ -386,7 +387,202 @@ impl WorkspaceView {
             .child(mode_card)
             .child(display_card)
             .child(editing_card)
+            .child(spellcheck_card)
             .child(folding_card)
+            .into_any_element()
+    }
+
+    fn render_spellcheck_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rescan = self.settings_control_button(
+            "spellcheck-rescan",
+            "Rescan",
+            ControlTone::Subtle,
+            cx.listener(|this, _event, _window, cx| this.rescan_spellcheck(cx)),
+        );
+        self.settings_card(
+            Some((
+                "Spellcheck",
+                Some("Hunspell dictionaries and custom words"),
+                Some(rescan),
+            )),
+            vec![
+                self.settings_toggle_row(AppToggle::Spellcheck, RowEdge::Middle, cx),
+                self.render_spellcheck_languages_row(cx),
+                self.render_spellcheck_custom_words_row(cx),
+            ],
+        )
+    }
+
+    fn render_spellcheck_languages_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let app = self
+            .session
+            .vault_settings()
+            .map_or_else(painit_core::settings::AppConfig::default, |settings| {
+                settings.app.clone()
+            });
+        let selected = app.spellcheck_languages();
+        let mut chips = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.0));
+        for dictionary in &self.spellcheck.available {
+            let active = selected.iter().any(|id| id == &dictionary.id);
+            let id = dictionary.id.clone();
+            chips = chips.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "spellcheck-language-{}",
+                        dictionary.id
+                    )))
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(RADIUS_S))
+                    .border_1()
+                    .border_color(if active {
+                        theme.outline.opacity(0.6)
+                    } else {
+                        theme.border
+                    })
+                    .bg(if active {
+                        theme.secondary_container
+                    } else {
+                        theme.surface_lowest
+                    })
+                    .text_size(px(FONT_UI_SMALLER))
+                    .font_weight(if active {
+                        gpui::FontWeight::SEMIBOLD
+                    } else {
+                        gpui::FontWeight::NORMAL
+                    })
+                    .text_color(if active { theme.primary } else { theme.muted })
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover).text_color(theme.foreground))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.set_spellcheck_language(&id, !active, cx);
+                    }))
+                    .child(dictionary.name.clone()),
+            );
+        }
+        let (status, status_color) = if self.spellcheck.loading {
+            ("Scanning for dictionaries…".to_owned(), theme.muted)
+        } else if let Some(error) = &self.spellcheck.error {
+            (error.clone(), theme.danger)
+        } else if self.spellcheck.available.is_empty() {
+            (
+                "No Hunspell dictionaries found. Install one in ~/.local/share/hunspell or /usr/share/hunspell.".to_owned(),
+                theme.muted,
+            )
+        } else {
+            (String::new(), theme.muted)
+        };
+        let mut right = div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(4.0))
+            .max_w(px(360.0))
+            .child(chips);
+        if !status.is_empty() {
+            right = right.child(
+                div()
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(status_color)
+                    .child(status),
+            );
+        }
+        div()
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(16.0))
+            .py(px(10.0))
+            .px(px(14.0))
+            .border_b_1()
+            .border_color(theme.divider)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALL))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.foreground)
+                            .child("Languages"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.muted)
+                            .child("Dictionaries used for spellcheck; pick one or more"),
+                    ),
+            )
+            .child(right)
+            .into_any_element()
+    }
+
+    fn render_spellcheck_custom_words_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let count = self
+            .session
+            .vault_settings()
+            .map_or(0, |settings| settings.app.spellcheck_words().len());
+        let mut right = div().flex().flex_row().items_center().gap(px(8.0)).child(
+            div()
+                .text_size(px(FONT_UI_SMALLER))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.foreground)
+                .child(format!("{count} word(s)")),
+        );
+        if count > 0 {
+            right = right.child(self.settings_control_button(
+                "spellcheck-clear-words",
+                "Clear",
+                ControlTone::Subtle,
+                cx.listener(|this, _event, _window, cx| this.clear_spellcheck_words(cx)),
+            ));
+        }
+        div()
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(16.0))
+            .py(px(10.0))
+            .px(px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALL))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.foreground)
+                            .child("Custom words"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.muted)
+                            .child("Words added from the editor's right-click menu"),
+                    ),
+            )
+            .child(right)
             .into_any_element()
     }
 

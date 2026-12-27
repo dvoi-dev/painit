@@ -360,6 +360,7 @@ impl WorkspaceView {
         let options = super::EditorOptions::from_app(Some(app));
         self.editor.update(cx, |area, cx| options.apply(area, cx));
         self.apply_editor_config_to_workspace_windows(cx);
+        self.refresh_spellcheck(cx);
     }
 
     pub(super) fn set_core_plugin(&mut self, id: &str, state: OnOff, cx: &mut Context<Self>) {

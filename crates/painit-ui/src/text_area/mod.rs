@@ -30,6 +30,7 @@ use gpui::{
     relative, size,
 };
 use painit_core::CursorPosition;
+use painit_core::spellcheck::{Misspelling, SpellChecker};
 use painit_core::text::EditKind;
 
 use crate::editor_fold::{FoldOptions, Foldable, Folds};
@@ -201,6 +202,8 @@ pub enum TextAreaEvent {
         position: Point<Pixels>,
         /// Link target directly under the click, if any.
         link_target: Option<String>,
+        /// Misspelled word directly under the click, if any.
+        misspelling: Option<Misspelling>,
     },
     /// An image on the clipboard, to be saved as an attachment by its host.
     PasteImage {
@@ -577,6 +580,10 @@ pub struct TextArea {
     auto_convert_html: bool,
     /// Whether Enter and Tab apply list rules (`smartIndentList`).
     smart_lists: painit_core::text::SmartLists,
+    /// The active spellchecker, when spellcheck is on.
+    spellcheck: Option<Arc<SpellChecker>>,
+    /// Counts spellchecker changes, so cached shaped lines are redone.
+    spellcheck_revision: u64,
 }
 
 impl std::fmt::Debug for TextArea {
@@ -650,6 +657,8 @@ impl TextArea {
             clipboard_reader: None,
             auto_convert_html: true,
             smart_lists: painit_core::text::SmartLists::Enabled,
+            spellcheck: None,
+            spellcheck_revision: 0,
         }
     }
 
@@ -892,6 +901,36 @@ impl TextArea {
     /// Sets whether Enter and Tab apply Markdown list and quote rules.
     pub const fn set_smart_lists(&mut self, smart_lists: painit_core::text::SmartLists) {
         self.smart_lists = smart_lists;
+    }
+
+    /// Replaces the active spellchecker, or turns spellcheck off with `None`.
+    pub fn set_spellcheck(&mut self, checker: Option<Arc<SpellChecker>>, cx: &mut Context<Self>) {
+        let changed = match (&self.spellcheck, &checker) {
+            (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
+            (None, None) => false,
+            _ => true,
+        };
+        if changed {
+            self.spellcheck = checker;
+            self.spellcheck_revision = self.spellcheck_revision.wrapping_add(1);
+            self.buffer.shaped_cache.invalidate_all();
+            self.layout.invalidate();
+            cx.notify();
+        }
+    }
+
+    /// Re-checks lines after the active checker's custom words changed.
+    pub fn invalidate_spellcheck(&mut self, cx: &mut Context<Self>) {
+        self.spellcheck_revision = self.spellcheck_revision.wrapping_add(1);
+        self.buffer.shaped_cache.invalidate_all();
+        self.layout.invalidate();
+        cx.notify();
+    }
+
+    /// The active spellchecker, if any.
+    #[must_use]
+    pub fn spellchecker(&self) -> Option<Arc<SpellChecker>> {
+        self.spellcheck.clone()
     }
 
     /// Whether pasted rich HTML is converted to Markdown (`autoConvertHtml`).
@@ -1170,6 +1209,7 @@ impl TextArea {
                 LinePosition::Later
             },
             dimmed: self.focus_mode && !self.active_paragraph.contains(&line),
+            spellcheck: self.spellcheck_revision,
         }
     }
 
@@ -1208,6 +1248,7 @@ impl TextArea {
                 colors: &self.colors,
                 theme: &self.theme,
                 width,
+                spellcheck: self.spellcheck.as_deref(),
             },
             window,
         ));
@@ -3178,9 +3219,11 @@ impl TextArea {
         let link_target = self
             .hit_line(event.position, EditorLine::link_at)
             .map(ToOwned::to_owned);
+        let misspelling = self.hit_line(event.position, EditorLine::misspelling_at);
         cx.emit(TextAreaEvent::ContextMenuRequested {
             position: event.position,
             link_target,
+            misspelling,
         });
     }
 
@@ -3244,6 +3287,7 @@ impl TextArea {
             folded: FoldState::Open,
             position: LinePosition::Later,
             dimmed: false,
+            spellcheck: 0,
         };
             return;
         }
@@ -3275,6 +3319,7 @@ impl TextArea {
             colors: &self.colors,
             theme: &self.theme,
             width: Some(tw),
+            spellcheck: None,
         };
         let line = EditorLine::shape(text, key, &context, window);
         let offset_x = match alignment {

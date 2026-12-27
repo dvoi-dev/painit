@@ -47,6 +47,12 @@ allow = ["MPL-2.0"]
 name = "ratex-katex-fonts"
 allow = ["OFL-1.1"]
 
+[[licenses.exceptions]]
+# Hunspell-compatible spellchecking engine used by the editor; consumed
+# unmodified. MPL-2.0 is file-level copyleft and does not reach painit's code.
+name = "spellbook"
+allow = ["MPL-2.0"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

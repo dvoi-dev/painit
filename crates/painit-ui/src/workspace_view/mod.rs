@@ -116,6 +116,7 @@ mod sidebar_properties;
 mod sidebar_search;
 mod sidebar_tags;
 mod slash_actions;
+mod spellcheck;
 mod tab_actions;
 mod update_actions;
 mod vault_actions;
@@ -872,6 +873,8 @@ pub struct WorkspaceView {
     composer_dont_ask_again: bool,
     workspace_windows: Vec<SecondaryWindow>,
     next_window_key: u64,
+    /// Hunspell dictionaries and the active spellchecker.
+    spellcheck: spellcheck::SpellcheckState,
 }
 
 /// Keeps a canvas or Bases view's event subscription alive and remembers the
@@ -1336,6 +1339,7 @@ impl WorkspaceView {
             slash_popover: SlashPopover::new(),
             focus_mode: false,
             typewriter: false,
+            spellcheck: spellcheck::SpellcheckState::default(),
             status_stats: None,
             find_visible: false,
             find_regex: false,

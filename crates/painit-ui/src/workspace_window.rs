@@ -98,6 +98,8 @@ pub(crate) struct PopoutEditorConfig {
     pub(crate) options: EditorOptions,
     /// Vault-backed resolver for Live Preview embeds.
     pub(crate) embed_source: Option<Rc<dyn EmbedResolver>>,
+    /// Active spellchecker, when spellcheck is on.
+    pub(crate) spellcheck: Option<Arc<painit_core::spellcheck::SpellChecker>>,
     /// Reads the clipboard formats GPUI does not expose.
     pub(crate) clipboard: Option<Arc<dyn Fn() -> crate::backend::NativeClipboard + Send + Sync>>,
 }
@@ -109,6 +111,7 @@ impl std::fmt::Debug for PopoutEditorConfig {
             .field("base_font_size", &self.base_font_size)
             .field("options", &self.options)
             .field("has_embed_source", &self.embed_source.is_some())
+            .field("has_spellcheck", &self.spellcheck.is_some())
             .field("has_clipboard", &self.clipboard.is_some())
             .finish_non_exhaustive()
     }
@@ -616,6 +619,7 @@ impl WorkspaceWindowView {
         let input_colors = single_line_input_colors(&theme);
         let options = config.options;
         let embed_source = config.embed_source.clone();
+        let spellcheck = config.spellcheck.clone();
         let clipboard = config.clipboard;
         self.theme = theme;
         self.base_font_size = base;
@@ -627,6 +631,10 @@ impl WorkspaceWindowView {
             options.apply(area, cx);
             area.set_font_metrics(px(base), px(base * LINE_HEIGHT_NORMAL), cx);
             area.set_embed_source(embed_source, cx);
+            area.set_spellcheck(spellcheck.clone(), cx);
+            if spellcheck.is_some() {
+                area.invalidate_spellcheck(cx);
+            }
             if let Some(reader) = clipboard {
                 area.set_clipboard_reader(reader);
             }
@@ -942,6 +950,7 @@ impl WorkspaceWindowView {
             }
             TextAreaEvent::Submitted { .. } => self.execute_picker_selection(cx),
             TextAreaEvent::LinkActivated { .. }
+            | TextAreaEvent::LinkHovered { .. }
             | TextAreaEvent::ContextMenuRequested { .. }
             | TextAreaEvent::PasteImage { .. }
             | TextAreaEvent::PasteFiles { .. }
@@ -950,7 +959,6 @@ impl WorkspaceWindowView {
     }
 
     fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-            | TextAreaEvent::LinkHovered { .. }
         if self.prompt.is_some() {
             return;
         }

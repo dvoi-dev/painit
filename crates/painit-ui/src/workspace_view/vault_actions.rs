@@ -503,6 +503,7 @@ impl WorkspaceView {
             area.set_embed_source(resolver, cx);
         });
         self.apply_editor_config_to_workspace_windows(cx);
+        self.refresh_spellcheck(cx);
         crate::bind_vault_hotkeys(cx, Some(self.session.commands()));
         self.load_pane_state(
             settings
@@ -1050,6 +1051,7 @@ impl WorkspaceView {
         if let TextAreaEvent::ContextMenuRequested {
             position,
             link_target,
+            misspelling,
         } = event
         {
             if self.session.vault().is_none() {
@@ -1061,10 +1063,15 @@ impl WorkspaceView {
             }
             self.suggest_popover.clear();
             self.slash_popover.clear();
+            let suggestions = misspelling.as_ref().map_or_else(Vec::new, |misspelling| {
+                self.spellcheck_suggestions(&misspelling.word)
+            });
             self.overlay = Overlay::EditorMenu {
                 position: *position,
                 link_target: link_target.clone(),
                 submenu: None,
+                misspelling: misspelling.clone(),
+                suggestions,
             };
             self.pending_focus = Some(FocusTarget::Workspace);
             cx.notify();

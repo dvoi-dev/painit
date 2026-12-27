@@ -17,6 +17,7 @@ use painit_core::settings::{
     DailyNotesConfig, FileRecoveryConfig, Hotkeys, SwitcherConfig, TemplatesConfig,
     WorkspaceConfig, Workspaces, ZkPrefixerConfig,
 };
+use painit_core::spellcheck::{DictionaryFiles, DictionaryInfo};
 use painit_core::{
     CapabilitySet, CommandId, ContentDigest, IndexCacheSnapshot, NoteContent, NoteFileMetadata,
     NotePath, PluginId, ScannedNote, UiEvent, UiPanel, VaultChangeBatch, VaultError,
@@ -812,6 +813,38 @@ pub trait UiBackend: Send + Sync + 'static {
     /// filesystem and only rely on indexed paths.
     fn vault_entry_exists(&self, _root: &Path, _path: &str) -> bool {
         false
+    }
+
+    /// Lists the Hunspell dictionaries available to the vault at `vault_root`.
+    ///
+    /// The default returns an empty list so headless test backends and
+    /// read-only compositions keep working without spellcheck dictionaries.
+    fn spellcheck_dictionaries(&self, _vault_root: Option<&Path>) -> Vec<DictionaryInfo> {
+        Vec::new()
+    }
+
+    /// Picks the dictionary matching the system locale, or the first one.
+    ///
+    /// The default picks the first available dictionary so headless backends
+    /// stay deterministic.
+    fn default_spellcheck_language(&self, available: &[DictionaryInfo]) -> Option<String> {
+        available.first().map(|dictionary| dictionary.id.clone())
+    }
+
+    /// Reads the `.aff` and `.dic` files of one Hunspell dictionary.
+    ///
+    /// The default returns `Ok(None)` so spellcheck stays off when the backend
+    /// has no dictionaries.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the dictionary files cannot be read.
+    fn read_spellcheck_dictionary(
+        &self,
+        _vault_root: Option<&Path>,
+        _id: &str,
+    ) -> Result<Option<DictionaryFiles>, BackendError> {
+        Ok(None)
     }
 
     /// Loads the per-vault `.painit` configuration.

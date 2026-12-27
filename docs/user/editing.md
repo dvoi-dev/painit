@@ -63,6 +63,37 @@ Long lines wrap to the editor width, and wrapped list items line up with their
 text. When Live Preview is off, the editor is plain Markdown with line numbers
 and indent guides if those settings are on.
 
+## Spell checking
+
+Spell checking is on by default (`spellcheck` in `app.json`) and uses Hunspell
+dictionaries. Toggle it in **Settings → Editor** or with
+**Editor: Toggle spellcheck** (`editor:toggle-spellcheck`) in the command
+palette. Misspelled words get a red wavy underline in Source mode and Live
+Preview; code blocks, inline code, math, URLs, tags, and frontmatter are
+skipped.
+
+Right-click a misspelled word for up to five suggestions and **Add to
+dictionary**. A suggestion replaces the word in one undo step. **Add to
+dictionary** stores the word in `spellcheckDictionary` in the vault's
+`app.json`, so it applies to that vault only and takes effect immediately.
+
+Dictionaries are discovered in this order:
+
+1. the vault's configuration directory, `<config>/dictionaries/`
+   (`.painit/dictionaries/`, or `.obsidian/dictionaries/` for an Obsidian
+   vault);
+2. `~/.local/share/hunspell`, `~/.local/share/myspell`, `~/.hunspell`, and
+   `~/Library/Spelling`;
+3. `/usr/share/hunspell`, `/usr/share/myspell`, `/usr/local/share/hunspell`,
+   `/usr/local/share/myspell`, `/Library/Spelling`, and `/System/Library/Spelling`.
+
+Each dictionary is a pair of `<id>.aff` and `<id>.dic` files. The first
+directory that has a given id wins. **Settings → Editor** lists the available
+dictionaries as chips; pick one or more to write their ids to
+`spellcheckLanguages` in `app.json`. With no ids configured, painit picks the
+dictionary matching the system locale, or the first available one. **Rescan**
+re-reads the directories, and **Clear** removes the vault's custom words.
+
 ## Status bar counts
 
 The status bar shows the active note's word count, character count, and an

@@ -47,6 +47,7 @@ const fn toggle_description(toggle: AppToggle) -> &'static str {
         AppToggle::UseMarkdownLinks => "Insert standard Markdown links instead of wikilinks",
         AppToggle::ShowUnsupportedFiles => "Show non-Markdown files in the file explorer",
         AppToggle::FormatOnSave => "Apply Markdown formatting when saving a note",
+        AppToggle::Spellcheck => "Underline misspelled words and offer suggestions in the editor",
         AppToggle::CliAccess => {
             "Allow local `painit search`, backlinks, frontmatter, Bases, and MCP queries while the window is open."
         }

@@ -30,6 +30,7 @@ pub mod ports;
 pub mod search;
 pub mod settings;
 pub mod slash;
+pub mod spellcheck;
 pub mod suggest;
 pub mod templates;
 pub mod text;
@@ -93,6 +94,10 @@ pub use settings::{
     AppConfig, AppearanceConfig, BackgroundStyle, Bookmark, Bookmarks, Canvas, ConfigError,
     CorePlugin, CorePlugins, DEFAULT_CONFIG_DIR, Edge, EndStyle, Hotkey, Hotkeys, Node, NodeType,
     Side,
+};
+pub use spellcheck::{
+    DictionaryFiles, DictionaryInfo, Misspelling, SpellChecker, SpellcheckError, Word,
+    dictionary_name, markdown_skip_ranges, misspellings, words,
 };
 pub use vault::Vault;
 pub use window_state::{FloatingWindowState, VaultWindowState, WindowGeometry};

@@ -26,3 +26,6 @@ accepted = ["MPL-2.0"]
 
 [ratex-katex-fonts]
 accepted = ["OFL-1.1"]
+
+[spellbook]
+accepted = ["MPL-2.0"]

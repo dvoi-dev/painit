@@ -1150,6 +1150,8 @@ fn overlays_restore_focus_to_a_rendered_surface() {
             position: gpui::Point::default(),
             link_target: None,
             submenu: None,
+            misspelling: None,
+            suggestions: Vec::new(),
         }),
         Some(FocusTarget::Workspace)
     );
@@ -2111,14 +2113,26 @@ fn editor_menu_geometry_tracks_link_and_table_context() {
     let plain = EditorMenuContext {
         link: LinkActionContext::None,
         table: TableContext::Outside,
+        spellcheck_rows: 0,
     };
     assert!((estimate_editor_menu_height(plain) - 303.0).abs() < f32::EPSILON);
 
     let full = EditorMenuContext {
         link: LinkActionContext::Internal,
         table: TableContext::Inside,
+        spellcheck_rows: 0,
     };
     assert!((estimate_editor_menu_height(full) - 420.0).abs() < f32::EPSILON);
+
+    let spelling = EditorMenuContext {
+        link: LinkActionContext::None,
+        table: TableContext::Outside,
+        spellcheck_rows: super::editor_menu::spellcheck_menu_rows(true, 3),
+    };
+    assert_eq!(super::editor_menu::spellcheck_menu_rows(true, 3), 4);
+    assert_eq!(super::editor_menu::spellcheck_menu_rows(true, 0), 2);
+    assert_eq!(super::editor_menu::spellcheck_menu_rows(false, 3), 0);
+    assert!(estimate_editor_menu_height(spelling) > estimate_editor_menu_height(plain));
 
     assert_eq!(link_action_context(None), LinkActionContext::None);
     assert_eq!(
@@ -3148,6 +3162,114 @@ fn workspace_with(
         view
     });
     (memory, view)
+}
+
+#[gpui::test]
+fn spellcheck_loads_dictionaries_toggles_and_adds_custom_words(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    let aff = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwz\nSFX S Y 1\nSFX S 0 s .\n";
+    let dic = "3\nhello\nworld\nand\n";
+    let (memory, mut session) = crate::session::test_support::session_with(
+        &[("alpha.md", "hello wrold world")],
+        crate::backend::VaultSettings::default(),
+    );
+    memory.disable_watcher();
+    memory.set_spellcheck_dictionary("en_US", "English (United States)", aff, dic);
+    memory.set_spellcheck_dictionary("de_DE", "German (Germany)", aff, "1\nhallo\n");
+    let first = NoteId::new("alpha.md").expect("note id");
+    let _tab = session.open_note(first).expect("open note");
+    let backend: std::sync::Arc<dyn crate::backend::UiBackend> = memory.clone();
+    let view = cx.new(|cx| {
+        let mut view = super::WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view.sync_editor(super::EditorSyncMode::ForceReloadActive, cx);
+        view
+    });
+    view.update(cx, |view, cx| view.refresh_spellcheck(cx));
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        assert!(view.spellcheck_active(), "{:?}", view.spellcheck.error);
+        assert_eq!(view.spellcheck.selected, ["en_US"]);
+        assert!(view.editor.read(cx).spellchecker().is_some());
+        assert!(
+            view.spellcheck_suggestions("wrold")
+                .contains(&"world".to_owned())
+        );
+
+        view.on_editor_event(
+            &crate::text_area::TextAreaEvent::ContextMenuRequested {
+                position: gpui::Point::default(),
+                link_target: None,
+                misspelling: Some(painit_core::spellcheck::Misspelling {
+                    word: "wrold".to_owned(),
+                    range: 6..11,
+                }),
+            },
+            cx,
+        );
+        match &view.overlay {
+            Overlay::EditorMenu {
+                misspelling,
+                suggestions,
+                ..
+            } => {
+                assert!(misspelling.is_some());
+                assert!(suggestions.contains(&"world".to_owned()), "{suggestions:?}");
+            }
+            other => unreachable!("unexpected overlay: {other:?}"),
+        }
+
+        view.add_spellcheck_word("wrold".to_owned(), cx);
+        assert_eq!(
+            view.session
+                .vault_settings()
+                .expect("settings")
+                .app
+                .spellcheck_words(),
+            ["wrold"]
+        );
+        let checker = view.editor.read(cx).spellchecker().expect("checker");
+        assert!(checker.check("wrold"));
+    });
+
+    view.update(cx, |view, cx| {
+        view.set_spellcheck_language("de_DE", true, cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        assert_eq!(view.spellcheck.selected, ["de_DE"]);
+        let checker = view.editor.read(cx).spellchecker().expect("checker");
+        assert!(checker.check("hallo"));
+        assert!(!checker.check("hello"));
+    });
+
+    view.update(cx, |view, cx| {
+        view.execute_core(CoreCommand::ToggleSpellcheck, cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        assert_eq!(
+            view.session
+                .vault_settings()
+                .expect("settings")
+                .app
+                .spellcheck,
+            Some(false)
+        );
+        assert!(!view.spellcheck_active());
+        assert!(view.editor.read(cx).spellchecker().is_none());
+    });
+}
+
+#[test]
+fn toggle_spellcheck_command_is_registered() {
+    assert_eq!(
+        core_command_for("editor:toggle-spellcheck"),
+        Some(CoreCommand::ToggleSpellcheck)
+    );
 }
 
 #[gpui::test]

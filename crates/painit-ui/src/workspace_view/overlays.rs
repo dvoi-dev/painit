@@ -170,12 +170,16 @@ impl WorkspaceView {
             position,
             link_target,
             submenu,
+            misspelling,
+            suggestions,
         } = &overlay
         {
             return self.render_editor_context_menu(
                 *position,
                 link_target.as_deref(),
                 *submenu,
+                misspelling.as_ref(),
+                suggestions,
                 window,
                 cx,
             );
@@ -862,6 +866,7 @@ impl WorkspaceView {
     /// theme plugins.
     pub(super) fn render_theme_browser(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        let config_dir = self.session.config_dir_name();
         let active_css = self
             .session
             .vault_settings()
@@ -927,7 +932,8 @@ impl WorkspaceView {
             if !detail.is_empty() {
                 detail.push_str(" · ");
             }
-            detail.push_str(".painit/themes/");
+            detail.push_str(config_dir);
+            detail.push_str("/themes/");
             detail.push_str(&entry.id);
             rows.push(self.theme_browser_row(
                 &entry.id,

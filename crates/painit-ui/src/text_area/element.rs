@@ -261,6 +261,7 @@ impl Element for ActiveTableCellElement {
             folded: FoldState::Open,
             position: LinePosition::Later,
             dimmed: false,
+            spellcheck: 0,
         };
         let context = ShapeContext {
             text_font: &self.font,
@@ -268,6 +269,7 @@ impl Element for ActiveTableCellElement {
             colors: &self.colors,
             theme: &self.theme,
             width: Some(bounds.size.width.max(px(1.0))),
+            spellcheck: None,
         };
         let line = EditorLine::shape(&self.text, key, &context, window);
         ActiveTableCellPrepaint { line }

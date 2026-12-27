@@ -12,6 +12,8 @@ use gpui::{
     StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, font, point, px,
 };
 
+use painit_core::spellcheck::{self, Misspelling, SpellChecker};
+
 use crate::editor_preview::{
     self, LineContext, LineKind, PreviewLine, PreviewRequest, PreviewStyle,
 };
@@ -44,6 +46,8 @@ pub(crate) struct LineKey {
     pub position: LinePosition,
     /// Focus mode dims lines outside the caret's paragraph.
     pub dimmed: bool,
+    /// Revision of the spellchecker, so a changed dictionary reshapes lines.
+    pub spellcheck: u64,
 }
 
 /// Whether a closed fold starts on the line.
@@ -175,6 +179,8 @@ pub(crate) struct ShapeContext<'a> {
     pub theme: &'a Theme,
     /// The width lines wrap at, or `None` for a single-line input.
     pub width: Option<Pixels>,
+    /// The active spellchecker, when spellcheck is on.
+    pub spellcheck: Option<&'a SpellChecker>,
 }
 
 #[derive(Debug, Clone)]
@@ -195,6 +201,17 @@ struct InlineFormula {
     color: Hsla,
 }
 
+/// One misspelled word on a shaped line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LineMisspelling {
+    /// Display byte range of the word.
+    range: Range<usize>,
+    /// Source byte range of the word.
+    source_range: Range<usize>,
+    /// The word as written.
+    word: String,
+}
+
 /// One shaped editor line plus the map back to its source.
 #[derive(Debug, Clone)]
 pub(crate) struct EditorLine {
@@ -207,6 +224,7 @@ pub(crate) struct EditorLine {
     natural_width: Pixels,
     wrapped_at: Option<Pixels>,
     inline_math: Vec<InlineFormula>,
+    misspellings: Vec<LineMisspelling>,
 }
 
 impl EditorLine {
@@ -235,10 +253,11 @@ impl EditorLine {
             Dimming::Normal
         };
         let inline_math = prepare_inline_math(&mut preview, &metrics, context, dimming, window);
+        let misspellings = line_misspellings(&preview, &key, context);
         let full = window.text_system().shape_line(
             SharedString::from(preview.text.clone()),
             metrics.font_size,
-            &text_runs(&preview, context, dimming),
+            &text_runs(&preview, context, dimming, &misspellings),
             None,
         );
         let natural_width = full.width();
@@ -268,6 +287,7 @@ impl EditorLine {
             natural_width,
             wrapped_at: context.width,
             inline_math,
+            misspellings,
         }
     }
 
@@ -401,6 +421,27 @@ impl EditorLine {
             .iter()
             .find(|link| (link.start..link.end).contains(&display))
             .map(|link| link.target.as_str())
+    }
+
+    /// The misspelled word under a point, in source bytes.
+    pub(crate) fn misspelling_at(&self, position: Point<Pixels>) -> Option<Misspelling> {
+        let display = self.glyph_at(position)?;
+        self.misspellings
+            .iter()
+            .find(|misspelling| misspelling.range.contains(&display))
+            .map(|misspelling| Misspelling {
+                word: misspelling.word.clone(),
+                range: misspelling.source_range.clone(),
+            })
+    }
+
+    /// The display ranges of the misspelled words, for tests.
+    #[cfg(test)]
+    pub(crate) fn misspelling_ranges(&self) -> Vec<Range<usize>> {
+        self.misspellings
+            .iter()
+            .map(|misspelling| misspelling.range.clone())
+            .collect()
     }
 
     /// Left edge, right edge, and top of the checkbox glyph.
@@ -604,7 +645,7 @@ fn wrap_rows(full: &ShapedLine, preview: &PreviewLine, width: Pixels) -> Vec<Vis
     );
     let mut cursor = full.cursor();
     let mut rows = Vec::with_capacity(boundaries.len() + 1);
-    let mut start = 0;
+    let mut start: usize = 0;
     for end in boundaries.into_iter().chain([full.len()]) {
         rows.push(VisualRow {
             line: cursor.take_until(end),
@@ -671,68 +712,189 @@ fn is_ideograph(character: char) -> bool {
     matches!(u32::from(character), 0x3041..=0x30FF | 0x3400..=0x9FFF | 0x2_0000..=0x3_FFFF)
 }
 
-fn text_runs(preview: &PreviewLine, context: &ShapeContext<'_>, dimming: Dimming) -> Vec<TextRun> {
-    let plain = TextRun {
-        len: preview.text.len(),
-        font: context.text_font.clone(),
-        color: dim_color(context.colors.foreground, dimming),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
+fn text_runs(
+    preview: &PreviewLine,
+    context: &ShapeContext<'_>,
+    dimming: Dimming,
+    misspellings: &[LineMisspelling],
+) -> Vec<TextRun> {
+    let spans: Vec<(usize, PreviewStyle)> = if preview.spans.is_empty() {
+        vec![(preview.text.len(), PreviewStyle::default())]
+    } else {
+        preview
+            .spans
+            .iter()
+            .map(|span| (span.len, span.style))
+            .collect()
     };
-    if preview.spans.is_empty() {
-        return vec![plain];
-    }
+    let mut runs = Vec::new();
     let mut start: usize = 0;
-    preview
-        .spans
-        .iter()
-        .map(|span| {
-            let style = span.style;
-            // The checkbox glyph only reserves room: the box is painted.
-            let reserved = preview.task.is_some_and(|task| task.start == start);
-            start += span.len;
-            let mut run_font = if style.code || style.mono {
-                font(crate::fonts::mono())
-            } else {
-                context.text_font.clone()
+    for (len, style) in spans {
+        let end = start.saturating_add(len);
+        let mut boundaries = vec![start, end];
+        for misspelling in misspellings {
+            if misspelling.range.start > start && misspelling.range.start < end {
+                boundaries.push(misspelling.range.start);
+            }
+            if misspelling.range.end > start && misspelling.range.end < end {
+                boundaries.push(misspelling.range.end);
+            }
+        }
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        for pair in boundaries.windows(2) {
+            let (Some(&from), Some(&to)) = (pair.first(), pair.get(1)) else {
+                continue;
             };
-            if style.heading > 0 {
-                run_font.weight = crate::theme::heading_style(style.heading).1;
+            if from >= to {
+                continue;
             }
-            if style.bold {
-                run_font.weight = FontWeight::BOLD;
-            }
-            if style.italic {
-                run_font.style = FontStyle::Italic;
-            }
-            TextRun {
-                len: span.len,
-                font: run_font,
-                color: if reserved {
-                    gpui::transparent_black()
-                } else {
-                    dim_color(style_color(style, context), dimming)
-                },
-                background_color: if style.code {
-                    Some(dim_color(context.colors.code_background, dimming))
-                } else {
-                    style
-                        .highlight
-                        .map(|color| dim_color(highlight_color(color, context.colors), dimming))
-                },
-                underline: (style.link && !style.dim).then_some(UnderlineStyle {
-                    thickness: px(1.0),
-                    color: Some(dim_color(context.colors.link.opacity(0.55), dimming)),
-                    wavy: false,
-                }),
-                strikethrough: style.strike.then_some(StrikethroughStyle {
-                    thickness: px(1.0),
-                    color: Some(dim_color(context.colors.muted, dimming)),
-                }),
-            }
+            let misspelled = misspellings
+                .iter()
+                .any(|misspelling| misspelling.range.start <= from && to <= misspelling.range.end);
+            runs.push(text_run(
+                preview, context, dimming, style, from, to, misspelled,
+            ));
+        }
+        start = end;
+    }
+    if runs.is_empty() {
+        runs.push(text_run(
+            preview,
+            context,
+            dimming,
+            PreviewStyle::default(),
+            0,
+            0,
+            false,
+        ));
+    }
+    runs
+}
+
+fn text_run(
+    preview: &PreviewLine,
+    context: &ShapeContext<'_>,
+    dimming: Dimming,
+    style: PreviewStyle,
+    from: usize,
+    to: usize,
+    misspelled: bool,
+) -> TextRun {
+    // The checkbox glyph only reserves room: the box is painted.
+    let reserved = preview
+        .task
+        .is_some_and(|task| task.start <= from && from < task.end);
+    let mut run_font = if style.code || style.mono {
+        font(crate::fonts::mono())
+    } else {
+        context.text_font.clone()
+    };
+    if style.heading > 0 {
+        run_font.weight = crate::theme::heading_style(style.heading).1;
+    }
+    if style.bold {
+        run_font.weight = FontWeight::BOLD;
+    }
+    if style.italic {
+        run_font.style = FontStyle::Italic;
+    }
+    let underline = if misspelled {
+        Some(UnderlineStyle {
+            thickness: px(1.0),
+            color: Some(dim_color(context.colors.danger, dimming)),
+            wavy: true,
         })
-        .collect()
+    } else if style.link && !style.dim {
+        Some(UnderlineStyle {
+            thickness: px(1.0),
+            color: Some(dim_color(context.colors.link.opacity(0.55), dimming)),
+            wavy: false,
+        })
+    } else {
+        None
+    };
+    TextRun {
+        len: to.saturating_sub(from),
+        font: run_font,
+        color: if reserved {
+            gpui::transparent_black()
+        } else {
+            dim_color(style_color(style, context), dimming)
+        },
+        background_color: if style.code {
+            Some(dim_color(context.colors.code_background, dimming))
+        } else {
+            style
+                .highlight
+                .map(|color| dim_color(highlight_color(color, context.colors), dimming))
+        },
+        underline,
+        strikethrough: style.strike.then_some(StrikethroughStyle {
+            thickness: px(1.0),
+            color: Some(dim_color(context.colors.muted, dimming)),
+        }),
+    }
+}
+
+/// Finds the misspelled words of a preview line, skipping code, math, tags,
+/// hidden markers, and Markdown syntax in Source mode.
+fn line_misspellings(
+    preview: &PreviewLine,
+    key: &LineKey,
+    context: &ShapeContext<'_>,
+) -> Vec<LineMisspelling> {
+    let Some(checker) = context.spellcheck else {
+        return Vec::new();
+    };
+    if key.context.kind.is_code()
+        || matches!(
+            key.context.kind,
+            LineKind::Properties
+                | LineKind::PropertiesFence
+                | LineKind::Rule
+                | LineKind::SetextUnderline
+        )
+    {
+        return Vec::new();
+    }
+    let skip = if key.request == PreviewRequest::Source {
+        spellcheck::markdown_skip_ranges(&preview.text)
+    } else {
+        Vec::new()
+    };
+    let mut out = Vec::new();
+    for word in spellcheck::words(&preview.text) {
+        if skip
+            .iter()
+            .any(|range| word.range.start < range.end && range.start < word.range.end)
+        {
+            continue;
+        }
+        if key.request != PreviewRequest::Source {
+            let style = preview.style_at(word.range.start);
+            if style.code
+                || style.math
+                || style.mono
+                || style.dim
+                || style.tag
+                || style.syntax.is_some()
+            {
+                continue;
+            }
+        }
+        if checker.check(word.text) {
+            continue;
+        }
+        let source_start = preview.source_index(word.range.start);
+        let source_end = preview.source_index(word.range.end);
+        out.push(LineMisspelling {
+            range: word.range,
+            source_range: source_start..source_end,
+            word: word.text.to_owned(),
+        });
+    }
+    out
 }
 
 /// Applies the focus-mode dimming to one color.
@@ -817,6 +979,7 @@ mod tests {
             folded: FoldState::Open,
             position,
             dimmed: false,
+            spellcheck: 0,
         }
     }
 

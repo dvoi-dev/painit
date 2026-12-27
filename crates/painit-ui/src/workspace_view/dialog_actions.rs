@@ -337,6 +337,7 @@ impl WorkspaceView {
         if popout {
             self.open_settings_popout(cx);
         }
+        self.refresh_spellcheck(cx);
         cx.notify();
     }
 

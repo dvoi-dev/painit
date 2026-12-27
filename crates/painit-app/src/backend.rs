@@ -14,6 +14,7 @@ use std::time::Duration;
 use painit_core::PlatformPaths as _;
 use painit_core::git::{FileDiff, GitCommit, GitStatus};
 use painit_core::settings::TrashOption;
+use painit_core::spellcheck::{DictionaryFiles, DictionaryInfo};
 use painit_core::{
     CapabilityGrant, CommandId, ContentDigest, FileFingerprint, IndexCacheSnapshot, NoteContent,
     NoteFileMetadata, NotePath, PluginId, UiEvent, UiPanel, VaultChangeBatch, VaultError,
@@ -1025,6 +1026,16 @@ impl UiBackend for DesktopBackend {
         painit_platform::save_window_state(&config_dir, root, state).map_err(platform_error)
     }
 
+    fn save_workspace_layout(
+        &self,
+        root: &Path,
+        layout: &serde_json::Value,
+        active_note: Option<&str>,
+    ) -> Result<Option<serde_json::Value>, BackendError> {
+        painit_platform::write_obsidian_workspace_layout(root, layout, active_note)
+            .map_err(platform_error)
+    }
+
     fn load_vault_settings(&self, root: &Path) -> VaultSettings {
         match painit_platform::load_vault_config(root) {
             Ok(config) => VaultSettings {
@@ -1050,6 +1061,25 @@ impl UiBackend for DesktopBackend {
                 ..VaultSettings::default()
             },
         }
+    }
+
+    fn spellcheck_dictionaries(&self, vault_root: Option<&Path>) -> Vec<DictionaryInfo> {
+        painit_platform::discover_spellcheck_dictionaries(vault_root)
+            .into_iter()
+            .map(|dictionary| dictionary.info)
+            .collect()
+    }
+
+    fn default_spellcheck_language(&self, available: &[DictionaryInfo]) -> Option<String> {
+        painit_platform::default_spellcheck_language(available)
+    }
+
+    fn read_spellcheck_dictionary(
+        &self,
+        vault_root: Option<&Path>,
+        id: &str,
+    ) -> Result<Option<DictionaryFiles>, BackendError> {
+        painit_platform::read_spellcheck_dictionary(vault_root, id).map_err(platform_error)
     }
 
     fn save_vault_settings(

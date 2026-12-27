@@ -179,6 +179,56 @@ fn typewriter_mode_centres_the_caret_row_and_clamps() {
     );
 }
 
+#[gpui::test]
+fn spellcheck_marks_prose_and_skips_inline_code(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+
+    use painit_core::spellcheck::SpellChecker;
+
+    let aff = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwz\nSFX S Y 1\nSFX S 0 s .\n";
+    let dic = "3\nhello\nworld\nand\n";
+    let checker = Arc::new(SpellChecker::from_sources(aff, dic, &[]).unwrap());
+    let source = "hello wrold `wrold` and world";
+    let (editor, visual) = cx.add_window_view(|_window, cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content(source, cx);
+        editor.set_spellcheck(Some(checker.clone()), cx);
+        editor
+    });
+    visual.update(|_window, cx| editor.update(cx, |_, cx| cx.notify()));
+    visual.run_until_parked();
+    editor.read_with(&*visual, |editor, _| {
+        let line = editor.buffer.shaped_cache.get(0).expect("line shaped");
+        let ranges = line.misspelling_ranges();
+        assert_eq!(ranges.len(), 1, "{ranges:?}");
+        assert_eq!(&line.preview.text[ranges[0].clone()], "wrold");
+    });
+
+    visual.update(|_window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_live_preview(super::Toggle::Off, cx);
+        });
+    });
+    visual.run_until_parked();
+    editor.read_with(&*visual, |editor, _| {
+        let line = editor.buffer.shaped_cache.get(0).expect("line shaped");
+        let ranges = line.misspelling_ranges();
+        assert_eq!(ranges.len(), 1, "{ranges:?}");
+        assert_eq!(&line.preview.text[ranges[0].clone()], "wrold");
+    });
+
+    visual.update(|_window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_spellcheck(None, cx);
+        });
+    });
+    visual.run_until_parked();
+    editor.read_with(&*visual, |editor, _| {
+        let line = editor.buffer.shaped_cache.get(0).expect("line shaped");
+        assert!(line.misspelling_ranges().is_empty());
+    });
+}
+
 #[test]
 fn ime_preedit_selection_uses_inserted_text_offsets_for_cjk_cases() {
     // Case 1 from #64: multibyte prefix "你好", caret at end, IME composes "ni" with 2..2.

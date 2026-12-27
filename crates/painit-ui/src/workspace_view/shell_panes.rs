@@ -758,6 +758,8 @@ impl WorkspaceView {
                                 position: event.position,
                                 link_target: None,
                                 submenu: None,
+                                misspelling: None,
+                                suggestions: Vec::new(),
                             };
                             this.pending_focus = Some(FocusTarget::Workspace);
                             cx.notify();

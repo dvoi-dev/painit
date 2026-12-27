@@ -9,6 +9,8 @@ use gpui::{
     Styled, Window, div, prelude::*, px,
 };
 
+use painit_core::spellcheck::Misspelling;
+
 use super::{
     FindFocus, FocusTarget, Overlay, Tab, ViewMode, WorkspaceView, clamp_context_menu_position,
 };
@@ -102,6 +104,8 @@ pub(super) struct EditorMenuContext {
     pub(super) link: LinkActionContext,
     /// Whether the Table submenu is offered.
     pub(super) table: TableContext,
+    /// Rows the spellcheck section adds, zero when there is none.
+    pub(super) spellcheck_rows: u16,
 }
 
 /// One table submenu row.
@@ -146,12 +150,24 @@ pub(super) fn estimate_editor_menu_height(context: EditorMenuContext) -> f32 {
         TableContext::Outside => 0,
         TableContext::Inside => 1,
     };
-    let rows = link_rows + 2 + 3 + table_rows + 4 + 1;
+    let rows = link_rows + 2 + 3 + table_rows + 4 + 1 + context.spellcheck_rows;
     let dividers: u16 = match context.link {
         LinkActionContext::None => 3,
         LinkActionContext::Internal | LinkActionContext::External => 4,
-    };
+    } + u16::from(context.spellcheck_rows > 0);
     menu_card_height(rows, dividers)
+}
+
+/// Rows the spellcheck section adds: suggestions, Add to dictionary, and a
+/// "No suggestions" row when the list is empty.
+pub(super) fn spellcheck_menu_rows(has_misspelling: bool, suggestions: usize) -> u16 {
+    if !has_misspelling {
+        return 0;
+    }
+    let suggestions = u16::try_from(suggestions).unwrap_or(u16::MAX);
+    suggestions
+        .saturating_add(1)
+        .saturating_add(u16::from(suggestions == 0))
 }
 
 /// Height of the compact reading-view menu.
@@ -226,18 +242,31 @@ impl WorkspaceView {
         position: gpui::Point<gpui::Pixels>,
         link_target: Option<&str>,
         submenu: Option<EditorSubmenu>,
+        misspelling: Option<&Misspelling>,
+        suggestions: &[String],
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let viewport = window.viewport_size();
         let link = link_action_context(link_target);
         let table = self.editor_table_context(cx);
-        let context = EditorMenuContext { link, table };
+        let context = EditorMenuContext {
+            link,
+            table,
+            spellcheck_rows: spellcheck_menu_rows(misspelling.is_some(), suggestions.len()),
+        };
         let menu_height = estimate_editor_menu_height(context);
         let (menu_x, menu_y) =
             clamp_context_menu_position(position, viewport, EDITOR_CONTEXT_MENU_WIDTH, menu_height);
         let selection = self.editor_selection_state(cx);
-        let card = self.render_editor_main_menu(link_target, context, selection, cx);
+        let card = self.render_editor_main_menu(
+            link_target,
+            context,
+            selection,
+            misspelling,
+            suggestions,
+            cx,
+        );
         let mut layer = div().relative().child(card);
         if let Some(kind) = submenu {
             let height = submenu_height(kind);
@@ -296,9 +325,15 @@ impl WorkspaceView {
         link_target: Option<&str>,
         context: EditorMenuContext,
         selection: MenuItemState,
+        misspelling: Option<&Misspelling>,
+        suggestions: &[String],
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let mut card = self.editor_menu_card("editor-menu-card", EDITOR_CONTEXT_MENU_WIDTH);
+        if let Some(misspelling) = misspelling {
+            card = self.render_editor_spellcheck_items(card, misspelling, suggestions, cx);
+            card = card.child(self.editor_menu_divider());
+        }
         if let Some(target) = link_target {
             card = self.render_editor_link_items(card, target, context.link, cx);
             card = card.child(self.editor_menu_divider());
@@ -424,6 +459,59 @@ impl WorkspaceView {
                 cx,
             ));
         card
+    }
+
+    fn render_editor_spellcheck_items(
+        &self,
+        mut card: gpui::Stateful<gpui::Div>,
+        misspelling: &Misspelling,
+        suggestions: &[String],
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        if suggestions.is_empty() {
+            card = card.child(self.editor_menu_item(
+                "editor-menu-spelling-none",
+                IconName::Info,
+                "No suggestions",
+                MenuItemState::Disabled,
+                SubmenuDismiss::Close,
+                cx.listener(|_this, _event, _window, _cx| {}),
+                cx,
+            ));
+        }
+        for (index, suggestion) in suggestions.iter().enumerate() {
+            let range = misspelling.range.clone();
+            let replacement = suggestion.clone();
+            card = card.child(self.editor_menu_item(
+                SharedString::from(format!("editor-menu-spelling-{index}")),
+                IconName::Check,
+                suggestion.clone(),
+                MenuItemState::Enabled,
+                SubmenuDismiss::Close,
+                cx.listener(move |this, _event, _window, cx| {
+                    let range = range.clone();
+                    let replacement = replacement.clone();
+                    this.run_editor_menu_action(cx, |editor, cx| {
+                        editor.replace_text_at(range, &replacement, cx);
+                    });
+                }),
+                cx,
+            ));
+        }
+        let word = misspelling.word.clone();
+        card.child(self.editor_menu_item(
+            "editor-menu-add-to-dictionary",
+            IconName::Bookmark,
+            format!("Add \"{word}\" to dictionary"),
+            MenuItemState::Enabled,
+            SubmenuDismiss::Close,
+            cx.listener(move |this, _event, _window, cx| {
+                this.overlay = Overlay::None;
+                this.pending_focus = Some(FocusTarget::Editor);
+                this.add_spellcheck_word(word.clone(), cx);
+            }),
+            cx,
+        ))
     }
 
     fn render_editor_link_items(

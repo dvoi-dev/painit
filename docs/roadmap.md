@@ -16,7 +16,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 ## Later
 
-- Spell checking, per vault and per language, with Hunspell dictionaries, suggestions, and Add to dictionary
 - Accessibility: screen reader support and keyboard focus
 - Localized interface, starting with German (English-only until then)
 - Windows and macOS packages (Linux remains the primary focus first)
@@ -26,7 +25,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 1. **Linux Release & Stability:** Wayland/X11 manual check (owner).
 2. **Obsidian compatibility:** read and write `.obsidian/` so a vault opens with its existing settings, workspace, and graph.
 3. **Accessibility:** keyboard focus and screen reader support, before new UI surfaces land.
-4. **Spell checking:** Hunspell dictionaries, suggestions, and Add to dictionary.
-5. **Localized interface:** German first, once the strings of the features above exist.
-6. **Windows and macOS packages:** last, once the feature set is stable.
-7. **Design update:** when the owner allows it.
+4. **Localized interface:** German first, once the strings of the features above exist.
+5. **Windows and macOS packages:** last, once the feature set is stable.
+6. **Design update:** when the owner allows it.

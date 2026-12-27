@@ -48,6 +48,10 @@ pub(super) enum Overlay {
         position: gpui::Point<gpui::Pixels>,
         link_target: Option<String>,
         submenu: Option<editor_menu::EditorSubmenu>,
+        /// Misspelled word under the click, when spellcheck is active.
+        misspelling: Option<painit_core::spellcheck::Misspelling>,
+        /// Suggestions for the misspelled word.
+        suggestions: Vec<String>,
     },
     PreviewMenu {
         position: gpui::Point<gpui::Pixels>,

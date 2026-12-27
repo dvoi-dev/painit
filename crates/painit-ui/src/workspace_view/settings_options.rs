@@ -338,6 +338,7 @@ pub(super) enum AppToggle {
     UseMarkdownLinks,
     ShowUnsupportedFiles,
     FormatOnSave,
+    Spellcheck,
     CliAccess,
     SettingsPopoutWindow,
 }
@@ -366,6 +367,7 @@ impl AppToggle {
             Self::UseMarkdownLinks => "Use Markdown links",
             Self::ShowUnsupportedFiles => "Show unsupported files",
             Self::FormatOnSave => "Format on save",
+            Self::Spellcheck => "Spellcheck",
             Self::CliAccess => "Local CLI and MCP access",
             Self::SettingsPopoutWindow => "Open settings in a new window",
         }
@@ -392,6 +394,7 @@ impl AppToggle {
             Self::UseMarkdownLinks => app.use_markdown_links.unwrap_or(false),
             Self::ShowUnsupportedFiles => app.show_unsupported_files.unwrap_or(false),
             Self::FormatOnSave => app.format_on_save.unwrap_or(false),
+            Self::Spellcheck => app.spellcheck_enabled(),
             Self::CliAccess => app.cli_access_enabled(),
             Self::SettingsPopoutWindow => app.settings_popout_window.unwrap_or(false),
         }
@@ -419,6 +422,7 @@ impl AppToggle {
             Self::UseMarkdownLinks => app.use_markdown_links = Some(enabled),
             Self::ShowUnsupportedFiles => app.show_unsupported_files = Some(enabled),
             Self::FormatOnSave => app.format_on_save = Some(enabled),
+            Self::Spellcheck => app.spellcheck = Some(enabled),
             Self::CliAccess => app.cli_enabled = Some(enabled),
             Self::SettingsPopoutWindow => app.settings_popout_window = Some(enabled),
         }

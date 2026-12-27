@@ -30,6 +30,7 @@ pub mod plugin_permissions;
 pub mod recent_vaults;
 pub mod recordings;
 pub mod recovery;
+pub mod spellcheck;
 pub mod themes;
 pub mod trash;
 pub mod update;
@@ -81,6 +82,10 @@ pub use recent_vaults::{
 pub use recovery::{
     RecoverySnapshot, clear_recovery_history, clear_snapshots, delete_snapshot, latest_snapshot_ms,
     list_snapshots, move_snapshots, read_snapshot, save_snapshot,
+};
+pub use spellcheck::{
+    DICTIONARIES_DIRECTORY, MAX_DICTIONARY_BYTES, SpellcheckDictionary,
+    default_spellcheck_language, discover_spellcheck_dictionaries, read_spellcheck_dictionary,
 };
 pub use themes::{
     MAX_SNIPPET_CSS_BYTES, MAX_THEME_CSS_BYTES, SNIPPETS_DIRECTORY, THEME_CSS_FILE,
