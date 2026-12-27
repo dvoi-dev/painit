@@ -1,0 +1,7 @@
+[advisories]
+ignore = [
+    # zbus 5.19.0, required by accesskit_unix and ashpd 0.13 through GPUI, has
+    # no patched 5.x release. A local D-Bus peer can cut painit off the bus.
+    # Remove once no dependency needs zbus 5; deny.toml bans vulnerable 6.x.
+    "RUSTSEC-2026-0724",
+]
