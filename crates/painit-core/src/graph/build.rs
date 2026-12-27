@@ -34,8 +34,8 @@ pub enum NodeKind {
 /// One graph node.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Node {
-    /// Vault path, unresolved link text, `unresolved:<lower>`, or
-    /// `tag:<lower>` for the three non-file kinds.
+    /// Vault path, `folder:<path>` (or `folder:/` for the vault root),
+    /// `unresolved:<lower>`, or `tag:<lower>` for the non-file kinds.
     pub id: String,
     /// What the node reads on screen.
     pub label: String,
@@ -367,22 +367,10 @@ pub fn build_source(
                 }
             }
         }
-        if config.show_folders()
-            && let Some(folder) = folder_of(&note.path)
-        {
-            let id = format!("folder:{folder}");
-            let to = add_node(
-                &mut nodes,
-                &mut lookup,
-                id,
-                folder.to_owned(),
-                NodeKind::Folder,
-                None,
-            );
-            if from != to {
-                edge_set.insert((from, to));
-            }
-        }
+    }
+
+    if config.show_folders() {
+        add_folder_hierarchy(&mut nodes, &mut lookup, &mut edge_set);
     }
 
     let mut edges: Vec<(usize, usize)> = edge_set.into_iter().collect();
@@ -426,6 +414,60 @@ fn add_unresolved(
     if from != to {
         edges.insert((from, to));
     }
+}
+
+/// Adds a folder node for every folder that holds a file in the graph, links
+/// each folder to its parent folder, and links each file to its direct folder.
+///
+/// This follows Obsidian's folders2graph plugin: the vault root is a node, the
+/// folders form a tree, and notes and attachments hang under the folder they
+/// live in. The tree keeps a large vault's clusters apart in the layout.
+fn add_folder_hierarchy(
+    nodes: &mut Vec<Node>,
+    lookup: &mut HashMap<String, usize>,
+    edges: &mut HashSet<(usize, usize)>,
+) {
+    let files: Vec<(String, usize)> = nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| matches!(node.kind, NodeKind::Note | NodeKind::Attachment))
+        .map(|(index, node)| (node.id.clone(), index))
+        .collect();
+    if files.is_empty() {
+        return;
+    }
+    let root = add_folder(nodes, lookup, "");
+    for (path, file) in files {
+        let folder = folder_of(&path).unwrap_or("");
+        let direct = add_folder(nodes, lookup, folder);
+        let mut current = folder;
+        let mut child = direct;
+        while let Some(parent) = parent_folder(current) {
+            let parent_index = add_folder(nodes, lookup, parent);
+            if parent_index != child {
+                edges.insert((parent_index, child));
+            }
+            current = parent;
+            child = parent_index;
+        }
+        if root != child {
+            edges.insert((root, child));
+        }
+        if direct != file {
+            edges.insert((direct, file));
+        }
+    }
+}
+
+/// Adds the folder node for `folder`, or returns the existing one. The empty
+/// path is the vault root.
+fn add_folder(nodes: &mut Vec<Node>, lookup: &mut HashMap<String, usize>, folder: &str) -> usize {
+    let (id, label) = if folder.is_empty() {
+        ("folder:/".to_owned(), "/".to_owned())
+    } else {
+        (format!("folder:{folder}"), format!("/{folder}"))
+    };
+    add_node(nodes, lookup, id, label, NodeKind::Folder, None)
 }
 
 /// Adds one node unless its id is already present.
@@ -475,6 +517,14 @@ fn folder_of(path: &str) -> Option<&str> {
     path.rsplit_once('/')
         .map(|(folder, _)| folder)
         .filter(|folder| !folder.is_empty())
+}
+
+/// Returns the folder that contains `folder`, or `None` for a top-level folder.
+fn parent_folder(folder: &str) -> Option<&str> {
+    folder
+        .rsplit_once('/')
+        .map(|(parent, _)| parent)
+        .filter(|parent| !parent.is_empty())
 }
 
 /// Returns the local graph's kept nodes and edges around `center`.
@@ -623,6 +673,7 @@ pub fn node_index(graph: &Graph, id: &str) -> Option<usize> {
 )]
 mod tests {
     use super::{Graph, LocalOptions, build, is_markdown, label_of, local_subgraph, node_index};
+    use crate::graph::layout::Forces;
     use crate::graph::settings::{GraphColor, GraphConfig, parse};
     use crate::index::VaultIndex;
     use crate::markdown::Document;
@@ -745,15 +796,19 @@ mod tests {
     }
 
     #[test]
-    fn folders_connect_the_notes_inside_them() {
+    fn folders_form_a_tree_and_connect_the_notes_inside_them() {
         let mut index = vault();
-        let path = NotePath::parse("Sub/Delta.md").expect("a valid fixture path");
-        let source = "# Delta\n\nNo links.\n";
-        let document = Document::parse(source, path.file_stem());
-        let note = Note::from_source(path, source);
-        index
-            .upsert_note(&note, &document)
-            .expect("an indexed note");
+        for (path, source) in [
+            ("Sub/Delta.md", "# Delta\n\nNo links.\n"),
+            ("Sub/Deep/Epsilon.md", "# Epsilon\n\nNo links.\n"),
+        ] {
+            let path = NotePath::parse(path).expect("a valid fixture path");
+            let document = Document::parse(source, path.file_stem());
+            let note = Note::from_source(path, source);
+            index
+                .upsert_note(&note, &document)
+                .expect("an indexed note");
+        }
 
         let off = build(
             &index,
@@ -761,23 +816,108 @@ mod tests {
             None,
             LocalOptions::default(),
         );
-        assert!(!node_labels(&off).contains(&"Sub"));
+        assert!(node_index(&off, "folder:/").is_none());
         assert!(node_index(&off, "folder:Sub").is_none());
 
         let config =
             parse(r#"{"showFolders":true,"hideUnresolved":true}"#).expect("valid graph.json");
         let graph = build(&index, &config, None, LocalOptions::default());
-        assert!(node_labels(&graph).contains(&"Sub"));
-        let folder = node_index(&graph, "folder:Sub").expect("the folder node");
+        let root = node_index(&graph, "folder:/").expect("the root folder node");
+        let sub = node_index(&graph, "folder:Sub").expect("the Sub folder node");
+        let deep = node_index(&graph, "folder:Sub/Deep").expect("the Sub/Deep folder node");
         let gamma = node_index(&graph, "Sub/Gamma.md").expect("Gamma");
         let delta = node_index(&graph, "Sub/Delta.md").expect("Delta");
-        assert!(graph.edges.contains(&(gamma, folder)));
-        assert!(graph.edges.contains(&(delta, folder)));
-        assert_eq!(graph.nodes[folder].kind, super::NodeKind::Folder);
-        assert!(node_index(&graph, "folder:Sub/Deep").is_none());
+        let epsilon = node_index(&graph, "Sub/Deep/Epsilon.md").expect("Epsilon");
+        let alpha = node_index(&graph, "Alpha.md").expect("Alpha");
+        assert_eq!(graph.nodes[root].kind, super::NodeKind::Folder);
+        assert_eq!(graph.nodes[root].label, "/");
+        assert_eq!(graph.nodes[sub].label, "/Sub");
+        assert_eq!(graph.nodes[deep].label, "/Sub/Deep");
+        assert!(graph.edges.contains(&(root, sub)));
+        assert!(graph.edges.contains(&(sub, deep)));
+        assert!(graph.edges.contains(&(sub, gamma)));
+        assert!(graph.edges.contains(&(sub, delta)));
+        assert!(graph.edges.contains(&(deep, epsilon)));
+        assert!(graph.edges.contains(&(root, alpha)));
+        assert!(node_index(&graph, "folder:").is_none());
+    }
+
+    #[test]
+    fn attachments_hang_under_their_folder() {
+        let mut index = vault();
+        assert!(index.insert_attachment("Sub/pic2.png"));
+        let config = parse(r#"{"showFolders":true,"showAttachments":true,"hideUnresolved":true}"#)
+            .expect("valid graph.json");
+        let graph = build(&index, &config, None, LocalOptions::default());
+        let sub = node_index(&graph, "folder:Sub").expect("Sub");
+        let nested = node_index(&graph, "Sub/pic2.png").expect("the nested attachment");
+        assert!(graph.edges.contains(&(sub, nested)));
+        let root = node_index(&graph, "folder:/").expect("root");
+        let top = node_index(&graph, "pic.png").expect("the root attachment");
+        assert!(graph.edges.contains(&(root, top)));
+    }
+
+    #[test]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "the test's node counts are far below f32's exact integer range"
+    )]
+    fn folder_hierarchy_clusters_notes_by_folder() {
+        let mut index = VaultIndex::new();
+        for folder in ["One", "Two", "Three"] {
+            for number in 0..10 {
+                let next = (number + 1) % 10;
+                let source = format!("# Note{number}\n\n[[{folder}/Note{next}]]\n");
+                let path = NotePath::parse(&format!("{folder}/Note{number}.md"))
+                    .expect("a valid fixture path");
+                let document = Document::parse(&source, path.file_stem());
+                let note = Note::from_source(path, source.as_str());
+                index
+                    .upsert_note(&note, &document)
+                    .expect("an indexed note");
+            }
+        }
+        let config =
+            parse(r#"{"showFolders":true,"hideUnresolved":true}"#).expect("valid graph.json");
+        let graph = build(&index, &config, None, LocalOptions::default());
+        let forces = Forces {
+            link_distance: 30.0,
+            ..Forces::default()
+        };
+        let mut layout = graph.layout(forces);
+        for _ in 0..600 {
+            layout.step();
+        }
+        let folder_of = |id: &str| id.rsplit_once('/').map(|(folder, _)| folder.to_owned());
+        let mut same = (0.0f32, 0usize);
+        let mut different = (0.0f32, 0usize);
+        for (a, node_a) in graph.nodes.iter().enumerate() {
+            if node_a.kind != super::NodeKind::Note {
+                continue;
+            }
+            for (b, node_b) in graph.nodes.iter().enumerate().skip(a + 1) {
+                if node_b.kind != super::NodeKind::Note {
+                    continue;
+                }
+                let (Some(first), Some(second)) = (layout.bodies.get(a), layout.bodies.get(b))
+                else {
+                    continue;
+                };
+                let distance = (first.x - second.x).hypot(first.y - second.y);
+                if folder_of(&node_a.id) == folder_of(&node_b.id) {
+                    same.0 += distance;
+                    same.1 += 1;
+                } else {
+                    different.0 += distance;
+                    different.1 += 1;
+                }
+            }
+        }
+        let same_average = same.0 / same.1 as f32;
+        let different_average = different.0 / different.1 as f32;
         assert!(
-            node_index(&graph, "folder:").is_none(),
-            "notes at the vault root have no folder node"
+            same_average < different_average,
+            "same {same_average} different {different_average}"
         );
     }
 

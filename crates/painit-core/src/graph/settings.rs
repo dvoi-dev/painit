@@ -65,7 +65,8 @@ pub struct GraphConfig {
     /// Whether tags become nodes.
     #[serde(default, rename = "showTags", skip_serializing_if = "Option::is_none")]
     pub show_tags: Option<bool>,
-    /// Whether notes connect to folder nodes. A painit extension: folders are
+    /// Whether folders become nodes and connect into a tree, with notes and
+    /// attachments hanging under their folder. A painit extension: folders are
     /// not part of the graph format, so the key is unknown there and preserved
     /// as-is.
     #[serde(

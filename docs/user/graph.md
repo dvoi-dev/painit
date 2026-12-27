@@ -44,9 +44,10 @@ workspace. `Esc` closes the tab.
 The settings popover's Filters section toggles what becomes a node or an edge:
 
 - **Tags** - show tag nodes in addition to notes.
-- **Folders** - add a node for each folder and connect every note to the folder
-  it lives in, so notes that share a folder cluster together. Notes at the vault
-  root have no folder node.
+- **Folders** - add a folder node for every folder and connect the folders into
+  a tree, with the vault root `/` at the top and each note or attachment hanging
+  under the folder it lives in. This mirrors Obsidian's folders2graph plugin,
+  so notes that share a folder cluster together.
 - **Attachments** - include files that are not notes.
 - **Unresolved links** - include links whose target does not exist yet.
 - **Orphans** - notes with no links at all (on by default).
@@ -77,15 +78,19 @@ the hovered neighbourhood.
 
 ## Forces
 
-The layout is a force simulation. The sliders control it:
+The layout follows Obsidian's graph physics. The sliders control it:
 
 - **Center force** pulls everything toward the middle.
-- **Repel force** pushes nodes apart.
-- **Link force** pulls linked notes together.
+- **Repel force** pushes nodes apart; the slider value is cubed into the
+  many-body charge, as in Obsidian.
+- **Link force** pulls linked notes together. A link's strength is divided by
+  the smaller degree of its two endpoints, so leaves stay close to hubs while
+  hubs stay apart.
 - **Link distance** sets the preferred edge length.
 
-**Restore default settings** resets the sliders and filters. The settings are
-persisted in `graph.json` with Obsidian's key names (`showTags`,
+Nodes also collide at a fixed radius, so they stay readable instead of
+overlapping. **Restore default settings** resets the sliders and filters. The
+settings are persisted in `graph.json` with Obsidian's key names (`showTags`,
 `showOrphans`, `colorGroups`, and so on), so a vault can be shared between the
 applications. `showFolders` is a painit extension; Obsidian preserves it as an
 unknown key.

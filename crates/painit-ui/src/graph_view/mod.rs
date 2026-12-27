@@ -501,7 +501,10 @@ impl GraphView {
         let mut layout = self.new_layout();
         for (index, (node, body)) in self.nodes.iter().zip(&mut layout.bodies).enumerate() {
             if let Some(old) = placed.get(&node.id) {
-                body.clone_from(old);
+                body.x = old.x;
+                body.y = old.y;
+                body.vx = old.vx;
+                body.vy = old.vy;
                 body.pinned = false;
             } else if let Some(near) = self.neighbors.get(index).and_then(|neighbors| {
                 neighbors
@@ -1276,13 +1279,14 @@ impl gpui::Render for GraphView {
                             )
                         };
                         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-                            let mut plain = PathBuilder::stroke(px(line_multiplier));
-                            let mut bright = PathBuilder::stroke(px(1.5 * line_multiplier));
+                            let node_scale = scale.clamp(0.5, 2.0);
+                            let line_width = line_multiplier * node_scale;
+                            let mut plain = PathBuilder::stroke(px(line_width));
+                            let mut bright = PathBuilder::stroke(px(1.5 * line_width));
                             let mut plain_heads = PathBuilder::fill();
                             let mut bright_heads = PathBuilder::fill();
                             let mut any_plain = false;
                             let mut any_bright = false;
-                            let node_scale = scale.clamp(0.5, 2.0);
                             for &(from, to) in edges.iter() {
                                 let (Some(from_position), Some(to_position)) =
                                     (positions.get(from), positions.get(to))
@@ -1316,7 +1320,7 @@ impl gpui::Render for GraphView {
                                         *from_position,
                                         *to_position,
                                         radius * node_scale,
-                                        2.0f32.mul_add(line_multiplier, 4.0),
+                                        2.0f32.mul_add(line_width, 4.0 * node_scale),
                                     )
                                 {
                                     heads.move_to(tip);
