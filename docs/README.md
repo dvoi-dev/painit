@@ -6,6 +6,7 @@
 | [roadmap.md](roadmap.md) | Plain list of features still to come |
 | [plugin-sdk.md](plugin-sdk.md) | Plugin SDK: declarative and Wasm plugin authoring guide |
 | [architecture/overview.md](architecture/overview.md) | Crates, responsibilities, and allowed dependencies |
+| [performance/obsidian-vs-painit.md](performance/obsidian-vs-painit.md) | Obsidian vs painit performance comparison |
 | [adr/](adr/README.md) | Architecture decisions |
 | [rules/workflow-and-git.md](rules/workflow-and-git.md) | Commits, versioning, releases |
 | [rules/engineering-standards.md](rules/engineering-standards.md) | Rust rules, tests, checks |

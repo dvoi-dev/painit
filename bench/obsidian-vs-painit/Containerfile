@@ -1,0 +1,29 @@
+FROM docker.io/library/debian:13
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl xvfb x11-utils x11-xserver-utils xdotool openbox \
+    dbus-x11 procps python3 xdg-utils \
+    mesa-vulkan-drivers libgl1-mesa-dri libegl1 libgl1 libvulkan1 \
+    libgtk-3-0 libnss3 libasound2 libgbm1 libdrm2 libxss1 libxtst6 \
+    libatk-bridge2.0-0 libatk1.0-0 libcups2 libxcomposite1 libxdamage1 \
+    libxrandr2 libpango-1.0-0 libcairo2 libsecret-1-0 libnotify4 \
+    libxshmfence1 libatspi2.0-0 libuuid1 libx11-xcb1 libxcb-dri3-0 \
+    libxkbcommon0 libxkbcommon-x11-0 libxcb-xkb1 libxcb-icccm4 \
+    libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shm0 \
+    libxcb-cursor0 libxcb-randr0 libxcb-shape0 libxcb-xfixes0 \
+    libxcb-xinerama0 libxcb-xinput0 libxcb-sync1 libxcb-present0 \
+    libxcb-glx0 libxcb-dri2-0 libfontconfig1 libfreetype6 \
+    fonts-dejavu-core fonts-liberation \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY obsidian.deb /tmp/obsidian.deb
+RUN dpkg -i /tmp/obsidian.deb || apt-get install -y -f --no-install-recommends \
+    && rm -f /tmp/obsidian.deb \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN useradd -m -u 1000 -s /bin/bash bench
+
+USER bench
+WORKDIR /home/bench
