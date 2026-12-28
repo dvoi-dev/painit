@@ -592,13 +592,13 @@ impl Document {
             .find(|heading| heading.text.trim().eq_ignore_ascii_case(needle))
     }
 
-    /// Returns whether the document declares a tag, ignoring ASCII case.
+    /// Returns whether the document declares a tag, ignoring case.
     #[must_use]
     pub fn has_tag(&self, tag: &str) -> bool {
-        let needle = tag.trim().trim_start_matches('#');
+        let needle = tag.trim().trim_start_matches('#').to_lowercase();
         self.tags
             .iter()
-            .any(|candidate| candidate.name.eq_ignore_ascii_case(needle))
+            .any(|candidate| candidate.name.to_lowercase() == needle)
     }
 }
 
@@ -1857,19 +1857,49 @@ fn is_tag_character(character: char) -> bool {
         || (!character.is_ascii() && !character.is_whitespace())
 }
 
+/// Returns the byte length of an inline `#tag` at the start of `text`, or
+/// `None` when `text` does not start with a tag.
+///
+/// The rules match the document scanner: the `#` must be followed by a tag
+/// character, and the name needs at least one non-digit character.
+#[must_use]
+pub fn inline_tag_len(text: &str) -> Option<usize> {
+    let body = text.strip_prefix('#')?;
+    let len = tag_name_len(body);
+    if len == 0 {
+        return None;
+    }
+    body.get(..len)?
+        .chars()
+        .any(|character| !character.is_ascii_digit())
+        .then_some(len.saturating_add(1))
+}
+
+/// Returns the byte length of the tag name at the start of `text`.
+///
+/// A tag name is a run of tag characters; it may be empty.
+#[must_use]
+pub fn tag_name_len(text: &str) -> usize {
+    text.char_indices()
+        .take_while(|(_, character)| is_tag_character(*character))
+        .map(|(index, character)| index.saturating_add(character.len_utf8()))
+        .last()
+        .unwrap_or(0)
+}
+
 /// Merges inline and frontmatter tags, deduplicating case-insensitively.
 fn merge_tags(inline: &[Tag], frontmatter: &Frontmatter) -> Vec<Tag> {
     let mut seen = BTreeSet::new();
     let mut tags = Vec::new();
 
     for tag in inline {
-        let key = tag.name.to_ascii_lowercase();
+        let key = tag.name.to_lowercase();
         if seen.insert(key) {
             tags.push(tag.clone());
         }
     }
     for name in &frontmatter.tags {
-        let key = name.to_ascii_lowercase();
+        let key = name.to_lowercase();
         if seen.insert(key) {
             tags.push(Tag {
                 name: name.clone(),
@@ -1886,7 +1916,8 @@ fn merge_tags(inline: &[Tag], frontmatter: &Frontmatter) -> Vec<Tag> {
 mod tests {
     use super::{
         CalloutFold, CalloutType, Document, HeadingLevel, HighlightColor, LinkSubpath, TagSource,
-        WarningKind, callout_default_title, canonical_callout_type, parse_wikilink_body,
+        WarningKind, callout_default_title, canonical_callout_type, inline_tag_len,
+        parse_wikilink_body,
     };
 
     #[test]
@@ -2493,6 +2524,26 @@ mod tests {
         let document = Document::parse("#123 #abc123 #🔥 #naïve #nested/tag\n", "stem");
         let names: Vec<_> = document.tags.iter().map(|tag| tag.name.as_str()).collect();
         assert_eq!(names, ["abc123", "🔥", "naïve", "nested/tag"]);
+    }
+
+    #[test]
+    fn tags_deduplicate_and_match_ignoring_unicode_case() {
+        let document = Document::parse("#Über #über\n", "stem");
+        let names: Vec<_> = document.tags.iter().map(|tag| tag.name.as_str()).collect();
+        assert_eq!(names, ["Über"]);
+        assert!(document.has_tag("über"));
+        assert!(document.has_tag("#ÜBER"));
+    }
+
+    #[test]
+    fn inline_tag_len_matches_the_document_scanner() {
+        assert_eq!(inline_tag_len("#tag"), Some(4));
+        assert_eq!(inline_tag_len("#🔥"), Some(5));
+        assert_eq!(inline_tag_len("#123"), None);
+        assert_eq!(inline_tag_len("#123a"), Some(5));
+        assert_eq!(inline_tag_len("#"), None);
+        assert_eq!(inline_tag_len("tag"), None);
+        assert_eq!(inline_tag_len("#nested/tag rest"), Some(11));
     }
 
     #[test]

@@ -31,6 +31,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui::{AnyElement, IntoElement, ParentElement, Pixels, SharedString, Styled, Window, div, px};
+use painit_core::strip_markdown_extension;
 
 use crate::editor_lines::{Lines, Splice};
 use crate::editor_preview::{fence_end, fence_open};
@@ -1022,6 +1023,14 @@ pub(crate) struct LiveEmbedResolver {
     root: PathBuf,
     notes: Vec<String>,
     attachments: Vec<String>,
+    /// Lowercased note path without `.md` -> index into `notes`.
+    note_paths: HashMap<String, usize>,
+    /// Lowercased note basename without `.md` -> index into `notes`.
+    note_names: HashMap<String, usize>,
+    /// Lowercased attachment path -> index into `attachments`.
+    attachment_paths: HashMap<String, usize>,
+    /// Lowercased attachment basename -> index into `attachments`.
+    attachment_names: HashMap<String, usize>,
     texts: Mutex<HashMap<String, Option<String>>>,
     /// Loads and keeps parsed notes and canvases; without one they are read
     /// where they are asked for.
@@ -1033,10 +1042,32 @@ impl LiveEmbedResolver {
     /// paths (both vault-relative).
     #[must_use]
     pub(crate) fn new(root: PathBuf, notes: Vec<String>, attachments: Vec<String>) -> Self {
+        let mut note_paths = HashMap::with_capacity(notes.len());
+        let mut note_names = HashMap::with_capacity(notes.len());
+        for (index, path) in notes.iter().enumerate() {
+            note_paths
+                .entry(strip_markdown_extension(path).to_lowercase())
+                .or_insert(index);
+            let name = path.rsplit('/').next().unwrap_or(path);
+            note_names
+                .entry(strip_markdown_extension(name).to_lowercase())
+                .or_insert(index);
+        }
+        let mut attachment_paths = HashMap::with_capacity(attachments.len());
+        let mut attachment_names = HashMap::with_capacity(attachments.len());
+        for (index, path) in attachments.iter().enumerate() {
+            attachment_paths.entry(path.to_lowercase()).or_insert(index);
+            let name = path.rsplit('/').next().unwrap_or(path);
+            attachment_names.entry(name.to_lowercase()).or_insert(index);
+        }
         Self {
             root,
             notes,
             attachments,
+            note_paths,
+            note_names,
+            attachment_paths,
+            attachment_names,
             texts: Mutex::new(HashMap::new()),
             cache: None,
         }
@@ -1051,40 +1082,31 @@ impl LiveEmbedResolver {
 
     fn note_path(&self, target: &str) -> Option<&str> {
         let target = target.trim_start_matches('/');
-        let with_extension = format!("{target}.md");
-        self.notes
-            .iter()
-            .find(|path| path.as_str() == target || path.as_str() == with_extension)
-            .map(String::as_str)
-            .or_else(|| {
-                self.notes
-                    .iter()
-                    .find(|path| {
-                        path.rsplit_once('/')
-                            .map_or(path.as_str(), |(_, name)| name)
-                            .trim_end_matches(".md")
-                            == target
-                    })
-                    .map(String::as_str)
-            })
+        let stripped = strip_markdown_extension(target).to_lowercase();
+        let raw = target.to_lowercase();
+        let lookup = |key: &str| {
+            self.note_paths
+                .get(key)
+                .or_else(|| self.note_names.get(key))
+                .and_then(|&index| self.notes.get(index))
+                .map(String::as_str)
+        };
+        if let Some(found) = lookup(&stripped) {
+            return Some(found);
+        }
+        if raw != stripped {
+            return lookup(&raw);
+        }
+        None
     }
 
     fn attachment_path(&self, target: &str) -> Option<&str> {
-        let target = target.trim_start_matches('/');
-        self.attachments
-            .iter()
-            .find(|path| path.as_str() == target)
+        let target = target.trim_start_matches('/').to_lowercase();
+        self.attachment_paths
+            .get(&target)
+            .or_else(|| self.attachment_names.get(&target))
+            .and_then(|&index| self.attachments.get(index))
             .map(String::as_str)
-            .or_else(|| {
-                self.attachments
-                    .iter()
-                    .find(|path| {
-                        path.rsplit_once('/')
-                            .map_or(path.as_str(), |(_, name)| name)
-                            == target
-                    })
-                    .map(String::as_str)
-            })
     }
 }
 

@@ -870,11 +870,11 @@ fn heading_at(line: &str) -> (Range<usize>, u8) {
     while i < b.len() && b[i] == b'#' && i - start < 6 {
         i += 1;
     }
-    if i == start || (i < b.len() && b[i] != b' ') {
+    if i == start || (i < b.len() && !matches!(b[i], b' ' | b'\t')) {
         return (start..start, 0);
     }
     let level = u8::try_from(i - start).unwrap_or(6);
-    if i < b.len() && b[i] == b' ' {
+    if i < b.len() && matches!(b[i], b' ' | b'\t') {
         i += 1;
     }
     (start..i, level)
@@ -1530,6 +1530,15 @@ mod tests {
         let text = "### a\n";
         let s = starts(text);
         assert!(heading_plan(text, &s, 0..1, 3).is_empty());
+    }
+
+    #[test]
+    fn a_tab_after_the_hashes_is_a_heading_separator() {
+        assert_eq!(heading_level("#\tTitle"), 1);
+        assert_eq!(heading_level("##\tTitle"), 2);
+        let text = "#\tTitle\n";
+        let s = starts(text);
+        assert_eq!(apply(text, heading_plan(text, &s, 0..1, 2)), "## Title\n");
     }
 
     #[test]

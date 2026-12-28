@@ -229,7 +229,7 @@ pub fn names_vault(vault: Option<&str>, vault_name: &str) -> bool {
 #[cfg(any(unix, test))]
 #[must_use]
 pub fn open_url(vault_name: &str, path: &str) -> String {
-    let file = path.strip_suffix(".md").unwrap_or(path);
+    let file = painit_core::strip_markdown_extension(path);
     format!(
         "painit://open?vault={}&file={}",
         encode_component(vault_name),
@@ -515,6 +515,14 @@ mod tests {
         assert_eq!(
             open_url("Probe Vault", "img/pic.png"),
             "painit://open?vault=Probe%20Vault&file=img%2Fpic.png"
+        );
+        assert_eq!(
+            open_url("Probe Vault", "Sub/Note.MD"),
+            "painit://open?vault=Probe%20Vault&file=Sub%2FNote"
+        );
+        assert_eq!(
+            open_url("Probe Vault", "Sub/Note.md.md"),
+            "painit://open?vault=Probe%20Vault&file=Sub%2FNote.md"
         );
     }
 

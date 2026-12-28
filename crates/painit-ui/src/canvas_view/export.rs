@@ -739,7 +739,7 @@ impl Ctx<'_> {
             let label = match node.kind {
                 NodeType::File => node.file.as_deref().map(|file| {
                     let name = file.rsplit('/').next().unwrap_or(file);
-                    name.strip_suffix(".md").unwrap_or(name).to_owned()
+                    painit_core::strip_markdown_extension(name).to_owned()
                 }),
                 NodeType::Link => node.url.clone(),
                 _ => None,

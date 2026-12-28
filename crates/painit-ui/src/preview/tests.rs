@@ -508,6 +508,14 @@ fn highlights_tags_and_block_refs_parse() {
             InlineSpan::Tag("#日本語".to_owned()),
         ]
     );
+    assert_eq!(
+        parse_inlines("#123 #🔥 foo/#bar"),
+        vec![
+            InlineSpan::Text("#123 ".to_owned()),
+            InlineSpan::Tag("#🔥".to_owned()),
+            InlineSpan::Text(" foo/#bar".to_owned()),
+        ]
+    );
 }
 
 #[test]

@@ -643,10 +643,7 @@ impl WorkspaceView {
                     .then(|| self.editor.read(cx).content().to_owned())
             })
             .unwrap_or_default();
-        let target = format!(
-            "{}.html",
-            note_path.strip_suffix(".md").unwrap_or(&note_path)
-        );
+        let target = format!("{}.html", strip_markdown_extension(&note_path));
         let html = export_note_html(&title, &content);
         self.status = format!("Exporting {target}…");
         self.finish_html_export(&root, &target, html.as_bytes(), cx);

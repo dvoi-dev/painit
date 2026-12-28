@@ -1304,6 +1304,14 @@ fn copy_path_helpers_match_obsidian_encoding_and_paths() {
         obsidian_open_url("Probe Vault", "img/pic.png"),
         "obsidian://open?vault=Probe%20Vault&file=img%2Fpic.png"
     );
+    assert_eq!(
+        obsidian_open_url("Probe Vault", "Sub/Note.MD"),
+        "obsidian://open?vault=Probe%20Vault&file=Sub%2FNote"
+    );
+    assert_eq!(
+        obsidian_open_url("Probe Vault", "Sub/Note.md.md"),
+        "obsidian://open?vault=Probe%20Vault&file=Sub%2FNote.md"
+    );
     assert_eq!(encode_uri_component("a b&c"), "a%20b%26c");
     assert_eq!(
         system_path(std::path::Path::new("/vault"), "Sub/My Note.md"),

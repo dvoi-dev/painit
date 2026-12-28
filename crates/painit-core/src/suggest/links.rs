@@ -7,7 +7,7 @@
 //! apart.
 
 use crate::index::VaultIndex;
-use crate::note::NotePath;
+use crate::note::{NotePath, strip_markdown_extension};
 
 /// `newLinkFormat` from `app.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -49,9 +49,7 @@ pub fn basename(path: &str) -> &str {
 /// else. This is what a link writes and what the suggester matches.
 #[must_use]
 pub fn display_path(path: &str) -> &str {
-    path.strip_suffix(".md")
-        .or_else(|| path.strip_suffix(".MD"))
-        .unwrap_or(path)
+    strip_markdown_extension(path)
 }
 
 /// Returns whether `path` names a Markdown note.
@@ -198,6 +196,8 @@ mod tests {
         assert_eq!(basename("pic.png"), "pic");
         assert_eq!(display_path("Sub/Note.md"), "Sub/Note");
         assert_eq!(display_path("Note.MD"), "Note");
+        assert_eq!(display_path("Note.Md"), "Note");
+        assert_eq!(display_path("Sub/Note.md.md"), "Sub/Note.md");
         assert_eq!(display_path("pic.png"), "pic.png");
         assert!(is_markdown("A.md"));
         assert!(is_markdown("A.MD"));

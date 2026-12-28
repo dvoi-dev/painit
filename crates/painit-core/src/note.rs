@@ -392,12 +392,26 @@ pub fn is_hidden_vault_path(path: &str) -> bool {
 
 /// Returns whether `value` ends in a Markdown extension (`.md`), ignoring case.
 ///
-/// A bare `.md` name with no stem is not a Markdown note name.
+/// Only the last path segment is inspected, so a folder named `Notes.md` does
+/// not make `Notes.md/readme` a Markdown note. A bare `.md` name with no stem
+/// is not a Markdown note name.
 #[must_use]
 pub fn has_markdown_extension(value: &str) -> bool {
-    value
-        .rsplit_once('.')
+    let name = value.rsplit(['/', '\\']).next().unwrap_or(value);
+    name.rsplit_once('.')
         .is_some_and(|(stem, extension)| !stem.is_empty() && extension.eq_ignore_ascii_case("md"))
+}
+
+/// Returns `path` without a trailing Markdown extension (`.md`), ignoring case.
+///
+/// Only one extension is removed, so `notes.md.md` becomes `notes.md`. A path
+/// that does not end in `.md` is returned unchanged.
+#[must_use]
+pub fn strip_markdown_extension(path: &str) -> &str {
+    if !has_markdown_extension(path) {
+        return path;
+    }
+    path.rsplit_once('.').map_or(path, |(stem, _)| stem)
 }
 
 /// Ensures an already-parsed note path is outside hidden directories and not
@@ -815,8 +829,8 @@ mod tests {
 
     use super::{
         ContentDigest, Note, NoteContent, NoteId, NotePath, has_markdown_extension,
-        is_hidden_vault_path, is_valid_file_name, validate_file_name, validate_folder_path,
-        validate_visible_note_path,
+        is_hidden_vault_path, is_valid_file_name, strip_markdown_extension, validate_file_name,
+        validate_folder_path, validate_visible_note_path,
     };
     use crate::error::VaultError;
 
@@ -1020,6 +1034,8 @@ mod tests {
         assert!(has_markdown_extension("Note.md"));
         assert!(has_markdown_extension("folder/Note.MD"));
         assert!(!has_markdown_extension(".md"));
+        assert!(!has_markdown_extension("folder/.md"));
+        assert!(!has_markdown_extension("Notes.md/readme"));
         assert!(!has_markdown_extension("Note.markdown"));
         assert!(!has_markdown_extension("Note"));
 
@@ -1039,6 +1055,17 @@ mod tests {
         }
         let visible = NotePath::parse("Projects/Note.md").expect("visible note");
         assert!(validate_visible_note_path(&visible).is_ok());
+    }
+
+    #[test]
+    fn markdown_extension_stripping_removes_one_suffix_ignoring_case() {
+        assert_eq!(strip_markdown_extension("Note.md"), "Note");
+        assert_eq!(strip_markdown_extension("folder/Note.MD"), "folder/Note");
+        assert_eq!(strip_markdown_extension("folder/Note.Md"), "folder/Note");
+        assert_eq!(strip_markdown_extension("a/b.md.md"), "a/b.md");
+        assert_eq!(strip_markdown_extension("pic.png"), "pic.png");
+        assert_eq!(strip_markdown_extension("folder/.md"), "folder/.md");
+        assert_eq!(strip_markdown_extension("Note"), "Note");
     }
 
     #[test]

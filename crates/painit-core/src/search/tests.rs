@@ -169,6 +169,16 @@ fn switcher_prefers_labels_and_penalizes_aliases_and_unresolved_targets() {
 }
 
 #[test]
+fn switcher_file_labels_strip_one_markdown_extension_ignoring_case() {
+    let label = |path: &str| SwitcherCandidate::file(path).label;
+    assert_eq!(label("Sub/Note.md"), "Note");
+    assert_eq!(label("Sub/Note.MD"), "Note");
+    assert_eq!(label("Sub/Note.Md"), "Note");
+    assert_eq!(label("Sub/Note.md.md"), "Note.md");
+    assert_eq!(label("Sub/pic.png"), "pic.png");
+}
+
+#[test]
 fn shift_enter_target_is_trimmed_and_never_empty() {
     assert_eq!(
         switcher_create_target("  Gate D1 Scoria ").as_deref(),
@@ -482,6 +492,21 @@ fn tag_search_includes_child_tags_and_explains() {
     assert!(tree.contains("Match any of"));
     assert!(tree.contains("Match tag"));
     assert!(tree.contains("Matches text: \"Case\""));
+}
+
+#[test]
+fn tag_highlights_cover_emoji_tags() {
+    let mut index = SearchIndex::new();
+    index.upsert(document("emoji.md", "Emoji", "See #🔥 here").with_tags(["🔥".to_owned()]));
+    let hits = index.search(&FullTextQuery::new("tag:🔥"));
+    assert_eq!(hits.len(), 1);
+    let text = "See #🔥 here";
+    let shown: Vec<&str> = hits[0]
+        .content_ranges
+        .iter()
+        .map(|range| &text[range.clone()])
+        .collect();
+    assert_eq!(shown, ["#🔥"]);
 }
 
 #[test]

@@ -129,7 +129,7 @@ pub(super) fn copy_search_entries(hits: &[SearchResult]) -> Vec<CopyEntry> {
         .map(|hit| {
             let path = hit.path.clone();
             let base = path.rsplit('/').next().unwrap_or(path.as_str());
-            let name = base.strip_suffix(".md").unwrap_or(base).to_owned();
+            let name = strip_markdown_extension(base).to_owned();
             CopyEntry { path, name }
         })
         .collect()

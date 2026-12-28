@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::index::VaultIndex;
-use crate::note::NoteContent;
+use crate::note::{NoteContent, strip_markdown_extension};
 use crate::search::{NoteQuery, SearchDocument, SearchableNote};
 
 use crate::graph::layout::{Forces, Layout};
@@ -497,13 +497,7 @@ fn add_node(
 /// Returns the node label a file path reads as: its basename without `.md`.
 fn label_of(path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path);
-    if is_markdown(path) {
-        name.trim_end_matches(".md")
-            .trim_end_matches(".MD")
-            .to_owned()
-    } else {
-        name.to_owned()
-    }
+    strip_markdown_extension(name).to_owned()
 }
 
 /// Returns whether `path` names a Markdown note.
@@ -1037,6 +1031,9 @@ mod tests {
     #[test]
     fn labels_and_markdown_detection() {
         assert_eq!(label_of("Sub/Gamma.md"), "Gamma");
+        assert_eq!(label_of("Sub/Gamma.MD"), "Gamma");
+        assert_eq!(label_of("Sub/Gamma.Md"), "Gamma");
+        assert_eq!(label_of("Sub/Gamma.md.md"), "Gamma.md");
         assert_eq!(label_of("pic.png"), "pic.png");
         assert!(is_markdown("A.MD"));
         assert!(!is_markdown("pic.png"));

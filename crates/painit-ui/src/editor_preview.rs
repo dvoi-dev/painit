@@ -1132,7 +1132,7 @@ fn heading_prefix(text: &str) -> Option<(u8, usize)> {
     if after.is_empty() {
         return Some((u8::try_from(hashes).unwrap_or(1), hashes));
     }
-    if !after.starts_with(' ') {
+    if !after.starts_with([' ', '\t']) {
         return None;
     }
     Some((u8::try_from(hashes).unwrap_or(1), hashes + 1))
@@ -1444,8 +1444,9 @@ fn scan_word(
 ) -> Option<usize> {
     let rest = &segment[position..];
     let previous = segment[..position].chars().next_back();
-    if previous.is_some_and(|previous| previous.is_alphanumeric() || matches!(previous, '/' | '#'))
-    {
+    if previous.is_some_and(|previous| {
+        previous.is_alphanumeric() || matches!(previous, '#' | '\\' | '/' | '_')
+    }) {
         return None;
     }
     if rest.starts_with("https://") || rest.starts_with("http://") {
@@ -1463,7 +1464,7 @@ fn scan_word(
         return Some(len);
     }
     if rest.starts_with('#') {
-        let len = tag_len(rest)?;
+        let len = painit_core::markdown::inline_tag_len(rest)?;
         build.push_str(&rest[..len], base + position, style.tag());
         return Some(len);
     }
@@ -1513,21 +1514,6 @@ fn comment_len(text: &str) -> Option<usize> {
 fn code_opener(text: &str) -> Option<usize> {
     let run = marker_run(text, '`');
     (run > 0).then_some(run)
-}
-
-fn tag_len(text: &str) -> Option<usize> {
-    let mut len: usize = 1;
-    let mut has_body = false;
-    for character in text[1..].chars() {
-        if character.is_alphanumeric() || matches!(character, '_' | '-' | '/' | '\u{2013}') {
-            // `#1` is a number; a tag needs at least one other character.
-            has_body |= !character.is_ascii_digit();
-            len = len.saturating_add(character.len_utf8());
-        } else {
-            break;
-        }
-    }
-    has_body.then_some(len)
 }
 
 /// The byte index of the next unescaped `delimiter` in `text`.
@@ -1776,6 +1762,9 @@ mod tests {
         assert_eq!(line.style_at(0).heading, 2);
         assert_eq!(line.source_index(0), 3);
         assert_eq!(line.display_index(3), 0);
+        let tabbed = display("#\tTabbed");
+        assert_eq!(tabbed.text, "Tabbed");
+        assert_eq!(tabbed.style_at(0).heading, 1);
     }
 
     #[test]
@@ -1836,6 +1825,8 @@ mod tests {
         let tag = display("a #project/sub b");
         assert_eq!(tag.text, "a #project/sub b");
         assert!(tag.style_at(2).tag);
+        let emoji = display("a #🔥 b");
+        assert!(emoji.style_at(2).tag);
     }
 
     #[test]

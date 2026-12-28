@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use super::fuzzy::{fuzzy_match, len_as_f64};
+use crate::note::strip_markdown_extension;
 
 /// Maximum number of rows a quick switcher shows by default.
 pub const MAX_SWITCH_RESULTS: usize = 50;
@@ -49,7 +50,7 @@ impl SwitcherCandidate {
         let path = path.into();
         let label = path.rsplit('/').next().map_or_else(
             || path.clone(),
-            |name| name.trim_end_matches(".md").to_owned(),
+            |name| strip_markdown_extension(name).to_owned(),
         );
         Self::new(path, label, SwitcherKind::File)
     }

@@ -1886,28 +1886,12 @@ fn tag_boundary(text: &str, at: usize) -> bool {
     }
     text.get(..at)
         .and_then(|prefix| prefix.chars().next_back())
-        .is_some_and(|c| !c.is_alphanumeric() && c != '_' && c != '#')
+        .is_some_and(|c| !c.is_alphanumeric() && !matches!(c, '#' | '\\' | '/' | '_'))
 }
 
 fn parse_tag(rest: &str) -> Option<(String, usize)> {
-    let body = rest.strip_prefix('#')?;
-    let mut chars = body.char_indices();
-    let (_, first) = chars.next()?;
-    if !(first.is_alphanumeric() || first == '_') {
-        return None;
-    }
-    let mut end = first.len_utf8();
-    for (ix, ch) in chars {
-        if ch.is_alphanumeric() || matches!(ch, '_' | '-' | '/') {
-            end = ix.saturating_add(ch.len_utf8());
-        } else {
-            break;
-        }
-    }
-    Some((
-        format!("#{}", body.get(..end).unwrap_or_default()),
-        end.saturating_add(1),
-    ))
+    let len = painit_core::markdown::inline_tag_len(rest)?;
+    Some((rest.get(..len)?.to_owned(), len))
 }
 
 fn wikilink_label(label: &str) -> String {

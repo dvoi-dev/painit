@@ -89,8 +89,8 @@ pub(super) fn fuzzy_score(needle: &str, haystack: &str) -> Option<f64> {
     painit_core::fuzzy_match(needle.trim(), haystack).map(|matched| matched.score)
 }
 
-/// Returns whether `value` already ends in a Markdown extension, ignoring case.
-pub(super) use crate::vault_files::has_markdown_extension;
+/// Markdown extension checks and stripping, shared with `painit-core`.
+pub(super) use crate::vault_files::{has_markdown_extension, strip_markdown_extension};
 
 /// Returns the label shown under a full-text result.
 pub(super) fn search_field_label(field: SearchField) -> &'static str {
@@ -606,7 +606,7 @@ pub(super) fn encode_uri_component(value: &str) -> String {
 ///
 /// `.md` is dropped while every other extension stays.
 pub(super) fn obsidian_open_url(vault_name: &str, path: &str) -> String {
-    let file = path.strip_suffix(".md").unwrap_or(path);
+    let file = strip_markdown_extension(path);
     format!(
         "obsidian://open?vault={}&file={}",
         encode_uri_component(vault_name),

@@ -191,7 +191,7 @@ impl Bookmark {
             "file" => {
                 let path = self.path().unwrap_or("");
                 let name = path.rsplit('/').next().unwrap_or(path);
-                let name = name.strip_suffix(".md").unwrap_or(name);
+                let name = crate::note::strip_markdown_extension(name);
                 format!("{name}{}", self.subpath().unwrap_or(""))
             }
             "folder" => self.path().unwrap_or("").to_string(),
@@ -566,6 +566,14 @@ mod tests {
         assert_eq!(
             Bookmark::file("sub/A.md", None, None, 1).display_title(),
             "A"
+        );
+        assert_eq!(
+            Bookmark::file("sub/A.MD", None, None, 1).display_title(),
+            "A"
+        );
+        assert_eq!(
+            Bookmark::file("sub/A.md.md", None, None, 1).display_title(),
+            "A.md"
         );
         assert_eq!(
             Bookmark::file("A.md", Some("#^b56db2"), None, 1).display_title(),

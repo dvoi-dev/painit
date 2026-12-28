@@ -292,3 +292,44 @@ fn a_shorter_fence_inside_a_longer_one_does_not_close_it() {
         .collect();
     assert_eq!(found, [(WidgetKind::Media, 6)]);
 }
+
+#[test]
+fn live_embed_resolver_matches_notes_and_attachments_like_the_index() {
+    let resolver = LiveEmbedResolver::new(
+        PathBuf::from("/vault"),
+        vec![
+            "Note.md".to_owned(),
+            "Sub/Other.MD".to_owned(),
+            "Sub/Double.md.md".to_owned(),
+        ],
+        vec!["img/Pic.PNG".to_owned()],
+    );
+    assert_eq!(resolver.resolve("Note").as_deref(), Some("Note.md"));
+    assert_eq!(resolver.resolve("note.md").as_deref(), Some("Note.md"));
+    assert_eq!(resolver.resolve("Note.MD").as_deref(), Some("Note.md"));
+    assert_eq!(resolver.resolve("Other").as_deref(), Some("Sub/Other.MD"));
+    assert_eq!(
+        resolver.resolve("Sub/Other").as_deref(),
+        Some("Sub/Other.MD")
+    );
+    assert_eq!(
+        resolver.resolve("sub/other.md").as_deref(),
+        Some("Sub/Other.MD")
+    );
+    assert_eq!(resolver.resolve("/Other").as_deref(), Some("Sub/Other.MD"));
+    assert_eq!(
+        resolver.resolve("Double.md").as_deref(),
+        Some("Sub/Double.md.md")
+    );
+    assert_eq!(
+        resolver.resolve("Sub/Double.md").as_deref(),
+        Some("Sub/Double.md.md")
+    );
+    assert_eq!(resolver.resolve("Double").as_deref(), None);
+    assert_eq!(resolver.resolve("pic.png").as_deref(), Some("img/Pic.PNG"));
+    assert_eq!(
+        resolver.resolve("img/pic.png").as_deref(),
+        Some("img/Pic.PNG")
+    );
+    assert_eq!(resolver.resolve("missing").as_deref(), None);
+}

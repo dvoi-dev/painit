@@ -691,13 +691,7 @@ pub(super) fn tag_occurrences(tag: &str, text: &str, base: usize, out: &mut Vec<
 }
 
 fn tag_candidate_len(text: &str) -> usize {
-    text.char_indices()
-        .take_while(|(_, character)| {
-            character.is_alphanumeric() || matches!(character, '_' | '-' | '/')
-        })
-        .map(|(at, character)| at.saturating_add(character.len_utf8()))
-        .last()
-        .unwrap_or(0)
+    crate::markdown::tag_name_len(text)
 }
 
 pub(super) fn parse_structure(content: &str) -> Structure {

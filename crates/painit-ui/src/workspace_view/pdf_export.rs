@@ -53,10 +53,7 @@ impl WorkspaceView {
             .session
             .vault_settings()
             .and_then(|settings| settings.app.pdf_export_settings.clone());
-        let stem = note_path
-            .strip_suffix(".md")
-            .unwrap_or(&note_path)
-            .to_owned();
+        let stem = strip_markdown_extension(&note_path).to_owned();
         self.status = format!("Exporting {stem}.pdf…");
         let task = cx.background_spawn(async move {
             painit_core::export_note_pdf_with_report(&title, &content, settings.as_ref())

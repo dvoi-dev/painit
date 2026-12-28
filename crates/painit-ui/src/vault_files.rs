@@ -12,7 +12,9 @@ use painit_core::settings::{DEFAULT_CONFIG_DIR, OBSIDIAN_CONFIG_DIR};
 
 use crate::backend::UiBackend;
 
-pub(crate) use painit_core::{has_markdown_extension, is_hidden_vault_path};
+pub(crate) use painit_core::{
+    has_markdown_extension, is_hidden_vault_path, strip_markdown_extension,
+};
 
 /// The largest note an embed inlines.
 pub(crate) const MAX_EMBED_BYTES: u64 = 4 * 1024 * 1024;

@@ -300,11 +300,17 @@ fn heading_text(line: &str) -> &str {
         .chars()
         .take_while(|character| *character == '#')
         .count();
-    text.get(hashes..)
-        .unwrap_or_default()
-        .trim()
-        .trim_end_matches('#')
-        .trim()
+    let rest = text.get(hashes..).unwrap_or_default().trim();
+    // A closing run of `#` only counts when whitespace separates it from the
+    // title, so `# C#` keeps its language name.
+    let without_closing = rest.trim_end_matches('#');
+    if without_closing.len() != rest.len()
+        && (without_closing.is_empty() || without_closing.ends_with([' ', '\t']))
+    {
+        without_closing.trim_end()
+    } else {
+        rest
+    }
 }
 
 /// The key of the `index`th foldable.
@@ -503,6 +509,16 @@ mod tests {
     #[test]
     fn quoted_headings_do_not_fold() {
         assert_eq!(all("> # quoted\ntext\n"), Vec::new());
+    }
+
+    #[test]
+    fn heading_text_keeps_a_hash_that_is_not_a_closing_sequence() {
+        let found = all("# C#\ntext\n# Title ###\ntext\n# ###\ntext\n");
+        let texts: Vec<&str> = found
+            .iter()
+            .map(|foldable| foldable.text.as_str())
+            .collect();
+        assert_eq!(texts, ["C#", "Title", ""]);
     }
 
     #[test]

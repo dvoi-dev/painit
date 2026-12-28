@@ -308,7 +308,7 @@ fn heading_text(trimmed: &str) -> Option<(usize, String)> {
         return None;
     }
     let rest = trimmed[hashes..].trim();
-    if !trimmed[hashes..].starts_with(' ') && !rest.is_empty() {
+    if !trimmed[hashes..].starts_with([' ', '\t']) && !rest.is_empty() {
         return None;
     }
     // A closing run of `#` only counts when whitespace separates it from the
@@ -843,6 +843,8 @@ mod tests {
         assert_eq!(heading[0].runs[0].text, "C#");
         let closed = parse_markdown("## Title ##\n");
         assert_eq!(closed[0].runs[0].text, "Title");
+        let tabbed = parse_markdown("#\tTabbed\n");
+        assert_eq!(tabbed[0].runs[0].text, "Tabbed");
     }
 
     fn runs(markdown: &str) -> Vec<(String, Font)> {
