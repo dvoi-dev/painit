@@ -101,7 +101,9 @@ fn vault_hash(vault: &Path) -> u64 {
 pub fn socket_for_name(name: &str) -> Option<PathBuf> {
     let directory = socket_dir()?;
     for entry in std::fs::read_dir(directory).ok()? {
-        let entry = entry.ok()?;
+        let Ok(entry) = entry else {
+            continue;
+        };
         let path = entry.path();
         if path.extension().and_then(|extension| extension.to_str()) != Some("name") {
             continue;
