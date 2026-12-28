@@ -291,7 +291,7 @@ pub(crate) struct EditorCommandAction {
 }
 
 /// Window startup options owned by the composition root.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct AppOptions {
     /// Vault opened automatically after the window appears.
     pub initial_vault: Option<PathBuf>,
@@ -299,6 +299,8 @@ pub struct AppOptions {
     pub vault_listener: Option<crate::startup::VaultListener>,
     /// Structured queries from the local CLI or MCP server.
     pub agent_queue: Option<crate::agent::AgentQueue>,
+    /// Wakes the UI thread when a request is queued from another thread.
+    pub wakeup: Option<crate::wakeup::WakeupReceiver>,
 }
 
 impl std::fmt::Debug for AppOptions {
@@ -308,6 +310,7 @@ impl std::fmt::Debug for AppOptions {
             .field("initial_vault", &self.initial_vault)
             .field("vault_listener", &self.vault_listener.is_some())
             .field("agent_queue", &self.agent_queue.is_some())
+            .field("wakeup", &self.wakeup.is_some())
             .finish()
     }
 }

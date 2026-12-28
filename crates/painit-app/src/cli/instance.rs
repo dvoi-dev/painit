@@ -20,6 +20,7 @@ use std::time::{Duration, SystemTime};
 
 use painit_ui::agent::{self, AgentQueue, AgentRequest, AgentResponse};
 use painit_ui::startup::RequestQueue;
+use painit_ui::wakeup::Wakeup;
 
 use super::uri;
 
@@ -270,6 +271,7 @@ impl InstanceServer {
         vault: &Path,
         requests: &RequestQueue,
         agents: &AgentQueue,
+        wakeup: &Wakeup,
     ) -> std::io::Result<Option<Self>> {
         let Some(socket) = prepare(vault)? else {
             return Ok(None);
@@ -277,7 +279,6 @@ impl InstanceServer {
         let Some(listener) = bind_listener(&socket)? else {
             return Ok(None);
         };
-        listener.set_nonblocking(true)?;
         let name_file = socket.with_extension("name");
         let folder = vault
             .file_name()
@@ -286,6 +287,7 @@ impl InstanceServer {
         let stop = Arc::new(AtomicBool::new(false));
         let worker_requests = Arc::clone(requests);
         let worker_agents = Arc::clone(agents);
+        let worker_wakeup = wakeup.clone();
         let worker_stop = Arc::clone(&stop);
         let worker_vault = vault.to_path_buf();
         let fallback_name = vault
@@ -294,24 +296,20 @@ impl InstanceServer {
         std::thread::Builder::new()
             .name("painit-instance".to_owned())
             .spawn(move || {
-                while !worker_stop.load(Ordering::Relaxed) {
-                    match listener.accept() {
-                        Ok((stream, _address)) => {
-                            let vault = worker_vault.clone();
-                            let name = fallback_name.clone();
-                            let requests = Arc::clone(&worker_requests);
-                            let agents = Arc::clone(&worker_agents);
-                            let _ = std::thread::Builder::new()
-                                .name("painit-instance-client".to_owned())
-                                .spawn(move || {
-                                    accept_one(stream, &vault, &name, &requests, &agents);
-                                });
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(50));
-                        }
-                        Err(_) => break,
+                while let Ok((stream, _address)) = listener.accept() {
+                    if worker_stop.load(Ordering::Relaxed) {
+                        break;
                     }
+                    let vault = worker_vault.clone();
+                    let name = fallback_name.clone();
+                    let requests = Arc::clone(&worker_requests);
+                    let agents = Arc::clone(&worker_agents);
+                    let wakeup = worker_wakeup.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("painit-instance-client".to_owned())
+                        .spawn(move || {
+                            accept_one(stream, &vault, &name, &requests, &agents, &wakeup);
+                        });
                 }
             })?;
         Ok(Some(Self {
@@ -351,16 +349,18 @@ fn bind_listener(socket: &Path) -> std::io::Result<Option<std::os::unix::net::Un
 pub struct InstanceSupervisor {
     requests: RequestQueue,
     agents: AgentQueue,
+    wakeup: Wakeup,
     server: Mutex<Option<InstanceServer>>,
 }
 
 impl InstanceSupervisor {
     /// Creates a supervisor that queues requests on `requests`.
     #[must_use]
-    pub const fn new(requests: RequestQueue, agents: AgentQueue) -> Self {
+    pub const fn new(requests: RequestQueue, agents: AgentQueue, wakeup: Wakeup) -> Self {
         Self {
             requests,
             agents,
+            wakeup,
             server: Mutex::new(None),
         }
     }
@@ -384,7 +384,8 @@ impl InstanceSupervisor {
         {
             return Ok(());
         }
-        let next = InstanceServer::start_with_requests(vault, &self.requests, &self.agents)?;
+        let next =
+            InstanceServer::start_with_requests(vault, &self.requests, &self.agents, &self.wakeup)?;
         *current = next;
         drop(current);
         Ok(())
@@ -394,6 +395,8 @@ impl InstanceSupervisor {
 impl Drop for InstanceServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        // Wake the listener thread blocked in `accept` so it can exit.
+        let _ = std::os::unix::net::UnixStream::connect(&self.socket);
         let _ = std::fs::remove_file(&self.socket);
         let _ = std::fs::remove_file(&self.name_file);
     }
@@ -405,6 +408,7 @@ fn accept_one(
     fallback_name: &str,
     requests: &RequestQueue,
     agents: &AgentQueue,
+    wakeup: &Wakeup,
 ) {
     // macOS and BSD accepted sockets inherit the listener's non-blocking flag,
     // so restore blocking mode before reading the request.
@@ -420,7 +424,8 @@ fn accept_one(
     let trimmed = line.trim();
     let answer = if trimmed.starts_with('{') {
         let response = match serde_json::from_str::<AgentRequest>(trimmed) {
-            Ok(request) => agent::submit(agents, request).unwrap_or_else(AgentResponse::err),
+            Ok(request) => agent::submit_with_wakeup(agents, request, Some(wakeup))
+                .unwrap_or_else(AgentResponse::err),
             Err(error) => AgentResponse::err(format!("invalid query: {error}")),
         };
         serde_json::to_string(&response)
@@ -434,6 +439,7 @@ fn accept_one(
                 };
                 queue.push_back(request);
                 drop(queue);
+                wakeup.notify();
                 "ok".to_owned()
             }
             Ok(None) => "ok".to_owned(),
@@ -458,10 +464,14 @@ mod tests {
     use painit_ui::startup::{self, RequestQueue};
     use std::io::{BufRead, BufReader, Write};
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     fn agents() -> agent::AgentQueue {
         agent::queue()
+    }
+
+    fn wakeup() -> painit_ui::wakeup::Wakeup {
+        painit_ui::wakeup::channel().0
     }
 
     #[test]
@@ -652,9 +662,10 @@ mod tests {
         std::fs::create_dir_all(&vault).expect("a vault");
         let queue = RequestQueue::default();
         let agents = agents();
-        let _server = super::InstanceServer::start_with_requests(&vault, &queue, &agents)
-            .expect("the socket binds")
-            .expect("a server");
+        let _server =
+            super::InstanceServer::start_with_requests(&vault, &queue, &agents, &wakeup())
+                .expect("the socket binds")
+                .expect("a server");
         let forwarded = super::forward("painit://open?file=Daily", Some(&vault)).expect("sends");
         assert_eq!(forwarded, super::Forward::Handled);
         let queued = startup::drain(&queue);
@@ -663,6 +674,29 @@ mod tests {
             queued.first().and_then(|request| request.note.as_deref()),
             Some("Daily.md")
         );
+    }
+
+    #[test]
+    fn a_forwarded_request_wakes_the_ui_thread() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let vault = directory.path().join("Notes");
+        std::fs::create_dir_all(&vault).expect("a vault");
+        let queue = RequestQueue::default();
+        let agents = agents();
+        let (wakeup, mut receiver) = painit_ui::wakeup::channel();
+        let _server = super::InstanceServer::start_with_requests(&vault, &queue, &agents, &wakeup)
+            .expect("the socket binds")
+            .expect("a server");
+        let forwarded = super::forward("painit://open?file=Daily", Some(&vault)).expect("sends");
+        assert_eq!(forwarded, super::Forward::Handled);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while receiver.try_wait() != Some(true) {
+            assert!(
+                Instant::now() < deadline,
+                "the listener did not wake the UI"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
@@ -683,9 +717,10 @@ mod tests {
         }
         assert!(socket.exists(), "the stale socket file remains");
         let queue = RequestQueue::default();
-        let _server = super::InstanceServer::start_with_requests(&vault, &queue, &agents())
-            .expect("the stale socket is replaced")
-            .expect("a server binds");
+        let _server =
+            super::InstanceServer::start_with_requests(&vault, &queue, &agents(), &wakeup())
+                .expect("the stale socket is replaced")
+                .expect("a server binds");
         let forwarded = super::forward("painit://open?file=Daily", Some(&vault)).expect("sends");
         assert_eq!(forwarded, super::Forward::Handled);
         let queued = startup::drain(&queue);
@@ -699,10 +734,10 @@ mod tests {
         std::fs::create_dir_all(&vault).expect("a vault");
         let queue = RequestQueue::default();
         let agents = agents();
-        let _first = super::InstanceServer::start_with_requests(&vault, &queue, &agents)
+        let _first = super::InstanceServer::start_with_requests(&vault, &queue, &agents, &wakeup())
             .expect("the socket binds")
             .expect("a server");
-        let second = super::InstanceServer::start_with_requests(&vault, &queue, &agents)
+        let second = super::InstanceServer::start_with_requests(&vault, &queue, &agents, &wakeup())
             .expect("binding is attempted");
         assert!(second.is_none());
         let forwarded = super::forward("painit://open?file=Daily", Some(&vault)).expect("sends");
@@ -787,7 +822,7 @@ mod tests {
         std::fs::create_dir_all(&first).expect("a vault");
         std::fs::create_dir_all(&second).expect("a vault");
         let queue = RequestQueue::default();
-        let supervisor = super::InstanceSupervisor::new(Arc::clone(&queue), agents());
+        let supervisor = super::InstanceSupervisor::new(Arc::clone(&queue), agents(), wakeup());
         supervisor.set_vault(&first).expect("binds the first vault");
         let first_socket = super::socket_for(&first).expect("a socket path");
         assert!(first_socket.exists());
@@ -819,7 +854,7 @@ mod tests {
         std::fs::create_dir_all(&vault).expect("a vault");
         std::os::unix::fs::symlink(&vault, &alias).expect("a link");
         let queue = RequestQueue::default();
-        let supervisor = super::InstanceSupervisor::new(Arc::clone(&queue), agents());
+        let supervisor = super::InstanceSupervisor::new(Arc::clone(&queue), agents(), wakeup());
         supervisor.set_vault(&vault).expect("binds the vault");
         supervisor.set_vault(&alias).expect("same vault");
         let forwarded = super::forward("painit://open?file=Daily", Some(&vault)).expect("sends");
@@ -833,9 +868,10 @@ mod tests {
         std::fs::create_dir_all(&vault).expect("a vault");
         let queue = RequestQueue::default();
         let agents = agents();
-        let _server = super::InstanceServer::start_with_requests(&vault, &queue, &agents)
-            .expect("the socket binds")
-            .expect("a server");
+        let _server =
+            super::InstanceServer::start_with_requests(&vault, &queue, &agents, &wakeup())
+                .expect("the socket binds")
+                .expect("a server");
         let worker_agents = Arc::clone(&agents);
         let worker = std::thread::spawn(move || {
             for _ in 0..200 {
@@ -874,8 +910,16 @@ mod tests {
         let queue = RequestQueue::default();
         let handler_queue = Arc::clone(&queue);
         let handler_agents = agents();
+        let handler_wakeup = wakeup();
         let handler = std::thread::spawn(move || {
-            super::accept_one(server, &vault, "Notes", &handler_queue, &handler_agents);
+            super::accept_one(
+                server,
+                &vault,
+                "Notes",
+                &handler_queue,
+                &handler_agents,
+                &handler_wakeup,
+            );
         });
         // The client writes only after the server has started reading.
         std::thread::sleep(Duration::from_millis(50));

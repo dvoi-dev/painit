@@ -108,6 +108,19 @@ pub fn queue() -> AgentQueue {
 ///
 /// Returns a diagnostic when the UI thread does not answer in time.
 pub fn submit(queue: &AgentQueue, request: AgentRequest) -> Result<AgentResponse, String> {
+    submit_with_wakeup(queue, request, None)
+}
+
+/// Submits a request, wakes the UI thread, and waits for its answer.
+///
+/// # Errors
+///
+/// Returns a diagnostic when the UI thread does not answer in time.
+pub fn submit_with_wakeup(
+    queue: &AgentQueue,
+    request: AgentRequest,
+    wakeup: Option<&crate::wakeup::Wakeup>,
+) -> Result<AgentResponse, String> {
     let (reply, receiver) = mpsc::channel();
     {
         let mut queue = match queue.lock() {
@@ -115,6 +128,9 @@ pub fn submit(queue: &AgentQueue, request: AgentRequest) -> Result<AgentResponse
             Err(poisoned) => poisoned.into_inner(),
         };
         queue.push_back(AgentJob { request, reply });
+    }
+    if let Some(wakeup) = wakeup {
+        wakeup.notify();
     }
     receiver
         .recv_timeout(ANSWER_TIMEOUT)

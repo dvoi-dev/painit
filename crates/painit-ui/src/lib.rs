@@ -59,6 +59,7 @@ pub mod suggest_popover;
 pub mod text_area;
 pub mod theme;
 pub mod vault_files;
+pub mod wakeup;
 pub mod workspace_view;
 pub mod workspace_window;
 pub(crate) mod zoom;
@@ -188,6 +189,7 @@ pub fn launch_app_with_startup(
         let initial_vault = options.initial_vault.clone();
         let vault_listener = options.vault_listener.clone();
         let agent_queue = options.agent_queue.clone();
+        let mut wakeup = options.wakeup;
         cx.spawn(async move |cx| {
             let result = cx
                 .open_window(window_options, move |window, cx| {
@@ -218,9 +220,15 @@ pub fn launch_app_with_startup(
                     if let Some(requests) = requests {
                         cx.spawn(async move |cx| {
                             loop {
-                                cx.background_executor()
-                                    .timer(Duration::from_millis(50))
-                                    .await;
+                                if let Some(receiver) = wakeup.as_mut() {
+                                    if !receiver.wait().await {
+                                        break;
+                                    }
+                                } else {
+                                    cx.background_executor()
+                                        .timer(Duration::from_millis(50))
+                                        .await;
+                                }
                                 let queued = crate::startup::drain(&requests);
                                 let had_requests = !queued.is_empty();
                                 let mut alive = true;

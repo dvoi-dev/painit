@@ -133,16 +133,19 @@ fn run() -> anyhow::Result<()> {
     let (config_dir, backend) = build_backend()?;
 
     #[cfg(unix)]
-    let (requests, vault_listener, agent_queue): (
+    let (requests, vault_listener, agent_queue, wakeup): (
         Option<painit_ui::startup::RequestQueue>,
         Option<painit_ui::startup::VaultListener>,
         Option<painit_ui::agent::AgentQueue>,
+        Option<painit_ui::wakeup::WakeupReceiver>,
     ) = if options.single_instance() {
         let queue: painit_ui::startup::RequestQueue = Arc::new(Mutex::new(VecDeque::new()));
         let agents = painit_ui::agent::queue();
+        let (wakeup, wakeup_receiver) = painit_ui::wakeup::channel();
         let supervisor = Arc::new(cli::instance::InstanceSupervisor::new(
             Arc::clone(&queue),
             Arc::clone(&agents),
+            wakeup,
         ));
         if let Some(vault) = request.vault.as_deref() {
             supervisor.set_vault(vault)?;
@@ -159,16 +162,22 @@ fn run() -> anyhow::Result<()> {
                 }
             })
         };
-        (Some(queue), Some(listener), Some(agents))
+        (
+            Some(queue),
+            Some(listener),
+            Some(agents),
+            Some(wakeup_receiver),
+        )
     } else {
-        (None, None, None)
+        (None, None, None, None)
     };
     #[cfg(not(unix))]
-    let (requests, vault_listener, agent_queue): (
+    let (requests, vault_listener, agent_queue, wakeup): (
         Option<painit_ui::startup::RequestQueue>,
         Option<painit_ui::startup::VaultListener>,
         Option<painit_ui::agent::AgentQueue>,
-    ) = (None, None, None);
+        Option<painit_ui::wakeup::WakeupReceiver>,
+    ) = (None, None, None, None);
 
     tracing::info!(
         app = metadata.name(),
@@ -185,6 +194,7 @@ fn run() -> anyhow::Result<()> {
         initial_vault: None,
         vault_listener,
         agent_queue,
+        wakeup,
     };
     painit_ui::launch_app_with_startup(metadata, backend, app_options, request, requests)
         .context("failed to launch the desktop interface")?;
