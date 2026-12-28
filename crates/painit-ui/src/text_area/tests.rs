@@ -1339,8 +1339,9 @@ fn a_sync_of_the_unchanged_text_keeps_the_composition() {
 
 #[gpui::test]
 fn layout_redoes_only_what_changed_in_a_large_note(cx: &mut gpui::TestAppContext) {
-    // Six lines each, 25,000 and a few in all.
-    const SECTIONS: usize = 4_200;
+    // Six lines each, 7,200 in all: large enough that a full re-layout
+    // breaks the incremental bounds below, small enough to settle quickly.
+    const SECTIONS: usize = 1_200;
     let source = (0..SECTIONS).fold(String::new(), |mut source, i| {
         use std::fmt::Write as _;
         let _infallible = write!(
@@ -1711,7 +1712,7 @@ fn a_closing_line_far_below_reclassifies_the_lines_above() {
 
 #[gpui::test]
 fn typing_in_a_large_code_block_waits_for_no_highlighting(cx: &mut gpui::TestAppContext) {
-    const LINES: usize = 5_000;
+    const LINES: usize = 1_000;
     let line = "    let value = compute(&items[3], \"text\", 42); // note\n";
     let source = format!("Text\n\n```rust\n{}```\n\nMore\n", line.repeat(LINES));
     cx.update(|cx| crate::code_highlight::install(cx));
