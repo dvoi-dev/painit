@@ -29,8 +29,10 @@ fn main() {
 
     if let Some(git_dir) = git_output(&workspace_root, &["rev-parse", "--absolute-git-dir"]) {
         let git_dir = PathBuf::from(git_dir);
+        // The index is deliberately not watched: `git add` rewrites it without
+        // changing whether the tree is dirty, and watching it reran this
+        // script on every staging step. HEAD and the branch ref cover commits.
         emit_rerun_path(&git_dir.join("HEAD"));
-        emit_rerun_path(&git_dir.join("index"));
         emit_rerun_path(&git_dir.join("packed-refs"));
         if let Some(branch) = git_output(&workspace_root, &["symbolic-ref", "--short", "HEAD"]) {
             emit_rerun_path(&git_dir.join("refs").join("heads").join(branch));
