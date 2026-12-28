@@ -1929,6 +1929,23 @@ fn replace_in_vault_keeps_history_and_respects_the_disk() {
 }
 
 #[test]
+fn replace_status_uses_singular_and_plural_nouns() {
+    use super::test_support::session_with;
+    use painit_core::CaseSensitivity::Sensitive;
+
+    let (_, mut session) = session_with(&[("a.md", "one\n")], VaultSettings::default());
+    session.replace_in_vault("one", "two", Sensitive).unwrap();
+    assert_eq!(session.status(), "Replaced 1 occurrence in 1 note");
+
+    let (_, mut session) = session_with(
+        &[("a.md", "one\n"), ("b.md", "one\n")],
+        VaultSettings::default(),
+    );
+    session.replace_in_vault("one", "two", Sensitive).unwrap();
+    assert_eq!(session.status(), "Replaced 2 occurrences in 2 notes");
+}
+
+#[test]
 fn composing_and_creating_never_overwrite_unseen_changes() {
     use super::test_support::session_with;
     use painit_core::composer::{Placement, Replacement};

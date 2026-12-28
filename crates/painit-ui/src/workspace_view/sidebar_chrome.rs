@@ -189,7 +189,7 @@ impl WorkspaceView {
         let active = state == TabState::Active;
         let mut button = div()
             .id(id)
-            .size(px(22.0))
+            .size(px(26.0))
             .flex()
             .items_center()
             .justify_center()
@@ -199,7 +199,7 @@ impl WorkspaceView {
             .on_click(handler)
             .child(icon(
                 icon_name,
-                14.0,
+                15.0,
                 if active { theme.primary } else { theme.muted },
             ));
         if active {

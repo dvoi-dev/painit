@@ -163,7 +163,7 @@ impl WorkspaceView {
                     .items_center()
                     .justify_between()
                     .gap(px(16.0))
-                    .py(px(9.0))
+                    .py(px(11.0))
                     .px(px(14.0))
                     .hover(|style| style.bg(theme.hover))
                     .when(edge_for(index, total).has_divider(), |row| {
@@ -455,7 +455,7 @@ impl WorkspaceView {
                         .items_center()
                         .justify_between()
                         .gap(px(16.0))
-                        .py(px(9.0))
+                        .py(px(11.0))
                         .pl(px(28.0))
                         .pr(px(14.0))
                         .bg(theme.panel)

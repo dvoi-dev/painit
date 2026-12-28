@@ -532,6 +532,7 @@ impl WorkspaceView {
                     .child("No encrypted notes in this vault. Use “Vault: Encrypt current note” or “Vault: Encrypt folder...” to lock notes."),
             );
         } else {
+            let encrypted_count = self.encrypted_files.len();
             let mut header = div()
                 .w_full()
                 .flex()
@@ -542,7 +543,14 @@ impl WorkspaceView {
                 div()
                     .text_size(px(FONT_UI_SMALLER))
                     .text_color(theme.muted)
-                    .child(format!("{} encrypted note(s)", self.encrypted_files.len())),
+                    .child(format!(
+                        "{encrypted_count} encrypted {}",
+                        if encrypted_count == 1 {
+                            "note"
+                        } else {
+                            "notes"
+                        }
+                    )),
             );
             header = header.child(self.styled_button(
                 "decrypt-all",

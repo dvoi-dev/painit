@@ -150,7 +150,7 @@ impl WorkspaceView {
                     .px(px(10.0))
                     .pt(px(if section_index == 0 { 6.0 } else { 14.0 }))
                     .pb(px(4.0))
-                    .text_size(px(10.0))
+                    .text_size(px(11.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.outline)
                     .child(section.label()),
@@ -205,8 +205,8 @@ impl WorkspaceView {
                             .left_0()
                             .top(px(7.0))
                             .bottom(px(7.0))
-                            .w(px(2.5))
-                            .rounded(px(2.0))
+                            .w(px(2.0))
+                            .rounded(px(1.0))
                             .bg(theme.accent),
                     );
                 }

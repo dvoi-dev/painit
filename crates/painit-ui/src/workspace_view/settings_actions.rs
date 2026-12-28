@@ -183,7 +183,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let Some(settings) = self.session.vault_settings().cloned() else {
-            self.status = "Open a vault to change the Quick switcher".to_owned();
+            self.status = "Open a vault to change the quick switcher".to_owned();
             cx.notify();
             return;
         };

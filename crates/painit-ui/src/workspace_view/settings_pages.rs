@@ -1,4 +1,4 @@
-//! The General, Editor, Files and links, File recovery and About pages.
+//! The General, Editor, Files & links, File recovery and About pages.
 
 use super::settings_widgets::{ControlTone, RowEdge, edge_for};
 use super::*;
@@ -87,7 +87,7 @@ impl WorkspaceView {
                 theme.border,
             ),
             UpdateState::UpToDate { latest } => (
-                format!("painit {latest} is the newest release."),
+                format!("painit {latest} is up to date."),
                 theme.success,
                 IconName::CheckCircle,
                 theme.border,
@@ -297,6 +297,18 @@ impl WorkspaceView {
             integration_rows,
         );
 
+        let window_rows = AppToggle::WINDOW
+            .iter()
+            .enumerate()
+            .map(|(index, &toggle)| {
+                self.settings_toggle_row(toggle, edge_for(index, AppToggle::WINDOW.len()), cx)
+            })
+            .collect();
+        let window_card = self.settings_card(
+            Some(("Window", Some("How settings open"), None)),
+            window_rows,
+        );
+
         let diagnostics = self
             .session
             .vault_settings()
@@ -308,7 +320,8 @@ impl WorkspaceView {
             .flex_col()
             .gap(px(14.0))
             .child(vault_card)
-            .child(integration_card);
+            .child(integration_card)
+            .child(window_card);
         if !diagnostics.is_empty() {
             pane = pane.child(self.settings_diagnostics_card("Vault diagnostics", diagnostics));
         }
@@ -387,8 +400,8 @@ impl WorkspaceView {
             .child(mode_card)
             .child(display_card)
             .child(editing_card)
-            .child(spellcheck_card)
             .child(folding_card)
+            .child(spellcheck_card)
             .into_any_element()
     }
 
@@ -494,7 +507,7 @@ impl WorkspaceView {
             .items_center()
             .justify_between()
             .gap(px(16.0))
-            .py(px(10.0))
+            .py(px(11.0))
             .px(px(14.0))
             .border_b_1()
             .border_color(theme.divider)
@@ -534,7 +547,10 @@ impl WorkspaceView {
                 .text_size(px(FONT_UI_SMALLER))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(theme.foreground)
-                .child(format!("{count} word(s)")),
+                .child(format!(
+                    "{count} {}",
+                    if count == 1 { "word" } else { "words" }
+                )),
         );
         if count > 0 {
             right = right.child(self.settings_control_button(
@@ -552,7 +568,7 @@ impl WorkspaceView {
             .items_center()
             .justify_between()
             .gap(px(16.0))
-            .py(px(10.0))
+            .py(px(11.0))
             .px(px(14.0))
             .child(
                 div()
@@ -587,17 +603,19 @@ impl WorkspaceView {
                 settings.app.clone()
             });
 
+        let rule_count = app.ignore_filters().len();
+        let rule_label = if rule_count == 1 {
+            "1 rule".to_owned()
+        } else {
+            format!("{rule_count} rules")
+        };
         let files_card = self.settings_card(
             Some(("Files & deletion", None, None)),
             vec![
                 self.settings_toggle_row(AppToggle::PromptDelete, RowEdge::Middle, cx),
                 self.settings_toggle_row(AppToggle::ShowUnsupportedFiles, RowEdge::Middle, cx),
                 self.settings_choice_row(AppChoice::TrashOption, RowEdge::Middle, cx),
-                self.settings_text_row(
-                    "Excluded files",
-                    &format!("{} rule(s)", app.ignore_filters().len()),
-                    RowEdge::Last,
-                ),
+                self.settings_text_row("Excluded files", &rule_label, RowEdge::Last),
             ],
         );
 

@@ -32,7 +32,7 @@ impl SettingsTab {
             Self::General => "General",
             Self::Appearance => "Appearance",
             Self::Editor => "Editor",
-            Self::Files => "Files and links",
+            Self::Files => "Files & links",
             Self::Hotkeys => "Hotkeys",
             Self::CorePlugins => "Core plugins",
             Self::CommunityPlugins => "Community plugins",
@@ -59,7 +59,7 @@ impl SettingsTab {
             Self::CommunityPlugins => "Plugins discovered in this vault and user plugin folder",
             Self::Backlinks => "How backlinks are shown in notes",
             Self::CommandPalette => "Commands pinned to the top of the palette",
-            Self::QuickSwitcher => "What the Quick switcher lists and creates",
+            Self::QuickSwitcher => "What the quick switcher lists and creates",
             Self::Canvas => "Canvas card, snapping, and pointer behavior",
             Self::DailyNotes => "Where daily notes live and how they are named",
             Self::Templates => "Where templates live and how dates and times are formatted",
@@ -344,7 +344,8 @@ pub(super) enum AppToggle {
 }
 
 impl AppToggle {
-    pub(super) const GENERAL: [Self; 2] = [Self::CliAccess, Self::SettingsPopoutWindow];
+    pub(super) const GENERAL: [Self; 1] = [Self::CliAccess];
+    pub(super) const WINDOW: [Self; 1] = [Self::SettingsPopoutWindow];
 
     pub(super) const fn label(self) -> &'static str {
         match self {

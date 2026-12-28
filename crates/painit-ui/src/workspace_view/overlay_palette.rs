@@ -39,8 +39,8 @@ impl WorkspaceView {
         let entries = &self.palette_cache.entries;
         let selected = self.palette_selection.min(entries.len().saturating_sub(1));
         let (heading_icon, heading_title) = match mode {
-            PaletteMode::Commands => (IconName::Terminal, "Command Palette"),
-            PaletteMode::Notes => (IconName::QuickSwitch, "Quick Note Switcher"),
+            PaletteMode::Commands => (IconName::Terminal, "Command palette"),
+            PaletteMode::Notes => (IconName::QuickSwitch, "Quick switcher"),
         };
         let mut list = div()
             .id("palette-list")
@@ -128,7 +128,7 @@ impl WorkspaceView {
                                     row.child(
                                         div()
                                             .flex_shrink_0()
-                                            .text_size(px(10.0))
+                                            .text_size(px(11.0))
                                             .text_color(theme.outline)
                                             .child("PINNED"),
                                     )

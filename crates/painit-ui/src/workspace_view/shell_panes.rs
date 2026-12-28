@@ -508,7 +508,7 @@ impl WorkspaceView {
                 .max_w(px(TAB_MAX_WIDTH))
                 .overflow_hidden()
                 .px(px(10.0))
-                .rounded(px(6.0))
+                .rounded(px(RADIUS_S))
                 .text_size(px(FONT_UI_SMALL))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _event, _window, cx| {
@@ -685,7 +685,7 @@ impl WorkspaceView {
                     .justify_center()
                     .size(px(26.0))
                     .flex_shrink_0()
-                    .rounded(px(6.0))
+                    .rounded(px(RADIUS_S))
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.hover))
                     .on_click(cx.listener(Self::new_note_clicked))

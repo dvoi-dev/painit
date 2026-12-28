@@ -1,5 +1,5 @@
 //! `painit:web-clip`: creates a Markdown note from clipboard HTML or an
-//! http(s) URL on the clipboard.
+//! http or https URL on the clipboard.
 
 use super::*;
 
@@ -23,12 +23,12 @@ impl WorkspaceView {
             .map(|text| text.trim().to_owned())
             .filter(|text| !text.is_empty())
         else {
-            self.status = "Copy a web page selection or an http(s) URL to clip".to_owned();
+            self.status = "Copy a web page selection or an http or https URL to clip".to_owned();
             cx.notify();
             return;
         };
         if !(text.starts_with("http://") || text.starts_with("https://")) {
-            self.status = "Clipboard HTML or an http(s) URL is required to clip".to_owned();
+            self.status = "Clipboard HTML or an http or https URL is required to clip".to_owned();
             cx.notify();
             return;
         }

@@ -185,7 +185,7 @@ impl WorkspaceView {
                         .items_center()
                         .justify_between()
                         .gap(px(16.0))
-                        .py(px(10.0))
+                        .py(px(11.0))
                         .px(px(14.0))
                         .hover(|style| style.bg(theme.hover))
                         .when(edge.has_divider(), |row| {
@@ -261,13 +261,13 @@ impl WorkspaceView {
                     cx,
                 ),
                 self.render_appearance_toggle_row(
-                    AppearanceToggle::HighContrast,
+                    AppearanceToggle::ShowRibbon,
                     RowEdge::Middle,
                     &appearance,
                     cx,
                 ),
                 self.render_appearance_toggle_row(
-                    AppearanceToggle::ShowRibbon,
+                    AppearanceToggle::HighContrast,
                     RowEdge::Last,
                     &appearance,
                     cx,
@@ -311,7 +311,7 @@ impl WorkspaceView {
             .items_center()
             .justify_between()
             .gap(px(16.0))
-            .py(px(10.0))
+            .py(px(11.0))
             .px(px(14.0))
             .hover(|style| style.bg(theme.hover))
             .when(edge.has_divider(), |row| {
@@ -608,8 +608,8 @@ impl WorkspaceView {
                         .left_0()
                         .top(px(8.0))
                         .bottom(px(8.0))
-                        .w(px(2.5))
-                        .rounded(px(2.0))
+                        .w(px(2.0))
+                        .rounded(px(1.0))
                         .bg(theme.accent),
                 )
             })

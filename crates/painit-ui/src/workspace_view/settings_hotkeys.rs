@@ -244,7 +244,7 @@ impl WorkspaceView {
                     .items_center()
                     .justify_between()
                     .gap(px(12.0))
-                    .py(px(8.0))
+                    .py(px(11.0))
                     .px(px(14.0))
                     .when(is_recording, |row| row.bg(theme.surface_high))
                     .when(!is_recording, |row| {

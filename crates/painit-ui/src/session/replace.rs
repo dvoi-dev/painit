@@ -322,8 +322,19 @@ impl Session {
             "No occurrences replaced".to_owned()
         } else {
             format!(
-                "Replaced {} occurrence(s) in {} note(s)",
-                report.replacements, report.files_changed
+                "Replaced {} {} in {} {}",
+                report.replacements,
+                if report.replacements == 1 {
+                    "occurrence"
+                } else {
+                    "occurrences"
+                },
+                report.files_changed,
+                if report.files_changed == 1 {
+                    "note"
+                } else {
+                    "notes"
+                }
             )
         };
         report

@@ -279,8 +279,9 @@ impl WorkspaceView {
                 .text_color(theme.foreground)
                 .hover(|style| {
                     style
-                        .bg(theme.secondary_container)
-                        .border_color(theme.outline)
+                        .bg(theme.surface_highest)
+                        .border_color(theme.border_focus)
+                        .text_color(theme.foreground)
                 }),
             ControlTone::Subtle => base
                 .text_color(theme.muted)
@@ -487,7 +488,7 @@ impl WorkspaceView {
             .items_center()
             .justify_between()
             .gap(px(16.0))
-            .py(px(10.0))
+            .py(px(11.0))
             .px(px(14.0))
             .when(edge.has_divider(), |row| {
                 row.border_b_1().border_color(theme.divider)
@@ -495,7 +496,7 @@ impl WorkspaceView {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(FONT_UI_SMALLER))
+                    .text_size(px(FONT_UI_SMALL))
                     .text_color(theme.muted)
                     .child(label.to_owned()),
             )
@@ -507,7 +508,7 @@ impl WorkspaceView {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_right()
-                    .text_size(px(FONT_UI_SMALLER))
+                    .text_size(px(FONT_UI_SMALL))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.foreground)
                     .child(value.to_owned()),
@@ -537,7 +538,7 @@ impl WorkspaceView {
             .items_center()
             .justify_between()
             .gap(px(16.0))
-            .py(px(10.0))
+            .py(px(11.0))
             .px(px(14.0))
             .hover(|style| style.bg(theme.hover))
             .when(edge.has_divider(), |row| {

@@ -466,7 +466,7 @@ impl WorkspaceView {
             .justify_center()
             .size(px(26.0))
             .flex_shrink_0()
-            .rounded(px(6.0))
+            .rounded(px(RADIUS_S))
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
             .on_click(on_click)
