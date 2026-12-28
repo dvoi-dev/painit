@@ -65,13 +65,24 @@ pub fn resolve(given: &Path) -> Result<Target, String> {
 /// Returns a diagnostic when the path does not exist or cannot be made
 /// relative to its vault.
 pub fn resolve_with(given: &Path, known: &[PathBuf]) -> Result<Target, String> {
+    resolve_within(given, known, None)
+}
+
+/// [`resolve_with`] with an optional ceiling for the ancestor vault search, so
+/// tests do not depend on a `.painit` or `.obsidian` folder above their
+/// temporary directory.
+fn resolve_within(
+    given: &Path,
+    known: &[PathBuf],
+    ceiling: Option<&Path>,
+) -> Result<Target, String> {
     let path = absolute(given);
     let metadata =
         std::fs::metadata(&path).map_err(|error| format!("{}: {error}", given.display()))?;
     if metadata.is_dir() {
         return Ok(Target::Vault(path));
     }
-    let vault = vault_of(&path, known)
+    let vault = vault_of(&path, known, ceiling)
         .ok_or_else(|| format!("{}: no folder above it to open as a vault", given.display()))?;
     let relative = path
         .strip_prefix(&vault)
@@ -122,8 +133,12 @@ pub fn vault_named(name: &str) -> Option<PathBuf> {
 }
 
 /// The vault a file belongs to.
-fn vault_of(file: &Path, known: &[PathBuf]) -> Option<PathBuf> {
-    let parents = || file.ancestors().skip(1);
+fn vault_of(file: &Path, known: &[PathBuf], ceiling: Option<&Path>) -> Option<PathBuf> {
+    let parents = || {
+        file.ancestors()
+            .skip(1)
+            .take_while(|directory| ceiling.is_none_or(|ceiling| directory.starts_with(ceiling)))
+    };
     if let Some(root) = parents().find(|directory| is_vault(directory)) {
         return Some(root.to_path_buf());
     }
@@ -169,17 +184,24 @@ fn same_folder(left: &Path, right: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Target, resolve_with};
+    use super::{Target, resolve_within};
+    use std::path::{Path, PathBuf};
 
     fn tempdir() -> tempfile::TempDir {
         tempfile::tempdir().expect("a temp dir")
+    }
+
+    /// Resolves inside `root`, so an ancestor `.painit` or `.obsidian` folder
+    /// above the temporary directory cannot change the answer.
+    fn resolve_with(root: &Path, given: &Path, known: &[PathBuf]) -> Result<Target, String> {
+        resolve_within(given, known, Some(root))
     }
 
     #[test]
     fn a_folder_is_a_vault() {
         let directory = tempdir();
         assert_eq!(
-            resolve_with(directory.path(), &[]).expect("resolves"),
+            resolve_with(directory.path(), directory.path(), &[]).expect("resolves"),
             Target::Vault(directory.path().to_path_buf())
         );
     }
@@ -193,7 +215,7 @@ mod tests {
         let note = vault.join("Igneous/Basalt.md");
         std::fs::write(&note, "# Basalt\n").expect("a note");
         assert_eq!(
-            resolve_with(&note, &[]).expect("resolves"),
+            resolve_with(directory.path(), &note, &[]).expect("resolves"),
             Target::File {
                 vault: vault.clone(),
                 path: "Igneous/Basalt.md".into(),
@@ -204,7 +226,7 @@ mod tests {
         std::fs::create_dir_all(&deep).expect("a folder");
         std::fs::write(deep.join("Pahoehoe.canvas"), "{}").expect("a canvas");
         assert_eq!(
-            resolve_with(&deep.join("Pahoehoe.canvas"), &[]).expect("resolves"),
+            resolve_with(directory.path(), &deep.join("Pahoehoe.canvas"), &[]).expect("resolves"),
             Target::File {
                 vault,
                 path: "Igneous/Flows/Pahoehoe.canvas".into(),
@@ -220,7 +242,7 @@ mod tests {
         let note = vault.join("Sub/Alpha.md");
         std::fs::write(&note, "alpha\n").expect("a note");
         assert_eq!(
-            resolve_with(&note, std::slice::from_ref(&vault)).expect("resolves"),
+            resolve_with(directory.path(), &note, std::slice::from_ref(&vault)).expect("resolves"),
             Target::File {
                 vault,
                 path: "Sub/Alpha.md".into(),
@@ -234,7 +256,7 @@ mod tests {
         let note = directory.path().join("Scratch.md");
         std::fs::write(&note, "scratch\n").expect("a note");
         assert_eq!(
-            resolve_with(&note, &[]).expect("resolves"),
+            resolve_with(directory.path(), &note, &[]).expect("resolves"),
             Target::File {
                 vault: directory.path().to_path_buf(),
                 path: "Scratch.md".into(),
@@ -245,7 +267,8 @@ mod tests {
     #[test]
     fn a_missing_path_is_an_error() {
         let directory = tempdir();
-        let error = resolve_with(&directory.path().join("nowhere"), &[]).expect_err("refused");
+        let error = resolve_with(directory.path(), &directory.path().join("nowhere"), &[])
+            .expect_err("refused");
         assert!(error.contains("nowhere"), "{error}");
     }
 }
