@@ -1,6 +1,7 @@
 # Workspace Crates
 
 - `painit-core`: domain models, Markdown, links, index, and settings
+- `painit-highlight`: Prism-compatible syntax highlighting for fenced code
 - `painit-platform`: operating-system adapters
 - `painit-plugin-host`: plugin runtime
 - `painit-rich`: math, Mermaid, and PDF engines

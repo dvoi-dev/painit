@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{App, AsyncApp};
-use painit_core::highlight::Span;
+use painit_highlight::Span;
 
 use crate::editor_lines::{common_prefix, common_suffix};
 use crate::editor_preview::SyntaxSpan;
@@ -261,7 +261,7 @@ fn line_start(text: &str, at: usize) -> usize {
 }
 
 fn highlight_lines(code: &str, info: &str) -> Vec<Arc<[SyntaxSpan]>> {
-    let spans = painit_core::highlight::highlight(code, Some(info));
+    let spans = painit_highlight::highlight(code, Some(info));
     let lengths: Vec<usize> = code.split('\n').map(str::len).collect();
     by_line(&spans, &lengths)
         .into_iter()
@@ -316,7 +316,7 @@ mod tests {
     #[test]
     fn spans_are_split_by_line_and_keep_their_order() {
         let code = "/* a\n\nb */ let x = 1;\nlet s = \"t\";";
-        let all = painit_core::highlight::highlight(code, Some("rust"));
+        let all = painit_highlight::highlight(code, Some("rust"));
         let lines: Vec<&str> = code.split('\n').collect();
         let lengths: Vec<usize> = lines.iter().map(|line| line.len()).collect();
         let split = by_line(&all, &lengths);

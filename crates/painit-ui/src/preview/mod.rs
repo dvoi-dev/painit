@@ -18,7 +18,7 @@
 //!   links, images, footnote references, and `![[embeds]]`.
 //! - **Comments:** `%%inline%%` and block comments are hidden everywhere
 //!   except inside fenced code, where they are literal text.
-//! - **Fenced code:** highlighted with [`painit_core::highlight`] and painted
+//! - **Fenced code:** highlighted with [`painit_highlight`] and painted
 //!   from the painit theme, including the Prism post-tokenize hooks.
 //!
 //! Embeds that need the vault go through [`EmbedResolver`]. The historical

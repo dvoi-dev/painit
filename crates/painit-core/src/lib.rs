@@ -16,7 +16,6 @@ pub mod error;
 pub mod frontmatter;
 pub mod git;
 pub mod graph;
-pub mod highlight;
 pub mod index;
 pub mod index_cache;
 pub mod lint;
