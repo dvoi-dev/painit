@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.9] - 2026-12-29
+
+### Added
+
+- refine daily notes calendar and periodic note defaults (e111621)
+- pdf: add persistent annotations and an annotation sidebar (663453a)
+- add last-tab switching, tab switcher, and debug info (aac8328)
+- add calendar pane and weekly and monthly periodic notes (e023f20)
+- add vault-wide refactoring for tags, properties, headings and regex (3cc1389)
+- add write-capable CLI and MCP access and quick capture (c8ace58)
+
+### Fixed
+
+- pdf: show the annotation sidebar when a sidecar fails to load (b6995c0)
+- avoid indexing in PDF annotation sidecar test (92e4f17)
+- scroll the selected tab switcher row into view (720b507)
+- correct heading rename input and scope link updates per note (b04afc0)
+- refresh workspace after agent writes and refine quick capture (2bca898)
+- highlight: silence redundant_pub_crate on the hooks helper (3cadec5)
+- app: skip unreadable entries when finding a socket by vault name (dba82af)
+- align markdown extension, heading, and tag rules across core and UI (fba84b6)
+- ui: unify settings rows, labels, and pluralization (33931f4)
+
+### Performance
+
+- ui: wake the UI thread instead of polling every 50 ms (5927d7d)
+- build: stop watching the git index in the app build script (061c1ea)
+- test: shrink large-note layout fixtures (198fef1)
+- move syntax highlighting into its own crate (6257a0d)
+
 ## [0.16.8] - 2026-12-28
 
 ### Fixed
