@@ -25,6 +25,30 @@ SPEC.loader.exec_module(release_next)
 Version = release_next.Version
 Commit = release_next.Commit
 
+WORKSPACE_PACKAGES = (
+    "painit-app",
+    "painit-core",
+    "painit-highlight",
+    "painit-platform",
+    "painit-plugin-host",
+    "painit-rich",
+    "painit-ui",
+)
+WORKSPACE_DEPENDENCIES = tuple(
+    name for name in WORKSPACE_PACKAGES if name != "painit-app"
+)
+
+
+def write_workspace(root: Path, names: tuple[str, ...] = WORKSPACE_PACKAGES) -> None:
+    """Write a Cargo.toml with the given workspace members and their manifests."""
+    for name in names:
+        crate = root / "crates" / name
+        crate.mkdir(parents=True, exist_ok=True)
+        (crate / "Cargo.toml").write_text(
+            f'[package]\nname = "{name}"\nversion.workspace = true\n',
+            encoding="utf-8",
+        )
+
 
 def commit(subject: str, body: str = "", sha: str = "abcdef1234567890") -> Commit:
     return Commit(sha=sha, subject=subject, body=body)
@@ -143,15 +167,21 @@ edition = "2024"
 
 [workspace.dependencies]
 painit-core = { version = "0.10.0", path = "crates/painit-core" }
+painit-highlight = { version = "0.10.0", path = "crates/painit-highlight" }
 painit-platform = { version = "0.10.0", path = "crates/painit-platform" }
 painit-plugin-host = { version = "0.10.0", path = "crates/painit-plugin-host" }
 painit-rich = { version = "0.10.0", path = "crates/painit-rich" }
 painit-ui = { version = "0.10.0", path = "crates/painit-ui" }
 serde = "1.0"
 """
-        updated = release_next.rewrite_cargo_toml(text, Version(0, 10, 0), Version(0, 11, 0))
+        updated = release_next.rewrite_cargo_toml(
+            text,
+            Version(0, 10, 0),
+            Version(0, 11, 0),
+            frozenset(WORKSPACE_DEPENDENCIES),
+        )
         self.assertIn('[workspace.package]\nversion = "0.11.0"', updated)
-        for name in release_next.DEPENDENCY_NAMES:
+        for name in WORKSPACE_DEPENDENCIES:
             self.assertIn(f'{name} = {{ version = "0.11.0"', updated)
         self.assertNotIn("0.10.0", updated)
         self.assertIn('serde = "1.0"', updated)
@@ -162,20 +192,52 @@ version = "0.9.0"
 
 [workspace.dependencies]
 painit-core = { version = "0.9.0", path = "crates/painit-core" }
+painit-highlight = { version = "0.9.0", path = "crates/painit-highlight" }
 painit-platform = { version = "0.9.0", path = "crates/painit-platform" }
 painit-plugin-host = { version = "0.9.0", path = "crates/painit-plugin-host" }
 painit-rich = { version = "0.9.0", path = "crates/painit-rich" }
 painit-ui = { version = "0.9.0", path = "crates/painit-ui" }
 """
         with self.assertRaises(release_next.ReleaseError):
-            release_next.rewrite_cargo_toml(text, Version(0, 10, 0), Version(0, 11, 0))
+            release_next.rewrite_cargo_toml(
+                text,
+                Version(0, 10, 0),
+                Version(0, 11, 0),
+                frozenset(WORKSPACE_DEPENDENCIES),
+            )
+
+    def test_discovers_every_workspace_member(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_workspace(root)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/*"]\n', encoding="utf-8"
+            )
+            self.assertEqual(
+                release_next.discover_workspace_packages(root),
+                frozenset(WORKSPACE_PACKAGES),
+            )
+
+    def test_workspace_dependencies_only_include_path_crates(self) -> None:
+        text = (
+            '[workspace.dependencies]\n'
+            'painit-core = { version = "0.10.0", path = "crates/painit-core" }\n'
+            'painit-highlight = { version = "0.10.0", path = "crates/painit-highlight" }\n'
+            'serde = "1.0"\n'
+        )
+        self.assertEqual(
+            release_next.workspace_dependency_names(
+                text, frozenset({"painit-core", "painit-highlight"})
+            ),
+            frozenset({"painit-core", "painit-highlight"}),
+        )
 
 
 class CargoLockTests(unittest.TestCase):
     def lock_text(self) -> str:
         packages = "\n".join(
             f'[[package]]\nname = "{name}"\nversion = "0.10.0"\ndependencies = []\n'
-            for name in release_next.PACKAGE_NAMES
+            for name in WORKSPACE_PACKAGES
         )
         return (
             'version = 4\n\n'
@@ -185,17 +247,25 @@ class CargoLockTests(unittest.TestCase):
 
     def test_rewrite_changes_only_workspace_packages(self) -> None:
         updated = release_next.rewrite_cargo_lock(
-            self.lock_text(), Version(0, 10, 0), Version(0, 11, 0)
+            self.lock_text(),
+            Version(0, 10, 0),
+            Version(0, 11, 0),
+            frozenset(WORKSPACE_PACKAGES),
         )
         self.assertNotIn('version = "0.10.0"', updated)
-        for name in release_next.PACKAGE_NAMES:
+        for name in WORKSPACE_PACKAGES:
             self.assertIn(f'name = "{name}"\nversion = "0.11.0"', updated)
         self.assertIn('name = "serde"\nversion = "1.0.200"', updated)
 
     def test_rewrite_reports_missing_package(self) -> None:
         text = self.lock_text().replace('name = "painit-rich"\n', 'name = "other"\n')
         with self.assertRaises(release_next.ReleaseError):
-            release_next.rewrite_cargo_lock(text, Version(0, 10, 0), Version(0, 11, 0))
+            release_next.rewrite_cargo_lock(
+                text,
+                Version(0, 10, 0),
+                Version(0, 11, 0),
+                frozenset(WORKSPACE_PACKAGES),
+            )
 
 
 class ChangelogTests(unittest.TestCase):
@@ -352,18 +422,20 @@ class PublishIdentityTests(unittest.TestCase):
         self.git("init", "--initial-branch=main", str(work))
         self.git("remote", "add", "origin", str(origin), cwd=work)
 
+        write_workspace(work)
         dependencies = "\n".join(
             f'{name} = {{ version = "0.10.0", path = "crates/{name}" }}'
-            for name in release_next.DEPENDENCY_NAMES
+            for name in WORKSPACE_DEPENDENCIES
         )
         (work / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["crates/*"]\n\n'
             '[workspace.package]\nversion = "0.10.0"\n\n'
             f"[workspace.dependencies]\n{dependencies}\n",
             encoding="utf-8",
         )
         packages = "\n".join(
             f'[[package]]\nname = "{name}"\nversion = "0.10.0"\n'
-            for name in release_next.PACKAGE_NAMES
+            for name in WORKSPACE_PACKAGES
         )
         (work / "Cargo.lock").write_text(f"version = 4\n\n{packages}", encoding="utf-8")
         (work / "CHANGELOG.md").write_text(

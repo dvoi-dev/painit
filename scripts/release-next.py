@@ -34,22 +34,6 @@ import urllib.request
 from pathlib import Path
 from typing import Sequence
 
-PACKAGE_NAMES = (
-    "painit-app",
-    "painit-core",
-    "painit-platform",
-    "painit-plugin-host",
-    "painit-rich",
-    "painit-ui",
-)
-DEPENDENCY_NAMES = (
-    "painit-core",
-    "painit-platform",
-    "painit-plugin-host",
-    "painit-rich",
-    "painit-ui",
-)
-WORKSPACE_PACKAGE_NAMES = frozenset(PACKAGE_NAMES)
 GENERATED_CHANGELOG_SECTIONS = ("Added", "Fixed", "Performance", "Changed")
 
 SEMVER_TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
@@ -236,8 +220,56 @@ def decide_release(
     return ReleaseDecision(version=version, bump=bump)
 
 
-def rewrite_cargo_toml(text: str, old: Version, new: Version) -> str:
-    """Update the workspace version and the five crates.io-style entries."""
+def discover_workspace_packages(root: Path) -> frozenset[str]:
+    """Return the crate names of every member of the workspace at ``root``."""
+    try:
+        data = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise ReleaseError(f"Cargo.toml is unreadable: {error}") from error
+    members = data.get("workspace", {}).get("members", [])
+    if not isinstance(members, list) or not members:
+        raise ReleaseError("Cargo.toml has no [workspace] members")
+    names: set[str] = set()
+    for pattern in members:
+        for member in sorted(root.glob(str(pattern))):
+            manifest = member / "Cargo.toml"
+            if not manifest.is_file():
+                continue
+            try:
+                member_data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+            except (OSError, tomllib.TOMLDecodeError) as error:
+                raise ReleaseError(f"{manifest} is unreadable: {error}") from error
+            name = member_data.get("package", {}).get("name")
+            if not isinstance(name, str) or not name:
+                raise ReleaseError(f"{manifest} has no [package] name")
+            names.add(name)
+    if not names:
+        raise ReleaseError(f"no workspace packages found under {root}")
+    return frozenset(names)
+
+
+def workspace_dependency_names(
+    cargo_toml: str, package_names: frozenset[str]
+) -> frozenset[str]:
+    """Names in ``[workspace.dependencies]`` that point at a workspace crate."""
+    try:
+        data = tomllib.loads(cargo_toml)
+    except tomllib.TOMLDecodeError as error:
+        raise ReleaseError(f"Cargo.toml is not valid TOML: {error}") from error
+    dependencies = data.get("workspace", {}).get("dependencies", {})
+    if not isinstance(dependencies, dict):
+        return frozenset()
+    return frozenset(
+        name
+        for name, spec in dependencies.items()
+        if isinstance(spec, dict) and "path" in spec and name in package_names
+    )
+
+
+def rewrite_cargo_toml(
+    text: str, old: Version, new: Version, dependency_names: frozenset[str]
+) -> str:
+    """Update the workspace version and every workspace dependency entry."""
     old_text = str(old)
     new_text = str(new)
     section: str | None = None
@@ -267,7 +299,7 @@ def rewrite_cargo_toml(text: str, old: Version, new: Version) -> str:
             )
             if match:
                 name = match.group("name")
-                if name in DEPENDENCY_NAMES:
+                if name in dependency_names:
                     if match.group("version") != old_text:
                         raise ReleaseError(
                             f"Cargo.toml dependency {name} version is "
@@ -286,7 +318,7 @@ def rewrite_cargo_toml(text: str, old: Version, new: Version) -> str:
             "Cargo.toml must have exactly one [workspace.package] version line, "
             f"found {package_updates}"
         )
-    missing = sorted(set(DEPENDENCY_NAMES) - dependency_updates)
+    missing = sorted(dependency_names - dependency_updates)
     if missing:
         raise ReleaseError(f"Cargo.toml is missing workspace dependencies: {', '.join(missing)}")
 
@@ -296,7 +328,9 @@ def rewrite_cargo_toml(text: str, old: Version, new: Version) -> str:
     return result
 
 
-def rewrite_cargo_lock(text: str, old: Version, new: Version) -> str:
+def rewrite_cargo_lock(
+    text: str, old: Version, new: Version, package_names: frozenset[str]
+) -> str:
     """Update only workspace package versions in Cargo.lock and verify that."""
     old_text = str(old)
     new_text = str(new)
@@ -324,7 +358,7 @@ def rewrite_cargo_lock(text: str, old: Version, new: Version) -> str:
             if version_match:
                 version_index = offset
                 version_value = version_match.group(1)
-        if name in WORKSPACE_PACKAGE_NAMES:
+        if name in package_names:
             if version_index is None or version_value is None:
                 raise ReleaseError(f"Cargo.lock package {name} has no version")
             if version_value != old_text:
@@ -340,7 +374,7 @@ def rewrite_cargo_lock(text: str, old: Version, new: Version) -> str:
             updated_packages.add(name)
         index = end
 
-    missing = sorted(set(PACKAGE_NAMES) - updated_packages)
+    missing = sorted(package_names - updated_packages)
     if missing:
         raise ReleaseError(f"Cargo.lock is missing workspace packages: {', '.join(missing)}")
 
@@ -356,7 +390,7 @@ def rewrite_cargo_lock(text: str, old: Version, new: Version) -> str:
 
     expected = copy.deepcopy(old_data)
     for package in expected.get("package", []):
-        if package.get("name") in WORKSPACE_PACKAGE_NAMES:
+        if package.get("name") in package_names:
             package["version"] = new_text
     if new_data != expected:
         raise ReleaseError("Cargo.lock update changed more than workspace package versions")
@@ -981,8 +1015,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             old_lock = lock_path.read_text(encoding="utf-8")
             old_changelog = changelog_path.read_text(encoding="utf-8")
 
-            new_cargo = rewrite_cargo_toml(old_cargo, workspace_version, target)
-            new_lock = rewrite_cargo_lock(old_lock, workspace_version, target)
+            package_names = discover_workspace_packages(worktree)
+            dependency_names = workspace_dependency_names(old_cargo, package_names)
+            new_cargo = rewrite_cargo_toml(
+                old_cargo, workspace_version, target, dependency_names
+            )
+            new_lock = rewrite_cargo_lock(
+                old_lock, workspace_version, target, package_names
+            )
             new_changelog = update_changelog(
                 old_changelog, target, dt.date.today().isoformat(), commits
             )

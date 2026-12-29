@@ -13,7 +13,7 @@ repository = "https://github.com/dvoi-dev/painit"
 
 [workspace.dependencies]
 painit-core = { version = "0.16.9", path = "crates/painit-core" }
-painit-highlight = { version = "0.16.8", path = "crates/painit-highlight" }
+painit-highlight = { version = "0.16.9", path = "crates/painit-highlight" }
 painit-platform = { version = "0.16.9", path = "crates/painit-platform" }
 painit-plugin-host = { version = "0.16.9", path = "crates/painit-plugin-host" }
 painit-rich = { version = "0.16.9", path = "crates/painit-rich" }
