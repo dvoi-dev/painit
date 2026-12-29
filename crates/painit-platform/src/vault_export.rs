@@ -264,7 +264,10 @@ mod tests {
         let note_paths: Vec<&str> = input.notes.iter().map(|note| note.path.as_str()).collect();
         assert_eq!(note_paths, ["beta.md", "notes/alpha.md"]);
         assert_eq!(input.notes.first().expect("first note").title, "beta");
-        assert_eq!(input.notes.get(1).expect("second note").markdown, "# Alpha\n");
+        assert_eq!(
+            input.notes.get(1).expect("second note").markdown,
+            "# Alpha\n"
+        );
         assert_eq!(input.attachments, ["assets/pixel.png"]);
     }
 
