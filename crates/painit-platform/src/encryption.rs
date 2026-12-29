@@ -416,6 +416,11 @@ fn restrict_permissions(path: &Path) -> Result<(), PlatformError> {
 }
 
 #[cfg(not(unix))]
+#[allow(
+    clippy::missing_const_for_fn,
+    clippy::unnecessary_wraps,
+    reason = "keeps the Unix signature; Windows inherits the file's default permissions"
+)]
 fn restrict_permissions(_path: &Path) -> Result<(), PlatformError> {
     Ok(())
 }

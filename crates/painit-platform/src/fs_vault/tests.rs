@@ -9,10 +9,12 @@ use super::FileDiagnosticKind;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 use super::xdg_reveal_target;
 use super::{
-    FingerprintScan, FsVault, VaultLayout, copy_attachment, create_folder, default_open_command,
-    delete_folder, open_in_default_app, read_attachment_text, rename_folder, replace_vault_file,
-    reveal_command, show_in_file_manager, vault_entry_exists, write_attachment,
+    FingerprintScan, FsVault, VaultLayout, copy_attachment, create_folder, delete_folder,
+    open_in_default_app, read_attachment_text, rename_folder, replace_vault_file,
+    show_in_file_manager, vault_entry_exists, write_attachment,
 };
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+use super::{default_open_command, reveal_command};
 use crate::error::PlatformError;
 
 fn note(path: &str) -> NotePath {
@@ -539,11 +541,15 @@ fn parallel_scan_produces_deterministic_sorted_output_and_rejects_cycles() {
     #[cfg(not(unix))]
     {
         assert!(first.is_clean());
-        let (scanned, attachments) = vault
+        let scan = vault
             .scan_with_fingerprints()
             .expect("clean scan_with_fingerprints");
-        assert_eq!(scanned.len(), expected_notes.len());
-        assert_eq!(attachments, first.attachments());
+        assert_eq!(scan.notes, first.scanned_notes());
+        assert_eq!(scan.unread, Vec::<String>::new());
+        assert_eq!(
+            vault.scan_with_attachments().expect("strict scan"),
+            (expected_notes, first.attachments().to_vec())
+        );
     }
 }
 

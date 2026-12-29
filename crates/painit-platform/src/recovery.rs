@@ -443,10 +443,10 @@ fn write_atomic(path: &Path, contents: &str) -> Result<(), PlatformError> {
     reason = "tests assert that symlinked snapshot files produce no listed snapshots"
 )]
 mod tests {
-    use super::{
-        clear_recovery_history, clear_snapshots, delete_snapshot, latest_snapshot_ms,
-        list_snapshots, move_snapshots, read_snapshot, save_snapshot,
-    };
+    #[cfg(unix)]
+    use super::{clear_recovery_history, clear_snapshots, delete_snapshot, move_snapshots};
+    use super::{latest_snapshot_ms, list_snapshots, read_snapshot, save_snapshot};
+    #[cfg(unix)]
     use crate::error::PlatformError;
     use std::fs;
 

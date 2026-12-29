@@ -717,14 +717,19 @@ mod tests {
         reason = "test fixtures write bytes at fixed offsets"
     )]
 
-    use super::{
-        AudioHost, AudioState, RecorderProcess, RecordingFile, audio_duration, ends_with_painit,
-        lock_state, playback_exit, player_commands,
-    };
+    #[cfg(target_os = "linux")]
+    use super::ends_with_painit;
+    use super::{AudioHost, audio_duration, player_commands};
+    #[cfg(unix)]
+    use super::{AudioState, RecorderProcess, RecordingFile, lock_state, playback_exit};
     use std::path::Path;
+    #[cfg(unix)]
     use std::process::Command;
+    #[cfg(unix)]
     use std::sync::Mutex;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    #[cfg(unix)]
+    use std::time::Instant;
 
     #[test]
     fn a_wav_header_states_its_duration() {

@@ -185,7 +185,9 @@ impl VaultFiles {
 mod tests {
     use std::path::Path;
 
-    use super::{read_regular_text, read_text, resolve, scan_entry_is_dir};
+    #[cfg(unix)]
+    use super::{read_regular_text, scan_entry_is_dir};
+    use super::{read_text, resolve};
 
     #[test]
     fn names_from_a_vault_stay_inside_it() {

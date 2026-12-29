@@ -699,12 +699,14 @@ mod tests {
     use painit_core::settings::{AppConfig, AppearanceConfig};
     use tempfile::TempDir;
 
+    #[cfg(unix)]
     use crate::error::PlatformError;
 
+    #[cfg(unix)]
+    use super::load_app_config;
     use super::{
-        load_app_config, load_community_plugins, load_vault_config, write_app_config,
-        write_appearance_config, write_community_plugins, write_hotkeys_config,
-        write_obsidian_workspace_layout,
+        load_community_plugins, load_vault_config, write_app_config, write_appearance_config,
+        write_community_plugins, write_hotkeys_config, write_obsidian_workspace_layout,
     };
 
     fn vault() -> TempDir {

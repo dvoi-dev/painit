@@ -547,9 +547,11 @@ fn install_error(context: &'static str, path: &Path, error: &std::io::Error) -> 
 mod tests {
     use sha2::Digest as _;
 
+    #[cfg(unix)]
+    use super::replace_executable;
     use super::{
         InstallKind, UpdateError, extract_binary, parse_checksum, parse_release, parse_version,
-        replace_executable, replaced_executable_path, running_appimage, verify_checksum,
+        replaced_executable_path, running_appimage, verify_checksum,
     };
 
     fn release_json(tag: &str) -> String {

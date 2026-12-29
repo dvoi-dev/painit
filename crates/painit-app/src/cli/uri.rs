@@ -17,7 +17,6 @@
 //! line argument, so a second launch hands it to the window already showing
 //! the vault.
 
-#[cfg(any(unix, test))]
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -249,7 +248,6 @@ pub fn open_url(vault_name: &str, path: &str) -> String {
 
 /// `encodeURIComponent`: every byte of the UTF-8 text escaped as `%XX` in
 /// upper-case hex, bar the letters, digits and `-_.!~*'()`.
-#[cfg(any(unix, test))]
 #[must_use]
 pub fn encode_component(value: &str) -> String {
     let mut out = String::with_capacity(value.len());

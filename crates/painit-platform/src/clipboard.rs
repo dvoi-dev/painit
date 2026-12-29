@@ -166,16 +166,23 @@ fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
     }
     #[cfg(not(unix))]
     {
-        PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
+        match String::from_utf8(bytes) {
+            Ok(text) => PathBuf::from(text),
+            Err(error) => PathBuf::from(String::from_utf8_lossy(error.as_bytes()).into_owned()),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::process::Command;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
-    use super::{ClipboardFormat, output_before, parse_uri_list};
+    #[cfg(unix)]
+    use super::output_before;
+    use super::{ClipboardFormat, parse_uri_list};
 
     #[cfg(unix)]
     #[test]
